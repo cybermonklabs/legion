@@ -28,7 +28,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
+// Before the cutover a blocker is met only when it is done. Migration 20261227025657 keeps the
+// done-only rule until deployment verifies the removal of the deploy-only starts
+// (issue_planned_blocker_delivery_enabled() answers false, its lines 5-7), and its
+// delivery_rank_queue_inputs queues no wake for a delivery input then (its lines 44-46). CORE-z
+// inherits SIDE-a's rank through MID, a blocker edit that moves CORE's order with no status change
+// (spec R68). No delivery input of MID moves that order: a protected merge of MID's pull request,
+// a plan of two tasks, the binding of the pull request to a task, the cancellation of a task and a
+// change of the protected base each leave CORE's rank revision and its published order as they
+// were. MID's close is the input that moves it: SIDE-a no longer waits for MID, so CORE-z no longer
+// inherits SIDE-a's rank, and CORE publishes its order once more, CORE-m first. The planned-delivery
+// rule after the cutover is tested with the flag on (plan_dependency_graph_test.go,
+// TestPlanDependencyANewerUnprotectedOutcomeTakesTheDeliveryBack).
+func TestBeforeTheCutoverOnlyTheBlockersCloseWakesTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	handler, database := tour.handler, tour.database
@@ -39,6 +51,20 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 	patchRankOrderIssue(t, handler, middle, map[string]any{"needs_add": []string{owner[1]}})
 	patchRankOrderIssue(t, handler, lender, map[string]any{"needs_add": []string{middle}})
 	requirePublishedOrder(t, handler, database, "the transitive dependency", "CORE", 1, owner[1], owner[0])
+	runTaskDependencyOutbox(t, tour)
+	revision := func() int64 {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice")
+		return decodeBody[projectRankOrderAnswer](t, wantStatus(t, "the upstream order", response, http.StatusOK)).Revision
+	}
+	before := revision()
+	unmoved := func(what string) {
+		t.Helper()
+		if after := revision(); after != before {
+			t.Fatalf("%s moved CORE's rank revision from %d to %d before the cutover", what, before, after)
+		}
+		requirePublishedOrder(t, handler, database, what, "CORE", 1, owner[1], owner[0])
+	}
 	seedExec(t, database, "the default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', 'base', '{}', now())`, closeRepo)
 	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, tour.served.deps.Events, delivery.PullRequestHead{
@@ -49,42 +75,31 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 		t.Fatal(err)
 	}
 	dependencyEventAfter(t, tour, middle, delivery.FinalizedEventType, 0)
-	runTaskDependencyOutbox(t, tour)
-	wait := func(count int, what string, expected ...string) {
-		t.Helper()
-		testwait.Until(t, what, func() (bool, bool) {
-			var seen int
-			if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where project_key = 'CORE'
-				and type = 'project.updated' and jsonb_typeof(payload->'rank_order') = 'object' and published_at is not null`).Scan(&seen); err != nil {
-				t.Fatal(err)
-			}
-			return seen >= count, seen >= count
-		})
-		requirePublishedOrder(t, handler, database, what, "CORE", count, expected...)
-	}
-	wait(2, "the protected merge", owner[0], owner[1])
+	unmoved("the protected merge")
 	rig := taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: middle}, daemon: outageByItsDaemon(t, tour, "MID", nil).As}
 	rig.setPlan(t, map[string]any{"id": "one", "role": "implementer"}, map[string]any{"id": "two", "role": "implementer"})
 	// No issue owns a plan's plan.recorded: the record is found by the issue its payload names.
 	if recorded := planEventsOf(t, database, middle); len(recorded) != 1 {
 		t.Fatalf("found %d committed plan.recorded events for %s, want one (%+v)", len(recorded), middle, recorded)
 	}
-	wait(3, "the second planned merge", owner[1], owner[0])
-	revision := func() int64 {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice")
-		return decodeBody[projectRankOrderAnswer](t, wantStatus(t, "the upstream order", response, http.StatusOK)).Revision
-	}
-	before := revision()
+	unmoved("the plan of two tasks")
 	seedExec(t, database, "bind the first task without editing its slot", `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
 		values ($1, 71, $2, 'default/one')`, closeRepo, middle)
-	if after := revision(); after <= before {
-		t.Fatalf("the binding changed the upstream revision from %d to %d", before, after)
-	}
+	unmoved("the binding of the pull request")
 	seedExec(t, database, "the second integration was cancelled", `update workflow_task_slots set cancelled = true where issue_key = $1 and task_id = 'two'`, middle)
-	wait(4, "the cancellation", owner[0], owner[1])
+	unmoved("the cancellation")
 	seedExec(t, database, "the protected base changed", `update merge_window_repositories set default_branch = 'other' where repo = $1`, closeRepo)
-	wait(5, "the protected base change", owner[1], owner[0])
+	unmoved("the protected base change")
+	patchRankOrderIssue(t, handler, middle, map[string]any{"status": "done"})
+	testwait.Until(t, "the close of "+middle+" to publish CORE's order", func() (int, bool) {
+		var seen int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where project_key = 'CORE'
+			and type = 'project.updated' and jsonb_typeof(payload->'rank_order') = 'object' and published_at is not null`).Scan(&seen); err != nil {
+			t.Fatal(err)
+		}
+		return seen, seen >= 2
+	})
+	requirePublishedOrder(t, handler, database, "the close of "+middle, "CORE", 2, owner[0], owner[1])
 }
 
 func TestTaskMutationWakesDependentIssues(t *testing.T) {
