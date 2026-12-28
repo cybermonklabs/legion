@@ -2435,11 +2435,11 @@ func TestAnAnswerWhoseProcessStoppedBeforeItsPublishIsNotReadAgain(t *testing.T)
 			got-first, reads, rig.storedAnswers(acme.name))
 	}
 	var rows int
-	if err := rig.pool.QueryRow(ctx, `select count(*) from ci_repair_outbox`).Scan(&rows); err != nil {
+	if err := rig.pool.QueryRow(ctx, `select count(*) from ci_repair_outbox where state = 'pending'`).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
 	if rows != 0 {
-		t.Errorf("after the publish %d answers stay in ci_repair_outbox, want none", rows)
+		t.Errorf("after the publish %d answers stay in ci_repair_outbox to publish, want none", rows)
 	}
 	if settled := rig.applyStoredAnswer(acme.name); settled != 1 {
 		t.Errorf("the published answer, applied, settled %d receipts, want acme's one", settled)
@@ -2449,9 +2449,10 @@ func TestAnAnswerWhoseProcessStoppedBeforeItsPublishIsNotReadAgain(t *testing.T)
 // A stored answer keeps its claim while the broker refuses its publish. acme's one object is read
 // and the process stops before the publish. The claim then ages past its lease (CIRepairClaimLease),
 // and the next pass's publish of the stored answer is refused: that pass sends GitHub nothing and the
-// answer stays stored. Once the broker takes it, the next pass publishes it and the CI intake applies
-// it, which settles the receipt. The control: a store that leaves the claim on its lease lets the
-// refused pass release the claim, since the broker holds no answer, and read the object again.
+// answer stays stored. Once the broker takes it and the answer's retry wait has passed, the next pass
+// publishes it and the CI intake applies it, which settles the receipt. The control: a store that
+// leaves the claim on its lease lets the refused pass release the claim, since the broker holds no
+// answer, and read the object again.
 func TestAStoredAnswerKeepsItsClaimWhileTheBrokerRefusesItsPublish(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2484,6 +2485,7 @@ func TestAStoredAnswerKeepsItsClaimWhileTheBrokerRefusesItsPublish(t *testing.T)
 			" none in the broker", refused, got-first, reads, rig.storedAnswers(acme.name))
 	}
 	rig.step.publishRefused = nil
+	rig.exec(`update ci_repair_outbox set retry_at = now()`)
 	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
 	if got, reads := requests(rig.github.taken()[acme.name]), rig.github.reads()["70000"]; got != first || reads != 1 ||
 		rig.storedAnswers(acme.name) != 1 {

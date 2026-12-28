@@ -176,6 +176,9 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if err := s.publishOutbox(ctx); err != nil {
 		s.log().Error("dispatch ci loss recovery: publish stored answers", "error", err)
 	}
+	if err := s.checkAnsweredClaims(ctx); err != nil {
+		s.log().Error("dispatch ci loss recovery: check answered claims", "error", err)
+	}
 	if err := s.releaseLapsedClaims(ctx); err != nil {
 		s.log().Error("dispatch ci loss recovery: release lapsed claims", "error", err)
 	}
