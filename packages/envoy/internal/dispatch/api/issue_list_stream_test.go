@@ -679,7 +679,8 @@ func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter
 // Scale test: api_alone_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). Where
 // DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its streams fetch that many rows at a time
-// (setIssueStreamTestBlock), as the Job's measurement of the block reads it.
+// (setIssueStreamTestBlock), as the Job's measurement of the block reads it: loadtest/job/issue-list-run.sh
+// takes its two heaps from the line "streamed heap delta: Scale(7558)=".
 // Base verdict: fails at the base commit (base buffers the whole listing so heap grows ~10x).
 //
 //nolint:paralleltest // it measures the process's live heap (runtime.GC, metrics.Read of /gc/heap/live:bytes).
@@ -748,13 +749,16 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		})
 	}
 
-	for _, coding := range []string{"identity", "gzip"} {
-		streamSmall := measurePeakDelta(t, rigs[0].ts.URL, rigs[0].target, rigs[0].owner, coding)
-		streamLarge := measurePeakDelta(t, rigs[1].ts.URL, rigs[1].target, rigs[1].owner, coding)
-		t.Logf("streamed heap delta as %s: Scale(7558)=%d bytes, Scale(75580)=%d bytes, ratio=%.2fx",
-			coding, streamSmall, streamLarge, float64(streamLarge)/float64(streamSmall))
+	for _, answer := range []struct{ coding, delta string }{
+		{"identity", "streamed heap delta"},
+		{"gzip", "streamed heap delta as gzip"},
+	} {
+		streamSmall := measurePeakDelta(t, rigs[0].ts.URL, rigs[0].target, rigs[0].owner, answer.coding)
+		streamLarge := measurePeakDelta(t, rigs[1].ts.URL, rigs[1].target, rigs[1].owner, answer.coding)
+		t.Logf("%s: Scale(7558)=%d bytes, Scale(75580)=%d bytes, ratio=%.2fx",
+			answer.delta, streamSmall, streamLarge, float64(streamLarge)/float64(streamSmall))
 		if streamLarge > 2*streamSmall {
-			t.Errorf("streamed heap delta as %s grew past 2x: Scale(75580)=%d vs Scale(7558)=%d", coding, streamLarge, streamSmall)
+			t.Errorf("%s grew past 2x: Scale(75580)=%d vs Scale(7558)=%d", answer.delta, streamLarge, streamSmall)
 		}
 	}
 
@@ -762,8 +766,8 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		bufSmall := measurePeakDelta(t, rigs[0].ts.URL, rigs[0].target, rigs[0].owner, "identity")
 		bufLarge := measurePeakDelta(t, rigs[1].ts.URL, rigs[1].target, rigs[1].owner, "identity")
 		t.Logf("buffered control heap delta: Scale(7558)=%d bytes, Scale(75580)=%d bytes, ratio=%.2fx",
-			bufSmall, bufLarge, float64(bufLarge)/float64(max(bufSmall, 1)))
-		if bufLarge <= 2*max(bufSmall, 1) {
+			bufSmall, bufLarge, float64(bufLarge)/float64(bufSmall))
+		if bufLarge <= 2*bufSmall {
 			t.Fatalf("control: buffered heap delta did not grow past 2x (Scale(75580)=%d vs Scale(7558)=%d)", bufLarge, bufSmall)
 		}
 	}
@@ -2568,12 +2572,13 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 
 // TestEveryStreamedListingAnswersTheUnpagedStatementsBytes proves R6's fourth term (and R3) over
 // AccessTree with component attachments and routed issues, at 7 rows a block and at 1 where a form
-// answers fewer, so that every form but the empty list is joined from several, and
+// answers fewer, so that every streamed form but the empty list is joined from several, and
 // route_status=unknown keeps no row of its first: every streamed form of the inventory answers byte
 // for byte the buffered answer of the same request (through the base path readIssueListing +
 // WriteJSON, including the pinned listing text (listingTextsV1) with the caller's login for
 // pinned=true), with and without Dispatch-Trees: 1, and for an empty list. Every field an issue's
-// answer can carry is set in some answer (fillStreamedIssueFields), and the test fails if one is not.
+// answer can carry is set in some streamed answer (fillStreamedIssueFields), and the test fails if
+// one is not.
 //
 // Base verdict: passes at the base commit (both sides run the buffered path when the buffered
 // seam is absent); at the head it proves the streamed path is byte-identical to the buffered path.
@@ -2634,7 +2639,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		{"project", listing, false, false},
 		{"status", listing + "&status=in_progress", false, false},
 		{"parent", "/api/v1/issues?parent=" + corpus.Root, false, false},
-		{"label", listing + "&label=bug", false, false},
+		{"label", listing + "&label=alpha", false, false},
 		{"updated_since", listing + "&updated_since=" + moment(corpus.UpdatedWindow.From), false, false},
 		{"closed_since", listing + "&closed_since=" + moment(corpus.ClosedWindow.From), false, false},
 		{"closed_before", listing + "&closed_before=" + moment(corpus.ClosedWindow.To), false, false},
@@ -2709,7 +2714,9 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 				if err := json.Unmarshal(buffered.Body.Bytes(), &answered); err != nil {
 					t.Fatalf("decode the buffered GET %s (trees=%v): %v", tc.target, trees, err)
 				}
-				noteSetFields(answered, "", set)
+				if !tc.priorityPage {
+					noteSetFields(answered, "", set)
+				}
 				if gotCT, wantCT := streamed.Header().Get("Content-Type"), buffered.Header().Get("Content-Type"); gotCT != wantCT {
 					t.Errorf("Content-Type = %q, want %q", gotCT, wantCT)
 				}
@@ -2725,9 +2732,9 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 			})
 		}
 	}
-	t.Run("every field of an issue is set in some answer", func(t *testing.T) {
+	t.Run("every field of an issue is set in some streamed answer", func(t *testing.T) {
 		if unset := unsetFields(reflect.TypeFor[displaymodel.IssueSummary](), "", set); len(unset) > 0 {
-			t.Errorf("no answer sets %s, so a stream that dropped them would answer the same bytes", strings.Join(unset, ", "))
+			t.Errorf("no streamed answer sets %s, so a stream that dropped them would answer the same bytes", strings.Join(unset, ", "))
 		}
 	})
 }
@@ -2759,17 +2766,9 @@ func unsetFields(of reflect.Type, at string, set map[string]bool) []string {
 		return []string{at}
 	}
 	var unset []string
-	for index := range of.NumField() {
-		field := of.Field(index)
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		switch {
-		case name == "-":
-		case field.Anonymous:
-			unset = append(unset, unsetFields(field.Type, at, set)...)
-		default:
-			unset = append(unset, unsetFields(field.Type, at+"."+name, set)...)
-		}
-	}
+	collectDeclaredMembers(of, func(name string, field reflect.Type) {
+		unset = append(unset, unsetFields(field, at+"."+name, set)...)
+	})
 	return unset
 }
 
@@ -2779,6 +2778,7 @@ func fillStreamedIssueFields(t *testing.T, database *store.Store) {
 		"owner":"alice","service":"legion","project":"P01","act":{"session":"ses-act","session_proven":true,"token_id":"token-1","token_name":"a token","scopes":["issues:write"],"agent":"tester","run":"run-1"},"proven":true}`
 	for _, statement := range []string{
 		`update issues set due_date = date '2026-11-20' + number % 60 where number % 7 = 2`,
+		`update issues set labels = labels || case when number % 2 = 0 then array['Alpha'] else array['beta', 'ALPHA'] end where number % 5 = 0`,
 		`update issues set tasks_total = 2 + number % 9, tasks_done = 1, tasks_version = 1 where number % 5 = 1`,
 		`insert into artifacts (id, project_key, issue_key, slug, name, kind, is_primary, created_by, created_at)
 			select md5('stream spec/' || i.key)::uuid, i.project_key, i.key, 'spec', 'spec.md', 'doc', true, i.created_by, i.created_at

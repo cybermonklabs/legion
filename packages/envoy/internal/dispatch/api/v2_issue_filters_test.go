@@ -1754,10 +1754,9 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction(t *testing.T) {
 // a negative control showing it leaks PB's issues to the non-member. Eight tests read the rows, each
 // on a corpus of its own: this one and its parts 2 to 8, so that none holds Bazel's 60 s case cap.
 // A target in one state of the server falls to one part by its place in the inventory
-// (v2InventoryParts), and one part earlier in the states that send stored texts, so that no part
-// reads two of the longest lists. The rows of a target in one state judge one answer to it, each by
-// its own text among the statements that answer sent. This one also holds the table to the builder
-// and runs the 404 and the negative control.
+// (v2InventoryParts), and one part earlier in the states that send stored texts. The rows of a
+// target in one state judge one answer to it, each by its own text among the statements that answer
+// sent. This one also holds the table to the builder and runs the 404 and the negative control.
 //
 // Base verdict: fails at the base commit (plain /api/v2 text leaks PB to non-member, and the new
 // filters are 400 QUERY_KEY_UNKNOWN).
