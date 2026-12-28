@@ -179,9 +179,11 @@ type ClaimHoldConsumption struct {
 // then refuses an actor without authority over its class, an issue whose generation moved or that
 // has left the workflow, and an identity the claim no longer has. A claim that runs a process
 // incarnation the hold did not capture has moved; one that runs none, as the conversion that
-// queued it left it, has not. A consumption ID that a consumed hold of the claim already carries,
-// from any conversion, answers that consumption and takes no later hold. It writes no start: the
-// launch the hold held is let out by the machine's ConsumeHold event.
+// queued it left it, has not. A worker's hold that captured a run key has moved when the claim's
+// run at its issue's generation, its open run first, else its latest, is another run or none; a
+// hold that captured none compares no run. A consumption ID that a consumed hold of the claim
+// already carries, from any conversion, answers that consumption and takes no later hold. It
+// writes no start: the launch the hold held is let out by the machine's ConsumeHold event.
 func ConsumeClaimHold(ctx context.Context, pool TxPool, req ConsumeClaimHoldRequest) (ClaimHoldConsumption, error) {
 	var taken ClaimHoldConsumption
 	if req.ConsumptionID == "" {
@@ -275,12 +277,26 @@ func holdIssueStands(ctx context.Context, tx pgx.Tx, hold ClaimHold, outOfWorkfl
 	return nil
 }
 
+const claimRunKeyNow = `(select jsonb_build_object('issue', r.issue, 'generation', r.generation, 'task', r.task,
+		'kind', r.kind, 'place', r.place, 'starts', r.starts)
+	from retained_runs r
+	where r.issue = c.issue and r.claim = c.token
+		and r.generation = (select i.generation from issues i where i.key = c.issue)
+	order by r.run = 'open' desc, r.started_at desc nulls last, r.starts desc, r.task, r.kind, r.place
+	limit 1)`
+
 func holdIdentityStands(ctx context.Context, tx pgx.Tx, hold ClaimHold) error {
-	var tree, incarnation, delivery string
+	var tree, incarnation, delivery, heldRun, runNow string
 	var treeEpoch, generation, servedEntry int64
+	var runStands bool
 	err := tx.QueryRow(ctx, `select c.tree, c.tree_epoch, c.generation, c.served_entry, coalesce(c.locator->>'incarnation', ''),
-		coalesce(d.delivery_id, '') from claims c left join pending_task_deliveries d on d.claim_token = c.token
-		where c.token = $1`, string(hold.Token)).Scan(&tree, &treeEpoch, &generation, &servedEntry, &incarnation, &delivery)
+		coalesce(d.delivery_id, ''), coalesce(h.run_key = run.key, h.run_key is null), coalesce(h.run_key::text, ''),
+		coalesce(run.key::text, '')
+		from claims c left join pending_task_deliveries d on d.claim_token = c.token
+		cross join lateral (select `+claimRunKeyNow+` as key) run
+		left join claim_holds h on h.id = $2
+		where c.token = $1`, string(hold.Token), hold.ID).
+		Scan(&tree, &treeEpoch, &generation, &servedEntry, &incarnation, &delivery, &runStands, &heldRun, &runNow)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return &HoldStaleError{Hold: hold, Of: "the claim", Held: string(hold.Token), Now: "no claim of that token"}
 	}
@@ -300,6 +316,9 @@ func holdIdentityStands(ctx context.Context, tx pgx.Tx, hold ClaimHold) error {
 	if hold.ClaimGeneration != generation {
 		return &HoldStaleError{Hold: hold, Of: "the claim generation",
 			Held: strconv.FormatInt(hold.ClaimGeneration, 10), Now: strconv.FormatInt(generation, 10)}
+	}
+	if !runStands {
+		return &HoldStaleError{Hold: hold, Of: "the run", Held: heldRun, Now: orNoneHeld(runNow)}
 	}
 	if hold.Entry != nil && *hold.Entry != servedEntry {
 		return &HoldStaleError{Hold: hold, Of: "the entry",

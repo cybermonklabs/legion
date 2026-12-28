@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -376,6 +377,78 @@ func TestAConsumptionIsStaleWhenTheClaimOrItsIssueMovedSinceTheCapture(t *testin
 			var stale *HoldStaleError
 			if !errors.As(err, &stale) {
 				t.Fatalf("the consumption = %+v, %v, want a HoldStaleError", got, err)
+			}
+			if !slices.Contains(standingHolds(t, st), string(tc.token)) {
+				t.Fatalf("the standing holds after the stale consumption = %q, want %s still held", standingHolds(t, st), tc.token)
+			}
+		})
+	}
+}
+
+func TestAConsumptionComparesTheRunKeyTheHoldCapturedWithTheClaimsCurrentRun(t *testing.T) {
+	t.Parallel()
+	runKey := func(task string, generation, place, starts int) string {
+		return fmt.Sprintf(`{"issue": "TEST-7", "generation": %d, "task": %q, "kind": "step", "place": %d, "starts": %d}`,
+			generation, task, place, starts)
+	}
+	held := func(token claim.Token, key string) string {
+		return `update claim_holds set run_key = '` + key + `'::jsonb where token = '` + string(token) + `'`
+	}
+	const runs = `insert into step_starts (issue, generation, task, kind, attempt.place, attempt.starts, claim, started_at, run, entry, branch, role)
+		values ('TEST-7', 1, 'a', 'step', 1, 1, 'legion-test-test-7-implementer', '2026-12-20T09:00:00Z', 'ended', 1, 'legion/TEST-7', 'implementer'),
+			('TEST-7', 2, 'a', 'step', 1, 1, 'legion-test-test-7-implementer', '2026-12-20T08:00:00Z', 'ended', 2, 'legion/TEST-7', 'implementer'),
+			('TEST-7', 2, 'a', 'step', 1, 2, 'legion-test-test-7-implementer', '2026-12-20T07:00:00Z', 'open', 2, 'legion/TEST-7', 'implementer'),
+			('TEST-7', 2, 'a', 'step', 2, 1, 'legion-test-test-7-tester', '2026-12-20T10:00:00Z', 'open', 2, 'legion/TEST-7', 'tester')`
+	const openRunEnded = `update step_starts set run = 'ended'
+		where issue = 'TEST-7' and generation = 2 and claim = 'legion-test-test-7-implementer'`
+	const laterStart = `insert into step_starts (issue, generation, task, kind, attempt.place, attempt.starts, claim, started_at, run, entry, branch, role)
+		values ('TEST-7', 2, 'a', 'step', 1, 3, 'legion-test-test-7-implementer', '2026-12-20T11:00:00Z', 'open', 3, 'legion/TEST-7', 'implementer')`
+	current := runKey("a", 2, 1, 2)
+	for _, tc := range []struct {
+		name  string
+		moved []string
+		by    HoldClass
+		token claim.Token
+		stale bool
+	}{
+		{name: "the hold captured the claim's open run at its issue's generation, which an ended run started later than",
+			by: HoldByOperator, token: operatorHeld, moved: []string{runs, held(operatorHeld, current)}},
+		{name: "the claim's open run ended, and the hold captured its latest run at its issue's generation, not a later run at an earlier generation",
+			by: HoldByOperator, token: operatorHeld, moved: []string{runs, openRunEnded, held(operatorHeld, runKey("a", 2, 1, 1))}},
+		{name: "the hold captured no run, and the claim runs one", by: HoldByOperator, token: operatorHeld, moved: []string{runs}},
+		{name: "the hold captured no run, and the claim runs none", by: HoldByOperator, token: operatorHeld},
+		{name: "a later start of the step the hold captured opened since", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{runs, held(operatorHeld, current), openRunEnded, laterStart}},
+		{name: "the hold captured an earlier start of the step than the open one", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{runs, held(operatorHeld, runKey("a", 2, 1, 1))}},
+		{name: "the hold captured a run of another task", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{runs, held(operatorHeld, runKey("b", 2, 1, 2))}},
+		{name: "the hold captured a run at another place, another claim's", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{runs, held(operatorHeld, runKey("a", 2, 2, 1))}},
+		{name: "the hold captured the claim's latest run at a generation its issue has left", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{runs, openRunEnded, held(operatorHeld, runKey("a", 1, 1, 1))}},
+		{name: "the hold captured a run, and the claim runs none at its issue's generation", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{held(operatorHeld, current)}},
+		{name: "the controller's own hold, whose run key its comparison does not read", by: HoldByController, token: controllerOwn,
+			moved: []string{runs, held(controllerOwn, current)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			seedConsumableHolds(t, st)
+			execAll(t, st, tc.moved...)
+
+			got, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
+				Token: tc.token, By: tc.by, Session: "ses_actor", ConsumptionID: "resume-1", OutOfWorkflow: record.OutOfWorkflow})
+			if !tc.stale {
+				if err != nil || !got.Consumed {
+					t.Fatalf("the consumption = %+v, %v, want it consumed", got, err)
+				}
+				return
+			}
+			var stale *HoldStaleError
+			if !errors.As(err, &stale) || stale.Of != "the run" {
+				t.Fatalf("the consumption = %+v, %v, want a HoldStaleError of the run", got, err)
 			}
 			if !slices.Contains(standingHolds(t, st), string(tc.token)) {
 				t.Fatalf("the standing holds after the stale consumption = %q, want %s still held", standingHolds(t, st), tc.token)

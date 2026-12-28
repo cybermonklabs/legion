@@ -616,6 +616,14 @@ func fixtureRows(t *testing.T) []planRow {
 			}
 			return err
 		}),
+		one("internal/store holdIdentityStands 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			hold, err := scanClaimHold(tx.QueryRow(ctx, `select `+claimHoldColumns+` from claim_holds
+				where token = 'legion-legion-legion-43-architect'`))
+			if err != nil {
+				return err
+			}
+			return holdIdentityStands(ctx, tx, hold)
+		})),
 		one("internal/store Store.PendingProcessEffectOf 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, _, err := f.st.PendingProcessEffectOf(ctx, "legion-legion-legion-42-architect", "inc-held")
 			return err
