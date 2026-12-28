@@ -1,0 +1,206 @@
+diff --git a/packages/dispatch/e2e/quote-composition-witness.e2e.ts b/packages/dispatch/e2e/quote-composition-witness.e2e.ts
+--- a/packages/dispatch/e2e/quote-composition-witness.e2e.ts
++++ b/packages/dispatch/e2e/quote-composition-witness.e2e.ts
+@@ -17,6 +17,7 @@
+   createProjectDocument,
+   dashboardOrigin,
+   editArtifact,
++  getArtifactText,
+   getArtifactBlocks,
+   getArtifact,
+   getIssue,
+@@ -24,6 +25,7 @@
+   getAsk,
+   getIssueEvents,
+   handAskOn,
++  listArtifactComments,
+   listAskFollowers,
+   rejectSuggestion,
+   requestApproval,
+@@ -2711,3 +2713,186 @@
+     await mounted.dispose();
+   }
+ });
++
++for (const edit of ["inside the selection", "outside the selection"] as const) {
++  test(`W18 acceptance: send a pending quote after an edit ${edit} @phone`, async ({
++    page,
++  }, info) => {
++    await seedProject();
++    const { artifact } = await createProjectDocument(PROJECT, {
++      content: "The **ledger** moves first.\n\nThe mirror follows tomorrow.\n\nThe fuel gauge is green.",
++      name: "Pending project quote.md",
++    });
++    const path = `/projects/${PROJECT}/documents/${artifact.slug}`;
++    await page.goto(path);
++    const editor = page.locator(".ProseMirror:visible");
++    const first = editor.getByText("The ledger moves first.", { exact: true });
++    const second = editor.locator('p').filter({ hasText: /^The mirror (follows|waits) tomorrow\.$/ });
++    await expect(first).toBeVisible();
++    await expect(second).toHaveText("The mirror follows tomorrow.");
++    const firstId = await first.getAttribute("data-block-id");
++    const secondId = await second.getAttribute("data-block-id");
++    if (!firstId || !secondId) throw new Error("Expected both selected paragraphs to have IDs");
++    await selectAcross(first, "ledger", second, "follows");
++    const action = page.locator(".dispatch-action-bar:visible").getByRole("button", { name: "Quote reply" });
++    await expect(action).toBeVisible();
++    if (info.project.name === "iphone") await action.tap();
++    else await action.click();
++    const form = page.locator("[data-margin-composer]");
++    const field = form.getByRole("textbox", { name: "Comment", exact: true });
++    const quote = `> **ledger** moves first.\n>\n> The mirror follows\n>\n> [Source document](dispatch://${PROJECT}/artifact/${artifact.slug}#b-${firstId})\n\n`;
++    await expectQuoted(field, quote);
++    await page.keyboard.insertText("Which should move next?");
++    const draft = `${quote}Which should move next?`;
++    await expect(field).toHaveValue(draft);
++
++    const inside = edit === "inside the selection";
++    const before = inside ? "The mirror follows tomorrow." : "The fuel gauge is green.";
++    const after = inside ? "The mirror waits tomorrow." : "The fuel gauge is amber.";
++    await editArtifact(artifact.id, { ops: [{ find: before, op: "replace", with: after }] });
++    const { markdown } = await getArtifactText(artifact.id);
++    expect(markdown).toContain(after);
++    expect(markdown).not.toContain(before);
++    expect(markdown).toContain("The **ledger** moves first.");
++    expect(markdown).toContain(inside ? "The fuel gauge is green." : "The mirror follows tomorrow.");
++    await expect(field).toHaveValue(draft);
++    const endpoint = `/api/v1/artifacts/${artifact.id}/comments`;
++    const post = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === endpoint);
++    await form.getByRole("button", { name: "Send", exact: true }).click();
++    const response = await post;
++    expect(response.request().postDataJSON().body).toBe(draft);
++    const stored = await response.json();
++    expect(response.status(), `${edit} returned ${JSON.stringify(stored)}`).toBe(inside ? 409 : 201);
++    const comments = await listArtifactComments(artifact.id);
++    if (inside) {
++      expect(stored.code).toBe("ANCHOR_ORPHANED");
++      expect(comments).toEqual([]);
++      await expect(field).toHaveValue(draft);
++    } else {
++      expect(stored).toMatchObject({ anchor: null, body: draft });
++      expect(comments).toEqual([expect.objectContaining({ id: stored.id, body: draft, anchor: null })]);
++      const link = page.getByRole("link", { name: "Source document", exact: true });
++      await expect(link).toHaveAttribute("href", `${path}#b-${firstId}`);
++      await link.click();
++      await expect(page).toHaveURL(`${path}#b-${firstId}`);
++      await expect(first).toHaveClass(/dispatch-mark-pulse/);
++      await expect(second).toHaveAttribute("data-block-id", secondId);
++    }
++  });
++}
++
++for (const adjacent of [false, true]) {
++  const title = adjacent ? "adjacent inline pictures and spaces" : "inline picture and spaces";
++  test(`W18 acceptance: ${title} keep their live anchor @phone`, async ({ page }, info) => {
++    await seedProject();
++    const image = "https://example.invalid/w18-quote-pin.png";
++    const pixel = Buffer.from(
++      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==",
++      "base64"
++    );
++    await page.route(image, (route) => route.fulfill({ body: pixel, contentType: "image/png" }));
++    const { artifact } = await createProjectDocument(PROJECT, {
++      content: `Before. Ledger\u00a0![source pin](${image})${adjacent ? `![second pin](${image})` : ""} **after** now.`,
++      name: "Inline quote.md",
++    });
++    const path = `/projects/${PROJECT}/documents/${artifact.slug}`;
++    await page.goto(path);
++    const paragraph = page.locator(".ProseMirror:visible p", { hasText: "Before." });
++    const captions = adjacent ? ["source pin", "second pin"] : ["source pin"];
++    for (const name of captions) {
++      const picture = paragraph.getByRole("img", { name, exact: true });
++      await expect(picture).toHaveAttribute("src", image);
++      await expect(picture).toHaveJSProperty("naturalWidth", 1);
++    }
++    await expect(paragraph).toHaveText(/Before\. Ledger\s+after now\./);
++    const block = await paragraph.getAttribute("data-block-id");
++    if (!block) throw new Error("Expected the images and both words in one source block");
++    await selectAcross(paragraph, "Ledger", paragraph.locator("strong"), "after");
++    const selected = await paragraph.evaluate((root) => {
++      const selection = document.getSelection();
++      if (selection?.rangeCount !== 1) return null;
++      const range = selection.getRangeAt(0);
++      return {
++        text: range.toString(),
++        captions: [...root.querySelectorAll("img")]
++          .filter((image) => range.intersectsNode(image))
++          .map((image) => image.alt),
++      };
++    });
++    expect(selected).toEqual({ text: "Ledger\u00a0 after", captions });
++    const action = page.locator(".dispatch-action-bar:visible").getByRole("button", { name: "Quote reply" });
++    await expect(action).toBeVisible();
++    if (info.project.name === "iphone") await action.tap();
++    else await action.click();
++    const form = page.locator("[data-margin-composer]");
++    const field = form.getByRole("textbox", { name: "Comment", exact: true });
++    const quote = `> Ledger ![source pin](${image})${adjacent ? `![second pin](${image})` : ""} **after**\n>\n> [Source document](dispatch://${PROJECT}/artifact/${artifact.slug}#b-${block})\n\n`;
++    await expectQuoted(field, quote);
++    await page.keyboard.insertText("Check the picture.");
++    const endpoint = `/api/v1/artifacts/${artifact.id}/comments`;
++    const post = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === endpoint);
++    await form.getByRole("button", { name: "Send", exact: true }).click();
++    const response = await post;
++    expect(response.request().postDataJSON()).toMatchObject({
++      body: `${quote}Check the picture.`,
++      anchor: {
++        artifact: artifact.id,
++        block_range: adjacent
++          ? { block_id: block, from: 8, to: 23, quote: "Ledger\u00a0   after" }
++          : { block_id: block, from: 8, to: 22, quote: "Ledger\u00a0  after" },
++      },
++    });
++    const stored = await response.json();
++    expect(response.status(), `Expected the selected inline images to anchor: ${JSON.stringify(stored)}`).toBe(201);
++    expect(stored).toMatchObject({ body: `${quote}Check the picture.`, anchor: { block_id: block } });
++    const link = page.getByRole("link", { name: "Source document", exact: true });
++    await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
++  });
++}
++
++test("W18 acceptance: clearing a read-only selection retires Quote reply @phone", async ({ page }, info) => {
++  await seedProject();
++  const { artifact } = await createProjectDocument(PROJECT, {
++    content: "The **ledger** waits for the *mirror*.",
++    name: "Read-only quotation.md",
++  });
++  const path = `/projects/${PROJECT}/documents/${artifact.slug}?version=1`;
++  await page.goto(path);
++  const versionView = page.getByTestId("version-view");
++  const editor = versionView.locator('.ProseMirror[contenteditable="false"]:visible');
++  const paragraph = editor.getByText("The ledger waits for the mirror.", { exact: true });
++  await expect(paragraph).toBeVisible();
++  const block = await paragraph.getAttribute("data-block-id");
++  if (!block) throw new Error("Expected a saved source block ID");
++  const toolbar = versionView.locator(".dispatch-action-bar");
++  const action = toolbar.getByRole("button", { name: "Quote reply" });
++  await selectWords(paragraph, "ledger");
++  await expect(toolbar).toBeVisible();
++  await expect(action).toBeVisible();
++  // Clear the DOM selection without a click or focus change that could hide the bar independently.
++  expect(await page.evaluate(() => {
++    const selection = document.getSelection();
++    if (!selection || selection.toString() !== "ledger") return false;
++    selection.removeAllRanges();
++    return selection.rangeCount === 0;
++  })).toBe(true);
++  await expectNoneThroughout("the editor toolbar after clearing the selection", () =>
++    versionView.locator(".dispatch-action-bar:visible").allTextContents()
++  );
++  await page.keyboard.press("q");
++  await expectNoneThroughout("a composer opened by the cleared selection", () =>
++    page.locator("[data-margin-composer]:visible").allTextContents()
++  );
++  await expect(page).toHaveURL(path);
++
++  await selectWords(paragraph, " ");
++  expect(await page.evaluate(() => document.getSelection()?.getRangeAt(0).toString())).toBe(" ");
++  await expectNoneThroughout("Quote reply over only space", () => action.allTextContents());
++  await selectWords(paragraph, "mirror");
++  await expect(toolbar).toBeVisible();
++  await expect(action).toBeVisible();
++  if (info.project.name === "iphone") await action.tap();
++  else await page.keyboard.press("q");
++  const field = page.locator("[data-margin-composer]").getByRole("textbox", { name: "Comment", exact: true });
++  await expectQuoted(field, `> *mirror*\n>\n> [Source document](dispatch://${PROJECT}/artifact/${artifact.slug}#b-${block}@v1)\n\n`);
++});

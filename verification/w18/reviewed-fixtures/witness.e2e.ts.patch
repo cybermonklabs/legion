@@ -1,0 +1,62 @@
+--- a/qualification/witness.e2e.ts
++++ b/qualification/witness.e2e.ts
+@@ -2478,8 +2478,9 @@
+     const second = page.locator(".ProseMirror:visible p",{hasText:"Discard this prefix."});
+     const selectedBlock = await second.getAttribute("data-block-id");
+     expect(selectedBlock).not.toBe(blockId);
++    const last = page.locator(".ProseMirror:visible p", { hasText: "The mirror follows" });
+     if (shape === "range") await chosenWords(page, second);
+-    else await selectAcross(second,"ledger", page.locator(".ProseMirror:visible p", {hasText:"The mirror follows"}),"follows");
++    else await selectAcross(second, "ledger", last, "follows");
+     const selected = await page.evaluate(() => document.getSelection()?.toString());
+     expect(selected).toContain("ledger");
+     await page.locator(".dispatch-action-bar:visible").getByRole("button",{name:"Quote reply"}).click();
+@@ -2500,7 +2501,16 @@
+       expect(sent.anchor.block_range).toMatchObject({block_id:selectedBlock,quote:selected});
+       expect(after.anchor).toMatchObject({block_id:selectedBlock,quote:selected});
+     } else {
+-      expect(sent.anchor.source_snapshot.length).toBeGreaterThan(0);
++      const lastBlock = await last.getAttribute("data-block-id");
++      expect(lastBlock).toBeTruthy();
++      expect(sent.anchor).toEqual({
++        artifact: artifact.id,
++        source_range: {
++          start: { block_id: selectedBlock, offset: "Discard this prefix. Run __tests__ before ".length },
++          end: { block_id: lastBlock, offset: "The mirror follows".length },
++          sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
++        },
++      });
+       expect(after.anchor).toBeNull();
+     }
+     await expect(filter).toHaveCount(0);
+@@ -2516,8 +2526,9 @@
+     const first=page.locator(".ProseMirror p",{hasText:"The ledger moves first."});
+     const block=await first.getAttribute("data-block-id");
+     if(!block) throw new Error("Missing source block");
++    const last = page.locator(".ProseMirror p", { hasText: "The mirror follows tomorrow." });
+     if(variant === "range") await selectWords(first,"ledger");
+-    else await selectAcross(first,"ledger",page.locator(".ProseMirror p",{hasText:"The mirror follows tomorrow."}),"follows");
++    else await selectAcross(first, "ledger", last, "follows");
+     await page.locator(".dispatch-action-bar:visible").getByRole("button",{name:"Quote reply"}).click();
+     const form=page.locator("[data-margin-composer]");
+     const field=form.getByRole("textbox",{name:"Comment",exact:true});
+@@ -2535,7 +2546,18 @@
+     expect((await response.json()).code).toBe("ANCHOR_ORPHANED");
+     const anchor=response.request().postDataJSON().anchor;
+     if(variant==="range") expect(anchor.block_range).toMatchObject({block_id:block,quote:"ledger"});
+-    else expect(anchor.source_snapshot.length).toBeGreaterThan(0);
++    else {
++      const lastBlock = await last.getAttribute("data-block-id");
++      expect(lastBlock).toBeTruthy();
++      expect(anchor).toEqual({
++        artifact: artifact.id,
++        source_range: {
++          start: { block_id: block, offset: "The ".length },
++          end: { block_id: lastBlock, offset: "The mirror follows".length },
++          sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
++        },
++      });
++    }
+     const key=attempts[0];
+     expect(key).toBeTruthy();
+     await expect(field).toHaveValue(typed);

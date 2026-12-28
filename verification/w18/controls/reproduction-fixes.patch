@@ -1,0 +1,676 @@
+diff --git a/packages/dispatch/e2e/ask-card-quote.e2e.ts b/packages/dispatch/e2e/ask-card-quote.e2e.ts
+index 9841c4d16e66..0882204eeb1c 100644
+--- a/packages/dispatch/e2e/ask-card-quote.e2e.ts
++++ b/packages/dispatch/e2e/ask-card-quote.e2e.ts
+@@ -1387,7 +1387,8 @@ test("a live project quote keeps selected words across paragraphs and links to t
+ }, testInfo) => {
+   await seedProject();
+   const { artifact } = await createProjectDocument(PROJECT, {
+-    content: "The **ledger** moves first.\n\nThe *mirror* follows it tomorrow.",
++    content:
++      "The **ledger** moves first.\n\nThe *mirror* follows it tomorrow.\n\nThe forecast is sunny.",
+     name: "Order.md",
+   });
+   const path = `/projects/${PROJECT}/documents/${artifact.slug}`;
+@@ -1411,6 +1412,13 @@ test("a live project quote keeps selected words across paragraphs and links to t
+   const quote = `> **ledger** moves first.\n>\n> The *mirror* follows\n>\n> [Source document](${reference})\n\n`;
+   await expectQuoted(field, quote);
+   await page.keyboard.insertText("What determines the order?");
++  await test.step("an edit outside the selected paragraphs leaves the pending quote valid", async () => {
++    await editArtifact(artifact.id, {
++      ops: [{ find: "The forecast is sunny.", op: "replace", with: "The forecast is cloudy." }],
++    });
++    await expect(page.locator(".ProseMirror p", { hasText: "The forecast is cloudy." })).toBeVisible();
++    await expect(field).toHaveValue(`${quote}What determines the order?`);
++  });
+   const sent = page.waitForResponse(
+     (response) =>
+       response.request().method() === "POST" &&
+diff --git a/packages/dispatch/web/src/__tests__/document-runtime.ts b/packages/dispatch/web/src/__tests__/document-runtime.ts
+index 41eb0f5ab578..861a0f8b9712 100644
+--- a/packages/dispatch/web/src/__tests__/document-runtime.ts
++++ b/packages/dispatch/web/src/__tests__/document-runtime.ts
+@@ -184,13 +184,21 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
+       root.setAttribute("elementtiming", options.firstTextTiming);
+       options.onFirstText?.((root.textContent ?? "").trim() !== "");
+     }
+-    const handle = {
++    const fake = {
+       applyRemoteMarks(metadata: Record<string, StoredMark>) {
+         editor.remoteMarks.push(metadata);
+       },
+       blockIdAtSelection() {
+         return editor.selectedBlock;
+       },
++      quoteSourceSnapshot(): string | undefined {
++        if (editor.destroyed) return undefined;
++        let bytes = "";
++        for (const byte of Y.encodeSnapshot(Y.snapshot(options.ydoc))) {
++          bytes += String.fromCharCode(byte);
++        }
++        return btoa(bytes);
++      },
+       commentOnSelection() {
+         editor.commented += 1;
+         return true;
+@@ -292,7 +300,8 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
+           },
+         },
+       },
+-    } as unknown as EditorHandle;
++    } satisfies Pick<EditorHandle, "quoteSourceSnapshot"> & Record<string, unknown>;
++    const handle = fake as unknown as EditorHandle;
+     installTypedBlocks(
+       handle.view,
+       options.blockSchema,
+diff --git a/packages/dispatch/web/src/features/doc/document-quote.ts b/packages/dispatch/web/src/features/doc/document-quote.ts
+index c70a9017eec7..6d9948b14acd 100644
+--- a/packages/dispatch/web/src/features/doc/document-quote.ts
++++ b/packages/dispatch/web/src/features/doc/document-quote.ts
+@@ -40,17 +40,26 @@ export function useDocumentQuoteReply(
+     const route = documentRoute(artifact, version);
+     refuse(undefined);
+     const key = artifact.issue_key;
+-    const range =
++    const liveSelection =
+       route.kind === "document" && version === undefined
+-        ? blockQuoteRange(
+-            view.state.doc,
+-            view.posAtDOM(selection.startContainer, selection.startOffset),
+-            view.posAtDOM(selection.endContainer, selection.endOffset),
+-            firstContentNode === undefined || lastContentNode === undefined
+-              ? undefined
+-              : { from: view.posAtDOM(firstContentNode, 0), to: view.posAtDOM(lastContentNode, 0) }
+-          )
++        ? {
++            from: view.posAtDOM(selection.startContainer, selection.startOffset),
++            to: view.posAtDOM(selection.endContainer, selection.endOffset),
++            content:
++              firstContentNode === undefined || lastContentNode === undefined
++                ? undefined
++                : { from: view.posAtDOM(firstContentNode, 0), to: view.posAtDOM(lastContentNode, 0) },
++          }
+         : undefined;
++    const range =
++      liveSelection === undefined
++        ? undefined
++        : blockQuoteRange(
++            view.state.doc,
++            liveSelection.from,
++            liveSelection.to,
++            liveSelection.content
++          );
+     const start = firstContentNode ?? selection.startContainer;
+     const element = start instanceof Element ? start : start.parentElement;
+     const host = element?.closest(`[data-proof-block-type]${BLOCK_ID_SELECTOR}`);
+@@ -66,9 +75,16 @@ export function useDocumentQuoteReply(
+       void navigate(buildIssuePath({ key, kind: "conversation" }));
+     } else if (route.kind === "document") {
+       let sourceSnapshot: { snapshot: string; quote: string } | undefined;
+-      if (range === undefined && version === undefined) {
++      if (range === undefined && liveSelection !== undefined) {
+         const editor = current.current.liveEditor?.current;
+-        const snapshot = editor?.view === view ? editor.quoteSourceSnapshot() : undefined;
++        const snapshot =
++          editor?.view === view
++            ? editor.quoteSourceSnapshot(
++                liveSelection.from,
++                liveSelection.to,
++                liveSelection.content
++              )
++            : undefined;
+         if (snapshot === undefined) {
+           refuse("Wait for the live document to load, then select the text again to quote it.");
+           return;
+diff --git a/packages/dispatch/web/src/features/threads/selection-markdown.test.ts b/packages/dispatch/web/src/features/threads/selection-markdown.test.ts
+index 485b0a93294e..9a22393f6291 100644
+--- a/packages/dispatch/web/src/features/threads/selection-markdown.test.ts
++++ b/packages/dispatch/web/src/features/threads/selection-markdown.test.ts
+@@ -59,7 +59,9 @@ test("the first source belongs to the first block that contributes quoted Markdo
+   expect(read.firstContentNode?.parentElement?.closest("[data-block-id]")).toBe(
+     root.querySelector('[data-block-id="first"]')
+   );
+-  expect(read.lastContentNode?.parentElement).toBe(root.querySelector('[data-block-id="last"]'));
++  expect(read.lastContentNode?.parentElement).toBe(
++    root.querySelector<HTMLParagraphElement>('p[data-block-id="last"]')
++  );
+ });
+ 
+ test("each paragraph is a block of its own, its line breaks and runs of space one space", () => {
+diff --git a/packages/envoy/internal/dispatch/docs/marks.go b/packages/envoy/internal/dispatch/docs/marks.go
+index f1e71188071f..90223f5a7cb8 100644
+--- a/packages/envoy/internal/dispatch/docs/marks.go
++++ b/packages/envoy/internal/dispatch/docs/marks.go
+@@ -1,11 +1,13 @@
+ package docs
+ 
+ import (
++	"bytes"
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"time"
++	"unicode/utf8"
+ 
+ 	"github.com/jackc/pgx/v5"
+ 	"github.com/reearth/ygo/crdt"
+@@ -75,13 +77,24 @@ func (m MarkSpec) pmMark() pmdoc.Mark {
+ 	return pmdoc.Mark{Type: string(m.Kind), Attrs: pmdoc.MarkAttrs{Core: core}}
+ }
+ 
++// A Yjs snapshot is a stream of varints. Its decoder accepts a suffix, but no varint can contain ten continuation bytes.
++const quoteParagraphSnapshotSeparator = "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"
++
+ func (s *Service) VerifyQuoteSnapshot(ctx context.Context, artifactID string, encoded []byte) error {
+ 	ctx = commentMarkOperation(ctx)
+ 	stale := fmt.Errorf("%w: the document changed. Select the text again to quote it", ErrAnchorOrphaned)
+-	expected, err := crdt.DecodeSnapshot(encoded)
++	legacy, metadata, hasSelection := bytes.Cut(encoded, []byte(quoteParagraphSnapshotSeparator))
++	expected, err := crdt.DecodeSnapshot(legacy)
+ 	if err != nil {
+ 		return stale
+ 	}
++	var selection struct {
++		Version int `json:"version"`
++		pmdoc.QuoteParagraphSelection
++	}
++	if hasSelection && (!utf8.Valid(metadata) || json.Unmarshal(metadata, &selection) != nil || selection.Version != 1) {
++		return stale
++	}
+ 	if err := s.JoinWrite(ctx, artifactID); err != nil {
+ 		return err
+ 	}
+@@ -89,6 +102,16 @@ func (s *Service) VerifyQuoteSnapshot(ctx context.Context, artifactID string, en
+ 	if err != nil {
+ 		return err
+ 	}
++	if hasSelection {
++		current, err := s.readForkTree(doc)
++		if err != nil {
++			return err
++		}
++		if err := current.VerifyQuoteParagraphs(selection.QuoteParagraphSelection); err != nil {
++			return stale
++		}
++		return nil
++	}
+ 	if !crdt.EqualSnapshots(expected, crdt.CaptureSnapshot(doc)) {
+ 		return stale
+ 	}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/find.go b/packages/envoy/internal/dispatch/pmdoc/find.go
+index d4ac25b8b1b9..181915c1ad1a 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/find.go
++++ b/packages/envoy/internal/dispatch/pmdoc/find.go
+@@ -138,17 +138,31 @@ func (d ValidDocument) BlockQuoteRange(id string, from, to int, quote string) (R
+ 		block, bounds = node, Range{From: pos, To: end}
+ 		return true
+ 	})
+-	if block == nil || duplicate || !isTextblock(block.Type) || from < 0 || to <= from || to > bounds.To-bounds.From-2 || quote == "" {
++	if block == nil || duplicate || !isTextblock(block.Type) || from < 0 || to <= from || to > bounds.To-bounds.From-2 || strings.TrimSpace(quote) == "" {
+ 		return Range{}, ErrTargetNotFound
+ 	}
+-	local := Range{From: 1 + from, To: 1 + to}
+-	text := buildFlattenedText(&Node{Type: "doc", Children: []*Node{block}}, false)
+-	for _, match := range exactQuoteMatches(text, quote) {
+-		if match.Range == local {
+-			return Range{From: bounds.From + local.From, To: bounds.From + local.To}, nil
++	selected, err := quoteTextBetween(block, from, to)
++	if err != nil || selected != quote {
++		return Range{}, ErrTargetNotFound
++	}
++	return Range{From: bounds.From + 1 + from, To: bounds.From + 1 + to}, nil
++}
++
++func quoteTextBetween(block *Node, from, to int) (string, error) {
++	children, err := inlineRange(block, 0, from+1, to+1)
++	if err != nil {
++		return "", err
++	}
++	// The editor's textBetween supplies one space for each inline leaf at these offsets.
++	var out strings.Builder
++	for _, child := range children {
++		if child.Type == "text" {
++			out.WriteString(nulAsReplacement(child.Text))
++		} else {
++			out.WriteByte(' ')
+ 		}
+ 	}
+-	return Range{}, ErrTargetNotFound
++	return out.String(), nil
+ }
+ 
+ type QuoteFinder struct {
+diff --git a/packages/envoy/internal/dispatch/pmdoc/find_test.go b/packages/envoy/internal/dispatch/pmdoc/find_test.go
+index 8c563673cd83..142a87f1b552 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/find_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/find_test.go
+@@ -70,6 +70,40 @@ func TestBlockQuoteRangeUsesTheBlockAndUTF16Offsets(t *testing.T) {
+ 	}
+ }
+ 
++func TestBlockQuoteRangeKeepsInlineObjectsAndSpaces(t *testing.T) {
++	t.Parallel()
++	doc := &Node{Type: "doc", Children: []*Node{{
++		Type:  "paragraph",
++		Attrs: Attrs{BlockID: Some("source")},
++		Children: []*Node{
++			{Type: "text", Text: "one"},
++			{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
++			{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("beacon.png")}}},
++			{Type: "text", Text: "two  end"},
++		},
++	}}}
++	valid, err := ValidateDocument(doc, "test block quote")
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, row := range []struct {
++		quote    string
++		from, to int
++		want     Range
++	}{
++		{quote: "  two", from: 3, to: 8, want: Range{From: 4, To: 9}},
++		{quote: "one  ", from: 0, to: 5, want: Range{From: 1, To: 6}},
++		{quote: "two  end", from: 5, to: 13, want: Range{From: 6, To: 14}},
++	} {
++		if got, err := valid.BlockQuoteRange("source", row.from, row.to, row.quote); err != nil || got != row.want {
++			t.Errorf("range for %q = %v, %v; want %v", row.quote, got, err, row.want)
++		}
++	}
++	if _, err := valid.BlockQuoteRange("source", 0, 8, "one two"); !errors.Is(err, ErrTargetNotFound) {
++		t.Fatalf("a quote which collapses two inline objects returned %v", err)
++	}
++}
++
+ func TestFindQuoteStripsInlineMarkdownFromQuote(t *testing.T) {
+ 	t.Parallel()
+ 	tests := []struct {
+diff --git a/packages/envoy/internal/dispatch/pmdoc/multiblock.go b/packages/envoy/internal/dispatch/pmdoc/multiblock.go
+index 8b2631aca3fd..2b1b8489fed1 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/multiblock.go
++++ b/packages/envoy/internal/dispatch/pmdoc/multiblock.go
+@@ -1,5 +1,10 @@
+ package pmdoc
+ 
++import (
++	"slices"
++	"strings"
++)
++
+ const maxMultiblockUnits = 240
+ 
+ func MultiblockRange(doc *Node, r Range) (Range, bool) {
+@@ -22,3 +27,135 @@ func MultiblockRange(doc *Node, r Range) (Range, bool) {
+ 	}
+ 	return Range{From: blocks[0].From, To: blocks[1].To}, true
+ }
++
++type QuoteParagraphSelection struct {
++	Blockquotes []string              `json:"blockquotes"`
++	Paragraphs  []QuoteParagraphRange `json:"paragraphs"`
++}
++
++type QuoteParagraphRange struct {
++	BlockID string              `json:"block_id"`
++	From    *int                `json:"from"`
++	To      *int                `json:"to"`
++	Runs    []quoteParagraphRun `json:"runs"`
++}
++
++type quoteParagraphRun struct {
++	Text  string `json:"text"`
++	Marks string `json:"marks"`
++	Href  string `json:"href"`
++	Title string `json:"title"`
++}
++
++func (d ValidDocument) VerifyQuoteParagraphs(selection QuoteParagraphSelection) error {
++	if d.doc == nil {
++		return wantsDocument("VerifyQuoteParagraphs")
++	}
++	if selection.Blockquotes == nil || len(selection.Paragraphs) < 2 {
++		return ErrTargetNotFound
++	}
++	ids := make(map[string]int, len(selection.Blockquotes)+len(selection.Paragraphs))
++	parent := d.doc
++	for _, id := range selection.Blockquotes {
++		index := quoteChildIndex(parent, id)
++		if index < 0 || parent.Children[index].Type != "blockquote" {
++			return ErrTargetNotFound
++		}
++		parent = parent.Children[index]
++		ids[id] = 0
++	}
++	start := quoteChildIndex(parent, selection.Paragraphs[0].BlockID)
++	if start < 0 || len(selection.Paragraphs) > len(parent.Children)-start {
++		return ErrTargetNotFound
++	}
++	last := len(selection.Paragraphs) - 1
++	for index, expected := range selection.Paragraphs {
++		block := parent.Children[start+index]
++		if block.Type != "paragraph" || block.ID() != expected.BlockID ||
++			expected.From == nil || expected.To == nil || expected.Runs == nil {
++			return ErrTargetNotFound
++		}
++		from, to := *expected.From, *expected.To
++		size := nodeSize(block) - 2
++		if from < 0 || to < from || to > size ||
++			(index != 0 && from != 0) || (index != last && to != size) ||
++			(from == to && (index == 0 || index == last)) {
++			return ErrTargetNotFound
++		}
++		runs, err := quoteParagraphRuns(block, from, to)
++		if err != nil || !slices.Equal(runs, expected.Runs) {
++			return ErrTargetNotFound
++		}
++		ids[expected.BlockID] = 0
++	}
++	if len(ids) != len(selection.Blockquotes)+len(selection.Paragraphs) {
++		return ErrTargetNotFound
++	}
++	walkBlockIDs(d.doc, func(id string) bool {
++		if count, selected := ids[id]; selected {
++			ids[id] = count + 1
++		}
++		return true
++	})
++	for _, count := range ids {
++		if count != 1 {
++			return ErrTargetNotFound
++		}
++	}
++	return nil
++}
++
++func quoteChildIndex(parent *Node, id string) int {
++	if id == "" {
++		return -1
++	}
++	return slices.IndexFunc(parent.Children, func(child *Node) bool { return child.ID() == id })
++}
++
++func quoteParagraphRuns(block *Node, from, to int) ([]quoteParagraphRun, error) {
++	children, err := inlineRange(block, 0, from+1, to+1)
++	if err != nil {
++		return nil, err
++	}
++	var runs []quoteParagraphRun
++	var current quoteParagraphRun
++	var text strings.Builder
++	flush := func() {
++		if text.Len() > 0 {
++			current.Text = text.String()
++			runs = append(runs, current)
++			text.Reset()
++		}
++	}
++	for _, child := range children {
++		if child.Type != "text" {
++			return nil, ErrTargetNotFound
++		}
++		var names []string
++		for _, mark := range child.Marks {
++			if renderedMarkTypes[mark.Type] {
++				names = append(names, mark.Type)
++				continue
++			}
++			switch mark.Type {
++			case "dispatchAsk", "proofApproved", "proofAuthored", "proofComment", "proofFlagged", "proofSuggestion":
++			default:
++				return nil, ErrTargetNotFound
++			}
++		}
++		slices.Sort(names)
++		link := linkOf(child.Marks)
++		run := quoteParagraphRun{
++			Marks: strings.Join(names, " "),
++			Href:  link.href,
++			Title: link.title,
++		}
++		if current != run {
++			flush()
++			current = run
++		}
++		text.WriteString(nulAsReplacement(child.Text))
++	}
++	flush()
++	return runs, nil
++}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/multiblock_test.go b/packages/envoy/internal/dispatch/pmdoc/multiblock_test.go
+index f4ebd1efe066..0bebdbc86467 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/multiblock_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/multiblock_test.go
+@@ -1,6 +1,7 @@
+ package pmdoc
+ 
+ import (
++	"errors"
+ 	"strings"
+ 	"testing"
+ )
+@@ -40,3 +41,49 @@ func TestMultiblockRangeIsTheTextblocksTheEditorReads(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestVerifyQuoteParagraphsChecksFormattingAndIgnoresCommentMarks(t *testing.T) {
++	t.Parallel()
++	selection := QuoteParagraphSelection{
++		Blockquotes: []string{},
++		Paragraphs: []QuoteParagraphRange{
++			{BlockID: "first", From: new(3), To: new(9), Runs: []quoteParagraphRun{{Text: "ledger", Marks: "strong"}}},
++			{BlockID: "empty", From: new(0), To: new(0), Runs: []quoteParagraphRun{}},
++			{BlockID: "last", From: new(0), To: new(6), Runs: []quoteParagraphRun{{Text: "mirror"}}},
++		},
++	}
++	strong := Mark{Type: "strong"}
++	comment := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("comment"), By: Some("human:alice")}}}
++	for _, test := range []struct {
++		name string
++		runs []*Node
++		want error
++	}{
++		{
++			name: "emphasis replaces bold on the same words",
++			runs: []*Node{{Type: "text", Text: "ledger", Marks: []Mark{{Type: "emphasis"}}}},
++			want: ErrTargetNotFound,
++		},
++		{
++			name: "comment splits bold text without changing its formatting",
++			runs: []*Node{
++				{Type: "text", Text: "led", Marks: []Mark{strong, comment}},
++				{Type: "text", Text: "ger", Marks: []Mark{strong}},
++			},
++		},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			doc, err := ValidateDocument(&Node{Type: "doc", Children: []*Node{
++				{Type: "paragraph", Attrs: Attrs{BlockID: Some("first")}, Children: append([]*Node{{Type: "text", Text: "📒 "}}, test.runs...)},
++				{Type: "paragraph", Attrs: Attrs{BlockID: Some("empty")}},
++				{Type: "paragraph", Attrs: Attrs{BlockID: Some("last")}, Children: []*Node{{Type: "text", Text: "mirror follows"}}},
++			}}, "verify quote paragraphs")
++			if err != nil {
++				t.Fatal(err)
++			}
++			if err := doc.VerifyQuoteParagraphs(selection); !errors.Is(err, test.want) {
++				t.Fatalf("VerifyQuoteParagraphs: got %v, want %v", err, test.want)
++			}
++		})
++	}
++}
+diff --git a/packages/proof-editor/src/dispatch-action-bar.ts b/packages/proof-editor/src/dispatch-action-bar.ts
+index 6e25ff0539d7..36c04e23c6d2 100644
+--- a/packages/proof-editor/src/dispatch-action-bar.ts
++++ b/packages/proof-editor/src/dispatch-action-bar.ts
+@@ -245,7 +245,12 @@ class ActionBarController {
+   update(view: EditorView): void {
+     this.view = view;
+     const access = accessOf(view);
+-    const range = getSelectionRange(view);
++    const range =
++      this.quoteButton !== undefined &&
++      !view.editable &&
++      (view.dom.ownerDocument.getSelection()?.isCollapsed ?? true)
++        ? null
++        : getSelectionRange(view);
+     const quote = this.quoteButton === undefined ? undefined : documentQuoteRange(view.dom);
+     const offersMarks = range !== null && offersActions(view, range, this.defines);
+     for (const button of this.editButtons) button.hidden = !offersMarks || access !== "edit";
+diff --git a/packages/proof-editor/src/lib.ts b/packages/proof-editor/src/lib.ts
+index 59d171b19c21..86d159ace41b 100644
+--- a/packages/proof-editor/src/lib.ts
++++ b/packages/proof-editor/src/lib.ts
+@@ -360,11 +360,130 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+   removePendingPicture(address: string): RetryPlace | undefined;
+   insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
+   blockIdAtSelection(): string | null;
+-  quoteSourceSnapshot(): string | undefined;
++  quoteSourceSnapshot(
++    from: number,
++    to: number,
++    selectedContent?: { from: number; to: number }
++  ): string | undefined;
+   reveal(): void;
+   destroy(): Promise<void>;
+ }
+ 
++const quoteParagraphSnapshotSeparator = "\xff".repeat(10);
++const quoteMarkKinds: Record<string, "formatting" | "record"> = {
++  dispatchAsk: "record",
++  emphasis: "formatting",
++  inlineCode: "formatting",
++  link: "formatting",
++  proofApproved: "record",
++  proofAuthored: "record",
++  proofComment: "record",
++  proofFlagged: "record",
++  proofSuggestion: "record",
++  strike_through: "formatting",
++  strong: "formatting",
++};
++
++interface QuoteParagraphRun {
++  text: string;
++  marks: string;
++  href: string;
++  title: string;
++}
++
++function quoteParagraphRuns(
++  block: ProseMirrorNode,
++  from: number,
++  to: number
++): QuoteParagraphRun[] | undefined {
++  const runs: QuoteParagraphRun[] = [];
++  const content = block.content.cut(from, to);
++  for (let index = 0; index < content.childCount; index++) {
++    const node = content.child(index);
++    if (node.text === undefined) return undefined;
++    const marks: string[] = [];
++    for (const { type } of node.marks) {
++      switch (quoteMarkKinds[type.name]) {
++        case "formatting":
++          marks.push(type.name);
++          break;
++        case "record":
++          break;
++        default:
++          return undefined;
++      }
++    }
++    const link = node.marks.find((mark) => mark.type.name === "link");
++    const run = {
++      text: node.text.replaceAll("\u0000", "\uFFFD"),
++      marks: marks.sort().join(" "),
++      href: typeof link?.attrs.href === "string" ? link.attrs.href : "",
++      title: typeof link?.attrs.title === "string" ? link.attrs.title : "",
++    };
++    const previous = runs.at(-1);
++    if (
++      previous !== undefined &&
++      previous.marks === run.marks &&
++      previous.href === run.href &&
++      previous.title === run.title
++    ) {
++      previous.text += run.text;
++    } else {
++      runs.push(run);
++    }
++  }
++  return runs;
++}
++
++function quoteParagraphSelection(
++  doc: ProseMirrorNode,
++  from: number,
++  to: number,
++  selectedContent?: { from: number; to: number }
++) {
++  const first = doc.resolve(selectedContent?.from ?? from);
++  const last = doc.resolve(selectedContent?.to ?? to);
++  const depth = first.depth;
++  if (
++    depth === 0 ||
++    last.depth !== depth ||
++    first.parent.type.name !== "paragraph" ||
++    last.parent.type.name !== "paragraph" ||
++    first.start(depth - 1) !== last.start(depth - 1) ||
++    from < first.before() ||
++    from >= first.end() ||
++    to <= last.start() ||
++    to > last.after()
++  ) {
++    return undefined;
++  }
++  const parent = first.node(depth - 1);
++  const start = first.index(depth - 1);
++  const end = last.index(depth - 1);
++  if (start >= end) return undefined;
++
++  const blockquotes: string[] = [];
++  for (let level = 1; level < depth; level++) {
++    const block = first.node(level);
++    const id = blockIdOf(block);
++    if (block.type.name !== "blockquote" || id === null) return undefined;
++    blockquotes.push(id);
++  }
++  const paragraphs = [];
++  for (let index = start; index <= end; index++) {
++    const block = parent.child(index);
++    const id = blockIdOf(block);
++    if (block.type.name !== "paragraph" || id === null) return undefined;
++    const startOffset = index === start ? Math.max(0, from - first.start()) : 0;
++    const endOffset =
++      index === end ? Math.min(to - last.start(), block.content.size) : block.content.size;
++    const runs = quoteParagraphRuns(block, startOffset, endOffset);
++    if (runs === undefined) return undefined;
++    paragraphs.push({ block_id: id, from: startOffset, to: endOffset, runs });
++  }
++  return { version: 1, blockquotes, paragraphs };
++}
++
+ function installCollabCursorsWhenReady(
+   view: EditorView,
+   ctx: Ctx,
+@@ -846,12 +965,19 @@ async function theConstruction(
+       }
+       return null;
+     },
+-    quoteSourceSnapshot() {
++    quoteSourceSnapshot(from, to, selectedContent) {
+       const sync: { doc: Y.Doc; snapshot?: unknown; prevSnapshot?: unknown } | undefined =
+         ySyncPluginKey.getState(view.state);
+       if (sync === undefined || sync.snapshot != null || sync.prevSnapshot != null) return undefined;
+       let bytes = "";
+       for (const byte of Y.encodeSnapshot(Y.snapshot(sync.doc))) bytes += String.fromCharCode(byte);
++      const selected = quoteParagraphSelection(view.state.doc, from, to, selectedContent);
++      if (selected !== undefined) {
++        bytes += quoteParagraphSnapshotSeparator;
++        for (const byte of new TextEncoder().encode(JSON.stringify(selected))) {
++          bytes += String.fromCharCode(byte);
++        }
++      }
+       return btoa(bytes);
+     },
+     reveal(): void {

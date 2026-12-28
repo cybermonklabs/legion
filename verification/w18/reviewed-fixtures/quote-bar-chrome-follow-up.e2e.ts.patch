@@ -1,0 +1,11 @@
+--- a/qualification/quote-bar-chrome-follow-up.e2e.ts
++++ b/qualification/quote-bar-chrome-follow-up.e2e.ts
+@@ -52,7 +52,7 @@
+       const block = await paragraph.getAttribute("data-block-id");
+       if (block === null) throw new Error("Expected a live block ID");
+       if (info.project.name === "iphone") await quote.tap();
+-      else await page.keyboard.press("q");
++      else await quote.click();
+       await expect(field).toBeFocused();
+       await expect(field).toHaveValue(
+         `> **ledger**\n>\n> [Source document](dispatch://${PROJECT}/artifact/${artifact.slug}#b-${block})\n\n`
