@@ -1,0 +1,65 @@
+head 0e6e36cc08ebeb70a136878ae51e8ad64d550f59 base 96ad632bf337d8357111bf8097e7d19576568032 merge-base 96ad632bf337d8357111bf8097e7d19576568032
+== pool_cut.go: 0 asof/tokens.go: 0
+== store search
+exit 1
+== the same search at the base (control)
+18
+== type scanner
+exit 1
+57:// release; pgmigrate.LeavesReadOnly gives the reason of each refusal above. Keywords are
+59:// lexer, scan.l (pgmigrate.Tokens), with standard_conforming_strings on, the default: a string
+65:	r := reader{sql: sql, tokens: pgmigrate.Tokens(sql)}
+74:	if first.Kind == pgmigrate.TokenEnd {
+80:	if !head.with && head.main.Kind == pgmigrate.TokenWord && passes(sql[head.main.Start:head.main.End]) {
+81:		if reason := pgmigrate.LeavesReadOnly(sql[head.main.Start:]); reason != "" {
+111:func refuse(sql string, first pgmigrate.Token, reason string) *RefusedError {
+127:	main      pgmigrate.Token
+133:	case pgmigrate.TokenOpen:
+135:	case pgmigrate.TokenWord:
+144:	if h.main.Kind != pgmigrate.TokenEnd {
+155:	tokens pgmigrate.TokenReader
+159:func (r *reader) next() pgmigrate.Token {
+163:	case pgmigrate.TokenWord:
+165:	case pgmigrate.TokenQuoted:
+174:func (r *reader) head(first pgmigrate.Token) statementHead {
+185:		if t.Kind != pgmigrate.TokenWord && t.Kind != pgmigrate.TokenQuoted {
+190:		if t.Kind == pgmigrate.TokenOpen {
+205:		if t.Kind != pgmigrate.TokenOpen {
+213:		if member.main.Kind == pgmigrate.TokenWord && head.write == "" {
+221:		if member.main.Kind != pgmigrate.TokenClose || member.main.Depth != t.Depth {
+238:				for t.Kind != pgmigrate.TokenEnd && !r.isWord(t, "using") {
+245:		if t.Kind != pgmigrate.TokenComma {
+255:	for r.next().Kind == pgmigrate.TokenComma {
+263:		if t.Kind == pgmigrate.TokenEnd || (t.Kind == pgmigrate.TokenClose && t.Depth == depth) {
+270:	for t := r.next(); t.Kind != pgmigrate.TokenEnd; t = r.next() {
+271:		if t.Kind != pgmigrate.TokenSemicolon {
+275:		for t.Kind == pgmigrate.TokenSemicolon {
+278:		if t.Kind != pgmigrate.TokenEnd {
+286:func (r *reader) isWord(t pgmigrate.Token, keyword string) bool {
+287:	return t.Kind == pgmigrate.TokenWord && strings.EqualFold(r.sql[t.Start:t.End], keyword)
+== renames
+R053	packages/envoy/internal/dispatch/store/pool_cut.go	packages/envoy/internal/dispatch/asof/decorator.go
+(end)
+== migrations
+(end)
+== typed history
+(end)
+== ARCHITECTURE.md
+0
+(end of three paths)
+== histor in documents
+(end)
+== notes
+(end)
+== PurposePool
+exit 1
+== the same at 1d21dcb5 (control)
+193
+== documents this change touches
+ .../docs/dispatch/server/reads-at-a-past-time.md   | 15 +++--
+ .../INFRA-7377-Changed-20261226-qualification.yaml |  7 +++
+ .../INFRA-7377-Changed-20261204-074026.yaml        | 22 ++++++++
+ packages/envoy/internal/dispatch/asof/README.md    | 31 +++++++++++
+ packages/envoy/internal/dispatch/store/README.md   | 24 +++++---
+ packages/envoy/internal/pgmigrate/README.md        | 64 ++++++++++++++++++++++
+ 6 files changed, 149 insertions(+), 14 deletions(-)
