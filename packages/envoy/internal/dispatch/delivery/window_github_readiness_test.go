@@ -485,7 +485,7 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "UNKNOWN", ReadAt: started,
+	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "UNKNOWN", MergeabilityPending: true, ReadAt: started,
 		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"ci-ok"},
 			Checks: mergewindow.BranchRules{CheckApps: map[string][]int64{"ci-ok": {15368}}}},
 		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "h2", Contexts: []mergewindow.GitHubCheckEvidence{
@@ -613,7 +613,7 @@ func raceChecksEventWithSweepCommit(t *testing.T, ctx context.Context, pool *sto
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "UNKNOWN", ReadAt: started,
+	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "UNKNOWN", MergeabilityPending: true, ReadAt: started,
 		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"ci-ok"},
 			Checks: mergewindow.BranchRules{CheckApps: map[string][]int64{"ci-ok": {15368}}}},
 		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "h2", Contexts: []mergewindow.GitHubCheckEvidence{
@@ -779,8 +779,9 @@ func TestGitHubReadinessRejectsAnInFlightAnswerAndRepairsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := windowReadinessRepo{windowRepo: repo, trunk: "main"}
-	if err := r.storeReadinessSubjects(ctx, scope, []windowReadinessSubject{{pull: old, started: started}}, &windowPassCost{}); err != nil {
-		t.Fatalf("a durable invalidation did not cover the subject: %v", err)
+	uncovered, err := r.storeReadinessSubjects(ctx, scope, []windowReadinessSubject{{pull: old, started: started}}, &windowPassCost{})
+	if err != nil || len(uncovered) != 0 {
+		t.Fatalf("a durable invalidation did not cover the subject: %v, %v", uncovered, err)
 	}
 	if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
 		t.Fatalf("late read restored the old review: %v", got)

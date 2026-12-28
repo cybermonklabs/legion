@@ -122,8 +122,10 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 			}
 			rollupReads.Add(int32(n))
 			clock.Advance(time.Duration(n) * 110 * time.Millisecond)
-		case strings.Contains(query, "pullRequests(states:OPEN"):
+		case strings.Contains(query, "pullRequests(states:OPEN") && strings.Contains(query, "potentialMergeCommit"):
 			clock.Advance(2450 * time.Millisecond)
+		case strings.Contains(query, "pullRequests(states:OPEN"):
+			clock.Advance(1700 * time.Millisecond)
 		default:
 			clock.Advance(200 * time.Millisecond)
 		}

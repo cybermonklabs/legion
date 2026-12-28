@@ -30,15 +30,14 @@ func windowWritersOnly(query string, nodes []any, readers map[string]bool) []any
 
 func windowWritersPull(query string, pull map[string]any, readers map[string]bool) map[string]any {
 	answered := maps.Clone(pull)
-	asked := false
+	selected := map[string]bool{}
 	for word := range strings.FieldsFuncSeq(query, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
-		if word == "mergeable" {
-			asked = true
-			break
-		}
+		selected[word] = true
 	}
-	if !asked {
-		delete(answered, "mergeable")
+	for _, field := range []string{"mergeable", "baseRefOid", "baseRef", "headRefOid", "baseRefName"} {
+		if !selected[field] {
+			delete(answered, field)
+		}
 	}
 	if check, ok := pull["approvalCheck"].(map[string]any); ok && strings.Contains(query, "approvalCheck:") {
 		answered["approvalCheck"] = windowApprovalCheckAnswered(query, check)

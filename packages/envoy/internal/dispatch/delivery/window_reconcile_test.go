@@ -340,8 +340,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			data["repository"] = map[string]any{"pullRequest": pull}
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			state.listReads++
-			if !strings.Contains(body.Query, "stack{") &&
-				!strings.Contains(body.Query, "nodes{number state headRefOid baseRefName baseRef{target{oid}}}") {
+			if strings.Contains(body.Query, "mergeable") && !strings.Contains(body.Query, "stack{") {
 				t.Error("the list does not ask for the pull request's stack")
 			}
 			if fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]) == state.failListOf {
@@ -426,7 +425,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				}
 				if strings.Contains(body.Query, "statusCheckRollup") {
 					if i := slices.IndexFunc(state.pulls, func(p map[string]any) bool { return p["number"] == n }); i >= 0 {
-						repository[alias] = state.pulls[i]
+						repository[alias] = windowWritersPull(body.Query, state.pulls[i], state.readers)
 						continue
 					}
 				}

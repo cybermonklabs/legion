@@ -40,6 +40,19 @@ type windowReadinessMerge struct {
 	Checks json.RawMessage `json:"readinessMerge"`
 }
 
+type windowReadinessMergeProjection struct {
+	present bool
+	commit  *windowReadinessMerge
+	err     error
+}
+
+func (p *windowReadinessMergeProjection) UnmarshalJSON(raw []byte) error {
+	var commit *windowReadinessMerge
+	err := json.Unmarshal(raw, &commit)
+	*p = windowReadinessMergeProjection{present: true, commit: commit, err: err}
+	return nil
+}
+
 type windowReadinessRuleKey struct{ repo, branch string }
 
 type windowReadinessRuleResult struct {
@@ -208,18 +221,23 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	out := &mergewindow.GitHubReadiness{Head: p.Head, BaseRef: p.BaseRef, Base: base,
 		Review: windowReviewDecision(p.ReviewDecision), Conflict: "UNKNOWN", ReadAt: started,
 		NonCandidate: !repo.candidate(p)}
-	var merge *windowReadinessMerge
-	mergeRead := json.Unmarshal(p.ReadinessMerge, &merge) == nil && merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
+	projection := p.ReadinessMerge
+	merge := projection.commit
+	mergeRead := projection.err == nil && merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
 		merge.Parents.Nodes[0].OID != "" && merge.Parents.Nodes[1].OID != ""
 	mergeMatches := mergeRead && merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
 	if mergeMatches {
 		out.MergeCommit = merge.OID
 	}
-	if p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches {
+	switch {
+	case p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches:
 		out.Conflict = p.Mergeable
-	} else if p.Mergeable == "MERGEABLE" {
+	case p.Mergeable == "UNKNOWN":
+		out.MergeabilityPending = true
+	case p.Mergeable == "MERGEABLE":
 		staleBase := mergeRead && merge.Parents.Nodes[0].OID == p.ReadinessBaseOID && merge.Parents.Nodes[1].OID == p.Head
-		out.MergeabilityPending = staleBase || string(p.ReadinessMerge) == "null"
+		nullMerge := projection.present && merge == nil && projection.err == nil
+		out.MergeabilityPending = staleBase || nullMerge
 	}
 	if out.NonCandidate {
 		return out

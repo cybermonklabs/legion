@@ -478,8 +478,10 @@ Only runs required by the verified rules can leave a pull request's check result
 Status, ruleset and check-run deliveries use the Dispatch intake's explicit `notifications.github.<owner>.<repo>.readiness` subject, not the repository authority subject.
 It starts at most once per five-minute period and allows six minutes and 30 seconds per repository.
 The separate readiness coverage clock records the start of the last sweep that covered every subject and read the queue.
-If the open pull request count changes during the sweep, a second, lighter list confirms membership and the sweep reads missing or changed heads.
-Missing pages leave the coverage clock at its previous value.
+After a list spans more than one page, a second list checks the open pull request numbers, heads and target branches.
+A move of the tip of a target branch leaves earlier observations scoped to their recorded commits.
+The sweep reads missing or changed subjects at the confirmed head and base, and reads previously unread subjects by number if the second list omits them.
+Missing pages or a reread of a different confirmed head or base leave the coverage clock at its previous value.
 A candidate whose mergeability is pending still needs readable review, rules and head checks to count toward coverage.
 Its conflict result stays `UNKNOWN`, including when GitHub returns a test merge for the current head against the older base that GitHub reports for the pull request.
 A push to the target branch marks the conflict result `UNKNOWN` and the test-merge checks unread.
@@ -916,7 +918,10 @@ The window journals each event that can change a verdict in a repository it serv
 The delivery intake writes a row for each GitHub event of a pull request (a push, a close or reopen, a draft change, an approval given or dismissed, a review submitted that asks for changes, a queue entry or exit, a label change and a change of base branch) and each push to the default branch, with GitHub's time: `updated_at`, the push's `pushed_at`, the review's `submitted_at`, and, for a queue move, the time of its event in the pull request's timeline, which the intake reads as the envelope arrives and without which it writes no row.
 A dismissal and a push to the default branch whose listener forwarded no `pushed_at` take the time the row is written.
 The CI intake writes a row for the newest concluded run of each required check other than the window's and the bot's own at an open pull request's current head, as it records the view of that head (`journalWindowCheckRuns`), with the run's `completed_at` as Dispatch's CI record holds it, or the time the row is written where the record holds none.
-A change of an issue's rank, issue link or results, of its plan or of a run of one of its acceptance steps (a change of results), and of its design gates (`design_gate_changes`), is recorded by its own write's trigger in `merge_window_dispatch_changes`, which reads only whether the window has read a repository (`merge_window_repositories`), so that write does not depend on the window's other tables and a Dispatch whose window never ran records none; each pass of the evaluator turns those records into a row for each open pull request they touch, with Dispatch's time, before it reads the journal.
+A trigger records changes to an issue's rank, pull request links, results, plan, acceptance steps or design gates in `merge_window_dispatch_changes`.
+The trigger checks whether the window has read a repository in `merge_window_repositories`, so those writes need no other window tables.
+Each evaluator pass journals up to 500 pending records, oldest first, and writes one row for each open pull request touched by a record.
+It uses Dispatch's time for those rows and wakes another pass after a full batch.
 The start and end of a merge-bot staging write their rows directly, with the staging's time.
 Each pass that judges a repository fills the rows written before its snapshot with its verdict of the row's pull request (`held`, `free` or `unread`), whether it changed, its holders and its time, in one transaction with `merge_window_decisions`, the verdicts it decided, of which it writes only those that changed, and `merge_window_decision_inputs`, the completed input they are of; a pass whose input did not change fills new rows from those.
 Each process whose roles include `worker`, whether or not its window runs, deletes every five minutes the journal's rows whose event is older than 30 days, of any repository, decided or not, the Dispatch changes no pass journalled within a day, and each write of the held label older than 30 days that does not count or that a later counted write followed (`mergewindow.RunJournalPrune`).

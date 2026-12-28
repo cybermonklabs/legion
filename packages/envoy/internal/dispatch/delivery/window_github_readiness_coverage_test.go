@@ -1,7 +1,9 @@
 package delivery
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,7 +13,7 @@ import (
 
 func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"explicit_unknown", "pending_merge", "newer_pending", "stale_test_merge", "omitted_mergeability", "omitted_merge", "malformed_merge"} {
+	for _, kind := range []string{"explicit_unknown", "pending_merge", "newer_pending", "stale_test_merge", "stale_test_merge_wrong_head", "omitted_mergeability", "omitted_merge", "malformed_merge"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
 			r, fake := newReadinessTestReconcile(t)
@@ -28,8 +30,13 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 			switch kind {
 			case "explicit_unknown", "newer_pending":
 				subject["mergeable"] = "UNKNOWN"
-			case "stale_test_merge":
-				subject["potentialMergeCommit"] = readinessTestPull("MERGEABLE", "previous-base")["potentialMergeCommit"]
+			case "stale_test_merge", "stale_test_merge_wrong_head":
+				merge := readinessTestPull("MERGEABLE", "previous-base")["potentialMergeCommit"].(map[string]any)
+				if kind == "stale_test_merge_wrong_head" {
+					parents := merge["parents"].(map[string]any)["nodes"].([]any)
+					parents[1] = map[string]any{"oid": "previous-head"}
+				}
+				subject["potentialMergeCommit"] = merge
 				subject["baseRefOid"] = "previous-base"
 			case "omitted_mergeability":
 				delete(subject, "mergeable")
@@ -50,7 +57,7 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 				subject["potentialMergeCommit"] = readinessTestPull("MERGEABLE", "base")["potentialMergeCommit"]
 			}
 			err := r.sweepGitHubReadiness(ctx)
-			wantComplete := kind != "omitted_mergeability" && kind != "omitted_merge" && kind != "malformed_merge"
+			wantComplete := kind != "stale_test_merge_wrong_head" && kind != "omitted_mergeability" && kind != "omitted_merge" && kind != "malformed_merge"
 			if (err == nil) != wantComplete {
 				t.Errorf("readiness sweep complete = %t, want %t: %v", err == nil, wantComplete, err)
 			}
@@ -64,7 +71,8 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 				t.Fatal(err)
 			}
 			if pending == nil || pending.Head != "head-7" || pending.Conflict != "UNKNOWN" || pending.MergeCommit != "" ||
-				pending.MergeChecks != nil || pending.HeadChecks == nil || pending.Rules == nil || pending.Review != "APPROVED" {
+				pending.MergeabilityPending != wantComplete || pending.MergeChecks != nil || pending.HeadChecks == nil ||
+				pending.Rules == nil || pending.Review != "APPROVED" {
 				t.Fatalf("pending pull request did not retain its independent observations: %+v", pending)
 			}
 			if ready == nil || ready.Head != "head-8" || ready.Conflict != "MERGEABLE" || ready.MergeChecks == nil || !complete && wantComplete {
@@ -79,42 +87,92 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 
 func TestGitHubReadinessCensusConfirmsMembershipAfterChurn(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	r, fake := newReadinessTestReconcile(t)
-	if err := r.Pass(ctx); err != nil {
-		t.Fatal(err)
+	for _, change := range []string{"close", "close_and_open", "merge_to_base", "uncovered_absent_from_confirmation", "stale_head_retry", "stale_base_retry"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			fake.pulls = nil
+			for n := 1; n <= 102; n++ {
+				fake.pulls = append(fake.pulls, readinessCensusTestPull(n))
+			}
+			if change == "close" {
+				delete(fake.pulls[0], "mergeable")
+				fake.direct[1] = maps.Clone(fake.pulls[0])
+				fake.direct[1]["state"] = "CLOSED"
+			}
+			churnPage := 2
+			if change == "uncovered_absent_from_confirmation" {
+				delete(fake.pulls[100], "mergeable")
+				churnPage = 4
+			}
+			pageReads := 0
+			fake.readinessQueryTime = func(_, query string) {
+				if !strings.Contains(query, "pullRequests(states:OPEN") {
+					return
+				}
+				pageReads++
+				if pageReads != churnPage {
+					return
+				}
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				fake.pulls = fake.pulls[1:]
+				switch change {
+				case "close_and_open", "uncovered_absent_from_confirmation":
+					fake.pulls = append(fake.pulls, readinessCensusTestPull(103))
+				case "merge_to_base":
+					for _, p := range fake.pulls {
+						p["baseRef"] = map[string]any{"target": map[string]any{"oid": "new-base"}}
+					}
+				case "stale_head_retry":
+					fake.direct[2] = maps.Clone(fake.pulls[0])
+					fake.pulls[0]["headRefOid"] = "new-head-2"
+				case "stale_base_retry":
+					fake.pulls[0]["headRefOid"] = "new-head-2"
+					fake.direct[2] = maps.Clone(fake.pulls[0])
+					fake.pulls[0]["baseRef"] = map[string]any{"target": map[string]any{"oid": "new-base"}}
+				}
+			}
+			err := r.sweepGitHubReadiness(ctx)
+			wantComplete := change == "close" || change == "close_and_open" || change == "merge_to_base"
+			if wantComplete && err != nil || !wantComplete && !errors.Is(err, errReadinessIncomplete) {
+				t.Errorf("sweep error = %v, want completion %t", err, wantComplete)
+			}
+			last, wantCovered := 102, 101
+			if change == "close_and_open" {
+				last, wantCovered = 103, 102
+			}
+			var covered int
+			var complete bool
+			if err := r.pool.QueryRow(ctx, `select
+				(select count(*) from pull_request_window_facts where repo='acme/widgets' and number between 2 and $1
+					and github_readiness->>'head' = 'head-' || number),
+				github_readiness_complete_at is not null from merge_window_repositories where repo='acme/widgets'`, last).
+				Scan(&covered, &complete); err != nil {
+				t.Fatal(err)
+			}
+			if complete != wantComplete || wantComplete && covered != wantCovered {
+				t.Fatalf("covered %d of %d open subjects, completion clock set=%t, want %t", covered, wantCovered, complete, wantComplete)
+			}
+			if change == "merge_to_base" {
+				var observedBase string
+				if err := r.pool.QueryRow(ctx, `select github_readiness->>'base' from pull_request_window_facts
+					where repo='acme/widgets' and number=2`).Scan(&observedBase); err != nil || observedBase != "base" {
+					t.Fatalf("confirmation reread a pull request with the same head and target branch: observed base=%q, %v", observedBase, err)
+				}
+			}
+		})
 	}
-	fake.pulls = nil
-	for n := 1; n <= 102; n++ {
-		pull := windowTestPull(n, "main")
-		pull["reviewDecision"], pull["mergeable"] = "REVIEW_REQUIRED", "UNKNOWN"
-		pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
-		fake.pulls = append(fake.pulls, pull)
-	}
-	delete(fake.pulls[0], "mergeable")
-	reads := 0
-	fake.readinessQueryTime = func(_, query string) {
-		if !strings.Contains(query, "pullRequests(states:OPEN") {
-			return
-		}
-		reads++
-		if reads == 2 {
-			fake.mu.Lock()
-			fake.pulls = fake.pulls[1:]
-			fake.mu.Unlock()
-		}
-	}
-	if err := r.sweepGitHubReadiness(ctx); err != nil {
-		t.Fatalf("closing the first PR during the census stopped coverage: %v", err)
-	}
-	var covered int
-	var complete bool
-	if err := r.pool.QueryRow(ctx, `select
-		(select count(*) from pull_request_window_facts where repo='acme/widgets' and number between 2 and 102
-			and github_readiness->>'head' = 'head-' || number),
-		github_readiness_complete_at is not null from merge_window_repositories where repo='acme/widgets'`).Scan(&covered, &complete); err != nil || covered != 101 || !complete {
-		t.Fatalf("after the close, covered %d of 101 open subjects, complete=%t: %v", covered, complete, err)
-	}
+}
+
+func readinessCensusTestPull(n int) map[string]any {
+	pull := windowTestPull(n, "main")
+	pull["reviewDecision"], pull["mergeable"] = "REVIEW_REQUIRED", "UNKNOWN"
+	pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
+	return pull
 }
 
 func TestGitHubReadinessCensusRejectsIncompleteMembership(t *testing.T) {
