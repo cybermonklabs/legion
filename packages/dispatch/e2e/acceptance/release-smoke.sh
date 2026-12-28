@@ -11,7 +11,7 @@ readonly row_shape='^(e2e/[^:]+\.e2e\.ts)(:(.+))?$'
 readonly entry_shape='<script type="module" crossorigin src="(/assets/[^"]+\.js)"></script>'
 readonly schema_manifest=pmdoc/schema/blocks.json
 readonly page_check="the page of Dispatch B is the earlier build's, and sends no capability"
-readonly schema_check="the tag's server admits the page of Dispatch B writable"
+readonly schema_check="the processes and page of Dispatch B have a readable schema pair"
 
 usage() {
   cat >&2 <<'USAGE'
@@ -24,11 +24,11 @@ usage: release-smoke.sh <tag> <row>... [--earlier <build directory> [--no-earlie
                      pmdoc/schema/blocks.json), run as Dispatch B of the two-process harness.
                      This checkout must hold both commits and the tag's schema manifest.
                      A row runs only when both earlier-page checks passed and the live schema
-                     pair still matches their writable readings for the two checked processes.
+                     pair still matches the readings for the two checked processes.
   --no-earlier-page  a negative control: Dispatch B serves Dispatch A's page.
   --serve-digest     a negative control: the stack runs the image of this digest.
 
-Each row's JSON record includes its schema_pair reading, or "UNKNOWN" if none could be read.
+Each row's JSON record includes its schema_pair reading and its document socket readings.
 
 exit statuses: 0 every reading matches and every row passed; 1 another image served, or a row
 failed; 2 nothing is proved.
@@ -218,7 +218,7 @@ precondition() {
             .instance == $bi and .schema_version == $page.version
             and .schema_creatable == $page.creatable))' <<<"$pair" >/dev/null; then
       unbound="the schema-pair readings do not match the checked processes or earlier manifest"
-    elif [[ $result == PASS && $schema_verdict == writable ]] && ! named_preconditions_passed "$report"; then
+    elif [[ $result == PASS ]] && ! named_preconditions_passed "$report"; then
       unbound="the report does not contain one passed test for each required check: $page_check; $schema_check"
     else
       check_detail=$(cd "$dispatch_dir" &&
@@ -235,7 +235,7 @@ precondition() {
   if [[ -n $unbound ]]; then
     said=$(jq -cn --arg detail "$unbound" '{detail: $detail}')
   elif [[ $result == PASS ]]; then
-    [[ $schema_verdict != writable ]] || return 0
+    if [[ $schema_verdict == writable || $schema_verdict == read-only ]]; then return 0; fi
     said=$(jq -c '{detail:
       (if type == "object" then "schema-pair verdict \(.verdict): \(.reason)"
        else "the report did not contain exactly one usable schema-pair annotation" end)}' <<<"$pair")
@@ -253,11 +253,88 @@ play() {
   args=(--config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0
     "--reporter=list,json" "${BASH_REMATCH[1]}")
   [[ -z ${BASH_REMATCH[3]} ]] || args+=(--grep "${BASH_REMATCH[3]}")
-  [[ ! -f $work/tag-manifest.json ]] || schema_env+=("RELEASE_SMOKE_TAG_MANIFEST=$work/tag-manifest.json")
+  if [[ -s $work/tag-manifest.json &&
+    (${BASH_REMATCH[1]} == e2e/cross-build.multiprocess.e2e.ts || -n $(<"$work/earlier")) ]]; then
+    schema_env+=("RELEASE_SMOKE_TAG_MANIFEST=$work/tag-manifest.json")
+  fi
   (cd "$dispatch_dir" && env -u RELEASE_SMOKE_TAG_MANIFEST "${schema_env[@]}" \
+    RELEASE_SMOKE_TAG_COMMIT="$(<"$work/tag-commit")" \
     PLAYWRIGHT_JSON_OUTPUT_NAME="$report" bunx playwright test "${args[@]}") >&2
   status=$?
-  verdict "$report" "$status" >"$work/rows.d/$number"
+  if [[ ! -s $report ]]; then
+    verdict "$report" "$status" >"$work/rows.d/$number"
+    return
+  fi
+  verdict "$report" "$status" | jq -c --slurpfile report "$report" '
+    def authenticated($phase; $page; $server):
+      [$phase, $page, $server, "authenticated"];
+    def earlier_refused($phase):
+      [$phase, "b", "a", "upgrade-refused"];
+    def required_phases:
+      if .title == "safe delete: release smoke: page delete and restore"
+      then [authenticated("before delete"; "a"; "a"), authenticated("after restore"; "a"; "a")]
+      elif .title == "safe delete: release smoke: CLI delete and restore"
+      then [authenticated("before CLI delete"; "a"; "a")]
+      elif .title | startswith("safe delete: earlier page keeps its rows: a page of")
+      then [authenticated("earlier input initial"; "b"; "a")] +
+        (if any(.sockets[]; .phase == "earlier input initial" and .expected == "read-write")
+         then [authenticated("earlier input current reload"; "a"; "a")] else [] end)
+      elif .title | startswith("safe delete: three texts:")
+      then [authenticated("three texts offline page"; "b"; "b"),
+        authenticated("three texts first writer"; "a"; "a"), earlier_refused("three texts earlier return"),
+        authenticated("three texts restored writer"; "a"; "a"), authenticated("three texts reloaded room"; "a"; "a")]
+      elif .title | startswith("safe delete: flag and capability: returning tab:")
+      then [authenticated("returning tab staging"; "b"; "b"),
+        authenticated("returning tab current staging"; "a"; "a"), earlier_refused("returning tab upgrade"),
+        authenticated("returning tab current reconnect"; "a"; "a")]
+      else [] end;
+    def schema_pair($version; $creatable):
+      ($version | type == "number" and . == floor)
+      and ($creatable | type == "number" and . == floor and . >= 1)
+      and ($version >= $creatable);
+    def valid_socket:
+      type == "object"
+      and (.phase | type == "string" and length > 0)
+      and (.document | type == "string" and length > 0)
+      and (.pageBuild == "a" or .pageBuild == "b")
+      and (.server == "a" or .server == "b")
+      and (.page | type == "object" and schema_pair(.version; .creatable))
+      and (.live | type == "array" and length > 0 and all(.[];
+        type == "object" and schema_pair(.schema_version; .schema_creatable)
+        and (.instance | type == "string" and length > 0)
+        and (.commit | type == "string")))
+      and (. as $socket | any(.live[];
+        .commit == $socket.servingCommit and .instance == $socket.servingInstance))
+      and (
+        (.observed.kind == "authenticated" and (.expected == "read-write" or .expected == "readonly")
+          and .observed.scope == .expected)
+        or (.observed.kind == "upgrade-refused" and .expected == null and .observed.status == 409
+          and .observed.code == "EARLIER_PAGE_REFUSED")
+        or (.observed.kind == "closed-before-authentication" and .expected == null
+          and .observed.authenticated == false
+          and (.observed.code | type == "number" and . >= 4000 and . < 5000))
+      );
+    [$report[] | .suites[]? | recurse(.suites[]?) | .specs[]? | .title as $title
+      | .tests[]? | {
+        title: $title,
+        unknown: [.annotations[]? | select(.type == "socket-schema-unknown") | .description],
+        sockets: [.annotations[]? | select(.type == "socket-schema") | .description | try fromjson catch null]
+      }] as $tests
+    | .socket_schema = [$tests[].sockets[]]
+    | [$tests[].unknown[]] as $unknown
+    | [$tests[] | . as $test | required_phases[] as $phase
+      | select(([$test.sockets[] | [.phase, .pageBuild, .server, .observed.kind] | select(. == $phase)] | length) != 1)
+      | $phase[0]] as $missing
+    | any($tests[]; (required_phases | length) > 0 and ([.sockets[].document] | unique | length) > 1) as $mixed_documents
+    | if ($unknown | length) > 0
+      then {result: "UNKNOWN", detail: ($unknown | join(", ")), socket_schema}
+      elif .result == "PASS" and ($missing | length) > 0
+      then {result: "UNKNOWN", detail: ("missing socket readings for " + ($missing | join(", "))), socket_schema}
+      elif .result == "PASS" and ($mixed_documents or any(.socket_schema[]; valid_socket | not))
+      then {result: "UNKNOWN", detail: "the row has an invalid socket reading", socket_schema}
+      else . end' >"$work/rows.d/$number" 2>/dev/null ||
+    jq -cn '{result: "UNKNOWN", detail: "the Playwright socket readings could not be read"}' \
+      >"$work/rows.d/$number"
 }
 
 in_stack() {
@@ -355,8 +432,9 @@ image=$(bash "$root/.github/scripts/repo-paths.sh" envoy_image)
 commit=$(git -C "$root" rev-parse --verify --quiet "refs/tags/$tag^{commit}") ||
   printf 'release-smoke: this checkout holds no tag %s: fetch it with git fetch origin tag %s\n' "$tag" "$tag" >&2
 printf '%s' "$commit" >"$work/tag-commit"
-if [[ -n $earlier && -n $commit ]] &&
-  ! git -C "$root" show "$commit:packages/envoy/internal/dispatch/$schema_manifest" >"$work/tag-manifest.json"; then
+if [[ -n $commit ]] &&
+  ! git -C "$root" show "$commit:packages/envoy/internal/dispatch/$schema_manifest" >"$work/tag-manifest.json" &&
+  [[ -n $earlier ]]; then
   refuse "the tag $tag at $commit does not supply packages/envoy/internal/dispatch/$schema_manifest"
 fi
 version_reference=$image:${tag#legion-envoy-v}
