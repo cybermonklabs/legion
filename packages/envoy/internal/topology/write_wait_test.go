@@ -262,6 +262,7 @@ func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T)
 			if err := h.admin.DeleteConsumer(row.Name(), topology.ClickHouseCIDurable, nats.Context(testwait.Context(t))); err != nil {
 				t.Fatalf("delete %s's durable: %v", row.Name(), err)
 			}
+			h.cluster.AwaitMetaApplied(t)
 		}},
 	} {
 		cases = append(cases, hubRow{tc.name, func(t *testing.T, h *hub) {
