@@ -79,7 +79,6 @@ func (h *staleHolds) held(id int64, p *repairPass) int {
 	}
 	run := h.runs[id]
 	if p == nil || run.last != p {
-		run.passes++
 		run.last = p
 	}
 	h.runs[id] = run
