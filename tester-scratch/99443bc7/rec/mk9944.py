@@ -48,3 +48,14 @@ n=n[:i]+f"Archives of the edited tests: {A1}; the NATS sign-in roll test: {A2}.\
 open('corder-obs-9944.names','w').write(n)
 for f in sorted(glob.glob('*-9944.*')):
     s=open(f).read(); print(f,len(s),re.findall(r'@[A-Z0-9]+@',s))
+print('--- second corrections')
+ed('corder-obs',[
+ ('10 of 10 with -race;','10 of 10 (CGO_ENABLED=1 go test -race -count=10 -v -run \'^TestAnIntentPastItsBoundGivesUpWhetherTriedOrNot$\' ./internal/dispatch/model/);'),
+ ("The first runs of four of these infra groups, in the archives ending b0ac and 89f1, built nothing, since the tester started them in the wrong Go module; this archive holds their rerun.","The first runs of these six infra groups, in the archives ending b0ac, 89f1 and 57f3, built nothing, since the tester started them in the wrong Go module; this archive holds their rerun."),
+ ('Sending one event at a time cost there what it cost on main:','Sending one event at a time cost there about what it cost on main:'),
+])
+for f in ('cburst-obs','cimport-obs','corder-obs'):
+    ed(f,[('it changes files that their tests are built from (','it changes files that the outbox\'s tests are built from (')])
+ed('cstream-obs',[("the listener's /readyz was 200 after each.","the listener's /readyz was 200 after each. This is the second drive: in the first the tester's script overwrote main's listener while it ran, and the stack died before the head's listener started.")])
+for f in sorted(glob.glob('*-9944.*')):
+    s=open(f).read(); print(f,len(s),re.findall(r'@[A-Z0-9]+@',s))

@@ -2,7 +2,7 @@ For the head 99443bc7849963798abc8e4252f52faa71ef8ede (tree ad784087), against V
 
 Generations: the head's streamConfigGeneration is 10; main's is 9 at fd17fb18, the main that this head merges.
 
-With the real listener binaries, issue pod: main fd17fb18's listener made the stream (generation 9, limits retention) and allow_batched was set on. The setting stayed on after 2fd67368's listener took over (generation 10), after its restart and after a restart of natsd; the listener's /readyz was 200 after each.
+With the real listener binaries, issue pod: main fd17fb18's listener made the stream (generation 9, limits retention) and allow_batched was set on. The setting stayed on after 2fd67368's listener took over (generation 10), after its restart and after a restart of natsd; the listener's /readyz was 200 after each. This is the second drive: in the first the tester's script overwrote main's listener while it ran, and the stack died before the head's listener started.
 
 In process, on a real NATS (nats-server 2.15.4), go test -race by name in internal/bus, each PASS, none skipped:
 - TestAKeeperOfALowerGenerationLeavesTheStreamAlone
