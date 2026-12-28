@@ -349,7 +349,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				if QueuePlaceUnread(w.prs[i]) && !QueuePlaceUnread(v.prs[i]) {
 					checks := w.s.RequiredChecks
 					if w.s.BotHeadChecks {
-						checks = RequiredHeadChecks(checks)
+						checks = RequiredHeadChecks(checks, w.s.HeadCheckPriority)
 					}
 					approval := w.s.ApprovalCheck
 					if !w.checkMode {

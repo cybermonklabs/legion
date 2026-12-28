@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-const MainRecordWorkflow = ".github/workflows/ci-main-record.yaml"
-
 // RecordPublication binds one main-record artifact to its producer's GitHub
 // facts. The caller lists every page and supplies the producer's head repository,
 // not the repository containing the workflow run (which can run fork code).
@@ -24,17 +22,17 @@ type RecordPublication struct {
 }
 
 // producedMainRecord is whether p came from the main-record workflow on main of repo itself.
-func (p RecordPublication) producedMainRecord(repo string) bool {
-	return p.Workflow == MainRecordWorkflow && p.Branch == "main" && p.HeadRepository == repo
+func (p RecordPublication) producedMainRecord(repo, workflow string) bool {
+	return workflow != "" && p.Workflow == workflow && p.Branch == "main" && p.HeadRepository == repo
 }
 
 // SelectMainRecord selects afresh on every call. A nonzero asOf excludes later
 // uploads, for historical goal readings. load reads exactly main-record.json;
 // callers may cache immutable decoded bytes by artifact id, never eligibility.
-func SelectMainRecord(ctx context.Context, repo string, publications []RecordPublication, asOf time.Time, load func(context.Context, RecordPublication) ([]byte, error)) (MainRecord, error) {
+func SelectMainRecord(ctx context.Context, repo, workflow string, publications []RecordPublication, asOf time.Time, load func(context.Context, RecordPublication) ([]byte, error)) (MainRecord, error) {
 	candidates := make([]RecordPublication, 0, len(publications))
 	for _, p := range publications {
-		if !p.producedMainRecord(repo) {
+		if !p.producedMainRecord(repo, workflow) {
 			continue
 		}
 		if !asOf.IsZero() && p.CreatedAt.After(asOf) {

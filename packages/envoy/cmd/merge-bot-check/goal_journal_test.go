@@ -104,7 +104,7 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 		{"a staging with no push run", nil, func(t *testing.T, r *goalRecord) { r.Stagings[0].Pushes = nil },
 			fixtureCase{"no run", 3, "its staging run cannot be read: staging " + staging + " has no exact-tree evidence run"}},
 		{"an evidence run of no jobs", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Jobs = nil },
-			fixtureCase{"no jobs", 3, "landed commit landed-c evidence enumerated no jobs"}},
+			fixtureCase{"no jobs", 3, "landed commit landed-c evidence: run 201 enumerated no jobs"}},
 		{"a staging's merges not on main's first-parent history", nil, func(t *testing.T, r *goalRecord) {
 			r.MainHistory.Commits = slices.DeleteFunc(r.MainHistory.Commits, func(c goalCommit) bool { return c.Pulls[0].Number >= 1 && c.Pulls[0].Number <= 3 })
 			r.Landed = nil

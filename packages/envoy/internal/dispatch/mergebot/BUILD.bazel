@@ -1,4 +1,11 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+# keep
+workspace_sources(
+    name = "go_tree",
+    kind = "go",
+)
 
 go_library(
     name = "mergebot",
@@ -70,6 +77,7 @@ go_test(
     name = "mergebot_test",
     size = "medium",  # keep
     srcs = [
+        "actions_names_test.go",
         "added_build_test.go",
         "allocation_isolation_test.go",
         "audit_record_test.go",
@@ -190,7 +198,10 @@ go_test(
         "window_checks_parity_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebot_test.tsv",
-    data = glob(["testdata/**"]) + ["//:workflows"],  # keep
+    data = glob(["testdata/**"]) + [
+        ":go_tree",
+        "//:workflows",
+    ],  # keep
     embed = [":mergebot"],
     services = ["postgres_dispatch"],  # keep
     shards = 2,  # keep

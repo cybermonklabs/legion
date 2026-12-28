@@ -30,7 +30,7 @@ func TestMergeBotReadsAnAddedBuildFileAsAddedForTheCause(t *testing.T) {
 	g.failedCheckRemoval(2, "g2")
 	g.failedCheckRemoval(3, "g2")
 	g.targets[21] = zipOf(t, mergebot.FailedTargetsName, failedTargets(t, true, aTest))
-	reads := mergebotgithub.New(client)
+	reads := mergebotgithub.New(client).WithStagingConfig(stagingNames)
 
 	change, err := reads.Changes(t.Context(), botRepo, 3, botHead(3))
 	if err != nil || !slices.Equal(change.Added, []string{added}) || !slices.Equal(change.Files, []string{added}) || change.Truncated {

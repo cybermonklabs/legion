@@ -11,7 +11,6 @@ import (
 const (
 	FailedTargetsArtifactPrefix = "bazel-failed-"
 	FailedTargetsName           = "failed-targets.json"
-	FailedTargetsStep           = "Judge this leg"
 	FailedTargetsVersion        = 2
 	FailedTargetsVersionOne     = 1
 )

@@ -1,17 +1,20 @@
 # merge-bot-check
 
-Run from `packages/envoy`:
+Run from `packages/envoy`.
 
 ```sh
-go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
+go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json --run "$run" --sha "$staged_sha"
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
   --before ruleset-before.json --workflow .github/workflows/verify.yml \
   --ci-app-id CI_APP_ID --merge-bot-app-id MERGE_BOT_APP_ID
 git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
-go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
-go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
+go run ./cmd/merge-bot-check private-names --repo OWNER/REPO --day "$day" --check-name "$check" --record private-names.json
+go run ./cmd/merge-bot-check goal --repo OWNER/REPO --from "$cutover" --days 7 \
+  --actions-config actions.json --main-record-workflow .github/workflows/publish-record.yml \
+  --main-cache-workflow trunk-tests.yml --main-cache-job "Verify trunk"
 go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
-go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since <RFC 3339> --until <RFC 3339>
+go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json \
+  --ref-prefix automation/merge-bot/ --since "$window_start" --until "$window_end"
 ```
 
 These commands only read. `required-set` requires `--repo owner/name` for a live read.
@@ -20,24 +23,37 @@ GitHub reads use `GH_TOKEN` when set.
 `--github-api` changes the API base URL, including for local process checks.
 Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
 
+Supply `--actions-config` to `staging`, `cause`, `untouched` and `goal` for live reads.
+Use the Actions settings in effect for the runs being audited.
+`workflow` is the filename under `.github/workflows/`, such as `verify.yml`.
+The JSON file also takes `verdictJob`, `singleJob`, `exemptJob`, `failedTargetsStep` and `buildStep` as display names, and `setupSteps` and `singleSetupSteps` as arrays of display names.
+If a run records exactly one job and it matches `singleJob`, that job is the work job even when its name also matches `verdictJob`.
+
+New records keep their selectors.
+For older records, use the same selector flags with `--from-file`.
+In a staging window, `buildStep` supplies the work step. Use `--build-step` for a historical record when neither the record nor the configuration names it.
+For `goal`, `--main-record-workflow` identifies the publisher of the main records.
+`--main-cache-workflow` and `--main-cache-job` identify the workflow and job that publish main-branch Bazel evidence for a failed sole staging job.
+Pass the sole job's display name if it publishes `bazel-bep`.
+For matrix jobs named `<job> (<part>)` that publish `bazel-bep-<part>`, pass the display name before the part suffix.
+For `private-names`, `--check-name` is the exact name used in Dispatch omissions and GitHub check runs.
+Replay reports UNKNOWN when a supplied selector conflicts with the recording or necessary evidence is unreadable.
+
 Use `merge-bot-check --help` to list the checks. Use
 `merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.
 Both help forms accept `-h` and exit successfully without reading an API.
 
-- `staging` checks GitHub Actions evidence for a merge bot's staging push of
-  `.github/workflows/ci.yaml`: a `push` run on `automation/merge-bot/<staging>/<n>` at the staged
-  commit. The current workflow has no staging-push trigger. This command does not read the
-  deployment's `legion/full-suite` status.
-  The check reads attempt 1 only. The run's `actor` and attempt 1's `triggering_actor` must each be App
-  5341240's bot user, `legion-implementer[bot]` with id 343353655, by login and id: any other
-  identity fails, and a missing or unreadable one gives UNKNOWN. The run and its verdict job
-  must pass. If the run has `ci-ok`, that job decides the verdict. Otherwise the run must
-  have exactly one job, `ci`. A `pr-title` job or a verdict job with a `(dispatch)` or
-  `(staging)` suffix fails the check.
-  For a one-job run, the check reads the root `bep.json` in `bazel-bep`. It does not read
-  `build.json` or test logs. For a run with `ci-ok`, it reads each `bazel-bep-<job>-<leg>`
-  artifact's `ordinary/bep.json` or `empty-part` marker. Each artifact must name this run
-  and head, and the run must have no later attempt that could replace the evidence.
+- `staging` checks a `push` run of the workflow named in `--actions-config` on
+  `automation/merge-bot/<staging>/<n>` at the staged commit.
+  The run's `actor` and attempt 1's `triggering_actor` must each be App 5341240's bot user,
+  `legion-implementer[bot]` with id 343353655. Any other identity fails. A missing or unreadable
+  identity gives UNKNOWN. The run and the job named by `singleJob` for a one-job run or by
+  `verdictJob` for a split run must pass. `--forbid-job pr-title` applies the historical title-check
+  exclusion. A decorated variant of the configured verdict or exempt job with a `(dispatch)` or
+  `(staging)` suffix also fails when that variant is not itself a configured selector.
+  For a one-job run, the check reads the root `bep.json` in `bazel-bep`. For a split run,
+  it reads each `bazel-bep-<job>-<leg>` artifact's `ordinary/bep.json` or `empty-part` marker.
+  Each artifact must name this run and head, and the run must have no later attempt that could replace the evidence.
   Missing, incomplete or replaced evidence gives UNKNOWN. Each Bazel invocation must name
   a remote cache and enable `--remote_upload_local_results`. Disabled cache reads or test-result
   reuse fail the check. The record keeps only the cache endpoint's scheme and host.
@@ -158,14 +174,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   or `branch_creation` of a ref under `refs/heads/<prefix>` timed from `--since` through
   `--until`. A recorded push outside that population fails. For each push it reads the runs of
   every workflow on that branch at that commit (`GET /repos/{repo}/actions/runs?branch=&head_sha=`)
-  with their `total_count`, each run's attempt-1 jobs with their steps and `total_count`, and the
-  run's `bazel-bep` artifact, both `bep.json` and, where the test invocation followed a separate
+  with their `total_count`. For the configured workflow it reads attempt-1 jobs with their steps
+  and `total_count`, and the run's `bazel-bep` artifact, both `bep.json` and, where the test invocation followed a separate
   build invocation, `build.json`. It reads the bot's journal (`GET /api/v2/merge-bot/staging`)
   for each UTC day from the day before `--since` through the day of `--until`.
-  The window fails when it holds no push; when a push started no run of `ci.yaml`, more than
-  one, or a run of another workflow; when the push moved its ref to another commit than its
-  staging's; when a run of `ci.yaml` tests another commit, has an event other than `push`, an
-  actor other than the bot user, or lists any job but the one job `ci`; when a run ended and no
+  The window fails when it holds no push, when a push started zero or multiple runs of the
+  configured workflow or a run of another workflow, or when the push moved its ref to another
+  commit than its staging's. A run of the configured workflow fails the check when it tests
+  another commit, has an event other than `push`, has an actor other than the bot user, or lists
+  any job besides the configured `singleJob`. It also fails when a run ended and no
   journal staging pushed its ref; and when the journal names another run for a push, or no run
   for the push a staging ended on. The stagings of the window are those with activity in it:
   they started in it, or a push of them was intended or sent in it, also a first push still
@@ -173,26 +190,26 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `--until`: a verdict and an `ended_at` no later than `--until`, and no push after it, as a
   window that ends at the cutover needs while a GitHub staging or its restart is in flight.
   The run of a staging's last push is its evidence when the verdict is one a run gives: `passed`
-  needs the `ci` job's success, and `lands`, `leaves`, `splits` and `unknown` (a failed run whose
+  needs the configured sole job's success, and `lands`, `leaves`, `splits` and `unknown` (a failed run whose
   evidence names no member, or is incomplete) need its failure. The other verdicts,
   `cancelled_three_times`, `conflict`, `build_changed`, `not_ready`, `stalled` and
   `retry_unproven`, end a staging on a cause, and the check compares no run with them. An evidence
   run with no `bazel-bep` artifact of that run and commit fails. So does any ended run whose
-  `Build and test` step concluded `success` or `failure` with no such artifact, also where the
+  configured work step concluded `success` or `failure` with no such artifact, also where the
   journal records it lost: a later push of the same staging has the reason `outside_cancel` or
   `retry`. A lost run with no artifact passes only where its attempt-1 job record shows why: a
-  step before `Build and test` failed, a job was cancelled, or a job failed with no failed step,
+  step before the configured work step failed, a job was cancelled, or a job failed with no failed step,
   the lost runner. Each Bazel invocation in a run's `bazel-bep` must use the shared cache, as
-  above. The artifact must hold the build invocation that `ci.yaml` runs before its test, and,
-  where the `Build and test` step succeeded, its test invocation too; a red run's artifact may
+  above. The artifact must hold the build invocation before the test. Where the configured work
+  step succeeded, the artifact must hold the test invocation too. A red run's artifact may
   hold the build invocation alone. UNKNOWN: a read that fails; a record whose activity, runs,
   jobs or journal were not read; an activity read that ended before `--since`; a journal push
   under the prefix sent inside the window that the activity read does not list; a journal row
   with no list of pushes, or with a verdict a run gives and no push; a verdict the check does not
   know; a run list or a job list shorter than its `total_count`, or with no `total_count`; a run
   that has not completed or records no status; a job with no status; a run with no artifact whose
-  jobs hold no steps; a `bazel-bep` artifact with no build invocation, or with no test invocation
-  where `Build and test` succeeded; and a run whose latest attempt is not 1, since the check reads
+  jobs hold no steps, a job record missing the configured work step, a `bazel-bep` artifact with no
+  build invocation or with no test invocation where that step succeeded, and a run whose latest attempt is not 1, since the check reads
   attempt 1's jobs. Window mode does not test that a BEP stream ran to its end; it reads each
   invocation's command options.
   `--record` writes a window record with `ref_prefix`, which `--from-file` tells from a run record.
@@ -264,10 +281,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   no commit on `main` gives UNKNOWN. The report lists each merge found done with its head, its
   parent and the time from its success to the merge. A reading lists the check runs of each open
   pull request's head, one call or more for each.
-- `private-names` checks recorded groups against the pull request base at the
-  pass and the latest scan started by that pass. A sufficiently old successful
-  scan makes its main-based omission wrong; a stacked pull request left out for
-  this check is also wrong. It judges a private-names omission again at the next
+- `private-names` uses `--check-name` to audit recorded omissions against the pull request base
+  at the pass and the latest scan started by that pass. A sufficiently old successful scan makes
+  a main-based omission wrong. Omitting a stacked pull request for this check is also wrong.
+  It judges an omission again at the next
   recorded group when the head and base stayed unchanged. Consecutive records of
   one unchanged wrongful omission count once. Passes that record no new group are
   not themselves judged; the summary counts omissions without a bounding group.
@@ -337,8 +354,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   clone's does, gives UNKNOWN. goal records the history with each answer, so `--from-file` replays
   them.
   Merged pull requests also come from one GitHub search per day, `is:merged`, whatever their base;
-  group runs come from separate push and merge-group queries per day. A day at GitHub's 1,000-result
-  limit gives UNKNOWN rather than a partial verdict. Each pull request the window's merged search
+  group runs come from separate push and merge-group queries per day for the configured workflow.
+  A day at GitHub's 1,000-result limit gives UNKNOWN rather than a partial verdict. Each pull request the window's merged search
   lists must have a `merged_at` inside the window in its own facts, and each whose `merged_at` is
   inside it must be in the search and carry its merge commit. A first-parent commit belongs to the
   one merged pull request its commits/pulls answer names with a matching `merge_commit_sha`: another
@@ -375,16 +392,16 @@ Both help forms accept `-h` and exit successfully without reading an API.
   bot judged. A later attempt can replace its artifacts and makes the failed-test rule UNKNOWN.
   A group the bot stopped part way uses that run's evidence alone. The report names its merged members.
 
-  For a recorded one-job staging push, a failed `ci` job must have a failed `Build and test` step.
-  The checker reads only the root `bep.json` in `bazel-bep`, from the same run and head.
-  A completed Bazel test stream can name a failed target, but it cannot prove the target's
-  input key. The report names that target and leaves the rule UNKNOWN rather than claiming
-  that the merge introduced the failure or that the failure was already on `main`.
+  For a recorded one-job staging push, a failed configured work job makes the check fail.
+  When its configured build step failed, the checker reads root `bep.json` in `bazel-bep` from the
+  same run and head and reports any named targets. With both main-cache selectors, the report
+  can also show the named targets on the selected main-branch workflow and job. This context
+  does not decide the staging verdict.
 
-  For a run with `ci-ok`, the checker reads each failed leg's `bazel-failed-<check run id>`
-  artifact. The complete main record selected at the last merge's time must contain every
-  failed target at the same input key. Otherwise the report names the new failure and
-  its staging and merged pull requests. Evidence never comes from a later descendant.
+  For a split run, the checker reads each failed work leg's `bazel-failed-<check run id>`
+  artifact, omitting the configured verdict job. The complete main record selected at the last
+  merge's time must contain every failed target at the same input key. Otherwise the report
+  names the new failure and its staging and merged pull requests.
   Unreadable evidence leaves the week's failed-test rule UNKNOWN. The checker still reports
   the waits, the floor, the backlog and the cancellation rule.
   Every GitHub core read of the collection keeps 5,000 calls of the shared App budget for other
@@ -421,6 +438,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   ```sh
   cmd/merge-bot-check/job-minutes.sh --dataset <spend dataset> --from <cutover> --days 7 > job-minutes.json
   go run ./cmd/merge-bot-check goal --repo cybermonklabs/legion --from <cutover> --days 7 \
+    --actions-config actions.json --main-record-workflow .github/workflows/ci-main-record.yaml \
+    --main-cache-workflow main-cache.yaml --main-cache-job main-cache \
     --job-minutes-file job-minutes.json \
     --github-token-command '<a command that prints the App installation token>' --record <file>
   ```
@@ -734,15 +753,18 @@ other optional version-2 fields. Only then does it start dropping targets. Witho
 `untouched` reads the matching recorded group run:
 
 ```sh
-bazel run --config=ci //packages/envoy/cmd/merge-bot-check -- untouched --run <run id> \
-  --self <ci-ok's check run id> --base <base.txt's commit> --head HEAD [--staging] --record untouched.json
+bazel run --config=ci //packages/envoy/cmd/merge-bot-check -- untouched --repo OWNER/REPO \
+  --run "$run" --self "$verdict_check_run" --base "$base" --head "$tested_sha" \
+  --actions-config actions.json --record untouched.json
 ```
 
-It reads the run's attempt-1 jobs, leaving out ci-ok's own, with the rules the bot reads a red
-group by (`mergebotgithub.RunFailuresOf`), each failed leg's file, and `git diff` from the base to
-the head in the checkout, and passes only when `mergebot.FindCause` finds the group's change
-reaching no failed target of a complete run with no job cancelled. `--from-file untouched.json`
-replays a reading.
+Pass `--staging` for a staging push. The audit binds the workflow and event to attempt 1 and
+excludes the job whose name matches `verdictJob` and whose check run ID matches `--self`.
+It reads each failed work leg's file and `git diff` from the base to the tested head.
+It passes when `mergebot.FindCause` finds a complete run with no cancelled job and no failed
+target the group's change reaches. An older record with only the run ID needs explicit
+`--actions-config` to supply its historical workflow. Collect a new record to capture GitHub's
+attempt-1 workflow facts.
 
 ## The released writer and its executed inputs
 
@@ -777,7 +799,7 @@ those tools' inputs.
 
 ```sh
 go run ./cmd/merge-bot-check cause --repo cybermonklabs/legion --run "$run" \
-  --members "$first_pr@$first_head,$second_pr@$second_head"
+  --actions-config actions.json --members "$first_pr@$first_head,$second_pr@$second_head" --record cause.json
 ```
 
 Use the pull request numbers and full head commit IDs in the staging report.
@@ -795,6 +817,69 @@ compared, including attempts whose records differed. The `goal` audit reads
 only those attempts, applies the comparison again, and judges the remaining
 failures. If a recorded file cannot be read, the audit reports UNKNOWN instead
 of using a newer attempt.
+
+## Collect and replay the Legion audits
+
+Use the Actions settings from the deployment that produced the runs. Set `actions` to the path
+of that JSON file. Set `window_start` and `window_end` to the recorded stage window and set
+`cutover` to the recorded cutover time. Run from `packages/envoy`.
+
+```sh
+go run ./cmd/merge-bot-check staging --repo cybermonklabs/legion --actions-config "$actions" \
+  --ref-prefix automation/merge-bot/ --since "$window_start" --until "$window_end" --record staging-window.json
+go run ./cmd/merge-bot-check staging --repo cybermonklabs/legion --actions-config "$actions" \
+  --run "$run" --sha "$staged_sha" --forbid-job pr-title --record staging-run.json
+go run ./cmd/merge-bot-check goal --repo cybermonklabs/legion --actions-config "$actions" \
+  --from "$cutover" --days 7 --main-record-workflow .github/workflows/ci-main-record.yaml \
+  --main-cache-workflow main-cache.yaml --main-cache-job main-cache --record goal.json
+go run ./cmd/merge-bot-check private-names --repo cybermonklabs/legion --day "$day" \
+  --check-name private-names --record private-names.json
+```
+
+For saved historical fixtures, use the settings in `testdata/staging/actions.json`. These commands
+exercise recorded positive cases and controls before merging changes to the audit itself.
+
+```sh
+fixture=cmd/merge-bot-check/testdata
+go run ./cmd/merge-bot-check staging --actions-config "$fixture/staging/actions.json" \
+  --from-file "$fixture/staging/window-pass.json"
+go run ./cmd/merge-bot-check staging --actions-config "$fixture/staging/actions.json" \
+  --forbid-job pr-title --from-file "$fixture/staging/synthetic-pass.json"
+go run ./cmd/merge-bot-check goal --actions-config "$fixture/staging/actions.json" \
+  --main-record-workflow .github/workflows/ci-main-record.yaml \
+  --from-file "$fixture/goal/week.json"
+go run ./cmd/merge-bot-check private-names --check-name private-names \
+  --from-file "$fixture/private-names/clean.json"
+```
+
+Each command above reports `PASS`. The window fixture includes a failed run that agrees
+with its journal verdict. For the negative controls below, run each command separately.
+
+```sh
+go run ./cmd/merge-bot-check staging --actions-config "$fixture/staging/actions.json" \
+  --forbid-job pr-title --from-file "$fixture/staging/title-beside-verdict.json"
+go run ./cmd/merge-bot-check staging --actions-config "$fixture/staging/actions.json" \
+  --from-file "$fixture/staging/re-run-replaces-artifacts.json"
+go run ./cmd/merge-bot-check private-names --check-name private-names \
+  --from-file "$fixture/private-names/success-before-pass.json"
+```
+
+The title control reports `FAIL` naming `pr-title`. The replaced artifact reports `UNKNOWN`
+naming attempt 2. The private-names control reports `FAIL` for a main-based pull request
+omitted after the configured check passed.
+Run the controls that edit recordings and the local HTTP fixtures with the package tests.
+
+```sh
+go test -p 2 -count=1 -v ./cmd/merge-bot-check/ \
+  -run '^Test(StagingWindowFromFile|StagingWindowLiveRecordsWhatItReads|StagingLiveRecordingReplaysTheSameEvidence|GoalFromFile|GoalRunsListTheBotsPushRuns|GoalPassesOverTheVerdictJob|GoalReadsMainPushBEPAsContextForRedCI|GoalUsesOnlyRecordedBaseAttempts|CauseReplaysRecordedStaging|UntouchedBindsTheAttemptBeforeReadingJobs|UntouchedCanRecordTheHistoricalSelector|UntouchedPassesOnlyAFailureNoChangeReaches|PrivateNamesLivePaginatesAndReplaysOneReadPerKey|RecordedInputCanBeRecordedAgain)$'
+```
+
+The window controls change the workflow, ref, commit, job, artifact, journal or work step and
+assert the corresponding `FAIL` or `UNKNOWN`. The goal controls cover the wait, merge floor,
+backlog, cancellation rate, new failed test and empty population, and the base replay refuses a
+different attempt. The untouched controls refuse the wrong workflow or a check run ID that
+belongs to a work job. The HTTP fixtures check that the renamed selectors govern the requests
+and verdicts, and the re-recording controls replay the named evidence without the original flags.
 
 ## Record and replay
 

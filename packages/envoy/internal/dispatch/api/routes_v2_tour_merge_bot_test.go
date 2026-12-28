@@ -17,7 +17,12 @@ func mergeBotTourSteps() []tourStep {
 	shadow := func(t *testing.T, tour *routeTour) tourRequest {
 		previous := tour.served.deps.MergeWindowRepos
 		tour.served.deps.MergeWindowRepos = []string{"cybermonklabs/legion"}
-		testcleanup.Add(t, func() { tour.served.deps.MergeWindowRepos = previous })
+		previousWorkflow := tour.served.deps.MergeBotShadowWorkflow
+		tour.served.deps.MergeBotShadowWorkflow = shadowWorkflow
+		testcleanup.Add(t, func() {
+			tour.served.deps.MergeWindowRepos = previous
+			tour.served.deps.MergeBotShadowWorkflow = previousWorkflow
+		})
 		return day(t, tour)
 	}
 	unserved := func(t *testing.T, tour *routeTour) tourRequest {

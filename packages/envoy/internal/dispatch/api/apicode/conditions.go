@@ -991,6 +991,8 @@ var (
 	MergeBotUnconfigured = Condition{"merge bot unconfigured"}
 	// MergeBotRepositoryUnserved is a shadow read of a repository outside this process's merge window.
 	MergeBotRepositoryUnserved = Condition{"merge bot repository unserved"}
+	// MergeBotWorkflowMissing is a shadow read that needs GitHub runs with no group workflow configured.
+	MergeBotWorkflowMissing = Condition{"merge bot group workflow missing"}
 	// RewriteModelUnconfigured and DefineModelUnconfigured are a person's Rewrite and Define on a
 	// Dispatch that sets no model group for them (DISPATCH_REWRITE_DEFINE_MODEL_* unset): one
 	// condition for each route, since a Rewrite answers it RewriteNoModel and a Define DefineNoModel.

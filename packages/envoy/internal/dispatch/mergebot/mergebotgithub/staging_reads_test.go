@@ -15,12 +15,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
+
+var stagingNames = mergebot.StagingConfig{
+	Workflow: "ci.yaml", VerdictJob: "ci-ok", SingleJob: "ci", ExemptJob: "private-names",
+	FailedTargetsStep: "Judge this leg", BuildStep: "Build and test",
+	SetupSteps:       []string{"Set up job", "Initialize containers", "Stop containers", "Complete job", "Run actions/checkout", "Run actions/setup-node", "Run ./.github/actions/setup-bun", "Set up Bazel", "Set up Bazel for the graph checks", "Download this run's selection", "Pull the test container images", "Check the service allows the tests' Dispatch processes", "Keep this leg's evidence"},
+	SingleSetupSteps: []string{"Set up job", "Complete job", "Run actions/checkout", "Run ./.github/actions/setup-bazel", "Run actions/upload-artifact"},
+}
 
 func stagingAPI(t *testing.T, handle http.HandlerFunc) (mergebotgithub.Reads, *githubapp.Client) {
 	t.Helper()
@@ -41,7 +49,7 @@ func stagingAPI(t *testing.T, handle http.HandlerFunc) (mergebotgithub.Reads, *g
 	if err != nil {
 		t.Fatal(err)
 	}
-	return mergebotgithub.New(client), client
+	return mergebotgithub.New(client).WithStagingConfig(stagingNames), client
 }
 
 type stagingZipMember struct {
@@ -131,10 +139,20 @@ func TestFailedTargetsUsesTheSetupInventoryForTheWholeJobLayout(t *testing.T) {
 	t.Parallel()
 	for _, layout := range []struct {
 		name, job, sibling string
+		sole               bool
+		config             mergebot.StagingConfig
 	}{
-		{name: "sole ci", job: mergebot.CICheck},
+		{name: "sole ci", job: contracts.CIJob, sole: true},
 		{name: "legacy shard", job: "test-arm64 (1)"},
-		{name: "mixed layout", job: mergebot.CICheck, sibling: `,{"name":"ci-ok","status":"completed","conclusion":"success"}`},
+		{name: "mixed layout", job: contracts.CIJob, sibling: `,{"name":"ci-ok","status":"completed","conclusion":"success"}`},
+		{name: "same configured job in either layout", job: "Studio verdict", sole: true, config: mergebot.StagingConfig{
+			VerdictJob: "Studio verdict", SingleJob: "Studio verdict",
+			BuildStep: "Build and test", SingleSetupSteps: []string{"Run ./.github/actions/setup-bazel", "Run actions/upload-artifact"},
+		}},
+		{name: "exact action ref", job: "Verify samples", sole: true, config: mergebot.StagingConfig{
+			VerdictJob: "Sample summary", SingleJob: "Verify samples",
+			BuildStep: "Build and test", SingleSetupSteps: []string{"Run ./.github/actions/setup-bazel", "Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"},
+		}},
 	} {
 		for _, step := range []string{
 			"Run ./.github/actions/setup-bazel",
@@ -156,8 +174,11 @@ func TestFailedTargetsUsesTheSetupInventoryForTheWholeJobLayout(t *testing.T) {
 						githubtest.Unexpected(t, w, r)
 					}
 				})
+				if layout.config.SingleJob != "" {
+					reads = reads.WithStagingConfig(layout.config)
+				}
 				failures, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1})
-				wantSetup := layout.name == "sole ci" && step != "Build and test"
+				wantSetup := layout.sole && step != "Build and test"
 				if err != nil || len(failures.Jobs) != 1 || failures.Jobs[0].SetupOnly != wantSetup {
 					t.Fatalf("failures = %+v, %v; want one job with SetupOnly = %t", failures, err, wantSetup)
 				}
@@ -172,7 +193,7 @@ func TestRunJobsCountsFailedSteps(t *testing.T) {
 		if r.URL.Path != "/repos/"+repo+"/actions/runs/100/attempts/1/jobs" {
 			t.Errorf("read another attempt %s", r.URL.Path)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"name": "shard", "head_sha": head, "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": "setup", "status": "completed", "conclusion": "success"}, map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}}}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"name": "shard", "head_sha": head, "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": "setup", "status": "completed", "conclusion": "success"}, map[string]any{"name": "Judge this leg", "status": "completed", "conclusion": "failure"}}}}})
 	})
 	jobs, err := reads.RunJobs(t.Context(), repo, 100)
 	if err != nil || len(jobs) != 1 || jobs[0].HeadSHA != head || jobs[0].Steps != 2 || jobs[0].FailedSteps != 1 || !jobs[0].FailedInGroupsStep {
@@ -205,13 +226,13 @@ func TestRunJobsReadsASetupFailureByItsFirstFailedStep(t *testing.T) {
 		{"a service that did not start", []any{step("Set up job", "success"), step("Initialize containers", "failure")}, true},
 		{"a test leg whose image pull failed", []any{step("Set up job", "success"), step("Initialize containers", "success"), checkout,
 			step("Pull the test container images", "failure"), step("Set up Bazel", "skipped"), step("Validate this leg's selection", "skipped"),
-			step("Run this leg's ordinary bazel test", "skipped"), step("Keep this leg's evidence", "success"), step(mergebot.FailedTargetsStep, "failure")}, true},
+			step("Run this leg's ordinary bazel test", "skipped"), step("Keep this leg's evidence", "success"), step("Judge this leg", "failure")}, true},
 		{"a test leg whose service check failed", []any{step("Set up job", "success"), checkout,
 			step("Check the service allows the tests' Dispatch processes", "failure"), step("Run this leg's ordinary bazel test", "skipped"),
-			step("Keep this leg's evidence", "success"), step(mergebot.FailedTargetsStep, "failure")}, true},
+			step("Keep this leg's evidence", "success"), step("Judge this leg", "failure")}, true},
 		{"a test that failed before a later setup step", []any{step("Set up job", "success"), checkout,
-			step("Run this leg's ordinary bazel test", "failure"), step(mergebot.FailedTargetsStep, "failure"), step("Set up Bazel for the graph checks", "failure")}, false},
-		{"a setup failure beside a cancelled step", []any{step("Set up job", "success"), step("Pull the test container images", "failure"), step(mergebot.FailedTargetsStep, "cancelled")}, false},
+			step("Run this leg's ordinary bazel test", "failure"), step("Judge this leg", "failure"), step("Set up Bazel for the graph checks", "failure")}, false},
+		{"a setup failure beside a cancelled step", []any{step("Set up job", "success"), step("Pull the test container images", "failure"), step("Judge this leg", "cancelled")}, false},
 		{"a step the bot's push run does not run", []any{step("Set up job", "success"), step("Install Playwright Chromium", "failure")}, false},
 		{"a service image whose registry login failed", listing([]any{step("Set up job", "success"), step("Initialize containers", "failure"),
 			step("Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "skipped"), step("Download this run's selection", "skipped"),

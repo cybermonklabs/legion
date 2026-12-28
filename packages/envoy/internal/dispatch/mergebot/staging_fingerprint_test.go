@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -109,7 +110,7 @@ func TestReplicaCatchesUpItsStagingAfterAnotherReplicaJudgesChangedInput(t *test
 				if snapshot.PullRequests[i].Number == 1 {
 					snapshot.PullRequests[i].SuccessfulChecks = nil
 					snapshot.PullRequests[i].PassedChecks = nil
-					snapshot.PullRequests[i].FailedChecks = []string{mergebot.CIOKCheck}
+					snapshot.PullRequests[i].FailedChecks = []string{contracts.CIOKJob}
 				}
 			}
 		}

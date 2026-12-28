@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -26,8 +27,61 @@ import (
 
 const stagingRepo = "acme/widgets"
 
+var stagingNames = mergebot.StagingConfig{
+	Workflow: "ci.yaml", VerdictJob: "ci-ok", SingleJob: "ci", ExemptJob: "private-names",
+	FailedTargetsStep: "Judge this leg", BuildStep: "Build and test",
+	SetupSteps: []string{
+		"Set up job",
+		"Initialize containers",
+		"Stop containers",
+		"Complete job",
+		"Run actions/checkout",
+		"Read the Go version go.work names",
+		"Run actions/setup-node",
+		"Run ./.github/actions/setup-bun",
+		"Set up Bazel",
+		"Set up Bazel for the graph checks",
+		"Run actions/cache/restore",
+		"Make the module cache writable for the go-envoy-test restore",
+		"Make the module cache writable for the go-envoy-race restore",
+		"Make the module cache writable for the go-envoy-infra restore",
+		"Point the darwin vet at its build cache",
+		"Fetch HEAD's and main's history, without their files",
+		"Resolve the earlier Dispatch builds",
+		"Download this run's selection",
+		"Give Bazel the staged change base",
+		"Stage the base files used by sandboxed tests",
+		"Read what this leg's part needs",
+		"Read whether this leg runs a test that reads the build graph",
+		"Write the build graph for this leg's tests that read it",
+		"Run ./.github/actions/install-changie",
+		"Run ./.github/actions/install-crane",
+		"Run ./.github/actions/install-docker-plugin",
+		"Run ./.github/actions/install-elan",
+		"Run ./.github/actions/install-helm",
+		"Run ./.github/actions/install-jj",
+		"Run ./.github/actions/install-pulumi",
+		"Run ./.github/actions/install-tmux",
+		"Run ./.github/actions/install-uv",
+		"Run ./.github/actions/install-zsh",
+		"Hand the live tests the docker provider plugin",
+		"Generate en_US.UTF-8 where the runner lacks it",
+		"Install the prepush strace recorder",
+		"Pull the test container images",
+		"Check the test Docker's contract",
+		"Read the service's settings back",
+		"Check the service allows the tests' Dispatch processes",
+		"Stop when the queue no longer holds this run's group",
+		"Start no tests for a group the queue no longer holds",
+		"Withhold the verdict of a group the queue no longer holds",
+		"Keep this leg's evidence",
+		"Warn that this leg's evidence was not kept",
+	},
+	SingleSetupSteps: []string{"Set up job", "Complete job", "Run actions/checkout", "Run ./.github/actions/setup-bazel", "Run actions/upload-artifact"},
+}
+
 func greenStagingJobs() []mergebot.RunJob {
-	return []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
+	return []mergebot.RunJob{{Name: contracts.CIOKJob, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "private-names", HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
 }
 
 func (g *stagingReads) everyRun(jobs []mergebot.RunJob) {
@@ -316,7 +370,7 @@ func newStagingRig(t *testing.T) *stagingRig {
 	d := &stagingPushRuns{}
 	builder.runs = d
 	r := &stagingRig{s: s, p: p, g: g, d: d, builder: builder, tokens: tokens}
-	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: s, Stagings: s, StagingGitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p}}
+	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: s, Stagings: s, StagingGitHub: g, StagingConfig: stagingNames, Builder: builder, Tokens: tokens, Teller: stagingTeller{p}}
 	r.b.Log = slog.New(slog.NewTextHandler(&r.logs, nil))
 	r.group = mergebot.Group{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), BaseSHA: "base", Size: 4, Mode: mergebot.ModeStage, Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}, {Number: 3, Head: "head-3"}, {Number: 4, Head: "head-4"}}}
 	r.readiness.Snapshot = mergewindow.Snapshot{Repo: stagingRepo, DefaultBranch: botBranch, BaseSHA: r.group.BaseSHA, RequiredChecks: botRequired, Rules: cutOverRules()}
@@ -566,7 +620,7 @@ func TestMergeBotStagingGraceUsesDatabaseTime(t *testing.T) {
 func TestMergeBotStagingARunStaysInFlightAcrossTenSteps(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: contracts.CIOKJob, Status: "in_progress"}}
 	for range 10 {
 		r.step(t)
 	}
@@ -639,7 +693,7 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 				r.recordGroup(t)
 			}
 			if row.oneJob {
-				r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CICheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true}}
+				r.g.jobs[100] = []mergebot.RunJob{{Name: contracts.CIJob, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true}}
 				file, err := mergebot.FailedTargetsFromBEP(strings.NewReader(bep))
 				if err != nil || file == nil {
 					t.Fatalf("failed Bazel summary = %v, %v", file, err)
@@ -648,7 +702,7 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 					file.OOMKills = &mergebot.OOMKills{Machine: new(0)}
 				}
 				r.g.failures[100] = mergebot.RunFailures{Jobs: []mergebot.FailedJob{{
-					Name: mergebot.CICheck, Evidence: mergebot.FailedTargetEvidence{File: file},
+					Name: contracts.CIJob, Evidence: mergebot.FailedTargetEvidence{File: file},
 				}}}
 			}
 			if row.artifact != "" {

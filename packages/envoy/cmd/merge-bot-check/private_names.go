@@ -16,14 +16,25 @@ import (
 )
 
 func privateNamesCommand() subcommand {
-	command := newSubcommand("private-names", "Checks whether private-names caused incorrect omissions from the day's recorded groups.\nEvidence: Dispatch groups, GitHub base-change and force-push timelines and check runs at each omitted head. An unchanged omission is also judged at the next recorded group; unrecorded passes are not judged.",
+	command := newSubcommand("private-names", "Checks whether a named check caused incorrect omissions from the day's recorded groups.\nEvidence: Dispatch groups, GitHub base-change and force-push timelines and check runs at each omitted head. An unchanged omission is also judged at the next recorded group; unrecorded passes are not judged.",
 		collectPrivateNames, checkPrivateNames)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
+		fs.StringVar(&o.checkName, "check-name", "", "exact check name used for the staging exemption")
 	}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
 		if _, err := time.Parse(time.DateOnly, o.day); err != nil {
 			return errors.New("--day must be YYYY-MM-DD")
+		}
+		return nil
+	}
+	command.prepare = func(data any, o options, _ *flag.FlagSet) error {
+		r := data.(*privateNamesRecord)
+		if r.CheckName != "" && o.checkName != "" && r.CheckName != o.checkName {
+			return fmt.Errorf("--check-name %q differs from the recorded check name %q", o.checkName, r.CheckName)
+		}
+		if r.CheckName == "" {
+			r.CheckName = o.checkName
 		}
 		return nil
 	}
@@ -71,6 +82,7 @@ type privateNamesCheckRun struct {
 }
 
 type privateNamesRecord struct {
+	CheckName          string                            `json:"check_name,omitempty"`
 	Repo               string                            `json:"repo"`
 	Day                string                            `json:"day"`
 	DefaultBranch      string                            `json:"default_branch"`
@@ -83,7 +95,10 @@ type privateNamesRecord struct {
 }
 
 func collectPrivateNames(ctx context.Context, c *apiClient, o options, r *privateNamesRecord) error {
-	r.Repo, r.Day = o.repo, o.day
+	r.Repo, r.Day, r.CheckName = o.repo, o.day, o.checkName
+	if strings.TrimSpace(r.CheckName) == "" {
+		return errors.New("supply --check-name for the check being audited")
+	}
 	r.Bases = make(map[string]privateNamesBase)
 	r.CheckRuns = make(map[string][]privateNamesCheckRun)
 	r.CheckRunErrors = make(map[string]string)
@@ -109,7 +124,7 @@ func collectPrivateNames(ctx context.Context, c *apiClient, o options, r *privat
 	hasPrivateRow := false
 	if len(r.Groups) > 0 {
 		for _, row := range r.Groups[len(r.Groups)-1].LeftOut {
-			if row.Reason == string(mergebot.LeftOutCheckNotPassed) && row.Check == mergebot.PrivateNamesCheck {
+			if row.Reason == string(mergebot.LeftOutCheckNotPassed) && row.Check == r.CheckName {
 				hasPrivateRow = true
 			}
 		}
@@ -148,7 +163,7 @@ func collectPrivateNames(ctx context.Context, c *apiClient, o options, r *privat
 			readBase(member.Number)
 		}
 		for _, row := range group.LeftOut {
-			if row.Reason != string(mergebot.LeftOutCheckNotPassed) || row.Check != mergebot.PrivateNamesCheck {
+			if row.Reason != string(mergebot.LeftOutCheckNotPassed) || row.Check != r.CheckName {
 				continue
 			}
 			readBase(row.Number)
@@ -161,7 +176,7 @@ func collectPrivateNames(ctx context.Context, c *apiClient, o options, r *privat
 			if _, ok := r.CheckRunErrors[row.Head]; ok {
 				continue
 			}
-			path := "/repos/" + o.repo + "/commits/" + url.PathEscape(row.Head) + "/check-runs?check_name=" + url.QueryEscape(mergebot.PrivateNamesCheck) + "&filter=all"
+			path := "/repos/" + o.repo + "/commits/" + url.PathEscape(row.Head) + "/check-runs?check_name=" + url.QueryEscape(r.CheckName) + "&filter=all"
 			runs, err := pageList[privateNamesCheckRun](ctx, c, path, "check_runs")
 			if err != nil {
 				r.CheckRunErrors[row.Head] = err.Error()
@@ -280,15 +295,15 @@ func privateNamesRecentDeparture(base privateNamesBase, defaultBranch string, pa
 	return false
 }
 
-func privateNamesWrong(runs []privateNamesCheckRun, head string, pass time.Time) (bool, error) {
+func privateNamesWrong(runs []privateNamesCheckRun, checkName, head string, pass time.Time) (bool, error) {
 	var deciding *privateNamesCheckRun
 	for i := range runs {
 		run := &runs[i]
 		if run.ID <= 0 || run.Status == "" {
 			return false, fmt.Errorf("check run lacks id or status")
 		}
-		if run.Name != mergebot.PrivateNamesCheck || run.HeadSHA != head {
-			return false, fmt.Errorf("check run %d does not match private-names at the judged head", run.ID)
+		if run.Name != checkName || run.HeadSHA != head {
+			return false, fmt.Errorf("check run %d does not match %s at the judged head", run.ID, checkName)
 		}
 		if run.StartedAt != nil && run.StartedAt.Truncate(time.Second).After(pass.Truncate(time.Second)) {
 			continue
@@ -331,7 +346,7 @@ func privateNamesBound(next *privateNamesGroup, base privateNamesBase, pass time
 	return next.PassAt, true
 }
 
-func checkPrivateNames(r *privateNamesRecord, _ options) result {
+func checkPrivateNames(r *privateNamesRecord, o options) result {
 	var out result
 	if r.Groups == nil {
 		out.unread("groups for %s are unreadable", r.Day)
@@ -343,6 +358,18 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 	}
 	if rows == 0 {
 		out.unread("no row read for %s", r.Day)
+		return out
+	}
+	if r.CheckName != "" && o.checkName != "" && r.CheckName != o.checkName {
+		out.unread("--check-name %q differs from the recorded check name %q", o.checkName, r.CheckName)
+		return out
+	}
+	checkName := r.CheckName
+	if checkName == "" {
+		checkName = o.checkName
+	}
+	if strings.TrimSpace(checkName) == "" {
+		out.unread("the group record for %s names no check to audit; supply --check-name", r.Day)
 		return out
 	}
 	mainRead, mainWrong, mainUnknown := 0, 0, 0
@@ -392,7 +419,7 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 				out.unread("group %s left-out #%d: check is unreadable", group.ID, row.Number)
 				continue
 			}
-			if row.Check != mergebot.PrivateNamesCheck {
+			if row.Check != checkName {
 				continue
 			}
 			key := omission{row.Number, row.Head}
@@ -418,7 +445,7 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 				}
 				if !alreadyWrong {
 					stackedWrong++
-					out.fail("group %s stacked #%d was left out for private-names", group.ID, row.Number)
+					out.fail("group %s stacked #%d was left out for %s", group.ID, row.Number, checkName)
 				}
 				if currentWrong == nil {
 					currentWrong = make(map[omission]bool)
@@ -432,14 +459,14 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 				out.unread("group %s left-out #%d: check runs are unreadable: %s", group.ID, row.Number, r.CheckRunErrors[row.Head])
 				continue
 			}
-			wrong, err := privateNamesWrong(runs, row.Head, group.PassAt)
+			wrong, err := privateNamesWrong(runs, checkName, row.Head, group.PassAt)
 			if err != nil {
 				mainUnknown++
 				out.unread("group %s left-out #%d: %v", group.ID, row.Number, err)
 				continue
 			}
 			if !wrong && bounded {
-				wrong, err = privateNamesWrong(runs, row.Head, bound)
+				wrong, err = privateNamesWrong(runs, checkName, row.Head, bound)
 				if err != nil {
 					mainUnknown++
 					out.unread("group %s left-out #%d at bound: %v", group.ID, row.Number, err)
@@ -449,7 +476,7 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 			mainRead++
 			if wrong && !alreadyWrong {
 				mainWrong++
-				out.fail("group %s main-based #%d was left out after private-names passed", group.ID, row.Number)
+				out.fail("group %s main-based #%d was left out after %s passed", group.ID, row.Number, checkName)
 			}
 			if wrong || alreadyWrong {
 				if currentWrong == nil {
@@ -461,11 +488,11 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 		previousWrong = currentWrong
 	}
 	out.summary = append(out.summary,
-		fmt.Sprintf("main-based private-names left-outs: %d read, %d wrong, %d UNKNOWN", mainRead, mainWrong, mainUnknown),
-		fmt.Sprintf("stacked heads: %d staged, %d left out for private-names, %d UNKNOWN", stackedStaged, stackedWrong, stackedUnknown),
+		fmt.Sprintf("main-based %s left-outs: %d read, %d wrong, %d UNKNOWN", checkName, mainRead, mainWrong, mainUnknown),
+		fmt.Sprintf("stacked heads: %d staged, %d left out for %s, %d UNKNOWN", stackedStaged, stackedWrong, checkName, stackedUnknown),
 		fmt.Sprintf("rows with no bounding row: %d", noBound))
 	if mainRead+mainWrong+mainUnknown+stackedStaged+stackedWrong+stackedUnknown == 0 {
-		out.unread("no private-names row or stacked member to judge for %s", r.Day)
+		out.unread("no %s row or stacked member to judge for %s", checkName, r.Day)
 	}
 	return out
 }

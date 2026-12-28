@@ -11,21 +11,26 @@ import (
 
 func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 	const run = `{"id":50944622511,"run_attempt":1,"event":"push","status":"completed","conclusion":"failure","path":".github/workflows/ci.yaml","head_sha":"7cce7e776e7c22138159ad387142005e4ea56dd0","head_branch":"automation/merge-bot/00000000-0000-7000-8000-000000000001/1","created_at":"2026-12-22T02:46:00Z"}`
-	const mainCacheRun = `{"id":88,"run_attempt":1,"event":"push","status":"completed","conclusion":"failure","path":".github/workflows/main-cache.yaml","head_sha":"ff734861425cd01a5673e5badcfdd6481a6635d8","head_branch":"main","head_repository":{"full_name":"cybermonklabs/legion"},"created_at":"2026-12-22T02:00:00Z","updated_at":"2026-12-22T02:10:00Z"}`
-	const mainCacheJobs = `{"total_count":3,"jobs":[{"id":881,"name":"select","status":"completed","conclusion":"success"},{"id":882,"name":"main-cache (daemon)","status":"completed","conclusion":"success"},{"id":883,"name":"main-cache (rest)","status":"completed","conclusion":"failure"}]}`
-	const mainCacheArtifacts = `{"total_count":2,"artifacts":[{"id":88,"name":"bazel-bep-daemon","workflow_run":{"id":88,"head_sha":"ff734861425cd01a5673e5badcfdd6481a6635d8"}},{"id":89,"name":"bazel-bep-rest","workflow_run":{"id":88,"head_sha":"ff734861425cd01a5673e5badcfdd6481a6635d8"}}]}`
+	const mainCacheRun = `{"id":88,"run_attempt":1,"event":"push","status":"completed","conclusion":"failure","path":".github/workflows/trunk-tests.yml","head_sha":"ff734861425cd01a5673e5badcfdd6481a6635d8","head_branch":"main","head_repository":{"full_name":"cybermonklabs/legion"},"created_at":"2026-12-22T02:00:00Z","updated_at":"2026-12-22T02:10:00Z"}`
+	const singleJob = `{"total_count":1,"jobs":[{"id":883,"name":"Verify trunk","status":"completed","conclusion":"failure"}]}`
+	const singleArtifact = `{"total_count":1,"artifacts":[{"id":89,"name":"bazel-bep","workflow_run":{"id":88,"head_sha":"ff734861425cd01a5673e5badcfdd6481a6635d8"}}]}`
+	const matrixJobs = `{"total_count":3,"jobs":[{"id":881,"name":"select","status":"completed","conclusion":"success"},{"id":882,"name":"Verify trunk (daemon)","status":"completed","conclusion":"success"},{"id":883,"name":"Verify trunk (rest)","status":"completed","conclusion":"failure"}]}`
+	const matrixArtifacts = `{"total_count":2,"artifacts":[{"id":88,"name":"bazel-bep-daemon","workflow_run":{"id":88,"head_sha":"ff734861425cd01a5673e5badcfdd6481a6635d8"}},{"id":89,"name":"bazel-bep-rest","workflow_run":{"id":88,"head_sha":"ff734861425cd01a5673e5badcfdd6481a6635d8"}}]}`
 	const repoPath = "/repos/cybermonklabs/legion"
 	const context = "main CI run 88: //tools/tagged-tests:ci_acceptance_failure FAILED"
 	for _, tc := range []struct {
-		name, mainRun, jobs string
-		read                bool
-		unread              string
+		name, mainRun, jobs, artifacts string
+		read                           bool
+		unread                         string
 	}{
-		{name: "a failed part", mainRun: mainCacheRun, jobs: mainCacheJobs, read: true},
-		{name: "a failed part beside one with no artifact", mainRun: mainCacheRun, jobs: strings.Replace(mainCacheJobs, `"name":"select","status":"completed","conclusion":"success"`, `"name":"main-cache (envoy)","status":"completed","conclusion":"failure"`, 1), read: true, unread: "main CI context unreadable: no bazel-bep-envoy artifact"},
-		{name: "a run of another workflow", mainRun: strings.Replace(mainCacheRun, "main-cache.yaml", "ci.yaml", 1), jobs: mainCacheJobs},
-		{name: "a run whose selection failed", mainRun: mainCacheRun, jobs: `{"total_count":2,"jobs":[{"id":881,"name":"select","status":"completed","conclusion":"failure"},{"id":882,"name":"main-cache","status":"completed","conclusion":"skipped"}]}`},
-		{name: "a run whose failed job is no part", mainRun: mainCacheRun, jobs: strings.Replace(mainCacheJobs, "main-cache (rest)", "ci", 1)},
+		{name: "a failed sole work job", mainRun: mainCacheRun, jobs: singleJob, artifacts: singleArtifact, read: true},
+		{name: "a failed matrix job", mainRun: mainCacheRun, jobs: matrixJobs, artifacts: matrixArtifacts, read: true},
+		{name: "a failed matrix job beside one with no artifact", mainRun: mainCacheRun, jobs: strings.Replace(matrixJobs, `"name":"select","status":"completed","conclusion":"success"`, `"name":"Verify trunk (envoy)","status":"completed","conclusion":"failure"`, 1), artifacts: matrixArtifacts, read: true, unread: "main CI context unreadable: no bazel-bep-envoy artifact"},
+		{name: "a run of another workflow", mainRun: strings.Replace(mainCacheRun, "trunk-tests.yml", "unrelated.yml", 1), jobs: matrixJobs},
+		{name: "a run whose selection failed", mainRun: mainCacheRun, jobs: `{"total_count":2,"jobs":[{"id":881,"name":"select","status":"completed","conclusion":"failure"},{"id":882,"name":"Verify trunk (rest)","status":"completed","conclusion":"skipped"}]}`},
+		{name: "a run with an unrelated failed matrix job", mainRun: mainCacheRun, jobs: strings.Replace(matrixJobs, "Verify trunk (rest)", "Unrelated (rest)", 1)},
+		{name: "a run with an unrelated sole job", mainRun: mainCacheRun, jobs: strings.Replace(singleJob, "Verify trunk", "Unrelated", 1)},
+		{name: "a run with the exact job and another job", mainRun: mainCacheRun, jobs: strings.Replace(singleJob, `"total_count":1,"jobs":[`, `"total_count":2,"jobs":[{"id":882,"name":"Other","status":"completed","conclusion":"skipped"},`, 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", oneJobFixtureJobs, oneJobFixtureArtifacts, [2]string{"bep.json", oneJobFailedTestBEP})
@@ -34,7 +39,7 @@ func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 				switch r.URL.Path {
 				case repoPath + "/actions/runs/50944622511", repoPath + "/actions/runs/50944622511/attempts/1":
 					_, _ = fmt.Fprint(w, run)
-				case repoPath + "/actions/workflows/main-cache.yaml/runs":
+				case repoPath + "/actions/workflows/trunk-tests.yml/runs":
 					if r.URL.Query().Get("event") != "push" || r.URL.Query().Get("branch") != "main" {
 						t.Errorf("listed something other than main's main-cache pushes: %s", r.URL)
 					}
@@ -44,7 +49,7 @@ func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 				case repoPath + "/actions/runs/88":
 					_, _ = fmt.Fprint(w, tc.mainRun)
 				case repoPath + "/actions/runs/88/artifacts":
-					_, _ = fmt.Fprint(w, mainCacheArtifacts)
+					_, _ = fmt.Fprint(w, tc.artifacts)
 				case repoPath + "/actions/artifacts/89/zip":
 					z := zip.NewWriter(w)
 					entry, err := z.Create("bep.json")
@@ -64,12 +69,14 @@ func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 			defer server.Close()
 			const repo = "cybermonklabs/legion"
 			c := &apiClient{http: server.Client(), github: server.URL}
-			e, err := c.evidence(t.Context(), repo, 50944622511)
+			actions := fixtureActions(t)
+			actions.VerdictJob = actions.SingleJob
+			e, err := c.evidence(t.Context(), repo, 50944622511, *actions, "trunk-tests.yml", "Verify trunk")
 			if err != nil {
 				t.Fatal(err)
 			}
 			var out result
-			goalCheckEvidence(&goalRecord{Repo: repo}, landedRecord{Commit: e.Run.HeadSHA, Evidence: e}, "the landing", nil, &out)
+			goalCheckEvidence(&goalRecord{Repo: repo, Actions: actions, MainCacheWorkflow: "trunk-tests.yml", MainCacheJob: "Verify trunk"}, landedRecord{Commit: e.Run.HeadSHA, Evidence: e}, "the landing", nil, &out)
 			if len(out.failures) == 0 {
 				t.Fatalf("a red staging must fail whatever main's runs say: %+v", out)
 			}

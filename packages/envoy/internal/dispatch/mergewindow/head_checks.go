@@ -5,22 +5,26 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// RequiredHeadChecks puts the ruleset's whole-CI gate first. The window's checks are excluded to
-// avoid circular readiness. Merge-bot stays: the rules that judge a head's checks
-// (requiredChecksRefusal, FirstUnsuccessfulCheck) take it only from an App other than the bot's
-// own (otherAppsMergeBot).
-func RequiredHeadChecks(rules []string) []string {
+// HeadCheckPriority names the aggregate verdict and the pull request's own CI gate.
+type HeadCheckPriority struct {
+	VerdictJob string
+	OwnCIJob   string
+}
+
+// RequiredHeadChecks puts the configured gates first when the rules require them.
+// It excludes the window's outputs to avoid circular readiness. Merge-bot stays so that
+// FirstUnsuccessfulCheck can require it from Apps the rules pin other than the bot's own.
+func RequiredHeadChecks(rules []string, priority HeadCheckPriority) []string {
 	checks := make([]string, 0, len(rules))
-	for _, verdict := range []string{contracts.CIOKJob, contracts.CIJob} {
-		if slices.Contains(rules, verdict) {
-			checks = append(checks, verdict)
+	for _, name := range []string{priority.VerdictJob, priority.OwnCIJob} {
+		if name != "" && !isWindowOutputCheck(name) && !slices.Contains(checks, name) && slices.Contains(rules, name) {
+			checks = append(checks, name)
 		}
 	}
 	for _, name := range rules {
-		if name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck || slices.Contains(checks, name) {
+		if isWindowOutputCheck(name) || slices.Contains(checks, name) {
 			continue
 		}
 		checks = append(checks, name)
@@ -42,7 +46,11 @@ func IsMergeOutputRun(name string, app int64, pins []int64) bool {
 // IsMergeOutputCheck identifies checks written as outcomes of the merge window or merge bot.
 // Treating these outputs as inputs to the readiness decision would make that decision circular.
 func IsMergeOutputCheck(name string) bool {
-	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck || name == checknames.MergeBotCheck
+	return isWindowOutputCheck(name) || name == checknames.MergeBotCheck
+}
+
+func isWindowOutputCheck(name string) bool {
+	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck
 }
 
 // MergeBotApp is the GitHub App Dispatch posts merge-bot from, legion-implementer: the cutover's

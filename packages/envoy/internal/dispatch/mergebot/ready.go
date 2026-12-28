@@ -3,20 +3,8 @@ package mergebot
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
-
-const (
-	CIOKCheck = contracts.CIOKJob
-	CICheck   = contracts.CIJob
-)
-
-func VerdictJobName(hasCIOK, onlyCI bool) string {
-	return contracts.CIVerdictJob(hasCIOK, onlyCI)
-}
-
-const PrivateNamesCheck = "private-names"
 
 type IssueResults struct {
 	Read               bool
@@ -81,13 +69,14 @@ type Readiness struct {
 //     earlier head of it (LeftOutNotApproved; LeftOutFactCodeOwners where its owners were not
 //     read), or the trusted approval check passed at the head in check mode. An unread approval
 //     check is LeftOutFactApprovalCheck. The checks were read (LeftOutFactChecks), and no
-//     required check failed there (LeftOutCIOKNotPassed for ci-ok, LeftOutCheckNotPassed with its
-//     name for any other). The queued basis of mergewindow.Ready is no part of it.
+//     required check failed there (LeftOutCIOKNotPassed for the configured aggregate verdict,
+//     LeftOutCheckNotPassed with its name for any other). The queued basis of mergewindow.Ready
+//     is no part of it.
 //   - GitHub answers that its merge adds no conflict (mergewindow.MergeableYes): an UNKNOWN
 //     answer, and a head GitHub has not answered, are not that answer (LeftOutNotMergeable).
 //   - Its checks were read at this head (LeftOutFactChecks), and a success stands there for each
-//     check main's ruleset requires (mergewindow.RequiredHeadChecks): ci-ok first where the ruleset
-//     requires it (LeftOutCIOKNotPassed), and any other (LeftOutCheckNotPassed, the check in Check),
+//     check the default branch's rules require (mergewindow.RequiredHeadChecks), with the
+//     configured aggregate verdict and own CI gate first where the rules require them,
 //     excluding the window's check by either name (merge-window or Legion merge order) and the
 //     bot's own merge-bot, from mergewindow.MergeBotApp or from any App where the rules name none.
 //     Counting any of them as a required check would make readiness circular. Merge-bot that the
@@ -113,20 +102,14 @@ type Readiness struct {
 //     repository until the bot reads the Dispatch check's verdict, a check that names no branch
 //     and has no result at the head keeps no pull request out, until any check of its issue names
 //     branches (the owner's interim, dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d).
-func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
-	return readiness(pr, &admission, results, required, apps, defaultBranch, approval)
+func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, s mergewindow.Snapshot) Readiness {
+	return readyAtSnapshot(pr, &admission, results, s)
 }
 
 func readyAtSnapshot(pr mergewindow.PullRequest, admission *mergewindow.Admission, results IssueResults, s mergewindow.Snapshot) Readiness {
-	return readiness(pr, admission, results, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck)
-}
-
-func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
-	if defaultBranch == "" {
+	if s.DefaultBranch == "" {
 		return notRead(LeftOutFactDefaultBranch)
 	}
-	approvalRules := required
-	headChecks := mergewindow.RequiredHeadChecks(required)
 	if pr.CrossRepository {
 		return Readiness{Reason: LeftOutFromFork}
 	}
@@ -155,14 +138,15 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 	case mergewindow.QueuePlaceUnread(pr):
 		return notRead(LeftOutFactQueue)
 	}
-	if r := mergewindow.ApprovalReadiness(pr, approvalRules, apps, approval); !r.Ready {
+	required, apps := s.RequiredChecks, s.Rules.CheckApps
+	if r := mergewindow.ApprovalReadiness(pr, required, apps, s.ApprovalCheck); !r.Ready {
 		switch {
 		case r.Fact != "":
 			return notRead(r.Fact)
 		case pr.Mergeable == mergewindow.MergeableConflicting:
 			return Readiness{Reason: LeftOutNotMergeable}
 		case r.Failed != "":
-			return notPassed(r.Failed)
+			return notPassed(r.Failed, s.HeadCheckPriority.VerdictJob)
 		}
 		return Readiness{Reason: LeftOutNotApproved}
 	}
@@ -172,10 +156,10 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 	case pr.ChecksHead != pr.Head:
 		return notRead(LeftOutFactChecks)
 	}
-	if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, headChecks, apps); failed {
-		return notPassed(name)
+	if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, mergewindow.RequiredHeadChecks(required, s.HeadCheckPriority), apps); failed {
+		return notPassed(name, s.HeadCheckPriority.VerdictJob)
 	}
-	if r, refused := ownCIReadiness(results.CI, slices.Contains(required, CICheck)); refused {
+	if r, refused := ownCIReadiness(results.CI, required); refused {
 		return r
 	}
 	return issueReadiness(results)
@@ -197,8 +181,8 @@ func issueReadiness(results IssueResults) Readiness {
 	return Readiness{Ready: true}
 }
 
-func notPassed(name string) Readiness {
-	if name == CIOKCheck {
+func notPassed(name, verdictJob string) Readiness {
+	if verdictJob != "" && name == verdictJob {
 		return Readiness{Reason: LeftOutCIOKNotPassed}
 	}
 	return Readiness{Reason: LeftOutCheckNotPassed, Check: name}

@@ -53,6 +53,8 @@ type bootConfig struct {
 	MergeWindowCIGate             []string
 	MergeBotModes                 mergebot.Modes
 	MergeBotGroupSizes            mergebot.GroupSizes
+	MergeBotStaging               mergebot.StagingConfig
+	MergeBotOwnCI                 mergebot.OwnCIConfig
 	MergeBotStacks                mergebot.Stacks
 	MergeBotBroker                brokertokens.Config
 	MergeGroupCancels             []mergecancel.Entry

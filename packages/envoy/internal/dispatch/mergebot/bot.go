@@ -121,6 +121,7 @@ type Bot struct {
 	GitHub        GitHubReads
 	Stagings      StagingStore
 	StagingGitHub StagingReads
+	StagingConfig StagingConfig
 	Results       func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
 	OwnCI         OwnCIReader
 	Log           *slog.Logger
@@ -432,7 +433,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	for _, admission := range seen.evaluation.Admissions {
 		pr, held := prs[admission.Number]
-		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
+		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot).Ready {
 			continue
 		}
 		read, err := b.readIssue(ctx, repo, seen.snapshot.EventCIEvidence, pr, pr.Head, bases[pr.BaseRef])

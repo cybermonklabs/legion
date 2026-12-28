@@ -29,8 +29,6 @@ type mergeBotShadowReads interface {
 	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, bool, error)
 }
 
-const mergeBotShadowWorkflow = ".github/workflows/ci.yaml"
-
 const mergeBotStagingBranches = "automation/merge-bot/"
 
 const mergeBotShadowTail = 6 * time.Hour
@@ -136,7 +134,7 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	report, err := mergeBotShadow(r.Context(), s.deps.MergeBot, s.deps.GitHub, viewer, repo, day, s.clock().Now())
+	report, err := mergeBotShadow(r.Context(), s.deps.MergeBot, s.deps.GitHub, viewer, repo, s.deps.MergeBotShadowWorkflow, day, s.clock().Now())
 	var unread *mergeBotGitHubUnread
 	switch {
 	case errors.Is(err, githubapp.ErrNoAppKey):
@@ -158,7 +156,7 @@ type mergeBotGitHubUnread struct {
 func (e *mergeBotGitHubUnread) Error() string { return "read " + e.what + ": " + e.err.Error() }
 func (e *mergeBotGitHubUnread) Unwrap() error { return e.err }
 
-func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *githubapp.Client, viewer model.Viewer, repo string, day, now time.Time) (mergeBotShadowV2, error) {
+func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *githubapp.Client, viewer model.Viewer, repo, workflow string, day, now time.Time) (mergeBotShadowV2, error) {
 	end := day.Add(24 * time.Hour)
 	groups, err := reads.DayGroups(ctx, repo, day)
 	if err != nil {
@@ -187,14 +185,18 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 	}
 	var groupRuns, workflowRuns []delivery.FetchedRun
 	if !through.Before(day) {
+		if workflow == "" {
+			return mergeBotShadowV2{}, errorf(apicode.MergeBotWorkflowUnconfigured, "set ENVOY_MERGE_BOT_STAGING_WORKFLOW to read the merge bot's group workflow runs")
+		}
+		workflowPath := ".github/workflows/" + workflow
 		owner, name, _ := strings.Cut(repo, "/")
-		if groupRuns, err = delivery.ListWorkflowEventRuns(ctx, github, owner, name, mergeBotShadowWorkflow, "merge_group", day, through); err != nil {
-			return mergeBotShadowV2{}, gitHubRunsUnread("merge_group", repo, err)
+		if groupRuns, err = delivery.ListWorkflowEventRuns(ctx, github, owner, name, workflowPath, "merge_group", day, through); err != nil {
+			return mergeBotShadowV2{}, gitHubRunsUnread(workflowPath, "merge_group", repo, err)
 		}
 		for _, event := range []string{"push", "workflow_dispatch"} {
-			runs, err := delivery.ListWorkflowEventRuns(ctx, github, owner, name, mergeBotShadowWorkflow, event, day, through)
+			runs, err := delivery.ListWorkflowEventRuns(ctx, github, owner, name, workflowPath, event, day, through)
 			if err != nil {
-				return mergeBotShadowV2{}, gitHubRunsUnread(event, repo, err)
+				return mergeBotShadowV2{}, gitHubRunsUnread(workflowPath, event, repo, err)
 			}
 			workflowRuns = append(workflowRuns, runs...)
 		}
@@ -346,11 +348,11 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 	return report, nil
 }
 
-func gitHubRunsUnread(event, repo string, err error) error {
+func gitHubRunsUnread(workflowPath, event, repo string, err error) error {
 	if errors.Is(err, githubapp.ErrNoAppKey) {
 		return err
 	}
-	return &mergeBotGitHubUnread{what: fmt.Sprintf("the %s %s runs of %s", mergeBotShadowWorkflow, event, repo), err: err}
+	return &mergeBotGitHubUnread{what: fmt.Sprintf("the %s %s runs of %s", workflowPath, event, repo), err: err}
 }
 
 func shadowDayStatus(repo string, day, through, now time.Time, groups []mergeBotGroupV2, runs []mergeBotShadowRunV2, botRuns []mergeBotRunV2) ([]mergeBotShadowFailureV2, []mergeBotShadowDiagnosticV2) {

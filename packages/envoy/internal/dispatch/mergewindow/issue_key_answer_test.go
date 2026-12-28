@@ -111,8 +111,7 @@ func (r *keyAnswerRig) pass(t *testing.T) keyAnswer {
 	pr := snapshot.PullRequests[at]
 	answer.rank = pr.Rank
 	if r.claims {
-		answer.ready = mergebot.Ready(pr, mergewindow.Admission{Kind: mergewindow.Free}, mergebot.IssueResults{Read: true},
-			snapshot.RequiredChecks, snapshot.Rules.CheckApps, snapshot.DefaultBranch, snapshot.ApprovalCheck)
+		answer.ready = mergebot.Ready(pr, mergewindow.Admission{Kind: mergewindow.Free}, mergebot.IssueResults{Read: true}, snapshot)
 	}
 	run, ok := r.h.GitHub.LatestCheckRun(r.head)
 	if !ok {

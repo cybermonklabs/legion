@@ -345,9 +345,9 @@ prefix for each tester: `automation/merge-bot/` for the GitHub tester and
 `automation/merge-bot-build/` for the build-service tester. The shadow's prefix is
 `automation/merge-bot-shadow/`. A restart or a retry pushes the same commit to the next number
 under the same prefix. No ref is the bare `<prefix><UUIDv7>`, which Git cannot hold beside the
-numbered refs. Only the GitHub tester's prefix is under the push trigger of `ci.yaml`, so only its
-push starts a run of GitHub Actions. On a send, the
-worker rebuilds the chain and refuses to push if it no longer matches the persisted staging SHA.
+numbered refs.
+Configure the GitHub workflow to trigger on `automation/merge-bot/**`.
+On a send, the worker rebuilds the chain and refuses to push if it no longer matches the persisted staging SHA.
 Its create-only push accepts a retry only when the remote ref already points at that exact SHA.
 The worker does not consult the CI workflow-dispatch journal to recover a staging push.
 
@@ -369,13 +369,13 @@ against the `main` commit the group is built on and runs their small tests.
 selects the affected targets, and one `main-cache` job builds and tests each part of them.
 `.github/workflows/repository-cache.yaml` saves the Bazel repository cache.
 
-For a repository that publishes GitHub Actions CI on staging pushes, the staging reader binds to a
-`push` run of `ci.yaml` on the intended branch and staged commit, chooses the lowest matching run
-ID and reads attempt 1. It reads `ci-ok` for a split workflow or `ci` for a one-job workflow.
-A completed failed run is red even when it published no verdict job. With no matching run after
-**10 database-time minutes** from the send, the reader takes the `start` restart below. Before
-accepting a verdict, it records the run's completion using database time and rereads readiness
-for the exact built heads.
+The staging reader uses `ENVOY_MERGE_BOT_STAGING_WORKFLOW` to find the push run at the intended branch and staged commit.
+It chooses the lowest matching run ID and reads attempt 1.
+Set `ENVOY_MERGE_BOT_STAGING_VERDICT_JOB` to the exact verdict job of a split run, or `ENVOY_MERGE_BOT_STAGING_SINGLE_JOB` to the exact name accepted as the only job.
+A completed failed run is red even when it published no verdict job.
+With no matching run after **10 database-time minutes** from the send, the reader takes the `start` restart below.
+`ENVOY_MERGE_BOT_OWN_CI_WORKFLOW`, `ENVOY_MERGE_BOT_OWN_CI_JOB` and `ENVOY_MERGE_BOT_OWN_CI_BUILD_STEP` select the separate pull request CI evidence, including in print mode.
+Before accepting a verdict, the bot records the run's completion using database time and rereads readiness for the exact built heads.
 
 A split preserves stacked chains as units and chooses two ordered halves nearest the midpoint
 by member count. The bot considers earlier unconsumed halves first. It uses current recorded
@@ -460,10 +460,10 @@ This describes the staging result, not a file-based match to a member.
 The job listing supplies separate setup and cancellation evidence.
 
 For a base comparison, the bot reads existing failed-target files from stagings at the exact
-base commit and recorded dispatches of `ci.yaml` on `main` at that commit. It starts no base run
-and does not wait for one. It reads only a completed run's newest attempt. A dispatch must have
-readable event fields and may set only `request_id`, `migration-base`, `fresh=false`,
-`daily-comparison=false`, or an empty `job` or `two-builds-previous`.
+base commit and recorded dispatches of the configured group workflow on `main` at that commit.
+It starts no base run and does not wait for one.
+It reads only a completed run's newest attempt.
+A dispatch must have readable event fields and may set only `request_id`, `migration-base`, `fresh=false`, `daily-comparison=false`, or an empty `job` or `two-builds-previous`.
 
 A file counts only when it is readable and explains the failure of the same leg with the
 same recorded Bazel options. A `FAILED` target with one or more failure records is left

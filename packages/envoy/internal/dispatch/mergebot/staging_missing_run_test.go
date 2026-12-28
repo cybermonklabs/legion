@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -31,7 +32,7 @@ func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) 
 	t.Parallel()
 	r := newStagingRig(t)
 	r.b.StagingGitHub = deletedStagingRun{r.g}
-	r.g.everyRun([]mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}})
+	r.g.everyRun([]mergebot.RunJob{{Name: contracts.CIOKJob, Status: "in_progress"}})
 	for n := 1; n <= 3; n++ {
 		r.g.noRuns = false
 		r.step(t)
@@ -83,7 +84,7 @@ func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) 
 func TestStagingUnreadableRunListingDoesNotInventAStartCancel(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: contracts.CIOKJob, Status: "in_progress"}}
 	r.step(t)
 	s := r.first(t)
 	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {

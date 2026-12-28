@@ -718,6 +718,11 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeBotGroupSizes) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_GROUP_SIZES", dispatchMergeBotGroupSizes(args.MergeBotGroupSizes)))
 	}
+	for _, setting := range dispatchMergeBotActions(args) {
+		if setting.value != "" {
+			appEnv = append(appEnv, valueEnv(setting.name, setting.value))
+		}
+	}
 	if len(args.MergeBotStacks) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_STACKS", dispatchRepositoryList(args.MergeBotStacks)))
 	}

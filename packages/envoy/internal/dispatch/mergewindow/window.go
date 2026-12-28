@@ -34,10 +34,11 @@ import (
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
-	Rules                        BranchRules `json:",omitzero"`
-	Private                      bool        `json:",omitempty"`
-	BotHeadChecks                bool        `json:",omitempty"`
-	EventCIEvidence              bool        `json:",omitempty"`
+	Rules                        BranchRules       `json:",omitzero"`
+	Private                      bool              `json:",omitempty"`
+	BotHeadChecks                bool              `json:",omitempty"`
+	HeadCheckPriority            HeadCheckPriority `json:",omitzero"`
+	EventCIEvidence              bool              `json:",omitempty"`
 	ApprovalCheck                ApprovalCheck
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
@@ -268,7 +269,7 @@ func newWindow(s Snapshot) *window {
 	byHeadRef := layersByHeadRef(prs)
 	required := s.RequiredChecks
 	if s.BotHeadChecks {
-		required = RequiredHeadChecks(required)
+		required = RequiredHeadChecks(required, s.HeadCheckPriority)
 	}
 	var approvalCheck ApprovalCheck
 	if w.checkMode {

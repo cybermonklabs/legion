@@ -148,6 +148,7 @@ type AppContextOptions struct {
 	Lifetime                     context.Context
 	MergeWindowRepos             []string
 	MergeWindowQueueCaps         mergewindow.QueueCaps
+	MergeBotShadowWorkflow       string
 	ConflictWorker               *api.ForwardMergeWorker
 	AgentSecretsURL              string
 	AgentSecretsTokenFile        string
@@ -274,6 +275,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ResolveWriteDestinations:     opts.ResolveWriteDestinations,
 		MergeWindowRepos:             opts.MergeWindowRepos,
 		MergeWindowQueueCaps:         opts.MergeWindowQueueCaps,
+		MergeBotShadowWorkflow:       opts.MergeBotShadowWorkflow,
 		ConflictWorker:               opts.ConflictWorker,
 		App:                          opts.App,
 		GitHubAPIBase:                opts.GitHubAPIBase,

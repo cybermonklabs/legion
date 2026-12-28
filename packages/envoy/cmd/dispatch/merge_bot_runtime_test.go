@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -161,9 +162,9 @@ var runtimeControls = map[string]runtimeControl{
 				if err != nil {
 					return nil, err
 				}
-				verdict := mergebot.VerdictJobName(
-					slices.ContainsFunc(jobs, func(job mergebot.RunJob) bool { return job.Name == mergebot.CIOKCheck }),
-					len(jobs) == 1 && jobs[0].Name == mergebot.CICheck,
+				verdict := contracts.CIVerdictJob(
+					slices.ContainsFunc(jobs, func(job mergebot.RunJob) bool { return job.Name == contracts.CIOKJob }),
+					len(jobs) == 1 && jobs[0].Name == contracts.CIJob,
 				)
 				for _, job := range jobs {
 					if verdict == "" || job.Name != verdict || job.HeadSHA != staged.SHA || job.CheckRunID <= 0 ||
@@ -263,6 +264,141 @@ func TestMergeBotStagingRuntime(t *testing.T) {
 	}
 }
 
+func TestMergeBotOperatorStaging(t *testing.T) {
+	t.Parallel()
+	requireGroupProofDatabase(t)
+
+	const workflow = "group-checks.yml"
+	const aggregateJob = "Approve group"
+	const testJob = "Check widgets"
+	const soleJob = "Test group"
+	const verdictStep = "Decide group result"
+	const legStep = "Compare widget targets"
+	const buildStep = "Exercise the group"
+	const unchangedOOM = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":1,"after":1},"control":"ran"}`
+
+	aggregate := []runtimeStagingJob{{Name: aggregateJob, Step: verdictStep}, {Name: testJob, Step: legStep}}
+	sole := []runtimeStagingJob{{Name: soleJob, Step: buildStep}}
+	failedAggregate := slices.Clone(aggregate)
+	failedAggregate[1].FailsFirstPush = true
+	failedSole := slices.Clone(sole)
+	failedSole[0].FailsFirstPush = true
+
+	for _, tc := range []struct {
+		name, setting, wrongValue string
+		jobs                      []runtimeStagingJob
+		oneJob, failed            bool
+		want                      mergebot.StagingVerdict
+		cause, label              string
+	}{
+		{name: "aggregate", jobs: aggregate, want: mergebot.StagingPassed},
+		{name: "wrong_workflow", jobs: aggregate, setting: stagingWorkflow, wrongValue: "ci.yaml"},
+		{name: "wrong_aggregate_job", jobs: aggregate, setting: stagingVerdict, wrongValue: "ci-ok"},
+		{name: "sole_job", jobs: sole, oneJob: true, want: mergebot.StagingPassed},
+		{name: "wrong_sole_job", jobs: sole, oneJob: true, setting: stagingSingle, wrongValue: "ci"},
+		{name: "failed_targets_step", jobs: failedAggregate, failed: true, want: mergebot.StagingLeaves, cause: "leaves", label: "//pkg:x_test"},
+		{name: "wrong_failed_targets_step", jobs: failedAggregate, failed: true, setting: stagingFailedTargetsStep, wrongValue: "Judge this leg", want: mergebot.StagingSplits, cause: "unknown"},
+		{name: "build_step", jobs: failedSole, oneJob: true, failed: true, want: mergebot.StagingLeaves, cause: "splits", label: runtimeBEPFailedLabel},
+		{name: "wrong_build_step", jobs: failedSole, oneJob: true, failed: true, setting: stagingBuildStep, wrongValue: "Build and test", want: mergebot.StagingUnknown, cause: "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{
+				stagingWorkflow: workflow, stagingVerdict: aggregateJob, stagingSingle: "",
+				stagingExempt: "", stagingFailedTargetsStep: legStep, stagingBuildStep: buildStep,
+				stagingSetupSteps: "[]", stagingSingleSetupSteps: "[]",
+			}
+			pulls := 2
+			if tc.oneJob {
+				pulls = 1
+				env[stagingVerdict], env[stagingSingle] = "", soleJob
+			}
+			if tc.setting != "" {
+				env[tc.setting] = tc.wrongValue
+			}
+			scenario := runtimeScenario{
+				Name: tc.name, Pulls: pulls, OneCIJob: tc.oneJob, StagingWorkflow: workflow, StagingJobs: tc.jobs, StagingEnv: env,
+			}
+			observedJob := tc.jobs[0]
+			if tc.failed {
+				scenario.Failure, scenario.BazelOOM = "one", unchangedOOM
+				failed := slices.IndexFunc(tc.jobs, func(job runtimeStagingJob) bool { return job.FailsFirstPush })
+				if failed < 0 {
+					t.Fatal("failure case has no failing job in the fixture")
+				}
+				observedJob = tc.jobs[failed]
+			}
+			h := startMergeBotRuntime(t, mergebot.ModeStage, scenario)
+			wrongWorkflow := tc.setting == stagingWorkflow
+			s := h.awaitStaging("a staging decision or the completed attempt for the wrong job", func(s mergebot.Staging) bool {
+				if !s.EndedAt.IsZero() || len(s.Pushes) > 1 {
+					return true
+				}
+				return tc.want == "" && !wrongWorkflow && len(s.Pushes) == 1 &&
+					s.Pushes[0].Run > 0 && !s.Pushes[0].CompletedAt.IsZero() && h.sawOperatorJob(s, observedJob)
+			})
+			if !wrongWorkflow && tc.want == "" && s.EndedAt.IsZero() && len(s.Pushes) == 1 {
+				h.awaitStagingClaims(1)
+				s = h.awaitStaging("the same staging after the decision step", func(next mergebot.Staging) bool { return next.ID == s.ID })
+			}
+
+			const check = "c-staging-runtime"
+			h.assert("configured-operator-push", check, nil, s.SHA != "" && len(s.Members) == pulls && len(s.Pushes) > 0 &&
+				s.Pushes[0].N == 1 && s.Pushes[0].Reason == mergebot.PushFirst && !s.Pushes[0].SentAt.IsZero(), s)
+			p := s.Pushes[0]
+			got := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/"+p.Ref)
+			h.assert("configured-operator-ref", check, nil, got == s.SHA, got)
+
+			h.mu.Lock()
+			var run runtimeRun
+			for _, candidate := range h.runs {
+				if candidate.Event == "push" && candidate.Branch == p.Ref && candidate.SHA == s.SHA {
+					run = candidate
+					break
+				}
+			}
+			h.mu.Unlock()
+			h.assert("configured-operator-run-exists", check, nil, run.ID > 0 && run.Attempt == 1 && run.Status == "completed", run)
+			if wrongWorkflow {
+				h.assert("wrong-workflow-cannot-bind-the-existing-run", check, nil, h.sawOperatorRun(s, env[stagingWorkflow], 0) &&
+					p.Run == 0 && p.CompletedAt.IsZero() && s.Verdict == "" && s.EndedAt.IsZero() &&
+					len(s.Pushes) == 2 && s.Pushes[1].Reason == mergebot.PushOutsideCancel && s.Cancels["start"] == 1, s)
+				return
+			}
+			h.assert("configured-workflow-binds-its-completed-push", check, nil, h.sawOperatorRun(s, workflow, run.ID) &&
+				p.Run == run.ID && !p.CompletedAt.IsZero() && h.sawOperatorJob(s, observedJob), s)
+			h.assert("configured-job-and-step-determine-the-verdict", check, nil, len(s.Pushes) == 1 && !p.HasRetry &&
+				s.Verdict == tc.want && s.EndedAt.IsZero() == (tc.want == ""), s)
+			if tc.failed {
+				h.checkOperatorRunCause(s, tc.cause, tc.label)
+			}
+		})
+	}
+}
+
+func (h *mergeBotRuntime) checkOperatorRunCause(s mergebot.Staging, wantCause, wantLabel string) {
+	h.t.Helper()
+	causes, err := mergebotstore.New(h.database.Pool).RunCausesBetween(h.t.Context(), runtimeRepo, s.StartedAt, s.EndedAt.Add(time.Microsecond))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	run := s.Pushes[0].Run
+	h.assert("operator-run-cause-uses-only-the-configured-step", "c-staging-runtime", nil, slices.ContainsFunc(causes, func(c mergebot.RunCause) bool {
+		return c.Run == run && c.Attempt == 1 && c.GroupSHA == s.SHA && c.Verdict == wantCause &&
+			slices.Equal(c.Tests, strings.Fields(wantLabel))
+	}), causes)
+	h.assert("operator-failure-artifact-was-listed", "c-staging-runtime", nil, slices.ContainsFunc(h.recorder.all(), func(call runtimeHTTP) bool {
+		path, _, _ := strings.Cut(call.URL, "?")
+		if path != fmt.Sprintf("%s/actions/runs/%d/artifacts", runtimeRepoPath, run) || call.Method != http.MethodGet || call.Status != http.StatusOK {
+			return false
+		}
+		var listing struct {
+			Artifacts []struct{ ID int64 } `json:"artifacts"`
+		}
+		return json.Unmarshal([]byte(call.Answer), &listing) == nil && len(listing.Artifacts) == 1 && listing.Artifacts[0].ID > 0
+	}), causes)
+}
+
 func runtimePushCI(t *testing.T) {
 	for _, tc := range []struct {
 		name, failure, conclusion string
@@ -301,7 +437,7 @@ func runtimePushCI(t *testing.T) {
 				}
 				if json.Unmarshal([]byte(request.Answer), &answer) == nil {
 					for _, job := range answer.Jobs {
-						foundJob = foundJob || job.Name == mergebot.CIOKCheck && job.Status == "completed" && job.Conclusion == tc.conclusion
+						foundJob = foundJob || job.Name == contracts.CIOKJob && job.Status == "completed" && job.Conclusion == tc.conclusion
 					}
 				}
 			}
@@ -625,7 +761,7 @@ func runtimeRed(t *testing.T) {
 				h.assert("split-halves", "c-red", []string{"never-split"}, len(s.Halves) == 2 && slices.Equal(s.Halves[0], []int{1}) && slices.Equal(s.Halves[1], []int{2, 3}), s.Halves)
 			}
 			if c.scenario.ReRun {
-				h.assert("immutable-attempt-one", "c-red", nil, h.sawStagedJob(s, mergebot.CIOKCheck, "failure"), s.Pushes)
+				h.assert("immutable-attempt-one", "c-red", nil, h.sawStagedJob(s, contracts.CIOKJob, "failure"), s.Pushes)
 			}
 		})
 	}

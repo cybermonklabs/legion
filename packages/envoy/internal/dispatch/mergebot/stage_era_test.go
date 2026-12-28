@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -34,7 +35,7 @@ func TestMergeBotLandsDirectOnlyAStagingStartedInLandMode(t *testing.T) {
 			r.recordGroup(t)
 			g := wireLandingGitHub(r)
 			r.g.mu.Lock()
-			r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "in_progress"}}
+			r.g.jobs[100] = []mergebot.RunJob{{Name: contracts.CIOKJob, HeadSHA: "sha", Status: "in_progress"}}
 			r.g.mu.Unlock()
 			r.step(t)
 			stage := r.first(t)

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -78,16 +79,16 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *testing.T) {
 	t.Parallel()
 	for _, jobs := range [][]RunJob{
-		{{Name: PrivateNamesCheck, Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
-		{{Name: CIOKCheck, HeadSHA: "other", Status: "completed", Conclusion: "failure"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
-		{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}, {Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}},
+		{{Name: "private-names", Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
+		{{Name: contracts.CIOKJob, HeadSHA: "other", Status: "completed", Conclusion: "failure"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
+		{{Name: contracts.CIOKJob, HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}, {Name: "private-names", Status: "completed", Conclusion: "failure"}},
 	} {
-		if got := judgeRun(jobs, "sha"); got != RunIncomplete {
+		if got := judgeNames.JudgeRun(jobs, "sha"); got != RunIncomplete {
 			t.Fatalf("missing mandatory work can reach cause-based landing: %s", got)
 		}
 	}
-	if got := judgeRun([]RunJob{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
-		{Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}}, "sha"); got != RunGreen {
+	if got := judgeNames.JudgeRun([]RunJob{{Name: contracts.CIOKJob, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: "private-names", Status: "completed", Conclusion: "failure"}}, "sha"); got != RunGreen {
 		t.Fatalf("a green ci-ok beside a failed private-names = %s, want green", got)
 	}
 }
@@ -135,7 +136,7 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		return RunJob{Name: name, HeadSHA: "sha", Status: "completed", Conclusion: conclusion}
 	}
 	at := func(head string) RunJob {
-		j := job(CIOKCheck, "success")
+		j := job(contracts.CIOKJob, "success")
 		j.HeadSHA = head
 		return j
 	}
@@ -144,45 +145,48 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		jobs []RunJob
 		want RunState
 	}{
-		{"push run gates", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "success"), job("test-arm64 (1)", "success")}, RunGreen},
-		{"ci-ok alone", []RunJob{job(CIOKCheck, "success")}, RunGreen},
+		{"push run gates", []RunJob{job(contracts.CIOKJob, "success"), job("private-names", "success"), job("test-arm64 (1)", "success")}, RunGreen},
+		{"ci-ok alone", []RunJob{job(contracts.CIOKJob, "success")}, RunGreen},
 		{"one-job workflow passes", []RunJob{job("ci", "success")}, RunGreen},
 		{"one-job workflow fails", []RunJob{job("ci", "failure")}, RunRed},
-		{"one-job workflow skipped", []RunJob{job(CICheck, "skipped")}, RunIncomplete},
-		{"one-job verdict at another head", []RunJob{{Name: CICheck, HeadSHA: "other", Status: "completed", Conclusion: "success"}}, RunIncomplete},
-		{"one-job verdict with no head", []RunJob{{Name: CICheck, Status: "completed", Conclusion: "success"}}, RunIncomplete},
+		{"one-job workflow skipped", []RunJob{job(contracts.CIJob, "skipped")}, RunIncomplete},
+		{"one-job verdict at another head", []RunJob{{Name: contracts.CIJob, HeadSHA: "other", Status: "completed", Conclusion: "success"}}, RunIncomplete},
+		{"one-job verdict with no head", []RunJob{{Name: contracts.CIJob, Status: "completed", Conclusion: "success"}}, RunIncomplete},
 		{"ci from another workflow layout", []RunJob{job("ci", "success"), job("lint", "success")}, RunIncomplete},
-		{"legacy verdict cannot be replaced by ci", []RunJob{job(CIOKCheck, "skipped"), job("ci", "success")}, RunIncomplete},
-		{"failed private names", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "failure")}, RunGreen},
-		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure"), job(PrivateNamesCheck, "success")}, RunRed},
+		{"legacy verdict cannot be replaced by ci", []RunJob{job(contracts.CIOKJob, "skipped"), job("ci", "success")}, RunIncomplete},
+		{"failed private names", []RunJob{job(contracts.CIOKJob, "success"), job("private-names", "failure")}, RunGreen},
+		{"failed ci-ok", []RunJob{job(contracts.CIOKJob, "failure"), job("private-names", "success")}, RunRed},
 		{"wrong sole job cannot pass", []RunJob{job("ci (dispatch)", "success")}, RunIncomplete},
 		{"dispatch gates", []RunJob{job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "success")}, RunIncomplete},
 		{"push-mode gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success")}, RunIncomplete},
-		{"ci-ok at another head", []RunJob{at("other"), job(PrivateNamesCheck, "success")}, RunIncomplete},
-		{"ci-ok with no head", []RunJob{at(""), job(PrivateNamesCheck, "success")}, RunIncomplete},
-		{"two ci-ok jobs", []RunJob{job(CIOKCheck, "success"), job(CIOKCheck, "success")}, RunIncomplete},
+		{"ci-ok at another head", []RunJob{at("other"), job("private-names", "success")}, RunIncomplete},
+		{"ci-ok with no head", []RunJob{at(""), job("private-names", "success")}, RunIncomplete},
+		{"two ci-ok jobs", []RunJob{job(contracts.CIOKJob, "success"), job(contracts.CIOKJob, "success")}, RunIncomplete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := judgeRun(tc.jobs, "sha"); got != tc.want {
+			if got := judgeNames.JudgeRun(tc.jobs, "sha"); got != tc.want {
 				t.Fatalf("judgeRun = %s, want %s", got, tc.want)
 			}
 		})
 	}
 }
 
-func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
-	for _, name := range []string{
-		"Download this run's selection", "Pull the test container images",
-		"Run ./.github/actions/install-tmux", "Run ./.github/actions/install-zsh",
-		"Set up Bazel", "Generate en_US.UTF-8 where the runner lacks it",
+var judgeNames = StagingConfig{VerdictJob: "ci-ok", SingleJob: "ci", ExemptJob: "private-names"}
+
+func TestStagingSetupRecognizesConfiguredActionCleanup(t *testing.T) {
+	t.Parallel()
+	config := StagingConfig{SetupSteps: []string{"Run acme/prepare-runner"}}
+	for _, tc := range []struct {
+		step   string
+		single bool
+		setup  bool
+	}{
+		{step: "Post Run acme/prepare-runner@v2", setup: true},
+		{step: "Post Run acme/test-candidate@v2"},
+		{step: "Post Run acme/prepare-runner@v2", single: true},
 	} {
-		if !StagingSetupStep(name) {
-			t.Errorf("setup identity %q not recognized", name)
-		}
-	}
-	for _, name := range []string{"Validate this leg's selection", "Prepare this leg's tests", "Run this leg's ordinary bazel test", "Judge this leg"} {
-		if StagingSetupStep(name) {
-			t.Errorf("member-controlled step %q recognized as setup", name)
+		if got := config.IsSetupStep(tc.step, tc.single); got != tc.setup {
+			t.Errorf("step %q in single-job layout %t: setup = %t, want %t", tc.step, tc.single, got, tc.setup)
 		}
 	}
 }

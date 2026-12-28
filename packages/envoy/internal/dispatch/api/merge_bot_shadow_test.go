@@ -25,7 +25,8 @@ import (
 
 var shadowDay = time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
 
-const shadowRepo = "cybermonklabs/legion"
+const shadowRepo = "acme/widgets"
+const shadowWorkflow = "group-verification.yml"
 
 func shadowAt(hour, minute int) time.Time {
 	return shadowDay.Add(time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute)
@@ -105,7 +106,7 @@ func (run shadowRun) item() map[string]any {
 	item := map[string]any{
 		"id": run.id, "run_attempt": max(run.attempt, 1), "head_sha": run.sha, "head_branch": run.branch,
 		"html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", shadowRepo, run.id),
-		"status":   "in_progress", "conclusion": nil, "event": event, "path": mergeBotShadowWorkflow,
+		"status":   "in_progress", "conclusion": nil, "event": event, "path": ".github/workflows/" + shadowWorkflow,
 		"created_at": run.created.Format(time.RFC3339), "updated_at": run.created.Format(time.RFC3339),
 		"run_started_at": run.created.Format(time.RFC3339), "pull_requests": []any{},
 	}
@@ -136,7 +137,12 @@ func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []s
 		w.WriteHeader(http.StatusCreated)
 		_, _ = fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
-	mux.HandleFunc("GET /repos/cybermonklabs/legion/actions/workflows/.github%2Fworkflows%2Fci.yaml/runs", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /repos/"+shadowRepo+"/actions/workflows/{workflow}/runs", func(w http.ResponseWriter, r *http.Request) {
+		if want := ".github/workflows/" + shadowWorkflow; r.PathValue("workflow") != want {
+			t.Errorf("GitHub workflow selector = %q, want %q", r.PathValue("workflow"), want)
+			http.NotFound(w, r)
+			return
+		}
 		query := r.URL.Query()
 		switch query.Get("event") {
 		case "merge_group", "push", "workflow_dispatch":
@@ -168,9 +174,10 @@ func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []s
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) })
 	handler, database, _ := newTestServer(t, testServerOptions{
-		app:              &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
-		githubAPIBase:    githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP}),
-		mergeWindowRepos: []string{shadowRepo},
+		app:                    &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
+		githubAPIBase:          githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP}),
+		mergeWindowRepos:       []string{shadowRepo},
+		mergeBotShadowWorkflow: shadowWorkflow,
 	})
 	records.seed(t, database)
 	return handler, database
@@ -183,6 +190,42 @@ func shadowOf(t *testing.T, handler http.Handler, login string) mergeBotShadowV2
 		t.Fatalf("GET /api/v2/merge-bot/shadow = %d %s, want 200", response.Code, response.Body.String())
 	}
 	return decodeStrict[mergeBotShadowV2](t, response)
+}
+
+func TestMergeBotShadowUsesConfiguredWorkflowForEveryEvent(t *testing.T) {
+	t.Parallel()
+	group := mergebot.Group{
+		Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), Mode: mergebot.ModePrint, PassAt: shadowAt(1, 0), BaseSHA: "base", Size: 4,
+		Members: []mergebot.Member{{Number: 7, Head: "h7"}},
+	}
+	groupRun := shadowRun{id: 101, sha: "g1", created: shadowAt(2, 0), conclusion: "success"}
+	push := shadowRun{id: 201, sha: "g2", branch: mergeBotStagingBranches + "g2", created: shadowAt(3, 0), conclusion: "success"}
+	dispatched := shadowRun{id: 202, sha: "g3", branch: mergeBotStagingBranches + "g3", created: shadowAt(4, 0), conclusion: "success", event: "workflow_dispatch"}
+	handler, _ := shadowServer(t, &shadowRecords{groups: []mergebot.Group{group}}, []shadowRun{groupRun}, []shadowRun{push, dispatched})
+
+	report := shadowOf(t, handler, "alice")
+	if len(report.Groups) != 1 || report.Groups[0].ID != group.ID.String() {
+		t.Errorf("recorded groups = %+v, want the historical group %s", report.Groups, group.ID)
+	}
+	if len(report.Runs) != 1 || report.Runs[0].ID != groupRun.id {
+		t.Errorf("merge-group runs = %+v, want run %d", report.Runs, groupRun.id)
+	}
+	if len(report.BotRuns) != 2 || report.BotRuns[0].ID != push.id || report.BotRuns[1].ID != dispatched.id {
+		t.Errorf("bot runs = %+v, want push run %d and dispatched run %d", report.BotRuns, push.id, dispatched.id)
+	}
+}
+
+func TestMergeBotShadowRefusesUnconfiguredWorkflow(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{
+		mergeWindowRepos: []string{shadowRepo},
+		app:              &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
+		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+			githubtest.Unexpected(t, w, r)
+		}}),
+	})
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, "alice")
+	assertRankRouteRefusal(t, response, http.StatusServiceUnavailable, "MERGE_BOT_WORKFLOW_UNCONFIGURED")
 }
 
 func shadowQueueRead(at time.Time, sha string, numbers ...int) mergebot.QueueRead {

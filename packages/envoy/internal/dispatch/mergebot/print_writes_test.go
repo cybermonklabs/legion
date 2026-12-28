@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -92,7 +93,7 @@ func (g *recordingGitHub) run(sha string, id int64, conclusion string, failedJob
 	for k, name := range failedJobs {
 		steps := []map[string]any{
 			{"name": "Set up job", "status": "completed", "conclusion": "success", "number": 1},
-			{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure", "number": 2},
+			{"name": "Judge this leg", "status": "completed", "conclusion": "failure", "number": 2},
 		}
 		g.jobs[id] = append(g.jobs[id], map[string]any{"id": id*100 + int64(k), "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", botRepo, id*100+int64(k)),
 			"name": name, "head_sha": sha, "status": "completed", "conclusion": "failure", "steps": steps})
@@ -277,7 +278,7 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 			queue(-20 * time.Minute)
 			g.pull(2, time.Time{}, "b/b.go")
 			g.pull(3, time.Time{}, "a/a.go")
-			g.run("g2", 21, "failure", "go (leg 1)", mergebot.CIOKCheck)
+			g.run("g2", 21, "failure", "go (leg 1)", contracts.CIOKJob)
 			g.failedCheckRemoval(2, "g2")
 			g.failedCheckRemoval(3, "g2")
 			g.targets[21] = zipOf(t, mergebot.FailedTargetsName, failedTargets(t, true, aTest))
@@ -321,7 +322,7 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 			snapshot, evaluation := row.setup(t, g, queue)
 			evaluation.PassAt = botPassAt
 			paths := &modeWritePaths{}
-			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: mergebotgithub.New(client),
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: mergebotgithub.New(client).WithStagingConfig(stagingNames),
 				Now:     func() time.Time { return botPassAt },
 				Builder: paths, Tokens: paths, Writes: paths,
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {

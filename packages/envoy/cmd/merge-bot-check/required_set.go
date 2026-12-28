@@ -24,8 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
-
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func requiredSetCommand() subcommand {
@@ -350,7 +349,7 @@ func (s rulesetSource) check(repo, kindField, nameField string) error {
 }
 
 func (target requiredSetTarget) checkApp(check string) int64 {
-	if check == mergebot.CICheck {
+	if check == contracts.CIJob {
 		return target.CIAppID
 	}
 	return target.MergeBotAppID
@@ -368,10 +367,10 @@ type requiredSetProfile struct {
 }
 
 var requiredSetProfiles = map[string]requiredSetProfile{
-	"cutover":                    {from: mergebot.CICheck, to: checknames.MergeBotCheck, trigger: true},
-	"trigger-removed":            {from: mergebot.CICheck, to: checknames.MergeBotCheck},
-	"cutover-rollback":           {from: checknames.MergeBotCheck, to: mergebot.CICheck, trigger: true},
-	"cutover-rollback-unwritten": {from: mergebot.CICheck, to: mergebot.CICheck, trigger: true, unwritten: true},
+	"cutover":                    {from: contracts.CIJob, to: checknames.MergeBotCheck, trigger: true},
+	"trigger-removed":            {from: contracts.CIJob, to: checknames.MergeBotCheck},
+	"cutover-rollback":           {from: checknames.MergeBotCheck, to: contracts.CIJob, trigger: true},
+	"cutover-rollback-unwritten": {from: contracts.CIJob, to: contracts.CIJob, trigger: true, unwritten: true},
 }
 
 func (target requiredSetTarget) wants(check string, dispatchApp int64) map[string]cutoverCheck {

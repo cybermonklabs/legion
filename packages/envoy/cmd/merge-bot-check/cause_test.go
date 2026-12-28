@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -60,6 +61,7 @@ func TestCauseReplaysRecordedStaging(t *testing.T) {
 	stagedFile := incidentFailedTargets()
 	baseZip, stagedZip := incidentArtifact(t, baseFile), incidentArtifact(t, stagedFile)
 	const repoPath = "/repos/cybermonklabs/legion"
+	const actions = `{"workflow":"verify-change.yml","verdictJob":"Summary verdict","failedTargetsStep":"Evaluate the shard"}`
 	stagingRunPath := fmt.Sprintf("%s/actions/runs/%d", repoPath, incidentRun)
 	baseRunPath := fmt.Sprintf("%s/actions/runs/%d", repoPath, incidentBaseRun)
 	branch := "automation/merge-bot/" + incidentStaging + "/1"
@@ -68,15 +70,15 @@ func TestCauseReplaysRecordedStaging(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch p := req.URL.Path; p {
 		case stagingRunPath + "/attempts/1":
-			fmt.Fprintf(w, `{"id":%d,"head_sha":%q,"head_branch":%q,"event":"push","path":".github/workflows/ci.yaml","repository":{"full_name":"cybermonklabs/legion"},"status":"completed","conclusion":"failure","run_attempt":1,"created_at":"2026-12-23T06:58:30Z"}`, incidentRun, incidentHead, branch)
+			fmt.Fprintf(w, `{"id":%d,"head_sha":%q,"head_branch":%q,"event":"push","path":".github/workflows/verify-change.yml","repository":{"full_name":"cybermonklabs/legion"},"status":"completed","conclusion":"failure","run_attempt":1,"created_at":"2026-12-23T06:58:30Z"}`, incidentRun, incidentHead, branch)
 		case baseRunPath + "/attempts/1":
-			fmt.Fprintf(w, `{"id":%d,"head_sha":%q,"head_branch":"main","event":"workflow_dispatch","path":".github/workflows/ci.yaml","repository":{"full_name":"cybermonklabs/legion"},"status":"completed","conclusion":"failure","run_attempt":1}`, incidentBaseRun, incidentBase)
+			fmt.Fprintf(w, `{"id":%d,"head_sha":%q,"head_branch":"main","event":"workflow_dispatch","path":".github/workflows/verify-change.yml","repository":{"full_name":"cybermonklabs/legion"},"status":"completed","conclusion":"failure","run_attempt":1}`, incidentBaseRun, incidentBase)
 		case stagingRunPath + "/attempts/1/jobs", baseRunPath + "/attempts/1/jobs":
 			check, head := int64(158392847779), incidentHead
 			if p == baseRunPath+"/attempts/1/jobs" {
 				check, head = 158392847780, incidentBase
 			}
-			fmt.Fprintf(w, `{"total_count":1,"jobs":[{"id":%d,"name":%q,"head_sha":%q,"check_run_url":%q,"status":"completed","conclusion":"failure","steps":[{"name":"Judge this leg","status":"completed","conclusion":"failure","number":1}]}]}`, check, incidentLeg, head, fmt.Sprintf("%s%s/check-runs/%d", origin, repoPath, check))
+			fmt.Fprintf(w, `{"total_count":1,"jobs":[{"id":%d,"name":%q,"head_sha":%q,"check_run_url":%q,"status":"completed","conclusion":"failure","steps":[{"name":"Evaluate the shard","status":"completed","conclusion":"failure","number":1}]}]}`, check, incidentLeg, head, fmt.Sprintf("%s%s/check-runs/%d", origin, repoPath, check))
 		case stagingRunPath + "/artifacts", baseRunPath + "/artifacts":
 			id, run, check, archive := 901, int64(incidentRun), int64(158392847779), stagedZip
 			if p == baseRunPath+"/artifacts" {
@@ -117,12 +119,19 @@ func TestCauseReplaysRecordedStaging(t *testing.T) {
 	t.Setenv("GH_TOKEN", "replay-test-token")
 	t.Setenv("DISPATCH_URL", server.URL)
 	t.Setenv("DISPATCH_TOKEN", "replay-test-token")
+	record := filepath.Join(t.TempDir(), "cause.json")
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"cause", "--repo", "cybermonklabs/legion", "--github-api", server.URL,
-		"--run", fmt.Sprint(incidentRun), "--members", "12269@" + incidentMember}, &stdout, &stderr)
+		"--actions-config", writeAuditActions(t, actions), "--run", fmt.Sprint(incidentRun), "--members", "12269@" + incidentMember, "--record", record}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "//:gazelle_test") ||
 		!strings.Contains(stdout.String(), "51269423827 attempt 1") || !strings.Contains(stdout.String(), "verdict: lands") {
 		t.Fatalf("replay exit %d; want Gazelle omitted using base %d attempt 1, lands\nstdout: %s\nstderr: %s", code, incidentBaseRun, &stdout, &stderr)
+	}
+	want := stdout.String()
+	stdout.Reset()
+	stderr.Reset()
+	if replay := run(t.Context(), []string{"cause", "--from-file", record}, &stdout, &stderr); replay != 0 || stdout.String() != want {
+		t.Fatalf("replay exit %d, %s%s; want the verdict %q", replay, &stdout, &stderr, want)
 	}
 }
 

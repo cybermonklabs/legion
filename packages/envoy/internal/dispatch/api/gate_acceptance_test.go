@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -588,7 +589,7 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 	own := deliveryrank.Base{Issue: r.issue, Project: "GATE", Board: "a"}
 	pr := mergewindow.PullRequest{Number: 70, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
 		Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head}},
-		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
+		SuccessfulChecks: []string{contracts.CIOKJob, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: r.issue, Project: "GATE", Priority: &priority, BoardRank: "a",
 			Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
 	var passAt time.Time

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -643,7 +644,7 @@ func TestMergeBotLandsDirectNothingBeforeTheStagingPasses(t *testing.T) {
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
 	r.g.mu.Lock()
 	for run := int64(100); run <= 3000; run += 100 {
-		r.g.jobs[run] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "in_progress"}}
+		r.g.jobs[run] = []mergebot.RunJob{{Name: contracts.CIOKJob, HeadSHA: "sha", Status: "in_progress"}}
 	}
 	r.g.mu.Unlock()
 	for range 3 {

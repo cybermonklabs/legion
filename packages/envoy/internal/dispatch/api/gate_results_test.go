@@ -120,8 +120,8 @@ func (r gateRig) holdCIOKCheck(t *testing.T) {
 	writeBrowserDocument(t, documents, artifact.ID, gateCIOKCheck)
 	settleIssue(t, documents, r.issue)
 	checks, err := liveCheckBlocks(ctx, r.served.deps.Store.Pool, r.served.deps.Docs, artifact.ID, nil)
-	if err != nil || len(checks) != 1 || checks[0].CICheck != mergebot.CIOKCheck {
-		t.Fatalf("the settled Verification document of %s holds %+v (%v); want k1 naming %s", r.issue, checks, err, mergebot.CIOKCheck)
+	if err != nil || len(checks) != 1 || checks[0].CICheck != contracts.CIOKJob {
+		t.Fatalf("the settled Verification document of %s holds %+v (%v); want k1 naming %s", r.issue, checks, err, contracts.CIOKJob)
 	}
 }
 
@@ -160,14 +160,14 @@ func (r gateRig) readinessAt(t *testing.T, head string, number int) (mergebot.Is
 
 func botReadiness(issue, head string, number int, results mergebot.IssueResults) mergebot.Readiness {
 	pr := gatePullRequest(issue, head, number)
-	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, nil, nil, "main", mergewindow.ApprovalCheck{})
+	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, mergewindow.Snapshot{DefaultBranch: "main"})
 }
 
 func gatePullRequest(issue, head string, number int) mergewindow.PullRequest {
 	priority := 1
 	own := deliveryrank.Base{Issue: issue, Project: "GATE", Board: "a"}
 	return mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
+		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{contracts.CIOKJob}, SuccessfulChecks: []string{contracts.CIOKJob, "pr-title", "private-names"},
 		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue,
 			Project: "GATE", Priority: &priority, BoardRank: "a", Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
 }
@@ -231,7 +231,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			arrange: func(t *testing.T, r gateRig) {
 				r.holdCIOKCheck(t)
 				r.github.deliver(t, "acme/widgets", headCommit,
-					ciOKRunStarted(83, mergebot.CIOKCheck, "success", contracts.CIOKEvidenceEnd.Add(time.Hour)))
+					ciOKRunStarted(83, contracts.CIOKJob, "success", contracts.CIOKEvidenceEnd.Add(time.Hour)))
 			}},
 		{name: "a check whose ci_check names ci-ok, with no ci-ok run at the head", verification: gateCIJobCheck, head: headCommit,
 			want: resultsNotPassed, failing: []string{"k1"},
@@ -373,7 +373,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(t *testing.T) {
 	t.Parallel()
 	check := displaymodel.CheckBlock{
-		BlockID: "c1", When: docs.CheckWhenBeforeMerge, CICheck: mergebot.CIOKCheck,
+		BlockID: "c1", When: docs.CheckWhenBeforeMerge, CICheck: contracts.CIOKJob,
 		CI:         &model.CheckCI{Case: ciCaseAbsent},
 		PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult},
 	}
@@ -1106,7 +1106,7 @@ func testGateServingSwitch(t *testing.T) {
 			return results, gateErr
 		},
 	}}
-	snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", RequiredChecks: []string{mergebot.CIOKCheck}}
+	snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", RequiredChecks: []string{contracts.CIOKJob}}
 	pr := gatePullRequest(r.issue, headCommit, 70)
 	require := func(when string, ready bool, failing ...string) {
 		t.Helper()

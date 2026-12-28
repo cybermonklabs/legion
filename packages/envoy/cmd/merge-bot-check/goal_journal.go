@@ -228,13 +228,13 @@ func goalCheckLandings(r *goalRecord, out *result) {
 
 func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mergebot.BaseRun, out *result) {
 	e := land.Evidence
-	verdict := runVerdictJob(e.Jobs)
-	switch {
-	case unrecognizedCILayout(e, verdict):
-		out.unread("landed commit %s evidence job %s is not the only job and has no %s verdict", land.Commit, mergebot.CICheck, mergebot.CIOKCheck)
+	verdict, single, err := goalRunVerdict(e, *r.Actions)
+	if err != nil {
+		out.unread("landed commit %s evidence: %v", land.Commit, err)
 		return
-	case verdict == mergebot.CICheck:
-		if knownFailedCI(e) {
+	}
+	if single {
+		if knownFailedCI(e, *r.Actions) {
 			out.fail("landed commit %s despite failed one-job CI run %d", land.Commit, e.Run.ID)
 			if e.BazelReadError != "" {
 				out.summary = append(out.summary, e.BazelReadError)
@@ -244,17 +244,21 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 					out.summary = append(out.summary, fmt.Sprintf("staging CI run %d: %s %s", e.Run.ID, target.Label, target.Status))
 				}
 			}
-			if e.MainCI != nil {
+			if e.MainCI != nil && r.MainCacheWorkflow != "" && r.MainCacheJob != "" &&
+				(e.MainCI.Workflow == "" || e.MainCI.Workflow == r.MainCacheWorkflow) &&
+				(e.MainCI.Job == "" || e.MainCI.Job == r.MainCacheJob) {
 				for _, target := range e.MainCI.Targets {
 					out.summary = append(out.summary, fmt.Sprintf("main CI run %d: %s %s", e.MainCI.Run, target.Label, target.Status))
 				}
+			} else if e.MainCI != nil {
+				out.summary = append(out.summary, "main CI context unreadable: the recorded workflow and job are not bound to this replay's --main-cache-workflow and --main-cache-job")
 			}
 			if e.MainCIError != "" {
 				out.summary = append(out.summary, "main CI context unreadable: "+e.MainCIError)
 			}
 			return
 		}
-		failed, err := goalCIFailure(e)
+		failed, err := goalCIFailure(e, r.BuildStep)
 		if err != nil {
 			out.unread("landed commit %s evidence: %v", land.Commit, err)
 			return
@@ -276,18 +280,14 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 		goalCheckBaseEvidence(r, land, who, bases, out)
 		return
 	}
-	record, err := selectRecordedMain(context.Background(), r.Repo, land.MergedAt, land.Publications, nil)
+	record, err := selectRecordedMain(context.Background(), r.Repo, r.MainRecordWorkflow, land.MergedAt, land.Publications, nil)
 	if err != nil {
 		out.unread("landed commit %s record: %v", land.Commit, err)
 		return
 	}
-	if len(land.Evidence.Jobs) == 0 {
-		out.unread("landed commit %s evidence enumerated no jobs", land.Commit)
-		return
-	}
 	for _, j := range land.Evidence.Jobs {
 		class := cievidence.Conclusion(j.Conclusion).Class()
-		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == mergebot.CIOKCheck {
+		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == verdict {
 			continue
 		}
 		file := land.Evidence.FailedTargets[strconv.FormatInt(j.ID, 10)]
@@ -306,21 +306,21 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 }
 
 func goalCheckBaseEvidence(r *goalRecord, land landedRecord, who string, refs []mergebot.BaseRun, out *result) {
-	legs, err := goalReplayedBase(land.Evidence, refs, land.BaseEvidence)
+	legs, err := goalReplayedBase(land.Evidence, refs, land.BaseEvidence, *r.Actions)
 	if err != nil {
 		out.unread("landed commit %s: %v", land.Commit, err)
 		return
 	}
 	var record mergebotgithub.MainRecord
 	if goalNeedsMainRecord(legs) {
-		record, err = selectRecordedMain(context.Background(), r.Repo, land.MergedAt, land.Publications, nil)
+		record, err = selectRecordedMain(context.Background(), r.Repo, r.MainRecordWorkflow, land.MergedAt, land.Publications, nil)
 		if err != nil {
 			out.unread("landed commit %s record: %v", land.Commit, err)
 		}
 	}
 	for _, job := range land.Evidence.Jobs {
 		class := cievidence.Conclusion(job.Conclusion).Class()
-		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || job.Name == mergebot.CIOKCheck {
+		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || job.Name == r.Actions.VerdictJob {
 			continue
 		}
 		leg, ok := legs[job.ID]

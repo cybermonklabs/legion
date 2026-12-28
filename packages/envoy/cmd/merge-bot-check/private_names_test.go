@@ -50,7 +50,7 @@ func TestPrivateNamesFromFile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"private-names", "--from-file", filepath.Join("testdata", "private-names", tc.name+".json")}, &stdout, &stderr)
+			code := run(t.Context(), []string{"private-names", "--check-name", "private-names", "--from-file", filepath.Join("testdata", "private-names", tc.name+".json")}, &stdout, &stderr)
 			output := stdout.String() + stderr.String()
 			if code != tc.code {
 				t.Errorf("exit = %d, want %d; output:\n%s", code, tc.code, output)
@@ -72,6 +72,12 @@ func TestPrivateNamesFromFile(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestPrivateNamesLivePaginatesAndReplaysOneReadPerKey(t *testing.T) {
 	fixture := readFixture[privateNamesRecord](t, "private-names", "clean")
+	const checkName = "repository privacy"
+	for i := range fixture.Groups {
+		for j := range fixture.Groups[i].LeftOut {
+			fixture.Groups[i].LeftOut[j].Check = checkName
+		}
+	}
 	fixture.Groups = append(fixture.Groups, fixture.Groups[0])
 	counts := map[string]int{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,16 +133,16 @@ func TestPrivateNamesLivePaginatesAndReplaysOneReadPerKey(t *testing.T) {
 		case "/repos/cybermonklabs/legion/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs":
 			counts["checks"]++
 			q := r.URL.Query()
-			if q.Get("check_name") != "private-names" || q.Get("filter") != "all" || q.Get("per_page") != "100" {
+			if q.Get("check_name") != checkName || q.Get("filter") != "all" || q.Get("per_page") != "100" {
 				t.Errorf("checks query = %s", r.URL.RawQuery)
 			}
 			switch q.Get("page") {
 			case "1":
 				q.Set("page", "2")
 				w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, r.URL.Path, q.Encode()))
-				_, _ = fmt.Fprint(w, `{"total_count":2,"check_runs":[{"id":1001,"name":"private-names","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"completed","conclusion":"success","started_at":"2026-12-09T11:30:00Z","completed_at":"2026-12-09T11:40:00Z","app":{"id":15368}}]}`)
+				_, _ = fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":1001,"name":%q,"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"completed","conclusion":"success","started_at":"2026-12-09T11:30:00Z","completed_at":"2026-12-09T11:40:00Z","app":{"id":15368}}]}`, checkName)
 			case "2":
-				_, _ = fmt.Fprint(w, `{"total_count":2,"check_runs":[{"id":1002,"name":"private-names","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"completed","conclusion":"failure","started_at":"2026-12-09T11:59:00Z","completed_at":"2026-12-09T11:59:30Z","app":{"id":15368}}]}`)
+				_, _ = fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":1002,"name":%q,"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"completed","conclusion":"failure","started_at":"2026-12-09T11:59:00Z","completed_at":"2026-12-09T11:59:30Z","app":{"id":15368}}]}`, checkName)
 			default:
 				t.Errorf("unexpected page %q", q.Get("page"))
 			}
@@ -149,12 +155,12 @@ func TestPrivateNamesLivePaginatesAndReplaysOneReadPerKey(t *testing.T) {
 	t.Setenv("DISPATCH_URL", server.URL)
 	record := filepath.Join(t.TempDir(), "record.json")
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"private-names", "--day", "2026-12-09", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+	code := run(t.Context(), []string{"private-names", "--check-name", checkName, "--day", "2026-12-09", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("live exit %d: %s%s", code, &stdout, &stderr)
 	}
 	live := stdout.String() + stderr.String()
-	for _, want := range []string{"main-based private-names left-outs: 2 read, 0 wrong, 0 UNKNOWN", "stacked heads: 2 staged, 0 left out for private-names, 0 UNKNOWN"} {
+	for _, want := range []string{"main-based repository privacy left-outs: 2 read, 0 wrong, 0 UNKNOWN", "stacked heads: 2 staged, 0 left out for repository privacy, 0 UNKNOWN"} {
 		if !strings.Contains(live, want) {
 			t.Errorf("live output lacks %q: %s", want, live)
 		}
@@ -181,6 +187,12 @@ func TestPrivateNamesLivePaginatesAndReplaysOneReadPerKey(t *testing.T) {
 	if code != 0 || stdout.String()+stderr.String() != live {
 		t.Errorf("replay exit %d: %s%s; live: %s", code, &stdout, &stderr, live)
 	}
+	stdout.Reset()
+	stderr.Reset()
+	code = run(t.Context(), []string{"private-names", "--from-file", record, "--check-name", "another check"}, &stdout, &stderr)
+	if code != 3 || !strings.Contains(stderr.String(), "recorded check name") {
+		t.Errorf("replay with another check: exit %d, %s%s", code, &stdout, &stderr)
+	}
 }
 
 func TestPrivateNamesNullCheckRunsAreUnknown(t *testing.T) {
@@ -203,14 +215,14 @@ func TestPrivateNamesNullCheckRunsAreUnknown(t *testing.T) {
 	defer server.Close()
 	t.Setenv("DISPATCH_URL", server.URL)
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"private-names", "--day", "2026-12-09", "--github-api", server.URL}, &stdout, &stderr)
+	code := run(t.Context(), []string{"private-names", "--check-name", "private-names", "--day", "2026-12-09", "--github-api", server.URL}, &stdout, &stderr)
 	if code != 3 || !strings.Contains(stderr.String(), "UNKNOWN") {
 		t.Fatalf("null check-runs exit=%d stdout=%s stderr=%s; want UNKNOWN", code, &stdout, &stderr)
 	}
 	checkRuns = `{"total_count":0,"check_runs":[]}`
 	stdout.Reset()
 	stderr.Reset()
-	code = run(t.Context(), []string{"private-names", "--day", "2026-12-09", "--github-api", server.URL}, &stdout, &stderr)
+	code = run(t.Context(), []string{"private-names", "--check-name", "private-names", "--day", "2026-12-09", "--github-api", server.URL}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "PASS: private-names") {
 		t.Fatalf("empty check-runs exit=%d stdout=%s stderr=%s; want PASS", code, &stdout, &stderr)
 	}
@@ -232,7 +244,7 @@ func TestPrivateNamesLiveRecordsFailedReadsAsUnknown(t *testing.T) {
 	t.Setenv("DISPATCH_URL", server.URL)
 	record := filepath.Join(t.TempDir(), "failed.json")
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"private-names", "--day", "2026-12-09", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+	code := run(t.Context(), []string{"private-names", "--check-name", "private-names", "--day", "2026-12-09", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
 	if code != 3 || !strings.Contains(stderr.String(), "UNKNOWN") {
 		t.Fatalf("live exit %d: %s%s", code, &stdout, &stderr)
 	}
@@ -279,7 +291,7 @@ func TestPrivateNamesUnstartedNewerRunIsNotAnOldSuccess(t *testing.T) {
 			record := readFixture[privateNamesRecord](t, "private-names", "rerun-after-success")
 			runs := record.CheckRuns[strings.Repeat("c", 40)]
 			runs[1].Status = status
-			wrong, err := privateNamesWrong(runs, strings.Repeat("c", 40), record.Groups[0].PassAt)
+			wrong, err := privateNamesWrong(runs, "private-names", strings.Repeat("c", 40), record.Groups[0].PassAt)
 			if err != nil || wrong {
 				t.Fatalf("unstarted %s run = wrong %t, error %v; want no wrong row", status, wrong, err)
 			}
@@ -311,7 +323,7 @@ func TestPrivateNamesRejectsForeignRunIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"private-names", "--from-file", path}, &stdout, &stderr)
+			code := run(t.Context(), []string{"private-names", "--check-name", "private-names", "--from-file", path}, &stdout, &stderr)
 			if code != tc.want || tc.want == 3 && !strings.Contains(stderr.String(), "UNKNOWN") {
 				t.Fatalf("exit=%d stdout=%s stderr=%s; want exit %d", code, &stdout, &stderr, tc.want)
 			}
@@ -333,7 +345,7 @@ func TestPrivateNamesBoundRequiresAnUnchangedHeadAndBase(t *testing.T) {
 				base.BaseRefName = "stack"
 			}
 			r.Bases["101"] = base
-			out := checkPrivateNames(&r, options{})
+			out := checkPrivateNames(&r, options{checkName: "private-names"})
 			if len(out.failures) != 0 || len(out.unknown) != 0 {
 				t.Fatalf("%s between passes: %+v; want no fault", typ, out)
 			}
@@ -354,7 +366,7 @@ func TestPrivateNamesBoundStopsAtTheNextRecordedGroup(t *testing.T) {
 			intervening.PassAt = r.Groups[0].PassAt.Add(offset)
 			intervening.Members[0].Head = "different"
 			r.Groups = []privateNamesGroup{r.Groups[0], intervening, third}
-			out := checkPrivateNames(&r, options{})
+			out := checkPrivateNames(&r, options{checkName: "private-names"})
 			if len(out.failures) != 0 || len(out.unknown) != 0 {
 				t.Fatalf("intervening group at %s: %+v; want no fault", offset, out)
 			}
@@ -379,7 +391,7 @@ func TestPrivateNamesCountsConsecutiveOmissionOnce(t *testing.T) {
 				runs := r.CheckRuns["aaa"]
 				runs[0].StartedAt, runs[0].CompletedAt = &start, &end
 			}
-			out := checkPrivateNames(&r, options{})
+			out := checkPrivateNames(&r, options{checkName: "private-names"})
 			if len(out.failures) != 1 || !strings.Contains(strings.Join(out.summary, "\n"), "3 read, 1 wrong") {
 				t.Fatalf("consecutive omission: %+v; want one wrong omission", out)
 			}
@@ -398,7 +410,7 @@ func TestPrivateNamesCountsSeparatedOmissionsIndependently(t *testing.T) {
 	third.ID = "g3"
 	third.PassAt = r.Groups[1].PassAt.Add(time.Hour)
 	r.Groups = append(r.Groups, third)
-	out := checkPrivateNames(&r, options{})
+	out := checkPrivateNames(&r, options{checkName: "private-names"})
 	if len(out.failures) != 2 || !strings.Contains(strings.Join(out.summary, "\n"), "2 read, 2 wrong") {
 		t.Fatalf("separated omissions: %+v; want two wrong omissions", out)
 	}
@@ -415,7 +427,7 @@ func TestPrivateNamesCountsOmissionsAcrossForcePushIndependently(t *testing.T) {
 	base := r.Bases["101"]
 	base.Events = append(base.Events, privateNamesBaseEvent{Type: "HeadRefForcePushedEvent", CreatedAt: r.Groups[0].PassAt.Add(time.Hour)})
 	r.Bases["101"] = base
-	out := checkPrivateNames(&r, options{})
+	out := checkPrivateNames(&r, options{checkName: "private-names"})
 	if len(out.failures) != 2 || !strings.Contains(strings.Join(out.summary, "\n"), "2 read, 2 wrong") {
 		t.Fatalf("force-pushed omissions: %+v; want two wrong omissions", out)
 	}
@@ -447,7 +459,7 @@ func TestPrivateNamesDoesNotReadLaterDaysWhenLastGroupNeedsNoBound(t *testing.T)
 	defer server.Close()
 	t.Setenv("DISPATCH_URL", server.URL)
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"private-names", "--day", r.Day, "--github-api", server.URL}, &stdout, &stderr)
+	code := run(t.Context(), []string{"private-names", "--check-name", "private-names", "--day", r.Day, "--github-api", server.URL}, &stdout, &stderr)
 	if code != 1 || len(days) != 1 || days[0] != r.Day {
 		t.Fatalf("exit=%d days=%v stdout=%s stderr=%s; want one day and the detected omission", code, days, &stdout, &stderr)
 	}

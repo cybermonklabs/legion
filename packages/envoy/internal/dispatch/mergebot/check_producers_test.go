@@ -19,7 +19,7 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 	run := func(name string, app int64, conclusion string) cievidence.CheckRun {
 		return cievidence.CheckRun{Name: name, AppID: app, CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: cievidence.Conclusion(conclusion)}
 	}
-	ok := run(mergebot.CIOKCheck, actionsApp, "success")
+	ok := run(readinessVerdictJob, actionsApp, "success")
 	lint := func(app int64, conclusion string) []cievidence.CheckRun {
 		return []cievidence.CheckRun{ok, run("lint", app, conclusion)}
 	}
@@ -41,11 +41,11 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 		{name: "same-name successes remain ready", runs: lint(actionsApp, "success"), context: "lint", state: "success"},
 		{name: "only a lint status passes", runs: []cievidence.CheckRun{ok}, context: "lint", state: "success", check: "lint"},
 		{name: "only another App's lint run passes", runs: lint(other, "success"), context: "legacy", state: "success", check: "lint"},
-		{name: "only a ci-ok status passes", runs: []cievidence.CheckRun{run("lint", actionsApp, "success")}, context: mergebot.CIOKCheck, state: "success",
-			lacksCIOK: true, check: mergebot.CIOKCheck},
-		{name: "only another App's ci-ok run passes", runs: []cievidence.CheckRun{run(mergebot.CIOKCheck, other, "success"), run("lint", actionsApp, "success")},
-			context: "legacy", state: "success", check: mergebot.CIOKCheck},
-		{name: "ci-ok success from Actions beside a failed ci-ok status", runs: lint(actionsApp, "success"), context: mergebot.CIOKCheck, state: "failure"},
+		{name: "only a ci-ok status passes", runs: []cievidence.CheckRun{run("lint", actionsApp, "success")}, context: readinessVerdictJob, state: "success",
+			lacksCIOK: true, check: readinessVerdictJob},
+		{name: "only another App's ci-ok run passes", runs: []cievidence.CheckRun{run(readinessVerdictJob, other, "success"), run("lint", actionsApp, "success")},
+			context: "legacy", state: "success", check: readinessVerdictJob},
+		{name: "ci-ok success from Actions beside a failed ci-ok status", runs: lint(actionsApp, "success"), context: readinessVerdictJob, state: "failure"},
 		{name: "an unpinned required check passes as a status alone", runs: lint(actionsApp, "success"), context: "legacy", state: "success", unpinned: "legacy"},
 		{name: "an unpinned required check's run passes beside its failed status",
 			runs: append(lint(actionsApp, "success"), run("legacy", actionsApp, "success")), context: "legacy", state: "failure", unpinned: "legacy", check: "legacy"},
@@ -55,11 +55,11 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 			requireDatabaseInCI(t)
 			var lacks []string
 			if tc.lacksCIOK {
-				lacks = []string{mergebot.CIOKCheck}
+				lacks = []string{readinessVerdictJob}
 			}
 			w := newBotWindow(t, mergebot.ModePrint, lacks...)
 			actions := strconv.FormatInt(actionsApp, 10)
-			required := []string{mergebot.CIOKCheck, "lint"}
+			required := []string{readinessVerdictJob, "lint"}
 			if tc.unpinned != "" {
 				required = append(required, tc.unpinned)
 			}
@@ -86,13 +86,14 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 			var evaluation mergewindow.Evaluation
 			onEvaluation := w.h.Evaluator.OnEvaluation
 			w.h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
+				s.HeadCheckPriority.VerdictJob = readinessVerdictJob
 				snapshot, evaluation = s, e
 				onEvaluation(ctx, repo, s, e)
 			}
 			w.h.Pass()
 			w.requireHooked(t, "mixed-producer judgement", 1)
 			if len(snapshot.PullRequests) != 1 || !slices.Equal(snapshot.RequiredChecks, required) || len(snapshot.Rules.CheckApps) != 2 ||
-				!slices.Equal(snapshot.Rules.CheckApps["lint"], []int64{actionsApp}) || !slices.Equal(snapshot.Rules.CheckApps[mergebot.CIOKCheck], []int64{actionsApp}) {
+				!slices.Equal(snapshot.Rules.CheckApps["lint"], []int64{actionsApp}) || !slices.Equal(snapshot.Rules.CheckApps[readinessVerdictJob], []int64{actionsApp}) {
 				t.Fatalf("fixture must have one head and %v required, ci-ok and lint alone from Actions: %+v", required, snapshot)
 			}
 			if len(evaluation.Admissions) != 1 || evaluation.Admissions[0].Kind != mergewindow.Free {
@@ -111,7 +112,7 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 				return
 			}
 			want := mergebot.LeftOut{Number: 1, Head: pr.Head, Rank: pr.Rank, Reason: mergebot.LeftOutCheckNotPassed, Check: tc.check}
-			if tc.check == mergebot.CIOKCheck {
+			if tc.check == readinessVerdictJob {
 				want.Reason, want.Check = mergebot.LeftOutCIOKNotPassed, ""
 			}
 			requireLeftOut(t, groups[0], want)

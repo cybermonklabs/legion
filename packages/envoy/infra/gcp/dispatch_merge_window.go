@@ -1,12 +1,14 @@
 package gcp
 
 import (
+	"encoding/json"
 	"maps"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/pulumi/pulumi-go-provider/infer"
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -139,6 +141,69 @@ func refuseDispatchRepositoryList(input string, names, repos []string) error {
 
 func dispatchRepositoryList(names []string) string {
 	return strings.Join(slices.Sorted(slices.Values(names)), ",")
+}
+
+// DispatchMergeBotStagingArgs selects a deployment's staging and historical group runs.
+type DispatchMergeBotStagingArgs struct {
+	Workflow          string   `pulumi:"workflow,optional"`
+	VerdictJob        string   `pulumi:"verdictJob,optional"`
+	SingleJob         string   `pulumi:"singleJob,optional"`
+	ExemptJob         string   `pulumi:"exemptJob,optional"`
+	FailedTargetsStep string   `pulumi:"failedTargetsStep,optional"`
+	BuildStep         string   `pulumi:"buildStep,optional"`
+	SetupSteps        []string `pulumi:"setupSteps,optional"`
+	SingleSetupSteps  []string `pulumi:"singleSetupSteps,optional"`
+}
+
+// Annotate names the input object in the component schema.
+func (a *DispatchMergeBotStagingArgs) Annotate(an infer.Annotator) {
+	an.SetToken("gcp", "DispatchMergeBotStaging")
+}
+
+// DispatchMergeBotOwnCIArgs selects a deployment's own pull request runs.
+type DispatchMergeBotOwnCIArgs struct {
+	Workflow  string `pulumi:"workflow"`
+	Job       string `pulumi:"job"`
+	BuildStep string `pulumi:"buildStep"`
+}
+
+// Annotate names the input object in the component schema.
+func (a *DispatchMergeBotOwnCIArgs) Annotate(an infer.Annotator) {
+	an.SetToken("gcp", "DispatchMergeBotOwnCI")
+}
+
+type mergeBotActionSetting struct{ input, name, value string }
+
+func dispatchMergeBotActions(args *DispatchArgs) []mergeBotActionSetting {
+	var settings []mergeBotActionSetting
+	if a := args.MergeBotStaging; a != nil {
+		settings = append(settings,
+			mergeBotActionSetting{"mergeBotStaging.workflow", "ENVOY_MERGE_BOT_STAGING_WORKFLOW", a.Workflow},
+			mergeBotActionSetting{"mergeBotStaging.verdictJob", "ENVOY_MERGE_BOT_STAGING_VERDICT_JOB", a.VerdictJob},
+			mergeBotActionSetting{"mergeBotStaging.singleJob", "ENVOY_MERGE_BOT_STAGING_SINGLE_JOB", a.SingleJob},
+			mergeBotActionSetting{"mergeBotStaging.exemptJob", "ENVOY_MERGE_BOT_STAGING_EXEMPT_JOB", a.ExemptJob},
+			mergeBotActionSetting{"mergeBotStaging.failedTargetsStep", "ENVOY_MERGE_BOT_STAGING_FAILED_TARGETS_STEP", a.FailedTargetsStep},
+			mergeBotActionSetting{"mergeBotStaging.buildStep", "ENVOY_MERGE_BOT_STAGING_BUILD_STEP", a.BuildStep},
+			mergeBotActionSetting{"mergeBotStaging.setupSteps", "ENVOY_MERGE_BOT_STAGING_SETUP_STEPS", actionStepsJSON(a.SetupSteps)},
+			mergeBotActionSetting{"mergeBotStaging.singleSetupSteps", "ENVOY_MERGE_BOT_STAGING_SINGLE_SETUP_STEPS", actionStepsJSON(a.SingleSetupSteps)},
+		)
+	}
+	if a := args.MergeBotOwnCI; a != nil {
+		settings = append(settings,
+			mergeBotActionSetting{"mergeBotOwnCI.workflow", "ENVOY_MERGE_BOT_OWN_CI_WORKFLOW", a.Workflow},
+			mergeBotActionSetting{"mergeBotOwnCI.job", "ENVOY_MERGE_BOT_OWN_CI_JOB", a.Job},
+			mergeBotActionSetting{"mergeBotOwnCI.buildStep", "ENVOY_MERGE_BOT_OWN_CI_BUILD_STEP", a.BuildStep},
+		)
+	}
+	return settings
+}
+
+func actionStepsJSON(steps []string) string {
+	if len(steps) == 0 {
+		return ""
+	}
+	data, _ := json.Marshal(steps)
+	return string(data)
 }
 
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {

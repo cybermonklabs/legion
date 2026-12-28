@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -89,7 +90,7 @@ const (
 
 func TestMergeGroupCIAndDispatchResultsAreIndependent(t *testing.T) {
 	requireGroupProofDatabase(t)
-	for _, job := range []string{mergebot.CICheck, mergebot.CIOKCheck} {
+	for _, job := range []string{contracts.CIJob, contracts.CIOKJob} {
 		for _, row := range []struct {
 			red  bool
 			name string
@@ -133,7 +134,7 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 	const negativeControl = "Break the code the test covers; the test fails."
 	const verification = `:::check{#` + runtimeGroupCheck + ` when="before_merge" run="` + runtimeGroupCheckRun + `" negative_control="` + negativeControl + `"}` + "\n" +
 		"The group's code passes its test.\n:::\n"
-	scenario := runtimeScenario{Name: name, Pulls: 1, OneCIJob: job == mergebot.CICheck, Verifications: map[int]string{1: verification}}
+	scenario := runtimeScenario{Name: name, Pulls: 1, OneCIJob: job == contracts.CIJob, Verifications: map[int]string{1: verification}}
 	if red {
 		scenario.Failure = "missing"
 		scenario.BeforePublish = func(h *mergeBotRuntime) {

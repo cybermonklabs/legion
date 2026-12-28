@@ -221,7 +221,7 @@ func TestOnlyTheBotsOwnMergeBotHoldsNoReadiness(t *testing.T) {
 			if tc.pins != nil {
 				apps[checknames.MergeBotCheck] = tc.pins
 			}
-			headChecks := mergewindow.RequiredHeadChecks(rules)
+			headChecks := mergewindow.RequiredHeadChecks(rules, mergewindow.HeadCheckPriority{VerdictJob: rules[0]})
 			for _, rule := range []struct {
 				name   string
 				checks []string

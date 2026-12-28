@@ -68,7 +68,7 @@ Dispatch needs the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile for each
 
 `mergeBotModes` is an optional map of a repository's `owner/name` to its merge bot mode, `off`, `print`, `stage`, `drain` or `land`: in `print` Dispatch records proposed groups and queue outcomes without writing to GitHub.
 Stage also builds, pushes and reads staging groups.
-Stage's push of each staging ref starts its CI: `ci.yaml` runs on a push of the bot's `automation/merge-bot/` branches, and the bot judges the push run on the staging's own branch by its `ci-ok`.
+The push starts the configured workflow for the bot's `automation/merge-bot/` branches.
 Land also merges each passed group itself, with no merge queue, one unit at a time: right before a unit merges, the bot posts `merge-bot` success on its heads, then squash-merges a pull request pinned to its tested head, or a GitHub stack through one asynchronous squash merge of its top layer pinned to that layer's tested head; after the last merge the default branch's tree must be the tree the staging tested, and the bot starts and cancels no workflow run.
 Drain merges nothing new: it waits for a stack merge GitHub is running, posts `merge-bot` failure on each head where the bot posted success and did not merge, and writes a `drained` row to the merge journal only after a read shows no such success standing; move a repository from land to drain, and wait until no staging is in flight and the latest action in `GET /api/v2/merge-bot/journal` is `drained`, before moving it to off or print (the server configuration reference describes it).
 The component renders the modes in `DISPATCH_MERGE_BOT_MODES` as `owner/name=<mode>` entries, in the order of the names, separated by commas.
@@ -83,6 +83,19 @@ The component refuses any other entry and the map with `clusterOnly`.
 Every repository in print, stage, drain or land mode needs N: cybermonklabs/legion uses 4.
 With every repository off, an empty map is allowed and renders no variable.
 GitHub's queue capacity, concurrent builds and the merge-window queue cap are separate settings; neither GitHub's maximum nor failed groups change N.
+
+`mergeBotStaging` selects Actions evidence for groups and historical runs.
+Its `workflow` is a filename under `.github/workflows`.
+Set `verdictJob` for a split workflow, `singleJob` for a sole job, or both when the deployment still reads both layouts.
+`exemptJob` names an optional job whose conclusion is covered by the workflow's conclusion.
+`failedTargetsStep` and `buildStep` identify the exact steps whose failures the split and sole-job artifacts can explain.
+`setupSteps` and `singleSetupSteps` are arrays of step names that count as setup for each layout.
+The component renders the names in `ENVOY_MERGE_BOT_STAGING_*` and encodes both arrays as JSON.
+
+`mergeBotOwnCI` selects the separate pull request workflow, job and work step through `workflow`, `job` and `buildStep`.
+The component renders these as `ENVOY_MERGE_BOT_OWN_CI_WORKFLOW`, `ENVOY_MERGE_BOT_OWN_CI_JOB` and `ENVOY_MERGE_BOT_OWN_CI_BUILD_STEP`.
+Both inputs may be supplied while the bot is off.
+Dispatch validates the selectors at startup.
 
 `brokerUrl`, `brokerProxyUrl` and `brokerCaConfigMap` name the secrets broker the merge bot takes its GitHub tokens from, set together or not at all.
 The component renders `brokerUrl` in `DISPATCH_BROKER_URL` and `brokerProxyUrl` in `DISPATCH_BROKER_PROXY_URL`, as given.

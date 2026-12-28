@@ -116,18 +116,20 @@ type DispatchArgs struct {
 	TailnetAuthKey  pulumi.StringInput   `pulumi:"tailnetAuthKey,optional" provider:"secret"`
 	TailnetIdentity *TailnetIdentityArgs `pulumi:"tailnetIdentity,optional"`
 
-	EnvoyImage                         string            `pulumi:"envoyImage,optional"`
-	TailscaleImage                     string            `pulumi:"tailscaleImage,optional"`
-	CloudSqlProxyImage                 string            `pulumi:"cloudSqlProxyImage,optional"`
-	MergeWindowImage                   string            `pulumi:"mergeWindowImage,optional"`
-	MergeWindowRepos                   []string          `pulumi:"mergeWindowRepos,optional"`
-	MergeWindowQueueCaps               map[string]int    `pulumi:"mergeWindowQueueCaps,optional"`
-	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
-	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
-	MergeBotStacks                     []string          `pulumi:"mergeBotStacks,optional"`
-	MergeWindowCIGateRepos             []string          `pulumi:"mergeWindowCIGateRepos,optional"`
-	MergeBotRunnerGoogleServiceAccount string            `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
-	FrontDoorToolsImage                string            `pulumi:"frontDoorToolsImage,optional"`
+	EnvoyImage                         string                       `pulumi:"envoyImage,optional"`
+	TailscaleImage                     string                       `pulumi:"tailscaleImage,optional"`
+	CloudSqlProxyImage                 string                       `pulumi:"cloudSqlProxyImage,optional"`
+	MergeWindowImage                   string                       `pulumi:"mergeWindowImage,optional"`
+	MergeWindowRepos                   []string                     `pulumi:"mergeWindowRepos,optional"`
+	MergeWindowQueueCaps               map[string]int               `pulumi:"mergeWindowQueueCaps,optional"`
+	MergeBotModes                      map[string]string            `pulumi:"mergeBotModes,optional"`
+	MergeBotGroupSizes                 map[string]int               `pulumi:"mergeBotGroupSizes,optional"`
+	MergeBotStaging                    *DispatchMergeBotStagingArgs `pulumi:"mergeBotStaging,optional"`
+	MergeBotOwnCI                      *DispatchMergeBotOwnCIArgs   `pulumi:"mergeBotOwnCI,optional"`
+	MergeBotStacks                     []string                     `pulumi:"mergeBotStacks,optional"`
+	MergeWindowCIGateRepos             []string                     `pulumi:"mergeWindowCIGateRepos,optional"`
+	MergeBotRunnerGoogleServiceAccount string                       `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
+	FrontDoorToolsImage                string                       `pulumi:"frontDoorToolsImage,optional"`
 
 	NatsUrl        pulumi.StringInput `pulumi:"natsUrl,optional"`
 	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
@@ -456,6 +458,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for repo := range args.MergeBotGroupSizes {
 		if bus.HoldsSeed(repo) {
 			return "mergeBotGroupSizes", true
+		}
+	}
+	for _, setting := range dispatchMergeBotActions(args) {
+		if bus.HoldsSeed(setting.value) {
+			return setting.input, true
 		}
 	}
 	for i, repo := range args.MergeBotStacks {
@@ -963,6 +970,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
+		{"mergeBotStaging", args.MergeBotStaging != nil},
+		{"mergeBotOwnCI", args.MergeBotOwnCI != nil},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
 		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},

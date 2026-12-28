@@ -27,7 +27,7 @@ func auditReads(t *testing.T, handle func(http.ResponseWriter, *http.Request) bo
 	if err != nil {
 		t.Fatal(err)
 	}
-	return mergebotgithub.New(client)
+	return mergebotgithub.New(client).WithStagingConfig(stagingNames)
 }
 
 func TestMemberFilesAreReadBetweenTwoMatchingHeadReads(t *testing.T) {

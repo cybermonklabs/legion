@@ -108,8 +108,8 @@ func TestMergeBotStackLeavesEveryLayerOutInLandModeUntilItsRepositoryIsProven(t 
 func TestMergeBotReadyRecordsChecksForAnUnprovenStack(t *testing.T) {
 	t.Parallel()
 	prs := append(githubStack(1, 3), plainPulls(4, 1)...)
-	prs[1].SuccessfulChecks = slices.DeleteFunc(slices.Clone(prs[1].SuccessfulChecks), func(c string) bool { return c == mergebot.CIOKCheck })
-	prs[1].FailedChecks = []string{mergebot.CIOKCheck}
+	prs[1].SuccessfulChecks = slices.DeleteFunc(slices.Clone(prs[1].SuccessfulChecks), func(c string) bool { return c == readinessVerdictJob })
+	prs[1].FailedChecks = []string{readinessVerdictJob}
 	in := windowPass(t, prs)
 	in.Mode = mergebot.ModeLand
 	want := readyUnprovenRows(prs, 1, 2, 3)

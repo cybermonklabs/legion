@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -14,7 +15,7 @@ const actionsApp int64 = 15368
 
 func cutOverRules() mergewindow.BranchRules {
 	return mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{
-		mergebot.CIOKCheck: {actionsApp}, "pr-title": {actionsApp}, checknames.MergeBotCheck: {mergewindow.MergeBotApp}}}
+		contracts.CIOKJob: {actionsApp}, "pr-title": {actionsApp}, checknames.MergeBotCheck: {mergewindow.MergeBotApp}}}
 }
 
 func recordedWaits(t *testing.T, r *stagingRig) mergebot.LandingWait {
@@ -101,7 +102,7 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 			g := wireLandingGitHub(r)
 			r.b.Modes[stagingRepo] = mergebot.ModeLand
 			r.g.mu.Lock()
-			r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+			r.g.jobs[100] = []mergebot.RunJob{{Name: contracts.CIOKJob, Status: "in_progress"}}
 			r.g.mu.Unlock()
 			g.checks["head-3"] = "success"
 			r.readiness.Snapshot.Rules = cutOverRules()

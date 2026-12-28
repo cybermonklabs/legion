@@ -145,7 +145,7 @@ type LeftOutReason string
 const (
 	// LeftOutNotApproved is a pull request with no approval standing at its head.
 	LeftOutNotApproved LeftOutReason = "not_approved"
-	// LeftOutCIOKNotPassed is a head at which ci-ok has not passed: it failed, runs, or is missing.
+	// LeftOutCIOKNotPassed identifies a required aggregate verdict that has not passed.
 	LeftOutCIOKNotPassed LeftOutReason = "ci_ok_not_passed"
 	// LeftOutCheckNotPassed is a head at which a check the repository requires, named in
 	// LeftOut.Check, has not passed.

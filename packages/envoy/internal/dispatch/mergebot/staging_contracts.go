@@ -24,6 +24,13 @@ type StagingReads interface {
 	MainRunInputs(context.Context, string, string, int64) (json.RawMessage, error)
 }
 
+// StagingConfig names the Actions workflow, its verdict jobs and the steps the bot classifies.
+type StagingConfig struct {
+	Workflow, VerdictJob, SingleJob, ExemptJob string
+	FailedTargetsStep, BuildStep               string
+	SetupSteps, SingleSetupSteps               []string
+}
+
 // StagingStore is the staging loop's conditional transitions and selection reads.
 type StagingStore interface {
 	StagingSelectionReader

@@ -16,12 +16,15 @@ import (
 )
 
 func stagingCommand() subcommand {
-	command := newSubcommand("staging", `Checks GitHub Actions evidence for a merge bot staging push of .github/workflows/ci.yaml at its expected SHA. This does not read the deployment's legion/full-suite status.
-The run and its ci-ok job, or its sole ci job, must pass. The actor and triggering actor must be the bot user of App 5341240.
+	command := newSubcommand("staging", `Checks GitHub Actions evidence for a merge bot staging push of the configured workflow at its expected SHA.
+The run and its configured verdict job must pass. The actor and triggering actor must be the bot user of App 5341240.
 Each build, test or run invocation must name a remote cache and enable native cache writes. It must not disable cache reads or test result reuse.
 Evidence: GitHub's run, jobs and attempt number, and the canonical cache options for each Bazel invocation. For a one-job run, the check reads the complete invocation from root bep.json in bazel-bep. For a split run, it reads ordinary/bep.json or the empty-part marker in each leg's artifact.`,
 		collectStaging, checkStaging)
 	command.flags = func(fs *flag.FlagSet, o *options) {
+		actionsConfigFlag(fs, o)
+		fs.StringVar(&o.forbidJob, "forbid-job", "", "additional job that must be absent from a single staging run")
+		fs.StringVar(&o.buildStep, "build-step", "", "exact work step for a historical staging window without a recorded work step")
 		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
 		fs.StringVar(&o.sha, "sha", "", "expected staging commit SHA")
 		fs.StringVar(&o.refPrefix, "ref-prefix", "", "read a window instead of one run: the pushes under refs/heads/<prefix> in GitHub's repository activity, such as automation/merge-bot/; refuses --run and --sha")
@@ -48,15 +51,28 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 		}
 		return nil
 	}
+	command.prepare = func(data any, o options, _ *flag.FlagSet) error {
+		r := data.(*stagingRecord)
+		var err error
+		if r.Window != nil {
+			r.Window.Actions, err = actionsForReplay(r.Window.Actions, o.actions)
+			if err == nil {
+				r.Window.BuildStep, err = stagingWindowStep(r.Window.Actions, r.Window.BuildStep, o.buildStep)
+			}
+			return err
+		}
+		r.Actions, err = actionsForReplay(r.Actions, o.actions)
+		if err == nil {
+			r.ForbidJob, err = replaySelector(r.ForbidJob, o.forbidJob, "--forbid-job")
+		}
+		return err
+	}
 	return command
 }
 
 var stagingRef = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
 
-const (
-	stagingWorkflow = ".github/workflows/ci.yaml"
-	stagingEvent    = "push"
-)
+const stagingEvent = "push"
 
 var stagingBot = runActor{Login: "legion-implementer[bot]", ID: 343353655}
 
@@ -74,13 +90,28 @@ func checkBotActor(out *result, subject string, actor *runActor) bool {
 
 const cacheArtifact = "bazel-bep-"
 
-func runVerdictJob(jobs []job) string {
+func runVerdictJob(jobs []job, actions mergebot.StagingConfig) (string, bool) {
+	if len(jobs) == 1 && actions.SingleJob != "" && jobs[0].Name == actions.SingleJob {
+		return actions.SingleJob, true
+	}
 	for _, j := range jobs {
-		if j.Name == mergebot.CIOKCheck {
-			return mergebot.VerdictJobName(true, false)
+		if actions.VerdictJob != "" && j.Name == actions.VerdictJob {
+			return j.Name, false
 		}
 	}
-	return mergebot.VerdictJobName(false, len(jobs) == 1 && jobs[0].Name == mergebot.CICheck)
+	return "", false
+}
+
+func wrongStagingJob(name, forbid string, actions mergebot.StagingConfig) bool {
+	if forbid != "" && name == forbid {
+		return true
+	}
+	base, decorated := strings.CutSuffix(name, " (dispatch)")
+	if !decorated {
+		base, decorated = strings.CutSuffix(name, " (staging)")
+	}
+	return decorated && name != actions.SingleJob && name != actions.VerdictJob && name != actions.ExemptJob &&
+		(base == actions.VerdictJob || base == actions.ExemptJob)
 }
 
 func stagingCacheMatches(name string, singleJob bool) bool {
@@ -91,6 +122,10 @@ func stagingCacheMatches(name string, singleJob bool) bool {
 }
 
 func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingRecord) error {
+	r.Actions, r.ForbidJob = o.actions, o.forbidJob
+	if err := actionsEvidence(o.actions); err != nil {
+		return err
+	}
 	if o.refPrefix != "" {
 		r.Window = new(stagingWindowRecord)
 		return collectStagingWindow(ctx, c, o, r.Window)
@@ -99,6 +134,12 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 	r.ExpectedSHA = o.sha
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1", o.repo, o.run), &r.Run); err != nil {
 		return err
+	}
+	if r.Run.ID != o.run {
+		return fmt.Errorf("attempt-1 response names run %d, need run %d", r.Run.ID, o.run)
+	}
+	if r.Run.Path != workflowPath(o.actions.Workflow) {
+		return fmt.Errorf("run %d is of workflow %q, need %s", r.Run.ID, r.Run.Path, workflowPath(o.actions.Workflow))
 	}
 	if r.ExpectedSHA == "" {
 		if r.Run.CreatedAt.IsZero() {
@@ -137,7 +178,7 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 		return err
 	}
 	r.Caches = map[string]stagingCache{}
-	singleJob := runVerdictJob(r.Jobs) == mergebot.CICheck
+	_, singleJob := runVerdictJob(r.Jobs, *o.actions)
 	for _, a := range artifacts {
 		if !stagingCacheMatches(a.Name, singleJob) {
 			continue
@@ -161,9 +202,22 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 
 func checkStaging(r *stagingRecord, o options) result {
 	if r.Window != nil {
-		return checkStagingWindow(r.Window)
+		return checkStagingWindow(r.Window, o)
 	}
 	var out result
+	actions, err := actionsForReplay(r.Actions, o.actions)
+	if err == nil {
+		err = actionsEvidence(actions)
+	}
+	if err != nil {
+		out.unread("%v", err)
+		return out
+	}
+	forbid, err := replaySelector(r.ForbidJob, o.forbidJob, "--forbid-job")
+	if err != nil {
+		out.unread("%v", err)
+		return out
+	}
 	if len(r.Jobs) == 0 {
 		out.unread("run %d enumerated no attempt-1 jobs", r.Run.ID)
 		return out
@@ -186,8 +240,10 @@ func checkStaging(r *stagingRecord, o options) result {
 	if r.Run.Event != stagingEvent {
 		out.fail("run %d event is %q, not %s", r.Run.ID, r.Run.Event, stagingEvent)
 	}
-	if r.Run.Path != stagingWorkflow {
-		out.fail("run %d is of workflow %q, not %s", r.Run.ID, r.Run.Path, stagingWorkflow)
+	if r.Run.Path == "" {
+		out.unread("run %d records no workflow path", r.Run.ID)
+	} else if expected := workflowPath(actions.Workflow); r.Run.Path != expected {
+		out.fail("run %d is of workflow %q, not %s", r.Run.ID, r.Run.Path, expected)
 	}
 	checkBotActor(&out, fmt.Sprintf("run %d actor", r.Run.ID), r.Run.Actor)
 	checkBotActor(&out, fmt.Sprintf("run %d triggering_actor", r.Run.ID), r.Run.TriggeringActor)
@@ -205,24 +261,25 @@ func checkStaging(r *stagingRecord, o options) result {
 			out.unread("run has duplicate job %s", j.Name)
 		}
 		present[j.Name] = j
-		switch j.Name {
-		case "pr-title", "ci-ok (dispatch)", "private-names (dispatch)", "ci-ok (staging)", "private-names (staging)":
+		if wrongStagingJob(j.Name, forbid, *actions) {
 			out.fail("job %s is not a job of the merge bot's push run", j.Name)
 		}
 	}
-	verdict := runVerdictJob(r.Jobs)
+	verdict, singleJob := runVerdictJob(r.Jobs, *actions)
 	if verdict == "" {
-		verdict = mergebot.CIOKCheck
+		if actions.VerdictJob == "" {
+			out.fail("run %d must contain only the configured job %s", r.Run.ID, actions.SingleJob)
+		} else {
+			out.fail("missing job %s", actions.VerdictJob)
+		}
+		return out
 	}
-	j, ok := present[verdict]
-	if !ok {
-		out.fail("missing job %s", verdict)
-	} else if j.Status != "completed" || j.Conclusion == "" {
+	j := present[verdict]
+	if j.Status != "completed" || j.Conclusion == "" {
 		out.unread("required job %s (%d) is not completed with a conclusion", j.Name, j.ID)
 	} else if cievidence.Conclusion(j.Conclusion).Class() != cievidence.ClassPass {
 		out.fail("required job %s (%d) completed with %s, not success", j.Name, j.ID, j.Conclusion)
 	}
-	singleJob := verdict == mergebot.CICheck
 	artifactKind := cacheArtifact
 	if singleJob {
 		artifactKind = runner.BazelBEPArtifact

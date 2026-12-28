@@ -24,7 +24,6 @@ import (
 const (
 	ownCIEvent          = "pull_request"
 	ownCITimeoutLevel   = "failure"
-	ownCITimeoutMessage = "The action '" + runner.BazelBuildStep + "' has timed out after 20 minutes."
 	ownCIEventFile      = "event.json"
 	ownCIBuildFile      = "build.json"
 	ownCIEventLimit     = 64 << 10
@@ -79,29 +78,25 @@ func (k *ownCIKept) keep(key ownCIKey, fact mergebot.OwnCI) {
 	k.facts[key] = fact
 }
 
-// OwnCI reads the fact on pull request number's own ci at head (mergebot.OwnCIReader, INFRA-7964's
-// R16). The run is the newest run of ci.yaml that a pull_request event started at head, whatever
-// its head branch, and whichever pull request GitHub's pull_requests field names: GitHub keeps one
-// result of ci for a commit, so a pass counts whichever pull request's event started the run, and
-// an older run never counts in place of a newer one. Its newest completed attempt and job ci
-// must agree on the result.
+// OwnCI reads the configured pull request job on the newest pull_request workflow run at head.
+// A pass counts whichever pull request's event started the run. An older run never counts in
+// place of a newer one. Its newest completed attempt and configured job must agree on the result.
 //
-// A failed job ci is a stop at the limit only where every fact holds, each read from that run's
-// own records:
+// A failed job is a stop at the limit only where every fact holds, each read from that run:
 //
-//   - the jobs of the attempt (GET .../runs/<run>/attempts/<attempt>/jobs) hold one job ci of that
-//     attempt at head, which concluded failure. Every step completed, Build and test failed
-//     and all other steps succeeded or were skipped;
-//   - its check run's annotations (GET .../check-runs/<check run>/annotations) hold exactly one
-//     failure: GitHub's report that Build and test timed out after 20 minutes;
+//   - the attempt's jobs contain one matching configured job at head, which concluded failure.
+//     Every step completed, the configured build step failed and all other steps succeeded or
+//     were skipped;
+//   - its check run's annotations hold exactly one failure from GitHub, which reports that the
+//     configured build step timed out after 20 minutes;
 //   - the run has one attempt: a rerun's artifact cannot be tied to one attempt, so a timeout of a
 //     run with more than one attempt is unread;
 //   - one artifact bazel-bep, which GitHub's listing ties to that run at head and made after the
 //     attempt started, holds ownCIEventFile, which names this pull request and baseRef, and
 //     GitHub still answers the run's attempt 1 once the artifact is read;
 //   - its Bazel streams, read each to its last whole line: build.json where the test invocation
-//     started and bep.json for the last invocation (ci.yaml's Collect test reports renames
-//     build.json to bep.json where the test invocation never started). A test stream with no build
+//     started and bep.json for the last invocation (the workflow renames build.json to bep.json
+//     where the test invocation never started). A test stream with no build
 //     stream before it is unread. A stream before the last ends with a finished event of success,
 //     the last has no finished event, and no stream shows a failed or aborted target or a failed
 //     test;
@@ -115,24 +110,24 @@ func (k *ownCIKept) keep(key ownCIKey, fact mergebot.OwnCI) {
 func (r Reads) OwnCI(ctx context.Context, repo string, number int, head, baseRef string) mergebot.OwnCI {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
-		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "repository"), err)
+		return r.ownCIReadFailed(ctx, repo, number, head, r.ownCIFact(mergebot.OwnCIUnread, 0, "repository"), err)
 	}
-	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, ownCIEvent, head)
+	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, r.ownCIConfig.Workflow, ownCIEvent, head)
 	if err != nil {
-		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "runs"), err)
+		return r.ownCIReadFailed(ctx, repo, number, head, r.ownCIFact(mergebot.OwnCIUnread, 0, "runs"), err)
 	}
 	run, found, ordered := newestPullRequestRun(runs, head)
 	switch {
 	case !ordered:
-		return ownCIFact(mergebot.OwnCIUnread, 0, "run_order")
+		return r.ownCIFact(mergebot.OwnCIUnread, 0, "run_order")
 	case !found:
-		return ownCIFact(mergebot.OwnCINotPassed, 0, "no_run")
+		return r.ownCIFact(mergebot.OwnCINotPassed, 0, "no_run")
 	case run.Status != "completed":
-		return ownCIFact(mergebot.OwnCINotPassed, run.RunID, "unfinished")
+		return r.ownCIFact(mergebot.OwnCINotPassed, run.RunID, "unfinished")
 	case run.RunAttempt == nil || *run.RunAttempt < 1:
-		return ownCIFact(mergebot.OwnCIUnread, run.RunID, "attempt")
+		return r.ownCIFact(mergebot.OwnCIUnread, run.RunID, "attempt")
 	case run.Conclusion == nil || !cievidence.Conclusion(*run.Conclusion).Ended():
-		return ownCIFact(mergebot.OwnCIUnread, run.RunID, "run_conclusion")
+		return r.ownCIFact(mergebot.OwnCIUnread, run.RunID, "run_conclusion")
 	}
 	key := ownCIKey{repo: repo, head: head, baseRef: baseRef, number: number, run: run.RunID, attempt: *run.RunAttempt, conclusion: *run.Conclusion}
 	if fact, kept := r.ownCI.get(key); kept {
@@ -146,8 +141,8 @@ func (r Reads) OwnCI(ctx context.Context, repo string, number int, head, baseRef
 	return fact
 }
 
-func ownCIFact(state mergebot.OwnCIState, run int64, why string) mergebot.OwnCI {
-	return mergebot.OwnCI{State: state, Run: run, Why: why}
+func (r Reads) ownCIFact(state mergebot.OwnCIState, run int64, why string) mergebot.OwnCI {
+	return mergebot.OwnCI{State: state, Job: r.ownCIConfig.Job, Run: run, Why: why}
 }
 
 func (r Reads) ownCIReadFailed(ctx context.Context, repo string, number int, head string, fact mergebot.OwnCI, err error) mergebot.OwnCI {
@@ -177,14 +172,14 @@ func newestPullRequestRun(runs []delivery.FetchedRun, head string) (newest deliv
 
 func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.FetchedRun, number int, head, baseRef string) (mergebot.OwnCI, error) {
 	attempt := *run.RunAttempt
-	fact := func(state mergebot.OwnCIState, why string) mergebot.OwnCI { return ownCIFact(state, run.RunID, why) }
+	fact := func(state mergebot.OwnCIState, why string) mergebot.OwnCI { return r.ownCIFact(state, run.RunID, why) }
 	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, name, run.RunID, attempt)
 	if err != nil {
 		return fact(mergebot.OwnCIUnread, "jobs"), err
 	}
 	var ci []delivery.FetchedJob
 	for _, job := range jobs {
-		if job.Name == mergebot.CICheck {
+		if job.Name == r.ownCIConfig.Job {
 			ci = append(ci, job)
 		}
 	}
@@ -192,9 +187,9 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	case len(ci) == 0:
 		return fact(mergebot.OwnCINotPassed, "no_ci_job"), nil
 	case len(ci) > 1 || ci[0].RunAttempt != attempt || ci[0].HeadSHA != head:
-		return fact(mergebot.OwnCIUnread, "jobs_of_other_attempt"), errors.New("the attempt's jobs are not one job ci of that attempt at the head")
+		return fact(mergebot.OwnCIUnread, "jobs_of_other_attempt"), errors.New("the attempt does not have one matching job of that attempt at the head")
 	case ci[0].Status != "completed" || ci[0].Conclusion == nil || *ci[0].Conclusion != *run.Conclusion:
-		return fact(mergebot.OwnCIUnread, "job_conclusion"), errors.New("the run and its ci job have no matching completed result")
+		return fact(mergebot.OwnCIUnread, "job_conclusion"), errors.New("the run and its matching job have no matching completed result")
 	}
 	job := ci[0]
 	passed := cievidence.Conclusion(*job.Conclusion) == cievidence.ConclusionSuccess
@@ -212,7 +207,7 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 		if passed {
 			return fact(mergebot.OwnCIUnread, "steps"), errors.New("a step contradicts the ci job's success")
 		}
-		if buildFailed || step.Name != runner.BazelBuildStep || !failedExactly(step.Conclusion) {
+		if buildFailed || step.Name != r.ownCIConfig.BuildStep || !failedExactly(step.Conclusion) {
 			return fact(mergebot.OwnCINotPassed, "other_step"), nil
 		}
 		buildFailed = true
@@ -231,11 +226,12 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	if err != nil {
 		return fact(mergebot.OwnCIUnread, "annotations"), err
 	}
+	timeoutMessage := "The action '" + r.ownCIConfig.BuildStep + "' has timed out after 20 minutes."
 	foundTimeout := false
 	for _, annotation := range annotations {
 		switch annotation.Level {
 		case ownCITimeoutLevel:
-			if foundTimeout || annotation.Message != ownCITimeoutMessage {
+			if foundTimeout || annotation.Message != timeoutMessage {
 				return fact(mergebot.OwnCINotPassed, "other_failure_annotation"), nil
 			}
 			foundTimeout = true

@@ -40,7 +40,8 @@ func numbers(first, last int) []int {
 }
 
 func windowRead(prs []mergewindow.PullRequest, conflicting ...[2]int) mergebot.Input {
-	s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired, PullRequests: prs}
+	s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired,
+		HeadCheckPriority: mergewindow.HeadCheckPriority{VerdictJob: readinessVerdictJob}, PullRequests: prs}
 	answers := mergewindow.Answers{}
 	for _, q := range mergewindow.Needed(s) {
 		verdict, files := conflicts.VerdictClean, []string(nil)
@@ -147,7 +148,7 @@ func TestMergeBotStackLeavesNoRoomForALowerRankedUnit(t *testing.T) {
 func TestMergeBotStackTakesNoLayerAboveALayerThatIsNotReady(t *testing.T) {
 	t.Parallel()
 	prs := append(githubStack(1, 5), plainPulls(6, 1)...)
-	prs[2].SuccessfulChecks = slices.DeleteFunc(slices.Clone(prs[2].SuccessfulChecks), func(c string) bool { return c == mergebot.CIOKCheck })
+	prs[2].SuccessfulChecks = slices.DeleteFunc(slices.Clone(prs[2].SuccessfulChecks), func(c string) bool { return c == readinessVerdictJob })
 	in := windowPass(t, prs)
 	want := slices.Concat(rows(prs, mergebot.LeftOutCIOKNotPassed, 3), rows(prs, mergebot.LeftOutWaitsForLayer, 4, 5))
 	want[1].Behind, want[2].Behind = 3, 4

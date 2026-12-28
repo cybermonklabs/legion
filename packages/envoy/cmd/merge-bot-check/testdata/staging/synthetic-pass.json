@@ -1,5 +1,15 @@
 {
   "synthetic": true,
+  "actions": {
+    "workflow": "ci.yaml",
+    "verdictJob": "ci-ok",
+    "singleJob": "ci",
+    "exemptJob": "private-names",
+    "failedTargetsStep": "Judge this leg",
+    "buildStep": "Build and test",
+    "setupSteps": ["Set up job", "Initialize containers", "Run actions/checkout"],
+    "singleSetupSteps": ["Set up job", "Run actions/checkout", "Run ./.github/actions/setup-bazel"]
+  },
   "repo": "acme/widgets",
   "expected_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "run": {

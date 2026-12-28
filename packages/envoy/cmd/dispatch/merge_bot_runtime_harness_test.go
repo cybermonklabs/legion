@@ -144,6 +144,9 @@ type runtimeScenario struct {
 	CIRuns                    map[int][]runtimeCIRun
 	Overflowed                []int
 	NoRecordRow               []int
+	StagingWorkflow           string
+	StagingJobs               []runtimeStagingJob
+	StagingEnv                map[string]string
 }
 type mergeBotRuntime struct {
 	t                                                                *testing.T
@@ -286,8 +289,12 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if h.visible == 0 {
 		h.visible = pulls
 	}
-	if scenario.OneCIJob {
-		h.jobNames = []string{mergebot.CICheck}
+	if len(scenario.StagingJobs) > 0 {
+		for _, job := range scenario.StagingJobs {
+			h.jobNames = append(h.jobNames, job.Name)
+		}
+	} else if scenario.OneCIJob {
+		h.jobNames = []string{contracts.CIJob}
 	} else {
 		jobBytes, err := os.ReadFile(runtimeFixture(t, "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"))
 		if err != nil {
@@ -563,6 +570,8 @@ func (h *mergeBotRuntime) startServer() {
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
 		"DISPATCH_BROKER_URL":                 h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
 		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
+	maps.Copy(env, h.scenario.StagingEnv)
+	withMergeBotFixtureEnv(h.t, env)
 	env["GOMAXPROCS"] = "4"
 	if h.scenario.CreateStaged {
 		env["DISPATCH_TEST_CREATE_STAGED"] = "1"

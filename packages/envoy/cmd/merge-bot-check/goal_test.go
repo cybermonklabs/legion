@@ -52,7 +52,7 @@ func replayGoal(t *testing.T, r *goalRecord, raw func(map[string]any)) goalRepla
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"goal", "--from-file", path}, &stdout, &stderr)
+	code := run(t.Context(), []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml", "--from-file", path}, &stdout, &stderr)
 	return goalReplay{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }
 
@@ -109,7 +109,7 @@ func TestGoalFromFile(t *testing.T) {
 		{"backlog-grew", goalWeekRecord, goalWaiting, 1, "ready and not merged: 1 at the end, more than the 0 at the start"},
 		{"cancelled-20pct", goalWeekRecord, func(r *goalRecord) {
 			for i, conclusion := range []string{"success", "success", "cancelled"} {
-				r.Runs = append(r.Runs, workflowRun{ID: int64(203 + i), Event: "push", HeadSHA: "staged-c", Attempt: 1, Status: "completed", Conclusion: conclusion, CreatedAt: goalAt(time.Duration(4+24*i) * h)})
+				r.Runs = append(r.Runs, workflowRun{ID: int64(203 + i), Event: "push", Path: ".github/workflows/ci.yaml", HeadSHA: "staged-c", Attempt: 1, Status: "completed", Conclusion: conclusion, CreatedAt: goalAt(time.Duration(4+24*i) * h)})
 			}
 		}, 1, "1 of 5 group runs cancelled"},
 		{"new-failed-test", goalWeekRecord, goalFailedTest, 1, "added failed target //tests:new"},
@@ -307,7 +307,7 @@ func TestGoalFromIsTheCutoverTime(t *testing.T) {
 		t.Run(tc.from, func(t *testing.T) {
 			t.Parallel()
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", tc.from, "--github-api", "http://127.0.0.1:1"}, &stdout, &stderr)
+			code := run(t.Context(), []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml", "--repo", "acme/widgets", "--from", tc.from, "--github-api", "http://127.0.0.1:1"}, &stdout, &stderr)
 			if code != tc.code {
 				t.Fatalf("--from %s exit=%d, want %d: %s%s", tc.from, code, tc.code, &stdout, &stderr)
 			}
@@ -322,7 +322,7 @@ func TestGoalMainRefRefusesAnOption(t *testing.T) {
 	t.Parallel()
 	for _, ref := range []string{"-x", "--output=written"} {
 		var stdout, stderr bytes.Buffer
-		code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", "2026-12-09T05:00:00Z", "--main-ref", ref, "--github-api", "http://127.0.0.1:1"}, &stdout, &stderr)
+		code := run(t.Context(), []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml", "--repo", "acme/widgets", "--from", "2026-12-09T05:00:00Z", "--main-ref", ref, "--github-api", "http://127.0.0.1:1"}, &stdout, &stderr)
 		if code != 2 || !strings.Contains(stderr.String(), "--main-ref") {
 			t.Errorf("--main-ref %s exit=%d, want 2 naming --main-ref: %s%s", ref, code, &stdout, &stderr)
 		}

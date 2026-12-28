@@ -293,6 +293,40 @@ func TestMergeBotModesRender(t *testing.T) {
 	}
 }
 
+func TestMergeBotActionsRenderWithStagingOff(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	inputs["mergeBotStaging"] = property.New(property.NewMap(map[string]property.Value{
+		"workflow":          property.New("groups.yml"),
+		"verdictJob":        property.New("Judgment"),
+		"singleJob":         property.New("Test group"),
+		"exemptJob":         property.New("Report metadata"),
+		"failedTargetsStep": property.New("Read group failures"),
+		"buildStep":         property.New("Exercise group"),
+		"setupSteps":        stringArray("Prepare, configure"),
+		"singleSetupSteps":  stringArray("Start runner"),
+	}))
+	inputs["mergeBotOwnCI"] = property.New(property.NewMap(map[string]property.Value{
+		"workflow":  property.New("heads.yml"),
+		"job":       property.New("Test head"),
+		"buildStep": property.New("Exercise head"),
+	}))
+	m, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	env := appEnv(t, m)
+	require.NotContains(t, env, "DISPATCH_MERGE_BOT_MODES")
+	var selectors []any
+	for name, value := range env {
+		if strings.HasPrefix(name, "ENVOY_MERGE_BOT_") {
+			selectors = append(selectors, value)
+		}
+	}
+	require.ElementsMatch(t, []any{
+		"groups.yml", "Judgment", "Test group", "Report metadata", "Read group failures", "Exercise group",
+		`["Prepare, configure"]`, `["Start runner"]`, "heads.yml", "Test head", "Exercise head",
+	}, selectors)
+}
+
 func TestMergeBotStacksRender(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_MERGE_BOT_STACKS"

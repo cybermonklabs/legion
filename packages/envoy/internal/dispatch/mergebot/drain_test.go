@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -49,7 +50,7 @@ func drainingStaging(t *testing.T, start string) (r *stagingRig, g *landingGitHu
 	r = newStagingRig(t)
 	g = wireLandingGitHub(r)
 	r.b.Modes[stagingRepo] = start
-	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: contracts.CIOKJob, Status: "in_progress"}}
 	r.step(t)
 	if s := r.first(t); s.Verdict != "" || !s.EndedAt.IsZero() {
 		t.Fatalf("control: the staging started under %s ended before the move to drain: %+v", start, s)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -15,12 +16,93 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
+
+type runtimeStagingJob struct {
+	Name, Step     string
+	FailsFirstPush bool
+}
+
+const runtimeHeadWorkflow = "ci.yaml"
+
+func (h *mergeBotRuntime) workflowOf(run runtimeRun) string {
+	if run.Event == "push" && h.scenario.StagingWorkflow != "" {
+		return h.scenario.StagingWorkflow
+	}
+	return runtimeHeadWorkflow
+}
+
+func (h *mergeBotRuntime) sawOperatorRun(s mergebot.Staging, workflow string, id int64) bool {
+	for _, call := range h.recorder.all() {
+		target, err := url.ParseRequestURI(call.URL)
+		if err != nil || target.Path != runtimeWorkflowListing(workflow) || call.Method != http.MethodGet ||
+			call.Status != http.StatusOK || target.Query().Get("head_sha") != s.SHA || target.Query().Get("event") != "push" {
+			continue
+		}
+		var listing struct {
+			Runs []struct {
+				ID     int64  `json:"id"`
+				SHA    string `json:"head_sha"`
+				Branch string `json:"head_branch"`
+				Event  string `json:"event"`
+				Path   string `json:"path"`
+				Status string `json:"status"`
+			} `json:"workflow_runs"`
+		}
+		if json.Unmarshal([]byte(call.Answer), &listing) != nil || listing.Runs == nil {
+			continue
+		}
+		if id == 0 {
+			return len(listing.Runs) == 0
+		}
+		for _, run := range listing.Runs {
+			if run.ID == id && run.SHA == s.SHA && run.Branch == s.Pushes[0].Ref && run.Event == "push" &&
+				run.Path == ".github/workflows/"+workflow && run.Status == "completed" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (h *mergeBotRuntime) sawOperatorJob(s mergebot.Staging, fixture runtimeStagingJob) bool {
+	path := fmt.Sprintf("%s/actions/runs/%d/attempts/1/jobs", runtimeRepoPath, s.Pushes[0].Run)
+	conclusion := "success"
+	if fixture.FailsFirstPush {
+		conclusion = "failure"
+	}
+	for _, call := range h.recorder.all() {
+		got, _, _ := strings.Cut(call.URL, "?")
+		if got != path || call.Method != http.MethodGet || call.Status != http.StatusOK {
+			continue
+		}
+		var listing struct {
+			Jobs []struct {
+				runtimeCheck
+				Steps []struct{ Name, Status, Conclusion string } `json:"steps"`
+			} `json:"jobs"`
+		}
+		if json.Unmarshal([]byte(call.Answer), &listing) != nil {
+			continue
+		}
+		for _, job := range listing.Jobs {
+			if job.ID <= 0 || job.Head != s.SHA || job.Name != fixture.Name || job.Status != "completed" || job.Conclusion != conclusion {
+				continue
+			}
+			for _, step := range job.Steps {
+				if step.Name == fixture.Step && step.Status == "completed" && step.Conclusion == conclusion {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
 
 func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]any {
 	attempt := run.Attempt
@@ -32,7 +114,7 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 	if attempt > 1 && h.scenario.Failure != "" {
 		conclusion = "success"
 	}
-	path := ".github/workflows/ci.yaml"
+	path := ".github/workflows/" + h.workflowOf(run)
 	_, writer := h.writerApp()
 	bot := map[string]any{"login": writer + "[bot]", "id": 343353655, "type": "Bot"}
 	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID), "actor": bot, "triggering_actor": bot}
@@ -55,24 +137,24 @@ func (h *mergeBotRuntime) jobs(run runtimeRun, attempt int) []any {
 	jobs := []any{}
 	names := h.jobNames
 	if run.Event == "pull_request" {
-		names = []string{mergebot.CICheck}
+		names = []string{contracts.CIJob}
 	}
 	for i, name := range names {
 		conclusion := "success"
 		step := "Judge every job of this run"
 		switch name {
-		case mergebot.CICheck:
-			step = runner.BazelBuildStep
-		case mergebot.CIOKCheck:
+		case contracts.CIJob:
+			step = "Build and test"
+		case contracts.CIOKJob:
 		default:
 			step = "Run the job's own work"
 		}
 		if strings.HasPrefix(name, "test-") {
-			step = mergebot.FailedTargetsStep
+			step = "Judge this leg"
 		}
 		if run.Push > 0 {
 			if (h.scenario.Failure != "" && run.Push == 1) || (h.scenario.Cancel || h.scenario.FailFast) {
-				if name == mergebot.CIOKCheck || name == runtimeFailedLeg || name == mergebot.CICheck {
+				if name == contracts.CIOKJob || name == runtimeFailedLeg || name == contracts.CIJob {
 					conclusion = "failure"
 				}
 			}
@@ -87,6 +169,13 @@ func (h *mergeBotRuntime) jobs(run runtimeRun, attempt int) []any {
 				if name == "test-browser (1)" {
 					conclusion = "cancelled"
 				}
+			}
+		}
+		if run.Event == "push" && len(h.scenario.StagingJobs) > 0 {
+			job := h.scenario.StagingJobs[i]
+			step = job.Step
+			if job.FailsFirstPush && run.Push == 1 {
+				conclusion = "failure"
 			}
 		}
 		id := run.ID*100 + int64(i)
@@ -106,7 +195,7 @@ func (h *mergeBotRuntime) sawStagedJob(s mergebot.Staging, name, conclusion stri
 		var listing struct {
 			Jobs []runtimeCheck `json:"jobs"`
 		}
-		if json.Unmarshal([]byte(call.Answer), &listing) != nil || (name == mergebot.CICheck && len(listing.Jobs) != 1) {
+		if json.Unmarshal([]byte(call.Answer), &listing) != nil || (name == contracts.CIJob && len(listing.Jobs) != 1) {
 			continue
 		}
 		for _, job := range listing.Jobs {
@@ -178,7 +267,11 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 			inputs = []string{"pkg/BUILD.bazel", "pkg/unrelated.go"}
 		}
 		data, _ := json.Marshal(mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: h.scenario.Failure != "incomplete", GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"}, Targets: []mergebot.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: inputs, FailedInputKeys: []string{runtimeInputKey}}}})
-		return run.ID * 100, "bazel-failed-" + strconv.FormatInt(h.jobID(run, runtimeFailedLeg), 10), runtimeZip("failed-targets.json", data)
+		job := runtimeFailedLeg
+		if i := slices.IndexFunc(h.scenario.StagingJobs, func(job runtimeStagingJob) bool { return job.FailsFirstPush }); i >= 0 {
+			job = h.scenario.StagingJobs[i].Name
+		}
+		return run.ID * 100, "bazel-failed-" + strconv.FormatInt(h.jobID(run, job), 10), runtimeZip("failed-targets.json", data)
 	}
 	return 0, "", nil
 }
@@ -372,11 +465,15 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 			return encode(map[string]any{"sha": sha, "commit": map[string]any{"message": message}})
 		}
-	case path == runtimeRepoPath+"/actions/workflows/ci.yaml/runs":
+	case path == runtimeWorkflowListing(runtimeHeadWorkflow) ||
+		(h.scenario.StagingWorkflow != "" && path == runtimeWorkflowListing(h.scenario.StagingWorkflow)):
 		h.startPushRuns()
 		runs := []any{}
 		for _, id := range sortedRuntimeRunIDs(h.runs) {
 			run := h.runs[id]
+			if path != runtimeWorkflowListing(h.workflowOf(run)) {
+				continue
+			}
 			if (r.URL.Query().Get("head_sha") == "" || run.SHA == r.URL.Query().Get("head_sha")) && (r.URL.Query().Get("event") == "" || run.Event == r.URL.Query().Get("event")) {
 				runs = append(runs, h.runJSON(run, false))
 			}
@@ -776,4 +873,8 @@ func runtimeCIResultsWorkflow(file string) string {
 
 func runtimeCIResultsListing(file string) string {
 	return runtimeCIResultsWorkflow(file) + "/runs"
+}
+
+func runtimeWorkflowListing(file string) string {
+	return runtimeRepoPath + "/actions/workflows/" + file + "/runs"
 }

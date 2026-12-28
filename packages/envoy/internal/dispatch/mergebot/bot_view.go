@@ -81,10 +81,21 @@ func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (di
 		PullRequest   mergewindow.PullRequest
 		Base          string
 		Required      []string
+		CheckPriority mergewindow.HeadCheckPriority
 		DefaultBranch string
 		ApprovalCheck mergewindow.ApprovalCheck
 		Revision      string
-	}{v.Bot.Modes.Of(s.Repo), s.EventCIEvidence, pr, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck, s.Bot.Revisions[pr.Number]})
+	}{
+		Mode:          v.Bot.Modes.Of(s.Repo),
+		EventCI:       s.EventCIEvidence,
+		PullRequest:   pr,
+		Base:          mergewindow.BaseHeads(s)[pr.BaseRef],
+		Required:      s.RequiredChecks,
+		CheckPriority: s.HeadCheckPriority,
+		DefaultBranch: s.DefaultBranch,
+		ApprovalCheck: s.ApprovalCheck,
+		Revision:      s.Bot.Revisions[pr.Number],
+	})
 	if err != nil {
 		return digest, false
 	}

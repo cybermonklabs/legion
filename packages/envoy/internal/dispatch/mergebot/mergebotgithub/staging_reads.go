@@ -25,8 +25,8 @@ func stagingRunOf(run delivery.FetchedRun) mergebot.StagingRun {
 	return s
 }
 
-func onlyCIJob(jobs []delivery.FetchedJob) bool {
-	return len(jobs) == 1 && jobs[0].Name == mergebot.CICheck
+func onlyCIJob(jobs []delivery.FetchedJob, single string) bool {
+	return single != "" && len(jobs) == 1 && jobs[0].Name == single
 }
 
 func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
@@ -38,7 +38,7 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 	if err != nil {
 		return nil, err
 	}
-	oneJob := onlyCIJob(jobs)
+	oneJob := onlyCIJob(jobs, r.stagingConfig.SingleJob)
 	out := make([]mergebot.RunJob, len(jobs))
 	for i, job := range jobs {
 		j := mergebot.RunJob{CheckRunID: job.CheckRunID, Name: job.Name, HeadSHA: job.HeadSHA, Status: job.Status, Steps: len(job.Steps)}
@@ -53,8 +53,8 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 				j.FailedSteps++
 			}
 		}
-		j.FailedInGroupsStep = explains(job)
-		j.FailedInSetupStep = failedInSetup(job, oneJob)
+		j.FailedInGroupsStep = explains(job, r.stagingConfig)
+		j.FailedInSetupStep = failedInSetup(job, oneJob, r.stagingConfig)
 		out[i] = j
 	}
 	return out, nil
@@ -67,7 +67,7 @@ func (r Reads) MainRunsAt(ctx context.Context, repo, sha string) ([]mergebot.Gro
 	if err != nil {
 		return nil, err
 	}
-	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, mainRunEvent, sha)
+	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, r.stagingConfig.Workflow, mainRunEvent, sha)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +90,7 @@ func (r Reads) RunState(ctx context.Context, repo, sha string, id int64) (mergeb
 	if err != nil {
 		return mergebot.GroupRun{}, err
 	}
-	if run.RunID != id || run.HeadSHA != sha || run.Path != ".github/workflows/ci.yaml" ||
+	if run.RunID != id || run.HeadSHA != sha || run.Path != ".github/workflows/"+r.stagingConfig.Workflow ||
 		!strings.EqualFold(run.Repository, repo) || run.RunAttempt == nil || *run.RunAttempt <= 0 {
 		return mergebot.GroupRun{}, fmt.Errorf("run %d does not identify a CI attempt at %s", id, sha)
 	}

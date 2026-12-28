@@ -229,6 +229,7 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 		envoyURL:                 driveListener(t, driveSessionsJSON, map[string][]string{driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"}}),
 		mergeWindowRepos:         []string{driveWindowRepo},
 		mergeWindowQueueCaps:     mergewindow.QueueCaps{driveWindowRepo: driveWindowCap},
+		mergeBotShadowWorkflow:   shadowWorkflow,
 		dashboardAssets:          holdingSourceMap(driveSourceMap),
 		ciStamps:                 stampedCIStamps{},
 		oidc:                     service.verifier(t),

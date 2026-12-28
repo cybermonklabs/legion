@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "The merge bot's print-only report for repo (owner/name) on day (YYYY-MM-DD, UTC), beside GitHub's merge-group runs. " +
 			"The report includes the day's recorded groups, queue reads and outcomes of pull-request heads, oldest first. " +
 			"Each group records the fixed maximum size N for its pass from DISPATCH_MERGE_BOT_GROUP_SIZES. " +
-			"Runs are merge-group runs of .github/workflows/ci.yaml created on the day, oldest first, read from GitHub on every call. " +
+			"The route reads that day's merge-group runs from GitHub, oldest first, using ENVOY_MERGE_BOT_STAGING_WORKFLOW even when the bot is off. " +
 			"Each run's members come from the first queue read that holds its merge group and whose entry positions neither repeat nor skip, on that day or a neighbouring day. " +
 			"Without such a read, membership is null and unknown. Each member includes its recorded outcome. " +
 			"The compared proposal is the newest eligible judgement at or before the earliest current queue entry of the run's members. " +
@@ -34,19 +34,21 @@ var _ = declareRow(func(s *server) routeRow {
 			"A missing record or unknown verdict leaves the cause unknown. " +
 			"The proposal inherits a verdict only when its base commit, ordered member numbers and heads match the run's group. Otherwise it is not_tested. " +
 			"Outcomes are read through six hours after the day, for runs that end after midnight. " +
-			"bot_runs lists ci.yaml push and workflow_dispatch runs on automation/merge-bot/ branches created on the day. " +
+			"bot_runs lists that workflow's push and workflow_dispatch runs on automation/merge-bot/ branches created on the day. " +
 			"failures lists only no_group, no_run, memberships_unknown, bot_ran_ci, stage_day or day_not_over. " +
 			"diagnostics separately lists groups_not_tested or no_known_cause, with fixed codes and explanations. They do not fail the day. " +
 			"A completed UTC day stands when it has a recorded group with members, a merge-group run with fully known nonempty membership, no CI run on the bot's staging branches, and no recorded stage or land group (stage_day). " +
 			"Only lands, leaves, splits or runs_again counts as a compared outcome. Unknown facts and a recorded day never imply agreement. " +
 			"A malformed repo or day returns 400 INVALID_REPOSITORY or INVALID_QUERY. " +
 			"Missing merge bot records return 404 FEATURE_OFF. Otherwise a repository outside the configured merge window returns 404 NOT_FOUND. " +
+			"When the report needs GitHub runs, a missing group workflow returns 503 MERGE_BOT_WORKFLOW_UNCONFIGURED. " +
 			"Missing App configuration returns 503 GITHUB_APP_UNCONFIGURED. A failed or incomplete GitHub listing returns 502 GITHUB_UNREADABLE. " +
 			"This route reads GitHub but creates no branch, starts no CI run, and enqueues or merges no pull request.",
 		Handler: s.getMergeBotShadow,
 		Query:   mergeBotDayQuery{},
 		Shape:   routeShape{Status: http.StatusOK, Response: mergeBotShadowV2{}, Also: mergeBotShadowAnswers},
 		Refusals: append(slices.Clone(mergeBotDayRefusals), gitHubAppKeyMissingRefusal, gitHubReadFailedRefusal,
-			apicode.Refusal{Condition: apicode.MergeBotRepositoryUnserved, Code: apicode.NotFound}),
+			apicode.Refusal{Condition: apicode.MergeBotRepositoryUnserved, Code: apicode.NotFound},
+			apicode.Refusal{Condition: apicode.MergeBotWorkflowMissing, Code: apicode.MergeBotWorkflowUnconfigured}),
 	}
 })

@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
+const mainRecordWorkflow = ".github/workflows/publish-failures.yml"
+
 func recordTime(s string) time.Time {
 	t, err := time.Parse(time.RFC3339, s)
 	if err != nil {
@@ -42,7 +44,7 @@ func changedRecord(t *testing.T, change func(map[string]any)) []byte {
 }
 func selectedRecord(t *testing.T, data []byte) mergebotgithub.MainRecord {
 	t.Helper()
-	r, err := mergebotgithub.SelectMainRecord(context.Background(), repo, []mergebotgithub.RecordPublication{{ID: 10, CreatedAt: recordTime("2026-12-09T02:00:00Z"), Workflow: mergebotgithub.MainRecordWorkflow, Branch: "main", HeadRepository: repo, Conclusion: "success"}}, time.Time{}, func(context.Context, mergebotgithub.RecordPublication) ([]byte, error) { return data, nil })
+	r, err := mergebotgithub.SelectMainRecord(context.Background(), repo, mainRecordWorkflow, []mergebotgithub.RecordPublication{{ID: 10, CreatedAt: recordTime("2026-12-09T02:00:00Z"), Workflow: mainRecordWorkflow, Branch: "main", HeadRepository: repo, Conclusion: "success"}}, time.Time{}, func(context.Context, mergebotgithub.RecordPublication) ([]byte, error) { return data, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,10 +61,10 @@ func TestFlakyRecordDecodesAHistoricalSHA256Repository(t *testing.T) {
 }
 
 func publication(id int64, created string) mergebotgithub.RecordPublication {
-	return mergebotgithub.RecordPublication{ID: id, CreatedAt: recordTime(created), Workflow: mergebotgithub.MainRecordWorkflow, Branch: "main", HeadRepository: repo, Conclusion: "success"}
+	return mergebotgithub.RecordPublication{ID: id, CreatedAt: recordTime(created), Workflow: mainRecordWorkflow, Branch: "main", HeadRepository: repo, Conclusion: "success"}
 }
 func selectRecords(pubs []mergebotgithub.RecordPublication, payload map[int64][]byte) (mergebotgithub.MainRecord, error) {
-	return mergebotgithub.SelectMainRecord(context.Background(), repo, pubs, time.Time{}, func(_ context.Context, p mergebotgithub.RecordPublication) ([]byte, error) {
+	return mergebotgithub.SelectMainRecord(context.Background(), repo, mainRecordWorkflow, pubs, time.Time{}, func(_ context.Context, p mergebotgithub.RecordPublication) ([]byte, error) {
 		data, ok := payload[p.ID]
 		if !ok {
 			return nil, errors.New("artifact unavailable")
@@ -156,7 +158,7 @@ func TestFlakyRecordOfAnotherVersionIsUnsupported(t *testing.T) {
 	}
 }
 func TestFlakyRecordAsOfExcludesLaterPublications(t *testing.T) {
-	_, err := mergebotgithub.SelectMainRecord(context.Background(), repo, []mergebotgithub.RecordPublication{publication(10, "2026-12-09T02:00:00Z")}, recordTime("2026-12-09T01:00:00Z"), func(context.Context, mergebotgithub.RecordPublication) ([]byte, error) {
+	_, err := mergebotgithub.SelectMainRecord(context.Background(), repo, mainRecordWorkflow, []mergebotgithub.RecordPublication{publication(10, "2026-12-09T02:00:00Z")}, recordTime("2026-12-09T01:00:00Z"), func(context.Context, mergebotgithub.RecordPublication) ([]byte, error) {
 		t.Fatal("read a publication after as-of")
 		return nil, nil
 	})

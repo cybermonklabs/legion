@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -29,7 +30,7 @@ func TestStagingMissingBoundRunGraceIsTheBotsInterval(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.b.Intervals = mergebot.FastIntervals()
-	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: contracts.CIOKJob, Status: "in_progress"}}
 	r.step(t)
 	s := r.first(t)
 	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {

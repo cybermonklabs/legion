@@ -23,7 +23,9 @@ const (
 	botBaseSHA = "base00000000000000000000000000000000000a"
 )
 
-var botRequired = []string{mergebot.CIOKCheck, "pr-title", "legion-verdict", checknames.MergeBotCheck}
+const readinessVerdictJob = "ci-ok"
+
+var botRequired = []string{readinessVerdictJob, "pr-title", "legion-verdict", checknames.MergeBotCheck}
 
 // botPassAt is the time of the window pass these tests judge.
 var botPassAt = time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
@@ -40,10 +42,10 @@ func readyPull(number, place int) mergewindow.PullRequest {
 		Number: number, Head: head, FactsHead: head, HeadRef: fmt.Sprintf("branch-%d", number), BaseRef: botBranch,
 		ChecksHead:       head,
 		Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, At: botPassAt.Add(-time.Hour)}},
-		PassedChecks:     []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
-		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
+		PassedChecks:     []string{readinessVerdictJob, "pr-title", "private-names", "legion-verdict"},
+		SuccessfulChecks: []string{readinessVerdictJob, "pr-title", "private-names", "legion-verdict"},
 		Mergeable:        mergewindow.MergeableYes,
-		CheckRuns: []mergewindow.CheckRun{{Name: mergebot.CIOKCheck, Conclusion: "success", App: actionsApp}, {Name: "pr-title", Conclusion: "success", App: actionsApp},
+		CheckRuns: []mergewindow.CheckRun{{Name: readinessVerdictJob, Conclusion: "success", App: actionsApp}, {Name: "pr-title", Conclusion: "success", App: actionsApp},
 			{Name: "private-names", Conclusion: "success", App: actionsApp}, {Name: "legion-verdict", Conclusion: "success", App: actionsApp}},
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: own.Issue,
 			Project: own.Project, Priority: &priority, BoardRank: own.Board,
@@ -80,7 +82,7 @@ func botInput(prs []mergewindow.PullRequest, size int) mergebot.Input {
 	in := mergebot.Input{
 		Repo: botRepo, ID: uuid.MustParse("019404f0-0000-7000-8000-00000000007a"), Now: botPassAt, Mode: mergebot.ModePrint,
 		Snapshot: mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA,
-			RequiredChecks: botRequired, PullRequests: prs},
+			RequiredChecks: botRequired, HeadCheckPriority: mergewindow.HeadCheckPriority{VerdictJob: readinessVerdictJob}, PullRequests: prs},
 		Evaluation: mergewindow.Evaluation{PassAt: botPassAt},
 		Results:    map[int]mergebot.IssueResults{},
 		Size:       size,

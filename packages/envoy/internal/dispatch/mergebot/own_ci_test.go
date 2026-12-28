@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -195,7 +196,7 @@ func ownCIReads(t *testing.T, w *ownCIWorld) mergebotgithub.Reads {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return mergebotgithub.New(client)
+	return mergebotgithub.New(client).WithOwnCIConfig(mergebot.OwnCIConfig{Workflow: "ci.yaml", Job: "ci", BuildStep: "Build and test"})
 }
 
 func ownCIFixtureJSON(t *testing.T, name string) map[string]any {
@@ -841,7 +842,7 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 				t.Fatalf("Ready answered %+v; want ready", r)
 			case row.want == ownCIUnreadFact && (r.Ready || r.Reason != mergebot.LeftOutFactNotRead || r.Fact != mergebot.LeftOutFactOwnCI):
 				t.Fatalf("Ready answered %+v; want the fact on its own ci unread", r)
-			case row.want == ownCINotReady && (r.Ready || r.Reason != wantReason || wantReason == mergebot.LeftOutCheckNotPassed && r.Check != mergebot.CICheck):
+			case row.want == ownCINotReady && (r.Ready || r.Reason != wantReason || wantReason == mergebot.LeftOutCheckNotPassed && r.Check != contracts.CIJob):
 				t.Fatalf("Ready answered %+v; want %s", r, wantReason)
 			}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{ownCIRepo: mergebot.ModePrint}, OwnCI: reads.OwnCI,
@@ -864,5 +865,52 @@ func ownCIReadiness(t *testing.T, reads mergebotgithub.Reads, pr mergewindow.Pul
 	t.Helper()
 	fact := reads.OwnCI(t.Context(), ownCIRepo, pr.Number, pr.Head, pr.BaseRef)
 	results.CI = &fact
-	return mergebot.Ready(pr, mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free}, results, required, nil, "main", mergewindow.ApprovalCheck{})
+	return mergebot.Ready(pr, mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free}, results,
+		mergewindow.Snapshot{DefaultBranch: "main", RequiredChecks: required})
+}
+
+func TestConfiguredStagingActionsNames(t *testing.T) {
+	t.Parallel()
+	const workflow = "group-tests.yml"
+	const jobName = "Candidate verdict"
+	const stepName = "Exercise the candidate"
+	run := ownCIFixtureJSON(t, "run.json")
+	run["path"], run["event"] = ".github/workflows/"+workflow, "push"
+	jobs := ownCIFixtureJSON(t, "jobs-attempt-1.json")
+	job := jobs["jobs"].([]any)[0].(map[string]any)
+	job["name"] = jobName
+	for _, item := range job["steps"].([]any) {
+		step := item.(map[string]any)
+		if step["name"] == "Build and test" {
+			step["name"] = stepName
+		}
+	}
+	jobs["jobs"], jobs["total_count"] = []any{job}, 1
+	w := newOwnCIWorld()
+	w.latest[ownCIRun], w.jobs[fmt.Sprintf("%d/1", ownCIRun)] = run, jobs
+	config := mergebot.StagingConfig{Workflow: workflow, SingleJob: jobName, BuildStep: stepName}
+	reads := ownCIReads(t, w)
+	if _, err := reads.WithStagingConfig(mergebot.StagingConfig{Workflow: "ci.yaml"}).RunState(t.Context(), ownCIRepo, ownCIHead, ownCIRun); err == nil {
+		t.Fatal("a lookup using the old workflow selected the renamed run")
+	}
+	reads = reads.WithStagingConfig(config)
+	state, err := reads.RunState(t.Context(), ownCIRepo, ownCIHead, ownCIRun)
+	if err != nil || !state.Completed || state.ID != ownCIRun {
+		t.Fatalf("read renamed run: %+v, %v", state, err)
+	}
+	listed, err := reads.RunJobs(t.Context(), ownCIRepo, ownCIRun)
+	if err != nil || len(listed) != 1 || !listed[0].FailedInGroupsStep {
+		t.Fatalf("read renamed job and work step: %+v, %v", listed, err)
+	}
+	if got := config.JudgeRun(listed, ownCIHead); got != mergebot.RunRed {
+		t.Fatalf("judge with configured job = %s, want red", got)
+	}
+	old := mergebot.StagingConfig{SingleJob: "ci", BuildStep: "Build and test"}
+	if got := old.JudgeRun(listed, ownCIHead); got != mergebot.RunIncomplete {
+		t.Fatalf("judge with the old job = %s, want incomplete", got)
+	}
+	old.SingleJob = jobName
+	if listed, err = reads.WithStagingConfig(old).RunJobs(t.Context(), ownCIRepo, ownCIRun); err != nil || len(listed) != 1 || listed[0].FailedInGroupsStep {
+		t.Fatalf("reader still recognizes the old step name: %+v, %v", listed, err)
+	}
 }

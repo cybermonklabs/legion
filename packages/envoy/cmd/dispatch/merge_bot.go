@@ -29,11 +29,18 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 		CIGate:     boot.MergeWindowCIGate,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			load := attributor.LoadWindowSnapshot
-			if boot.MergeBotModes.Of(repo) != mergebot.ModeOff {
+			botEnabled := boot.MergeBotModes.Of(repo) != mergebot.ModeOff
+			if botEnabled {
 				load = attributor.LoadEveryWindowSnapshot
 			}
 			snapshot, err := load(ctx, pool, repo, now)
 			snapshot.BotHeadChecks = boot.MergeBotModes.HeadChecksEnabled(repo)
+			if botEnabled {
+				snapshot.HeadCheckPriority = mergewindow.HeadCheckPriority{
+					VerdictJob: boot.MergeBotStaging.VerdictJob,
+					OwnCIJob:   boot.MergeBotOwnCI.Job,
+				}
+			}
 			return snapshot, err
 		},
 		OnEvaluation:   bot.OnEvaluation,
@@ -45,7 +52,7 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps, worker *conflicts.Client, writer mergeBotWriter) *mergebot.Bot {
 	gate := api.NewGateReader(deps, worker)
 	records := mergebotstore.New(pool).WithEvents(deps.Events)
-	reads := mergebotgithub.New(gitHub)
+	reads := mergebotgithub.New(gitHub).WithStagingConfig(boot.MergeBotStaging).WithOwnCIConfig(boot.MergeBotOwnCI)
 	if writer.grants != nil {
 		reads = reads.WithWriterApp(brokertokens.WriterAppID, brokertokens.WriterAppSlug)
 	}
@@ -58,6 +65,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		GitHub:        &reads,
 		Stagings:      records,
 		StagingGitHub: &stagingReads,
+		StagingConfig: boot.MergeBotStaging,
 		Results:       gate.ResultsAt,
 		Log:           slog.Default(),
 		Tokens:        mergeBotTokens{writer: writer},

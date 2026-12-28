@@ -211,6 +211,7 @@ type testServerOptions struct {
 	mergeWindowRepos         []string
 	mergeWindowQueueCaps     mergewindow.QueueCaps
 	noMergeBot               bool
+	mergeBotShadowWorkflow   string
 	conflictWorker           *conflicts.Client
 	app                      *auth.AppConfig
 	githubAPIBase            string
@@ -519,6 +520,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Docs:                     documentService,
 		Events:                   broker,
 		MergeWindowRepos:         options.mergeWindowRepos,
+		MergeBotShadowWorkflow:   options.mergeBotShadowWorkflow,
 		ConflictWorker:           options.conflictWorker,
 		App:                      options.app,
 		GitHubAPIBase:            options.githubAPIBase,

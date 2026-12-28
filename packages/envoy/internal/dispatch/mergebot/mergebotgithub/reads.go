@@ -31,13 +31,15 @@ const FailedTargetsLimit = 32 << 20
 
 // Reads supplies the bot's narrow GitHub read interfaces on the same App client and caches.
 type Reads struct {
-	client   *githubapp.Client
-	writer   *writerApp
-	clock    clock.Clock
-	attempts *completedAttempts
-	ownCI    *ownCIKept
-	staging  bool
-	log      *slog.Logger
+	client        *githubapp.Client
+	writer        *writerApp
+	clock         clock.Clock
+	attempts      *completedAttempts
+	ownCI         *ownCIKept
+	staging       bool
+	stagingConfig mergebot.StagingConfig
+	ownCIConfig   mergebot.OwnCIConfig
+	log           *slog.Logger
 }
 
 type writerApp struct {
@@ -52,6 +54,19 @@ var _ mergebot.LandReads = Reads{}
 // New is the reads on client, waiting between a page's tries on the real clock.
 func New(client *githubapp.Client) Reads {
 	return Reads{client: client, clock: clock.Real(), attempts: &completedAttempts{runs: map[attemptKey]completedAttempt{}}, ownCI: &ownCIKept{}}
+}
+
+// WithStagingConfig supplies the Actions selectors for staging and historical group reads.
+func (r Reads) WithStagingConfig(config mergebot.StagingConfig) Reads {
+	r.stagingConfig = config
+	return r
+}
+
+// WithOwnCIConfig supplies the separate selectors for pull request CI.
+func (r Reads) WithOwnCIConfig(config mergebot.OwnCIConfig) Reads {
+	r.ownCIConfig = config
+	r.ownCI = &ownCIKept{}
+	return r
 }
 
 // ForStaging adds staging-only failure classification while preserving the
@@ -166,18 +181,9 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 // conclusion classes (cievidence.Conclusion.Class). Only a pass or no result (success,
 // neutral and skipped) counts as passed: they carry no failed work to explain. Other
 // conclusions, including missing or unrecognized values, retain an unexplained entry.
-// ci-ok's fail is aggregation only where it ran to a failure (ranToAFailure), since it runs
-// no configuration groups of its own.
-//
-// A file may cover only the configuration-group step (mergebot.FailedTargetsStep),
-// not other work in the job. It explains the job only when explains says the job
-// failed there alone. Every other failed job is a nil entry, so mergebot.FindCause
-// keeps its cause unknown and the group splits. This includes jobs that failed in
-// other or several steps, had cancelled, timed-out or incomplete steps, had no
-// listed steps, or uploaded no file. A job cancelled while another failed (fail-fast) never ran its tests:
-// it is no entry, and it sets Cancelled, which forbids the group to land. Where no job failed, each
-// cancelled job is a nil entry, an unexplained failure, and Cancelled is set too (the rule is
-// beside mergebot.FailedTargetsStep). An artifact of another attempt's job is no entry.
+// A verdict job can summarize other failures. A failed-target file explains a job only when its
+// configured work step failed alone. Other failures remain unexplained. Sibling cancellations
+// set Cancelled, which forbids landing. If no job failed, the cancelled jobs remain unexplained.
 // A listed artifact that cannot be read whole is a read error, not a final unexplained
 // job: the bot retries it within its recovery reach.
 func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
@@ -190,7 +196,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		return mergebot.RunFailures{}, err
 	}
 	var byName map[string]delivery.FetchedArtifact
-	return RunFailuresOf(jobs, r.staging, func() (map[string]bool, error) {
+	return RunFailuresOf(jobs, r.staging, r.stagingConfig, func() (map[string]bool, error) {
 		artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, r.clock, r.client, owner, name, run.ID, "")
 		if err != nil {
 			return nil, err
@@ -223,11 +229,10 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 }
 
 // RunFailuresOf keeps one-job failures as work failures, not as a roll-up.
-func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (map[string]bool, error), read func(artifact string) (mergebot.FailedTargetEvidence, error)) (mergebot.RunFailures, error) {
+func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, config mergebot.StagingConfig, uploaded func() (map[string]bool, error), read func(artifact string) (mergebot.FailedTargetEvidence, error)) (mergebot.RunFailures, error) {
 	var failed []delivery.FetchedJob
 	cancelled := 0
-	oneJob := onlyCIJob(jobs)
-	verdictName := mergebot.CIOKCheck
+	oneJob := onlyCIJob(jobs, config.SingleJob)
 	for _, job := range jobs {
 		if job.Conclusion != nil {
 			switch cievidence.Conclusion(*job.Conclusion).Class() {
@@ -237,8 +242,8 @@ func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (ma
 				cancelled++
 				continue
 			case cievidence.ClassFail:
-				if job.Name == verdictName && ranToAFailure(job) &&
-					(!staging || (failedExactly(job.Conclusion) && !failedInSetup(job, oneJob))) {
+				if !oneJob && config.VerdictJob != "" && job.Name == config.VerdictJob && ranToAFailure(job) &&
+					(!staging || (failedExactly(job.Conclusion) && !failedInSetup(job, oneJob, config))) {
 					continue
 				}
 			}
@@ -269,8 +274,8 @@ func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (ma
 			artifact = runner.BazelBEPArtifact
 		}
 		identified := oneJob || job.CheckRunID != 0
-		entry.SetupOnly = identified && !names[artifact] && failedInSetup(job, oneJob)
-		if !identified || !names[artifact] || !explains(job) {
+		entry.SetupOnly = identified && !names[artifact] && failedInSetup(job, oneJob, config)
+		if !identified || !names[artifact] || !explains(job, config) {
 			continue
 		}
 		evidence, err := read(artifact)
@@ -282,14 +287,11 @@ func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (ma
 	return failures, nil
 }
 
-func failedInSetup(job delivery.FetchedJob, oneJob bool) bool {
+func failedInSetup(job delivery.FetchedJob, oneJob bool, config mergebot.StagingConfig) bool {
 	if job.Status != "completed" || !failedExactly(job.Conclusion) {
 		return false
 	}
-	isSetup := mergebot.StagingSetupStep
-	if oneJob {
-		isSetup = mergebot.OneJobStagingSetupStep
-	}
+	isSetup := func(name string) bool { return config.IsSetupStep(name, oneJob) }
 	first, workRan, laterFailed := "", false, false
 	for _, step := range job.Steps {
 		if step.Status != "completed" || step.Conclusion == nil {
@@ -316,7 +318,7 @@ func failedInSetup(job delivery.FetchedJob, oneJob bool) bool {
 	return first != "" && isSetup(first) && !(workRan && laterFailed)
 }
 
-func explains(job delivery.FetchedJob) bool {
+func explains(job delivery.FetchedJob, config mergebot.StagingConfig) bool {
 	if job.Status != "completed" || !failedExactly(job.Conclusion) || len(job.Steps) == 0 {
 		return false
 	}
@@ -329,8 +331,9 @@ func explains(job delivery.FetchedJob) bool {
 		case cievidence.ClassCancelled, cievidence.ClassNotCompleted:
 			return false
 		case cievidence.ClassFail:
-			if groupsFailed || !failedExactly(step.Conclusion) ||
-				(step.Name != mergebot.FailedTargetsStep && !(job.Name == mergebot.CICheck && step.Name == runner.BazelBuildStep)) {
+			workStep := config.FailedTargetsStep != "" && step.Name == config.FailedTargetsStep ||
+				config.SingleJob != "" && job.Name == config.SingleJob && config.BuildStep != "" && step.Name == config.BuildStep
+			if groupsFailed || !failedExactly(step.Conclusion) || !workStep {
 				return false
 			}
 			groupsFailed = true
@@ -492,7 +495,7 @@ func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, er
 	return latest.Conclusion, nil
 }
 
-// EventRuns lists ci.yaml's runs of event at the exact commit that the App making the bot's writes
+// EventRuns lists the staging workflow's runs of event at the exact commit that the writer App
 // started (writerSlug), each as its first attempt: a staging's push run (mergebot.StagingRunEvent).
 // A run another account's push started at the same commit is none of the bot's, whatever its
 // branch. The caller picks the run of its own branch.
@@ -505,7 +508,7 @@ func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergeb
 	if err != nil || slug == "" {
 		return nil, fmt.Errorf("cannot identify the App whose %s runs are the bot's: %w", event, err)
 	}
-	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, event, sha)
+	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, r.stagingConfig.Workflow, event, sha)
 	if err != nil {
 		return nil, err
 	}

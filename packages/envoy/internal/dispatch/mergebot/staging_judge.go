@@ -17,11 +17,15 @@ const (
 
 const StagingRunEvent = "push"
 
-func judgeRun(jobs []RunJob, head string) RunState {
-	verdict := VerdictJobName(
-		slices.ContainsFunc(jobs, func(j RunJob) bool { return j.Name == CIOKCheck }),
-		len(jobs) == 1 && jobs[0].Name == CICheck,
-	)
+// JudgeRun reads the staging's exact head and the configured verdict job.
+func (c StagingConfig) JudgeRun(jobs []RunJob, head string) RunState {
+	verdict := c.VerdictJob
+	if verdict == "" || !slices.ContainsFunc(jobs, func(j RunJob) bool { return j.Name == verdict }) {
+		verdict = ""
+		if c.SingleJob != "" && len(jobs) == 1 && jobs[0].Name == c.SingleJob {
+			verdict = c.SingleJob
+		}
+	}
 	if verdict == "" {
 		return RunIncomplete
 	}
@@ -30,7 +34,7 @@ func judgeRun(jobs []RunJob, head string) RunState {
 		if job.Status != "completed" {
 			return RunIncomplete
 		}
-		if job.Name == PrivateNamesCheck {
+		if c.ExemptJob != "" && job.Name == c.ExemptJob {
 			continue
 		}
 		class := cievidence.Conclusion(job.Conclusion).Class()

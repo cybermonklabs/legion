@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -51,7 +52,7 @@ type fixtureJob struct {
 
 // groupsFailed are the steps of a shard job whose configuration groups failed: the groups' step
 // is its one failed step, and the steps after it, which write and upload its file, passed.
-var groupsFailed = []step{ran("Set up job", "success"), ran(mergebot.FailedTargetsStep, "failure"),
+var groupsFailed = []step{ran("Set up job", "success"), ran("Judge this leg", "failure"),
 	ran("Write each failed target and the files it reads", "success"), ran("Upload the failed targets", "success")}
 
 // failedRuns is each fixture run's jobs, by run id. Run 21 holds a lint job that timed out and
@@ -61,23 +62,23 @@ var failedRuns = map[int64][]fixtureJob{
 	21: {
 		{5001, "lint", "timed_out", []step{ran("Set up job", "success"), ran("Lint", "failure")}, false},
 		{5002, "go (leg 1)", "failure", groupsFailed, true},
-		{5003, mergebot.CIOKCheck, "failure", []step{ran("Check every job", "failure")}, false},
-		{5004, "go (leg 2)", "success", []step{ran(mergebot.FailedTargetsStep, "success")}, false},
+		{5003, contracts.CIOKJob, "failure", []step{ran("Check every job", "failure")}, false},
+		{5004, "go (leg 2)", "success", []step{ran("Judge this leg", "success")}, false},
 	},
 	31: {{6001, "go (leg 1)", "failure", groupsFailed, true}},
-	32: {{6002, "go (leg 1)", "failure", []step{ran(mergebot.FailedTargetsStep, "failure"),
+	32: {{6002, "go (leg 1)", "failure", []step{ran("Judge this leg", "failure"),
 		ran("Write each failed target and the files it reads", "success"), ran("Upload the failed targets", "cancelled")}, true}},
 	33: {{6003, "go (leg 1)", "cancelled", groupsFailed, true}},
 	34: {{6004, "go (leg 1)", "failure", nil, true}},
-	35: {{6005, "go (leg 1)", "failure", []step{ran("Check the job's identity", "failure"), ran(mergebot.FailedTargetsStep, "failure"),
+	35: {{6005, "go (leg 1)", "failure", []step{ran("Check the job's identity", "failure"), ran("Judge this leg", "failure"),
 		ran("Upload the failed targets", "success")}, true}},
 	36: {{6006, "go (leg 1)", "failure", []step{ran("Run this entry's configuration group", "failure"), ran("Upload the failed targets", "success")}, true}},
 	37: {{6007, "go (leg 1)", "failure", groupsFailed, false}},
-	38: {{6008, "go (leg 1)", "failure", []step{ran(mergebot.FailedTargetsStep, "failure"), {name: "Upload the failed targets", status: "in_progress"}}, true}},
-	39: {{6009, "go (leg 1)", "failure", []step{ran(mergebot.FailedTargetsStep, "failure"), ran("Upload the failed targets", "timed_out")}, true}},
+	38: {{6008, "go (leg 1)", "failure", []step{ran("Judge this leg", "failure"), {name: "Upload the failed targets", status: "in_progress"}}, true}},
+	39: {{6009, "go (leg 1)", "failure", []step{ran("Judge this leg", "failure"), ran("Upload the failed targets", "timed_out")}, true}},
 	40: {
 		{7001, "go (leg 1)", "failure", groupsFailed, true},
-		{7002, "go (leg 2)", "cancelled", []step{ran("Set up job", "success"), ran(mergebot.FailedTargetsStep, "cancelled")}, false},
+		{7002, "go (leg 2)", "cancelled", []step{ran("Set up job", "success"), ran("Judge this leg", "cancelled")}, false},
 	},
 	41: {{7101, "go (leg 1)", "cancelled", groupsFailed, true}},
 	42: {{7001, "go (leg 1)", "failure", groupsFailed, true}},
@@ -88,14 +89,14 @@ var failedRuns = map[int64][]fixtureJob{
 	47: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7201, "no conclusion", nil, nil, false}},
 	48: {{7001, "go (leg 1)", "failure", groupsFailed, true},
 		{7201, "successful", "success", nil, false}, {7202, "neutral", "neutral", nil, false}, {7203, "skipped", "skipped", nil, false},
-		{7204, mergebot.CIOKCheck, "failure", []step{ran("Check every job", "failure")}, false}},
-	49: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7201, mergebot.CIOKCheck, "action_required", nil, false}},
+		{7204, contracts.CIOKJob, "failure", []step{ran("Check every job", "failure")}, false}},
+	49: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7201, contracts.CIOKJob, "action_required", nil, false}},
 	// Runs 50 and 51 each hold a job whose groups failed and that uploaded its file, beside the
 	// explained job 7001: run 50's job concluded a word GitHub does not document, and run 51's
 	// groups step timed out. Neither file may explain its job.
 	50: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7202, "go (leg 2)", "future_unknown_result", groupsFailed, true}},
 	51: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7203, "go (leg 3)", "failure", []step{ran("Set up job", "success"),
-		ran(mergebot.FailedTargetsStep, "timed_out"), ran("Write each failed target and the files it reads", "success"),
+		ran("Judge this leg", "timed_out"), ran("Write each failed target and the files it reads", "success"),
 		ran("Upload the failed targets", "success")}, true}},
 	52: {{7001, "test-arm64 (2)", "failure", []step{ran("Set up job", "success"), ran("Download this run's selection", "success"), ran("Run this leg's ordinary bazel test", "success"), ran("Keep the ordinary run's evidence", "success"), ran("Judge this leg", "failure")}, true}},
 	53: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure"), ran("Check the Playwright consumers left the shared store as they found it", "failure")}, true}},
@@ -154,7 +155,7 @@ func newReads(t *testing.T) (mergebotgithub.Reads, *fakeGitHub) {
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}
-	return mergebotgithub.New(client), g
+	return mergebotgithub.New(client).WithStagingConfig(stagingNames), g
 }
 
 func (g *fakeGitHub) encode(w http.ResponseWriter, v any) {
@@ -400,7 +401,7 @@ func TestStagingFailedTargetsDropsTheStagingVerdictAlone(t *testing.T) {
 
 // A failed job's file explains its failure only where the job completed with the conclusion
 // failure, its one failed step is the step that runs its configuration groups
-// (mergebot.FailedTargetsStep), and no step was cancelled, timed out or did not complete; every
+// ("Judge this leg"), and no step was cancelled, timed out or did not complete; every
 // other failed job is a nil entry, so the cause is unknown and the group splits. A job whose groups
 // failed alone and that uploaded its file (run 31) is its file. A job whose groups failed and whose
 // upload was cancelled (32), one cancelled at its time limit (33), one with no step data (34), one

@@ -73,7 +73,7 @@ func runStagingWindow(t *testing.T, w stagingWindowRecord) (int, string) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"staging", "--from-file", path}, &stdout, &stderr)
+	code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
 	return code, stdout.String() + stderr.String()
 }
 
@@ -242,6 +242,15 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r := windowRunOf(t, w, 9001)
 			r.BazelBEP.Invocations = r.BazelBEP.Invocations[:1]
 		}, 3, `run 9001's "Build and test" step succeeded, and its bazel-bep artifact holds no test invocation`},
+		{"a-renamed-work-step-without-a-test-invocation", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.BazelBEP.Invocations = r.BazelBEP.Invocations[:1]
+			for i := range r.Jobs[0].Steps {
+				if r.Jobs[0].Steps[i].Name == "Build and test" {
+					r.Jobs[0].Steps[i].Name = "Build the group"
+				}
+			}
+		}, 3, `run 9001's attempt-1 job "ci" does not record the configured "Build and test" step`},
 		{"a-red-run-with-only-a-build-invocation", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.BazelBEP.Invocations = r.BazelBEP.Invocations[:1]
@@ -278,7 +287,7 @@ var severalFindings = []string{"restart-after-window-end", "two-ci-runs-at-one-p
 
 func TestStagingWindowArguments(t *testing.T) {
 	t.Parallel()
-	window := []string{"staging", "--ref-prefix", "automation/merge-bot/", "--github-api", "http://127.0.0.1:1"}
+	window := []string{"staging", "--build-step", "Build and test", "--ref-prefix", "automation/merge-bot/", "--github-api", "http://127.0.0.1:1"}
 	for _, tc := range []struct {
 		name  string
 		args  []string
@@ -456,6 +465,19 @@ func sscan(path, format string, id *int64) bool {
 
 func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 	fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
+	config := writeAuditActions(t, `{"workflow":"verify-group.yml","singleJob":"Verify group","buildStep":"Run group tests"}`)
+	for i := range fixture.Pushes {
+		for j := range fixture.Pushes[i].Runs {
+			run := &fixture.Pushes[i].Runs[j]
+			run.Run.Path = ".github/workflows/verify-group.yml"
+			run.Jobs[0].Name = "Verify group"
+			for k := range run.Jobs[0].Steps {
+				if run.Jobs[0].Steps[k].Name == "Build and test" {
+					run.Jobs[0].Steps[k].Name = "Run group tests"
+				}
+			}
+		}
+	}
 	for _, tc := range []struct {
 		name, fail, fault string
 		code              int
@@ -476,7 +498,7 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 			t.Setenv("DISPATCH_URL", server.URL)
 			record := filepath.Join(t.TempDir(), "window.json")
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
+			code := run(t.Context(), []string{"staging", "--actions-config", config, "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
 				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
 			stdout.Reset()

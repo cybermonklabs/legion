@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -24,7 +25,7 @@ func ciOKOwnTimeoutEvidence(t *testing.T, verdictName string) mergebotgithub.Rea
 		case "/repos/" + repo + "/actions/runs/102/attempts/1/jobs":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "jobs": []any{
 				map[string]any{"name": verdictName, "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "cancelled", "started_at": started, "completed_at": started.Add(45 * time.Minute), "steps": []any{map[string]any{"name": "Check every job", "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": "go", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/502", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}},
+				map[string]any{"name": "go", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/502", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": "Judge this leg", "status": "completed", "conclusion": "failure"}}},
 			}})
 		case "/repos/" + repo + "/actions/runs/102/artifacts":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 1, "name": "bazel-failed-502", "size_in_bytes": len(zipped), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(zipped))}}})
@@ -45,9 +46,9 @@ func ciOKOwnTimeoutEvidence(t *testing.T, verdictName string) mergebotgithub.Rea
 
 func TestStagingCIOKOwnTimeoutKeepsAttributionUnknown(t *testing.T) {
 	t.Parallel()
-	reads := ciOKOwnTimeoutEvidence(t, mergebot.CIOKCheck).ForStaging(nil)
+	reads := ciOKOwnTimeoutEvidence(t, contracts.CIOKJob).ForStaging(nil)
 	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 102, Attempt: 1, Completed: true, Conclusion: "failure"})
-	if err != nil || len(failures.Jobs) != 2 || failures.Jobs[0].Name != mergebot.CIOKCheck || failures.Jobs[0].Evidence.Present() || failures.Jobs[0].SetupOnly || failures.Jobs[1].Evidence.File == nil || failures.Cancelled {
+	if err != nil || len(failures.Jobs) != 2 || failures.Jobs[0].Name != contracts.CIOKJob || failures.Jobs[0].Evidence.Present() || failures.Jobs[0].SetupOnly || failures.Jobs[1].Evidence.File == nil || failures.Cancelled {
 		t.Fatalf("own-timeout ci-ok disappeared or became explained: %+v, %v", failures, err)
 	}
 	cause := mergebot.FindCause(failures.Jobs, []mergebot.MemberChange{{Number: 2, Files: []string{"a/a.go"}}})
@@ -59,7 +60,7 @@ func TestStagingCIOKOwnTimeoutKeepsAttributionUnknown(t *testing.T) {
 
 func TestQueueCIOKOwnTimeoutKeepsItsOrdinaryReaderResult(t *testing.T) {
 	t.Parallel()
-	reads := ciOKOwnTimeoutEvidence(t, mergebot.CIOKCheck)
+	reads := ciOKOwnTimeoutEvidence(t, contracts.CIOKJob)
 	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 102, Attempt: 1, Completed: true, Conclusion: "failure"})
 	if err != nil || len(failures.Jobs) != 1 || failures.Jobs[0].Evidence.File == nil || !failures.Cancelled {
 		t.Fatalf("ordinary queue reader changed: %+v, %v", failures, err)

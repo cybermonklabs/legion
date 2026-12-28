@@ -160,9 +160,9 @@ func TestMergeBotOffAndPrintSendNoWrite(t *testing.T) {
 			controlModeRecorder(t, g)
 			paths := &modeWritePaths{}
 			records := mergebotstore.New(database.Pool)
-			reads := mergebotgithub.New(client)
+			reads := mergebotgithub.New(client).WithStagingConfig(stagingNames)
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records,
-				GitHub: reads, StagingGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
+				GitHub: reads, StagingGitHub: reads, StagingConfig: stagingNames, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
 			bot.OnPass(t.Context(), botRepo)
 			bot.Step(t.Context())
 			_, writes := g.requests()
@@ -184,9 +184,9 @@ func TestMergeBotStageReadsTheSeededSentPushsRun(t *testing.T) {
 	g, client := newRecordingGitHub(t)
 	paths := &modeWritePaths{}
 	records := mergebotstore.New(database.Pool)
-	reads := mergebotgithub.New(client)
+	reads := mergebotgithub.New(client).WithStagingConfig(stagingNames)
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records,
-		GitHub: reads, StagingGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
+		GitHub: reads, StagingGitHub: reads, StagingConfig: stagingNames, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
 	bot.OnPass(t.Context(), botRepo)
 	bot.Step(t.Context())
 	read, writes := g.requests()
@@ -202,9 +202,9 @@ func TestMergeBotStageWritesOnlyStagingRefs(t *testing.T) {
 	g.pull(1, time.Time{}, "a/a.go")
 	paths := &modeWritePaths{}
 	records := mergebotstore.New(database.Pool)
-	reads := mergebotgithub.New(client)
+	reads := mergebotgithub.New(client).WithStagingConfig(stagingNames)
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records,
-		GitHub: reads, StagingGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
+		GitHub: reads, StagingGitHub: reads, StagingConfig: stagingNames, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
 	bot.OnPass(t.Context(), botRepo)
 	bot.Step(t.Context())
 	requests, _ := paths.snapshot()

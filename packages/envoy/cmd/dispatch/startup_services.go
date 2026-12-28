@@ -270,6 +270,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.EnvoyGoogleAudience = boot.EnvoyGoogleAudience
 	built.EnvoyCallDeadline = boot.EnvoyCallDeadline
 	built.GitHubAPIBase = boot.GitHubAPIBase
+	built.MergeBotShadowWorkflow = boot.MergeBotStaging.Workflow
 	built.ResultsGitHubTokenSource = boot.ResultsGitHubTokenSource
 	built.GitHubLink = boot.GitHubLink
 	if built.GitHubLink.ClientID == "" && built.App != nil {

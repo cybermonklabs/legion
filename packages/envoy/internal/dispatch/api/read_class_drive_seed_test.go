@@ -100,10 +100,11 @@ func newDriveRig(t *testing.T) *driveWorld {
 		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
 			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
 		}),
-		mergeWindowRepos:     []string{driveWindowRepo},
-		mergeWindowQueueCaps: mergewindow.QueueCaps{driveWindowRepo: driveWindowCap},
-		dashboardAssets:      holdingSourceMap(driveSourceMap),
-		ciStamps:             stampedCIStamps{},
+		mergeWindowRepos:       []string{driveWindowRepo},
+		mergeWindowQueueCaps:   mergewindow.QueueCaps{driveWindowRepo: driveWindowCap},
+		mergeBotShadowWorkflow: shadowWorkflow,
+		dashboardAssets:        holdingSourceMap(driveSourceMap),
+		ciStamps:               stampedCIStamps{},
 	})
 	world.rig.served.readWorkers = &duty.Work{}
 	world.tracer.waitWork = world.waitReadWork

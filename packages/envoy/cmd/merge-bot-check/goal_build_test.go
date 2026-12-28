@@ -46,7 +46,7 @@ func newGoalBuild() *goalBuild {
 		r: goalRecord{
 			Repo: "acme/widgets", From: goalWeekStart, Days: 7, MergedBefore: []int{},
 			Groups: []groupRecord{{ID: "prior", PassAt: goalAt(-29 * time.Hour), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}}},
-			Runs:   []workflowRun{{ID: 1, Event: "merge_group", Status: "completed", Conclusion: "success", CreatedAt: goalAt(time.Hour)}},
+			Runs:   []workflowRun{{ID: 1, Event: "merge_group", Path: ".github/workflows/ci.yaml", Status: "completed", Conclusion: "success", CreatedAt: goalAt(time.Hour)}},
 		},
 		ranks: map[int]*goalRank{},
 	}
@@ -176,7 +176,11 @@ func goalBoundaryCommit(from time.Time) goalCommit {
 }
 
 func goalReport(r *goalRecord) string {
-	out := checkGoal(r, options{})
+	actions := r.Actions
+	if actions == nil {
+		actions = &mergebot.StagingConfig{Workflow: "ci.yaml", SingleJob: "ci", VerdictJob: "ci-ok", BuildStep: "Build and test"}
+	}
+	out := checkGoal(r, options{actions: actions})
 	lines := slices.Clone(out.summary)
 	for _, failure := range out.failures {
 		lines = append(lines, "FAIL: "+failure)
@@ -250,13 +254,13 @@ func goalTopStarvedRecord() *goalRecord {
 		}
 		r.Groups = append(r.Groups, group)
 		r.Stagings = append(r.Stagings, staging)
-		run := workflowRun{ID: int64(3000 + k), Event: "merge_group", HeadSHA: staging.SHA, Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: pass.Add(5 * time.Minute)}
+		run := workflowRun{ID: int64(3000 + k), Event: "merge_group", Path: ".github/workflows/ci.yaml", HeadSHA: staging.SHA, Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: pass.Add(5 * time.Minute)}
 		r.Runs = append(r.Runs, run)
 		r.Landed = append(r.Landed, landedRecord{
 			Commit: last, Tree: tree, MergedAt: merged, Staging: staging.ID, EvidenceTree: tree, Publications: publications,
 			Evidence: runEvidence{
-				Run:           workflowRun{ID: ci, Event: "push", HeadSHA: staging.SHA, Attempt: 1, Status: "completed", Conclusion: "success"},
-				Jobs:          []job{{ID: int64(5000 + k), Name: "test-x86_64 (2)", Status: "completed", Conclusion: "success"}},
+				Run:           workflowRun{ID: ci, Event: "push", Path: ".github/workflows/ci.yaml", HeadSHA: staging.SHA, Attempt: 1, Status: "completed", Conclusion: "success"},
+				Jobs:          []job{{ID: int64(5000 + k), Name: "ci", Status: "completed", Conclusion: "success"}},
 				FailedTargets: map[string]*mergebot.FailedTargetsFile{},
 			},
 		})
@@ -275,6 +279,8 @@ func goalTopStarvedRecord() *goalRecord {
 func goalWeekRecord(t *testing.T) *goalRecord {
 	t.Helper()
 	r := readFixture[goalRecord](t, "goal", "week")
+	r.Actions = fixtureActions(t)
+	r.MainRecordWorkflow = ".github/workflows/ci-main-record.yaml"
 	return &r
 }
 

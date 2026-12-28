@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -63,35 +64,35 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		steps = append(steps, map[string]any{"name": failedStep, "status": "completed", "conclusion": "failure"})
 		return map[string]any{"id": id, "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", stagingRepo, id), "name": name, "status": "completed", "conclusion": "failure", "steps": steps}
 	}
-	jobs := []any{job(501, "setup shard", setupStep), job(503, mergebot.CIOKCheck, "Judge every job of this run"), map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"}}
+	jobs := []any{job(501, "setup shard", setupStep), job(503, contracts.CIOKJob, "Judge every job of this run"), map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"}}
 	if strings.HasPrefix(testFailure, "timeout_") {
-		timeout := job(501, "slow test", mergebot.FailedTargetsStep)
+		timeout := job(501, "slow test", "Judge this leg")
 		timeout["conclusion"] = "cancelled"
 		started := time.Unix(1, 0).UTC()
 		timeout["started_at"], timeout["completed_at"] = started, started.Add(45*time.Minute)
-		timeout["steps"] = []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "cancelled"}}
-		jobs = []any{job(503, mergebot.CIOKCheck, "Judge every job of this run"), map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"}, timeout}
+		timeout["steps"] = []any{map[string]any{"name": "Judge this leg", "status": "completed", "conclusion": "cancelled"}}
+		jobs = []any{job(503, contracts.CIOKJob, "Judge every job of this run"), map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"}, timeout}
 		if testFailure == "timeout_sibling" {
 			jobs = append(jobs, map[string]any{"name": "cancelled sibling", "check_run_url": "https://api.github.com/repos/" + stagingRepo + "/check-runs/505", "status": "completed", "conclusion": "cancelled"})
 		}
 		if testFailure == "timeout_annotation_lost" {
-			jobs = append(jobs, job(502, "test shard", mergebot.FailedTargetsStep))
+			jobs = append(jobs, job(502, "test shard", "Judge this leg"))
 		}
 	} else if testFailure == "ci_only" {
-		jobs = []any{job(501, mergebot.CIOKCheck, setupStep), map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"}, map[string]any{"name": "test-arm64 (1)", "status": "completed", "conclusion": "success"}}
+		jobs = []any{job(501, contracts.CIOKJob, setupStep), map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"}, map[string]any{"name": "test-arm64 (1)", "status": "completed", "conclusion": "success"}}
 	} else if testFailure != "" && testFailure != "outside_cancel" {
-		testJob := job(502, "test shard", mergebot.FailedTargetsStep)
+		testJob := job(502, "test shard", "Judge this leg")
 		if testFailure == "duplicate_name" {
 			testJob = job(502, "setup shard", "Run tests")
 		}
 		if conclusion, changed := strings.CutPrefix(testFailure, "conclusion:"); changed {
 			testJob["conclusion"] = conclusion
-			testJob["steps"] = []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": conclusion}}
+			testJob["steps"] = []any{map[string]any{"name": "Judge this leg", "status": "completed", "conclusion": conclusion}}
 		}
 		jobs = append(jobs, testJob)
 	}
 	if testFailure == "unexplained" {
-		jobs = append(jobs, job(504, "unexplained test shard", mergebot.FailedTargetsStep))
+		jobs = append(jobs, job(504, "unexplained test shard", "Judge this leg"))
 	}
 	if testFailure == "outside_cancel" {
 		jobs = append(jobs, map[string]any{"id": 504, "name": "cancelled sibling", "status": "completed", "conclusion": "cancelled"})
@@ -140,7 +141,7 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &setupEvidenceReads{StagingReads: r.g, evidence: mergebotgithub.New(client).ForStaging(r.b.Log), active: 100, jobReads: &jobReads}
+	g := &setupEvidenceReads{StagingReads: r.g, evidence: mergebotgithub.New(client).WithStagingConfig(stagingNames).ForStaging(r.b.Log), active: 100, jobReads: &jobReads}
 	r.b.StagingGitHub = g
 	if r.d.ended == nil {
 		r.d.ended = map[int64]string{}
@@ -252,7 +253,7 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		{"Run docker/login-action@dbcb813823bdd20940b903addbd779551569679f", false},
 		{"Check the cache setup contract", false},
 		{"Set up job diagnostics", false},
-		{mergebot.FailedTargetsStep, false},
+		{"Judge this leg", false},
 	} {
 		t.Run(tc.step, func(t *testing.T) {
 			r := newStagingRig(t)

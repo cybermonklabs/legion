@@ -15,7 +15,6 @@ const (
 	BazelBEPFile     = "bep.json"
 	BazelOOMFile     = "oom-kills.json"
 	BazelBEPMaxBytes = 512 << 20
-	BazelBuildStep   = "Build and test"
 )
 
 var ErrIncompleteBazelBEP = errors.New("Bazel event stream is incomplete")

@@ -73,7 +73,7 @@ func TestEventRunsListsTheEventsRunsAtTheExactCommit(t *testing.T) {
 			`{"id":703,"head_sha":%[2]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","run_attempt":1,"actor":{"login":"merge-bot-tests[bot]"}},`+
 			`{"id":704,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"octocat"}}]}`, head, other)
 	})
-	runs, err := mergebotgithub.New(client).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
+	runs, err := mergebotgithub.New(client).WithStagingConfig(stagingNames).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
 	if err != nil || len(runs) != 1 || runs[0].ID != 701 || !runs[0].Completed || runs[0].Branch != "automation/merge-bot/x/1" || runs[0].Conclusion != "success" {
 		t.Fatalf("runs=%+v err=%v; want run 701 alone, the App's push run", runs, err)
 	}
@@ -89,7 +89,7 @@ func TestEventRunsKeepsTheWriterAppsRunsWhereItIsNotTheReadsApp(t *testing.T) {
 			`{"id":702,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"legion-implementer[bot]"}},`+
 			`{"id":703,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"octocat"}}]}`, head)
 	})
-	runs, err := mergebotgithub.New(main).WithWriterApp(5341240, "legion-implementer").EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
+	runs, err := mergebotgithub.New(main).WithStagingConfig(stagingNames).WithWriterApp(5341240, "legion-implementer").EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
 	if err != nil || len(runs) != 1 || runs[0].ID != 702 {
 		t.Fatalf("runs=%+v err=%v; want run 702 alone, the writer App's", runs, err)
 	}
@@ -107,7 +107,7 @@ func TestEventRunsKeepsTheOriginalAttemptAfterARerun(t *testing.T) {
 			w.WriteHeader(404)
 		}
 	})
-	runs, err := mergebotgithub.New(client).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
+	runs, err := mergebotgithub.New(client).WithStagingConfig(stagingNames).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
 	if err != nil || len(runs) != 1 || runs[0].ID != 701 || !runs[0].Completed || runs[0].Attempt != 1 || runs[0].Conclusion != "failure" {
 		t.Fatalf("runs=%+v err=%v", runs, err)
 	}

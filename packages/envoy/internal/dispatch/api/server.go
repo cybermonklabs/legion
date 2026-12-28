@@ -239,7 +239,8 @@ type Deps struct {
 	MergeWindowQueueCaps mergewindow.QueueCaps
 	// MergeBot is the read-only record surface for all four merge-bot reports.
 	// It is nil without a Store; those reports then answer 404 FEATURE_OFF.
-	MergeBot MergeBotRecords
+	MergeBot               MergeBotRecords
+	MergeBotShadowWorkflow string
 	// ConflictWorker is shared with the merge window; repository reads use its same protocol and bound.
 	ConflictWorker *ForwardMergeWorker
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
@@ -673,7 +674,8 @@ type DepsInput struct {
 	// MergeWindowQueueCaps is each repository's merge queue cap, as the boot reads
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS (cmd/dispatch's main); a repository it does not name has
 	// none. See Deps.MergeWindowQueueCaps.
-	MergeWindowQueueCaps mergewindow.QueueCaps
+	MergeWindowQueueCaps   mergewindow.QueueCaps
+	MergeBotShadowWorkflow string
 	// ConflictWorker is the production client also used by the merge-window evaluator.
 	ConflictWorker *ForwardMergeWorker
 
@@ -926,6 +928,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Attributor:                   delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:             input.MergeWindowRepos,
 		MergeWindowQueueCaps:         input.MergeWindowQueueCaps,
+		MergeBotShadowWorkflow:       input.MergeBotShadowWorkflow,
 		ConflictWorker:               input.ConflictWorker,
 		OIDC:                         input.OIDC,
 		BrokerTokens:                 input.BrokerTokens,

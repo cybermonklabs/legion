@@ -8,12 +8,12 @@ import (
 func TestMergeBotGroupSizesSetting(t *testing.T) {
 	t.Parallel()
 	t.Run("normalized sizes reach boot", func(t *testing.T) {
-		boot, err := resolveBootConfig(bootEnvironment(map[string]string{
+		boot, err := resolveBootConfig(bootEnvironment(withMergeBotFixtureEnv(t, map[string]string{
 			"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets,acme/gadgets",
 			"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
 			"DISPATCH_MERGE_BOT_MODES":         "acme/widgets=print,acme/gadgets=print",
 			"DISPATCH_MERGE_BOT_GROUP_SIZES":   " Acme/Widgets = 4 , acme/gadgets=1 ",
-		}))
+		})))
 		if err != nil || boot.MergeBotGroupSizes["acme/widgets"] != 4 || boot.MergeBotGroupSizes["acme/gadgets"] != 1 {
 			t.Fatalf("boot sizes = %v, %v; want widgets=4, gadgets=1", boot.MergeBotGroupSizes, err)
 		}
@@ -31,12 +31,12 @@ func TestMergeBotGroupSizesSetting(t *testing.T) {
 		{name: "above PostgreSQL integer maximum", modes: "acme/widgets=print", sizes: "acme/widgets=2147483648", refusal: `entry "acme/widgets=2147483648": N must be at most 2147483647`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			boot, err := resolveBootConfig(bootEnvironment(map[string]string{
+			boot, err := resolveBootConfig(bootEnvironment(withMergeBotFixtureEnv(t, map[string]string{
 				"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
 				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
 				"DISPATCH_MERGE_BOT_MODES":         row.modes,
 				"DISPATCH_MERGE_BOT_GROUP_SIZES":   row.sizes,
-			}))
+			})))
 			if row.refusal == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -60,12 +60,12 @@ func TestMergeBotStagingSizeWorkerBoundAtBoot(t *testing.T) {
 		for _, size := range []string{"43", "44", "2147483648"} {
 			t.Run(mode+"/"+size, func(t *testing.T) {
 				raw := "acme/widgets=" + size
-				boot, err := resolveBootConfig(bootEnvironment(map[string]string{
+				boot, err := resolveBootConfig(bootEnvironment(withMergeBotFixtureEnv(t, map[string]string{
 					"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
 					"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
 					"DISPATCH_MERGE_BOT_MODES":         "acme/widgets=" + mode,
 					"DISPATCH_MERGE_BOT_GROUP_SIZES":   raw,
-				}))
+				})))
 				active := mode == "stage" || mode == "land"
 				if active && size != "43" {
 					if err == nil || !strings.Contains(err.Error(), "DISPATCH_MERGE_BOT_GROUP_SIZES") ||

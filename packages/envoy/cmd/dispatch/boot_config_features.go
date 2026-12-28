@@ -106,6 +106,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeBotGroupSizesWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_GROUP_SIZES", err)
+	boot.MergeBotStaging, boot.MergeBotOwnCI = readMergeBotActions(env, boot.MergeBotModes, problems)
 	if mergeWindowReposValid {
 		boot.MergeBotStacks, err = mergeBotStacks(env, boot.MergeWindowRepos)
 	} else {

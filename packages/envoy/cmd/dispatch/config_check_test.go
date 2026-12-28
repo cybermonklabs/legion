@@ -161,6 +161,17 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":           {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_MODES":                   {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_GROUP_SIZES":             {"invalid-secret", nil},
+	stagingWorkflow:                              {"invalid-secret", nil},
+	stagingVerdict:                               {"check\x01invalid-secret", nil},
+	stagingSingle:                                {"check\x01invalid-secret", nil},
+	stagingExempt:                                {"check\x01invalid-secret", nil},
+	stagingFailedTargetsStep:                     {"step\x01invalid-secret", nil},
+	stagingBuildStep:                             {"step\x01invalid-secret", nil},
+	stagingSetupSteps:                            {"invalid-secret", nil},
+	stagingSingleSetupSteps:                      {"invalid-secret", nil},
+	ownCIWorkflow:                                {"invalid-secret", nil},
+	ownCIJob:                                     {"check\x01invalid-secret", nil},
+	ownCIBuildStep:                               {"step\x01invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_STACKS":                  {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_CI_GATE":              {"invalid-secret", nil},
 	"DISPATCH_BROKER_URL":                        {"invalid-secret", map[string]string{"DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
@@ -1122,6 +1133,7 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 				"DISPATCH_MERGE_BOT_GROUP_SIZES":        "acme/widgets=4",
 				"DISPATCH_MERGE_BOT_STACKS":             "acme/widgets",
 			}
+			withMergeBotFixtureEnv(t, env)
 			env[name] = configCheckCases[name].value
 			requireReleaseCommandRefusal(t, env, name+": invalid\n")
 		})

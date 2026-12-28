@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -36,20 +37,20 @@ func pushStagingRig(t *testing.T) (*stagingRig, *stagingPushRuns) {
 
 func restartStagingBot(r *stagingRig) {
 	r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s,
-		StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
+		StagingGitHub: r.g, StagingConfig: r.b.StagingConfig, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
 }
 
 func pushJobs(conclusion string) []mergebot.RunJob {
 	return []mergebot.RunJob{
-		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: conclusion},
-		{Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: contracts.CIOKJob, HeadSHA: "sha", Status: "completed", Conclusion: conclusion},
+		{Name: "private-names", HeadSHA: "sha", Status: "completed", Conclusion: "success"},
 	}
 }
 
 func pushRedJobs() []mergebot.RunJob {
 	return []mergebot.RunJob{
-		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
-		{Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: contracts.CIOKJob, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: "private-names", HeadSHA: "sha", Status: "completed", Conclusion: "success"},
 		{Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true},
 	}
 }
@@ -76,7 +77,7 @@ func TestStagingPushRunACancelledJobRunsTheGroupAgain(t *testing.T) {
 	r.g.jobs[100] = append(pushRedJobs(), mergebot.RunJob{Name: "stopped sibling", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"})
 	file := []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
 	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(file), Cancelled: true}
-	r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.g.jobs[200] = []mergebot.RunJob{{Name: contracts.CIOKJob, Status: "in_progress"}}
 	r.step(t)
 	r.step(t)
 	s := r.first(t)
@@ -90,7 +91,7 @@ func TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
 	d.foreign = true
-	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: contracts.CIOKJob, Status: "in_progress"}}
 	r.g.jobs[foreignPushRun.ID] = pushJobs("success")
 	r.step(t)
 	s := r.first(t)
@@ -121,7 +122,7 @@ func TestStagingPushRunRequiresItsOwnCIOK(t *testing.T) {
 	}{
 		{"missing", nil},
 		{"dispatch_route_gates", []mergebot.RunJob{{Name: "ci-ok (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "private-names (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}},
-		{"in_progress", []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}},
+		{"in_progress", []mergebot.RunJob{{Name: contracts.CIOKJob, Status: "in_progress"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, d := pushStagingRig(t)
@@ -141,8 +142,8 @@ func TestStagingPushRunAFailedPrivateNamesTurnsTheStagingRed(t *testing.T) {
 	r, d := pushStagingRig(t)
 	d.ended = map[int64]string{100: "failure"}
 	r.g.jobs[100] = []mergebot.RunJob{
-		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
-		{Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: contracts.CIOKJob, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: "private-names", HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
 	}
 	r.step(t)
 	s := r.first(t)
@@ -172,7 +173,7 @@ func TestStagingPushRunRequiresCIOKAtItsStagingHead(t *testing.T) {
 			r, d := pushStagingRig(t)
 			r.g.keepHeads = true
 			d.completed, d.conclusion = true, "success"
-			r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: tc.head, Status: "completed", Conclusion: "success"}, {Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
+			r.g.jobs[100] = []mergebot.RunJob{{Name: contracts.CIOKJob, HeadSHA: tc.head, Status: "completed", Conclusion: "success"}, {Name: "private-names", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
 			r.step(t)
 			s := r.first(t)
 			if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || (s.Verdict == mergebot.StagingPassed) != tc.pass {
@@ -185,8 +186,8 @@ func TestStagingPushRunRequiresCIOKAtItsStagingHead(t *testing.T) {
 func TestStagingPushRunCancellationRecoversSameMembers(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
-	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
-	r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: contracts.CIOKJob, Status: "in_progress"}}
+	r.g.jobs[200] = []mergebot.RunJob{{Name: contracts.CIOKJob, Status: "in_progress"}}
 	r.step(t)
 	before := r.first(t)
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "test-arm64 (1)", Status: "completed", Conclusion: "cancelled"}}
@@ -220,7 +221,7 @@ func TestStagingPushRunTimedOutJobSplitsWithoutRetry(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
 	d.completed, d.conclusion = true, "failure"
-	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1}, {Name: "slow test", Status: "completed", Conclusion: "timed_out"}}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: contracts.CIOKJob, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1}, {Name: "slow test", Status: "completed", Conclusion: "timed_out"}}
 	r.step(t)
 	s := r.first(t)
 	if s.Verdict != mergebot.StagingSplits || len(s.Pushes) != 1 || len(s.Cancels) != 0 || len(recoveryLeft(t, r)) != 0 {
@@ -254,7 +255,7 @@ func TestStagingPushRunSetupFailureRunsAgain(t *testing.T) {
 	d.ended = map[int64]string{100: "failure"}
 	r.g.jobs[100] = []mergebot.RunJob{{CheckRunID: 501, Name: "setup shard", Status: "completed", Conclusion: "failure", Steps: 2, FailedSteps: 1, FailedInSetupStep: true}}
 	r.g.failures[100] = mergebot.RunFailures{Jobs: []mergebot.FailedJob{{CheckRunID: 501, Name: "setup shard", SetupOnly: true}}}
-	r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.g.jobs[200] = []mergebot.RunJob{{Name: contracts.CIOKJob, Status: "in_progress"}}
 	r.step(t)
 	r.step(t)
 	s := r.first(t)
@@ -286,7 +287,7 @@ func TestStagingPushRunCancelledRunWithTimedOutJobSplits(t *testing.T) {
 	r, d := pushStagingRig(t)
 	d.completed, d.conclusion = true, "cancelled"
 	r.g.jobs[100] = []mergebot.RunJob{
-		{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: contracts.CIOKJob, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
 		{Name: "slow test", Status: "completed", Conclusion: "timed_out"},
 		{Name: "cancelled sibling", Status: "completed", Conclusion: "cancelled"},
 	}

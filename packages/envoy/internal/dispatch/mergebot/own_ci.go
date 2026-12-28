@@ -1,18 +1,23 @@
 package mergebot
 
-import "context"
+import (
+	"context"
+	"slices"
+)
+
+// OwnCIConfig names the pull request workflow, job and work step.
+type OwnCIConfig struct {
+	Workflow, Job, BuildStep string
+}
 
 // OwnCIState is the answer of the fact on a pull request's own ci at its current head (INFRA-7964's
 // R16, dispatch://INFRA-7964/spec#b-r-timeout-ready).
 type OwnCIState string
 
 const (
-	// OwnCIPassed is a job ci that passed in the newest attempt of the newest run of ci.yaml that a
-	// pull_request event started at the head, whichever pull request's event started that run.
+	// OwnCIPassed is the configured job's success in the newest attempt of the newest pull request run at the head.
 	OwnCIPassed OwnCIState = "passed"
-	// OwnCIStoppedAtLimit is that run's job ci, of one attempt, failed only because its step Build
-	// and test reached its limit, as the run's own records show, with the record of the event that
-	// started the run naming this pull request and its base branch.
+	// OwnCIStoppedAtLimit is a job whose sole failing step reached its limit in a run that names this pull request and base.
 	OwnCIStoppedAtLimit OwnCIState = "stopped_at_limit"
 	// OwnCINotPassed is any other state of that ci: another failure, a cancelled or unfinished run,
 	// or no run.
@@ -26,6 +31,7 @@ const (
 // (Run, 0 where none), and Why, a code that says what decided a state other than OwnCIPassed.
 type OwnCI struct {
 	State OwnCIState
+	Job   string
 	Run   int64
 	Why   string
 }
@@ -38,12 +44,12 @@ type OwnCIReader func(ctx context.Context, repo string, number int, head, baseRe
 // read, or a timeout of it could not be tied to the pull request.
 const LeftOutFactOwnCI = "own_ci"
 
-func ownCIReadiness(ci *OwnCI, ciRequired bool) (Readiness, bool) {
+func ownCIReadiness(ci *OwnCI, required []string) (Readiness, bool) {
 	switch {
-	case ci == nil, ci.State == OwnCIPassed, ci.State == OwnCIStoppedAtLimit && !ciRequired:
+	case ci == nil, ci.State == OwnCIPassed, ci.State == OwnCIStoppedAtLimit && !slices.Contains(required, ci.Job):
 		return Readiness{}, false
 	case ci.State == OwnCIUnread:
 		return notRead(LeftOutFactOwnCI), true
 	}
-	return Readiness{Reason: LeftOutCheckNotPassed, Check: CICheck}, true
+	return Readiness{Reason: LeftOutCheckNotPassed, Check: ci.Job}, true
 }

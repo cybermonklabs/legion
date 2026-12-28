@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -23,13 +24,13 @@ func summarySetupEvidence(t *testing.T) mergebotgithub.Reads {
 		switch r.URL.Path {
 		case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "jobs": []any{
-				map[string]any{"name": mergebot.CIOKCheck, "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": "Set up job", "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"},
+				map[string]any{"name": contracts.CIOKJob, "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": "Set up job", "status": "completed", "conclusion": "failure"}}},
+				map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"},
 			}})
 		case "/repos/" + repo + "/actions/runs/101/attempts/1/jobs":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 3, "jobs": []any{
-				map[string]any{"name": mergebot.CIOKCheck, "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": "Set up job", "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": "go", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/502", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}},
+				map[string]any{"name": contracts.CIOKJob, "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": "Set up job", "status": "completed", "conclusion": "failure"}}},
+				map[string]any{"name": "go", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/502", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": "Judge this leg", "status": "completed", "conclusion": "failure"}}},
 				map[string]any{"name": "job timeout", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/503", "status": "completed", "conclusion": "cancelled", "started_at": started, "completed_at": started.Add(45 * time.Minute)},
 			}})
 		case "/repos/" + repo + "/actions/runs/100/artifacts", "/repos/" + repo + "/actions/runs/101/artifacts":
@@ -53,7 +54,7 @@ func TestStagingFailedTargetsKeepsCIOKSetupClassification(t *testing.T) {
 	t.Parallel()
 	reads := summarySetupEvidence(t).ForStaging(nil)
 	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "failure"})
-	if err != nil || len(failures.Jobs) != 1 || failures.Jobs[0].Name != mergebot.CIOKCheck || !failures.Jobs[0].SetupOnly || failures.Jobs[0].Evidence.Present() {
+	if err != nil || len(failures.Jobs) != 1 || failures.Jobs[0].Name != contracts.CIOKJob || !failures.Jobs[0].SetupOnly || failures.Jobs[0].Evidence.Present() {
 		t.Fatalf("ci-ok setup evidence was dropped or treated as test work: %+v %v", failures, err)
 	}
 }

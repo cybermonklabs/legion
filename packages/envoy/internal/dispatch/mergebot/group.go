@@ -69,7 +69,7 @@ func Build(in Input) Group {
 			decided[number] = true
 			return false
 		}
-		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.Rules.CheckApps, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
+		readiness := Ready(pr, admission, in.Results[number], in.Snapshot)
 		switch run := trunk.Run; {
 		case !readiness.Ready:
 		case slices.Contains(in.Excluded[number], pr.Head):
@@ -90,7 +90,7 @@ func Build(in Input) Group {
 				if readiness.Ready {
 					out.OwnReadiness = OwnReadinessReady
 				} else if readiness.Reason == LeftOutCIOKNotPassed {
-					out.Check = CIOKCheck
+					out.Check = in.Snapshot.HeadCheckPriority.VerdictJob
 				}
 			}
 			left(number, out)

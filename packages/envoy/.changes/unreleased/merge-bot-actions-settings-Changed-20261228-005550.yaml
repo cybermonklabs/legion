@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch reads merge bot workflow, job and step names from deployment settings.
+  Set the ENVOY_MERGE_BOT_STAGING_* and ENVOY_MERGE_BOT_OWN_CI_* values before
+  updating a deployment with an enabled merge bot. The gcp:Dispatch component
+  renders them from mergeBotStaging and mergeBotOwnCI.
+time: 2026-12-28T00:55:50Z
+custom:
+  Issue: INFRA-7964

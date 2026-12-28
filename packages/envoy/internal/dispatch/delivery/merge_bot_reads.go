@@ -11,19 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// ListMergeGroupRuns lists the latest attempt of the required ci.yaml workflow's
-// merge_group runs at headSHA. A caller may cache completed historical attempts
-// and fetch only those it has not read with FetchMergeGroupAttempt.
-func ListMergeGroupRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
+// ListRunsAt lists the configured workflow's runs of event at the exact commit.
+func ListRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflow, event, headSHA string) ([]FetchedRun, error) {
 	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
-		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", "merge_group", headSHA, pageRetry(waits), decode)
-	})
-}
-
-// ListRunsAt lists ci.yaml's runs of event at the exact commit.
-func ListRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, event, headSHA string) ([]FetchedRun, error) {
-	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
-		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", event, headSHA, pageRetry(waits), decode)
+		return client.ListWorkflowRunsAtHead(ctx, owner, repo, workflow, event, headSHA, pageRetry(waits), decode)
 	})
 }
 

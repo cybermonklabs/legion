@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
@@ -238,7 +239,7 @@ func TestBazelBuildFailureRunCauseMatchesStaging(t *testing.T) {
 				file.OOMKills = &OOMKills{Machine: new(0)}
 			}
 			reads := bazelRunFailures{failures: RunFailures{Jobs: []FailedJob{{
-				Name: CICheck, Evidence: FailedTargetEvidence{File: file},
+				Name: contracts.CIJob, Evidence: FailedTargetEvidence{File: file},
 			}}}}
 			b := Bot{GitHub: reads}
 			state := outcomeState{failures: map[runKey]RunFailures{}, budget: outcomeReadBudget{left: 1}}
