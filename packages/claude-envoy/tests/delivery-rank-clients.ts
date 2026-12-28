@@ -25,14 +25,7 @@ interface Send {
 const [pluginRoot, dispatchEntry, project, ...keys] = process.argv.slice(2)
 const url = process.env["DISPATCH_URL"] ?? ""
 const token = process.env["DISPATCH_TOKEN"] ?? ""
-if (
-  !pluginRoot ||
-  !dispatchEntry ||
-  !project ||
-  keys.length === 0 ||
-  url === "" ||
-  token === ""
-) {
+if (!pluginRoot || !dispatchEntry || !project || keys.length === 0 || url === "" || token === "") {
   process.stderr.write(
     "usage: DISPATCH_URL=<base> DISPATCH_TOKEN=<token> bun delivery-rank-clients.js <codex-root> <dispatch.js> <project> <key>...\n",
   )

@@ -20,13 +20,14 @@ import (
 )
 
 type replacementRecord struct {
-	Round   string      `json:"round,omitempty"`
-	Reasons string      `json:"reasons,omitempty"`
-	By      string      `json:"by,omitempty"`
-	Claim   claim.Token `json:"claim,omitempty"`
-	Why     string      `json:"why,omitempty"`
-	Role    claim.Role  `json:"role,omitempty"`
-	At      time.Time   `json:"at"`
+	Round    string      `json:"round,omitempty"`
+	Reasons  string      `json:"reasons,omitempty"`
+	By       string      `json:"by,omitempty"`
+	Claim    claim.Token `json:"claim,omitempty"`
+	Why      string      `json:"why,omitempty"`
+	Role     claim.Role  `json:"role,omitempty"`
+	At       time.Time   `json:"at"`
+	OpenedAt *time.Time  `json:"openedAt,omitempty"`
 	heldRead
 }
 
@@ -66,7 +67,7 @@ func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store
 	held := heldReadOf(read.work, read.err, read.origin.StringOrEmpty())
 	held.Confirmed = read.confirmed
 	encoded, err := json.Marshal(replacementRecord{Round: read.round, Reasons: reasons, By: read.by.String(),
-		Role: read.role, At: read.at.UTC(), heldRead: held})
+		Role: read.role, At: read.at.UTC(), OpenedAt: read.openedAt, heldRead: held})
 	if err != nil {
 		return store.PodReplacement{}, err
 	}
@@ -98,7 +99,7 @@ func (r replacementRecord) read(pod string) workspaceRead {
 	case viaLaunch.String():
 		by = viaLaunch
 	}
-	read := workspaceRead{round: r.Round, by: by, role: r.Role, at: r.At, confirmed: r.Confirmed}
+	read := workspaceRead{round: r.Round, by: by, role: r.Role, at: r.At, openedAt: r.OpenedAt, confirmed: r.Confirmed}
 	if r.Repository != "" {
 		read.origin, _ = ghrepo.Parse("the repository the record's round's pod was built from", r.Repository)
 	}
