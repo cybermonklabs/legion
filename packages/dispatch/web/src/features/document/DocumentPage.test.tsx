@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -11,10 +11,12 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, GraphEdge, Subscriber, Version } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -65,7 +67,7 @@ const artifact: Artifact = {
 
 function renderDocumentPage(beside: ReactNode = null) {
   const runtime = fakeDocumentRuntime({ text: "# Design notes" });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
@@ -261,7 +263,41 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
     token: "sha256:design-notes",
   });
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([deleted]);
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockImplementation(
+    async (_project, query) => {
+      const offset = query.offset ?? 0;
+      const { versions, ...row } = deleted;
+      const filler = Array.from({ length: 200 }, (_, index) => ({
+        ...row,
+        id: `other-${index}`,
+        slug: `other-${index}`,
+        name: `Other ${index}`,
+        latest_version: null,
+        latest_version_at: null,
+        latest_version_size: null,
+        version_count: 0,
+        unsettled: null,
+      }));
+      return {
+        items:
+          offset === 0
+            ? filler
+            : [
+                {
+                  ...row,
+                  latest_version: 1,
+                  latest_version_at: deleted.created_at,
+                  latest_version_size: null,
+                  version_count: versions?.length ?? 0,
+                  unsettled: null,
+                },
+              ],
+        limit: 200,
+        offset,
+        total: 201,
+      };
+    }
+  );
   const live = renderDocumentPage();
 
   try {
@@ -275,10 +311,10 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
   const marked = renderDocumentPage();
   try {
     const page = await screen.findByTestId("deleted-document");
-    expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", {
-      include_deleted: true,
-      unlinked: true,
-    });
+    expect(listProjectArtifacts.mock.calls).toEqual([
+      ["CORE", { issue: "none", include_deleted: true, limit: 200, offset: 0 }],
+      ["CORE", { issue: "none", include_deleted: true, limit: 200, offset: 200 }],
+    ]);
     expect(page.textContent).toContain("Deleted by alice at ");
     expect(page.textContent).toContain("This Dispatch does not restore documents yet.");
     expect(within(page).queryByRole("button", { name: "Restore" })).toBeNull();
@@ -522,6 +558,31 @@ test("an Unsubscribe that may have been made reads the subscribers again and han
     expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Name version" }));
     expect(page.opener).not.toBeInTheDocument();
   } finally {
+    stopFixup();
+    page.restore();
+  }
+});
+
+test("Unsubscribe hands the focus on when an earlier read of the subscribers was paused at its landing", async () => {
+  const stopFixup = emulateChromiumFocusFixup();
+  const page = await unsubscribing(async (subscribers) => {
+    subscribers.splice(0);
+  });
+  const key = ["subscribers", artifact.id];
+  try {
+    await pauseRead(page.queryClient, key);
+    act(() => page.confirm.focus());
+    await page.user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(page.opener).toHaveFocus();
+
+    resumeReads();
+    await waitFor(() => expect(page.opener).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Name version" }));
+  } finally {
+    resumeReads();
     stopFixup();
     page.restore();
   }
