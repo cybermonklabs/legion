@@ -4,17 +4,23 @@ package main
 
 import (
 	"crypto/ecdsa"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestTheMoveToolMovesASessionThereAndBackWithItsOwnToken(t *testing.T) {
@@ -144,11 +150,44 @@ func TestTheListenerLearnsThatAnActorIsNotMovedYet(t *testing.T) {
 	actor.admitted(t, token, "native").Close()
 }
 
-func TestADaemonThatIsHeldToItsProjectsIsAdmitted(t *testing.T) {
+func TestADaemonIsHeldToItsProjectsAtTheHub(t *testing.T) {
 	t.Parallel()
 	s := newPathStand(t)
 	s.start(t, []string{offersNative, "BROKER_NATS_SERVICES=daemon/-/-=" + podAccount + " operator/-/*=" + pathOperator + " session-move/-/*=" + pathMover})
-	if err := s.connectAccount(t, podAccount); err != nil {
-		t.Errorf("the hub refused a daemon whose account the exchange gives a project: %v", err)
+	conn, err := nats.Connect(s.hub, nats.UserInfo(natscred.ServiceUser, s.platformToken(t, podAccount)), nats.NoReconnect(), nats.Timeout(5*time.Second))
+	if err != nil {
+		t.Fatalf("the hub refused a daemon whose account the exchange gives a project: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	if service := s.labels(t, conn)["envoy-service"]; service == "" {
+		t.Error("the hub lists the daemon's connection without a label of its account")
+	}
+	rights := func(project string) []string {
+		grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{project}, podAccount)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return grant.Publish
+	}
+	readsAConsumerOf := func(theirs, others []string) string {
+		at := slices.IndexFunc(theirs, func(subject string) bool {
+			return strings.Contains(subject, ".CONSUMER.INFO.") && !slices.Contains(others, subject)
+		})
+		if at < 0 {
+			t.Fatalf("no consumer that one project alone may read is in %q", theirs)
+		}
+		return theirs[at]
+	}
+	own, others := rights(project), rights("EXAMPLE")
+	for _, row := range []struct {
+		subject string
+		refused bool
+	}{{readsAConsumerOf(own, others), false}, {readsAConsumerOf(others, own), true}} {
+		if err := errors.Join(conn.Publish(row.subject, nil), conn.FlushTimeout(5*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.LastError(); errors.Is(err, nats.ErrPermissionViolation) != row.refused || !row.refused && err != nil {
+			t.Errorf("a daemon of the project %s that asks %s is told %v, want a refusal: %t", project, row.subject, err, row.refused)
+		}
 	}
 }

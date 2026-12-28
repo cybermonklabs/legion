@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { settled } from "@legion/test-fixtures/wait";
 import { connect, type NatsConnection } from "nats";
-import { natsConnectionOptions } from "../nats-connection";
+import { connectNats, NATS_DIAL_PLAN, natsConnectionOptions } from "../nats-connection";
 import { type Outcome, outcomeOf } from "./driven-dial-clock";
 import { type AuthHub, startAuthHub } from "./fake-nats-server";
 
@@ -67,7 +68,7 @@ test("one tls:// server in a list keeps the CONNECT from a plain server of the l
 test("two addresses in one entry of the list ask for TLS where one of them does", async () => {
   const plain = hubWithoutTls();
   const secure = hubWithoutTls();
-  const dialed = await dial([`nats://${plain.address},tls://${secure.address}`]);
+  const dialed = await dial([`tls://${secure.address},nats://${plain.address}`]);
   expect(plain.connects()).toBe(0);
   expect(secure.connects()).toBe(0);
   expect(dialed.error?.code).toBe("SERVER_OPT_NA");
@@ -82,3 +83,40 @@ test.each(["nats://", ""])(
     expect(hub.connects()).toBe(1);
   }
 );
+
+test("a list asks for TLS by the scheme of an address, not by a word in its query", () => {
+  const options = natsConnectionOptions({
+    servers: ["wss://hub.example.invalid/x?a=1,tls:off"],
+    name: "tls-test",
+    credential: { kind: "none" },
+  });
+  expect(options.tls).toBeUndefined();
+});
+
+test.each([
+  ["is dialled again where the other one is down for a moment", true, 3],
+  ["is given up where no server of the list offers any", false, 1],
+] as const)("a list with a tls:// server %s", async (_what, down, rounds) => {
+  const plain = hubWithoutTls();
+  const first = down ? new URL(refusingOrigin()).host : hubWithoutTls().address;
+  const servers = [`tls://${first}`, `nats://${plain.address}`];
+  let began = 0;
+  const failed = await connectNats(
+    (options) => {
+      began += 1;
+      return connect(options);
+    },
+    {
+      ...natsConnectionOptions({ servers, name: "tls-test", credential: { kind: "none" } }),
+      noRandomize: true,
+    },
+    { ...NATS_DIAL_PLAN, budgetMs: Number.POSITIVE_INFINITY },
+    { delay: async () => {}, stopped: () => began >= 3 }
+  ).then(
+    () => undefined,
+    (error: { readonly code?: string }) => error.code
+  );
+  expect(failed).toBe("SERVER_OPT_NA");
+  expect(began).toBe(rounds);
+  expect(plain.connects()).toBe(0);
+});

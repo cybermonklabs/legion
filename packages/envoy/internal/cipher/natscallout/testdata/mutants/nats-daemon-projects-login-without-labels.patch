@@ -1,0 +1,15 @@
+# nats-daemon-projects-login-without-labels: a daemon's connection carries no label, so a person cannot find it by its account.
+# package: ./cmd/cipherd/
+# must fail: TestADaemonIsHeldToItsProjectsAtTheHub
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -562,6 +562,9 @@
+ 		return Decision{}, err
+ 	}
+ 	decision.Owner, decision.Families, decision.Labels = ownerOf(*entry), familiesOf(entry.Kind), labels
++	if entry.Kind == config.NATSDaemon {
++		decision.Labels = nil
++	}
+ 	return decision, nil
+ }
+ 

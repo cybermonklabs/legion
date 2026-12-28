@@ -360,21 +360,24 @@ route after a hub restart. A TCP connection also reconnects to the addresses its
 One `tls://` address, in any letter case, makes the connection ask every server of its list for TLS,
 as the Go clients do (`AsksForTLS` in `packages/envoy/natsurl`), and the advertised ones too. A server
 that offers none gets no CONNECT, so no credential in clear, and its dial fails with nats.js's
-`SERVER_OPT_NA`; `connectNats` does not dial again once a `connect()` ended with that error. nats.js
-adds up to 1 s to the 2 s wait of such a connection under a seed or no credential. A list with no
-`tls://` address uses TLS with each server that offers it, and connects in clear to one that does not.
+`SERVER_OPT_NA`; `connectNats` dials again only where another server of the list failed in the same
+`connect()` for a reason that can pass. nats.js adds up to 1 s to the 2 s wait of such a connection
+under a seed or no credential. A list with no `tls://` address uses TLS with each server that offers
+it, and connects in clear to one that does not.
 
 A plugin opens its connection with
 `connectNats(connect, options, plan, hooks)`: one bound around the whole `connect()` (the name
 lookup, every address and every server, which nats.js times one at a time), and a failed dial
 dialed again 250 ms later, doubling to 4 s, inside a budget (`NATS_DIAL_PLAN`, `natsDialBudget`),
-unless no redial can cure the failure. Under a broker token (`hooks.credential`) a hub's refusal
-waits on the broker-token backoff instead, 2-4 s, 4-8 s, 8-16 s, then 10-20 s, and a token it
-refuses twice is dropped and another trade started at once, once for the session until a dial is
-admitted, on the count the credential keeps and its keeper shares
+unless no redial can cure any failure of that `connect()`. Under a broker token (`hooks.credential`)
+a hub's refusal waits on the broker-token backoff instead, 2-4 s, 4-8 s, 8-16 s, then 10-20 s, and a
+token it refuses twice is dropped and another trade started at once, once for the session until a
+dial is admitted, on the count the credential keeps and its keeper shares
 (`BrokerNatsCredential.refused`). Each refusal in one `connect()` counts on its own, one for each
 server and each address of a name that refuses, also when another server's failure ended that
-`connect()`, and the backoff waits once for all of them; the host logs each drop as it is made,
+`connect()`, and the backoff waits once for all of them. They count once that `connect()` has ended,
+so each further server of the list is still sent the refused token in it. The host logs each drop as
+it is made,
 whether or not another dial follows (`hooks.onTokenDropped`, `NATS_DIAL_TOKEN_DROPPED`). The bounds
 and the budget's
 reading are those of `hooks.clock` (`NatsDialClock`), the process's own unless a test hands it a

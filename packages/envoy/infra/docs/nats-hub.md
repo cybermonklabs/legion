@@ -521,21 +521,24 @@ comes.
 
 ### The login's own database
 
-The auth service decides a login at the hub by tables of its own: the row of the writer hold with its
-log, records and cutovers, the mail path of each session with its changes and kept refusals, the list
-of projects of each session on `native`, and the key of the connections' labels. `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that they
-stand in. Unset, they stand in the broker's own database, and rows that are there stay.
+The auth service decides a login at the hub by tables of its own: the row of the writer hold with
+its log, records and cutovers, the mail path of each session with its changes and kept refusals, the
+list of projects of each session on `native`, and the key of the connections' labels.
+`BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that they stand in. Unset, they stand
+in the broker's own database, and rows that are there stay.
 
-- **The address.** It is a URL as `BROKER_DATABASE_URL` is, and the broker signs in with it in the same
-  way. The tables stand in the one schema that its `search_path` names, or in `public`. Write that name
-  with the letters `a` to `z`, digits and `_` alone: a start refuses each other name, since Postgres
-  reads `Login` as `login`. The broker makes the tables at its start, so its user needs the right to
-  create tables there. Each connection sets `idle_in_transaction_session_timeout` to a minute in its
-  startup message, unless the URL sets another time, so a pooler on the way has to pass that parameter.
-- **A dead connection** gives up its place in the broker at once when a login on it gets no answer. One
-  that nobody uses, and one whose statement runs long, the broker's machine finds out within 25 seconds,
-  since the other machine's kernel no longer answers it. Where a proxy to the database runs beside the
-  broker, only the proxy can find that out.
+- **The address.** It is a URL as `BROKER_DATABASE_URL` is, and the broker signs in with it in the
+  same way. The tables stand in the one schema that its `search_path` names, or in `public`. Write
+  that name with the letters `a` to `z`, digits and `_` alone: a start refuses each other name,
+  since Postgres reads `Login` as `login`. The broker makes the tables at its start, so its user
+  needs the right to create tables there. The startup message of each connection names
+  `search_path`, `default_transaction_isolation` and `idle_in_transaction_session_timeout`, the last
+  with a minute unless the URL sets another time. A pooler on the way has to pass all three.
+- **A dead connection** gives up its place in the broker within 2 seconds when a login on it gets no
+  answer, or within 15 behind a proxy to the database that runs beside the broker. One that nobody
+  uses, one whose statement runs long and one whose statement never arrived, the broker's machine
+  finds out within 25 seconds, since the other machine's kernel no longer answers it. Behind such a
+  proxy, only the proxy can find that out.
 - **While that database is away** the broker starts, and hands out secrets and tokens. A login that has
   to be read there is refused. A broker that has not read the database since its start admits the
   operator alone, and tries again every 2 seconds. In `broker_nats_callout_decisions_total` it then
@@ -648,10 +651,10 @@ and for secrets.
    relay socket, on every replica. A session that takes its mail there passes no login at the hub.
 2. The release that stores the paths has run on every auth pod for at least one token's life
    (`BROKER_ACCESS_TOKEN_SECONDS`). Offer `native` in a later deploy than the one that brings it.
-3. The address of the login's own database is set, where the stack has one, and then every session that
-   the listener knows has a path: send the `"from": "none"` request for each, at
-   the earliest 10 minutes after the last older auth pod has ended. An offer that names its sessions
-   does not wait for this. The offer to every session does.
+3. The address of the login's own database is set, where the stack has one, and then every session
+   that the listener knows has a path: send the `"from": "none"` request for each, at the earliest
+   10 minutes after the last older auth pod has ended. An offer that names its sessions does not
+   wait for this. The offer to every session does.
 4. The release has the rights for `native`.
 5. The broker is never rolled back below the release that stores the paths. An older one ignores a
    stored `native` and gives the session today's rights, so its mail comes from the wrong side.

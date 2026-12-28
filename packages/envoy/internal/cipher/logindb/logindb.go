@@ -79,8 +79,8 @@ func (d *Database) MigrationDue(ctx context.Context) (bool, error) {
 
 // Migrate makes the login's tables, and takes the ones that are there as they are. A Migrate that ctx
 // ends leaves none of its changes, and the next one makes them all. That one waits for the lock of the
-// migrations until the server has ended the first one's connection: at the latest idleInTransaction after
-// the last statement that came over it.
+// migrations until the server has ended the first one's connection: on a database that Open opened, at the
+// latest idleInTransaction after the last statement that came over it.
 func (d *Database) Migrate(ctx context.Context) error {
 	if err := d.store.MigrateSet(ctx, Migrations()); err != nil {
 		return fmt.Errorf("migrate the tables of the NATS login: %w", err)
@@ -184,20 +184,26 @@ func (d *Database) PreparePools(ctx context.Context) {
 
 const (
 	dialLimit         = 2 * time.Second
+	unansweredLimit   = 25 * time.Second
 	idleInTransaction = time.Minute
 )
 
 // leaveDeadConnections has a pool find out that a connection is dead, and give up its place.
 //
 // The other machine's kernel answers the keepalive also while a long statement runs, so a connection that
-// leaves it unanswered for 25 seconds is dead, however long its statement may take. Where a proxy stands on
-// this machine, the keepalive reaches the proxy alone.
+// leaves it unanswered for unansweredLimit is dead, however long its statement may take. Linux asks nothing
+// while data that it sent has no acknowledgement yet, so endUnacknowledged ends that wait after the same
+// time. Where a proxy stands on this machine, both reach the proxy alone.
 //
 // The limit of the dial also holds for pgx's request to cancel a statement. pgx sends it to the address of
 // the dead connection, where after a failover nobody may answer, and the pool waits for it.
 func leaveDeadConnections(config *pgxpool.Config) {
 	config.BeforeClose = closeUnanswered
-	dialer := &net.Dialer{Timeout: dialLimit, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 10 * time.Second, Interval: 5 * time.Second, Count: 3}}
+	dialer := &net.Dialer{
+		Timeout:         dialLimit,
+		Control:         endUnacknowledged,
+		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 10 * time.Second, Interval: 5 * time.Second, Count: 3},
+	}
 	config.ConnConfig.DialFunc = dialer.DialContext
 }
 
@@ -229,7 +235,7 @@ const (
 // Open answers the database at databaseURL without a connection to it, so that the broker starts while
 // it is away, and names setting in each error. The schema of its tables is the one search_path of the
 // URL, or else public. No attempt to connect lasts longer than dial, unless the URL sets a
-// connect_timeout. The server ends a connection that says nothing for a minute within a transaction, unless
+// connect_timeout. Its TCP connection has to stand within dialLimit all the same. The server ends a connection that says nothing for a minute within a transaction, unless
 // the URL sets idle_in_transaction_session_timeout: a dead one would keep its locks.
 func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, opts ...store.Option) (*Database, error) {
 	var schema string

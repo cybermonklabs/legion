@@ -1,4 +1,4 @@
-# nats-session-path-hold-gen-below-zero-as-an-outage: a hold row whose gen is below zero is read as one with a very high gen.
+# nats-session-path-hold-gen-below-zero-as-a-high-one: a hold row whose gen is below zero is read as one with a very high gen.
 # package: ./internal/cipher/natshold/
 # must fail: TestEveryReadOfTheHoldRowRefusesANegativeGen
 --- a/packages/envoy/internal/cipher/natshold/store.go

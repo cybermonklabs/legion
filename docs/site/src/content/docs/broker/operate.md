@@ -4759,14 +4759,15 @@ address answers on the pod alone), every five seconds with three failures before
 the `/livez` of `envoy-dispatch` and `envoy-listener`, which answer `204` reading nothing, this one
 reads the service's own heartbeat, which a decision that never ends stops.
 
-**More Postgres connections per pod than the pool's own, and one on a session-mode path.** The fan-out below listens on a
-connection of its own, held for as long as the process runs and outside whatever `pool_max_conns`
-sizes, since a `LISTEN` ends when a pooled connection is recycled. Count one extra connection per pod
-against the database's connection limit. A broker with `BROKER_NATS_URLS` keeps more open: a pool for
-the sessions' mail paths (`BROKER_NATS_PATH_POOL_SIZE`, default 8) and, with
-`BROKER_NATS_HOLD_READ=true`, one for the read of the writer hold (`BROKER_NATS_HOLD_POOL_SIZE`,
-default 2). So count nine extra connections per pod for it, or eleven with the hold, and more where
-you raise the settings. With `BROKER_NATS_LOGIN_DATABASE_URL` both pools stand in that database, and
+**More Postgres connections per pod than the pool's own, and one on a session-mode path.** The
+fan-out below listens on a connection of its own, held for as long as the process runs and outside
+whatever `pool_max_conns` sizes, since a `LISTEN` ends when a pooled connection is recycled. Count
+one extra connection per pod against the database's connection limit. A broker with
+`BROKER_NATS_URLS` keeps more open: a pool for the sessions' mail paths
+(`BROKER_NATS_PATH_POOL_SIZE`, default 8) and, with `BROKER_NATS_HOLD_READ=true`, one for the read
+of the writer hold (`BROKER_NATS_HOLD_POOL_SIZE`, default 2). So count nine extra connections per
+pod for it, or eleven with the hold, and more where you raise the settings. With
+`BROKER_NATS_LOGIN_DATABASE_URL` both pools stand in that database, and
 the count here is one again. Give the broker a session-mode path to Postgres:
 a transaction pooler (pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever
 backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the connection still

@@ -72,9 +72,7 @@ export function natsConnectionOptions(input: {
     }
     for (const server of input.servers) wssServerUrl(server);
   }
-  const asksForTls = input.servers.some(
-    (server) => /(?:^|,)\s*tls:/i.test(server) && server.includes("://")
-  );
+  const asksForTls = input.servers.some((server) => /(?:^|,)\s*tls:\/\//i.test(server));
   return {
     servers: [...input.servers],
     ...(websocket
@@ -381,7 +379,7 @@ export async function connectNats(
       const nc = await boundedDial(
         connect,
         {
-          ...(brokerRefusals === undefined ? options : collectingDialErrors(options, dialErrors)),
+          ...collectingDialErrors(options, dialErrors),
           timeout: Math.min(bound, Math.max(NATS_MIN_REDIAL_BOUND_MS, Math.floor(bound / servers))),
         },
         bound,
@@ -391,13 +389,15 @@ export async function connectNats(
       brokerRefusals?.admitted(dialedAt);
       return nc;
     } catch (thrown) {
-      const refusal = brokerRefusals?.refused(dialErrors.add(thrown));
+      dialErrors.add(thrown);
+      const refusal = brokerRefusals?.refused(dialErrors);
+      const cured = [...dialErrors].some((one) => redialCures(one, options));
       const error = refusal?.listHeld ?? thrown;
       failed = error;
       if (refusal?.droppedOn !== undefined) hooks.onTokenDropped?.(refusal.droppedOn, attempt);
       const waitMs = refusal?.waitMs ?? delayMs;
       if (
-        !redialCures(error, options) ||
+        !cured ||
         elapsed() + waitMs + NATS_MIN_REDIAL_BOUND_MS > plan.budgetMs ||
         hooks.stopped?.() === true
       ) {

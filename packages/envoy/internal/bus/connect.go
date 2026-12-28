@@ -366,6 +366,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		}
 		if oneByOne {
 			next.Servers = pools[try%len(pools)]
+			next.IgnoreDiscoveredServers = true
 			next.Secure = next.Secure || slices.ContainsFunc(urls, natsurl.AsksForTLS)
 		}
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= 0 {

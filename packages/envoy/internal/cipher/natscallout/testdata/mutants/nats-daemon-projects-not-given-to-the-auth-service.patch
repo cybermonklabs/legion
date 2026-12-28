@@ -1,6 +1,6 @@
 # nats-daemon-projects-not-given-to-the-auth-service: the auth service is not told the projects of a daemon's account, so it refuses each daemon that is held to them.
 # package: ./cmd/cipherd/
-# must fail: TestADaemonThatIsHeldToItsProjectsIsAdmitted
+# must fail: TestADaemonIsHeldToItsProjectsAtTheHub
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
 @@ -616,7 +616,6 @@

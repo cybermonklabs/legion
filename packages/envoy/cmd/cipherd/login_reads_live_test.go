@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -72,7 +73,13 @@ func (p pathSession) requireRefusedAndCounted(t *testing.T, token, when string, 
 		in := testwait.Receive(t, "the hub's answer to "+p.name, p.signInMeanwhile(token))
 		p.requireRefused(t, in, when)
 		rose := p.countedSince(t, counted)
-		late := in.took >= hubPathLimit && slices.ContainsFunc(slices.Collect(maps.Keys(rose)), func(pair string) bool { return strings.HasSuffix(pair, " no_answer") })
+		late := slices.ContainsFunc(slices.Collect(maps.Keys(rose)), func(pair string) bool {
+			limit := hubPathLimit
+			if strings.HasPrefix(pair, "stop_record ") {
+				limit = natshold.ReadDeadline
+			}
+			return strings.HasSuffix(pair, " no_answer") && in.took >= limit
+		})
 		if !maps.Equal(rose, want) && !late {
 			t.Fatalf("a refused sign-in %s raised the count of reads by %v after %s, want %v", when, rose, in.took, want)
 		}
