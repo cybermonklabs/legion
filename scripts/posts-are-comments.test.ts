@@ -51,7 +51,7 @@ test("no script posts at a message route, but the one that starts an older build
   expect(Object.fromEntries(named.filter(([, routes]) => routes.length > 0))).toEqual(LEFT_OUT);
 });
 
-// Each is a posting step as a script had it before Dispatch stored a message as a comment.
+// Each is a step that posts text as a message.
 for (const step of [
   "const path = `/api/v1/messages/${encodeURIComponent(String((created as Json).id))}`;",
   "return asPerson('POST', `/api/v1/agents/${encodeURIComponent(session)}/messages`, {",
