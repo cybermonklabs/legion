@@ -339,6 +339,9 @@ export const envoyToolSpecs = [
       "Post to Slack as the bot whose token is the secrets broker secret that `SLACK_POST_SECRET_NAME` names. The session's deployment sets that variable. " +
       "Where it is unset, empty or not an uppercase broker secret name, the tool posts nothing and asks the broker nothing; post with the Slack tool your deployment's instructions name. " +
       "The tool requests the token from the secrets broker. The session never receives the token. " +
+      "The tool posts only in Slack channels and never sends a person a direct message. " +
+      "`channel` must be a channel ID that starts with `C`. A direct message (`D...`), person (`U...` or `W...`) or `G...` ID is refused before anything is sent. " +
+      "So is a conversation that Slack's `conversations.info` calls a direct message or a group direct message. " +
       "Slack returns the new message's `ts`. A Slack refusal includes its error code. " +
       "If Slack returns `not_in_channel`, get that bot added to the channel before you retry. " +
       "If Envoy reports a credential refusal, nothing was posted. Read the reason and the broker's state, such as waiting for approval or denied. " +
@@ -346,7 +349,9 @@ export const envoyToolSpecs = [
     arguments: (schema) => ({
       channel: schema
         .string({ min: 1 })
-        .describe("Slack channel ID, such as `C0123ABCD`. Use `channel_id` from a mention."),
+        .describe(
+          "Slack channel ID that starts with `C`, such as `C0123ABCD`. Use `channel_id` from a mention. Never a direct message (`D...`), person (`U...`, `W...`) or `G...` ID."
+        ),
       thread_ts: schema
         .string({ min: 1 })
         .optional()

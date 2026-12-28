@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  The worker image installs gopls by its version, still v0.23.0, and no longer builds it from a
+  module under `tools/pinned`. The install also reads the newest gopls release, so an image build
+  can fail for a short time after a gopls release, until the Go checksum database has it. Run the
+  build again then.
+time: 2026-12-28T17:19:00Z
+custom:
+  Issue: worker-gopls-installed-by-version

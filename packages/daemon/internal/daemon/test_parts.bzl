@@ -57,6 +57,10 @@ _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
+_WORKER_STREAM_TLS = [
+    "TestTheDaemonServesTheWorkerStreamOnItsTLSAPIPort",
+]
+
 # INFRA-9380's msgid closure proof, one part per test: each test starts a broker, a JetStream
 # server and two listener processes for each of its four cases, and the three tests
 # together outlast one small test's 60 s on a slow node. The test_suite daemon_msgid_closure_test
@@ -67,7 +71,7 @@ _MSGID_CLOSURE = {
     "daemon_msgid_closure_restart_test": "TestMsgIDClosureRestartAcksOriginalSequence",
 }
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + sorted(_MSGID_CLOSURE.values())
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + sorted(_MSGID_CLOSURE.values())
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
@@ -134,6 +138,24 @@ def daemon_test_parts(daemon_test_env):
     )
 
     go_test_part(
+        name = "daemon_worker_stream_tls_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_WORKER_STREAM_TLS),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
         name = "daemon_nats_grant_servers_test",
         size = "medium",
         timeout = "moderate",
@@ -175,7 +197,6 @@ def daemon_test_parts(daemon_test_env):
         data = plugin_pack_caps.data + native.glob(["testdata/**"]) + [
             ":daemon_plugin_releases",
             ":rig_binary",
-            ":test_files",
         ],
         deadline = 120,
         env = {
@@ -236,7 +257,6 @@ def daemon_test_parts(daemon_test_env):
         data = caps.data + native.glob(["testdata/**"]) + PLUGIN_SOURCES + [
             ":daemon_step_models_chain_plugins",
             ":rig_binary",
-            ":test_files",
             "//:go_work",
             "//packages/daemon/cmd/legion",
             "//packages/daemon/cmd/legiond",

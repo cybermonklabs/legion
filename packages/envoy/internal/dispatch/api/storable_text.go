@@ -75,7 +75,7 @@ func unstorableForm(values map[string][]string) *apiError {
 
 // refuseUnstorableParameters serves handler only when none of the request's path or query
 func (s *server) refuseUnstorableParameters(pattern string, handler http.HandlerFunc) http.HandlerFunc {
-	wildcards := patternWildcards(pattern)
+	wildcards := PatternWildcards(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if refusal := unstorableParameter(r, wildcards); refusal != nil {
 			s.writeHandlerError(w, r, refusal)
