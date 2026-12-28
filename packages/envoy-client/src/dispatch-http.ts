@@ -734,6 +734,8 @@ export const DISPATCH_WRITE_RETRY: DispatchWriteRetry = {
   runWithinMs: IDEMPOTENCY_RUN_LIMIT_MS + IDEMPOTENCY_LEASE_MS,
 };
 
+const LAST_ASKS_PAUSE_MIN_MS = 100;
+
 export interface DispatchRunWait {
   readonly key: string;
   readonly withinMs: number;
@@ -851,6 +853,7 @@ interface WriteCall {
   readonly row: WriteRow;
   readonly request: string;
   readonly progress: WriteProgress;
+  readonly saysWait: boolean;
 }
 
 interface ProxyTransport {
@@ -1163,6 +1166,7 @@ interface WriteOptions {
   readonly key?: string | undefined;
   readonly via?: ProxyTransport | undefined;
   readonly beforeSend?: (() => void) | undefined;
+  readonly saysWait?: boolean | undefined;
 }
 
 export const DISPATCH_ANSWER_LOST = "ANSWER_LOST";
@@ -2281,7 +2285,7 @@ export class DispatchClient {
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
       timing === undefined ? body : { ...body, ...timing },
-      { beforeSend, key: proof?.key ?? retainedKey }
+      { beforeSend, key: proof?.key ?? retainedKey, saysWait: proof !== undefined }
     );
   }
 
@@ -2325,7 +2329,7 @@ export class DispatchClient {
         ...timing,
         ...(proof === undefined ? {} : { first_handling: proof.token }),
       },
-      { beforeSend, key: proof?.key ?? retainedKey }
+      { beforeSend, key: proof?.key ?? retainedKey, saysWait: proof !== undefined }
     );
   }
 
@@ -2943,7 +2947,7 @@ export class DispatchClient {
     options: WriteOptions = {}
   ): Promise<{ readonly status: number; readonly payload: T }> {
     const url = this.#url(path, options.query);
-    const write = this.#writeCall(method, url, row, options.key);
+    const write = this.#writeCall(method, url, row, options.key, options.saysWait);
     const answer = await this.#sendWrite(
       method,
       url,
@@ -3122,12 +3126,19 @@ export class DispatchClient {
     return refuse(`POST /${path.map((segment) => encodeURIComponent(segment)).join("/")}`);
   }
 
-  #writeCall(method: WriteMethod, url: string, row: WriteRow, key: string | undefined): WriteCall {
+  #writeCall(
+    method: WriteMethod,
+    url: string,
+    row: WriteRow,
+    key: string | undefined,
+    saysWait = false
+  ): WriteCall {
     return {
       key: key ?? crypto.randomUUID(),
       request: `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`,
       row,
       progress: { sent: 0, running: false, toldRunning: false },
+      saysWait,
     };
   }
 
@@ -3522,7 +3533,13 @@ export class DispatchClient {
         response = await this.#attempt(
           url,
           method,
-          requestHeaders(headers, presented, this.#userAgent),
+          requestHeaders(
+            write.saysWait
+              ? { ...headers, Prefer: `wait=${Math.floor(this.#msLeft() / 1000)}` }
+              : headers,
+            presented,
+            this.#userAgent
+          ),
           body,
           silenceMs,
           limit,
@@ -3672,6 +3689,9 @@ export class DispatchClient {
             scheduled = pausesMs[paced - 1];
             latest = Math.min(started + withinMs, lastAsk);
           }
+          if (write.saysWait && scheduled !== undefined) {
+            scheduled = Math.min(scheduled, Math.max(LAST_ASKS_PAUSE_MIN_MS, this.#msLeft() / 2));
+          }
           const wait = Math.max(scheduled ?? 0, last.heard?.retryAfterMs ?? 0);
           const again = scheduled !== undefined && now + wait <= latest;
           if (!again) {
@@ -3716,6 +3736,10 @@ export class DispatchClient {
     const now = performance.now();
     this.#deadlineAt = Math.max(this.#deadlineAt, now + spanMs);
     this.#signal = requestSignal(this.#stop, Math.max(0, this.#deadlineAt - now));
+  }
+
+  #msLeft(): number {
+    return Math.max(0, this.#deadlineAt - performance.now());
   }
 
   #now(): number {

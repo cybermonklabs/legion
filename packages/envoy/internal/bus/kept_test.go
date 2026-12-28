@@ -1,9 +1,11 @@
 package bus_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -245,9 +247,27 @@ func answeredToTheGiveUp(t *testing.T) []bus.ConnectOption {
 	return []bus.ConnectOption{bus.WithClock(held), bus.WithPublishAcknowledgementClock(held)}
 }
 
+func countOriginReads(t *testing.T, client *bus.Client, session string) *atomic.Int32 {
+	t.Helper()
+	watching := testnats.Connect(t, client.Conn.ConnectedUrl())
+	t.Cleanup(watching.Close)
+	reads := &atomic.Int32{}
+	if _, err := watching.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
+		if bytes.Contains(msg.Data, []byte(bus.DirectSendReceiptPrefix+"origin."+session+".")) {
+			reads.Add(1)
+		}
+	}); err != nil {
+		t.Fatalf("watch the reads of the stream: %v", err)
+	}
+	if err := watching.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the watch of the reads: %v", err)
+	}
+	return reads
+}
+
 func TestDispatchDirectSendHandlingRequiresAuthenticatedOrigin(t *testing.T) {
 	t.Parallel()
-	client := keptClient(t, answeredToTheGiveUp(t)...)
+	client := keptClient(t, append(answeredToTheGiveUp(t), bus.WithStreamSubjectsRefresh(time.Hour), bus.WithKeepInterval(time.Hour))...)
 	ctx := testwait.Context(t)
 	const session = "ses_origin_receipt"
 	const message = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a"
@@ -279,11 +299,17 @@ func TestDispatchDirectSendHandlingRequiresAuthenticatedOrigin(t *testing.T) {
 	if err := client.RecordDirectSendHandling(ctx, attempt, publication, key, token, at); err != nil {
 		t.Fatal(err)
 	}
-	lookup, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-	got, event, readErr := client.DirectSendReceivedAt(lookup, session, message, 1, key, token)
-	cancel()
-	if !got.IsZero() || event != "" || !errors.Is(readErr, context.DeadlineExceeded) {
-		t.Fatalf("enrollment headers and handling without an authenticated origin returned %v %q %v", got, event, readErr)
+	originReads := countOriginReads(t, client, session)
+	lookup, end := context.WithCancel(ctx)
+	defer end()
+	bus.OnReplyWait(t, client, func() {
+		if originReads.Load() >= 2 {
+			end()
+		}
+	})
+	got, event, err := client.DirectSendReceivedAt(lookup, session, message, 1, key, token)
+	if !got.IsZero() || event != "" || !errors.Is(err, context.Canceled) {
+		t.Fatalf("enrollment headers and handling without an authenticated origin returned %v %q %v after %d reads of the origin, want nothing until the test ends the lookup", got, event, err, originReads.Load())
 	}
 	if err := client.RecordDirectSendOrigin(ctx, attempt, publication); err != nil {
 		t.Fatal(err)
