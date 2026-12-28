@@ -108,6 +108,7 @@ describe("the message boxes of an opened record (R10, R15)", () => {
             body: WORDS,
             delivery: ROOT.deliveries?.[0]?.delivery,
             in_reply_to: ROOT.id,
+            inherit_target: true,
             target: ROOT.target,
           },
         ],
