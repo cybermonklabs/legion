@@ -33,6 +33,7 @@ type agentEvictionResult struct {
 	status  int
 	body    string
 	log     string
+	ended   []string
 	state   supervise.ClaimState
 	session string
 	failure string
@@ -65,6 +66,10 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	gate := make(chan struct{})
 	var gateOnce sync.Once
 	rt.HoldResume(func() { <-gate })
+	rt.OnSpawn = func(context.Context) error {
+		<-gate
+		return nil
+	}
 	defer gateOnce.Do(func() { close(gate) })
 	grants := credential.New(nil)
 	grant, err := grants.MintOperatorController(0)
@@ -78,8 +83,9 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 		}
 		return a
 	}}))
+	decisions := api.NewRouteDecisions()
 	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
-		Grants: grants, Pool: pool, Record: records, Trees: st, Releaser: rt, Log: log})
+		Grants: grants, Pool: pool, Record: records, Trees: st, Releaser: rt, Log: log, Decisions: decisions})
 	body, err := json.Marshal(api.ClaimRequest{GrantID: grant.ID, Issue: issue, Role: string(claim.RoleTester)})
 	if err != nil {
 		t.Fatal(err)
@@ -87,6 +93,7 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	request := httptest.NewRequest(http.MethodPost, route, strings.NewReader(string(body)))
 	response := httptest.NewRecorder()
 	server.Handler.ServeHTTP(response, request)
+	answeredUnderWay := decisions.Holds(token)
 	if response.Code == http.StatusNotFound || response.Code >= http.StatusInternalServerError {
 		t.Fatalf("keep=%t: %s did not reach the claim: %d %s", keep, route, response.Code, response.Body.String())
 	}
@@ -94,12 +101,31 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	if err != nil || !found {
 		t.Fatalf("read claim after %s: found=%t err=%v", route, found, err)
 	}
-	result := agentEvictionResult{response.Code, response.Body.String(), logs.String(), stored.State, stored.Session, stored.Failure}
+	requestLog := logs.String()
 	gateOnce.Do(func() { close(gate) })
+	if answeredUnderWay {
+		testwait.Eventually(t, "the line of the end of the start "+route+" answered under way", func() bool {
+			return len(textLines(logs.String(), startEndedLine)) > 0
+		})
+	}
+	result := agentEvictionResult{status: response.Code, body: response.Body.String(), log: withoutLines(requestLog, startEndedLine),
+		ended: textLines(logs.String(), startEndedLine), state: stored.State, session: stored.Session, failure: stored.Failure}
 	if machine, ok := sup.Machine(token); ok {
 		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	}
 	return result
+}
+
+const startEndedLine = "api: a start answered while it ran ended"
+
+func withoutLines(logged, text string) string {
+	var kept strings.Builder
+	for line := range strings.Lines(logged) {
+		if !strings.Contains(line, text) {
+			kept.WriteString(line)
+		}
+	}
+	return kept.String()
 }
 
 func TestControllerAgentActionsMatchBeforeAndAfterEviction(t *testing.T) {
