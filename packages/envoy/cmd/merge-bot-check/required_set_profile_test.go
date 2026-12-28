@@ -19,14 +19,21 @@ import (
 	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
 )
 
-const ciOOMStep = "Check for runner out-of-memory kills"
+const (
+	ciBuildStep     = "Build and test"
+	ciSelectionStep = "Select affected targets with bazel-diff"
+	ciOOMStep       = "Check for runner out-of-memory kills"
+)
 
 func TestCurrentSingleJobInventory(t *testing.T) {
 	t.Parallel()
 	text := readRepositoryCIWorkflow(t)
 	const (
-		waitLine = "      - wait: free-disk\n"
-		oomLine  = "      - name: " + ciOOMStep + "\n"
+		waitLine      = "      - wait: free-disk\n"
+		oomLine       = "      - name: " + ciOOMStep + "\n"
+		buildLine     = "      - name: " + ciBuildStep + "\n"
+		selectionLine = "      - name: " + ciSelectionStep + "\n"
+		ignoresError  = "        continue-on-error: true\n"
 	)
 	for _, tc := range []struct {
 		name, old, replacement, failure string
@@ -34,6 +41,9 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		{"wait_for_unstarted_step", waitLine, "      - wait: never-started\n", `wait "never-started" has no earlier background step`},
 		{"missing_free_disk_wait", waitLine, "", `ci has no wait for "free-disk"`},
 		{"oom_continues_on_error", oomLine, oomLine + "        continue-on-error: true\n", `step "Check for runner out-of-memory kills" continues on error`},
+		{"build_continues_on_error", buildLine, buildLine + ignoresError, `step "Build and test" continues on error`},
+		{"selection_continues_on_error", selectionLine, selectionLine + ignoresError, `step "Select affected targets with bazel-diff" continues on error`},
+		{"renamed_build_step", buildLine, "      - name: Replacement build\n", `ci has no step "Build and test"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if count := strings.Count(text, tc.old); count != 1 {
@@ -75,7 +85,9 @@ func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 	return evidenceVerdict(func(out *result) {
 		steps := workflow.Field("jobs").Field("ci").Field("steps").Items(false, "ci has no steps")
 		started := make(map[string]bool)
-		var waitedForFreeDisk, foundOOM bool
+		requiredSteps := []string{ciSelectionStep, ciBuildStep, ciOOMStep}
+		seenSteps := make(map[string]bool, len(requiredSteps))
+		var waitedForFreeDisk bool
 		for _, step := range steps {
 			if wait := step.Field("wait"); !wait.Missing() {
 				id := wait.Text()
@@ -93,8 +105,8 @@ func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 			if background := step.Field("background"); !background.Missing() && background.Boolean() {
 				started[step.Field("id").Text()] = true
 			}
-			if name := step.Field("name").OptionalText(); name == ciOOMStep {
-				foundOOM = true
+			if name := step.Field("name").OptionalText(); slices.Contains(requiredSteps, name) {
+				seenSteps[name] = true
 				if tolerate := step.Field("continue-on-error"); !tolerate.Missing() && tolerate.Boolean() {
 					out.fail("step %q continues on error", name)
 					return
@@ -104,8 +116,10 @@ func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 		if !waitedForFreeDisk {
 			out.fail(`ci has no wait for "free-disk"`)
 		}
-		if !foundOOM {
-			out.fail("ci has no step %q", ciOOMStep)
+		for _, name := range requiredSteps {
+			if !seenSteps[name] {
+				out.fail("ci has no step %q", name)
+			}
 		}
 	})
 }
