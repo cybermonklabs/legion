@@ -70,10 +70,9 @@ type ErrorBody struct {
 }
 
 // CodeRecorder is a response writer that keeps the refusal written to it as the code and the
-// call status the writer rendered (RenderCode), so a layer that answers the refusal again writes
-// the same code at the same status without reading the code's name back from the body. The
-// recording follows transparent Unwrap layers to the first recorder, stopping at a part, a refusal
-// holder or an opaque writer before the refusal's first byte.
+// call status the writer rendered (RenderCode). The recording follows transparent Unwrap layers to
+// the first recorder, stopping at a part, a refusal holder or an opaque writer before the
+// refusal's first byte.
 type CodeRecorder interface {
 	RecordRefusalCode(code apicode.Code, callStatus int)
 }
@@ -200,6 +199,12 @@ var errNoMessage = errors.New("the body has no error member that is a string")
 
 var errNoObject = errors.New("the body is no JSON object")
 
+var errNoCode = errors.New("the body has no code member")
+
+var errTwoCodes = errors.New("the body has more than one code member")
+
+var errTwoMessages = errors.New("the body has more than one error member")
+
 // ProblemHeaderMembers is the members of an RFC 9457 problem's header, in the order ProblemOf
 // writes them before the members of the body it is given, which may hold none of them.
 func ProblemHeaderMembers() [4]string {
@@ -213,8 +218,9 @@ func ProblemHeaderMembers() [4]string {
 // then every member of body as body has them, in their order and with their bytes, then one
 // newline; detail is the bytes of the body's error member. So a plain refusal's problem is the
 // bytes of dispatchwire.Problem encoded, and a rich body keeps every member it carries. It
-// refuses a body that is not one JSON object, one whose error member is missing or no string, and
-// one that holds a member of the header already.
+// refuses a body that is not one JSON object, one with no code member or more than one, one with
+// more than one error member or whose error member is missing or no string, and one that holds a
+// member of the header already.
 func ProblemOf(name, title string, status int, body []byte) ([]byte, error) {
 	members, err := ObjectMembers(body)
 	if err != nil {
@@ -227,6 +233,9 @@ func problemOf(name, title string, status int, members []Member) ([]byte, error)
 	header := ProblemHeaderMembers()
 	if slices.ContainsFunc(members, func(member Member) bool { return slices.Contains(header[:], member.Name) }) {
 		return nil, errProblemMember
+	}
+	if _, _, err := refusalMembers(members); err != nil {
+		return nil, err
 	}
 	typeURI, _ := json.Marshal(dispatchwire.ProblemType(name))
 	titleText, _ := json.Marshal(title)
@@ -324,33 +333,43 @@ func (representation ProblemRepresentation) members(status int, body []byte) ([]
 }
 
 func problemRefusal(members []Member) (string, json.RawMessage, error) {
-	var name string
-	var message json.RawMessage
-	codeFound := false
 	header := ProblemHeaderMembers()
+	if slices.ContainsFunc(members, func(member Member) bool { return slices.Contains(header[:], member.Name) }) {
+		return "", nil, errProblemMember
+	}
+	code, message, err := refusalMembers(members)
+	if err != nil {
+		return "", nil, err
+	}
+	var name string
+	if json.Unmarshal(code, &name) != nil || !apicode.IsValidCodeShape(name) {
+		return "", nil, errors.New("the refusal's code is no code name")
+	}
+	if len(message) == 0 || message[0] != '"' {
+		return "", nil, errNoMessage
+	}
+	return name, message, nil
+}
+
+func refusalMembers(members []Member) (code, message json.RawMessage, err error) {
 	for _, member := range members {
-		switch {
-		case slices.Contains(header[:], member.Name):
-			return "", nil, errProblemMember
-		case member.Name == "code":
-			if codeFound || json.Unmarshal(member.Value, &name) != nil || !apicode.IsValidCodeShape(name) {
-				return "", nil, errors.New("the refusal has no unique code name")
+		switch member.Name {
+		case "code":
+			if code != nil {
+				return nil, nil, errTwoCodes
 			}
-			codeFound = true
-		case member.Name == "error":
-			if message != nil || len(member.Value) == 0 || member.Value[0] != '"' {
-				return "", nil, errNoMessage
+			code = member.Value
+		case "error":
+			if message != nil {
+				return nil, nil, errTwoMessages
 			}
 			message = member.Value
 		}
 	}
-	if !codeFound {
-		return "", nil, errors.New("the refusal has no code name")
+	if code == nil {
+		return nil, nil, errNoCode
 	}
-	if message == nil {
-		return "", nil, errNoMessage
-	}
-	return name, message, nil
+	return code, message, nil
 }
 
 func problemBytes(members []Member) ([]byte, error) {
@@ -425,28 +444,14 @@ func JoinMembers(members []Member) []byte {
 func codeProblem(encoded []byte, name string) string {
 	members, err := ObjectMembers(encoded)
 	if err != nil {
-		return "the body is no JSON object"
+		return err.Error()
 	}
-	var codes []json.RawMessage
-	messages := 0
-	for _, member := range members {
-		switch member.Name {
-		case "code":
-			codes = append(codes, member.Value)
-		case "error":
-			messages++
-		}
-	}
-	switch {
-	case len(codes) == 0:
-		return "the body has no code member"
-	case len(codes) > 1:
-		return "the body has more than one code member"
-	case messages > 1:
-		return "the body has more than one error member"
+	code, _, err := refusalMembers(members)
+	if err != nil {
+		return err.Error()
 	}
 	var named string
-	if err := json.Unmarshal(codes[0], &named); err != nil || named != name {
+	if err := json.Unmarshal(code, &named); err != nil || named != name {
 		return "the body's code is another than the one rendered"
 	}
 	return ""

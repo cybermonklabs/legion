@@ -794,6 +794,9 @@ func TestProblemOfTurnsARefusalBodyIntoAProblem(t *testing.T) {
 		{"no error member", `{"code":"STATE_STALE"}`},
 		{"an error that is no string", `{"code":"STATE_STALE","error":null}`},
 		{"a header member", `{"code":"STATE_STALE","error":"m","status":409}`},
+		{"no code member", `{"error":"m"}`},
+		{"two code members", `{"code":"OTHER","code":"STATE_STALE","error":"m"}`},
+		{"two error members", `{"code":"STATE_STALE","error":"n","error":"m"}`},
 	} {
 		if got, err := apirefusal.ProblemOf("STATE_STALE", "Conflict", http.StatusConflict, []byte(row.body)); err == nil {
 			t.Errorf("%s: ProblemOf(%q) = %q, want it refused", row.name, row.body, got)

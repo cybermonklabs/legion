@@ -58,7 +58,7 @@ func (c Code) InV2() bool { return c.name != "" }
 // StatusFromCall reports whether the code takes its status from the call that writes it.
 func (c Code) StatusFromCall() bool { return c.fromCall }
 
-// Title is the title of the RFC 9457 problem that answers the code on /api/v2: the title its
+// Title is the title of an RFC 9457 problem for the code: the title its
 // constructor gives the code whose status is the call's (statusFromCall), since a title read from
 // that status would change from call to call, and the text of its /api/v2 status for every other
 // code; "" for a code /api/v2 does not answer.
@@ -236,7 +236,8 @@ func Relayed(name string, status int) Code {
 	return Code{kind: relayedKind, otherName: name, otherStatus: status}
 }
 
-// ByName is the code /api/v2 answers under name, and false where it answers none.
+// ByName is the code /api/v2 answers under name, and false where it answers none. Where several
+// codes share that name, it is the first of them in All's order (by String).
 func ByName(name string) (Code, bool) {
 	code, found := byName[name]
 	return code, found

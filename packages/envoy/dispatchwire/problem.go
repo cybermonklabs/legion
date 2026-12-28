@@ -1,6 +1,5 @@
-// Package dispatchwire holds the Go types of Dispatch's /api/v2 answers that a client outside the
-// server decodes. It imports the standard library alone, so a client links no package of the
-// server by reading them.
+// Package dispatchwire holds the Go type of an RFC 9457 refusal problem and its type URI. It
+// imports the standard library alone, so a client links no package of the server by reading them.
 package dispatchwire
 
 import "strings"
