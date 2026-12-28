@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
     Once another Dispatch process has taken over a loop, the process that lost it no longer makes the writes that do harm when they come late.
     Until now such a write could land in the GitHub reconcile and its pull request closes, in the CI reconcile and in the intake of GitHub's events. It could mark an unread pull request as read, put back an old commit, post a close comment twice, or end a GitHub connection that had just been renewed.
-    A workflow run's older attempt no longer replaces a newer one. A failed sign-in check no longer ends a sign-in made while the check ran, and that person's push subscriptions stay.
+    A workflow run's older attempt no longer replaces a newer one. A sign-in check that ends late no longer ends or overwrites a sign-in made while it ran, nor brings back one that the person signed out of, and that person's push subscriptions stay.
 time: 2026-12-28T11:30:00Z
 custom:
     Issue: INFRA-7369

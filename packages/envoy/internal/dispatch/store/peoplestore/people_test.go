@@ -2,6 +2,8 @@ package peoplestore
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -89,8 +91,8 @@ func TestPgPeopleStoreKeepsEachPersonsMembership(t *testing.T) {
 			membership, err, after.Sub(before))
 	}
 	before = databaseNow(t, database.Pool)
-	if err := people.Confirm(ctx, email, "refresh-2"); err != nil {
-		t.Fatalf("confirm: %v", err)
+	if confirmed, err := people.ConfirmJudged(ctx, email, membership, "refresh-2"); err != nil || !confirmed {
+		t.Fatalf("confirm: confirmed %t, %v; want true", confirmed, err)
 	}
 	membership, _, err = people.Membership(ctx, email)
 	after = databaseNow(t, database.Pool)
@@ -177,7 +179,16 @@ func TestPgPeopleStoreSealsTheRefreshTokenAtRest(t *testing.T) {
 		write func(token string) error
 	}{
 		{"sign-in", func(token string) error { return people.SignIn(ctx, email, token, "") }},
-		{"confirmation", func(token string) error { return people.Confirm(ctx, email, token) }},
+		{"confirmation", func(token string) error {
+			judged, _, err := people.Membership(ctx, email)
+			if err != nil {
+				return err
+			}
+			if confirmed, err := people.ConfirmJudged(ctx, email, judged, token); err != nil || !confirmed {
+				return fmt.Errorf("confirmed %t: %w", confirmed, err)
+			}
+			return nil
+		}},
 	} {
 		token := "refresh-" + write.name + "-" + randomDatabaseSuffix(t)
 		before := databaseNow(t, database.Pool)
@@ -652,52 +663,76 @@ func TestPgPeopleStoreEndsTheSessionsOfAConcurrentFirstSignIn(t *testing.T) {
 	}
 }
 
-// A confirmation under a Google account writes only while the row still records that account: a
-// refresh that began before another account signed in to the address cannot overwrite the new
-// holder's refresh token. A Cognito confirmation, with no subject, writes whatever the row holds.
-func TestPgPeopleStoreConfirmKeepsTheRowOfAnotherGoogleAccount(t *testing.T) {
+// ConfirmJudged writes only while the row holds the sign-in it was given: it leaves the row of a
+// later sign-in, of the same Google account or another, one sealed under a signing key the store
+// does not hold included, of another process's confirmation and of a sign-out. A confirmation that
+// kept the token sealed it again, to other bytes, and is the same sign-in.
+func TestPgPeopleStoreConfirmJudgedKeepsWhatReplacedTheSignIn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
+	rotated := NewPgPeopleStore(database.Pool, auth.SingleSigningKey("rotated-signing-key"), nil)
 	const email = "a.person@example.com"
-	if err := people.SignInSubject(ctx, email, "subject-1", "refresh-1", ""); err != nil {
-		t.Fatal(err)
+	signIn := func(store *PgPeopleStore, subject, token string) func(auth.PersonMembership) error {
+		return func(auth.PersonMembership) error { return store.SignInSubject(ctx, email, subject, token, "") }
 	}
-	if err := people.SignInSubject(ctx, email, "subject-2", "refresh-2", ""); err != nil {
-		t.Fatal(err)
+	confirm := func(token string) func(auth.PersonMembership) error {
+		return func(judged auth.PersonMembership) error {
+			confirmed, err := people.ConfirmJudged(ctx, email, judged, token)
+			if err == nil && !confirmed {
+				err = errors.New("the confirmation wrote nothing")
+			}
+			return err
+		}
 	}
-	if _, err := database.Pool.Exec(ctx, `update people set confirmed_at = now() - interval '90 minutes' where email = $1`, email); err != nil {
-		t.Fatal(err)
-	}
-	membership := func() auth.PersonMembership {
+	row := func() (stored *string, confirmedAt *time.Time) {
 		t.Helper()
-		membership, _, err := people.Membership(ctx, email)
+		if err := database.Pool.QueryRow(ctx, `select refresh_token, confirmed_at from people where email = $1`, email).Scan(&stored, &confirmedAt); err != nil {
+			t.Fatal(err)
+		}
+		return stored, confirmedAt
+	}
+	for _, since := range []struct {
+		name  string
+		write func(judged auth.PersonMembership) error
+		kept  bool
+	}{
+		{"nothing", func(auth.PersonMembership) error { return nil }, true},
+		{"a confirmation that kept the token", confirm("refresh-1"), true},
+		{"a confirmation with a new token", confirm("refresh-2"), false},
+		{"a later sign-in", signIn(people, "subject-1", "refresh-2"), false},
+		{"a later sign-in sealed under another signing key", signIn(rotated, "subject-1", "refresh-2"), false},
+		{"another Google account's sign-in", signIn(people, "subject-2", "refresh-2"), false},
+		{"a sign-out", func(auth.PersonMembership) error { return people.End(ctx, email) }, false},
+	} {
+		if err := people.SignInSubject(ctx, email, "subject-1", "refresh-1", ""); err != nil {
+			t.Fatal(err)
+		}
+		judged, _, err := people.Membership(ctx, email)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return membership
+		if err := since.write(judged); err != nil {
+			t.Fatalf("%s: %v", since.name, err)
+		}
+		token, confirmedAt := row()
+		confirmed, err := people.ConfirmJudged(ctx, email, judged, "refresh-late")
+		if err != nil || confirmed != since.kept {
+			t.Fatalf("ConfirmJudged after %s: confirmed %t, %v; want %t", since.name, confirmed, err, since.kept)
+		}
+		if since.kept {
+			if got, _, err := people.Membership(ctx, email); err != nil || got.RefreshToken != "refresh-late" || !got.Confirmed || got.Subject != "subject-1" {
+				t.Fatalf("membership after %s and a confirmation = %#v err=%v, want refresh-late confirmed under subject-1", since.name, got, err)
+			}
+			continue
+		}
+		if gotToken, gotConfirmedAt := row(); !reflect.DeepEqual(gotToken, token) || !reflect.DeepEqual(gotConfirmedAt, confirmedAt) {
+			t.Fatalf("ConfirmJudged after %s changed the stored refresh token or confirmation", since.name)
+		}
 	}
-	if err := people.ConfirmSubject(ctx, email, "subject-1", "refresh-stale"); err != nil {
-		t.Fatalf("a stale confirmation: %v", err)
-	}
-	if got := membership(); got.RefreshToken != "refresh-2" || got.Subject != "subject-2" || got.ConfirmedAge < 90*time.Minute {
-		t.Fatalf("after subject-1's stale confirmation: %#v, want subject-2's refresh-2 confirmed ninety minutes ago", got)
-	}
-	before := databaseNow(t, database.Pool)
-	if err := people.ConfirmSubject(ctx, email, "subject-2", "refresh-3"); err != nil {
-		t.Fatal(err)
-	}
-	got := membership()
-	after := databaseNow(t, database.Pool)
-	if got.RefreshToken != "refresh-3" || !confirmedBetween(got, 0, before, after) {
-		t.Fatalf("after subject-2's confirmation: %#v, want refresh-3 confirmed by it, at most %s ago (the database's clock from before the confirmation to after the read)", got, after.Sub(before))
-	}
-	if err := people.Confirm(ctx, email, "refresh-4"); err != nil {
-		t.Fatal(err)
-	}
-	if got := membership(); got.RefreshToken != "refresh-4" {
-		t.Fatalf("after a confirmation with no subject: %#v, want refresh-4", got)
+	if confirmed, err := people.ConfirmJudged(ctx, "nobody@example.com", auth.PersonMembership{RefreshToken: "refresh-1"}, "refresh-late"); err != nil || confirmed {
+		t.Fatalf("ConfirmJudged of no row: confirmed %t, %v; want false", confirmed, err)
 	}
 }
 
@@ -747,8 +782,11 @@ func TestPgPeopleStoreEndJudgedEndsOnlyTheSignInThatHoldsItsToken(t *testing.T) 
 			t.Fatalf("EndJudged after %s moved the generation from %d to %d", since.name, generation, got)
 		}
 	}
-	if err := people.Confirm(ctx, email, judged.RefreshToken); err != nil {
+	if err := people.SignInSubject(ctx, email, judged.Subject, judged.RefreshToken, ""); err != nil {
 		t.Fatal(err)
+	}
+	if confirmed, err := people.ConfirmJudged(ctx, email, judged, judged.RefreshToken); err != nil || !confirmed {
+		t.Fatalf("a confirmation that kept the token: confirmed %t, %v; want true", confirmed, err)
 	}
 	if ended, err := people.EndJudged(ctx, email, judged); err != nil || !ended {
 		t.Fatalf("EndJudged of the token the row holds: ended %t, %v; want true", ended, err)

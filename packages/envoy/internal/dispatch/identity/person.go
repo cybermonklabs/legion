@@ -24,9 +24,8 @@ type SignInRule interface {
 	BootLog(issuer, clientID string)
 	EndLog(email, reason string)
 	CanRefresh(stored string) bool
-	ConfirmSubject(claims oidc.Claims, stored string) (string, error)
+	ConfirmSubject(claims oidc.Claims, stored string) error
 	WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name string) error
 	WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name string, principal auth.Principal) (string, error)
-	WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error
 	ConfirmCookie(ctx context.Context, people auth.PeopleStore, email, subject string) error
 }

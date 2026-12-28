@@ -50,8 +50,8 @@ func (r GroupRule) CanRefresh(stored string) bool {
 	return true
 }
 
-func (r GroupRule) ConfirmSubject(claims oidc.Claims, stored string) (string, error) {
-	return "", nil
+func (r GroupRule) ConfirmSubject(claims oidc.Claims, stored string) error {
+	return nil
 }
 
 func (r GroupRule) ConfirmCookie(ctx context.Context, people auth.PeopleStore, email, subject string) error {
@@ -64,10 +64,6 @@ func (r GroupRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, ema
 
 func (r GroupRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name string, principal auth.Principal) (string, error) {
 	return people.SignInPrincipal(ctx, email, refreshToken, name, principal)
-}
-
-func (r GroupRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error {
-	return people.Confirm(ctx, email, refreshToken)
 }
 
 func providerEmail(claims oidc.Claims) (string, bool) {

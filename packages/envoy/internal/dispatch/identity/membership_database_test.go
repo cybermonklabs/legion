@@ -86,10 +86,11 @@ func TestARefusedRefreshEndsOnlyTheSignInItJudged(t *testing.T) {
 		name          string
 		rule          SignInRule
 		judged, newer string
+		refused       error
 	}{
-		{"a group, the same account", GroupRule{Group: memberGroup}, "", ""},
-		{"a domain, the same account", DomainRule{Domain: memberDomain}, "google-subject", "google-subject"},
-		{"a domain, another account", DomainRule{Domain: memberDomain}, "google-subject", "google-subject-B"},
+		{"a group, the same account", GroupRule{Group: memberGroup}, "", "", nil},
+		{"a domain, the same account", DomainRule{Domain: memberDomain}, "google-subject", "google-subject", nil},
+		{"a domain, another account", DomainRule{Domain: memberDomain}, "google-subject", "google-subject-B", ErrSignInReplaced},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -151,8 +152,8 @@ func TestARefusedRefreshEndsOnlyTheSignInItJudged(t *testing.T) {
 			var newer *http.Request
 			var generation int64
 			whileTheIssuerAnswers = func() { newer, generation = signIn(row.newer, "refresh-2") }
-			if _, err := membership.Confirm(ctx, memberEmail); !errors.Is(err, ErrNoIdentity) {
-				t.Fatalf("Confirm of a refresh token refused after a newer sign-in: err = %v, want ErrNoIdentity", err)
+			if _, err := membership.Confirm(ctx, memberEmail); !errors.Is(err, row.refused) {
+				t.Fatalf("Confirm of a refresh token refused after a newer sign-in: err = %v, want %v", err, row.refused)
 			}
 			if got, now := stored(); got.RefreshToken != "refresh-2" || !membership.fresh(got) || got.Subject != row.newer || now != generation {
 				t.Fatalf("the refusal of refresh-1 left %#v at session generation %d, want the newer sign-in's refresh-2, its confirmation and generation %d", got, now, generation)
@@ -182,6 +183,112 @@ func TestARefusedRefreshEndsOnlyTheSignInItJudged(t *testing.T) {
 			}
 			if !slices.Equal(refused, []string{"refresh-1", "refresh-2"}) {
 				t.Fatalf("the issuer was asked to refresh %q, want refresh-1 and then refresh-2", refused)
+			}
+		})
+	}
+}
+
+// What replaced the sign-in a refresh began with stands, whatever the issuer answers for it: the
+// late confirmation writes nothing, and the person is admitted only on a confirmation the same
+// account holds now, for what is left of its hour.
+func TestALateConfirmationKeepsWhatReplacedTheSignInItJudged(t *testing.T) {
+	t.Parallel()
+	group, domain := GroupRule{Group: memberGroup}, DomainRule{Domain: memberDomain}
+	const account = "google-subject"
+	groupClaims := oidc.Claims{Username: "ExampleIdP_" + memberEmail, Providers: []string{"ExampleIdP"}, Groups: []string{memberGroup}}
+	domainClaims := oidc.Claims{Subject: account, Email: memberEmail, EmailVerified: true, HostedDomain: memberDomain}
+	const (
+		nothing = iota
+		newerSignIn
+		otherAccount
+		otherProcess
+		signOut
+	)
+	for _, row := range []struct {
+		name      string
+		rule      SignInRule
+		subject   string
+		claims    oidc.Claims
+		meanwhile int
+		refused   error
+		token     string
+	}{
+		{"a group, nothing", group, "", groupClaims, nothing, nil, "refresh-late"},
+		{"a group, a newer sign-in", group, "", groupClaims, newerSignIn, nil, "refresh-2"},
+		{"a group, another process's confirmation", group, "", groupClaims, otherProcess, nil, "refresh-2"},
+		{"a group, a sign-out", group, "", groupClaims, signOut, ErrSignInReplaced, ""},
+		{"a domain, nothing", domain, account, domainClaims, nothing, nil, "refresh-late"},
+		{"a domain, a newer sign-in", domain, account, domainClaims, newerSignIn, nil, "refresh-2"},
+		{"a domain, another process's confirmation", domain, account, domainClaims, otherProcess, nil, "refresh-2"},
+		{"a domain, a sign-out", domain, account, domainClaims, signOut, ErrSignInReplaced, ""},
+		{"a domain, another account's sign-in", domain, account, domainClaims, otherAccount, ErrSignInReplaced, "refresh-2"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := storetest.Open(t)
+			people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+			sessions := peoplestore.NewPgSessionStore(database.Pool)
+			signIn := func(subject, refreshToken string) error {
+				return row.rule.WriteSignIn(ctx, people, memberEmail, subject, refreshToken, "")
+			}
+			age := func(interval string) error {
+				_, err := database.Pool.Exec(ctx, `update people set confirmed_at = now() - $2::interval where email = $1`, memberEmail, interval)
+				return err
+			}
+			if err := errors.Join(signIn(row.subject, "refresh-1"), age("2 hours")); err != nil {
+				t.Fatal(err)
+			}
+			judged, _, err := people.Membership(ctx, memberEmail)
+			if err != nil {
+				t.Fatal(err)
+			}
+			generation, err := sessions.EnsureSession(ctx, memberEmail)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meanwhile := func() error {
+				switch row.meanwhile {
+				case newerSignIn:
+					return errors.Join(signIn(row.subject, "refresh-2"), age("30 minutes"))
+				case otherAccount:
+					return signIn(account+"-B", "refresh-2")
+				case otherProcess:
+					confirmed, err := people.ConfirmJudged(ctx, memberEmail, judged, "refresh-2")
+					if err == nil && !confirmed {
+						err = errors.New("the other process confirmed nothing")
+					}
+					return errors.Join(err, age("30 minutes"))
+				case signOut:
+					return errors.Join(sessions.RevokeSessions(ctx, memberEmail), people.End(ctx, memberEmail))
+				}
+				return nil
+			}
+			cache := NewCache(clocktest.New(cacheStart))
+			membership := &Membership{People: people, Rule: row.rule, Cache: cache,
+				SignIn: refresherFunc(func(context.Context, string) (oidc.Session, error) {
+					return oidc.Session{Claims: row.claims, RefreshToken: "refresh-late"}, meanwhile()
+				})}
+			if row.refused != nil {
+				login := CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Membership: membership, Cache: cache}
+				if _, err := login.Login(cookieRequest(t, memberEmail, generation)); !errors.Is(err, row.refused) {
+					t.Errorf("the cookie's request: err = %v, want %v", err, row.refused)
+				}
+				if _, held := cache.Session(memberEmail); held {
+					t.Error("the process keeps an entry for the sign-in that no longer stands")
+				}
+			} else {
+				longest := MembershipMaxAge
+				if row.meanwhile != nothing {
+					longest = MembershipMaxAge / 2
+				}
+				if stands, err := membership.Confirm(ctx, memberEmail); err != nil || stands <= 0 || stands > longest {
+					t.Errorf("Confirm: stands %s, err = %v, want nil and at most %s, what is left of the confirmation the row holds", stands, err, longest)
+				}
+			}
+			got, _, err := people.Membership(ctx, memberEmail)
+			if err != nil || got.RefreshToken != row.token || got.Confirmed != (row.token != "") {
+				t.Errorf("the row holds %#v (%v), want the refresh token %q", got, err, row.token)
 			}
 		})
 	}
