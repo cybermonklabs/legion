@@ -173,6 +173,7 @@ func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, 
 }
 
 func (s *RepairStep) recoverLoss(ctx context.Context) error {
+	ctx = bus.WithLockHeld(ctx)
 	copyStream := s.Publisher.CopyStream()
 	legacy := copyStream == bus.Stream
 	var stream bus.NotificationStreamState
@@ -365,7 +366,9 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 			}
 			seen[key] = true
 			started++
-			if err := s.readExpiredReceipt(ctx, r.receiptDebt, interiorThrough != 0); err != nil {
+			if err := s.readExpiredReceipt(ctx, r.receiptDebt, interiorThrough != 0); errors.Is(err, bus.ErrRequestLostWithConnection) {
+				return processed, started, err
+			} else if err != nil {
 				s.log().Warn("dispatch ci loss recovery: receipt remains unread", "kind", r.object.Kind,
 					"repo", r.object.Repo, "sha", r.object.HeadSHA, "object_id", r.object.ID,
 					"attempt", r.object.Attempt, "context", r.object.Name, "error", err)

@@ -9,6 +9,11 @@ body: |-
   head. The pass counts no failure against the head or the verify request. Before, each write of the
   head waited for the connection in turn while the lock held up a push to the same pull request,
   and the lost answer of a verify request counted as a failed one.
+  The repair of lost CI messages no longer keeps the rest of its delivery reconcile pass, such as the
+  replay of owed deliveries, waiting for NATS. It ends at the first call that finds the connection
+  down, logged as `dispatch ci loss recovery: pass failed`, and the next pass repairs the same range.
+  When NATS drops after GitHub answered but before the answer is published, the next pass reads the
+  object again. Before, that CI result stayed lost when the outage was longer than about 27 s.
   In the listener, a write that waits for the connection lets other writes of the same CI record
   go first. A re-run job's attempt that GitHub reports before its commit has a record is noted once
   the connection is back, if that takes no more than 2 s, and the commit's other deliveries do not

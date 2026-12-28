@@ -27,10 +27,13 @@ Elapsed time alone does not record a known loss or authorize a GitHub request.
 Each delivery reconcile pass scans at most 128 candidate receipt rows and sends at most 100 GitHub requests, including credentials and redirects.
 It sends object requests one at a time under the existing reconcile lease.
 The durable cursor resumes unfinished work; it stays open for late receipts during the coverage window.
+No NATS call waits for its connection under the lease: the first call that finds the connection down ends the repair, logged at ERROR as `dispatch ci loss recovery: pass failed`, and the reconcile pass goes on.
+The next pass takes the same range up again.
 
 The repository's App authorizes the read.
 Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; commit statuses by repository, commit and context.
 Duplicate receipts do not repeat a read that may have reached GitHub.
+One case does repeat it: when the connection drops before GitHub's answer is published, the next pass reads the object again.
 Denied, rate-limited or unusable answers leave the receipt unread.
 Only a matching answer applied by the CI intake covers it.
 

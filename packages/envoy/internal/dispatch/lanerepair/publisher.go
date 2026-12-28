@@ -169,7 +169,8 @@ func mintStatus(err error) (int, bool) {
 // answers not yet acknowledged are published again in order, under the same ids, which the
 // stream's duplicate window keeps to one copy each, up to three more times, 1, 2 and 4 s apart
 // (publishWaits); the error after the last is returned with the acknowledgements of the answers
-// that were stored.
+// that were stored. Under a caller's lock (bus.WithLockHeld) a publish that lost its connection is
+// that last one.
 func (p *Publisher) PublishRead(ctx context.Context, r Read, f Fields) ([]bus.StoredAck, error) {
 	owner, repo, _ := strings.Cut(r.Object.Repo, "/")
 	return p.Publish(ctx, contracts.GithubCIRepairSubject(owner, repo), r, f)
@@ -217,7 +218,7 @@ func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fi
 		if err == nil {
 			return acks, ids, nil
 		}
-		if again == len(publishWaits) {
+		if again == len(publishWaits) || bus.LockHeld(ctx) && errors.Is(err, bus.ErrRequestLostWithConnection) {
 			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish %d of the %d answers of %s %d of %s: %w",
 				len(inputs)-next, len(inputs), r.Object.Kind, r.Object.ID, r.Object.Repo, err)
 		}

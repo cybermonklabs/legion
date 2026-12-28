@@ -3,6 +3,7 @@ package cistore
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -55,9 +56,11 @@ func TestAWriteUnderACallersLockAnswersWhileAReconnectsHandshakeIsHeld(t *testin
 			testnats.OwnConnectTimeout(t, conn)
 			w := dispatchWriter(t, conn)
 			stream := streamOf(t, w)
+			onStandingFake(w.store)
 			testwait.Receive(t, "a reconnect's handshake to reach the hold", hold.Hold())
 
-			ctx := bus.WithLockHeld(testwait.Context(t))
+			ctx, cancel := context.WithTimeout(bus.WithLockHeld(context.Background()), time.Hour)
+			t.Cleanup(cancel)
 			answered := make(chan error, 1)
 			go func() { answered <- row.write(ctx, w, stream) }()
 			err = testwait.Receive(t, "the write of "+row.name+" to answer while the handshake holds nats.go's lock", answered)
@@ -72,12 +75,15 @@ func TestAWholeListingUnderACallersLockAnswersTheLossOfItsReadOfOtherSpellings(t
 	h := head{"example-org", "example-repo", "53", "5353535353535353535353535353535353535353"}
 	r := newCILossRig(t)
 	w := dispatchWriter(t, r.conn)
+	onStandingFake(w.store)
+	ctx, cancel := context.WithTimeout(bus.WithLockHeld(context.Background()), time.Hour)
+	t.Cleanup(cancel)
 	write := func(ctx context.Context) (bool, error) {
 		return w.RecordHeadRuns(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
 			[]contracts.CIObservation{h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")})
 	}
 	requireLost(t, "a whole listing whose read of the head's other spellings the drop lost", r.lose(t, "$JS.API.CONSUMER.CREATE.KV_"+bus.CIStateBucket, func() error {
-		_, err := write(bus.WithLockHeld(r.ctx))
+		_, err := write(ctx)
 		return err
 	}))
 	if changed, err := write(r.ctx); err != nil || changed {

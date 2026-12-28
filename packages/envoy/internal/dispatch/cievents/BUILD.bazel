@@ -65,6 +65,7 @@ go_test(
         "record_test.go",
         "repair_loss_test.go",
         "repair_needs_test.go",
+        "repair_outage_test.go",
         "repair_plan_test.go",
         "repair_readers_test.go",
         "repair_seed_test.go",

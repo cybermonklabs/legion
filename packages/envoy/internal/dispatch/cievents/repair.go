@@ -23,7 +23,8 @@ const CIRepairReadsPerPass = 100
 
 // RepairStep reads the objects named by unapplied receipts only when their raw
 // copies are proved lost. Delivery reconciliation runs it under its existing
-// lease; the CI intake applies the answers.
+// lease; the CI intake applies the answers. No NATS call of the step waits for a connection that is
+// down: the first one that lost it ends the pass with that loss, and the next pass reads again.
 type RepairStep struct {
 	Pool         *store.Pool
 	Publisher    *lanerepair.Publisher
