@@ -572,7 +572,7 @@ func requireProvenSessions(t *testing.T, rig *privateProjectRig, projects ...str
 	}
 }
 
-func TestARefusedParentChangeReadsAlikeUnderAnUnseenParentAndUnderNone(t *testing.T) {
+func TestARefusedParentChangeTellsNothingOfAnUnseenParent(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	const unseenTitle = "Private parent"
@@ -591,21 +591,29 @@ func TestARefusedParentChangeReadsAlikeUnderAnUnseenParentAndUnderNone(t *testin
 		requireRefused(t, response, http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED")
 		return strings.ReplaceAll(response.Body.String(), key, "KEY")
 	}
-	for _, version := range []string{"v1", "v2"} {
-		if root := refused(version, "", target); !strings.Contains(root, "KEY stays a root: ") {
-			t.Errorf("%s: while every project is public a root's refusal reads %s", version, root)
-		}
+	versions := []string{"v1", "v2"}
+	roots, children := map[string]string{}, map[string]string{}
+	for _, version := range versions {
+		roots[version], children[version] = refused(version, "", target), refused(version, seen, target)
 	}
 	rig.makePrivate(t)
-	for _, version := range []string{"v1", "v2"} {
-		root := refused(version, "", target)
-		for what, parent := range map[string]any{"moving": target, "clearing": nil} {
-			if got := refused(version, unseen, parent); got != root || strings.Contains(got, unseen) || strings.Contains(got, unseenTitle) {
-				t.Errorf("%s: %s an issue under an unseen parent reads %s, want what one under none reads: %s", version, what, got, root)
-			}
+	for _, version := range versions {
+		if got := refused(version, "", target); got != roots[version] || !strings.Contains(got, "KEY stays a root: ") {
+			t.Errorf("%s: once another project is private a root's refusal reads %s, want %s", version, got, roots[version])
 		}
-		if got := refused(version, seen, target); !strings.Contains(got, "KEY keeps its parent: ") {
-			t.Errorf("%s: moving an issue under a parent the writer sees reads %s", version, got)
+		if got := refused(version, seen, target); got != children[version] || !strings.Contains(got, "KEY keeps its parent: ") {
+			t.Errorf("%s: under a parent the writer sees the refusal reads %s, want %s", version, got, children[version])
+		}
+		for what, parent := range map[string]any{"moving": target, "clearing": nil} {
+			got := refused(version, unseen, parent)
+			if !strings.Contains(got, "KEY keeps its place in the tree: ") {
+				t.Errorf("%s: %s an issue under an unseen parent reads %s", version, what, got)
+			}
+			for _, secret := range []string{unseen, unseenTitle, brokerTestPerson} {
+				if strings.Contains(got, secret) {
+					t.Errorf("%s: %s an issue under an unseen parent tells %q of it: %s", version, what, secret, got)
+				}
+			}
 		}
 	}
 }

@@ -202,17 +202,15 @@ func defersOrCloses(status string) bool {
 }
 
 func parentWriteRefusal(ctx context.Context, q queryer, step issueWriteStep) error {
-	if step.parentBefore == nil && !viewerHidesRows(ctx) {
+	if step.parentBefore == nil {
 		return statusWriteRefusal(fmt.Sprintf("%s stays a root: only a person or the project's controller can give a Legion root a parent.", step.key))
 	}
-	if step.parentBefore != nil {
-		seen, err := seenIssueKeys(ctx, q, []string{*step.parentBefore})
-		if err != nil {
-			return err
-		}
-		if len(seen) > 0 {
-			return statusWriteRefusal(fmt.Sprintf("%s keeps its parent: only a person or the project's controller can clear the parent of work Legion runs or move it out of its Legion tree; its managing architect can move it only under another issue of that tree.", step.key))
-		}
+	seen, err := seenIssueKeys(ctx, q, []string{*step.parentBefore})
+	if err != nil {
+		return err
+	}
+	if len(seen) > 0 {
+		return statusWriteRefusal(fmt.Sprintf("%s keeps its parent: only a person or the project's controller can clear the parent of work Legion runs or move it out of its Legion tree; its managing architect can move it only under another issue of that tree.", step.key))
 	}
 	return statusWriteRefusal(fmt.Sprintf("%s keeps its place in the tree: only a person or the project's controller can change its parent.", step.key))
 }
