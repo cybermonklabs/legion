@@ -260,7 +260,7 @@ processRow(
 );
 
 processRow(
-  "a v2 read still queued when the pool stops answers STOPPING with a time to try again",
+  "a read still queued when the pool stops answers 503 with a time to try again: STOPPING on a v2 path, stopping on an old one",
   async () => {
     const directory = temp();
     // With two reads of the read model at once, the store lane has one worker of eight reads.
@@ -275,14 +275,22 @@ processRow(
       );
       await until("the store lane to be full", () => started().length === 8);
       const queued = handle(new Request("http://localhost/api/v2/fixture/stored/a", { headers }));
+      // The v2 layer gives a 503 a wait of its own; on an old path only the pool's answer has one.
+      const queuedOld = handle(new Request("http://localhost/api/fixture/stored/b", { headers }));
       closed = pool.close();
-      const refused = await queued;
+      const [refused, refusedOld] = await Promise.all([queued, queuedOld]);
       expect([
         refused.status,
         refused.headers.get("Content-Type"),
         refused.headers.get("Retry-After"),
       ]).toEqual([503, "application/problem+json", "1"]);
       expect(await refused.json()).toMatchObject({ code: "STOPPING" });
+      expect([
+        refusedOld.status,
+        refusedOld.headers.get("Content-Type"),
+        refusedOld.headers.get("Retry-After"),
+      ]).toEqual([503, "application/json;charset=utf-8", "1"]);
+      expect(await refusedOld.json()).toMatchObject({ error: { code: "stopping" } });
       await Promise.all(held);
     } finally {
       errors.mockRestore();

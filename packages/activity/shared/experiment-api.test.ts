@@ -11,10 +11,12 @@ import {
 // gains a member fails a test.
 
 const at = "2026-12-27T01:30:00Z";
-// One session's time split. Its parts hold the design's two sums over the session's `open_ms`.
+// One session's time split, with `states` below. Its parts hold the design's three sums: the parts
+// of `open_ms`, the causes of the waits, and `model_work + failed_request_in_model = states.model`
+// (a test below adds them up).
 const parts = {
   work: 9_000_000,
-  model_work: 6_300_000,
+  model_work: 6_270_000,
   failed_request_in_model: 30_000,
   waiting: 3_600_000,
   stalled: 300_000,
@@ -27,13 +29,14 @@ const parts = {
   merge_queue_wait: 300_000,
   person_wait: 0,
   refused_model_call: 60_000,
-  failed_model_request: 120_000,
+  failed_model_request: 150_000,
   agent_wait: 600_000,
   command_wait: 480_000,
   idle: 540_000,
   interrupted_other: 60_000,
   cause_unknown: 180_000,
 };
+const states = { model: 6_300_000, tool: 2_700_000, waiting: 3_600_000 };
 const tools = [{ class: "build", ms: 120_000, starts: 3 }];
 const source = { observed_at: at, version: "2026-12-27T01:10:00Z", reason: null };
 const session = {
@@ -48,23 +51,73 @@ const session = {
   open_ms_unknown: null,
   parts,
   parts_unknown: [],
-  states: { model: 6_300_000, tool: 2_700_000, waiting: 3_600_000 },
+  states,
   tools,
   model_calls: 812,
   usd: 41.203117,
   usd_unknown: null,
   unpriced: 0,
 };
-const grade = {
+// A grade row, whose checked counts differ from its totals; `later` has the same totals and higher
+// checked counts.
+const run = {
+  repository_id: 1_123_456_789,
+  repo: "acme/exp-a",
+  branch: "main",
   commit: "a1b2c3",
+  release_slug: "linux-grade-6",
+  release_commit: "9f8e7d",
+  run_id: 12_345_678_901,
+  run_attempt: 1,
   pushed_at: "2026-12-26T20:00:00Z",
   graded_at: "2026-12-26T20:40:00Z",
-  functions: 12,
-  proofs: 14,
-  links: 12,
-  points: 0,
+  loaded_at: "2026-12-26T20:45:00Z",
+  state: "graded",
   reason: null,
+  decision_url: "https://github.com/acme/exp-a/actions/runs/12345678901",
+  build_functions: 51,
+  build_proofs: 49,
+  build_links: 51,
+  points: 0,
+  totals: { points: 8, functions: 10_794, proofs: 10_794, links: 10_794 },
 };
+const later = {
+  ...run,
+  commit: "d4e5f6",
+  run_id: 12_345_699_000,
+  pushed_at: "2026-12-26T22:00:00Z",
+  graded_at: "2026-12-26T22:40:00Z",
+  loaded_at: "2026-12-26T22:45:00Z",
+  decision_url: "https://github.com/acme/exp-a/actions/runs/12345699000",
+  build_functions: 63,
+  build_proofs: 60,
+  build_links: 63,
+  points: 1,
+};
+// A measure of the grades. The item holds two measures with one commit and equal counts: they
+// stay two items.
+const gradeMeasure = (name: string) => ({
+  measure: name,
+  coverage: [
+    {
+      covered_from: "2026-12-26T19:00:00Z",
+      covered_until: "2026-12-27T01:00:00Z",
+      listed_at: "2026-12-27T01:05:00Z",
+      state: "complete",
+      reason: null,
+    },
+  ],
+  before: null,
+  runs: [run, later],
+  added: {
+    build_functions: 12,
+    points: 1,
+    from: run.pushed_at,
+    through: later.pushed_at,
+    covers_window: false,
+  },
+  reason: "No graded run in the seven days before the window.",
+});
 
 /** A fresh copy through JSON, as a client reads it: no two members share an object. */
 const wire = <T>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -93,7 +146,7 @@ function item() {
         sessions: 1,
         parts,
         parts_unknown: [],
-        states: { model: 6_300_000, tool: 2_700_000, waiting: 3_600_000 },
+        states,
         tools,
         tools_unknown: null,
         model_calls: 812,
@@ -158,23 +211,7 @@ function item() {
       proofs: 1,
     },
     grades: {
-      repositories: [
-        {
-          repo: "acme/exp-a",
-          before: null,
-          grades: [grade],
-          added: {
-            functions: 12,
-            points: 0,
-            from: grade.pushed_at,
-            through: grade.pushed_at,
-            covers_window: false,
-          },
-        },
-      ],
-      functions_added: 12,
-      points_added: 0,
-      covers_window: false,
+      measures: [gradeMeasure("linux-boot"), gradeMeasure("linux-boot-points")],
       reason: null,
     },
     record: {
@@ -243,13 +280,15 @@ const hours = (start: number) => ({
   from: new Date(Date.UTC(2026, 11, 26, start)).toISOString().replace(".000Z", "Z"),
   to: new Date(Date.UTC(2026, 11, 26, start + 1)).toISOString().replace(".000Z", "Z"),
 });
-// Each period takes the item route's own `total` members for its window.
+// Each period's members are the item route's `total` members for its window; in this example each
+// period has the item's split, so its `work_ms` is that split's `work`. A selection's numbers are
+// the item route's for its window, the sums of its four periods'.
 const period = (start: number) => {
   const { total } = item();
   return {
     ...hours(start),
-    proofs: 5,
-    work_ms: total.parts.work,
+    proofs: 10,
+    work_ms: 9_000_000,
     usd: 10,
     open_ms: total.open_ms,
     open_ms_unknown: total.open_ms_unknown,
@@ -262,9 +301,9 @@ const selection = (start: number) => ({
   experiment: "ACME/experiment:exp-a",
   from: hours(start).from,
   to: hours(start + 3).to,
-  proofs: 20,
+  proofs: 40,
   proofs_reason: null,
-  work_ms: 4_000,
+  work_ms: 36_000_000,
   usd: 40,
   periods: [period(start), period(start + 1), period(start + 2), period(start + 3)],
   sources: item().sources,
@@ -280,7 +319,7 @@ const measure = (name: string) => ({
 });
 const comparison = (measures: unknown[]) =>
   wire({
-    method: { periods: 4, smallest_proofs: 20, rule: "Each selection is cut into 4 periods." },
+    method: { periods: 4, smallest_proofs: 40, rule: "Each selection is cut into 4 periods." },
     form: "two_selections",
     change_at: null,
     selections: [selection(0), selection(4)],
@@ -314,6 +353,8 @@ describe("the item's answer", () => {
 
   // The cases of the label parser's test, from the design's table of labels.
   test.each([
+    ["exp--a", true],
+    ["exp-a-", true],
     ["a".repeat(30), true],
     ["a".repeat(31), false],
     ["a", false],
@@ -324,8 +365,24 @@ describe("the item's answer", () => {
     expect(accepts(experimentItemSchema, { ...item(), experiment: id })).toBe(valid);
   });
 
+  test("the item always names its experiment: a label with no experiment answers 400", () => {
+    expect(accepts(experimentItemSchema, { ...item(), experiment: null })).toBe(false);
+  });
+
   test.each([
-    ["total", (members: object) => changed(item(), (answer) => answer.total, members)],
+    [
+      "total",
+      // per_proof.work_ms is null here, since it is null while total.parts.work is.
+      (members: object) =>
+        changed(
+          changed(item(), (answer) => answer.per_proof, {
+            work_ms: null,
+            work_ms_reason: "The view does not carry this part yet.",
+          }),
+          (answer) => answer.total,
+          members
+        ),
+    ],
     ["a role", (members: object) => changed(item(), (answer) => answer.roles[0], members)],
     [
       "a session row",
@@ -338,13 +395,15 @@ describe("the item's answer", () => {
   ])(
     "in %s, each null part has one entry in parts_unknown, and each entry names a null part",
     (_, answer) => {
-      const modelWork = { part: "model_work", reason: "The view does not carry model work yet." };
-      const unknown = { parts: { ...parts, model_work: null } };
       const named = (members: object) => accepts(experimentItemSchema, answer(members));
-      expect(named({ ...unknown, parts_unknown: [modelWork] })).toBe(true);
-      expect(named({ ...unknown, parts_unknown: [] })).toBe(false);
-      expect(named({ ...unknown, parts_unknown: [modelWork, modelWork] })).toBe(false);
-      expect(named({ parts_unknown: [modelWork] })).toBe(false);
+      for (const part of Object.keys(parts)) {
+        const entry = { part, reason: "The view does not carry this part yet." };
+        const unknown = { parts: { ...parts, [part]: null } };
+        expect([part, named({ ...unknown, parts_unknown: [entry] })]).toEqual([part, true]);
+        expect([part, named({ ...unknown, parts_unknown: [] })]).toEqual([part, false]);
+        expect([part, named({ ...unknown, parts_unknown: [entry, entry] })]).toEqual([part, false]);
+        expect([part, named({ parts_unknown: [entry] })]).toEqual([part, false]);
+      }
     }
   );
 
@@ -474,6 +533,165 @@ describe("the item's answer", () => {
   test("the top-level item has no label", () => {
     expect(accepts(experimentItemSchema, { ...item(), label: null })).toBe(true);
   });
+
+  test("when the read of the sessions fails, roles is empty", () => {
+    const failed = {
+      sessions: null,
+      unmeasured: null,
+      sessions_unknown: "The store refused the read of the sessions.",
+    };
+    const noRoles = changed({ ...item(), roles: [] }, ({ total }) => total, failed);
+    expect(accepts(experimentItemSchema, noRoles)).toBe(true);
+    expect(
+      accepts(
+        experimentItemSchema,
+        changed(item(), ({ total }) => total, failed)
+      )
+    ).toBe(false);
+  });
+
+  test("a day's null count needs delivered's reason, as delivered's own counts do", () => {
+    for (const count of ["merges", "proofs", "proof_changes"])
+      for (const [why, accepted] of [
+        ["No coverage of the day.", true],
+        [null, false],
+      ] as const) {
+        const answer = changed(item(), (day) => day.delivered.days[0], { [count]: null });
+        Object.assign(answer.delivered, { reason: why });
+        expect([count, why, accepts(experimentItemSchema, answer)]).toEqual([count, why, accepted]);
+      }
+  });
+
+  test("per_proof's numbers are null while proofs is not known or 0, or while their totals are not known", () => {
+    const why = { work_ms_reason: "No delivered proof in the window.", usd_reason: "No proof." };
+    for (const proofs of [null, 0]) {
+      const both = changed(item(), (answer) => answer.per_proof, {
+        proofs,
+        work_ms: null,
+        usd: null,
+        ...why,
+      });
+      expect([proofs, accepts(experimentItemSchema, both)]).toEqual([proofs, true]);
+      for (const known of [
+        { work_ms: 9_000_000, work_ms_reason: null },
+        { usd: 41.2, usd_reason: null },
+      ])
+        expect([
+          proofs,
+          known,
+          accepts(
+            experimentItemSchema,
+            changed(both, (answer) => answer.per_proof, known)
+          ),
+        ]).toEqual([proofs, known, false]);
+    }
+    const noWork = changed(item(), (answer) => answer.total, {
+      parts: { ...parts, work: null },
+      parts_unknown: [{ part: "work", reason: "No R6 set covers the window." }],
+    });
+    expect(accepts(experimentItemSchema, noWork)).toBe(false);
+    const workUnknown = changed(noWork, (answer) => answer.per_proof, {
+      work_ms: null,
+      work_ms_reason: "No R6 set covers the window.",
+    });
+    expect(accepts(experimentItemSchema, workUnknown)).toBe(true);
+    const noUsd = changed(item(), (answer) => answer.cost, {
+      usd: null,
+      usd_unknown: "The store refused the read of the calls.",
+    });
+    expect(accepts(experimentItemSchema, noUsd)).toBe(false);
+    const usdUnknown = changed(noUsd, (answer) => answer.per_proof, {
+      usd: null,
+      usd_reason: "The store refused the read of the calls.",
+    });
+    expect(accepts(experimentItemSchema, usdUnknown)).toBe(true);
+  });
+
+  test("the wire example's parts hold the design's three sums", () => {
+    const sum = (...members: (keyof typeof parts)[]) =>
+      members.reduce((total, member) => total + parts[member], 0);
+    expect(
+      sum(
+        "work",
+        "waiting",
+        "stalled",
+        "interrupted",
+        "outside_classifier",
+        "residual_gap",
+        "unknown"
+      )
+    ).toBe(session.open_ms);
+    expect(sum("waiting", "interrupted", "outside_classifier", "failed_request_in_model")).toBe(
+      sum(
+        "refused_model_call",
+        "failed_model_request",
+        "build_wait",
+        "ci_wait",
+        "merge_queue_wait",
+        "person_wait",
+        "agent_wait",
+        "command_wait",
+        "idle",
+        "interrupted_other",
+        "cause_unknown"
+      )
+    );
+    expect(sum("model_work", "failed_request_in_model")).toBe(states.model);
+  });
+});
+
+describe("the item's grades", () => {
+  const withGrades = (grades: unknown) => ({ ...item(), grades });
+  const measureWith = (members: object) =>
+    withGrades({ measures: [{ ...gradeMeasure("linux-boot"), ...members }], reason: null });
+
+  test("keep one item for each measure, also two measures with one commit and equal counts", () => {
+    const { measures } = item().grades;
+    expect(measures.map(({ measure }) => measure)).toEqual(["linux-boot", "linux-boot-points"]);
+    expect(measures[0]?.runs).toEqual(measures[1]?.runs);
+    expect(accepts(experimentItemSchema, item())).toBe(true);
+    const twice = withGrades({
+      measures: [gradeMeasure("linux-boot"), gradeMeasure("linux-boot")],
+      reason: null,
+    });
+    expect(accepts(experimentItemSchema, twice)).toBe(false);
+  });
+
+  test("accept a read with no measure beside its reason, and refuse a member that a measure or a run does not list", () => {
+    expect(
+      accepts(experimentItemSchema, withGrades({ measures: [], reason: "No grade read yet." }))
+    ).toBe(true);
+    const byRepository = withGrades({
+      repositories: [],
+      functions_added: null,
+      points_added: null,
+      covers_window: false,
+      reason: "No grade read yet.",
+    });
+    expect(accepts(experimentItemSchema, byRepository)).toBe(false);
+    for (const member of ["measure", "coverage", "before", "runs", "added", "reason"]) {
+      const answer = item();
+      Reflect.deleteProperty(answer.grades.measures[0] ?? {}, member);
+      expect([member, accepts(experimentItemSchema, answer)]).toEqual([member, false]);
+    }
+    for (const member of ["repository_id", "release_slug", "decision_url", "totals"]) {
+      const answer = item();
+      Reflect.deleteProperty(answer.grades.measures[0]?.runs?.[0] ?? {}, member);
+      expect([member, accepts(experimentItemSchema, answer)]).toEqual([member, false]);
+    }
+  });
+
+  test("runs not known makes added not known; before is a graded run", () => {
+    const why = "No complete listing covers the window.";
+    expect(
+      accepts(experimentItemSchema, measureWith({ runs: null, added: null, reason: why }))
+    ).toBe(true);
+    expect(accepts(experimentItemSchema, measureWith({ runs: null, reason: why }))).toBe(false);
+    expect(accepts(experimentItemSchema, measureWith({ before: run }))).toBe(true);
+    expect(
+      accepts(experimentItemSchema, measureWith({ before: { ...run, state: "awaiting load" } }))
+    ).toBe(false);
+  });
 });
 
 // Each kind of number that can be null, the object that holds it, and its reason member (R8). Each
@@ -502,7 +720,12 @@ const nullNumbers: [string, z.ZodType, (why: string | null) => unknown][] = [
   [
     "cost.usd, by usd_unknown",
     experimentItemSchema,
-    (why) => changed(item(), (answer) => answer.cost, { usd: null, usd_unknown: why }),
+    (why) =>
+      changed(
+        changed(item(), (answer) => answer.per_proof, { usd: null, usd_reason: "No cost." }),
+        (answer) => answer.cost,
+        { usd: null, usd_unknown: why }
+      ),
   ],
   [
     "cost.model_calls, unpriced and uncosted, by calls_unknown",
@@ -558,24 +781,46 @@ const nullNumbers: [string, z.ZodType, (why: string | null) => unknown][] = [
     experimentItemSchema,
     (why) => changed(item(), (answer) => answer.per_proof, { usd: null, usd_reason: why }),
   ],
-  ...["functions_added", "points_added"].map(
+  ...["build_functions", "build_proofs", "build_links", "points"].map(
     (count): [string, z.ZodType, (why: string | null) => unknown] => [
-      `grades.${count}, by reason`,
-      experimentItemSchema,
-      (why) => changed(item(), (answer) => answer.grades, { [count]: null, reason: why }),
-    ]
-  ),
-  ...["functions", "proofs", "links", "points"].map(
-    (count): [string, z.ZodType, (why: string | null) => unknown] => [
-      `a grade's ${count}, by reason`,
+      `a grade run's ${count}, by the run's reason`,
       experimentItemSchema,
       (why) =>
-        changed(item(), (answer) => answer.grades.repositories[0]?.grades[0], {
+        changed(item(), (answer) => answer.grades.measures[0]?.runs?.[0], {
           [count]: null,
           reason: why,
         }),
     ]
   ),
+  ...["points", "functions", "proofs", "links"].map(
+    (total): [string, z.ZodType, (why: string | null) => unknown] => [
+      `a grade run's totals.${total}, by the run's reason`,
+      experimentItemSchema,
+      (why) => {
+        const answer = item();
+        const graded = answer.grades.measures[0]?.runs?.[0];
+        if (graded)
+          Object.assign(graded, { totals: { ...graded.totals, [total]: null }, reason: why });
+        return answer;
+      },
+    ]
+  ),
+  ...["before", "added"].map((member): [string, z.ZodType, (why: string | null) => unknown] => [
+    `a grade measure's ${member}, by the measure's reason`,
+    experimentItemSchema,
+    (why) =>
+      changed(item(), (answer) => answer.grades.measures[0], { [member]: null, reason: why }),
+  ]),
+  [
+    "a grade measure's runs and added, by the measure's reason",
+    experimentItemSchema,
+    (why) =>
+      changed(item(), (answer) => answer.grades.measures[0], {
+        runs: null,
+        added: null,
+        reason: why,
+      }),
+  ],
   [
     "a collection item's sessions, by sessions_unknown",
     experimentCollectionSchema,
@@ -679,12 +924,18 @@ describe("the comparison's answer", () => {
   });
 });
 
-test("each schema keeps its rules in the JSON Schema that the v2 document publishes", () => {
+test("the JSON Schema that the v2 document publishes keeps each schema's members, and says that the server checks the rules between them", () => {
   const published = z.fromJSONSchema(
     z.toJSONSchema(experimentItemSchema, { target: "draft-2020-12" })
   );
   expect(published.safeParse(item()).success).toBe(true);
   expect(published.safeParse({ ...item(), extra: 1 }).success).toBe(false);
-  for (const schema of [experimentCollectionSchema, experimentComparisonSchema])
-    expect(() => z.toJSONSchema(schema, { target: "draft-2020-12" })).not.toThrow();
+  for (const schema of [
+    experimentItemSchema,
+    experimentCollectionSchema,
+    experimentComparisonSchema,
+  ])
+    expect(z.toJSONSchema(schema, { target: "draft-2020-12" }).description).toBe(
+      "A number that is not known is null, and its reason member says why (INFRA-2946 R8). The server checks that rule, and the other rules between members, before it answers; this JSON Schema does not state them."
+    );
 });

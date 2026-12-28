@@ -16,7 +16,7 @@ type QueryParameter = {
  * parameters the v2 document lists for them. A field of one key reads the key that its name in
  * the declaration gives; a field of several keys names its own.
  */
-export interface QueryField<T> {
+interface QueryField<T> {
   keys(name: string): readonly string[];
   decode(name: string, given: URLSearchParams): T;
   parameters(name: string): readonly QueryParameter[];
@@ -146,8 +146,8 @@ const mostOffset = Number.MAX_SAFE_INTEGER;
 
 /**
  * The page of a list (INFRA-2946 R1.4) under `limit` and `offset`: `limit` from 1 to `most`,
- * `fallback` when absent, and `offset` from 0, 0 when absent. Out of range, each answers
- * Dispatch's own code for it, `INVALID_LIMIT` or `INVALID_OFFSET`.
+ * `fallback` when absent, and `offset` from 0 to `mostOffset`, 0 when absent. Out of range, each
+ * answers Dispatch's own code for it, `INVALID_LIMIT` or `INVALID_OFFSET`.
  */
 export function listPage({ fallback = 50, most = 200 } = {}): QueryField<{
   limit: number;
@@ -252,9 +252,11 @@ export type CompiledQuery<Q extends QueryDeclaration> = {
   decode(search: string): DecodedQuery<Q>;
 };
 
-// Dispatch reads a query with Go's url.ParseQuery, which refuses a `;` separator and a `%` that
-// starts no escape. URLSearchParams reads both, so they are refused here first, with Dispatch's code.
+// Dispatch reads a query with Go's url.ParseQuery, which refuses a `;` separator, a `%` that
+// starts no escape, and more than 10,000 pairs (counted as its `&` signs and one). URLSearchParams
+// reads all three, so they are refused here first, with Dispatch's code.
 const unreadableQuery = /;|%(?![0-9A-Fa-f]{2})/;
+const mostPairs = 10_000;
 
 export function compileQuery<Q extends QueryDeclaration>(
   declaration: Q,
@@ -275,6 +277,8 @@ export function compileQuery<Q extends QueryDeclaration>(
         throw invalid(
           "the query cannot be read: separate its pairs with &, and write each % as %25"
         );
+      if (search.split("&").length > mostPairs)
+        throw invalid(`the query cannot be read: it has more than ${mostPairs} pairs`);
       const given = new URLSearchParams(search);
       for (const key of [...new Set(given.keys())].sort())
         if (!keys.has(key))

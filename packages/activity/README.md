@@ -90,7 +90,7 @@ Ask reads working and waiting time through `session_time`, which holds each sess
 After a restart on an empty read model, reads answer 503 `warming` with the first build's stage and `Retry-After` until the first generation is published; wait that many seconds and read again. A read can also answer 503 `model_building`, which means the same.
 If the first build's refresh failed, reads answer 503 `model_unavailable` with the reason and when the next try runs, and `/healthz` answers 503 `unavailable`.
 
-The service returns HTTP 400 and names the field in `error.field` when it rejects an undeclared query parameter.
+A route outside `/api/v2` answers HTTP 400 and names the field in `error.field` when it rejects an undeclared query parameter; a route under `/api/v2` answers 400 `QUERY_KEY_UNKNOWN` with the parameter in `key` and the parameters it reads in `declared`.
 
 Session identity includes the host and session ID.
 A membership link alone does not prove activity on that issue at a given time.

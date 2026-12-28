@@ -67,7 +67,7 @@ export type RouteContext = {
 };
 export type Parameter = { name: string; required?: boolean; description: string };
 /** A route outside `/api/v2`. */
-export type LegacyRoute<T = unknown> = {
+type LegacyRoute<T = unknown> = {
   path: string;
   method?: "GET" | "POST";
   schema: z.ZodType<T>;
@@ -94,7 +94,7 @@ type PathParameters<P extends string> = P extends `${string}{${infer Name}}${inf
  * What a `/api/v2` route's handler gets. It reads its query only as `query`, decoded from the
  * route's declaration (INFRA-2946 R4), and gets no selection, URL or request.
  */
-export type V2RouteContext<Q extends QueryDeclaration, P extends string> = {
+type V2RouteContext<Q extends QueryDeclaration, P extends string> = {
   signal: AbortSignal;
   caller: string;
   /** The values of the path's `{name}` segments, percent-decoded. */
@@ -103,7 +103,7 @@ export type V2RouteContext<Q extends QueryDeclaration, P extends string> = {
 };
 
 /** A route under `/api/v2`, in the shape of INFRA-2946's rules. */
-export type V2Route<
+type V2Route<
   T = unknown,
   Q extends QueryDeclaration = QueryDeclaration,
   P extends V2Path = V2Path,
@@ -244,7 +244,7 @@ function warmingResult(progress: number): RouteResult {
 }
 
 /** The answer to a request past its deadline: 503 `busy` with Retry-After, never 504. */
-export function overdueResult(): RouteResult {
+function overdueResult(): RouteResult {
   return {
     ...errorResult(
       503,
@@ -410,7 +410,7 @@ function openApi(operations: readonly RouteOperation[]) {
  * A v2 route as its runner keeps it: the decoder of its query and every code it answers, prepared
  * once, so that the runner and the v2 document read the same ones.
  */
-export type PreparedV2Route = {
+type PreparedV2Route = {
   route: V2Route;
   query: CompiledQuery<QueryDeclaration>;
   codes: readonly ProblemCode[];
@@ -509,7 +509,17 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
   );
   return {
     operations: prepared.map((row) =>
-      "query" in row ? v2Operation(row) : legacyOperation(row.route)
+      "query" in row
+        ? v2Operation({
+            method: row.route.method ?? "GET",
+            path: row.route.path,
+            summary: row.route.summary,
+            readsStore: row.route.readsStore,
+            schema: row.route.schema,
+            parameters: row.query.parameters,
+            codes: row.codes,
+          })
+        : legacyOperation(row.route)
     ),
     async run(request, caller, signal) {
       const url = new URL(request.url);

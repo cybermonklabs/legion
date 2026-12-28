@@ -19,11 +19,16 @@ const reason = z.string().min(1).nullable();
 const name = z.string().min(1);
 const windowSchema = z.strictObject({ from: timestampSchema, to: timestampSchema });
 
-/** An experiment ID by LINUX-3995's rule; null where a label names no experiment. */
-const experimentIdSchema = z.string().regex(experimentIdRule).nullable();
+// JSON Schema states the members, not the refinements between them (`withReasons` and the rules
+// below), so the schema that the v2 document publishes says where those live.
+const rulesBeyondJsonSchema =
+  "A number that is not known is null, and its reason member says why (INFRA-2946 R8). The server checks that rule, and the other rules between members, before it answers; this JSON Schema does not state them.";
+
+/** An experiment ID by LINUX-3995's rule. */
+const experimentIdSchema = z.string().regex(experimentIdRule);
 
 /** The parts of the time split, each in milliseconds or null. */
-export const experimentParts = [
+const experimentParts = [
   "work",
   "model_work",
   "failed_request_in_model",
@@ -59,7 +64,10 @@ type PartsMembers = {
   parts_unknown: z.output<typeof partsUnknownSchema>;
 };
 
-/** A reason member of an object, and the nullable numbers of the same object whose cause it names. */
+/**
+ * A reason member of an object, and the nullable members of the same object whose cause it names:
+ * numbers, or an object or a list that is not known as a whole.
+ */
 interface Reason<T> {
   reason: keyof T & string;
   numbers: readonly (keyof T & string)[];
@@ -164,22 +172,99 @@ const deliveredKind = z.enum(["proof", "proof_change", "other", "unknown"]);
 /** The changed files of a change; null where the facts give none, as for an `unknown` kind. */
 const changedPaths = z.array(name).nullable();
 
-const gradeSchema = withReasons(
+/**
+ * One grade row of a measure. Its build counts and points are the run's checked counts, known only
+ * when their evidence is `ok`; `totals` are the denominators. A count that is not known is null,
+ * with the row's `reason`.
+ */
+const gradeRunSchema = withReasons(
   z.strictObject({
+    /** `repository_id` and `repo` are shown for audit only. */
+    repository_id: z.int().positive(),
+    repo: name,
+    branch: name,
     commit: name,
+    release_slug: name,
+    release_commit: name,
+    /** The workflow run, not the experiment. */
+    run_id: z.int().positive(),
+    run_attempt: z.int().positive(),
     pushed_at: timestampSchema,
     graded_at: timestampSchema,
-    functions: count.nullable(),
-    proofs: count.nullable(),
-    links: count.nullable(),
+    loaded_at: timestampSchema,
+    state: name,
+    reason,
+    decision_url: name,
+    build_functions: count.nullable(),
+    build_proofs: count.nullable(),
+    build_links: count.nullable(),
     points: count.nullable(),
+    totals: z.strictObject({
+      points: count.nullable(),
+      functions: count.nullable(),
+      proofs: count.nullable(),
+      links: count.nullable(),
+    }),
+  }),
+  [{ reason: "reason", numbers: ["build_functions", "build_proofs", "build_links", "points"] }]
+).superRefine((run, ctx) => {
+  const nulls = Object.entries(run.totals).filter(([, total]) => total === null);
+  if (nulls.length > 0 && run.reason === null)
+    ctx.addIssue({
+      code: "custom",
+      path: ["reason"],
+      message: `reason must give the reason for the null totals ${nulls.map(([key]) => key).join(", ")}`,
+    });
+});
+
+/**
+ * One measure of the grades; no number is summed across measures. `runs` is an empty list only
+ * when a complete listing covers every source of the window: otherwise it is null, and so is
+ * `added`. `before` is the measure's newest `graded` run in the seven days before the window.
+ */
+const gradeMeasureSchema = withReasons(
+  z.strictObject({
+    measure: name,
+    coverage: z.array(
+      z.strictObject({
+        covered_from: timestampSchema,
+        covered_until: timestampSchema,
+        listed_at: timestampSchema,
+        state: name,
+        reason,
+      })
+    ),
+    before: gradeRunSchema.nullable(),
+    runs: z.array(gradeRunSchema).nullable(),
+    added: z
+      .strictObject({
+        build_functions: z.int(),
+        points: z.int(),
+        from: timestampSchema,
+        through: timestampSchema,
+        covers_window: z.boolean(),
+      })
+      .nullable(),
     reason,
   }),
-  [{ reason: "reason", numbers: ["functions", "proofs", "links", "points"] }]
-);
+  [{ reason: "reason", numbers: ["before", "runs", "added"] }]
+).superRefine((measure, ctx) => {
+  if (measure.runs === null && measure.added !== null)
+    ctx.addIssue({
+      code: "custom",
+      path: ["added"],
+      message: "added is null while runs is not known",
+    });
+  if (measure.before !== null && measure.before.state !== "graded")
+    ctx.addIssue({
+      code: "custom",
+      path: ["before", "state"],
+      message: "before is a graded run",
+    });
+});
 
 /** LINUX-3995's MLflow metrics of an experiment, in the order the run records them. */
-export const recordMetrics = [
+const recordMetrics = [
   "checked.points",
   "total.points",
   "checked.built.functions",
@@ -210,11 +295,7 @@ const sourcesSchema = z.strictObject({
   record: sourceSchema,
 });
 
-/**
- * `GET /projects/{key}/activity/experiments/{label}` and `GET /activity/experiments/{id}`.
- * `sessions` is present with `include=sessions` only.
- */
-export const experimentItemSchema = z.strictObject({
+const itemMembers = z.strictObject({
   experiment: experimentIdSchema,
   /** Null on the top-level item, which takes the ID. */
   label: name.nullable(),
@@ -309,8 +390,22 @@ export const experimentItemSchema = z.strictObject({
       ),
     }),
     [{ reason: "reason", numbers: ["merges", "proofs", "proof_changes", "unknown"] }]
-  ),
-  /** Each reason names why its number is null, and is null when the number is known. */
+  ).superRefine((delivered, ctx) => {
+    // A day's counts have no reason of their own: `reason` names why any of them is not known.
+    const unknownDay = delivered.days.findIndex(
+      (day) => day.merges === null || day.proofs === null || day.proof_changes === null
+    );
+    if (unknownDay !== -1 && delivered.reason === null)
+      ctx.addIssue({
+        code: "custom",
+        path: ["reason"],
+        message: `reason must give the reason for the null counts of days[${unknownDay}]`,
+      });
+  }),
+  /**
+   * Each reason names why its number is null, and is null when the number is known. Each number is
+   * null when `proofs` is not known or is 0, and when its total is not known (checked on the item).
+   */
   per_proof: withReasons(
     z.strictObject({
       work_ms: milliseconds.nullable(),
@@ -323,32 +418,30 @@ export const experimentItemSchema = z.strictObject({
       { reason: "work_ms_reason", numbers: ["work_ms"], exactly: true },
       { reason: "usd_reason", numbers: ["usd"], exactly: true },
     ]
-  ),
-  grades: withReasons(
-    z.strictObject({
-      repositories: z.array(
-        z.strictObject({
-          repo: name,
-          before: gradeSchema.nullable(),
-          grades: z.array(gradeSchema),
-          added: z
-            .strictObject({
-              functions: z.int().nullable(),
-              points: z.int().nullable(),
-              from: timestampSchema,
-              through: timestampSchema,
-              covers_window: z.boolean(),
-            })
-            .nullable(),
-        })
-      ),
-      functions_added: z.int().nullable(),
-      points_added: z.int().nullable(),
-      covers_window: z.boolean(),
-      reason,
+  ).superRefine((perProof, ctx) => {
+    if (perProof.proofs !== null && perProof.proofs > 0) return;
+    for (const number of ["work_ms", "usd"] as const)
+      if (perProof[number] !== null)
+        ctx.addIssue({
+          code: "custom",
+          path: [number],
+          message: `${number} is null while proofs is ${perProof.proofs === null ? "not known" : "0"}`,
+        });
+  }),
+  /** From the experiment's scoped grade read; `measures` has one item for each measure. */
+  grades: z.strictObject({
+    measures: z.array(gradeMeasureSchema).superRefine((measures, ctx) => {
+      const names = measures.map(({ measure }) => measure);
+      for (const [index, measure] of names.entries())
+        if (names.indexOf(measure) !== index)
+          ctx.addIssue({
+            code: "custom",
+            path: [index, "measure"],
+            message: `the measure ${measure} has one item`,
+          });
     }),
-    [{ reason: "reason", numbers: ["functions_added", "points_added"] }]
-  ),
+    reason,
+  }),
   /**
    * The experiment's own MLflow record (plan T2b); unknown is `readings: []` with a reason. Null
    * where the server has no MLflow access configured, with the reason in `sources.record`.
@@ -368,21 +461,40 @@ export const experimentItemSchema = z.strictObject({
   sources: sourcesSchema,
   notes: z.array(name),
 });
-export type ExperimentItem = z.infer<typeof experimentItemSchema>;
+
+/**
+ * `GET /projects/{key}/activity/experiments/{label}` and `GET /activity/experiments/{id}`.
+ * `sessions` is present with `include=sessions` only.
+ */
+export const experimentItemSchema = itemMembers
+  .superRefine((item, ctx) => {
+    const refuse = (path: (string | number)[], message: string) =>
+      ctx.addIssue({ code: "custom", path, message });
+    // A failed read of the sessions gives no roles.
+    if (item.total.sessions === null && item.roles.length > 0)
+      refuse(["roles"], "roles is empty while total.sessions is not known");
+    if (item.total.parts.work === null && item.per_proof.work_ms !== null)
+      refuse(["per_proof", "work_ms"], "per_proof.work_ms is null while total.parts.work is");
+    if (item.cost.usd === null && item.per_proof.usd !== null)
+      refuse(["per_proof", "usd"], "per_proof.usd is null while cost.usd is");
+  })
+  .meta({ description: rulesBeyondJsonSchema });
 
 /** `GET /projects/{key}/activity/experiments`: the project's labels with sessions in the window. */
 export const experimentCollectionSchema = listSchema(
   withReasons(
     z.strictObject({
       label: name,
-      experiment: experimentIdSchema,
+      /** Null where the label names no experiment. */
+      experiment: experimentIdSchema.nullable(),
       sessions: count.nullable(),
       sessions_unknown: reason,
     }),
     [{ reason: "sessions_unknown", numbers: ["sessions"] }]
   )
-).safeExtend({ window: windowSchema });
-export type ExperimentCollection = z.infer<typeof experimentCollectionSchema>;
+)
+  .safeExtend({ window: windowSchema })
+  .meta({ description: rulesBeyondJsonSchema });
 
 const periodSchema = withReasons(
   z.strictObject({
@@ -422,8 +534,7 @@ const measureValues = {
   spread: z.number().nullable(),
 };
 
-/** `GET /activity/experiment-comparison`; T3 owns the method that computes it. */
-export const experimentComparisonSchema = z.strictObject({
+const comparisonMembers = z.strictObject({
   method: z.strictObject({ periods: count, smallest_proofs: count, rule: name }),
   form: z.enum(["before_after", "two_selections"]),
   change_at: timestampSchema.nullable(),
@@ -460,4 +571,8 @@ export const experimentComparisonSchema = z.strictObject({
     ])
   ),
 });
-export type ExperimentComparison = z.infer<typeof experimentComparisonSchema>;
+
+/** `GET /activity/experiment-comparison`; T3 owns the method that computes it. */
+export const experimentComparisonSchema = comparisonMembers.meta({
+  description: rulesBeyondJsonSchema,
+});

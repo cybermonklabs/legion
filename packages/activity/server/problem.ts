@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { errorSchema } from "../shared/contract";
 import type { RouteResult } from "./http";
+import { normalizedPath } from "./route-match";
 
 /**
  * Every code that a refusal under `/api/v2` carries, with its status (INFRA-2946 R7). One condition
@@ -91,10 +92,18 @@ export class ProblemError extends Error {
   }
 }
 
-/** Whether a request path is `/api/v2` or under it, where every refusal is a problem. */
+/**
+ * Whether a request path (`normalizedPath`) is `/api/v2` or under it, where every refusal is a
+ * problem.
+ */
 export function isV2Path(path: string): boolean {
-  return path === "/api/v2" || path.startsWith("/api/v2/");
+  const normal = normalizedPath(path);
+  return normal === "/api/v2" || normal.startsWith("/api/v2/");
 }
+
+// The API design gives each 503 under `/api/v2` a `Retry-After`; a cause that names no wait gets
+// this one.
+const defaultRetrySeconds = 1;
 
 /**
  * The one writer of a refusal under `/api/v2`: an RFC 9457 problem that keeps `code` and `error`,
@@ -107,12 +116,13 @@ export function problemResult(
 ): RouteResult {
   const status = problemStatus[code];
   const body = { type: "about:blank", title: reasonPhrases[status], status, detail, code };
+  const retryAfter = retryAfterSeconds ?? (status === 503 ? defaultRetrySeconds : undefined);
   return {
     status,
     body: JSON.stringify({ ...body, error: detail, ...members }),
     headers: {
       "Content-Type": problemContentType,
-      ...(retryAfterSeconds !== undefined && { "Retry-After": String(retryAfterSeconds) }),
+      ...(retryAfter !== undefined && { "Retry-After": String(retryAfter) }),
     },
   };
 }

@@ -11,7 +11,6 @@ import {
   workerStoppedResult,
 } from "./http";
 import { ProblemError } from "./problem";
-import { v2DocumentPath } from "./v2-openapi";
 import { enumList, hourWindow, listPage, text } from "./v2-query";
 
 const caller = { "Tailscale-User-Login": "operator@example.com" };
@@ -61,12 +60,16 @@ const probe = defineV2Route({
 const faults = defineV2Route({
   path: "/api/v2/faults/{kind}",
   query: {},
-  problems: ["MODEL_BUILDING", "STALE_GENERATION"],
+  problems: ["MODEL_BUILDING", "MODEL_UNAVAILABLE", "STALE_GENERATION"],
   schema: z.literal("ok"),
   handle({ params }) {
     switch (params.kind) {
       case "building":
         throw new HttpError(503, "model_building", "The first data set is building.", 10);
+      case "unavailable":
+        throw new HttpError(503, "model_unavailable", "The first build failed.");
+      case "busy":
+        throw new ProblemError("BUSY", "Too many reads wait.");
       case "stale":
         throw new HttpError(409, "stale_generation", "The data changed after this generation.");
       case "window":
@@ -246,6 +249,11 @@ test.each([
     { include: "roles" },
     'include takes sessions; "roles" is none of them',
   ],
+  [
+    "include with an empty member",
+    { include: "sessions," },
+    'include takes sessions; "" is none of them',
+  ],
   ["experiment given twice", { experiment: ["a", "b"] }, repeated("experiment")],
 ])(
   "a v2 route refuses %s with INVALID_QUERY, and answers without the fault",
@@ -290,6 +298,7 @@ test.each([
 test.each([
   ["a ; between pairs", "limit=10;offset=0"],
   ["a % that starts no escape", "x%zz=1"],
+  ["a % with one hex digit", "x%2z=1"],
 ])("a v2 route refuses a query with %s, which Dispatch cannot read either", async (_, raw) => {
   const search = new URLSearchParams(window);
   const response = await handle(
@@ -299,6 +308,21 @@ test.each([
     status: 400,
     body: { code: "INVALID_QUERY", detail: expect.stringContaining("%25") },
   });
+});
+
+test("a v2 route refuses a query of more than 10,000 pairs, as Go's query parser does", async () => {
+  // The window's two pairs and 9,998 empty ones, which carry no key, so only their count can
+  // refuse the query.
+  const most = `http://localhost${probePath}?${new URLSearchParams(window)}${"&".repeat(9_998)}`;
+  expect((await handle(new Request(most, { headers: caller }))).status).toBe(200);
+  expect(await answer(await handle(new Request(`${most}&`, { headers: caller })))).toMatchObject(
+    problem(
+      400,
+      "Bad Request",
+      "INVALID_QUERY",
+      "the query cannot be read: it has more than 10000 pairs"
+    )
+  );
 });
 
 test("a list page refuses bounds it cannot serve when its route is declared", () => {
@@ -336,6 +360,28 @@ test.each([
 );
 
 test.each([
+  ["unavailable", "MODEL_UNAVAILABLE", "The first build failed."],
+  ["busy", "BUSY", "Too many reads wait."],
+])(
+  "a v2 route's 503 %p carries Retry-After when its cause names no wait",
+  async (kind, code, detail) => {
+    expect(await answer(await handle(request(`/api/v2/faults/${kind}`)))).toMatchObject({
+      ...problem(503, "Service Unavailable", code, detail),
+      retryAfter: "1",
+    });
+  }
+);
+
+test("the v2 document says that each 503 carries Retry-After", async () => {
+  const document = await v2Document(handle);
+  const responses = document.paths["/api/v2/faults/{kind}"]?.get?.responses as Record<
+    string,
+    { headers?: Record<string, { required?: boolean }> }
+  >;
+  expect(responses["503"]?.headers?.["Retry-After"]?.required).toBe(true);
+});
+
+test.each([
   ["window", "a refusal code with no v2 code"],
   ["undeclared", "a v2 code its row does not declare"],
   ["crash", "an error"],
@@ -361,12 +407,27 @@ test.each([
   ["/api/v2/nothing", "GET"],
   ["/api/v2", "GET"],
   ["/api/v2/", "GET"],
+  ["/api/%76%32/nothing", "GET"],
   [probePath, "POST"],
 ])("a v2 path that no route serves (%s, %s) answers NO_ROUTE", async (path, method) => {
   const response = await handle(request(path, {}, { method }));
   expect(await answer(response)).toMatchObject(
     problem(404, "Not Found", "NO_ROUTE", `No route serves ${method} ${path}.`)
   );
+});
+
+test("a path with escaped unreserved characters is the same path, as Go's mux reads it", async () => {
+  const escaped = "/api/%76%32/projects/ACME/probe%73/experiment%3Aexp-a";
+  expect(await answer(await handle(request(escaped, window)))).toMatchObject({
+    status: 200,
+    body: { key: "ACME", label: "experiment:exp-a" },
+  });
+  expect((await handle(request("/api/v2/open%61pi"))).status).toBe(200);
+  expect(await answer(await handle(request(escaped, { ...window, bogus: "1" })))).toMatchObject({
+    status: 400,
+    type: "application/problem+json",
+    body: { code: "QUERY_KEY_UNKNOWN", key: "bogus" },
+  });
 });
 
 test("an old path that no route serves keeps the old refusal", async () => {
@@ -493,10 +554,13 @@ test.each([
   ],
   [
     "a stopping service",
-    errorResult(503, "stopping", "The activity service is stopping."),
+    {
+      ...errorResult(503, "stopping", "The activity service is stopping."),
+      headers: { "Retry-After": "1" },
+    },
     "STOPPING",
     "The activity service is stopping.",
-    null,
+    "1",
   ],
 ])(
   "the read pool's answer for %s is a problem on a v2 path and the old refusal on an old path",
@@ -557,7 +621,10 @@ test("GET /api/v2/openapi lists a v2 route's path parameters and the query keys 
     required: false,
     schema: { type: "integer", minimum: 1, maximum: 200, default: 50 },
   });
-  expect(at("offset")).toMatchObject({ required: false, schema: { minimum: 0, default: 0 } });
+  expect(at("offset")).toMatchObject({
+    required: false,
+    schema: { type: "integer", minimum: 0, maximum: 9_007_199_254_740_991, default: 0 },
+  });
   expect(at("include")).toMatchObject({ schema: { items: { enum: ["sessions"] } } });
 });
 
@@ -571,6 +638,7 @@ test("the v2 document lists each code a v2 route answers at its status, and no c
   for (const sent of [
     request(probePath, { ...window, x: "1" }),
     request(probePath, { ...window, limit: "0" }),
+    request(probePath, { ...window, offset: "-1" }),
     request(probePath, { from: window.from }),
     request(missingProject, window),
     anonymous,
@@ -579,7 +647,7 @@ test("the v2 document lists each code a v2 route answers at its status, and no c
     expect(probeCodes?.[body.code]).toBe(status);
   }
   const faultCodes = document.paths["/api/v2/faults/{kind}"]?.get?.["x-refusal-codes"];
-  for (const kind of ["building", "stale", "crash"]) {
+  for (const kind of ["building", "unavailable", "busy", "stale", "crash"]) {
     const { status, body } = await answer(await handle(request(`/api/v2/faults/${kind}`)));
     expect(faultCodes?.[body.code]).toBe(status);
   }
@@ -622,17 +690,18 @@ test("the v2 document lists only v2 routes, and /api/openapi.json only the old o
   const old = Object.keys((await (await both(request("/api/openapi.json"))).json()).paths);
   expect(v2).toContain(probe.path);
   expect(old).toContain(oldProbe.path);
+  expect(old).toContain("/api/preview");
   expect(v2.every((path) => path.startsWith("/api/v2/"))).toBe(true);
   expect(old.some((path) => path.startsWith("/api/v2"))).toBe(false);
 });
 
 test("the v2 document is a route row: it lists itself and refuses a query key it does not read", async () => {
   const document = await v2Document(handle);
-  expect(document.paths[v2DocumentPath]?.get?.["x-refusal-codes"]).toMatchObject({
+  expect(document.paths["/api/v2/openapi"]?.get?.["x-refusal-codes"]).toMatchObject({
     QUERY_KEY_UNKNOWN: 400,
   });
   for (const key of ["bogus", "session"])
-    expect(await answer(await handle(request(v2DocumentPath, { [key]: "1" })))).toMatchObject(
+    expect(await answer(await handle(request("/api/v2/openapi", { [key]: "1" })))).toMatchObject(
       problem(
         400,
         "Bad Request",

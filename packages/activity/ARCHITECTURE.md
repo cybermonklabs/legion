@@ -21,7 +21,7 @@ So a slow read leaves another read free to run only when `ACTIVITY_READ_WORKERS`
 The store lane has `max(1, ACTIVITY_READ_WORKERS - 1)` workers for routes that wait on the transcript store (`readsStore`, such as the transcript page); each holds up to eight such reads, because a store read leaves its worker's event loop free, and keeps no activity points.
 So a slow store never takes a worker from reads of the read model, and two transcript pages do not wait for each other.
 At the deadline the request ends; if the worker has not stopped 100 ms later, the service kills it, which also stops its SQLite statement and its other reads; in the model lane the idle spare takes the next request, and in the store lane, which has no spare, the next store read waits for the new worker.
-A request past its deadline never answers 504: it answers 503 `busy` with `Retry-After: 2`, for every route, pooled or in the main process.
+A request past its deadline never answers 504: it answers 503 `busy` (the problem code `BUSY` under `/api/v2`) with `Retry-After: 2`, for every route, pooled or in the main process.
 A worker that stops while it holds a request answers it with 503 and `Retry-After`, and the service starts another worker; the browser tries `unavailable` and `busy` reads again at most three times, and `warming` and `model_building` reads until they end.
 A worker that stops before it loads the read model starts again after 1 s, and the wait doubles to at most 30 s; each lane counts its own failed starts.
 The service serves once one model-lane worker has loaded the read model (a store-lane worker alone cannot read it), but `/healthz` answers 503 `warming` until every model-lane worker and one store-lane worker have loaded, so a pod first takes traffic only with its spare ready.
@@ -216,7 +216,7 @@ A session's inspector starts reading the first transcript page when it opens, an
    It declares each query key in `query`, with the decoders in `server/v2-query.ts`; the service refuses any other key with 400 `QUERY_KEY_UNKNOWN`.
    Its handler gets the decoded `query` and the path's `{name}` segments as `params`, and no selection, URL or request.
    It lists in `problems` each code its handler may refuse with, as a `ProblemError`; a refusal under any other code answers 500 `INTERNAL`.
-   Every refusal under `/api/v2` is an RFC 9457 problem (`server/problem.ts`), and `GET /api/v2/openapi` documents each v2 route with its codes.
+   Every refusal under `/api/v2` is an RFC 9457 problem (`server/problem.ts`), each 503 with `Retry-After`, and `GET /api/v2/openapi` documents each v2 route with its codes.
 
 2. Export a default `SurfaceDescriptor` from `web/src/surfaces/<name>/index.tsx`.
    The browser build discovers these entries with a Vite glob.

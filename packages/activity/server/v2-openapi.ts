@@ -1,6 +1,12 @@
 import { z } from "zod";
-import type { PreparedV2Route, RouteOperation } from "./http";
-import { problemContentType, problemSchema, problemStatus, reasonPhrases } from "./problem";
+import type { RouteOperation } from "./http";
+import {
+  type ProblemCode,
+  problemContentType,
+  problemSchema,
+  problemStatus,
+  reasonPhrases,
+} from "./problem";
 import { pathParameters } from "./route-match";
 
 /** Where each server serves its `/api/v2` document (API design, "The experiment routes"). */
@@ -9,27 +15,35 @@ export const v2DocumentPath = "/api/v2/openapi";
 const problemReference = { $ref: "#/components/schemas/Problem" };
 
 /**
- * A v2 route's operation: its path parameters, the query keys its decoder reads with their bounds,
- * its 200 schema, and each code it answers at its status (`x-refusal-codes`, as Dispatch's v2
- * document lists them), so the document says what the server answers (INFRA-2946 R6).
+ * A v2 route's operation: its path parameters, the query parameters its decoder reads with their
+ * bounds, its 200 schema, and each code it answers at its status (`x-refusal-codes`, as Dispatch's
+ * v2 document lists them), so the document says what the server answers (INFRA-2946 R6).
  */
-export function v2Operation({ route, query, codes }: PreparedV2Route): RouteOperation {
-  const method = route.method ?? "GET";
+export function v2Operation(route: {
+  method: "GET";
+  path: string;
+  summary?: string;
+  readsStore?: true;
+  schema: z.ZodType;
+  parameters: readonly object[];
+  codes: readonly ProblemCode[];
+}): RouteOperation {
+  const { method, path, codes } = route;
   const statuses = [...new Set(codes.map((code) => problemStatus[code]))].sort();
   return {
     method,
-    path: route.path,
+    path,
     ...(route.readsStore && { readsStore: true }),
     operation: {
       ...(route.summary && { summary: route.summary }),
       parameters: [
-        ...pathParameters(method, route.path).map((name) => ({
+        ...pathParameters(method, path).map((name) => ({
           name,
           in: "path",
           required: true,
           schema: { type: "string" },
         })),
-        ...query.parameters,
+        ...route.parameters,
       ],
       responses: {
         200: {
@@ -50,7 +64,8 @@ export function v2Operation({ route, query, codes }: PreparedV2Route): RouteOper
               ...(status === 503 && {
                 headers: {
                   "Retry-After": {
-                    description: "Seconds to wait before the next try, where a later try can help",
+                    description: "Seconds to wait before the next try",
+                    required: true,
                     schema: { type: "integer", minimum: 0 },
                   },
                 },

@@ -1,6 +1,6 @@
 /** A route row as a table finds it: a method and a path whose `{name}` segments are parameters. */
-export type RouteEntry<T> = { method: string; path: string; value: T };
-export type RouteMatch<T> = { value: T; params: Readonly<Record<string, string>> };
+type RouteEntry<T> = { method: string; path: string; value: T };
+type RouteMatch<T> = { value: T; params: Readonly<Record<string, string>> };
 
 type Segment = { literal: string } | { parameter: string };
 type Template<T> = { method: string; segments: readonly Segment[]; value: T };
@@ -16,7 +16,8 @@ function segmentsOf(method: string, path: string): Segment[] {
         throw new Error(`Invalid or duplicate activity route: ${method} ${path}`);
       return { literal: segment };
     }
-    // The values are written into a plain object, where a name such as `__proto__` is no member.
+    // The values are written into a plain object, where `__proto__` is no member and each other
+    // name of `Object.prototype` would hide a method the object inherits.
     if (names.has(name) || name in Object.prototype)
       throw new Error(`Invalid or duplicate activity route: ${method} ${path}`);
     names.add(name);
@@ -59,6 +60,20 @@ function bySpecificity<T>(left: Template<T>, right: Template<T>): number {
   return 0;
 }
 
+const unreserved = /^[A-Za-z0-9._~-]$/;
+
+/**
+ * A request path with each percent-encoded unreserved character decoded: RFC 3986 (6.2.2.2) makes
+ * the two forms one path, and Go's ServeMux, which serves Dispatch's routes, matches the decoded
+ * form, so `/api/%76%32/x` is `/api/v2/x`. Other escapes, such as `%2F` and `%3A`, stay as sent.
+ */
+export function normalizedPath(path: string): string {
+  return path.replace(/%[0-9A-Fa-f]{2}/g, (encoded) => {
+    const character = String.fromCharCode(Number.parseInt(encoded.slice(1), 16));
+    return unreserved.test(character) ? character : encoded;
+  });
+}
+
 function decodeSegment(segment: string): string | undefined {
   try {
     return decodeURIComponent(segment);
@@ -68,10 +83,10 @@ function decodeSegment(segment: string): string | undefined {
 }
 
 /**
- * The one lookup from a request's method and path to its route row. A literal path wins over a
- * template; among templates, a literal segment wins over a parameter where they first differ. A
- * parameter takes one non-empty segment, percent-decoded; a segment that does not decode matches
- * no parameter. Throws on two rows at one address (`routeAddress`).
+ * The one lookup from a request's method and path (`normalizedPath`) to its route row. A literal
+ * path wins over a template; among templates, a literal segment wins over a parameter where they
+ * first differ. A parameter takes one non-empty segment, percent-decoded; a segment that does not
+ * decode matches no parameter. Throws on two rows at one address (`routeAddress`).
  */
 export function routeTable<T>(
   entries: Iterable<RouteEntry<T>>
@@ -89,7 +104,8 @@ export function routeTable<T>(
     else templates.push({ method, segments, value });
   }
   templates.sort(bySpecificity);
-  return (method, path) => {
+  return (method, sent) => {
+    const path = normalizedPath(sent);
     const literal = literals.get(`${method} ${path}`);
     if (literal !== undefined) return { value: literal, params: {} };
     const given = path.split("/");
