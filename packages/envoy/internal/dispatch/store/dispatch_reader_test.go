@@ -15,6 +15,7 @@ const (
 	readerGrantVersion              = 20261224052013
 	readerGrantFile                 = "20261224052013_dispatch_reader_columns.up.sql"
 	readerTaskRunStartsGrantVersion = 20261226015608
+	readerRunReportsGrantVersion    = 20261227104800
 )
 
 var dispatchReaderNeverRead = []string{
@@ -218,9 +219,9 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
 	for _, history := range []struct {
 		name string
-		open func(*testing.T) *Store
+		open func(*testing.T) (st *Store, takenBack []string)
 	}{
-		{name: "fresh version order", open: func(t *testing.T) *Store {
+		{name: "fresh version order", open: func(t *testing.T) (*Store, []string) {
 			before := migrationBefore(t, readerGrantVersion)
 			st := openMigratedTestStore(t, before)
 			applyAbove(t, st, migratedTemplates.migrations(t), before, migrationBefore(t, readerTaskRunStartsGrantVersion))
@@ -259,20 +260,26 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := st.Migrate(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			return st
+			return st, nil
 		}},
-		{name: "deployed cutover late", open: func(t *testing.T) *Store {
+		{name: "deployed cutover late", open: func(t *testing.T) (*Store, []string) {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
+			if _, err := st.Pool.Exec(t.Context(), `
+				do $$ begin
+				  if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin; end if;
+				exception when duplicate_object or unique_violation then null; end $$`); err != nil {
+				t.Fatal(err)
+			}
 			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
-				switch version {
-				case 20261224090108, 20261224115352, 20261224142603, 20261224144057, 20261224163837, 20261224210442,
-					20261225110123, 20261225111033, 20261225113000, 20261225134546, 20261225135946:
-					return true
-				default:
-					return false
-				}
+				return version > readerGrantVersion && version != readerTaskRunStartsGrantVersion && version != readerRunReportsGrantVersion
 			}); err != nil {
 				t.Fatal(err)
+			}
+			var takenBack []string
+			for name, readable := range readColumnCensus(t, st.Pool) {
+				if readable {
+					takenBack = append(takenBack, name)
+				}
 			}
 			if err := st.MigrateThrough(t.Context(), readerGrantVersion); err != nil {
 				t.Fatal(err)
@@ -291,14 +298,23 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := st.Migrate(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			return st
+			return st, takenBack
 		}},
 	} {
 		t.Run(history.name, func(t *testing.T) {
-			tx := readerTx(t, history.open(t))
+			st, takenBack := history.open(t)
+			tx := readerTx(t, st)
 			columns := readColumnCensus(t, tx)
-			if unread := unreadColumns(columns); len(unread) > 0 {
-				t.Errorf("reader cannot read %v on the newest schema", unread)
+			unread := unreadColumns(columns)
+			for _, name := range unread {
+				if !slices.Contains(takenBack, name) {
+					t.Errorf("reader cannot read %s on the newest schema", name)
+				}
+			}
+			withUngranted := func(column string) []string {
+				want := append(slices.Clone(unread), column)
+				slices.Sort(want)
+				return want
 			}
 			if got := readableCredentials(columns); len(got) > 0 {
 				t.Errorf("reader can read credentials %v", got)
@@ -326,8 +342,9 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				}
 				defer func() { _ = child.Rollback(context.WithoutCancel(t.Context())) }()
 				readerSQL(t, child, "revoke select (task_run_starts) on artifact_version_forms from dispatch_reader")
-				if unread := unreadColumns(readColumnCensus(t, child)); !slices.Equal(unread, []string{"artifact_version_forms.task_run_starts"}) {
-					t.Errorf("control: with task_run_starts ungranted the census finds %v, want artifact_version_forms.task_run_starts alone", unread)
+				want := withUngranted("artifact_version_forms.task_run_starts")
+				if got := unreadColumns(readColumnCensus(t, child)); !slices.Equal(got, want) {
+					t.Errorf("control: with task_run_starts ungranted the census finds %v, want %v", got, want)
 				}
 				if err := readAs(t, child, role, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 					t.Errorf("control: %s as a member of dispatch_reader: %v, want permission denied", query, err)
@@ -342,9 +359,9 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 					}
 					defer func() { _ = child.Rollback(context.WithoutCancel(t.Context())) }()
 					readerSQL(t, child, "revoke select ("+column+") on public.pull_request_heads from dispatch_reader")
-					wantUnread := []string{"pull_request_heads." + column}
-					if unread := unreadColumns(readColumnCensus(t, child)); !slices.Equal(unread, wantUnread) {
-						t.Errorf("control: with %s ungranted the census finds %v, want %v", column, unread, wantUnread)
+					want := withUngranted("pull_request_heads." + column)
+					if got := unreadColumns(readColumnCensus(t, child)); !slices.Equal(got, want) {
+						t.Errorf("control: with %s ungranted the census finds %v, want %v", column, got, want)
 					}
 					query := "select " + column + " from public.pull_request_heads limit 1"
 					if err := readAs(t, child, role, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {

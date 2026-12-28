@@ -32,875 +32,10 @@ alter default privileges revoke all on types from dispatch_reader;
 alter default privileges revoke all on schemas from dispatch_reader;
 grant usage on schema public to dispatch_reader;
 
-grant select (scrubbed_at) on access_events_scrubbed to dispatch_reader;
-grant select (group_name, person) on access_group_members to dispatch_reader;
-grant select (name, owner, created_at) on access_groups to dispatch_reader;
-grant select (id, owner, name, prefix, scopes, created_at, last_used_at, revoked_at, expires_at) on
-  agent_read_tokens to dispatch_reader;
-grant select (id, owner, name, prefix, created_at, last_used_at, revoked_at, scopes, projects,
-  expires_at) on agent_tokens to dispatch_reader;
-grant select (login, ask_id, answer_event_id, answer_at, agreed_at, token_id, session) on
-  answer_agreements to dispatch_reader;
-grant select (delivery_id, effect, applied_at) on applied_deliveries to dispatch_reader;
-grant select (id, project_key, commit, imported_at, files) on architecture_snapshots to
-  dispatch_reader;
-grant select (project_key, repo, branch, enabled, installation_id, created_by, created_at,
-  last_sync_at, last_commit, last_error, last_tree_sha, id, succeeded_at) on architecture_sources to
-  dispatch_reader;
-grant select (artifact_id, deleted_at, deleted_by, delete_count) on artifact_deletions to
-  dispatch_reader;
-grant select (artifact_id, retired_at, last_retired_at, updates_through, versions_through) on
-  artifact_retirements to dispatch_reader;
-grant select (id, artifact_id, version, state, actor, reason, ask_id, created_at, event_seq, kind,
-  content_sha256, content_sha256_source, carries_version, parent_issue_key) on artifact_reviews to
-  dispatch_reader;
-grant select (artifact_id, version_count) on artifact_version_counts to dispatch_reader;
-grant select (version_id, text_form, delta_base, delta, text_sha256, text_length, schema_version) on
-  artifact_version_forms to dispatch_reader;
-grant select (id, artifact_id, number, markdown, content, mime, size, sha256, authors, named,
-  summary, created_at, search, doc_update_version, head_version, doc_update_row, document_token,
-  renderer_version, renamed_by_delete, accepted_from) on artifact_versions to dispatch_reader;
-grant select (id, issue_key, slug, name, kind, is_primary, created_by, created_at, project_key,
-  ref_key, last_seq, session_id, role) on artifacts to dispatch_reader;
-grant select (ask_id, block_id, from_node, to_kind, to_id, kind, created_at, source_seq) on
-  ask_block_refs to dispatch_reader;
-grant select (ask_id, revision, next_block, body_sha256, owed_at, windows_owed_at) on
-  ask_block_state to dispatch_reader;
-grant select (ask_id, block_id, revision, text) on ask_block_texts to dispatch_reader;
-grant select (ask_id, block_id, node_id, "position", type, text_sha256, excerpt, created_at,
-  made_at, made_by, changed_revision, changed_at, removed_at) on ask_blocks to dispatch_reader;
-grant select (ask_id, session_id, since, node_kind, node_address) on ask_followers to
-  dispatch_reader;
-grant select (ask_id, run, state, asked_by, original, question_message, reason, calls, started_at,
-  finished_at, first_text_at, refined_at, draft, heartbeat_at, instructions) on ask_rewrites to
-  dispatch_reader;
-grant select (id, issue_key, author, question, options, multiple, urgency, anchor, state, answer,
-  created_at, resolution, artifact_id, edited_at, kind, approval, block_id, block_artifact_id,
-  search, handed_back_reply_id, written_version, asked_of, asked_of_by, asked_of_at, node_kind,
-  node_address) on asks to dispatch_reader;
-grant select (id, epoch) on backlink_count_epochs to dispatch_reader;
-grant select (target_kind, target_id, definition, storage, count, keys, deltas, counted_at) on
-  backlink_counts to dispatch_reader;
-grant select (id, target_kind, target_id) on backlink_marks to dispatch_reader;
-grant select (id, kind, key) on backlink_pending to dispatch_reader;
-grant select (kind, id, enqueued_at) on block_grammar_owed to dispatch_reader;
-grant select (build_commit, event_id, object_nodes_owed_at, another_build_seen, marking_rule,
-  event_at) on block_index_event_cursors to dispatch_reader;
-grant select (artifact_id, block_id, from_node, to_kind, to_id, kind, created_at, created_version,
-  source_seq, to_types, node_kind, node_address) on block_refs to dispatch_reader;
-grant select (repo, branch, sha, on_branch, checked_at) on branch_commits to dispatch_reader;
-grant select (id, author, body, delivery, created_at) on broadcasts to dispatch_reader;
-grant select (email, issuer, subject, holder_subject, generation, recorded_at, tried_at, done_at) on
-  broker_revocations to dispatch_reader;
-grant select (email, issuer, subject, run, signin_epoch, bound_at) on browser_principals to
-  dispatch_reader;
-grant select (result_id, reason, session, actor, created_at, event_seq) on check_result_retractions
-  to dispatch_reader;
-grant select (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
-  check_sha256, role, surface, run, observed, commit_sha, negative_control, failed, skipped,
-  excluded, verdict, screenshots, session, actor, created_at, event_seq, commit_repo, check_subject,
-  check_program, carried_from, ci_absent, ci_superseded, ci_superseding_run_id) on check_results to
-  dispatch_reader;
-grant select (id, installation, attempted_at, repo, head_sha, check_name, unresolved, creates_run,
-  received_run_id, observe_after, success_held_until) on check_run_post_attempts to dispatch_reader;
-grant select (repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256,
-  decision_revision, app_id, posted_at, confirmed) on check_run_verdicts to dispatch_reader;
-grant select (issue_key, serial, verification_serial, basis_owed, parent_verification_owed) on
-  check_state_serials to dispatch_reader;
-grant select (issue_key, repo, head_sha, check_artifact_id, checks, pull_requests, event_seq,
-  verification_serial) on check_state_sets to dispatch_reader;
-grant select (issue_key, repo, head_sha, check_block_id, check_artifact_id, check_version, state,
-  reason, roles, ci_case, event_seq) on check_states to dispatch_reader;
-grant select (id, issue_key, due_at, failures) on check_states_owed to dispatch_reader;
-grant select (repo, map_id, commit_sha, read_seq, updated_at) on ci_check_map_heads to
-  dispatch_reader;
-grant select (id, repo, commit_sha, blob_sha, app_id, apps, status_creator_login, status_creator_id,
-  imported_at, entries, workflows) on ci_check_maps to dispatch_reader;
-grant select (check_run_id, repository_id, repo, head_sha, name, app_id, app_slug, check_suite_id,
-  status, conclusion, started_at, completed_at, html_url, output_title, output_summary, unresolved,
-  unresolved_at, body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at,
-  last_message_at, read_at, read_status, read_phase, read_boundary, read_boundary_epoch,
-  read_boundary_at, stream_seq, stream_epoch, delivery, listed_attempt, stub,
-  check_suite_created_at) on ci_check_runs to dispatch_reader;
-grant select (check_suite_id, repository_id, repo, head_sha, app_id, app_slug, status, conclusion,
-  head_branch, latest_check_runs_count, lists_pull_request, updated_at, completed_attempt,
-  body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at, last_message_at,
-  read_at, read_status, read_phase, stream_seq, stream_epoch, delivery, stub, ok_read_at,
-  created_at) on ci_check_suites to dispatch_reader;
-grant select (repo, repository_id, head_sha, context, status_id, state, created_at, target_url,
-  description, body_omitted, read_at, read_status, read_phase, first_stored_at, last_delivery_at,
-  last_message_at, stream_seq, stream_epoch, delivery) on ci_commit_statuses to dispatch_reader;
-grant select (id, stream_epoch, first_seq, last_seq, gap_from, gap_to, detected_at, closed_at,
-  counted_at, operator_purge) on ci_event_gaps to dispatch_reader;
-grant select (delivery_id, effect, held_at) on ci_event_held to dispatch_reader;
-grant select (stream_epoch, stream_seq, kind, subject, delivery, reason, error, payload,
-  published_at, parked_at, not_before, attempts) on ci_event_parked to dispatch_reader;
-grant select (durable, worker, last_applied_seq, last_applied_published_at, last_commit_at,
-  oldest_open_published_at, fetched_published_at, fetched_seq, stream_epoch, consumer_created,
-  behind_since, receipt_coverage_alarmed) on ci_event_positions to dispatch_reader;
-grant select (kind, version, applied_at) on ci_event_projections to dispatch_reader;
-grant select (repo, head_sha, generation) on ci_head_evidence to dispatch_reader;
-grant select (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery,
-  backfill_completed_at, serving, control) on ci_lane_controls to dispatch_reader;
-grant select (generation, repo, head_sha, covered_at, covered_delivery) on ci_lane_covers to
-  dispatch_reader;
-grant select (generation, repo, head_sha, held_at, cause_kind, cause_delivery) on ci_lane_head_holds
-  to dispatch_reader;
-grant select (serving) on ci_lane_serving to dispatch_reader;
-grant select (stream_epoch, through_seq, after_raw, after_receipt, after_guid) on
-  ci_loss_interior_scan to dispatch_reader;
-grant select (id, stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at,
-  checked_at, phase, after_raw, after_receipt, after_guid, unknown_reason, receipt_covered_at,
-  receipt_covered_epoch) on ci_loss_recovery to dispatch_reader;
-grant select (repo, head_sha, check_key, name, check_run_id, status, conclusion, url, app_id,
-  observed_at, pull_request, source, written_at) on ci_merged_head_runs to dispatch_reader;
-grant select (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
-  stream_epoch, raw_seq, received_at, claimed_through, answered_through, receipt_seq,
-  recovery_checked, raw_stream) on ci_receipt_debts to dispatch_reader;
-grant select (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
-  stream_epoch, raw_seq, received_at, claimed_through, answered_through, receipt_seq,
-  recovery_checked, raw_stream) on ci_receipt_uncovered to dispatch_reader;
-grant select (id, instance, started_at, ended_at, outcome, graphql_queries, graphql_points,
-  rest_requests, rest_not_modified, heads_over_rest, records, heads, heads_known, cursor_repository,
-  cursor_from, cursor_number, cursor_rest, cursor_counted) on ci_reconcile_passes to
-  dispatch_reader;
-grant select (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin,
-  head_last_delivery_at, read_at, read_status, can_hold, gave_up_at, requests) on ci_repair_needs to
-  dispatch_reader;
-grant select (job_id, repo, head_sha, run_id, run_attempt, status, conclusion, started_at,
-  completed_at, first_stored_at, first_delivery_at, last_delivery_at, last_message_at, stream_seq,
-  stream_epoch, delivery) on ci_workflow_jobs to dispatch_reader;
-grant select (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, head_branch,
-  on_default_branch, status, conclusion, run_started_at, updated_at, first_stored_at,
-  first_delivery_at, last_delivery_at, last_message_at, read_at, read_status, read_phase,
-  stream_seq, stream_epoch, delivery, stub, gone, ok_read_at) on ci_workflow_runs to
-  dispatch_reader;
-grant select (comment_id, block_id, from_node, to_kind, to_id, kind, created_at, source_seq) on
-  comment_block_refs to dispatch_reader;
-grant select (comment_id, revision, next_block, body_sha256, owed_at, windows_owed_at) on
-  comment_block_state to dispatch_reader;
-grant select (comment_id, block_id, revision, text) on comment_block_texts to dispatch_reader;
-grant select (comment_id, block_id, node_id, "position", type, text_sha256, excerpt, created_at,
-  made_at, changed_revision, changed_at, removed_at) on comment_blocks to dispatch_reader;
-grant select (comment_id, target, attempt, delivery, session_id, envelope_id, state, error,
-  resolve_error, reply_id, created_at, claimed_at, duplicate, requested_by) on comment_deliveries to
-  dispatch_reader;
-grant select (comment_id, destination, event_id, session_id, target, created_at, next_attempt_at,
-  attempt_count, settled_at, published) on comment_fallback_copies to dispatch_reader;
-grant select (issue_key, artifact_id, comment_id, seq) on comment_list_marks to dispatch_reader;
-grant select (comment_id, target, delivery, resolved_session_id, added_at) on comment_mentions to
-  dispatch_reader;
-grant select (comment_id, session_id, follows, since) on comment_thread_follows to dispatch_reader;
-grant select (issue_key, artifact_id, seq) on comment_watermarks to dispatch_reader;
-grant select (id, issue_key, author, body, anchor, reply_to, resolved, suggestion, created_at,
-  ask_id, artifact_id, search, resolved_by, resolved_at, edited_at, turn, written_version,
-  replies_to_block, answers, node_kind, node_address, deleted_at, deleted_by, replies_to_quote,
-  replies_to_occurrence) on comments to dispatch_reader;
-grant select (repo, commit_sha, merge_sha, holds, checked_at) on commit_holds to dispatch_reader;
-grant select (repo, sha, not_before, answered) on commit_pull_reads to dispatch_reader;
-grant select (project_key, from_id, to_id, kind) on component_depends to dispatch_reader;
-grant select (project_key, id, made_at, changed_at, digest) on component_facts to dispatch_reader;
-grant select (project_key, id, title, prose, parent, external, paths, snapshot_id, source_id) on
-  components to dispatch_reader;
-grant select (project, item, effect, operation, kind, subject, episode, last_error, applied_at) on
-  core_outage_effects to dispatch_reader;
-grant select (project, item, assignee, dispatch_issue, ended, opened_at, closed_at) on
-  core_outage_items to dispatch_reader;
-grant select (path, content, size, sha256, created_at) on dashboard_assets to dispatch_reader;
-grant select (build, path) on dashboard_build_assets to dispatch_reader;
-grant select (build, entry, commit, first_started_at, last_started_at, owner_lock_protocol,
-  last_live_at) on dashboard_builds to dispatch_reader;
-grant select (artifact_id, block_id, text_sha256, changed_version, kept_by, kept_at) on
-  decision_keeps to dispatch_reader;
-grant select (id, person, ask_id, artifact_id, version, project, words, inputs, definitions,
-  failure, calls, writer, agent_question, agent_answer, agent_answered_at, created_at,
-  question_owed, started_at, finished_at, draft, first_text_at, heartbeat_at, attempts,
-  side_question_claimed_at) on definitions to dispatch_reader;
-grant select (seq, at, kind, run_kind, repo, ref, t_old, t_new) on delivery_changes to
-  dispatch_reader;
-grant select (id, at, kind, run_kind, repo, ref, t_old, t_new) on delivery_changes_pending to
-  dispatch_reader;
-grant select (id, post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee,
-  reason, delivery, connected_only, dedupe_id, state, attempt_count, next_attempt_at, claimed_at,
-  first_tried_at, last_error, created_at, settled_at, receipt_event_id) on delivery_intents to
-  dispatch_reader;
-grant select (delivery_guid, subject, payload, kind, action, owed_since, next_attempt_at, attempts,
-  received_at, last_error) on delivery_owed_envelopes to dispatch_reader;
-grant select (repo, number, title, url, author, created_at, merged_at, first_commit_at,
-  merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial, unfetchable_at,
-  unfetchable_reason, updated_at, attribution_title_keys, attribution_cited_issues,
-  attribution_branch_keys, attribution_commit_keys, attribution_checked_at, deployed_event_at,
-  attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_inputs_stale,
-  facts_refused_at, attribution_tried_at, attribution_head_repo, attribution_gone_since,
-  attribution_retry_after, attribution_title_only_keys, merge_event_at) on delivery_pull_requests to
-  dispatch_reader;
-grant select (issue_key, revision) on delivery_rank_issue_revisions to dispatch_reader;
-grant select (project_key, revision) on delivery_rank_project_revisions to dispatch_reader;
-grant select (step, scope, through, updated_at, began_at) on delivery_reconcile_progress to
-  dispatch_reader;
-grant select (repo, run_id, name, started_at, completed_at, conclusion, apply_step,
-  apply_step_conclusion) on delivery_run_jobs to dispatch_reader;
-grant select (repo, run_id, job_names, apply_step) on delivery_run_warnings to dispatch_reader;
-grant select (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, completed_at,
-  conclusion, url, jobs_unfetchable_at, jobs_unfetchable_reason, head_branch, event, jobs_complete,
-  created_at, run_attempt, jobs_complete_attempt, jobs_final_attempt, jobs_final_digest) on
-  delivery_runs to dispatch_reader;
-grant select (session_id, group_id) on delivery_session_group_members to dispatch_reader;
-grant select (id, name, created_by, created_at, updated_by, updated_at) on delivery_session_groups
-  to dispatch_reader;
-grant select (singleton, deploy_repo, deploy_workflow_path, pr_checks_workflow_path,
-  population_authors, excluded_repos, last_event_at, last_reconcile_at, last_error, updated_by,
-  updated_at, staging_e2e_job_name, staging_apply_job_name, pr_checks_rollup_job_name,
-  production_job_names, production_apply_step_name) on delivery_settings to dispatch_reader;
-grant select (id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt,
-  run_completed_at, url, recorded_at, recorded_by, fanned_out_at, fan_out_cursor, generation,
-  image_digest, config_fingerprint) on deploys to dispatch_reader;
-grant select (id, issue, changed_at) on design_gate_changes to dispatch_reader;
-grant select (issue, published_at, open, open_present, published_by) on design_gate_publications to
-  dispatch_reader;
-grant select (issue, step, artifact_id, holds) on design_gates to dispatch_reader;
-grant select (artifact_id, block_id, actor, recorded_at) on doc_ask_block_authors to
-  dispatch_reader;
-grant select (artifact_id, ceiling, state) on doc_checkpoints to dispatch_reader;
-grant select (artifact_id, last_actor) on doc_closed_edit_sources to dispatch_reader;
-grant select (artifact_id) on doc_compaction_owed to dispatch_reader;
-grant select (artifact_id, process_id, queued) on doc_conditional_edit_queue to dispatch_reader;
-grant select (artifact_id, version, client, clock, length) on doc_guarded_ranges to dispatch_reader;
-grant select (artifact_id, actor_kind, actor_id, actor, written_through) on doc_pending_authors to
-  dispatch_reader;
-grant select (artifact_id, client, from_clock, cause, refused_at) on doc_refused_clients to
-  dispatch_reader;
-grant select (artifact_id, client) on doc_retired_clients to dispatch_reader;
-grant select (artifact_id, marked_at, last_actor, last_person, tried_at) on doc_settlements_pending
-  to dispatch_reader;
-grant select (artifact_id, name, version, state, created_at) on doc_snapshots to dispatch_reader;
-grant select (artifact_id, version, update, created_at, content_changed) on doc_updates to
-  dispatch_reader;
-grant select (artifact_id, block_id, version, text) on document_block_texts to dispatch_reader;
-grant select (artifact_id, version, windows_owed_at, store_version, store_owed_at, store_owed_rule)
-  on document_block_versions to dispatch_reader;
-grant select (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version,
-  changed_at, created_at, node_kind, node_address, parent_block_id, "position") on document_blocks
-  to dispatch_reader;
-grant select (artifact_id, from_version, to_version, editors, last_editor, due_at) on
-  document_edit_notices to dispatch_reader;
-grant select (artifact_id, version) on document_indexed_versions to dispatch_reader;
-grant select (artifact_id, number, created_at, search) on document_search to dispatch_reader;
-grant select (singleton, artifact_id, done) on document_search_backfill to dispatch_reader;
-grant select (jti, htu, expires_at) on dpop_proofs to dispatch_reader;
-grant select (name, holder, token, expires_at, token_write) on duty_holds to dispatch_reader;
-grant select (lease, boundary, period_ns) on duty_passes to dispatch_reader;
-grant select (one, identity, since) on embedder_active to dispatch_reader;
-grant select (key, source) on embedding_issue_sources to dispatch_reader;
-grant select (kind, owner_key, block_state, written_at) on embedding_window_states to
-  dispatch_reader;
-grant select (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, attempt_count,
-  confirmed_failures, next_attempt_at, dead, embedded_at, created_at, pending_since, dead_model,
-  covers, project_key) on embeddings to dispatch_reader;
-grant select (singleton, kind, id, done) on embeddings_project_key_backfill to dispatch_reader;
-grant select (id, tokens_available, last_refill_at) on embeddings_rate_limit to dispatch_reader;
-grant select (class, n, at) on embeddings_write_counts to dispatch_reader;
-grant select (id, safe, safe_at, updated_at) on event_horizon to dispatch_reader;
-grant select (write_id, event_id, issue_key, created_at) on event_write_ids to dispatch_reader;
-grant select (id, issue_key, seq, type, actor, payload, notify, published_at, created_at,
-  artifact_id, attempt_count, next_attempt_at, published_destinations, project_key, publish_error,
-  refused_destinations, owed_keys, owed_seq) on events to dispatch_reader;
-grant select (artifact_id, number, state, text, owed_at, claimed_at, failures) on file_text to
-  dispatch_reader;
-grant select (issuer, subject, state, github_user_id, github_login, access_expires_at,
-  refresh_expires_at, connection_generation, token_generation, refresh_claimant,
-  refresh_claim_until, updated_at) on github_connections to dispatch_reader;
-grant select (person, issuer, subject, connection_generation, created_at, consumed_at) on
-  github_pending_links to dispatch_reader;
-grant select (scope, until, strikes, updated_at, struck_at, shared_until, shared_until_writes,
-  revision, cause, set_by, started_at, shared_started_at) on github_rate_limits to dispatch_reader;
-grant select (read, at, succeeded, cause) on github_read_attempts to dispatch_reader;
-grant select (read_key, repository, claimant, lease_until) on github_read_claims to dispatch_reader;
-grant select (issuer, subject, github_user_id, connection_generation, token_generation, repository,
-  repository_generation, granted, validated_at) on github_reader_proofs to dispatch_reader;
-grant select (repository, repository_id, generation) on github_repository_generations to
-  dispatch_reader;
-grant select (repository, repository_id, visibility, generation, validated_at) on
-  github_repository_visibility to dispatch_reader;
-grant select (cache_key, repository, commit_sha, path, content, undrawable, charge, used_at) on
-  github_snippet_files to dispatch_reader;
-grant select (cache_key, repository, blob, commit_sha, path, resolved_at) on github_snippet_refs to
-  dispatch_reader;
-grant select (request_id, sequence, name, data, created_at) on going_events to dispatch_reader;
-grant select (run_id, plan, "row", step, call, answer, effect, reversal) on going_plan_landings to
-  dispatch_reader;
-grant select (run_id, plan, "row", change, needs, state, shown) on going_plan_rows to
-  dispatch_reader;
-grant select (run_id, plan, step, state, summary, version, proposal, approver_kind,
-  approver_generation, approver_expires_at) on going_plans to dispatch_reader;
-grant select (request_id, comment_id, message_id) on going_request_posts to dispatch_reader;
-grant select (request_id, kind, item_id) on going_request_sources to dispatch_reader;
-grant select (id, author, project, words, created_at, ends_at, cancelled_at, card_person) on
-  going_requests to dispatch_reader;
-grant select (run_id, sequence, name, data, created_at) on going_run_events to dispatch_reader;
-grant select (run_id, kind, login, generation, expires_at, token_id, granted_at) on going_run_grants
-  to dispatch_reader;
-grant select (run_id, step, kind, body, note, created_at, whole) on going_run_steps to
-  dispatch_reader;
-grant select (id, author_login, words, context, issues, created_at, finished_at, conversation_id,
-  continues, level, mode, state, stop_reason, shape, lease_token, lease_owner, lease_ends_at,
-  budget_used, kills, kind, line, client, caller_kind, caller_id, first_step_at, first_text_at) on
-  going_runs to dispatch_reader;
-grant select (event_id, recorded_at, marking_rule) on graph_backfill_horizon to dispatch_reader;
-grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) on
-  graph_edges to dispatch_reader;
-grant select (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
-  project_key, parties) on graph_nodes to dispatch_reader;
-grant select (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event,
-  legacy_source_seq, asserted) on graph_tuples to dispatch_reader;
-grant select (id, issue_key, phase, version, body, author, created_at, check_states_serial,
-  step_session) on handoffs to dispatch_reader;
-grant select (issue_key, project_key, component_id) on issue_component_members to dispatch_reader;
-grant select (issue_key, mode, reason, created_at, updated_at) on issue_components to
-  dispatch_reader;
-grant select (issue_key, url, kind) on issue_external_links to dispatch_reader;
-grant select (project_key, issue_key, opened_at, closed_at, hours_by_phase, work_hours,
-  review_rounds, root_key, tree_depth, slot_hours, waiting_reason, work_first_at, work_last_at,
-  updated_at, backlog_or_icebox_hours, queued_hours, started_at, merged_at, bars, idle_by_role,
-  slot_wait_hours, sent_back, implementing_after_first_review, testing_after_first_review, children,
-  repo, as_of, growth, written_build, plan_tuples, run_tuples) on issue_facts to dispatch_reader;
-grant select (project_key, computed_at, computed_rows, computed_build) on issue_facts_computed to
-  dispatch_reader;
-grant select (name, "position", at, updated_at) on issue_facts_cursor to dispatch_reader;
-grant select (issue_key, project_key, filed_at, filer_role, filer_issue, filer_phase, class,
-  root_key, written_build) on issue_filings to dispatch_reader;
-grant select (key, project_key, last_event_id) on issue_last_event to dispatch_reader;
-grant select (issue_key, kind, target_key, created_at) on issue_links to dispatch_reader;
-grant select (issue_key, repo, repo_too_deep, priority, priority_source, component_owner) on
-  issue_resolved to dispatch_reader;
-grant select (singleton, cursor, migration_xid, done, completed_at) on issue_resolved_fill to
-  dispatch_reader;
-grant select (issue_key, role, session, recorded_at, daemon_proven) on issue_role_holders to
-  dispatch_reader;
-grant select (issue_key, role, session, claim, works_step, recorded_at, daemon_proven) on
-  issue_role_session_holders to dispatch_reader;
-grant select (issue_key, session_id, first_at) on issue_sessions to dispatch_reader;
-grant select (singleton, issue_key, seq) on issue_sessions_fill to dispatch_reader;
-grant select (issue_key, counted_version, rule) on issue_task_progress_rules to dispatch_reader;
-grant select (key, project_key, number, title, status, labels, parent_key, route, created_by,
-  created_at, updated_at, closed_at, last_seq, search, rank, priority, assignee, claimed_by,
-  claimed_at, tasks_done, tasks_total, tasks_version, title_lexemes, repo, last_event_at,
-  last_event_at_seq, due_date) on issues to dispatch_reader;
-grant select (comment_id, ask_id, message_id, login, writer) on item_person_mentions to
-  dispatch_reader;
-grant select (envelope_id, role, post_kind, post_id, forward_unconfirmed, recorded_at) on
-  kept_delivery_expiries to dispatch_reader;
-grant select (project, issue_key, field, value, observed_at, changed_at) on legion_current to
-  dispatch_reader;
-grant select (project, state_url, run, last_seq, read_reasons, read_owed, last_read_started_at,
-  read_holder, read_holds, state_id, schema_version, previous_state_id, previous_state_url,
-  foreign_state_ids, released_holders, skipped_state_ids, skipped_seqs) on legion_event_cursors to
-  dispatch_reader;
-grant select (project, first_seq, last_seq, run, state_id, at, bytes, events) on legion_event_parts
-  to dispatch_reader;
-grant select (id, project, issue_key, field, value, observed_at, changed_at) on legion_observations
-  to dispatch_reader;
-grant select (id, project, read_at, ok, error, bytes, kind, reason, recorded_at) on legion_reads to
-  dispatch_reader;
-grant select (project, state_url, created_by, updated_at) on legion_settings to dispatch_reader;
-grant select (email, generation, recorded_at, tried_at, done_at) on machine_login_revocations to
-  dispatch_reader;
-grant select (project_key, kind, id, owner_id, author_kind, model, embedding, embedding_prefix) on
-  meaning_vectors to dispatch_reader;
-grant select (singleton, kind, id, done, paused, requires_backup, backup_ref, progress_at) on
-  meaning_vectors_fill to dispatch_reader;
-grant select (id, kind, owner_id, queued_at, seen_at) on meaning_vectors_owner_repairs to
-  dispatch_reader;
-grant select (repo, id, pass_at, judgement, base_sha, members, size, left_out, mode, waits,
-  verdicts) on merge_bot_groups to dispatch_reader;
-grant select (repo, judgement) on merge_bot_judgements to dispatch_reader;
-grant select (id, repo, staging, action, main_before, intended_at, posted_at, confirmed_at,
-  refused_reason, stack_request, layers, refused_kind, refused_at, failure_posted_at) on
-  merge_bot_merges to dispatch_reader;
-grant select (repo, claimed_at) on merge_bot_outcome_claims to dispatch_reader;
-grant select (repo, number, head, kind, ended_at, group_sha, group_id, run, test) on
-  merge_bot_outcomes to dispatch_reader;
-grant select (repo, number, head_sha, updated_at, body_issue_key, head_in_repo) on
-  merge_bot_pull_request_claims to dispatch_reader;
-grant select (repo, read_at, groups) on merge_bot_queue_reads to dispatch_reader;
-grant select (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled, base_runs) on
-  merge_bot_run_causes to dispatch_reader;
-grant select (durable, stream_id, stream_sequence, failures) on merge_bot_runner_event_failures to
-  dispatch_reader;
-grant select (durable, stream_sequence, stream_id) on merge_bot_runner_event_positions to
-  dispatch_reader;
-grant select (run_id, event) on merge_bot_runner_events to dispatch_reader;
-grant select (stream_id, stream_sequence, subject, payload, last_error, deliveries, parked_at) on
-  merge_bot_runner_events_parked to dispatch_reader;
-grant select (repo, staging, n, run, work, observed_at) on merge_bot_staging_cancels to
-  dispatch_reader;
-grant select (repo, claimed_at, half_cursor_at, half_cursor_id, half_cursor_ordinal) on
-  merge_bot_staging_claims to dispatch_reader;
-grant select (repo, staging, number, head, issue_key, reason, run, test, told_at, log) on
-  merge_bot_staging_left to dispatch_reader;
-grant select (repo, prefix_key, staging, prefix_length, is_whole) on merge_bot_staging_prefixes to
-  dispatch_reader;
-grant select (repo, staging, n, ref, reason, retry, intended_at, sent_at, run, completed_at,
-  dispatch_started_at, dispatch_refusals, dispatch_refusal, dispatch_intent) on
-  merge_bot_staging_pushes to dispatch_reader;
-grant select (repo, id, group_id, half_of, base_sha, members, sha, tree, commits, retried,
-  verdict, halves, started_at, ended_at, refs_deleted_at, tree_heads_recorded_at,
-  unknown_reason, hold_count, unit_count, consumed_halves, ended_mode, cooldown_count, told_members,
-  tested_at, discarded_at, discard_reason, landing_failure, started_mode, consumed_half_reasons) on
-  merge_bot_stagings to dispatch_reader;
-grant select (repo, number, head, staging, comment_id, told_at) on merge_bot_tells to
-  dispatch_reader;
-grant select (repo, id, kind, head_sha, head_ref, base_sha, members, verdict, staging, state,
-  check_run, ci_run, ci_sends, conclusion, intended_at, sending_at, done_at, claimant, number,
-  check_runs, reconcile_active, reconciled_at, revoked_at, revoked_reason) on merge_bot_tree_checks
-  to dispatch_reader;
-grant select (repo, claimed_at) on merge_bot_tree_claims to dispatch_reader;
-grant select (repo, run_id, delivery_guid, state, attempt_owner, attempted_at, http_status,
-  answered_at) on merge_group_cancel_calls to dispatch_reader;
-grant select (id, delivery_key, source_guid, repo, workflow, action, head_ref, head_sha, base_ref,
-  base_sha, reason, issued_at, received_at, next_due_at, first_snapshot_at, first_branch_sha,
-  first_base_sha, second_snapshot_at, second_branch_sha, second_base_sha, owner_token,
-  claim_expires_at, request_deadline, waiting_worker, decided_at, outcome) on
-  merge_group_cancel_events to dispatch_reader;
-grant select (repo, workflow, run_id, run_attempt, event, head_branch, head_sha, status, updated_at,
-  received_at) on merge_group_cancel_runs to dispatch_reader;
-grant select (repo, base_ref, pushed_at, invalidated_at, uncertain, bootstrap_at) on
-  merge_window_base_force_pushes to dispatch_reader;
-grant select (repo, base_ref, owed_at) on merge_window_base_moves_owed to dispatch_reader;
-grant select (repo, base_sha, path, content, unread, read_at) on merge_window_code_owners to
-  dispatch_reader;
-grant select (repo, number, head_sha, base_ref, files, unread) on merge_window_current_file_lists to
-  dispatch_reader;
-grant select (repo, input, decided_at, judgement) on merge_window_decision_inputs to
-  dispatch_reader;
-grant select (repo, number, head, verdict, holders, mergeable, peer_read_until) on
-  merge_window_decisions to dispatch_reader;
-grant select (id, issue, repo, number, kind, source_id, changed_at) on merge_window_dispatch_changes
-  to dispatch_reader;
-grant select (id, repo, reason, recorded_at) on merge_window_event_gaps to dispatch_reader;
-grant select (repo, stream_seq, applied_at) on merge_window_event_positions to dispatch_reader;
-grant select (stream, stream_id, caught_up_at) on merge_window_event_stream to dispatch_reader;
-grant select (id, repo, number, head, kind, source, source_id, event_at, recorded_at, decided_at,
-  verdict, changed, holders, mergeable, peer_read_until) on merge_window_events to dispatch_reader;
-grant select (singleton, used, last_admitted_at) on merge_window_file_bootstrap_budget to
-  dispatch_reader;
-grant select (repo, number, head_sha, base_ref, failed_at) on merge_window_file_failures to
-  dispatch_reader;
-grant select (id, repo, number, head, action, written_at, outcome) on merge_window_label_writes to
-  dispatch_reader;
-grant select (repo, head_sha, head_ref, base_sha, received_at, destroyed_at) on
-  merge_window_merge_groups to dispatch_reader;
-grant select (repo, number, head_sha, attempted_at) on merge_window_mergeable_attempts to
-  dispatch_reader;
-grant select (repo, completed, pending, retry_at, failures, watched_at, mint_retry_at,
-  mint_give_way_since) on merge_window_passes to dispatch_reader;
-grant select (id, installation, attempted_at, repo, head_sha, unresolved, creates_run,
-  received_run_id, observe_after, success_held_until) on merge_window_post_attempts to
-  dispatch_reader;
-grant select (repo, read_at, entries) on merge_window_queues to dispatch_reader;
-grant select (repo, attempted_at, first_at) on merge_window_reconcile_attempts to dispatch_reader;
-grant select (repo, number, reason, owed_at) on merge_window_repairs to dispatch_reader;
-grant select (repo, default_branch, base_sha, required_checks, read_at, required_check_apps,
-  merge_queue, required_approving_review_count, require_code_owner_review,
-  require_last_push_approval, required_review_thread_resolution, required_reviewers, reviews_read,
-  private, complete_read_at, repair_passes, base_moved_at, mergeable_unknown_reads,
-  mergeable_unknown_base, code_owners_owed) on merge_window_repositories to dispatch_reader;
-grant select (repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk,
-  pass_at) on merge_window_stack_lending to dispatch_reader;
-grant select (repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at, confirmed)
-  on merge_window_verdicts to dispatch_reader;
-grant select (message_id, block_id, from_node, to_kind, to_id, kind, created_at, source_seq) on
-  message_block_refs to dispatch_reader;
-grant select (message_id, body_sha256, owed_at, windows_owed_at) on message_block_state to
-  dispatch_reader;
-grant select (message_id, block_id, node_id, "position", type, text_sha256, excerpt, created_at,
-  made_at, changed_at, removed_at) on message_blocks to dispatch_reader;
-grant select (message_id, attempt, delivery, session_id, envelope_id, state, error, reply_id,
-  created_at, claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency,
-  connected_only, withdrawn_at, command_outcome, command_outcome_at) on message_deliveries to
-  dispatch_reader;
-grant select (message_id, send_request_key) on message_send_request_keys to dispatch_reader;
-grant select (id, issue_key, author, body, created_at, search, in_reply_to, target, broadcast_id,
-  broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by, replies_to_quote,
-  replies_to_occurrence) on messages to dispatch_reader;
-grant select (id, created_at, project_key, actor_kind, actor_id, outcome, reason, force, title,
-  spec, spec_sha256, parent_key, issue_key, candidates, refuse_score, nudge_score, build_commit,
-  read_ms, read_stage) on near_copy_checks to dispatch_reader;
-grant select (singleton, label, session, updated_by, updated_at) on new_issue_settings to
-  dispatch_reader;
-grant select (id, sequence, stream_id) on outbox_kept_expiry_cursor to dispatch_reader;
-grant select (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at,
-  received_at, next_attempt_at, attempt_count, settled_at, outcome) on outbox_role_copy_expiries to
-  dispatch_reader;
-grant select (event_id, role, issue_key, artifact_id, event_type, keeps, reason, item_ref,
-  window_opened_at, noted_at, posted_at, message_id, next_attempt_at, attempt_count) on
-  outbox_role_undelivered_notes to dispatch_reader;
-grant select (singleton, seen_at) on owner_lock_legacy_mark to dispatch_reader;
-grant select (id, ran_at, unlinked, moved) on parent_status_fix to dispatch_reader;
-grant select (email, signed_in_at, confirmed_at, sub, member_kind, name, signin_epoch,
-  last_request_at) on people to dispatch_reader;
-grant select (metric, session_id, asked_at, source, read_at, spend_usd, last_turn_at) on
-  podview_metric_cache to dispatch_reader;
-grant select (metric, attempted_at, held_until) on podview_metric_refreshes to dispatch_reader;
-grant select (id, comment_id, message_id, body, edited_by, edited_at) on post_body_history to
-  dispatch_reader;
-grant select (priority_id, issue_key, own, inherited, project_key, status, closed_at, claimed,
-  last_seq, last_event_at, last_event_at_seq, rank, created_at) on priority_members to
-  dispatch_reader;
-grant select (singleton, cursor, migration_xid, done, completed_at) on priority_members_fields_fill
-  to dispatch_reader;
-grant select (singleton, cursor, migration_xid, done, completed_at) on priority_members_fill to
-  dispatch_reader;
-grant select (singleton, cursor, migration_xid, done, completed_at) on priority_members_order_fill
-  to dispatch_reader;
-grant select (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) on
-  priority_nodes to dispatch_reader;
-grant select (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) on
-  priority_tuples to dispatch_reader;
-grant select (project_key, principal_kind, principal, added_by, added_at) on project_access to
-  dispatch_reader;
-grant select (event_id, principal, owner, visibility) on project_access_changes to dispatch_reader;
-grant select (project_key, session, written_at, publication_revision, published_session,
-  status_session, published_status_session) on project_controllers to dispatch_reader;
-grant select (project_key, revision, store, held, acked_at) on project_privacy_acks to
-  dispatch_reader;
-grant select (project_key, revision, state, asked_by, asked_at) on project_privacy_preparations to
-  dispatch_reader;
-grant select (project_key, rank_order) on project_rank_orders to dispatch_reader;
-grant select (project_key, marked_at) on project_role_holder_marks to dispatch_reader;
-grant select (key, name, next_number, created_at, last_seq, default_assignee, gated_steps, owner,
-  visibility, slack_channels, slack_channels_changed_at, default_repo, proven_sessions) on projects
-  to dispatch_reader;
-grant select (repo, number, from_key, to_key, source, queued_at) on pull_request_attribution_moves
-  to dispatch_reader;
-grant select (id, repo, number, issue_key, rule, status, entry_event, idle_since, entered_at,
-  comment_id, commented_at, close_sent_at, closed_at, refused_at, dropped_at, attempted_at) on
-  pull_request_closes to dispatch_reader;
-grant select (repo, number, merge_sha, deploy_id, attributed_at) on pull_request_deploys to
-  dispatch_reader;
-grant select (repo, number, head_sha, settlement, failed_checks, unread, updated_at, version) on
-  pull_request_event_window_checks to dispatch_reader;
-grant select (repo, number, head_sha, event_at, left_at) on pull_request_former_heads to
-  dispatch_reader;
-grant select (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
-  title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, ci_read_sha,
-  github_read_at, attribution_refused_at, attribution_absent_at, github_read_order,
-  ci_record_expires_at, ci_gave_up_sha, closed_at, opened_at, head_before_sha, attribution_complete,
-  read_via, ci_head_version, ci_read_version, reopen_event_at, facts_at) on pull_request_heads to
-  dispatch_reader;
-grant select (repo, number, generation, due_at) on pull_request_link_reads to dispatch_reader;
-grant select (repo, number, revision) on pull_request_moves_owed to dispatch_reader;
-grant select (repo, number, reason, reads, owed_at, revision, refused_as, refused_since,
-  linked_revision, unreadable_revision) on pull_request_reads_owed to dispatch_reader;
-grant select (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access) on
-  pull_request_reviews to dispatch_reader;
-grant select (repo, number, head_sha, settlement, unread, updated_at, failed_checks) on
-  pull_request_serving_window_checks to dispatch_reader;
-grant select (repo, number, head_sha, head_ref, head_repo, base_ref, title, body, commit_messages,
-  updated_at, read_at, title_keys, cited_issues, branch_keys, commit_keys, body_trailer_keys,
-  commit_trailer_keys, reading, head_repo_id, base_repo_id) on pull_request_texts to
-  dispatch_reader;
-grant select (repo, number, head_sha, settlement, failed_checks, unread, updated_at, version) on
-  pull_request_window_checks to dispatch_reader;
-grant select (repo, number, head_sha, draft, queued, queue_head, queue_request, queue_retry_at,
-  cross_repository, stack_head, stack_base, stack_number, stack_base_ref, unread, event_at,
-  updated_at, closed_head, conflicting_head, conflicting_base_ref, approval_history,
-  approval_history_at, approval_check_head, approval_check_name, approval_check_run_id,
-  approval_check_app_id, approval_check_conclusion, approval_check_completed_at,
-  approval_check_answered, approval_check_asked, approval_check_asked_at, mergeable_head,
-  mergeable_base_ref, mergeable_read_at, unread_causes, review_decision, review_decision_head,
-  changed_files, additions, deletions, labels) on pull_request_window_facts to dispatch_reader;
-grant select (repo, number, head_sha, base_ref, files, unread, read_at, changed_files, additions,
-  deletions) on pull_request_window_files to dispatch_reader;
-grant select (ask_id, login, found_at, attempts, next_attempt_at, sent_at) on push_deliveries to
-  dispatch_reader;
-grant select (login, origin, session_generation, device_label, created_at, last_success_at,
-  last_failure_at) on push_subscriptions to dispatch_reader;
-grant select (ask_id, login, found_at) on push_waits to dispatch_reader;
-grant select (artifact_id, weight, xid) on question_document_revisions to dispatch_reader;
-grant select (issue_key, artifact_id, weight, xid) on question_owner_revisions to dispatch_reader;
-grant select (project_key, weight, xid) on question_project_revisions to dispatch_reader;
-grant select (artifact_id, number, weight, xid) on question_version_revisions to dispatch_reader;
-grant select (artifact_id, version, attempts, next_attempt_at) on reference_excerpt_backoff to
-  dispatch_reader;
-grant select (artifact_id, version) on reference_excerpt_freshness to dispatch_reader;
-grant select (artifact_id, version) on reference_excerpt_owed to dispatch_reader;
-grant select (from_kind, from_id, to_kind, to_id, kind, created_at, source_seq, excerpt_block_id,
-  excerpt_text, excerpt_version) on refs to dispatch_reader;
-grant select (kind, id, enqueued_at) on refs_decisions_forms_owed to dispatch_reader;
-grant select (kind, id, enqueued_at) on refs_decisions_forms_seed_owed to dispatch_reader;
-grant select (kind, id, enqueued_at) on refs_forms_owed to dispatch_reader;
-grant select (kind, id, enqueued_at) on refs_grammar_owed to dispatch_reader;
-grant select (kind, id, enqueued_at) on refs_one_source_owed to dispatch_reader;
-grant select (kind, "position", after_id, done_at) on refs_one_source_seed_cursor to
-  dispatch_reader;
-grant select (kind, id, enqueued_at) on refs_one_source_seed_owed to dispatch_reader;
-grant select (kind, id, enqueued_at) on refs_result_forms_owed to dispatch_reader;
-grant select (kind, id, enqueued_at) on refs_store_forms_owed to dispatch_reader;
-grant select (id, created_at, project_key, source_kind, source_issue_key, source_artifact_id,
-  source_ask_id, source_block_id, actor_kind, actor_id, outcome, search, reason, terms, keyword_ms,
-  meaning_ms, total_ms, related_count) on related_checks to dispatch_reader;
-grant select (pass, build, completed_at) on release_pass_receipts to dispatch_reader;
-grant select (repo, project, created_by, created_at, is_default, renamed_to) on repo_projects to
-  dispatch_reader;
-grant select (id, login, idempotency_key, entry, moved) on request_key_steps to dispatch_reader;
-grant select (login, idempotency_key, request_digest, method, path, attempt, leased_at, status,
-  headers, response, recovery, committed_at, created_at) on request_keys to dispatch_reader;
-grant select (id, answered, sessions, sent_at, expires_at, reason, retry_after, reason_sent_at) on
-  route_roster to dispatch_reader;
-grant select (id, projects) on route_roster_session_projects to dispatch_reader;
-grant select (kind, model, matched, dead, items) on search_coverage_counts to dispatch_reader;
-grant select (id, kind, model, matched, dead, items) on search_coverage_deltas to dispatch_reader;
-grant select (id, done_at) on search_coverage_filled to dispatch_reader;
-grant select (key, has_text, matched, model, dead, waited_since, inputs) on search_coverage_issues
-  to dispatch_reader;
-grant select (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text,
-  search) on search_items to dispatch_reader;
-grant select (kind, id, lexemes, counts, length, stamp) on search_items_bm25_terms to
-  dispatch_reader;
-grant select (singleton, kind, id, done, force, completed_at) on search_items_bm25_terms_fill to
-  dispatch_reader;
-grant select (singleton, kind, id, done, completed_at) on search_items_fill to dispatch_reader;
-grant select (id, kind, item_id) on search_items_queue to dispatch_reader;
-grant select (id, search_id, rank, kind, item_id, opened_at) on search_opened_hits to
-  dispatch_reader;
-grant select (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters,
-  keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids,
-  fallback_reason, embedder, text_version, steps, total_us, embed_us, status, http_status,
-  pipeline_version) on search_records to dispatch_reader;
-grant select (id, xid, kind, issue_key, artifact_id, item_id, old_search) on search_term_queue to
-  dispatch_reader;
-grant select (project_key, lexeme, ndoc) on search_term_stats to dispatch_reader;
-grant select (project_key, items, refreshed_at, snapshot, snapshot_at) on search_term_totals to
-  dispatch_reader;
-grant select (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from,
-  spec_artifact_id, spec_version, search) on search_text_versions to dispatch_reader;
-grant select (id, event_id, event_at, reach, holder, rules, updated_at, token) on
-  search_text_versions_fill to dispatch_reader;
-grant select (id, event_seq, spec_vector, spec_vector_bytes, fill_token) on
-  search_text_versions_spec to dispatch_reader;
-grant select (seq, commit, announced_at, published_at, tuple_kinds, emits, emits_fields) on
-  server_build_announcements to dispatch_reader;
-grant select (instance) on server_process_excerpts_owed_by_document to dispatch_reader;
-grant select (instance, keyword_spec_vectors) on server_process_keyword_spec_vectors to
-  dispatch_reader;
-grant select (instance, read_since) on server_process_mergeable_barriers to dispatch_reader;
-grant select (instance, rank_lock_order) on server_process_rank_lock_order to dispatch_reader;
-grant select (instance, version_forms) on server_process_version_forms to dispatch_reader;
-grant select (instance, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
-  schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-  legion_state_intake, going_run_shape) on server_processes to dispatch_reader;
-grant select (sandbox_uid, session_id, person, source_machine, expires_at, consumed_at, created_at,
-  generation, generation_submicro) on session_moves to dispatch_reader;
-grant select (session_id, login, first_at) on session_owners to dispatch_reader;
-grant select (session_id, project_key, first_at) on session_projects to dispatch_reader;
-grant select (filled_at) on session_projects_filled to dispatch_reader;
-grant select (session_id, project_key, first_at) on session_reached_projects to dispatch_reader;
-grant select (session_id, title, titled_at) on session_titles to dispatch_reader;
-grant select (singleton, session_id) on session_titles_backfill to dispatch_reader;
-grant select (id, seq, project_key, repository, check_id, commit_sha, procedure_digest, job, leg,
-  check_run_id, run_id, attempt, verdict, attestation, session, recorded_at) on spec_check_results
-  to dispatch_reader;
-grant select (repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome,
-  reason_code, reason, results, read_at) on spec_check_run_reads to dispatch_reader;
-grant select (project_key, repo, branch, enabled, created_by, created_at, updated_at) on
-  spec_sources to dispatch_reader;
-grant select (singleton, event_id) on suggestion_outcome_cursor to dispatch_reader;
-grant select (id, issue_key, owed_at) on task_progress_owed to dispatch_reader;
-grant select (build_commit, version, last_started) on text_tree_builds to dispatch_reader;
-grant select (version, through, done, kind, after_owner, after_id) on text_tree_rebuild to
-  dispatch_reader;
-grant select (sum, mode, version, tree, created_at) on text_trees to dispatch_reader;
-grant select (login, session_id, pinned_at) on user_agent_pin to dispatch_reader;
-grant select (login, session_id, read_through) on user_agent_read to dispatch_reader;
-grant select (login, session_id, reply_id) on user_agent_reply_read to dispatch_reader;
-grant select (login, session_id, cleared_before) on user_agent_state to dispatch_reader;
-grant select (login, message_id, dismissed_at) on user_agent_thread_dismissed to dispatch_reader;
-grant select (login, ask_id, snoozed_until) on user_ask_snooze to dispatch_reader;
-grant select (login, artifact_id, version, read_at) on user_document_reads to dispatch_reader;
-grant select (login, issue_key, pinned, last_read_seq, dismissed, seq) on user_issue_state to
-  dispatch_reader;
-grant select (login, generation) on user_sessions to dispatch_reader;
-grant select (login, thread_id, kind, project_key, issue_key, artifact_id, read_through, replied_at,
-  last_reply_id, unread, dismissed_at, version) on user_threads to dispatch_reader;
-grant select (id, source, text_key, event_id, person, project, written_at, day, kind, answers,
-  verdict, about_words, words, model, state, attempts, next_attempt_at, last_error, created_at) on
-  word_questions to dispatch_reader;
-grant select (singleton, event_id) on word_records_cursor to dispatch_reader;
-grant select (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) on
-  workflow_nodes to dispatch_reader;
-grant select (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) on
-  workflow_tuples to dispatch_reader;
-grant select (id, created_at, source_kind, source_issue_key, source_artifact_id, source_ask_id,
-  actor_kind, actor_id, role, rank, suggested_kind, suggested_id, suggested_issue_key, outcome,
-  outcome_detail, outcome_at, swept) on write_suggestions to dispatch_reader;
-grant select (id, created_at, route, method, actor_kind, actor_id, act_session, token_id, outcome,
-  rules, fields, detail, project, write_id, reader) on writing_check_events to dispatch_reader;
-
--- A database that ran the first text of 20261201141645 or of 20261204090404 keeps the column
--- that the carry of each copied out.
-do $$
-begin
-  if exists (select from pg_catalog.pg_attribute
-              where attrelid = to_regclass('projects') and attname = 'rank_order'
-                and not attisdropped) then
-    grant select (rank_order) on projects to dispatch_reader;
-  end if;
-  if exists (select from pg_catalog.pg_attribute
-              where attrelid = to_regclass('messages') and attname = 'send_request_key'
-                and not attisdropped) then
-    grant select (send_request_key) on messages to dispatch_reader;
-  end if;
-end
-$$;
-
--- These columns can be absent when their migrations have yet to run. Check each column so a
--- missing sibling does not prevent grants on the columns that exist.
-do $$
-declare
-  present text[];
-begin
-  present := array(select attname::text from pg_catalog.pg_attribute
-                    where attrelid = to_regclass('merge_window_readiness_check_runs')
-                      and attnum > 0 and not attisdropped);
-  if 'repo' = any (present) then
-    grant select (repo) on merge_window_readiness_check_runs to dispatch_reader;
-  end if;
-  if 'sha' = any (present) then
-    grant select (sha) on merge_window_readiness_check_runs to dispatch_reader;
-  end if;
-  if 'name' = any (present) then
-    grant select (name) on merge_window_readiness_check_runs to dispatch_reader;
-  end if;
-  if 'app' = any (present) then
-    grant select (app) on merge_window_readiness_check_runs to dispatch_reader;
-  end if;
-  if 'recorded_at' = any (present) then
-    grant select (recorded_at) on merge_window_readiness_check_runs to dispatch_reader;
-  end if;
-  if 'witness' = any (present) then
-    grant select (witness) on merge_window_readiness_check_runs to dispatch_reader;
-  end if;
-
-  present := array(select attname::text from pg_catalog.pg_attribute
-                    where attrelid = to_regclass('merge_window_readiness_policy_fences')
-                      and attnum > 0 and not attisdropped);
-  if 'repo' = any (present) then
-    grant select (repo) on merge_window_readiness_policy_fences to dispatch_reader;
-  end if;
-  if 'ruleset_id' = any (present) then
-    grant select (ruleset_id) on merge_window_readiness_policy_fences to dispatch_reader;
-  end if;
-  if 'recorded_at' = any (present) then
-    grant select (recorded_at) on merge_window_readiness_policy_fences to dispatch_reader;
-  end if;
-  if 'witness' = any (present) then
-    grant select (witness) on merge_window_readiness_policy_fences to dispatch_reader;
-  end if;
-
-  present := array(select attname::text from pg_catalog.pg_attribute
-                    where attrelid = to_regclass('merge_window_repositories')
-                      and attnum > 0 and not attisdropped);
-  if 'github_readiness_complete_at' = any (present) then
-    grant select (github_readiness_complete_at) on merge_window_repositories to dispatch_reader;
-  end if;
-
-  present := array(select attname::text from pg_catalog.pg_attribute
-                    where attrelid = to_regclass('pull_request_window_facts')
-                      and attnum > 0 and not attisdropped);
-  if 'github_readiness' = any (present) then
-    grant select (github_readiness) on pull_request_window_facts to dispatch_reader;
-  end if;
-  if 'github_readiness_fence' = any (present) then
-    grant select (github_readiness_fence) on pull_request_window_facts to dispatch_reader;
-  end if;
-  if 'github_readiness_invalidated_at' = any (present) then
-    grant select (github_readiness_invalidated_at) on pull_request_window_facts to dispatch_reader;
-  end if;
-
-  present := array(select attname::text from pg_catalog.pg_attribute
-                    where attrelid = to_regclass('check_results')
-                      and attnum > 0 and not attisdropped);
-  if 'request_id' = any (present) then
-    grant select (request_id) on check_results to dispatch_reader;
-  end if;
-  if 'attempt_id' = any (present) then
-    grant select (attempt_id) on check_results to dispatch_reader;
-  end if;
-  if 'ran' = any (present) then
-    grant select (ran) on check_results to dispatch_reader;
-  end if;
-
-  present := array(select attname::text from pg_catalog.pg_attribute
-                    where attrelid = to_regclass('artifact_version_forms')
-                      and attnum > 0 and not attisdropped);
-  if 'task_run_starts' = any (present) then
-    grant select (task_run_starts) on artifact_version_forms to dispatch_reader;
-  end if;
-
-  present := array(select attname::text from pg_catalog.pg_attribute
-                    where attrelid = to_regclass('pull_request_heads')
-                      and attnum > 0 and not attisdropped);
-  if 'commit_keys_head' = any (present) then
-    grant select (commit_keys_head) on pull_request_heads to dispatch_reader;
-  end if;
-  if 'commit_keys_base' = any (present) then
-    grant select (commit_keys_base) on pull_request_heads to dispatch_reader;
-  end if;
-  if 'commit_keys' = any (present) then
-    grant select (commit_keys) on pull_request_heads to dispatch_reader;
-  end if;
-  if 'commit_trailer_keys' = any (present) then
-    grant select (commit_trailer_keys) on pull_request_heads to dispatch_reader;
-  end if;
-  if 'commit_keys_version' = any (present) then
-    grant select (commit_keys_version) on pull_request_heads to dispatch_reader;
-  end if;
-  if 'read_inputs_digest' = any (present) then
-    grant select (read_inputs_digest) on pull_request_heads to dispatch_reader;
-  end if;
-
-  present := array(select attname::text from pg_catalog.pg_attribute
-                    where attrelid = to_regclass('event_message_ids')
-                      and attnum > 0 and not attisdropped);
-  if 'event_id' = any (present) then
-    grant select (event_id) on event_message_ids to dispatch_reader;
-  end if;
-  if 'message_id_form' = any (present) then
-    grant select (message_id_form) on event_message_ids to dispatch_reader;
-  end if;
-
-  present := array(select attname::text from pg_catalog.pg_attribute
-                    where attrelid = to_regclass('duty_holds')
-                      and attnum > 0 and not attisdropped);
-  if 'build_holder' = any (present) then
-    grant select (build_holder) on duty_holds to dispatch_reader;
-  end if;
-
-  present := array(select attname::text from pg_catalog.pg_attribute
-                    where attrelid = to_regclass('outbox_message_id_state')
-                      and attnum > 0 and not attisdropped);
-  if 'id' = any (present) then
-    grant select (id) on outbox_message_id_state to dispatch_reader;
-  end if;
-  if 'event_cutoff' = any (present) then
-    grant select (event_cutoff) on outbox_message_id_state to dispatch_reader;
-  end if;
-  if 'cutoff_at' = any (present) then
-    grant select (cutoff_at) on outbox_message_id_state to dispatch_reader;
-  end if;
-
-  present := array(select attname::text from pg_catalog.pg_attribute
-                    where attrelid = to_regclass('server_process_message_id_forms')
-                      and attnum > 0 and not attisdropped);
-  if 'instance' = any (present) then
-    grant select (instance) on server_process_message_id_forms to dispatch_reader;
-  end if;
-end
-$$;
-
--- These columns can be absent too: a deployed database can run this migration before the ones with
--- lower numbers that make them. The role reads them there only after a later grant.
+-- A deployed database can run this migration after one with a higher number that drops a column or
+-- a table named here, and before one with a lower number that makes one. A grant of an absent
+-- column fails and stops the release, so each grant names only the columns that stand. A column
+-- that comes later is unreadable until a later migration grants it.
 do $$
 declare
   present record;
@@ -909,17 +44,587 @@ begin
     select a.attrelid::regclass as relation,
            string_agg(quote_ident(a.attname), ', ' order by a.attnum) as columns
       from (values
-      ('ci_reconcile_passes', '{oldest_owed_event_at, owed_read_at, owed_undated}'::text[]),
+      ('access_events_scrubbed', '{scrubbed_at}'::text[]),
+      ('access_group_members', '{group_name, person}'::text[]),
+      ('access_groups', '{created_at, name, owner}'::text[]),
+      ('agent_read_tokens', '{created_at, expires_at, id, last_used_at, name, owner, prefix,
+        revoked_at, scopes}'::text[]),
+      ('agent_tokens', '{created_at, expires_at, id, last_used_at, name, owner, prefix,
+        projects, revoked_at, scopes}'::text[]),
+      ('answer_agreements', '{agreed_at, answer_at, answer_event_id, ask_id, login, session,
+        token_id}'::text[]),
+      ('applied_deliveries', '{applied_at, delivery_id, effect}'::text[]),
+      ('architecture_snapshots', '{commit, files, id, imported_at, project_key}'::text[]),
+      ('architecture_sources', '{branch, created_at, created_by, enabled, id, installation_id,
+        last_commit, last_error, last_sync_at, last_tree_sha, project_key, repo, succeeded_at}'::text[]),
+      ('artifact_deletions', '{artifact_id, delete_count, deleted_at, deleted_by}'::text[]),
+      ('artifact_retirements', '{artifact_id, last_retired_at, retired_at, updates_through,
+        versions_through}'::text[]),
+      ('artifact_reviews', '{actor, artifact_id, ask_id, carries_version, content_sha256,
+        content_sha256_source, created_at, event_seq, id, kind, parent_issue_key, reason, state,
+        version}'::text[]),
+      ('artifact_version_counts', '{artifact_id, version_count}'::text[]),
+      ('artifact_version_forms', '{delta, delta_base, schema_version, task_run_starts,
+        text_form, text_length, text_sha256, version_id}'::text[]),
+      ('artifact_versions', '{accepted_from, artifact_id, authors, content, created_at,
+        doc_update_row, doc_update_version, document_token, head_version, id, markdown, mime,
+        named, number, renamed_by_delete, renderer_version, search, sha256, size, summary}'::text[]),
+      ('artifacts', '{created_at, created_by, id, is_primary, issue_key, kind, last_seq, name,
+        project_key, ref_key, role, session_id, slug}'::text[]),
+      ('ask_block_refs', '{ask_id, block_id, created_at, from_node, kind, source_seq, to_id,
+        to_kind}'::text[]),
+      ('ask_block_state', '{ask_id, body_sha256, next_block, owed_at, revision, windows_owed_at}'::text[]),
+      ('ask_block_texts', '{ask_id, block_id, revision, text}'::text[]),
+      ('ask_blocks', '{"position", ask_id, block_id, changed_at, changed_revision, created_at,
+        excerpt, made_at, made_by, node_id, removed_at, text_sha256, type}'::text[]),
+      ('ask_followers', '{ask_id, node_address, node_kind, session_id, since}'::text[]),
+      ('ask_rewrites', '{ask_id, asked_by, calls, draft, finished_at, first_text_at,
+        heartbeat_at, instructions, original, question_message, reason, refined_at, run,
+        started_at, state}'::text[]),
+      ('asks', '{anchor, answer, approval, artifact_id, asked_of, asked_of_at, asked_of_by,
+        author, block_artifact_id, block_id, created_at, edited_at, handed_back_reply_id, id,
+        issue_key, kind, multiple, node_address, node_kind, options, question, resolution,
+        search, state, urgency, written_version}'::text[]),
+      ('backlink_count_epochs', '{epoch, id}'::text[]),
+      ('backlink_counts', '{count, counted_at, definition, deltas, keys, storage, target_id,
+        target_kind}'::text[]),
+      ('backlink_marks', '{id, target_id, target_kind}'::text[]),
+      ('backlink_pending', '{id, key, kind}'::text[]),
+      ('block_grammar_owed', '{enqueued_at, id, kind}'::text[]),
+      ('block_index_event_cursors', '{another_build_seen, build_commit, event_at, event_id,
+        marking_rule, object_nodes_owed_at}'::text[]),
+      ('block_refs', '{artifact_id, block_id, created_at, created_version, from_node, kind,
+        node_address, node_kind, source_seq, to_id, to_kind, to_types}'::text[]),
+      ('branch_commits', '{branch, checked_at, on_branch, repo, sha}'::text[]),
+      ('broadcasts', '{author, body, created_at, delivery, id}'::text[]),
+      ('broker_revocations', '{done_at, email, generation, holder_subject, issuer, recorded_at,
+        subject, tried_at}'::text[]),
+      ('browser_principals', '{bound_at, email, issuer, run, signin_epoch, subject}'::text[]),
+      ('check_result_retractions', '{actor, created_at, event_seq, reason, result_id, session}'::text[]),
+      ('check_results', '{actor, attempt_id, carried_from, check_artifact_id, check_block_id,
+        check_issue_key, check_program, check_sha256, check_subject, check_version, ci_absent,
+        ci_superseded, ci_superseding_run_id, commit_repo, commit_sha, created_at, event_seq,
+        excluded, failed, id, issue_key, negative_control, observed, ran, request_id, role, run,
+        screenshots, session, skipped, surface, verdict}'::text[]),
+      ('check_run_post_attempts', '{attempted_at, check_name, creates_run, head_sha, id,
+        installation, observe_after, received_run_id, repo, success_held_until, unresolved}'::text[]),
+      ('check_run_verdicts', '{app_id, check_name, check_run_id, conclusion, confirmed,
+        decision_revision, head_sha, posted_at, repo, summary_sha256, title}'::text[]),
+      ('check_state_serials', '{basis_owed, issue_key, parent_verification_owed, serial,
+        verification_serial}'::text[]),
+      ('check_state_sets', '{check_artifact_id, checks, event_seq, head_sha, issue_key,
+        pull_requests, repo, verification_serial}'::text[]),
+      ('check_states', '{check_artifact_id, check_block_id, check_version, ci_case, event_seq,
+        head_sha, issue_key, reason, repo, roles, state}'::text[]),
+      ('check_states_owed', '{due_at, failures, id, issue_key}'::text[]),
+      ('ci_check_map_heads', '{commit_sha, map_id, read_seq, repo, updated_at}'::text[]),
+      ('ci_check_maps', '{app_id, apps, blob_sha, commit_sha, entries, id, imported_at, repo,
+        status_creator_id, status_creator_login, workflows}'::text[]),
+      ('ci_check_runs', '{app_id, app_slug, body_omitted, check_run_id, check_suite_created_at,
+        check_suite_id, completed_at, conclusion, delivery, first_delivery_at, first_stored_at,
+        gone, head_sha, html_url, last_delivery_at, last_message_at, listed_attempt, name,
+        output_summary, output_title, read_at, read_boundary, read_boundary_at,
+        read_boundary_epoch, read_phase, read_status, repo, repository_id, started_at, status,
+        stream_epoch, stream_seq, stub, unresolved, unresolved_at}'::text[]),
+      ('ci_check_suites', '{app_id, app_slug, body_omitted, check_suite_id, completed_attempt,
+        conclusion, created_at, delivery, first_delivery_at, first_stored_at, gone, head_branch,
+        head_sha, last_delivery_at, last_message_at, latest_check_runs_count,
+        lists_pull_request, ok_read_at, read_at, read_phase, read_status, repo, repository_id,
+        status, stream_epoch, stream_seq, stub, updated_at}'::text[]),
+      ('ci_commit_statuses', '{body_omitted, context, created_at, delivery, description,
+        first_stored_at, head_sha, last_delivery_at, last_message_at, read_at, read_phase,
+        read_status, repo, repository_id, state, status_id, stream_epoch, stream_seq, target_url}'::text[]),
+      ('ci_event_gaps', '{closed_at, counted_at, detected_at, first_seq, gap_from, gap_to, id,
+        last_seq, operator_purge, stream_epoch}'::text[]),
+      ('ci_event_held', '{delivery_id, effect, held_at}'::text[]),
+      ('ci_event_parked', '{attempts, delivery, error, kind, not_before, parked_at, payload,
+        published_at, reason, stream_epoch, stream_seq, subject}'::text[]),
+      ('ci_event_positions', '{behind_since, consumer_created, durable, fetched_published_at,
+        fetched_seq, last_applied_published_at, last_applied_seq, last_commit_at,
+        oldest_open_published_at, receipt_coverage_alarmed, stream_epoch, worker}'::text[]),
+      ('ci_event_projections', '{applied_at, kind, version}'::text[]),
+      ('ci_head_evidence', '{generation, head_sha, repo}'::text[]),
+      ('ci_lane_controls', '{backfill_completed_at, control, delivery, digest, generation, id,
+        op, recorded_at, serving, stream_epoch, stream_seq}'::text[]),
+      ('ci_lane_covers', '{covered_at, covered_delivery, generation, head_sha, repo}'::text[]),
+      ('ci_lane_head_holds', '{cause_delivery, cause_kind, generation, head_sha, held_at, repo}'::text[]),
+      ('ci_lane_serving', '{serving}'::text[]),
+      ('ci_loss_interior_scan', '{after_guid, after_raw, after_receipt, stream_epoch,
+        through_seq}'::text[]),
+      ('ci_loss_recovery', '{after_guid, after_raw, after_receipt, checked_at, earliest_at,
+        first_seq, id, last_seq, observed_at, phase, receipt_covered_at, receipt_covered_epoch,
+        retained_through, stream_epoch, unknown_reason}'::text[]),
+      ('ci_merged_head_runs', '{app_id, check_key, check_run_id, conclusion, head_sha, name,
+        observed_at, pull_request, repo, source, status, url, written_at}'::text[]),
+      ('ci_receipt_debts', '{answered_through, attempt, claimed_through, context, delivery_guid,
+        head_sha, kind, object_id, raw_seq, raw_stream, receipt_seq, received_at,
+        recovery_checked, repo, repository_id, stream_epoch}'::text[]),
+      ('ci_receipt_uncovered', '{answered_through, attempt, claimed_through, context,
+        delivery_guid, head_sha, kind, object_id, raw_seq, raw_stream, receipt_seq, received_at,
+        recovery_checked, repo, repository_id, stream_epoch}'::text[]),
+      ('ci_reconcile_passes', '{cursor_counted, cursor_from, cursor_number, cursor_repository,
+        cursor_rest, ended_at, graphql_points, graphql_queries, heads, heads_known,
+        heads_over_rest, id, instance, oldest_owed_event_at, outcome, owed_read_at,
+        owed_undated, records, rest_not_modified, rest_requests, started_at}'::text[]),
+      ('ci_repair_needs', '{attempt, can_hold, gave_up_at, head_last_delivery_at, head_sha,
+        kind, need, object_id, object_name, origin, read_at, read_status, repo, requests,
+        suite_id}'::text[]),
+      ('ci_workflow_jobs', '{completed_at, conclusion, delivery, first_delivery_at,
+        first_stored_at, head_sha, job_id, last_delivery_at, last_message_at, repo, run_attempt,
+        run_id, started_at, status, stream_epoch, stream_seq}'::text[]),
+      ('ci_workflow_runs', '{check_suite_id, conclusion, delivery, event, first_delivery_at,
+        first_stored_at, gone, head_branch, head_sha, last_delivery_at, last_message_at,
+        ok_read_at, on_default_branch, path, read_at, read_phase, read_status, repo,
+        run_attempt, run_id, run_started_at, status, stream_epoch, stream_seq, stub, updated_at}'::text[]),
+      ('comment_block_refs', '{block_id, comment_id, created_at, from_node, kind, source_seq,
+        to_id, to_kind}'::text[]),
+      ('comment_block_state', '{body_sha256, comment_id, next_block, owed_at, revision,
+        windows_owed_at}'::text[]),
+      ('comment_block_texts', '{block_id, comment_id, revision, text}'::text[]),
+      ('comment_blocks', '{"position", block_id, changed_at, changed_revision, comment_id,
+        created_at, excerpt, made_at, node_id, removed_at, text_sha256, type}'::text[]),
+      ('comment_deliveries', '{attempt, claimed_at, comment_id, created_at, delivery, duplicate,
+        envelope_id, error, reply_id, requested_by, resolve_error, session_id, state, target}'::text[]),
+      ('comment_fallback_copies', '{attempt_count, comment_id, created_at, destination,
+        event_id, next_attempt_at, published, session_id, settled_at, target}'::text[]),
+      ('comment_list_marks', '{artifact_id, comment_id, issue_key, seq}'::text[]),
+      ('comment_mentions', '{added_at, comment_id, delivery, resolved_session_id, target}'::text[]),
+      ('comment_thread_follows', '{comment_id, follows, session_id, since}'::text[]),
+      ('comment_watermarks', '{artifact_id, issue_key, seq}'::text[]),
+      ('comments', '{anchor, answers, artifact_id, ask_id, author, body, created_at, deleted_at,
+        deleted_by, edited_at, id, issue_key, node_address, node_kind, replies_to_block,
+        replies_to_occurrence, replies_to_quote, reply_to, resolved, resolved_at, resolved_by,
+        search, suggestion, turn, written_version}'::text[]),
+      ('commit_holds', '{checked_at, commit_sha, holds, merge_sha, repo}'::text[]),
+      ('commit_pull_reads', '{answered, not_before, repo, sha}'::text[]),
+      ('component_depends', '{from_id, kind, project_key, to_id}'::text[]),
+      ('component_facts', '{changed_at, digest, id, made_at, project_key}'::text[]),
+      ('components', '{external, id, parent, paths, project_key, prose, snapshot_id, source_id,
+        title}'::text[]),
+      ('core_outage_effects', '{applied_at, effect, episode, item, kind, last_error, operation,
+        project, subject}'::text[]),
+      ('core_outage_items', '{assignee, closed_at, dispatch_issue, ended, item, opened_at,
+        project}'::text[]),
+      ('dashboard_assets', '{content, created_at, path, sha256, size}'::text[]),
+      ('dashboard_build_assets', '{build, path}'::text[]),
+      ('dashboard_builds', '{build, commit, entry, first_started_at, last_live_at,
+        last_started_at, owner_lock_protocol}'::text[]),
+      ('decision_keeps', '{artifact_id, block_id, changed_version, kept_at, kept_by, text_sha256}'::text[]),
+      ('definitions', '{agent_answer, agent_answered_at, agent_question, artifact_id, ask_id,
+        attempts, calls, created_at, definitions, draft, failure, finished_at, first_text_at,
+        heartbeat_at, id, inputs, person, project, question_owed, side_question_claimed_at,
+        started_at, version, words, writer}'::text[]),
+      ('delivery_changes', '{at, kind, ref, repo, run_kind, seq, t_new, t_old}'::text[]),
+      ('delivery_changes_pending', '{at, id, kind, ref, repo, run_kind, t_new, t_old}'::text[]),
+      ('delivery_intents', '{addressee, attempt, attempt_count, claimed_at, connected_only,
+        created_at, dedupe_id, delivery, event_id, event_owner, event_seq, first_tried_at, id,
+        last_error, next_attempt_at, post_id, post_kind, reason, receipt_event_id, settled_at,
+        state, target}'::text[]),
+      ('delivery_owed_envelopes', '{action, attempts, delivery_guid, kind, last_error,
+        next_attempt_at, owed_since, payload, received_at, subject}'::text[]),
+      ('delivery_pull_requests', '{additions, attribution_body_trailer_keys,
+        attribution_branch_keys, attribution_checked_at, attribution_cited_issues,
+        attribution_commit_keys, attribution_commit_trailer_keys, attribution_gone_since,
+        attribution_head_repo, attribution_inputs_stale, attribution_retry_after,
+        attribution_title_keys, attribution_title_only_keys, attribution_tried_at, author,
+        created_at, deletions, deployed_event_at, facts_refused_at, first_commit_at, issue_key,
+        merge_commit_sha, merge_event_at, merged_at, number, partial, repo, rework, sessions,
+        title, unfetchable_at, unfetchable_reason, updated_at, url}'::text[]),
+      ('delivery_rank_issue_revisions', '{issue_key, revision}'::text[]),
+      ('delivery_rank_project_revisions', '{project_key, revision}'::text[]),
+      ('delivery_reconcile_progress', '{began_at, scope, step, through, updated_at}'::text[]),
+      ('delivery_run_jobs', '{apply_step, apply_step_conclusion, completed_at, conclusion, name,
+        repo, run_id, started_at}'::text[]),
+      ('delivery_run_warnings', '{apply_step, job_names, repo, run_id}'::text[]),
+      ('delivery_runs', '{completed_at, conclusion, created_at, event, head_branch,
+        head_commit_at, head_sha, jobs_complete, jobs_complete_attempt, jobs_final_attempt,
+        jobs_final_digest, jobs_unfetchable_at, jobs_unfetchable_reason, kind, pr_number, repo,
+        run_attempt, run_id, started_at, url}'::text[]),
+      ('delivery_session_group_members', '{group_id, session_id}'::text[]),
+      ('delivery_session_groups', '{created_at, created_by, id, name, updated_at, updated_by}'::text[]),
+      ('delivery_settings', '{deploy_repo, deploy_workflow_path, excluded_repos, last_error,
+        last_event_at, last_reconcile_at, population_authors, pr_checks_rollup_job_name,
+        pr_checks_workflow_path, production_apply_step_name, production_job_names, singleton,
+        staging_apply_job_name, staging_e2e_job_name, updated_at, updated_by}'::text[]),
+      ('deploys', '{commit_sha, config_fingerprint, deployed_at, fan_out_cursor, fanned_out_at,
+        generation, id, image_digest, program, recorded_at, recorded_by, repo, run_attempt,
+        run_completed_at, run_id, source, url}'::text[]),
+      ('design_gate_changes', '{changed_at, id, issue}'::text[]),
+      ('design_gate_publications', '{issue, open, open_present, published_at, published_by}'::text[]),
+      ('design_gates', '{artifact_id, holds, issue, step}'::text[]),
+      ('doc_ask_block_authors', '{actor, artifact_id, block_id, recorded_at}'::text[]),
+      ('doc_checkpoints', '{artifact_id, ceiling, state}'::text[]),
+      ('doc_closed_edit_sources', '{artifact_id, last_actor}'::text[]),
+      ('doc_compaction_owed', '{artifact_id}'::text[]),
+      ('doc_conditional_edit_queue', '{artifact_id, process_id, queued}'::text[]),
+      ('doc_guarded_ranges', '{artifact_id, client, clock, length, version}'::text[]),
+      ('doc_pending_authors', '{actor, actor_id, actor_kind, artifact_id, written_through}'::text[]),
+      ('doc_refused_clients', '{artifact_id, cause, client, from_clock, refused_at}'::text[]),
+      ('doc_retired_clients', '{artifact_id, client}'::text[]),
       ('doc_room_state', '{artifact_id, generation, head, removed, removed_at}'::text[]),
+      ('doc_settlements_pending', '{artifact_id, last_actor, last_person, marked_at, tried_at}'::text[]),
+      ('doc_snapshots', '{artifact_id, created_at, name, state, version}'::text[]),
+      ('doc_updates', '{artifact_id, content_changed, created_at, update, version}'::text[]),
+      ('document_block_texts', '{artifact_id, block_id, text, version}'::text[]),
+      ('document_block_versions', '{artifact_id, store_owed_at, store_owed_rule, store_version,
+        version, windows_owed_at}'::text[]),
+      ('document_blocks', '{"position", artifact_id, block_id, changed_at, changed_version,
+        created_at, excerpt, node_address, node_id, node_kind, parent_block_id, text_sha256,
+        type}'::text[]),
+      ('document_edit_notices', '{artifact_id, due_at, editors, from_version, last_editor,
+        to_version}'::text[]),
+      ('document_indexed_versions', '{artifact_id, version}'::text[]),
+      ('document_search', '{artifact_id, created_at, number, search}'::text[]),
+      ('document_search_backfill', '{artifact_id, done, singleton}'::text[]),
+      ('dpop_proofs', '{expires_at, htu, jti}'::text[]),
+      ('duty_holds', '{build_holder, expires_at, holder, name, token, token_write}'::text[]),
+      ('duty_passes', '{boundary, lease, period_ns}'::text[]),
+      ('embedder_active', '{identity, one, since}'::text[]),
+      ('embedding_issue_sources', '{key, source}'::text[]),
       ('embedding_queue', '{attempt_count, confirmed_failures, content_hash, covers, dead,
         dead_model, id, kind, next_attempt_at, pending_since, project_key, text_snapshot}'::text[]),
+      ('embedding_window_states', '{block_state, kind, owner_key, written_at}'::text[]),
+      ('embeddings', '{attempt_count, confirmed_failures, content_hash, covers, created_at,
+        dead, dead_model, embedded_at, embedded_hash, embedding, id, kind, model,
+        next_attempt_at, pending_since, project_key, text_snapshot}'::text[]),
+      ('embeddings_project_key_backfill', '{done, id, kind, singleton}'::text[]),
+      ('embeddings_rate_limit', '{id, last_refill_at, tokens_available}'::text[]),
+      ('embeddings_write_counts', '{at, class, n}'::text[]),
+      ('event_horizon', '{id, safe, safe_at, updated_at}'::text[]),
+      ('event_message_ids', '{event_id, message_id_form}'::text[]),
       ('event_recipients', '{addressee, addressee_kind, at_commit, event_at, event_id,
         follows_thread, person_words, place, reason}'::text[]),
       ('event_recipients_catch_up', '{event_id, one, published_at}'::text[]),
       ('event_recipients_written', '{event_id}'::text[]),
+      ('event_write_ids', '{created_at, event_id, issue_key, write_id}'::text[]),
+      ('events', '{actor, artifact_id, attempt_count, created_at, id, issue_key,
+        next_attempt_at, notify, owed_keys, owed_seq, payload, project_key, publish_error,
+        published_at, published_destinations, refused_destinations, seq, type}'::text[]),
+      ('file_text', '{artifact_id, claimed_at, failures, number, owed_at, state, text}'::text[]),
+      ('github_connections', '{access_expires_at, connection_generation, github_login,
+        github_user_id, issuer, refresh_claim_until, refresh_claimant, refresh_expires_at,
+        state, subject, token_generation, updated_at}'::text[]),
+      ('github_pending_links', '{connection_generation, consumed_at, created_at, issuer, person,
+        subject}'::text[]),
+      ('github_rate_limits', '{cause, revision, scope, set_by, shared_started_at, shared_until,
+        shared_until_writes, started_at, strikes, struck_at, until, updated_at}'::text[]),
+      ('github_read_attempts', '{at, cause, read, succeeded}'::text[]),
+      ('github_read_claims', '{claimant, lease_until, read_key, repository}'::text[]),
+      ('github_reader_proofs', '{connection_generation, github_user_id, granted, issuer,
+        repository, repository_generation, subject, token_generation, validated_at}'::text[]),
+      ('github_repository_generations', '{generation, repository, repository_id}'::text[]),
+      ('github_repository_visibility', '{generation, repository, repository_id, validated_at,
+        visibility}'::text[]),
+      ('github_snippet_files', '{cache_key, charge, commit_sha, content, path, repository,
+        undrawable, used_at}'::text[]),
+      ('github_snippet_refs', '{blob, cache_key, commit_sha, path, repository, resolved_at}'::text[]),
+      ('going_events', '{created_at, data, name, request_id, sequence}'::text[]),
+      ('going_plan_landings', '{"row", answer, call, effect, plan, reversal, run_id, step}'::text[]),
+      ('going_plan_rows', '{"row", change, needs, plan, run_id, shown, state}'::text[]),
+      ('going_plans', '{approver_expires_at, approver_generation, approver_kind, plan, proposal,
+        run_id, state, step, summary, version}'::text[]),
+      ('going_request_posts', '{comment_id, message_id, request_id}'::text[]),
+      ('going_request_sources', '{item_id, kind, request_id}'::text[]),
+      ('going_requests', '{author, cancelled_at, card_person, created_at, ends_at, id, project,
+        words}'::text[]),
+      ('going_run_events', '{created_at, data, name, run_id, sequence}'::text[]),
+      ('going_run_grants', '{expires_at, generation, granted_at, kind, login, run_id, token_id}'::text[]),
+      ('going_run_steps', '{body, created_at, kind, note, run_id, step, whole}'::text[]),
+      ('going_runs', '{author_login, budget_used, caller_id, caller_kind, client, context,
+        continues, conversation_id, created_at, finished_at, first_step_at, first_text_at, id,
+        issues, kills, kind, lease_ends_at, lease_owner, lease_token, level, line, mode, shape,
+        state, stop_reason, words}'::text[]),
+      ('graph_backfill_horizon', '{event_id, marking_rule, recorded_at}'::text[]),
+      ('graph_edges', '{created_at, dependency_kind, from_id, from_kind, kind, source_seq,
+        to_id, to_kind}'::text[]),
+      ('graph_nodes', '{attributes, id, kind, made_at, made_by, parties, project_key,
+        source_event, state, supertag, visibility}'::text[]),
+      ('graph_tuples', '{asserted, at, from_id, from_kind, kind, legacy_source_seq, seq,
+        source_event, to_id, to_kind, who}'::text[]),
+      ('handoffs', '{author, body, check_states_serial, created_at, id, issue_key, phase,
+        step_session, version}'::text[]),
+      ('issue_component_members', '{component_id, issue_key, project_key}'::text[]),
+      ('issue_components', '{created_at, issue_key, mode, reason, updated_at}'::text[]),
+      ('issue_external_links', '{issue_key, kind, url}'::text[]),
+      ('issue_facts', '{as_of, backlog_or_icebox_hours, bars, children, closed_at, growth,
+        hours_by_phase, idle_by_role, implementing_after_first_review, issue_key, merged_at,
+        opened_at, plan_tuples, project_key, queued_hours, repo, review_rounds, root_key,
+        run_tuples, sent_back, slot_hours, slot_wait_hours, started_at,
+        testing_after_first_review, tree_depth, updated_at, waiting_reason, work_first_at,
+        work_hours, work_last_at, written_build}'::text[]),
+      ('issue_facts_computed', '{computed_at, computed_build, computed_rows, project_key}'::text[]),
+      ('issue_facts_cursor', '{"position", at, name, updated_at}'::text[]),
+      ('issue_filings', '{class, filed_at, filer_issue, filer_phase, filer_role, issue_key,
+        project_key, root_key, written_build}'::text[]),
+      ('issue_last_event', '{key, last_event_id, project_key}'::text[]),
+      ('issue_links', '{created_at, issue_key, kind, target_key}'::text[]),
+      ('issue_resolved', '{component_owner, issue_key, priority, priority_source, repo,
+        repo_too_deep}'::text[]),
+      ('issue_resolved_fill', '{completed_at, cursor, done, migration_xid, singleton}'::text[]),
+      ('issue_role_holders', '{daemon_proven, issue_key, recorded_at, role, session}'::text[]),
+      ('issue_role_session_holders', '{claim, daemon_proven, issue_key, recorded_at, role,
+        session, works_step}'::text[]),
+      ('issue_sessions', '{first_at, issue_key, session_id}'::text[]),
+      ('issue_sessions_fill', '{issue_key, seq, singleton}'::text[]),
+      ('issue_task_progress_rules', '{counted_version, issue_key, rule}'::text[]),
+      ('issues', '{assignee, claimed_at, claimed_by, closed_at, created_at, created_by,
+        due_date, key, labels, last_event_at, last_event_at_seq, last_seq, number, parent_key,
+        priority, project_key, rank, repo, route, search, status, tasks_done, tasks_total,
+        tasks_version, title, title_lexemes, updated_at}'::text[]),
+      ('item_person_mentions', '{ask_id, comment_id, login, message_id, writer}'::text[]),
+      ('kept_delivery_expiries', '{envelope_id, forward_unconfirmed, post_id, post_kind,
+        recorded_at, role}'::text[]),
+      ('legion_current', '{changed_at, field, issue_key, observed_at, project, value}'::text[]),
+      ('legion_event_cursors', '{foreign_state_ids, last_read_started_at, last_seq,
+        previous_state_id, previous_state_url, project, read_holder, read_holds, read_owed,
+        read_reasons, released_holders, run, schema_version, skipped_seqs, skipped_state_ids,
+        state_id, state_url}'::text[]),
+      ('legion_event_parts', '{at, bytes, events, first_seq, last_seq, project, run, state_id}'::text[]),
+      ('legion_observations', '{changed_at, field, id, issue_key, observed_at, project, value}'::text[]),
+      ('legion_reads', '{bytes, error, id, kind, ok, project, read_at, reason, recorded_at}'::text[]),
+      ('legion_settings', '{created_by, project, state_url, updated_at}'::text[]),
+      ('machine_login_revocations', '{done_at, email, generation, recorded_at, tried_at}'::text[]),
+      ('meaning_vectors', '{author_kind, embedding, embedding_prefix, id, kind, model, owner_id,
+        project_key}'::text[]),
+      ('meaning_vectors_fill', '{backup_ref, done, id, kind, paused, progress_at,
+        requires_backup, singleton}'::text[]),
+      ('meaning_vectors_owner_repairs', '{id, kind, owner_id, queued_at, seen_at}'::text[]),
+      ('merge_bot_groups', '{base_sha, id, judgement, left_out, members, mode, pass_at, repo,
+        size, verdicts, waits}'::text[]),
+      ('merge_bot_judgements', '{judgement, repo}'::text[]),
+      ('merge_bot_merges', '{action, confirmed_at, failure_posted_at, id, intended_at, layers,
+        main_before, posted_at, refused_at, refused_kind, refused_reason, repo, stack_request,
+        staging}'::text[]),
+      ('merge_bot_outcome_claims', '{claimed_at, repo}'::text[]),
+      ('merge_bot_outcomes', '{ended_at, group_id, group_sha, head, kind, number, repo, run,
+        test}'::text[]),
+      ('merge_bot_pull_request_claims', '{body_issue_key, head_in_repo, head_sha, number, repo,
+        updated_at}'::text[]),
+      ('merge_bot_queue_reads', '{groups, read_at, repo}'::text[]),
+      ('merge_bot_run_causes', '{at, attempt, base_runs, cancelled, group_sha, named, repo, run,
+        tests, verdict}'::text[]),
+      ('merge_bot_runner_event_failures', '{durable, failures, stream_id, stream_sequence}'::text[]),
+      ('merge_bot_runner_event_positions', '{durable, stream_id, stream_sequence}'::text[]),
+      ('merge_bot_runner_events', '{event, run_id}'::text[]),
+      ('merge_bot_runner_events_parked', '{deliveries, last_error, parked_at, payload,
+        stream_id, stream_sequence, subject}'::text[]),
+      ('merge_bot_staging_cancels', '{n, observed_at, repo, run, staging, work}'::text[]),
+      ('merge_bot_staging_claims', '{claimed_at, half_cursor_at, half_cursor_id,
+        half_cursor_ordinal, repo}'::text[]),
+      ('merge_bot_staging_left', '{head, issue_key, log, number, reason, repo, run, staging,
+        test, told_at}'::text[]),
+      ('merge_bot_staging_prefixes', '{is_whole, prefix_key, prefix_length, repo, staging}'::text[]),
+      ('merge_bot_staging_pushes', '{completed_at, dispatch_intent, dispatch_refusal,
+        dispatch_refusals, dispatch_started_at, intended_at, n, reason, ref, repo, retry, run,
+        sent_at, staging}'::text[]),
+      ('merge_bot_stagings', '{base_sha, commits, consumed_half_reasons, consumed_halves,
+        cooldown_count, discard_reason, discarded_at, ended_at, ended_mode, group_id, half_of,
+        halves, hold_count, id, landing_failure, members, refs_deleted_at, repo, retried, sha,
+        started_at, started_mode, tested_at, told_members, tree, tree_heads_recorded_at,
+        unit_count, unknown_reason, verdict}'::text[]),
+      ('merge_bot_tells', '{comment_id, head, number, repo, staging, told_at}'::text[]),
+      ('merge_bot_tree_checks', '{base_sha, check_run, check_runs, ci_run, ci_sends, claimant,
+        conclusion, done_at, head_ref, head_sha, id, intended_at, kind, members, number,
+        reconcile_active, reconciled_at, repo, revoked_at, revoked_reason, sending_at, staging,
+        state, verdict}'::text[]),
+      ('merge_bot_tree_claims', '{claimed_at, repo}'::text[]),
+      ('merge_group_cancel_calls', '{answered_at, attempt_owner, attempted_at, delivery_guid,
+        http_status, repo, run_id, state}'::text[]),
+      ('merge_group_cancel_events', '{action, base_ref, base_sha, claim_expires_at, decided_at,
+        delivery_key, first_base_sha, first_branch_sha, first_snapshot_at, head_ref, head_sha,
+        id, issued_at, next_due_at, outcome, owner_token, reason, received_at, repo,
+        request_deadline, second_base_sha, second_branch_sha, second_snapshot_at, source_guid,
+        waiting_worker, workflow}'::text[]),
+      ('merge_group_cancel_runs', '{event, head_branch, head_sha, received_at, repo,
+        run_attempt, run_id, status, updated_at, workflow}'::text[]),
+      ('merge_window_base_force_pushes', '{base_ref, bootstrap_at, invalidated_at, pushed_at,
+        repo, uncertain}'::text[]),
+      ('merge_window_base_moves_owed', '{base_ref, owed_at, repo}'::text[]),
+      ('merge_window_code_owners', '{base_sha, content, path, read_at, repo, unread}'::text[]),
+      ('merge_window_current_file_lists', '{base_ref, files, head_sha, number, repo, unread}'::text[]),
+      ('merge_window_decision_inputs', '{decided_at, input, judgement, repo}'::text[]),
+      ('merge_window_decisions', '{head, holders, mergeable, number, peer_read_until, repo,
+        verdict}'::text[]),
+      ('merge_window_dispatch_changes', '{changed_at, id, issue, kind, number, repo, source_id}'::text[]),
+      ('merge_window_event_gaps', '{id, reason, recorded_at, repo}'::text[]),
+      ('merge_window_event_positions', '{applied_at, repo, stream_seq}'::text[]),
+      ('merge_window_event_stream', '{caught_up_at, stream, stream_id}'::text[]),
+      ('merge_window_events', '{changed, decided_at, event_at, head, holders, id, kind,
+        mergeable, number, peer_read_until, recorded_at, repo, source, source_id, verdict}'::text[]),
+      ('merge_window_file_bootstrap_budget', '{last_admitted_at, singleton, used}'::text[]),
+      ('merge_window_file_failures', '{base_ref, failed_at, head_sha, number, repo}'::text[]),
+      ('merge_window_label_writes', '{action, head, id, number, outcome, repo, written_at}'::text[]),
+      ('merge_window_merge_groups', '{base_sha, destroyed_at, head_ref, head_sha, received_at,
+        repo}'::text[]),
+      ('merge_window_mergeable_attempts', '{attempted_at, head_sha, number, repo}'::text[]),
+      ('merge_window_passes', '{completed, failures, mint_give_way_since, mint_retry_at,
+        pending, repo, retry_at, watched_at}'::text[]),
+      ('merge_window_post_attempts', '{attempted_at, creates_run, head_sha, id, installation,
+        observe_after, received_run_id, repo, success_held_until, unresolved}'::text[]),
+      ('merge_window_queues', '{entries, read_at, repo}'::text[]),
+      ('merge_window_readiness_check_runs', '{app, name, recorded_at, repo, sha, witness}'::text[]),
+      ('merge_window_readiness_policy_fences', '{recorded_at, repo, ruleset_id, witness}'::text[]),
+      ('merge_window_reconcile_attempts', '{attempted_at, first_at, repo}'::text[]),
+      ('merge_window_repairs', '{number, owed_at, reason, repo}'::text[]),
+      ('merge_window_repositories', '{base_moved_at, base_sha, code_owners_owed,
+        complete_read_at, default_branch, github_readiness_complete_at, merge_queue,
+        mergeable_unknown_base, mergeable_unknown_reads, private, read_at, repair_passes, repo,
+        require_code_owner_review, require_last_push_approval, required_approving_review_count,
+        required_check_apps, required_checks, required_review_thread_resolution,
+        required_reviewers, reviews_read}'::text[]),
+      ('merge_window_stack_lending', '{lender_issue, lender_pr, lower_issue, lower_pr, pass_at,
+        repo, stack_number, stack_trunk}'::text[]),
+      ('merge_window_verdicts', '{check_run_id, conclusion, confirmed, head_sha, posted_at,
+        repo, summary_sha256, title}'::text[]),
+      ('message_block_refs', '{block_id, created_at, from_node, kind, message_id, source_seq,
+        to_id, to_kind}'::text[]),
+      ('message_block_state', '{body_sha256, message_id, owed_at, windows_owed_at}'::text[]),
+      ('message_blocks', '{"position", block_id, changed_at, created_at, excerpt, made_at,
+        message_id, node_id, removed_at, text_sha256, type}'::text[]),
+      ('message_deliveries', '{accepted_as, accepted_at, attempt, claimed_at, command_outcome,
+        command_outcome_at, connected_only, created_at, delivery, duplicate, envelope_id, error,
+        message_id, reply_id, requested_by, session_id, state, urgency, withdrawn_at}'::text[]),
+      ('message_send_request_keys', '{message_id, send_request_key}'::text[]),
+      ('messages', '{author, body, broadcast_id, broadcast_position, created_at, deleted_at,
+        deleted_by, edited_at, id, in_reply_to, issue_key, replies_to_block,
+        replies_to_occurrence, replies_to_quote, search, send_request_key, target}'::text[]),
+      ('near_copy_checks', '{actor_id, actor_kind, build_commit, candidates, created_at, force,
+        id, issue_key, nudge_score, outcome, parent_key, project_key, read_ms, read_stage,
+        reason, refuse_score, spec, spec_sha256, title}'::text[]),
+      ('new_issue_settings', '{label, session, singleton, updated_at, updated_by}'::text[]),
+      ('outbox_kept_expiry_cursor', '{id, sequence, stream_id}'::text[]),
+      ('outbox_message_id_state', '{cutoff_at, event_cutoff, id}'::text[]),
+      ('outbox_role_copy_expiries', '{attempt_count, copy_sequence, dedupe_key, dropped_at,
+        event_id, keep_attempt, kept_at, next_attempt_at, outcome, received_at, role, settled_at}'::text[]),
+      ('outbox_role_undelivered_notes', '{artifact_id, attempt_count, event_id, event_type,
+        issue_key, item_ref, keeps, message_id, next_attempt_at, noted_at, posted_at, reason,
+        role, window_opened_at}'::text[]),
+      ('owner_lock_legacy_mark', '{seen_at, singleton}'::text[]),
+      ('parent_status_fix', '{id, moved, ran_at, unlinked}'::text[]),
+      ('people', '{confirmed_at, email, last_request_at, member_kind, name, signed_in_at,
+        signin_epoch, sub}'::text[]),
+      ('podview_metric_cache', '{asked_at, last_turn_at, metric, read_at, session_id, source,
+        spend_usd}'::text[]),
+      ('podview_metric_refreshes', '{attempted_at, held_until, metric}'::text[]),
+      ('post_body_history', '{body, comment_id, edited_at, edited_by, id, message_id}'::text[]),
+      ('priority_members', '{claimed, closed_at, created_at, inherited, issue_key,
+        last_event_at, last_event_at_seq, last_seq, own, priority_id, project_key, rank, status}'::text[]),
+      ('priority_members_fields_fill', '{completed_at, cursor, done, migration_xid, singleton}'::text[]),
+      ('priority_members_fill', '{completed_at, cursor, done, migration_xid, singleton}'::text[]),
+      ('priority_members_order_fill', '{completed_at, cursor, done, migration_xid, singleton}'::text[]),
+      ('priority_nodes', '{attributes, id, kind, made_at, made_by, source_event, state,
+        supertag, visibility}'::text[]),
+      ('priority_tuples', '{asserted, at, from_id, from_kind, kind, seq, source_event, to_id,
+        to_kind, who}'::text[]),
+      ('project_access', '{added_at, added_by, principal, principal_kind, project_key}'::text[]),
+      ('project_access_changes', '{event_id, owner, principal, visibility}'::text[]),
+      ('project_controllers', '{project_key, publication_revision, published_session,
+        published_status_session, session, status_session, written_at}'::text[]),
+      ('project_privacy_acks', '{acked_at, held, project_key, revision, store}'::text[]),
+      ('project_privacy_preparations', '{asked_at, asked_by, project_key, revision, state}'::text[]),
+      ('project_rank_orders', '{project_key, rank_order}'::text[]),
+      ('project_role_holder_marks', '{marked_at, project_key}'::text[]),
+      ('projects', '{created_at, default_assignee, default_repo, gated_steps, key, last_seq,
+        name, next_number, owner, proven_sessions, rank_order, slack_channels,
+        slack_channels_changed_at, visibility}'::text[]),
+      ('pull_request_attribution_moves', '{from_key, number, queued_at, repo, source, to_key}'::text[]),
+      ('pull_request_closes', '{attempted_at, close_sent_at, closed_at, comment_id,
+        commented_at, dropped_at, entered_at, entry_event, id, idle_since, issue_key, number,
+        refused_at, repo, rule, status}'::text[]),
+      ('pull_request_deploys', '{attributed_at, deploy_id, merge_sha, number, repo}'::text[]),
+      ('pull_request_event_window_checks', '{failed_checks, head_sha, number, repo, settlement,
+        unread, updated_at, version}'::text[]),
+      ('pull_request_former_heads', '{event_at, head_sha, left_at, number, repo}'::text[]),
+      ('pull_request_heads', '{attribution_absent_at, attribution_complete,
+        attribution_refused_at, attribution_rule, attribution_source, base_ref, checked_at,
+        ci_gave_up_sha, ci_head_version, ci_read_sha, ci_read_version, ci_record_expires_at,
+        closed_at, commit_keys, commit_keys_base, commit_keys_head, commit_keys_version,
+        commit_trailer_keys, event_at, facts_at, github_read_at, github_read_order,
+        head_before_sha, head_ref, head_sha, issue_key, merge_commit_sha, merged_at, number,
+        opened_at, read_inputs_digest, read_via, reopen_event_at, repo, state, title, url}'::text[]),
+      ('pull_request_link_reads', '{due_at, generation, number, repo}'::text[]),
+      ('pull_request_moves_owed', '{number, repo, revision}'::text[]),
+      ('pull_request_reads_owed', '{linked_revision, number, owed_at, reads, reason, refused_as,
+        refused_since, repo, revision, unreadable_revision}'::text[]),
+      ('pull_request_reviews', '{commit_sha, number, repo, review_id, reviewer, state,
+        submitted_at, write_access}'::text[]),
+      ('pull_request_serving_window_checks', '{failed_checks, head_sha, number, repo,
+        settlement, unread, updated_at}'::text[]),
+      ('pull_request_texts', '{base_ref, base_repo_id, body, body_trailer_keys, branch_keys,
+        cited_issues, commit_keys, commit_messages, commit_trailer_keys, head_ref, head_repo,
+        head_repo_id, head_sha, number, read_at, reading, repo, title, title_keys, updated_at}'::text[]),
+      ('pull_request_window_checks', '{failed_checks, head_sha, number, repo, settlement,
+        unread, updated_at, version}'::text[]),
+      ('pull_request_window_facts', '{additions, approval_check_answered, approval_check_app_id,
+        approval_check_asked, approval_check_asked_at, approval_check_completed_at,
+        approval_check_conclusion, approval_check_head, approval_check_name,
+        approval_check_run_id, approval_history, approval_history_at, changed_files,
+        closed_head, conflicting_base_ref, conflicting_head, cross_repository, deletions, draft,
+        event_at, github_readiness, github_readiness_fence, github_readiness_invalidated_at,
+        head_sha, labels, mergeable_base_ref, mergeable_head, mergeable_read_at, number,
+        queue_head, queue_request, queue_retry_at, queued, repo, review_decision,
+        review_decision_head, stack_base, stack_base_ref, stack_head, stack_number, unread,
+        unread_causes, updated_at}'::text[]),
+      ('pull_request_window_files', '{additions, base_ref, changed_files, deletions, files,
+        head_sha, number, read_at, repo, unread}'::text[]),
+      ('push_deliveries', '{ask_id, attempts, found_at, login, next_attempt_at, sent_at}'::text[]),
+      ('push_subscriptions', '{created_at, device_label, last_failure_at, last_success_at,
+        login, origin, session_generation}'::text[]),
+      ('push_waits', '{ask_id, found_at, login}'::text[]),
+      ('question_document_revisions', '{artifact_id, weight, xid}'::text[]),
+      ('question_owner_revisions', '{artifact_id, issue_key, weight, xid}'::text[]),
+      ('question_project_revisions', '{project_key, weight, xid}'::text[]),
+      ('question_version_revisions', '{artifact_id, number, weight, xid}'::text[]),
+      ('reference_excerpt_backoff', '{artifact_id, attempts, next_attempt_at, version}'::text[]),
+      ('reference_excerpt_freshness', '{artifact_id, version}'::text[]),
+      ('reference_excerpt_owed', '{artifact_id, version}'::text[]),
+      ('refs', '{created_at, excerpt_block_id, excerpt_text, excerpt_version, from_id,
+        from_kind, kind, source_seq, to_id, to_kind}'::text[]),
+      ('refs_decisions_forms_owed', '{enqueued_at, id, kind}'::text[]),
+      ('refs_decisions_forms_seed_owed', '{enqueued_at, id, kind}'::text[]),
+      ('refs_forms_owed', '{enqueued_at, id, kind}'::text[]),
+      ('refs_grammar_owed', '{enqueued_at, id, kind}'::text[]),
+      ('refs_one_source_owed', '{enqueued_at, id, kind}'::text[]),
+      ('refs_one_source_seed_cursor', '{"position", after_id, done_at, kind}'::text[]),
+      ('refs_one_source_seed_owed', '{enqueued_at, id, kind}'::text[]),
+      ('refs_result_forms_owed', '{enqueued_at, id, kind}'::text[]),
+      ('refs_store_forms_owed', '{enqueued_at, id, kind}'::text[]),
+      ('related_checks', '{actor_id, actor_kind, created_at, id, keyword_ms, meaning_ms,
+        outcome, project_key, reason, related_count, search, source_artifact_id, source_ask_id,
+        source_block_id, source_issue_key, source_kind, terms, total_ms}'::text[]),
+      ('release_pass_receipts', '{build, completed_at, pass}'::text[]),
+      ('repo_projects', '{created_at, created_by, is_default, project, renamed_to, repo}'::text[]),
+      ('request_key_steps', '{entry, id, idempotency_key, login, moved}'::text[]),
+      ('request_keys', '{attempt, committed_at, created_at, headers, idempotency_key, leased_at,
+        login, method, path, recovery, request_digest, response, status}'::text[]),
+      ('route_roster', '{answered, expires_at, id, reason, reason_sent_at, retry_after, sent_at,
+        sessions}'::text[]),
+      ('route_roster_session_projects', '{id, projects}'::text[]),
+      ('search_coverage_counts', '{dead, items, kind, matched, model}'::text[]),
+      ('search_coverage_deltas', '{dead, id, items, kind, matched, model}'::text[]),
+      ('search_coverage_filled', '{done_at, id}'::text[]),
+      ('search_coverage_issues', '{dead, has_text, inputs, key, matched, model, waited_since}'::text[]),
+      ('search_items', '{author, id, issue_key, kind, name, node_id, node_kind, project_key,
+        search, text, written_at}'::text[]),
+      ('search_items_bm25_terms', '{counts, id, kind, length, lexemes, stamp}'::text[]),
+      ('search_items_bm25_terms_fill', '{completed_at, done, force, id, kind, singleton}'::text[]),
+      ('search_items_fill', '{completed_at, done, id, kind, singleton}'::text[]),
+      ('search_items_queue', '{id, item_id, kind}'::text[]),
+      ('search_opened_hits', '{id, item_id, kind, opened_at, rank, search_id}'::text[]),
+      ('search_records', '{broadened, caller_id, caller_kind, client, embed_us, embedder,
+        fallback_reason, filters, http_status, id, keywords_only, page_limit, page_offset,
+        pipeline_version, result_ids, result_kinds, searched_at, shape, source, status, steps,
+        text_version, total, total_us, words, words_cut}'::text[]),
+      ('search_term_queue', '{artifact_id, id, issue_key, item_id, kind, old_search, xid}'::text[]),
+      ('search_term_stats', '{lexeme, ndoc, project_key}'::text[]),
+      ('search_term_totals', '{items, project_key, refreshed_at, snapshot, snapshot_at}'::text[]),
+      ('search_text_versions', '{body, body_from, event_id, event_seq, id, issue_key, kind,
+        project_key, search, spec_artifact_id, spec_version, started_at}'::text[]),
+      ('search_text_versions_fill', '{event_at, event_id, holder, id, reach, rules, token,
+        updated_at}'::text[]),
+      ('search_text_versions_spec', '{event_seq, fill_token, id, spec_vector, spec_vector_bytes}'::text[]),
       ('search_upkeep_counts', '{dead, items, kind, matched, model}'::text[]),
-      ('search_upkeep_enqueues', '{content_hash, id, kind, outcome, write_xid,
-        written_at}'::text[]),
+      ('search_upkeep_enqueues', '{content_hash, id, kind, outcome, write_xid, written_at}'::text[]),
       ('search_upkeep_issues', '{dead, has_text, key, matched, model, waited_since}'::text[]),
       ('search_upkeep_mark_texts', '{mark_id, markdown}'::text[]),
       ('search_upkeep_marks', '{id, items, key, kind, source, spec_version, title, version_id,
@@ -931,9 +636,63 @@ begin
       ('search_word_counts', '{items, project_key, word}'::text[]),
       ('search_word_projects', '{cursor_id, cursor_kind, items, listed, project_key,
         relisted_word, relists}'::text[]),
-      ('server_process_search_upkeep', '{instance}'::text[])
+      ('server_build_announcements', '{announced_at, commit, emits, emits_fields, published_at,
+        seq, tuple_kinds}'::text[]),
+      ('server_process_excerpts_owed_by_document', '{instance}'::text[]),
+      ('server_process_keyword_spec_vectors', '{instance, keyword_spec_vectors}'::text[]),
+      ('server_process_mergeable_barriers', '{instance, read_since}'::text[]),
+      ('server_process_message_id_forms', '{instance}'::text[]),
+      ('server_process_rank_lock_order', '{instance, rank_lock_order}'::text[]),
+      ('server_process_search_upkeep', '{instance}'::text[]),
+      ('server_process_version_forms', '{instance, version_forms}'::text[]),
+      ('server_processes', '{commit, dashboard_build, embedder_identity, file_store,
+        going_run_shape, heartbeat_at, instance, legion_state_intake, owner_lock_protocol,
+        schema_creatable, schema_version, signing_keys, started_at}'::text[]),
+      ('session_moves', '{consumed_at, created_at, expires_at, generation, generation_submicro,
+        person, sandbox_uid, session_id, source_machine}'::text[]),
+      ('session_owners', '{first_at, login, session_id}'::text[]),
+      ('session_projects', '{first_at, project_key, session_id}'::text[]),
+      ('session_projects_filled', '{filled_at}'::text[]),
+      ('session_reached_projects', '{first_at, project_key, session_id}'::text[]),
+      ('session_titles', '{session_id, title, titled_at}'::text[]),
+      ('session_titles_backfill', '{session_id, singleton}'::text[]),
+      ('spec_check_results', '{attempt, attestation, check_id, check_run_id, commit_sha, id,
+        job, leg, procedure_digest, project_key, recorded_at, repository, run_id, seq, session,
+        verdict}'::text[]),
+      ('spec_check_run_reads', '{attempt, event, head_sha, outcome, project_key, read_at,
+        reason, reason_code, repository, results, run_id, workflow_path}'::text[]),
+      ('spec_sources', '{branch, created_at, created_by, enabled, project_key, repo, updated_at}'::text[]),
+      ('suggestion_outcome_cursor', '{event_id, singleton}'::text[]),
+      ('task_progress_owed', '{id, issue_key, owed_at}'::text[]),
+      ('text_tree_builds', '{build_commit, last_started, version}'::text[]),
+      ('text_tree_rebuild', '{after_id, after_owner, done, kind, through, version}'::text[]),
+      ('text_trees', '{created_at, mode, sum, tree, version}'::text[]),
+      ('user_agent_pin', '{login, pinned_at, session_id}'::text[]),
+      ('user_agent_read', '{login, read_through, session_id}'::text[]),
+      ('user_agent_reply_read', '{login, reply_id, session_id}'::text[]),
+      ('user_agent_state', '{cleared_before, login, session_id}'::text[]),
+      ('user_agent_thread_dismissed', '{dismissed_at, login, message_id}'::text[]),
+      ('user_ask_snooze', '{ask_id, login, snoozed_until}'::text[]),
+      ('user_document_reads', '{artifact_id, login, read_at, version}'::text[]),
+      ('user_issue_state', '{dismissed, issue_key, last_read_seq, login, pinned, seq}'::text[]),
+      ('user_sessions', '{generation, login}'::text[]),
+      ('user_threads', '{artifact_id, dismissed_at, issue_key, kind, last_reply_id, login,
+        project_key, read_through, replied_at, thread_id, unread, version}'::text[]),
+      ('word_questions', '{about_words, answers, attempts, created_at, day, event_id, id, kind,
+        last_error, model, next_attempt_at, person, project, source, state, text_key, verdict,
+        words, written_at}'::text[]),
+      ('word_records_cursor', '{event_id, singleton}'::text[]),
+      ('workflow_nodes', '{attributes, id, kind, made_at, made_by, source_event, state,
+        supertag, visibility}'::text[]),
+      ('workflow_tuples', '{asserted, at, from_id, from_kind, kind, seq, source_event, to_id,
+        to_kind, who}'::text[]),
+      ('write_suggestions', '{actor_id, actor_kind, created_at, id, outcome, outcome_at,
+        outcome_detail, rank, role, source_artifact_id, source_ask_id, source_issue_key,
+        source_kind, suggested_id, suggested_issue_key, suggested_kind, swept}'::text[]),
+      ('writing_check_events', '{act_session, actor_id, actor_kind, created_at, detail, fields,
+        id, method, outcome, project, reader, route, rules, token_id, write_id}'::text[])
       ) as readable (relation, columns)
-      join pg_catalog.pg_attribute a on a.attrelid = to_regclass(readable.relation)
+      join pg_catalog.pg_attribute a on a.attrelid = to_regclass('public.' || readable.relation)
        and a.attname = any (readable.columns) and a.attnum > 0 and not a.attisdropped
      group by a.attrelid
   loop

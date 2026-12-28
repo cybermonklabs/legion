@@ -1,42 +1,26 @@
 -- These columns are added after the read-role cutover in fresh migration order.
 do $$
 declare
-  present text[];
+  present record;
 begin
-  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader')
-      and exists (select from pg_catalog.pg_attribute
-                   where attrelid = to_regclass('public.artifact_version_forms')
-                     and attname = 'task_run_starts' and attnum > 0 and not attisdropped) then
-    grant select (task_run_starts) on public.artifact_version_forms to dispatch_reader;
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
   end if;
-  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    present := array(select attname::text from pg_catalog.pg_attribute
-                      where attrelid = to_regclass('public.pull_request_heads')
-                        and attnum > 0 and not attisdropped);
-    if 'commit_keys_head' = any (present) then
-      grant select (commit_keys_head) on public.pull_request_heads to dispatch_reader;
-    end if;
-    if 'commit_keys_base' = any (present) then
-      grant select (commit_keys_base) on public.pull_request_heads to dispatch_reader;
-    end if;
-    if 'commit_keys' = any (present) then
-      grant select (commit_keys) on public.pull_request_heads to dispatch_reader;
-    end if;
-    if 'commit_trailer_keys' = any (present) then
-      grant select (commit_trailer_keys) on public.pull_request_heads to dispatch_reader;
-    end if;
-    if 'commit_keys_version' = any (present) then
-      grant select (commit_keys_version) on public.pull_request_heads to dispatch_reader;
-    end if;
-    if 'read_inputs_digest' = any (present) then
-      grant select (read_inputs_digest) on public.pull_request_heads to dispatch_reader;
-    end if;
-    if to_regclass('public.issue_folds') is not null then
-      grant select (key, project_key, key_folded, title_folded) on public.issue_folds to dispatch_reader;
-    end if;
-    if to_regclass('public.issues_never_appended') is not null then
-      grant select (key) on public.issues_never_appended to dispatch_reader;
-    end if;
-  end if;
+  for present in
+    select a.attrelid::regclass as relation,
+           string_agg(quote_ident(a.attname), ', ' order by a.attnum) as columns
+      from (values
+      ('artifact_version_forms', '{task_run_starts}'::text[]),
+      ('issue_folds', '{key, key_folded, project_key, title_folded}'::text[]),
+      ('issues_never_appended', '{key}'::text[]),
+      ('pull_request_heads', '{commit_keys, commit_keys_base, commit_keys_head,
+        commit_keys_version, commit_trailer_keys, read_inputs_digest}'::text[])
+      ) as readable (relation, columns)
+      join pg_catalog.pg_attribute a on a.attrelid = to_regclass('public.' || readable.relation)
+       and a.attname = any (readable.columns) and a.attnum > 0 and not a.attisdropped
+     group by a.attrelid
+  loop
+    execute format('grant select (%s) on %s to dispatch_reader', present.columns, present.relation);
+  end loop;
 end
 $$;
