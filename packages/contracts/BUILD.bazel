@@ -15,6 +15,7 @@ _GO_READS = [
     "//packages/envoy/launcherwire:reads_contracts",
     "//packages/envoy/listenerwire:reads_contracts",
     "//packages/envoy/listenerwire/native:reads_contracts",
+    "//packages/envoy/rolecaller:reads_contracts",
 ]
 
 _GENERATED = [
@@ -36,6 +37,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/envoy-native/envelope.json",
     "fixtures/envoy-native/lane-message-id.json",
     "fixtures/envoy-native/role-push.json",
+    "fixtures/envoy-native/role-question.json",
     "fixtures/envoy-native/role-service.json",
     "fixtures/go-unicode-isspace.json",
     "fixtures/my-answers-v1-f0f64168.schema.json",
@@ -488,7 +490,6 @@ exports_files(
         "fixtures/envoy-native/role-chain.json",
         "fixtures/envoy-native/role-lease-read.json",
         "fixtures/envoy-native/role-push.json",
-        "fixtures/envoy-native/role-service.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",
         "fixtures/envoy-native/transfer.json",
@@ -510,11 +511,26 @@ exports_files(
 
 # keep
 exports_files(
+    ["fixtures/envoy-native/role-question.json"],
+    visibility = ["//packages/envoy/rolecaller:__pkg__"],
+)
+
+# keep
+exports_files(
     [
         "fixtures/launcher/lines.json",
         "schemas/launcher.schema.json",
     ],
     visibility = ["//packages/envoy/launcherwire:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["fixtures/envoy-native/role-service.json"],
+    visibility = [
+        "//packages/daemon/internal/notify/rolestandin:__pkg__",
+        "//packages/envoy/listenerwire/native:__pkg__",
+    ],
 )
 
 # keep

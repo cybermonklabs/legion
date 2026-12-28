@@ -141,8 +141,11 @@ func (k *controllerKeeper) keep() error {
 		return nil
 	}
 	err = m.Handle(ctx, request)
-	if retry, ok := request.(supervise.RequestRetry); ok && !retry.FreshSession && supervise.IsSessionHeldElsewhere(err) {
+	if supervise.IsSessionHeldElsewhere(err) {
 		request = supervise.RequestRetry{Claim: token, FreshSession: true}
+		if state == supervise.StateQueued {
+			request = supervise.RequestFreshSession{Claim: token, By: supervise.AskedByDaemon}
+		}
 		err = m.Handle(ctx, request)
 	}
 	var refusedLookup *notify.RoleLookupRefused
@@ -153,7 +156,7 @@ func (k *controllerKeeper) keep() error {
 			"status", unreadableLookup.Status)
 		return nil
 	case err != nil && errors.Is(err, supervise.ErrForgetWaitsForRole):
-		k.held(slog.LevelWarn, "controller: the retry of the daemon's controller waits for the Envoy listener to free its role, or to answer who holds it", token, err)
+		k.held(slog.LevelWarn, "controller: the retry of the daemon's controller waits until its role is free, or until an answer says who holds it", token, err)
 		return nil
 	case err != nil && errors.As(err, &refusedLookup):
 		k.held(slog.LevelError, "controller: the retry of the daemon's controller is refused: the Envoy listener refuses the lookup of its role's holder", token, err,
@@ -267,9 +270,11 @@ func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.C
 const controllerNotRegistered = "controller not registered; run legion controller start"
 
 func controllerProber(cfg config.Config, p plan, log *slog.Logger) *controller.Prober {
-	return controller.NewProber(controller.ProberOptions{
-		EnvoyURL: cfg.EnvoyURL, EnvoyToken: p.listener.bearer, Transport: p.listener.transport, Project: p.project, Log: log,
-	})
+	options := controller.ProberOptions{EnvoyURL: cfg.EnvoyURL, EnvoyToken: p.listener.bearer, Transport: p.listener.transport, Project: p.project, Log: log}
+	if p.roleService != nil {
+		options.RoleHolder = p.roleService.RoleHolder
+	}
+	return controller.NewProber(options)
 }
 
 func watchController(ctx context.Context, st *store.Store, cfg config.Config, p plan, log *slog.Logger) {
