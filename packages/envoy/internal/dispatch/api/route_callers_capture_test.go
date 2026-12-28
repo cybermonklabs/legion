@@ -414,7 +414,7 @@ func callerMounts(t *testing.T) []callerMount {
 	mux := &routing.RecordingMux{}
 	served, _ := mountComposed(composedByApp, mux, lifetime, Deps{Docs: callerDocumentService{}})
 	deployed := map[string]bool{}
-	for _, route := range composedOf(served) {
+	for _, route := range served.routes() {
 		deployed[route.Method+" "+route.Pattern] = true
 	}
 	table := readOnlyTable()

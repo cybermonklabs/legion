@@ -43,7 +43,7 @@ func namesApprove(route apiRoute) bool {
 
 func approveRows(served *server) []apiRoute {
 	var rows []apiRoute
-	for _, route := range composedOf(served) {
+	for _, route := range served.routes() {
 		if namesApprove(route) {
 			rows = append(rows, route)
 		}
@@ -371,7 +371,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 	}
 	probed := 0
 	visits := visitsOf(t, true, func(route apiRoute) bool { return slices.Contains(callerRuleScopes(route.Caller), model.ScopePerson) })
-	for _, route := range composedOf(rig.served) {
+	for _, route := range rig.served.routes() {
 		if !slices.Contains(callerRuleScopes(route.Caller), model.ScopePerson) {
 			continue
 		}

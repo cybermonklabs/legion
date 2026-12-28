@@ -33,7 +33,7 @@ type openAPIOperationForTest struct {
 	RefusalCodes map[string]any `json:"x-refusal-codes"`
 }
 
-var renderedOpenAPI = sync.OnceValues(RenderOpenAPI)
+var renderedOpenAPI = sync.OnceValues(func() ([]OpenAPIFile, error) { return composedByApp.Documents() })
 
 func renderOpenAPI(t testing.TB, version apiVersion) []byte {
 	t.Helper()
@@ -208,7 +208,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	}
 	plain := SchemaPrefix + "ErrorBody"
 	checked := 0
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range composedTable(true) {
 		paths := documents[route.Version]
 		name, method, pattern, shape := route.Method+" "+route.Pattern, route.Method, route.Pattern, route.Shape
 		for _, refusal := range route.richRefusals(shape) {

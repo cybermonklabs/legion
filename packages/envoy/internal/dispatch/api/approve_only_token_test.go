@@ -152,7 +152,7 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 	walked, listed, introspection := 0, 0, 0
 	walking := readOnlyWalkToken{name: "the approve-only token", token: rig.approveOnly}
 	visits := visitsOf(t, true, everyRoute)
-	for _, route := range composedOf(rig.served) {
+	for _, route := range rig.served.routes() {
 		name := route.Method + " " + route.Pattern
 		response := rig.serve(walking.probe(t, rig.caller, route))
 		refused := refusedAsApproveOnly(response)
@@ -223,7 +223,7 @@ func TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute(t *testing.T) {
 	const keys = "approve-only-state-"
 	sent, left := 0, 0
 	visits := visitsOf(t, false, func(route apiRoute) bool { return route.ApproveStates != nil })
-	for _, route := range composedOf(rig.served) {
+	for _, route := range rig.served.routes() {
 		if route.ApproveStates == nil {
 			continue
 		}

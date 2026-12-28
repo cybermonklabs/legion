@@ -349,7 +349,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		callerHookedDocuments(t, served, &deps, database)
 	}
 	routes := map[string]apiRoute{}
-	for _, route := range composedOf(served) {
+	for _, route := range served.routes() {
 		if route.v2Bound() {
 			routes[route.Method+" "+route.Pattern] = route
 		}
@@ -400,7 +400,7 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 		selected = &copy
 		w.signIns[name] = selected
 	}
-	for _, route := range composedOf(selected.served) {
+	for _, route := range selected.served.routes() {
 		if route.Method == mount.method && route.Pattern == mount.pattern {
 			mount.route = route
 			return selected, mount

@@ -36,7 +36,7 @@ func init() {
 			routes[index] = route.Route
 		}
 		return routes
-	})
+	}, app.RenderOpenAPI)
 }
 
 // scratchModule serves the operations of package scratchops, which no deployment serves.

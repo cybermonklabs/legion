@@ -214,10 +214,9 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 		}
 		documents[version] = document
 	}
-	served := &server{deps: Deps{TestHooksEnabled: true}}
 	declared, bodies := 0, 0
 	visits := visitsOf(t, true, everyRoute)
-	for _, route := range composedOf(served) {
+	for _, route := range composedTable(true) {
 		name := route.Method + " " + route.Pattern
 		operation, held := documents[route.Version].Paths[route.Pattern][strings.ToLower(route.Method)]
 		visits.add(route)
