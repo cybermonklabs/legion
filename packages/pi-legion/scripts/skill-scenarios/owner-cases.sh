@@ -99,7 +99,9 @@ cmd_owner_cases_session() {
 # shellcheck disable=SC2329 # on_exit's trap runs it
 owner_cases_replay_stop() {
   stop_run
-  stop_env_processes "$SKILL_SCENARIOS_REPLAY_RUN"
+  local status=$?
+  stop_env_processes "$SKILL_SCENARIOS_REPLAY_RUN" || status=$?
+  return "$status"
 }
 
 owner_cases_texts() {
