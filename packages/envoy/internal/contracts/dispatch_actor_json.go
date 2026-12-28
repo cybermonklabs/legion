@@ -40,18 +40,19 @@ type heldAgent struct{ index, position int }
 type namedAgent struct {
 	textSpan
 	form   agentForm
+	origin textSpan
 	agent  DispatchWorkflowActor
 	unread bool
 	holds  []heldAgent
 }
 
 type openText struct {
-	start              int
-	list               bool
-	member, name       []byte
-	kind, session, act textSpan
-	position           int
-	agents             []heldAgent
+	start                      int
+	list                       bool
+	member, name               []byte
+	kind, session, act, origin textSpan
+	position                   int
+	agents                     []heldAgent
 }
 
 func (open *openText) isMember(name string) bool {
@@ -162,11 +163,14 @@ func (a *DispatchAgents) closeObject(closed openText, end int, parent *openText)
 			textSpan: closed.session, form: repeatedSession, agent: DispatchWorkflowActor{ID: session}, holds: closed.agents,
 		})
 	}
+	if parent != nil && !parent.list && closed.isMember("origin") {
+		parent.origin = object
+	}
 	kind := a.text(closed.kind)
 	switch {
 	case kind == "session":
 		actor, err := decodeDispatchActor(a.encoded[closed.start:end])
-		a.add(namedAgent{textSpan: object, form: wholeActor, agent: actor, unread: err != nil}, parent)
+		a.add(namedAgent{textSpan: object, form: wholeActor, origin: closed.origin, agent: actor, unread: err != nil}, parent)
 	case closed.act.end != 0:
 		var person struct {
 			ID   string                   `json:"id"`
@@ -176,7 +180,7 @@ func (a *DispatchAgents) closeObject(closed openText, end int, parent *openText)
 		err := json.Unmarshal(a.encoded[closed.start:end], &person)
 		named := namedAgent{textSpan: closed.act, form: actAlone, agent: DispatchWorkflowActor{Kind: "session", ID: person.Act.Session, Owner: person.User}, unread: err != nil}
 		if kind == "user" {
-			named.textSpan, named.form, named.agent.Owner = object, personThroughAgent, person.ID
+			named.textSpan, named.form, named.origin, named.agent.Owner = object, personThroughAgent, closed.origin, person.ID
 		}
 		a.add(named, parent)
 	case session == "":
@@ -220,8 +224,20 @@ func (a DispatchAgents) Named() []DispatchWorkflowActor {
 // the form for a person's result, also where the hidden actor gives no id.
 // Every other byte stays, and text with nothing to hide is returned as it came, with false.
 func (a DispatchAgents) Hide(hides func(DispatchWorkflowActor) bool) ([]byte, bool) {
-	hidden := make([]bool, len(a.found))
-	var places []int
+	return a.HideAndUntitle(hides, nil)
+}
+
+const noOriginJSON = "{}"
+
+// HideAndUntitle is Hide, and also empties the origin of each agent that stays named and that untitled reports: its
+// title and its directory, and the machine and the terminal that go with them.
+func (a DispatchAgents) HideAndUntitle(hides, untitled func(DispatchWorkflowActor) bool) ([]byte, bool) {
+	hidden, bare := make([]bool, len(a.found)), make([]bool, len(a.found))
+	type replacement struct {
+		textSpan
+		index int
+	}
+	var places []replacement
 	for index, place := range a.found {
 		switch place.form {
 		case repeatedSession:
@@ -234,28 +250,36 @@ func (a DispatchAgents) Hide(hides func(DispatchWorkflowActor) bool) ([]byte, bo
 		default:
 			hidden[index] = place.unread || hides(place.agent)
 		}
-		if hidden[index] {
-			places = append(places, index)
+		switch origin := place.origin; {
+		case hidden[index]:
+			places = append(places, replacement{place.textSpan, index})
+		case untitled != nil && origin.end != 0 && string(a.encoded[origin.start:origin.end]) != noOriginJSON && untitled(place.agent):
+			bare[index] = true
+			places = append(places, replacement{origin, -1})
 		}
 	}
 	if len(places) == 0 {
 		return a.encoded, false
 	}
-	slices.SortFunc(places, func(x, y int) int { return a.found[x].start - a.found[y].start })
+	slices.SortFunc(places, func(x, y replacement) int { return x.start - y.start })
 	shown := make([]byte, 0, len(a.encoded))
 	at := 0
-	for _, index := range places {
-		place := a.found[index]
+	for _, place := range places {
 		if place.start < at {
 			continue
 		}
-		shown = append(append(shown, a.encoded[at:place.start]...), a.without(place, hidden)...)
+		shown = append(shown, a.encoded[at:place.start]...)
+		if place.index < 0 {
+			shown = append(shown, noOriginJSON...)
+		} else {
+			shown = append(shown, a.without(a.found[place.index], hidden, bare)...)
+		}
 		at = place.end
 	}
 	return append(shown, a.encoded[at:]...), true
 }
 
-func (a DispatchAgents) without(place namedAgent, hidden []bool) []byte {
+func (a DispatchAgents) without(place namedAgent, hidden, bare []bool) []byte {
 	text := a.encoded[place.start:place.end]
 	switch place.form {
 	case personThroughAgent:
@@ -270,23 +294,25 @@ func (a DispatchAgents) without(place namedAgent, hidden []bool) []byte {
 	case repeatedSession:
 		return []byte(`""`)
 	case authorList:
-		return a.authorsWithout(text, place.holds, hidden)
+		return a.authorsWithout(text, place.holds, hidden, bare)
 	}
 	return []byte(dispatchHiddenActorJSON)
 }
 
-func (a DispatchAgents) authorsWithout(text []byte, holds []heldAgent, hidden []bool) []byte {
+func (a DispatchAgents) authorsWithout(text []byte, holds []heldAgent, hidden, bare []bool) []byte {
 	var authors []json.RawMessage
 	if json.Unmarshal(text, &authors) != nil {
 		return []byte("[]")
 	}
 	for _, held := range holds {
 		switch author := a.found[held.index]; {
+		case bare[held.index]:
+			authors[held.position] = slices.Concat(a.encoded[author.start:author.origin.start], []byte(noOriginJSON), a.encoded[author.origin.end:author.end])
 		case !hidden[held.index]:
 		case author.form == wholeActor:
 			authors[held.position] = nil
 		default:
-			authors[held.position] = a.without(author, hidden)
+			authors[held.position] = a.without(author, hidden, bare)
 		}
 	}
 	authors = slices.DeleteFunc(authors, func(author json.RawMessage) bool { return author == nil })

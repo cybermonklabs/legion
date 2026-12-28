@@ -25,3 +25,7 @@ const OwnerMaintainsDocumentWork OwnerRule = "maintain an authorized document's 
 // OwnerChecksResultsRepository checks the default repository of the project already admitted
 // for a results token. Its raw viewer may not read that project's metadata.
 const OwnerChecksResultsRepository OwnerRule = "check an admitted results token's default repository"
+
+// OwnerJudgesChecks reads every result of a visible issue's checks, those that hidden issues recorded included, so
+// that the state of a check is one for all. No result, issue, writer or role that the caller may not see is returned.
+const OwnerJudgesChecks OwnerRule = "judge a check by every result recorded for it"

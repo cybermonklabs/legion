@@ -1647,9 +1647,9 @@ func TestFollowerEventsProjectRecordedAttributionWithoutAskLookup(t *testing.T) 
 								reader := eventReader{everyRow: access.SeesEveryRow(viewer), viewer: viewer, sessions: map[string]bool{
 									private.ID: true, unplaced.ID: true, "other-follower": true, daemon.ID: true,
 									"unclassified-recipient": true, "session-of-the-hidden-project": authorized,
-								}, hides: func(agent contracts.DispatchWorkflowActor) bool {
+								}, agents: agentJudge{untitled: noAgent, hides: func(agent contracts.DispatchWorkflowActor) bool {
 									return !authorized && agent.Kind == "session" && slices.Contains(agent.Projects(), "PRIV")
-								}}
+								}}}
 								changed, err := projectEventRelationships(&event, reader)
 								if err != nil {
 									t.Fatal(err)

@@ -48,6 +48,7 @@ The three share one module, which pins their dependency versions, and one image;
   A process also keeps its boot's keyword ranking in memory, so two processes can rank differently during a move to BM25.
   Each process reads the database's state again at boot, so a restart loses no state another request needs.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
+  The stored count holds the references of every project, so a reader from whom a project is hidden is always answered a live count.
   Its marking triggers and the guards of its own tables fire in every session, and each process whose roles include `worker` runs the worker that counts the marked asks again.
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
@@ -114,7 +115,8 @@ The three share one module, which pins their dependency versions, and one image;
   The store's lock order writes an item's graph node before the item, so the item's insert passes its keys to that node (`RowSecurityParent.Late`).
   Every edge to a parent without a foreign key either says so or is judged in `row_security_late_parents_test.go`.
   Several rows of one table are locked in one order on every path.
-  `roworders.Orders` (`internal/lint`) holds the order of the server's own statements, and a propagation follows the registry's `KeyOrder` where the rows pass keys on, or where such a statement locks several of them (`OrdersRestamp`).
+  A propagation follows the registry's `KeyOrder` where the rows pass keys on, or where a statement of the server locks several of them (`OrdersRestamp`).
+  So such a statement takes its rows in that order too; a store test lists the orders of today's statements, and no check reads a new one.
   A link row names two items, and at most one of them changes its keys after its first write: a session, or a file that a session owns.
   Such a file is no document, so it cites nothing, and only a message on an issue can be edited or deleted.
   So two changes of keys never share a link row, and nothing orders them there: the changes of two files that cite each other would deadlock, on the rows of `graph_tuples` or on the foreign key of a `block_refs` row that one change writes twice.
@@ -156,6 +158,7 @@ The three share one module, which pins their dependency versions, and one image;
   The session and its readers do not get it in their lists, and a reader who may not see the session gets only such files.
 
 - Stored quotes, events, deliveries, plan landings and keyed answers retain the source protection copied with their words.
+  So does the message that asks an author what a reader must know before Dispatch rewrites their question: it repeats the question, and its text alone names it (`rewrittenAsk` in `internal/dispatch/store/row_security_classes.go`).
   A carried check result takes the protection of every earlier pass of the same check at the commit it was carried from, by an edge of `check_results` to itself (`carriedPass` in `internal/dispatch/store/row_security_classes.go`).
   A trigger that derives rows from a saved row runs as its owner, so what it writes follows from that row and not from what its writer sees (the store's README, "A trigger function that touches a table with row security runs as its owner").
 
@@ -203,7 +206,12 @@ The three share one module, which pins their dependency versions, and one image;
   The last pass over an answer (`hideSessionActors`) finds each place that names an agent (`contracts.FindDispatchAgents`) and asks once for all of them.
   A handler asks itself only about an id that this pass cannot read, such as one in the text of a refusal.
   The act of an agent for a person stays in the answer, with Dispatch as its agent, so that nobody takes it for an act of the person alone.
-  An agent can get a hidden project without a write to what names it, so the hidden agents of a comment list are part of its entity tag and of the kept list's key.
+  An agent can get a hidden project without a write to what names it, so what a comment list withholds of its agents is part of its entity tag and of the kept list's key.
+- An agent without a project of its own keeps its name for a full member, but its title and directory come from its work, and that can have been in a hidden project.
+  They go for a reader from whom such a project is hidden: one that a credential of the agent listed, or one that a person sees who used the agent with a credential without a list (`agent_sessions.used_without_list_by`).
+  A use without a list by no person, and an agent of whose uses nothing is recorded, count as possible work in every project.
+  `dispatch_agent_standings` decides it for an entry and for a list alike, and at the read, so a title comes back once that person has left the project.
+  The agent itself always reads its own title.
 
 - Dispatch records each use of a session, and ties the session to its person, before the request writes content.
   Each of the two first waits at most 200 ms for a lock.
@@ -548,6 +556,7 @@ The three share one module, which pins their dependency versions, and one image;
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per private project and the completion marker `synced`.
+  The marker's value also says whether anything may be hidden from anybody, since a limited person makes that true with no project private; it is no key of its own, because a listener of an earlier release takes every other key for a private project.
   Every listener but an edge listener holds each broker token to the private projects it names from a synced listing.
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.

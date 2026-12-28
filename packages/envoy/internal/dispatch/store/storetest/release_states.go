@@ -91,9 +91,10 @@ func TakeKeysAway(t testing.TB, database *store.Store) {
 
 // keysHeldBefore are the key columns that can be null and that the release before has too: its rows hold them.
 var keysHeldBefore = map[string]string{
-	"definitions":    "project",
-	"embeddings":     "project_key",
-	"word_questions": "project",
+	"definitions":      "project",
+	"embeddings":       "project_key",
+	"priority_members": "project_key",
+	"word_questions":   "project",
 }
 
 type emptiedTable struct {

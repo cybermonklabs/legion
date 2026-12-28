@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A session that belongs to a project which its credential no longer sees gets `403 SESSION_PROJECT_HIDDEN` for a direct message and for a broadcast, and is told to start a new session. Before, it got the `404` of a missing row, which said nothing of the reason. The answer is the same whoever the message addresses. Its comments on visible issues and its answers to the messages that it got are still taken.
+time: 2026-12-28T06:00:00Z
+custom:
+  Issue: INFRA-10019

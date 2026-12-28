@@ -204,17 +204,19 @@ func (s *server) readCloseCheckInputs(ctx context.Context, q queryer, key string
 		return inputs, err
 	}
 	inputs.artifact = artifact.ID
-	err = q.QueryRow(ctx, `
-		select coalesce((select id::text from artifact_versions where artifact_id = $1 order by number desc limit 1), ''),
-		       coalesce((select version::text || ':' || xmin::text from doc_updates
-		                 where artifact_id = $1 order by version desc limit 1), ''),
-		       coalesce(array_agg(result.id::text order by result.id), '{}'),
-		       coalesce(array_agg(retraction.result_id::text order by result.id)
-		         filter (where retraction.result_id is not null), '{}')
-		  from check_results result
-		  left join check_result_retractions retraction on retraction.result_id = result.id
-		 where result.check_artifact_id = $1
-	`, artifact.ID).Scan(&inputs.version, &inputs.update, &inputs.results, &inputs.retractions)
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select coalesce((select id::text from artifact_versions where artifact_id = $1 order by number desc limit 1), ''),
+			       coalesce((select version::text || ':' || xmin::text from doc_updates
+			                 where artifact_id = $1 order by version desc limit 1), ''),
+			       coalesce(array_agg(result.id::text order by result.id), '{}'),
+			       coalesce(array_agg(retraction.result_id::text order by result.id)
+			         filter (where retraction.result_id is not null), '{}')
+			  from check_results result
+			  left join check_result_retractions retraction on retraction.result_id = result.id
+			 where result.check_artifact_id = $1
+		`, artifact.ID).Scan(&inputs.version, &inputs.update, &inputs.results, &inputs.retractions)
+	})
 	return inputs, err
 }
 
@@ -255,7 +257,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 		return read, nil
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
-	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, readOnly, nil, nil, resultsView{})
+	results, reader, err := s.judgeIssueChecks(ctx, key, noCommitNamed, readOnly, nil, nil)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, pool, reader.wholeReads); flushErr != nil {
 			read.refusal = flushErr

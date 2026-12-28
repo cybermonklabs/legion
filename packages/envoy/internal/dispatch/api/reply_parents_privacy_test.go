@@ -279,6 +279,48 @@ func TestADeliveryIsReadWithoutItsHiddenAnswer(t *testing.T) {
 	if !changed || strings.Contains(payload, answers["v1"]) || !strings.Contains(payload, `"reply_id":null`) || !strings.Contains(payload, shownComment) {
 		t.Errorf("the event projects to changed=%t %s, want the hidden answer alone blanked", changed, payload)
 	}
+
+	projects := []string{brokerTestProject, privateTestProject}
+	for _, reader := range []struct {
+		name   string
+		viewer model.Viewer
+		sees   bool
+	}{
+		{"the outsider", viewer, false},
+		{"a member of both projects", model.Viewer{Open: true, Person: member, Sees: projects, AnyPrivate: true}, true},
+		{"the author's session", model.Viewer{Session: "s1", Sees: projects, AnyPrivate: true}, true},
+	} {
+		for form, encode := range map[string]func(message string) string{
+			"as stored": func(message string) string {
+				if message != "" {
+					message = `, "question_message": "` + message + `"`
+				}
+				return `{"id": "` + questions["v1"] + `", "rewrite": {"by": "person", "reason": "", "original": {"body": "Ship?"}, "agent_answer": true` + message + `}}`
+			},
+			"as written": func(message string) string {
+				if message != "" {
+					message = `"question_message":"` + message + `",`
+				}
+				return `{"id":"` + questions["v1"] + `","rewrite":{"by":"person","reason":"","agent_answer":true,` + message + `"original":{"body":"Ship?"}}}`
+			},
+		} {
+			event := model.Event{Type: "ask.edited", Payload: json.RawMessage(encode(answers["v1"]))}
+			want := encode("")
+			if reader.sees {
+				want = encode(answers["v1"])
+			}
+			projection, err := rig.served.newEventReader(t.Context(), reader.viewer, 1, func(int) model.Event { return event })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := projectEventRelationships(&event, projection); err != nil {
+				t.Fatal(err)
+			}
+			if payload := string(event.Payload.(json.RawMessage)); payload != want {
+				t.Errorf("%s reads the rewrite's event, %s, as %s, want %s", reader.name, form, payload, want)
+			}
+		}
+	}
 }
 
 // The planner's home becomes known after the send: a recipient of the private project at the send
@@ -403,6 +445,7 @@ func TestNamedPostsAreFoundOnlyInTheirMembers(t *testing.T) {
 	}{
 		"at any depth":     {`[{"in_reply_to":` + quoted + `},{"message":{"in_reply_to" : ` + quoted + `}}]`, 2},
 		"a broadcast":      {`{"message":{"broadcast_id":` + quoted + `}}`, 1},
+		"a side question":  {`{"rewrite":{"question_message":` + quoted + `}}`, 1},
 		"both members":     {`{"deliveries":[{"reply_id":` + quoted + `}],"in_reply_to":` + quoted + `,"replies":[{"reply_id":` + quoted + `}]}`, 3},
 		"null":             {`{"in_reply_to":null,"reply_id":null}`, 0},
 		"no post id":       {`{"in_reply_to":"b1","reply_id":""}`, 0},
