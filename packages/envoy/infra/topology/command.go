@@ -7,18 +7,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
-	"regexp"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natscred"
@@ -52,22 +47,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience for a Google
     service identity token from the metadata server. Choose exactly one credential.
-  --admit-wait defaults to 0. It is one bound, from the command's start, on the wait for admission
-    and apply's wait for a grant together. Authorization refusals are logged with the time and
-    retried every 10 seconds until it passes. After a refusal, retry credential acquisition and
-    connection use the remaining bound. At the bound the command stops waiting, cancels
-    interruptible reads and discards late results. Opaque connection or TLS work, or file work
-    the operating system cannot interrupt, may finish later unused. An acquisition ending at or
-    after the bound starts no apply. The first acquisition before any refusal and already admitted
-    work gain no deadline from this flag. Any other connection error ends the command at once.
-    A request or a subscription of apply's that the grant refuses is logged as
-    "<time> refused: <subject>"; apply then closes the connection and, 10 seconds later, connects
-    again, which takes the auth service's grant at that moment, and applies again from the first
-    row, until a run is taken or the bound passes, where it exits 1 naming the last refused
-    subject. A bound that cancels retry acquisition keeps the last refusal and last refused
-    subject; other cancellation, credential-read failures and connection errors keep their own
-    errors. At 0 the first refusal of either kind ends the command, and a refused request ends
-    check whatever the bound.
+  --admit-wait defaults to 0. Authorization refusals are logged with the time and retried every
+    10 seconds until this duration passes. Any other connection error ends the command at once.
   --placement-wait bounds apply's wait on those answers, from its first such answer; past it
     apply exits 1 with the last answer. It defaults to 0, no bound of its own, unlike
     --admit-wait's 0: a member that stays down, or a hub that stays without a leader, then holds
@@ -85,7 +66,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return commandWithClock(ctx, args, stdout, stderr, clock.Real())
 }
 
-func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writer, c admissionClock) int {
+func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writer, c waitClock) int {
 	word := ""
 	if len(args) > 0 {
 		word = args[0]
@@ -159,23 +140,27 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		}
 	}
 
-	readToken := func(ctx context.Context, bounded bool) (string, error) {
-		if googleAudience != "" {
-			return natscred.ReadServiceGoogle(ctx, googleAudience, "--google-audience")
+	work, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	handler := nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		if errors.Is(err, nats.ErrPermissionViolation) {
+			cancel(err)
 		}
-		if bounded {
-			return readAcquisitionToken(ctx, *tokenFile)
-		}
-		return natscred.ServiceFile(*tokenFile, "--token-file").Read()
+	})
+	reader := natscred.ServiceFile(*tokenFile, "--token-file")
+	if googleAudience != "" {
+		reader = natscred.ServiceGoogle(googleAudience, "--google-audience")
 	}
-	end := c.Now().Add(*admitWait)
-	admit := func(ctx context.Context, bounded bool) (*attempt, error) {
-		return admitted(ctx, c, *servers, *seedFile, readToken, *admitWait, end, stderr, bounded)
+	conn, err := awaitAdmission(work, c, *servers, *seedFile, reader, *admitWait, stderr, handler)
+	if err != nil {
+		stderrf(stderr, "%s: connect: %v\n", program, err)
+		return 1
 	}
+	defer conn.Close()
 	if word == "apply" {
-		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr}
-		defer wait.close()
-		changes, err := applyWhileMomentary(ctx, c, stderr, *placementWait, wait.apply)
+		changes, err := applyWhileMomentary(work, c, stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
+			return reconcile.Apply(ctx, conn, topology.Declared())
+		})
 		var printErr error
 		for _, change := range changes {
 			if _, printErr = fmt.Fprintln(stdout, change.String()); printErr != nil {
@@ -184,18 +169,12 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		}
 		printOutputError(stderr, program, "the changes it made", printErr)
 		if err != nil {
-			printErrors(stderr, program, err)
+			printErrors(stderr, program, requestError(work, err))
 			return 1
 		}
 		return 0
 	}
-	held, err := admit(ctx, false)
-	if err != nil {
-		stderrf(stderr, "%s: connect: %v\n", program, err)
-		return 1
-	}
-	defer held.close()
-	differences, err := reconcile.Check(held.work, held, topology.Declared())
+	differences, err := reconcile.Check(work, conn, topology.Declared())
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
@@ -204,7 +183,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	}
 	printOutputError(stderr, program, "the differences it found", printErr)
 	if err != nil {
-		printErrors(stderr, program, requestError(held.work, err))
+		printErrors(stderr, program, requestError(work, err))
 		return 1
 	}
 	if len(differences) > 0 {
@@ -213,177 +192,11 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	return 0
 }
 
-type attempt struct {
-	conn          *nats.Conn
-	owner         *acquisitionState
-	work          context.Context
-	cancel        context.CancelCauseFunc
-	callbacksDone chan struct{}
-	slotOnce      sync.Once
-	requestSlot   chan struct{}
-}
-
-func admitted(ctx context.Context, c admissionClock, servers, seedFile string, readToken func(context.Context, bool) (string, error), wait time.Duration, end time.Time, stderr io.Writer, bounded bool) (*attempt, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	work, cancel := context.WithCancelCause(ctx)
-	held := &attempt{work: work, cancel: cancel}
-	handler := func(options *nats.Options) error {
-		done := make(chan struct{})
-		held.callbacksDone = done
-		options.AsyncErrorCB = func(_ *nats.Conn, _ *nats.Subscription, err error) {
-			if errors.Is(err, nats.ErrPermissionViolation) {
-				cancel(err)
-			}
-		}
-		options.ClosedCB = func(*nats.Conn) { close(done) }
-		return nil
-	}
-	acquired, err := awaitAdmission(work, c, servers, seedFile, readToken, wait, end, stderr, handler, bounded)
-	if err != nil {
-		cancel(nil)
-		return nil, err
-	}
-	held.conn, held.owner = acquired.conn, acquired.owner
-	return held, nil
-}
-
-func (a *attempt) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	a.slotOnce.Do(func() { a.requestSlot = make(chan struct{}, 1) })
-	select {
-	case a.requestSlot <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	const (
-		reserved = iota
-		launched
-		declined
-	)
-	var launch atomic.Uint32
-	msg, _, err := bus.Bounded(ctx, nil, func() (*nats.Msg, error) {
-		if !launch.CompareAndSwap(reserved, launched) {
-			return nil, ctx.Err()
-		}
-		defer func() { <-a.requestSlot }()
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return a.conn.RequestWithContext(ctx, subject, data)
-	})
-	if launch.CompareAndSwap(reserved, declined) {
-		<-a.requestSlot
-	}
-	if errors.Is(err, nats.ErrConnectionClosed) {
-		select {
-		case <-a.callbacksDone:
-		case <-ctx.Done():
-		}
-		if canceled := ctx.Err(); canceled != nil {
-			return nil, canceled
-		}
-	}
-	return msg, err
-}
-
-func (a *attempt) close() {
-	a.cancel(nil)
-	a.owner.dispose()
-	disposeConnection(a.conn)
-}
-
-var violationSubject = regexp.MustCompile(`Permissions Violation for [^"]*"([^"]+)"`)
-
-func (a *attempt) refused() (string, bool) {
-	cause := context.Cause(a.work)
-	if !errors.Is(cause, nats.ErrPermissionViolation) {
-		return "", false
-	}
-	if quoted := violationSubject.FindStringSubmatch(cause.Error()); quoted != nil {
-		return quoted[1], true
-	}
-	return cause.Error(), true
-}
-
-type grantWait struct {
-	admit       func(context.Context, bool) (*attempt, error)
-	clock       waitClock
-	bound       time.Duration
-	end         time.Time
-	stderr      io.Writer
-	held        *attempt
-	lastSubject string
-	lastRefusal error
-}
-
-func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
-	var made []reconcile.Change
-	for {
-		if g.held == nil {
-			held, err := g.admit(ctx, g.bound > 0 && g.lastRefusal != nil)
-			if errors.Is(err, errAcquisitionBoundEnded) {
-				return made, g.ended()
-			}
-			if err != nil {
-				err = fmt.Errorf("connect: %w", err)
-				var ended *admissionWaitEnded
-				if g.lastRefusal != nil && errors.As(err, &ended) {
-					err = errors.Join(err, g.ended())
-				}
-				return made, err
-			}
-			g.held = held
-		}
-		changes, err := reconcile.Apply(g.held.work, g.held, topology.Declared())
-		made = append(made, changes...)
-		subject, refused := g.held.refused()
-		if err == nil || !refused {
-			return made, err
-		}
-		stderrf(g.stderr, "%s refused: %s\n", g.clock.Now().Format(time.RFC3339Nano), subject)
-		g.lastSubject = subject
-		g.lastRefusal = requestError(g.held.work, err)
-		g.close()
-		if g.bound == 0 {
-			return made, g.lastRefusal
-		}
-		expired, slept := pauseBeforeRetry(ctx, g.clock, g.end)
-		if slept != nil {
-			return made, errors.Join(g.lastRefusal, slept)
-		}
-		if expired {
-			return made, g.ended()
-		}
-	}
-}
-
-func (g *grantWait) ended() error {
-	return errors.Join(fmt.Errorf("grant wait of %s ended; last refused subject: %s", g.bound, g.lastSubject), g.lastRefusal)
-}
-
-func (g *grantWait) close() {
-	if g.held != nil {
-		g.held.close()
-		g.held = nil
-	}
-}
-
-const connectTimeout = 10 * time.Second
-
-func connect(ctx context.Context, servers, seedFile string, readToken func(context.Context, bool) (string, error), handler nats.Option, bounded bool) (*nats.Conn, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	dialer := acquisitionDialer{state: ctx.Value(acquisitionStateKey{}).(*acquisitionState), dialer: net.Dialer{Timeout: connectTimeout}}
+func connect(servers, seedFile string, reader natscred.TokenReader, handler nats.Option) (*nats.Conn, error) {
 	options := []nats.Option{nats.Name("envoy-infra-topology"), nats.CustomInboxPrefix(natsgrant.TopologyInbox),
-		nats.Timeout(connectTimeout), nats.MaxReconnects(0), handler,
-		nats.SetCustomDialer(&dialer), nats.SkipHostLookup()}
+		nats.Timeout(10 * time.Second), nats.MaxReconnects(0), handler}
 	if seedFile != "" {
-		credential, err := acquisitionSeed(ctx, seedFile)
+		credential, err := nats.NkeyOptionFromSeed(seedFile)
 		if err != nil {
 			if errors.As(err, new(*fs.PathError)) {
 				err = redact.File(err)
@@ -392,114 +205,46 @@ func connect(ctx context.Context, servers, seedFile string, readToken func(conte
 		}
 		options = append(options, credential)
 	} else {
-		token, err := readToken(ctx, bounded)
+		token, err := reader.Read()
 		if err != nil {
 			return nil, err
 		}
 		options = append(options, nats.UserInfo(natscred.ServiceUser, token))
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	return nats.Connect(servers, options...)
 }
 
-type acquisitionDialer struct {
-	state  *acquisitionState
-	dialer net.Dialer
-}
-
-func (d *acquisitionDialer) Dial(network, address string) (net.Conn, error) {
-	conn, err := d.dialer.DialContext(d.state.ctx, network, address)
-	if err != nil {
-		return nil, err
+func awaitAdmission(ctx context.Context, c waitClock, servers, seedFile string, reader natscred.TokenReader, wait time.Duration, stderr io.Writer, handler nats.Option) (*nats.Conn, error) {
+	end := c.Now().Add(wait)
+	ended := func(err error) error {
+		return fmt.Errorf("admission wait of %s ended; last refusal: %w", wait, err)
 	}
-	if err := d.state.ownSocket(conn); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	return conn, nil
-}
-
-var errAcquisitionBoundEnded = errors.New("the admission wait ended")
-
-type admissionWaitEnded struct {
-	bound   time.Duration
-	refusal error
-}
-
-func (e *admissionWaitEnded) Error() string {
-	return fmt.Sprintf("admission wait of %s ended; last refusal: %v", e.bound, e.refusal)
-}
-
-func (e *admissionWaitEnded) Unwrap() error { return e.refusal }
-
-func awaitAdmission(ctx context.Context, c admissionClock, servers, seedFile string, readToken func(context.Context, bool) (string, error), wait time.Duration, end time.Time, stderr io.Writer, handler nats.Option, bounded bool) (acquiredConnection, error) {
-	if err := ctx.Err(); err != nil {
-		return acquiredConnection{}, err
-	}
-	ended := errAcquisitionBoundEnded
 	for {
-		acquire, release := ctx, context.CancelFunc(func() {})
-		if bounded {
-			acquire, release = c.WithDeadline(ctx, end)
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		state := newAcquisition(acquire)
-		var conn *nats.Conn
-		var err error
-		if bounded {
-			conn, err = waitForAcquisition(state, servers, seedFile, readToken, handler)
-		} else {
-			conn, err = connect(state.ctx, servers, seedFile, readToken, handler, false)
-			state.finish(conn, err)
-		}
-		if err == nil && state.accept(c, end, bounded) {
-			release()
-			return acquiredConnection{conn: conn, owner: state}, nil
-		}
-		state.dispose()
-		timedOut := bounded && acquire.Err() != nil
-		release()
-		stopped := ctx.Err()
-		if stopped == nil && bounded && (err == nil || timedOut || !c.Now().Before(end)) {
-			stopped = ended
-		}
-		if stopped != nil {
-			return acquiredConnection{}, stopped
+		conn, err := connect(servers, seedFile, reader, handler)
+		if err == nil {
+			return conn, nil
 		}
 		if !authorizationRefusal(err) {
-			return acquiredConnection{}, err
+			return nil, err
 		}
 		stderrf(stderr, "%s refused: %v\n", c.Now().Format(time.RFC3339Nano), err)
 		if wait == 0 {
-			return acquiredConnection{}, err
+			return nil, err
 		}
-		bounded, ended = true, &admissionWaitEnded{bound: wait, refusal: err}
-		expired, slept := pauseBeforeRetry(ctx, c, end)
-		if slept != nil {
-			return acquiredConnection{}, slept
+		remaining := end.Sub(c.Now())
+		if remaining <= 0 {
+			return nil, ended(err)
 		}
-		if expired {
-			return acquiredConnection{}, ended
+		if err := c.Sleep(ctx, min(admissionInterval, remaining)); err != nil {
+			return nil, err
+		}
+		if !c.Now().Before(end) {
+			return nil, ended(err)
 		}
 	}
-}
-
-func pauseBeforeRetry(ctx context.Context, c waitClock, end time.Time) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	remaining := end.Sub(c.Now())
-	if remaining <= 0 {
-		return true, nil
-	}
-	if err := c.Sleep(ctx, min(admissionInterval, remaining)); err != nil {
-		return false, err
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	return !c.Now().Before(end), nil
 }
 
 const momentaryPause = time.Second
@@ -507,11 +252,6 @@ const momentaryPause = time.Second
 type waitClock interface {
 	Now() time.Time
 	Sleep(ctx context.Context, d time.Duration) error
-}
-
-type admissionClock interface {
-	waitClock
-	WithDeadline(context.Context, time.Time) (context.Context, context.CancelFunc)
 }
 
 func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bound time.Duration, apply func(context.Context) ([]reconcile.Change, error)) ([]reconcile.Change, error) {
@@ -576,13 +316,8 @@ func authorizationRefusal(err error) bool {
 }
 
 func requestError(ctx context.Context, err error) error {
-	cause := context.Cause(ctx)
-	if err == nil || cause == nil || errors.Is(err, cause) {
-		return err
-	}
-	if errors.Is(cause, nats.ErrPermissionViolation) ||
-		errors.Is(err, context.Canceled) && !errors.Is(cause, context.Canceled) {
-		return errors.Join(err, cause)
+	if errors.Is(err, context.Canceled) && !errors.Is(context.Cause(ctx), context.Canceled) {
+		return errors.Join(err, context.Cause(ctx))
 	}
 	return err
 }
