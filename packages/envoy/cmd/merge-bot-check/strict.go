@@ -110,6 +110,11 @@ func (g gaps) report(out *result) {
 // an enum value the `enum` tag does not list, and, for a closed shape, a key the shape does not
 // hold. Numbers are read with UseNumber, so no value is rounded before it is judged.
 func decodeStrict[T any](source string, raw []byte, closed bool) (T, gaps) {
+	return decodeStrictKeepingMember[T](source, raw, closed, "")
+}
+
+// The caller separately checks the contents of a member kept in a json.RawMessage.
+func decodeStrictKeepingMember[T any](source string, raw []byte, closed bool, rawMember string) (T, gaps) {
 	var out T
 	var g gaps
 	if len(bytes.TrimSpace(raw)) == 0 {
@@ -118,7 +123,7 @@ func decodeStrict[T any](source string, raw []byte, closed bool) (T, gaps) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	tree, err := readStrictJSONValue(decoder, nil)
+	tree, err := readStrictJSONValue(decoder, nil, rawMember)
 	var duplicate *duplicateJSONMember
 	switch {
 	case errors.As(err, &duplicate):
@@ -150,7 +155,12 @@ type duplicateJSONMember struct{ path string }
 
 func (e *duplicateJSONMember) Error() string { return "repeated JSON member " + e.path }
 
-func readStrictJSONValue(decoder *json.Decoder, path []string) (any, error) {
+func readStrictJSONValue(decoder *json.Decoder, path []string, rawMember string) (any, error) {
+	if rawMember != "" && len(path) == 1 && path[0] == rawMember {
+		var raw json.RawMessage
+		err := decoder.Decode(&raw)
+		return raw, err
+	}
 	if len(path) > 10000 {
 		return nil, errors.New("maximum nesting depth exceeded")
 	}
@@ -174,7 +184,7 @@ func readStrictJSONValue(decoder *json.Decoder, path []string) (any, error) {
 			if _, repeated := fields[key]; repeated {
 				return nil, &duplicateJSONMember{path: jsonMemberPath(at)}
 			}
-			value, err := readStrictJSONValue(decoder, at)
+			value, err := readStrictJSONValue(decoder, at, rawMember)
 			if err != nil {
 				return nil, err
 			}
@@ -185,7 +195,7 @@ func readStrictJSONValue(decoder *json.Decoder, path []string) (any, error) {
 	case json.Delim('['):
 		items := []any{}
 		for decoder.More() {
-			item, err := readStrictJSONValue(decoder, append(path, fmt.Sprintf("[%d]", len(items))))
+			item, err := readStrictJSONValue(decoder, append(path, fmt.Sprintf("[%d]", len(items))), rawMember)
 			if err != nil {
 				return nil, err
 			}

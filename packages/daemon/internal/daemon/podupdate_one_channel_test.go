@@ -251,6 +251,7 @@ func TestAnUpdateRoundOverASpawnOfAnotherProjectsIssueAsksItNothing(t *testing.T
 	}
 	rig.conns.Register(token, fake.NewConn())
 	rig.rt.ScriptPodDrift(token, breaking(podUpdateDrift)...)
+	rig.podAwaited = true
 	round := supervise.PodRound(otherPod)
 	since := len(rig.logs.String())
 

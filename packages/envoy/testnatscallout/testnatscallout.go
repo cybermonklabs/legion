@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -109,6 +110,10 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 	}
 	for _, option := range options {
 		option(t, &h.deps)
+	}
+	h.settings.Protected, err = calloutinventory.Of(listed, h.deps.DaemonProjects)
+	if err != nil {
+		t.Fatalf("testnatscallout: read the protected-consumer inventory: %v", err)
 	}
 	h.StartService(t)
 	return h

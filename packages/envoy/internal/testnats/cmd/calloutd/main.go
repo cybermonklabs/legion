@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -88,6 +89,10 @@ func run(args []string) error {
 			return projects, true
 		}
 	}
+	protected, err := calloutinventory.Of(services, projectLookup)
+	if err != nil {
+		return fmt.Errorf("-services protected consumers: %w", err)
+	}
 	tokens := &serviceTokens{accounts: accounts, refuseFor: *refuseFor}
 	sessions := noIntrospection
 	if *introspect != "" {
@@ -110,6 +115,7 @@ func run(args []string) error {
 		XKeySeedFile:   filepath.Join(*keys, "xkey.seed"),
 		Services:       services,
 		Account:        *account,
+		Protected:      protected,
 	}, natscallout.Deps{
 		Introspect:       sessions,
 		ServiceToken:     tokens.caller,
