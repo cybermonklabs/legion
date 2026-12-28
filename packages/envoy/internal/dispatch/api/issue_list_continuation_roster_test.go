@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
@@ -218,4 +220,63 @@ func TestARefOfAHiddenIssueReadsAsARefOfNothing(t *testing.T) {
 			t.Errorf("changed_after=0 with ref=%s answers\n%s\nwant what a ref= of no issue answers:\n%s", hidden, got.Body, want.Body)
 		}
 	})
+}
+
+// TestAContinuedListAnswersItsPagesWithRoutesUnknownWhereTheRosterCannotBeRead holds the pages of a
+// continued list to what a page read without continuation=true answers where the listener does not
+// say which sessions hold a route: 200, each routed issue's route_status unknown, and the link of the
+// next page in its place. claim=takeable, which chooses its issues by that answer, is refused at its
+// first page and keeps no continuation.
+func TestAContinuedListAnswersItsPagesWithRoutesUnknownWhereTheRosterCannotBeRead(t *testing.T) {
+	t.Parallel()
+	roster := &fakeRoster{}
+	handler, database := routeStatusServer(t, roster)
+	keys := createRoutedIssues(t, handler, "LEG", 5)
+	alice := signedInAs(handler, "alice")
+	for _, state := range []struct {
+		name string
+		set  func(on bool)
+		code apicode.Code
+	}{
+		{"down", roster.down.Store, apicode.EnvoyUnavailable},
+		{"refilling", roster.refilling.Store, apicode.EnvoyRefilling},
+	} {
+		for _, list := range []string{"/api/v2/projects/LEG/issues", "/api/v2/issues?project=LEG", "/api/v2/projects/LEG/issues?priority=none"} {
+			for _, from := range []int{0, 1} {
+				target := withQuery(list, "limit=2&continuation=true")
+				var read []string
+				for page := range 3 {
+					state.set(page >= from)
+					resp := alice(t, target)
+					if resp.Code != http.StatusOK {
+						t.Fatalf("page %d of %s, the listener %s from page %d on, answers %d %s, want 200", page, list, state.name, from, resp.Code, resp.Body)
+					}
+					for _, item := range decodeV2IssueListPage(t, resp).Items {
+						read = append(read, item.Key)
+						if unknown := item.RouteStatus != nil && *item.RouteStatus == model.RouteUnknown; unknown != (page >= from) {
+							t.Errorf("page %d of %s, the listener %s from page %d on, gives %s the route status %v", page, list, state.name, from, item.Key, item.RouteStatus)
+						}
+					}
+					if linked := hasNextLink(resp); linked != (page < 2) {
+						t.Fatalf("page %d of %s, the listener %s from page %d on, has a next link: %t, want %t", page, list, state.name, from, linked, page < 2)
+					}
+					if page < 2 {
+						target, _ = nextTargetOf(t, resp)
+					}
+				}
+				if !slices.Equal(slices.Sorted(slices.Values(read)), slices.Sorted(slices.Values(keys))) {
+					t.Errorf("%s, the listener %s from page %d on, walks the issues %v, want each of %v once", list, state.name, from, read, keys)
+				}
+			}
+		}
+		seedExec(t, database, "keep no continuation", `delete from issue_continuations`)
+		state.set(true)
+		claimed := "/api/v2/projects/LEG/issues?claim=takeable&limit=2&continuation=true"
+		requireListRefusal(t, claimed, alice(t, claimed), http.StatusServiceUnavailable, state.code)
+		var kept int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from issue_continuations`).Scan(&kept); err != nil || kept != 0 {
+			t.Errorf("%s with the listener %s keeps %d continuations (%v), want none", claimed, state.name, kept, err)
+		}
+		state.set(false)
+	}
 }
