@@ -15,7 +15,7 @@ DispatchReleaseSourceInfo = provider(
 )
 
 def _release_build_resources(_os, _inputs_size):
-    return {"cpu": 3, "memory": 7200}
+    return {"cpu": 1, "memory": 7200}
 
 def _dispatch_release_inputs_impl(ctx):
     files = depset([ctx.file.archive, ctx.file.install] + ctx.files.proxy)
