@@ -510,6 +510,15 @@ func (r *passRig) awaitDrains(t *testing.T, what string, count int64) {
 	})
 }
 
+func (r *passRig) awaitLaneDrained(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the role's kept lane to be drained", func() bool {
+		head, err := readKeptLaneHead(testwait.Context(t), r.harness.client, keptLane{role: passRole})
+		return err == nil && head.last != 0 && !head.left
+	})
+	awaitKeptHandoversIdle(t, r.deps.delivery, passRole)
+}
+
 func (r *passRig) requireWindowEnds(t *testing.T, what string, answered <-chan passedResult) {
 	t.Helper()
 	r.sends.Advance(publishDeliveryWindow)
@@ -603,10 +612,13 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
 		},
 		"the first event is sent again before the lane's drain can run": func(t *testing.T, rig *passRig, first, _ contracts.Envelope) {
-			rig.holdDrains(t)
+			release := rig.holdDrains(t)
 			rig.comesBack(t)
 			rig.send(t, passOf(t, passDispatch(), first)).requireOwnRepeat(t, "the first event again", first.EventID)
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first)
+			release()
+			rig.awaitLaneDrained(t)
+			requireInOrder(t, "the holder, once the lane's drain has run", rig.forwards(t, passHolder), first)
 		},
 		"every forward of the first event fails until its hour is over": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
 			delivery := *rig.deps.delivery
@@ -708,6 +720,79 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			rig := newPassRig(t)
 			first, second := rig.keptForASilentHolder(t)
 			row(t, rig, first, second)
+		})
+	}
+}
+
+func TestAnEventDoesNotWaitForAKeptMessageThatNATSCannotRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		read    bustest.ReadKind
+		subject string
+		waits   bool
+	}{
+		{"the last one, which the holder has already", bustest.LastRead, bus.KeptRoleSubject(passRole), false},
+		{"the last one, which still waits", bustest.LastRead, bus.KeptRoleSubject(passRole), true},
+		{"the next one, where the last one can be read", bustest.NextRead, bus.KeptRoleSubject(passRole), true},
+		{"the lane's cursor", bustest.LastRead, bus.KeptRoleCursorSubject(passRole), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+			rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
+			first, second := rig.keptForASilentHolder(t)
+			release := func() {}
+			if row.waits {
+				release = rig.holdDrains(t)
+			}
+			rig.comesBack(t)
+			want := []contracts.Envelope{second, first}
+			if !row.waits {
+				rig.awaitLaneDrained(t)
+				want = []contracts.Envelope{first, second}
+			}
+			reads.Fail(row.read, row.subject, -1)
+			receivePassed(t, "the second event", rig.start(t, passOf(t, passDispatch(), second))).require(t, "the second event", http.StatusOK)
+			if logged := logLines(rig.harness.logs.String(), "listener role send does not wait for its role's kept messages: NATS lists a message of their lane and cannot read it"); len(logged) != 1 {
+				t.Fatalf("the log has %d lines on the message that NATS cannot read, want 1: %v", len(logged), logged)
+			}
+			reads.Heal()
+			release()
+			rig.awaitLaneDrained(t)
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), want...)
+		})
+	}
+}
+
+func TestAnEventForASilentHolderIsKeptAtOnceWhereNATSCannotReadTheKeptLane(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		read    bustest.ReadKind
+		subject string
+		drained bool
+	}{
+		{"the lane's cursor", bustest.LastRead, bus.KeptRoleCursorSubject(passRole), true},
+		{"the next kept message", bustest.NextRead, bus.KeptRoleSubject(passRole), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+			rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
+			first, second := rig.keptForASilentHolder(t)
+			if row.drained {
+				rig.comesBack(t)
+				rig.awaitLaneDrained(t)
+				rig.goesSilent()
+			}
+			reads.Fail(row.read, row.subject, -1)
+			receivePassed(t, "the second event", rig.start(t, passOf(t, passDispatch(), second))).require(t, "the second event", http.StatusAccepted)
+			reads.Heal()
+			requireInOrder(t, "the lane", rig.keptCopies(t, passRole), first, second)
+			rig.comesBack(t)
+			rig.awaitLaneDrained(t)
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
 		})
 	}
 }
