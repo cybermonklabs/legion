@@ -36,7 +36,7 @@ func TestClearingAnIntakeFailureCountsAsSupervision(t *testing.T) {
 	run := consumerRun{pool: pool, spec: ConsumerSpec{Project: "CAPTURE", Logger: slog.Default(), AckWait: time.Minute}, remade: remade}
 	delivery := newDelivery(t, "consumer", "notifications.github.acme.widgets.pr.1", nil, 1, time.Now())
 	before := pool.PG().ClassCounts()
-	run.acknowledgeUnapplied(context.Background(), delivery, &delivery.metadata, "")
+	run.acknowledgeUnapplied(context.Background(), delivery, &delivery.metadata, decodedMessage{})
 	after := pool.PG().ClassCounts()
 	if remade.has("consumer", 1) {
 		t.Fatal("the completed clear did not forget the failure")
@@ -148,11 +148,40 @@ func TestAMessageThatNeverFailedIsAcknowledgedUnappliedWithoutTheStore(t *testin
 	t.Parallel()
 	run := productionRun(t, nil, &lockedBuffer{}, clocktest.New(time.Now()))
 	delivery := newDelivery(t, "consumer", "notifications.github.acme.widgets.pr.1", nil, 7, time.Now())
-	if !run.acknowledgeUnapplied(context.Background(), delivery, &delivery.metadata, "") {
+	if !run.acknowledgeUnapplied(context.Background(), delivery, &delivery.metadata, decodedMessage{}) {
 		t.Fatal("the message did not leave its consumer")
 	}
 	if acks, terms, naks := delivery.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
 		t.Fatalf("the message asked %d acks, %d terms and naks %v, want one ack", acks, terms, naks)
+	}
+}
+
+func TestAMessageWhoseOpenFailureTheStoreKeepsIsGivenUpAtTheBound(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	clock := clocktest.New(time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC))
+	run := productionRun(t, pool, &lockedBuffer{}, clock)
+	consumer := githubConsumerName("CAPTURE")
+	first := newDelivery(t, consumer, "notifications.github.acme.widgets.pr.1", []byte("{}"), 7, clock.Now())
+	run.failed(context.Background(), first, &first.metadata, decodedMessage{}, nakOutcome("handle", "nak", errors.New("the first failure")))
+	refuseFailureDeletes(t, pool)
+	clock.Advance(run.spec.GiveUpAfter)
+
+	early := first.deliveredAgain(uint64(run.spec.GiveUpDeliveries) - 1)
+	if run.acknowledgeUnapplied(context.Background(), early, &early.metadata, decodedMessage{}) {
+		t.Fatal("the message left its consumer before the bound, while the store kept its open failure")
+	}
+	if acks, terms, naks := early.asked(); acks != 0 || terms != 0 || len(naks) != 1 {
+		t.Fatalf("before the bound the message asked %d acks, %d terms and naks %v, want one nak", acks, terms, naks)
+	}
+	last := first.deliveredAgain(uint64(run.spec.GiveUpDeliveries))
+	run.acknowledgeUnapplied(context.Background(), last, &last.metadata, decodedMessage{})
+	if acks, terms, naks := last.asked(); acks != 0 || terms != 1 || len(naks) != 0 {
+		t.Fatalf("at the bound the message asked %d acks, %d terms and naks %v, want one term", acks, terms, naks)
+	}
+	if failure, found := intakeRecordOf(t, pool, consumer, 7); !found || failure.GiveUpReason != record.GiveUpBound ||
+		!strings.Contains(failure.LastError, "the store refuses the delete") {
+		t.Fatalf("the record = %+v (found %t), want it given up at the bound for the refused delete", failure, found)
 	}
 }
 

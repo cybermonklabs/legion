@@ -1026,7 +1026,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		if inFilter && wanted {
 			handled = consumeMessage(ctx, message, metadata, run, handlers)
 		} else {
-			handled = run.acknowledgeUnapplied(ctx, message, metadata, "")
+			handled = run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{})
 		}
 		if handled {
 			progress.settle(metadata, c.spec.Clock.Now())
@@ -1207,7 +1207,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		}
 	}
 	if decoded.Fact == nil {
-		return run.acknowledgeUnapplied(ctx, message, metadata, decoded.EventID)
+		return run.acknowledgeUnapplied(ctx, message, metadata, decoded)
 	}
 	mayHaveFailed := run.mayHaveFailed(metadata)
 	if metadata != nil && metadata.NumDelivered >= 2 {
@@ -1262,7 +1262,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
 		return acknowledged(message, metadata, run, mayHaveFailed)
 	default:
-		return run.acknowledgeUnapplied(ctx, message, metadata, decoded.EventID)
+		return run.acknowledgeUnapplied(ctx, message, metadata, decoded)
 	}
 }
 

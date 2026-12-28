@@ -172,14 +172,13 @@ func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed boo
 		time: metadata.Timestamp, openFailure: mayHaveFailed}
 }
 
-func (r consumerRun) acknowledgeUnapplied(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, eventID string) bool {
+func (r consumerRun) acknowledgeUnapplied(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage) bool {
 	mayHaveFailed := r.mayHaveFailed(metadata)
 	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), r.spec.AckWait)
 	defer cancel()
 	if err := r.position(metadata, mayHaveFailed).clearFailure(work, r.pool); err != nil {
-		nakResolve(r.spec, message, deliveredCount(metadata), eventID,
+		return r.failed(ctx, message, metadata, decoded,
 			nakOutcome("delete the open failure of a message acknowledged unapplied", "nak a message to acknowledge unapplied", err))
-		return false
 	}
 	return acknowledged(message, metadata, r, mayHaveFailed)
 }
