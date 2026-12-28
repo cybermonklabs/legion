@@ -10,7 +10,7 @@ tags and know testhooks as the only one added here, so another tag needs them ch
 # test file constrained by testhooks in a package that has False here is in no Bazel test.
 _TESTHOOKS = {
     # The API.
-    "packages/envoy/internal/dispatch/api": False,
+    "packages/envoy/internal/dispatch/api": True,
     "packages/envoy/internal/dispatch/api/apicode": False,
 
     # Documents.
