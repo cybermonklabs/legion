@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  `agent-secrets enroll --pod` no longer exits when the broker answers `409 ALREADY_ENROLLED` to a key directory that holds no `enrollment`, as after a restart of the pod's microVM empties its in-memory key directory while the lost key's enrollment is still live. It logs in and asks again every minute until that lease ends, for at most an hour, and says so on stderr and in `enrollment.error`. A directory that holds `enrollment` still exits at the refusal.
+  `agent-secrets enroll --pod` no longer exits when the broker answers `409 ALREADY_ENROLLED` to a key the run made itself in a directory that held no `key.pem`, as after a restart of the pod's microVM empties its in-memory key directory while the lost key's enrollment is still live. It asks again every minute until that lease ends, starts no ask past an hour from its start, logs in again only when its login nears its end, and says so on stderr and in `enrollment.error`. A run that found `key.pem` still exits at the refusal. `enroll --pod` also waits out a `429 RATE_LIMITED` answer's `Retry-After`, as it waits out a 503's.
 time: 2026-12-28T05:55:27Z
 custom:
   Issue: INFRA-9191

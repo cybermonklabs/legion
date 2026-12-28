@@ -378,24 +378,32 @@ refused `ALREADY_ENROLLED` — and records what the broker said in `<out>/enroll
 every later `agent-secrets` call in that directory reads out to the caller. A run that succeeds
 removes it.
 
-One refusal is waited out instead: `ALREADY_ENROLLED` to a directory that holds no `enrollment`.
-That is a pod whose key directory was emptied while its enrollment stayed live, as when the pod's
-microVM restarts and the in-memory volume that held `key.pem` starts empty under the same pod UID.
-The broker keeps that slot for the lost key until its lease ends (`BROKER_LEASE_SECONDS`, 900 s by
-default) and gives a token copied out of a pod no way to push a live key aside, so `enroll --pod`
-logs in and asks again every minute, for at most an hour from its start. Its first refusal writes
-one line to stderr and `<out>/enrollment.error` naming the pod and the wait; a run whose slot frees
-in that hour enrols the new key and removes the file. A slot still live after an hour is renewed
-by something else, and the run exits 1 with a line saying so. A directory that holds `enrollment`
-exits 1 at the refusal, as before.
+One refusal is waited out instead: `ALREADY_ENROLLED` to a run that made the key itself, because
+the directory held no `key.pem` when it took `<out>/enroll.lock`. That is a pod whose key directory
+was emptied while its enrollment stayed live, as when the pod's microVM restarts and the in-memory
+volume that held `key.pem` starts empty under the same pod UID. The broker keeps that slot for the
+lost key until its lease ends (`BROKER_LEASE_SECONDS`, 900 s by default, held longer while no
+broker serves) and gives a token copied out of a pod no way to push a live key aside. So the run
+asks again every minute, and starts no ask that a minute's wait would put past an hour from its
+start; it logs in again only when its login has two minutes left. Its first such refusal writes
+one line to stderr and `<out>/enrollment.error` naming the pod and the wait, and a run whose slot
+frees enrols its key and removes the file. A run whose last ask is still refused exits 1 with a
+line saying the slot stayed live through every ask: something still renews it, or a broker outage
+holds its lease. An `enrollment` left from the lost key changes nothing and is replaced. A run that
+found `key.pem` in the directory exits 1 at the refusal, as before, whatever else it found there:
+so a later run on the same directory, such as the next of a start script's tries, does not wait
+again.
 
 A broker that cannot check the pod's token, because the discovery document or the key set of the
-token's issuer cannot be read, refuses nothing: it answers 503 with `Retry-After`. `enroll --pod`
-waits that wait out and asks again, on its login, its enrolment and the renewal of an enrollment
+token's issuer cannot be read, refuses nothing: it answers 503 with `Retry-After`. A broker that
+turns a call away as one of too many answers 429 `RATE_LIMITED` with `Retry-After`. `enroll --pod`
+waits either wait out and asks again, on its login, its enrolment and the renewal of an enrollment
 its key already holds, reading a wait above 60 s as 60 s, for at most two minutes from its start
-across all three; it then exits 1 with a line naming the outage and how long it tried, which it
-records in `<out>/enrollment.error` where a key is there, as it records a refusal. `renew` waits
-the larger of its own backoff (2 s, doubling to 10 s) and that wait before its next renewal.
+across all three, or, once it waits for a lost key's lease, for the hour of that wait; it then
+exits 1 with a line naming the outage and how long it tried, which it records in
+`<out>/enrollment.error` where a key is there, as it records a refusal. `renew` waits the larger of
+its own backoff (2 s, doubling to 10 s) and the wait of a 503 for the token's issuer before its
+next renewal.
 
 A pod whose account the broker's `BROKER_POD_OPERATORS` maps to a person acts for that person, and
 names its Dispatch projects as that person's session does: `enroll --pod` sends the list

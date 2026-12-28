@@ -137,42 +137,132 @@ func cmdEnrollPod(service, tokenFile, out string, projects podProjects, stdout, 
 		return 1
 	}
 	defer unlock()
-	return enrolPod(clock.Real(), service, tokenFile, out, projects, base, prefix, stdout, stderr)
+	return enrolPod(context.Background(), clock.Real(), service, tokenFile, out, projects, base, prefix, stdout, stderr)
 }
 
 const (
-	lostKeyPoll   = time.Minute
-	lostKeyBudget = time.Hour
+	lostKeyPoll = time.Minute
+	lostKeyWait = time.Hour
+	loginMargin = 2 * time.Minute
 )
 
-func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects, base cipheraddr.Address, prefix string, stdout, stderr io.Writer) int {
+func enrolPod(ctx context.Context, clk podClock, service, tokenFile, out string, projects podProjects, base cipheraddr.Address, prefix string, stdout, stderr io.Writer) int {
 	started := clk.Now()
-	for waited := false; ; waited = true {
-		code, held := enrolPodOnce(clk, service, tokenFile, out, projects, base, prefix, stdout, stderr)
-		if held == nil {
-			return code
+	outages := &podOutages{ctx: ctx, clock: clk, started: started, end: started.Add(podOutageBudget)}
+	refuse := func(line string) { recordPodRefusal(stderr, out, prefix, line) }
+	token, err := readPodToken(tokenFile)
+	if err != nil {
+		refuse(fmt.Sprintf("%s --pod: %v", prefix, err))
+		return 1
+	}
+	identity, err := podClaims(token)
+	if err != nil {
+		refuse(fmt.Sprintf("%s --pod: %v", prefix, err))
+		return 1
+	}
+	launcherKey, err := proof.NewKey()
+	if err != nil {
+		refuse(fmt.Sprintf("%s --pod: generate the login key: %v", prefix, err))
+		return 1
+	}
+	c := newClient(base)
+	var deadline time.Time
+	bounded := func() (context.Context, context.CancelFunc) {
+		if deadline.IsZero() {
+			return context.WithCancel(ctx)
 		}
-		if clk.Now().Sub(started) >= lostKeyBudget {
-			recordPodRefusal(stderr, out, prefix, fmt.Sprintf("%s --pod: this pod (%s) could not enrol: its enrollment under a key that is not in %s stayed live for %s, four times the broker's default lease of 15 minutes, so something still renews it or a broker outage holds its lease (%s); asked %s",
-				prefix, held.identity, outDir, lostKeyBudget, refusalWords(held.refused), brokerSource(base)))
+		return context.WithTimeout(ctx, deadline.Sub(clk.Now()))
+	}
+	logIn := func() (*podLauncherSigner, time.Time, bool) {
+		callCtx, cancel := bounded()
+		defer cancel()
+		var credentialID string
+		var ends time.Time
+		var signErr error
+		err := outages.call(func() error {
+			request, err := record.Sign(launcherKey, base.Raw(), []record.AuthorizationDetail{
+				{Type: "launcher_credential", Identifier: identity.PodUID, Service: service},
+			}, "", "", nil, time.Now())
+			if err != nil {
+				signErr = err
+				return err
+			}
+			credentialID, ends, err = c.TokenLogin(callCtx, token, request)
+			return err
+		})
+		if signErr != nil {
+			refuse(fmt.Sprintf("%s --pod: sign the login request: %v", prefix, signErr))
+			return nil, time.Time{}, false
+		}
+		if err != nil {
+			refuse(podRefusal(prefix, "log in", identity, base, err) + personLoginRefusal(service, err))
+			return nil, time.Time{}, false
+		}
+		return &podLauncherSigner{key: launcherKey, credentialID: credentialID}, ends, true
+	}
+	launcher, credentialEnds, ok := logIn()
+	if !ok {
+		return 1
+	}
+	madeKey := !exists(filepath.Join(out, keyFile))
+	key, err := enrollSessionKey(out)
+	if err != nil {
+		refuse(fmt.Sprintf("%s --pod: %v", prefix, err))
+		return 1
+	}
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		refuse(fmt.Sprintf("%s --pod: thumbprint: %v", prefix, err))
+		return 1
+	}
+	for {
+		callCtx, cancel := bounded()
+		var enrollmentID string
+		var alreadyLive bool
+		err = outages.call(func() (err error) {
+			enrollmentID, alreadyLive, err = c.CreatePodEnrollment(callCtx, launcher, identity.runtimeID(), thumbprint, token, projects.keys)
+			return err
+		})
+		cancel()
+		held := slotHeld(err)
+		if held == nil || !madeKey {
+			if err != nil {
+				refuse(podRefusal(prefix, "enrol", identity, base, err) + projects.refusal(err))
+				return 1
+			}
+			return keepPodEnrollment(ctx, c, outages, key, enrollmentID, alreadyLive, token, tokenFile, out, identity, base, prefix, stdout, stderr)
+		}
+		if deadline.IsZero() {
+			deadline = started.Add(lostKeyWait)
+			outages.end = deadline
+			refuse(fmt.Sprintf("%s --pod: this pod (%s) made a new key in %s, and the broker refuses it while an enrollment of another key for this pod is live (%s), as when a restart of the pod's VM empties that directory; enroll --pod asks again every %s until that enrollment's lease ends, for at most %s from its start",
+				prefix, identity, outDir, refusalWords(held), lostKeyPoll, lostKeyWait))
+		}
+		if !clk.Now().Add(lostKeyPoll).Before(deadline) {
+			refuse(fmt.Sprintf("%s --pod: this pod (%s) could not enrol: an enrollment of another key for this pod stayed live through every ask of the %s enroll --pod waits for its lease to end (%s), so something still renews it or a broker outage holds its lease; asked %s",
+				prefix, identity, lostKeyWait, refusalWords(held), brokerSource(base)))
 			return 1
 		}
-		if !waited {
-			recordPodRefusal(stderr, out, prefix, fmt.Sprintf("%s --pod: this pod (%s) holds a live enrollment under a key that is not in %s, as when a restart of the pod's VM empties that directory; the broker refuses a new key while that enrollment is live (%s), so enroll --pod waits for its lease to end and asks again every %s, for at most %s",
-				prefix, held.identity, outDir, refusalWords(held.refused), lostKeyPoll, lostKeyBudget))
+		select {
+		case <-ctx.Done():
+			return 1
+		case <-clk.After(lostKeyPoll):
 		}
-		<-clk.After(lostKeyPoll)
+		if token, err = readPodToken(tokenFile); err != nil {
+			refuse(fmt.Sprintf("%s --pod: %v", prefix, err))
+			return 1
+		}
+		if !clk.Now().Add(loginMargin).Before(credentialEnds) {
+			if launcher, credentialEnds, ok = logIn(); !ok {
+				return 1
+			}
+		}
 	}
 }
 
-type lostKeyHold struct {
-	identity podIdentity
-	refused  *apiError
-}
-
-func heldByLostKey(err error, out string) *apiError {
+func slotHeld(err error) *apiError {
 	var refused *apiError
-	if !errors.As(err, &refused) || refused.Status != http.StatusConflict || refused.Code != "ALREADY_ENROLLED" || exists(filepath.Join(out, enrollmentFile)) {
+	if !errors.As(err, &refused) || refused.Status != http.StatusConflict || refused.Code != "ALREADY_ENROLLED" {
 		return nil
 	}
 	return refused
@@ -188,71 +278,8 @@ func recordPodRefusal(stderr io.Writer, out, prefix, line string) {
 	}
 }
 
-func enrolPodOnce(clk podClock, service, tokenFile, out string, projects podProjects, base cipheraddr.Address, prefix string, stdout, stderr io.Writer) (int, *lostKeyHold) {
-	ctx := context.Background()
-	outages := podOutages{clock: clk, started: clk.Now()}
+func keepPodEnrollment(ctx context.Context, c *client, outages *podOutages, key *ecdsa.PrivateKey, enrollmentID string, alreadyLive bool, token, tokenFile, out string, identity podIdentity, base cipheraddr.Address, prefix string, stdout, stderr io.Writer) int {
 	refuse := func(line string) { recordPodRefusal(stderr, out, prefix, line) }
-	token, err := readPodToken(tokenFile)
-	if err != nil {
-		refuse(fmt.Sprintf("%s --pod: %v", prefix, err))
-		return 1, nil
-	}
-	identity, err := podClaims(token)
-	if err != nil {
-		refuse(fmt.Sprintf("%s --pod: %v", prefix, err))
-		return 1, nil
-	}
-	launcherKey, err := proof.NewKey()
-	if err != nil {
-		refuse(fmt.Sprintf("%s --pod: generate the login key: %v", prefix, err))
-		return 1, nil
-	}
-	c := newClient(base)
-	var credentialID string
-	var signErr error
-	err = outages.call(func() error {
-		request, err := record.Sign(launcherKey, base.Raw(), []record.AuthorizationDetail{
-			{Type: "launcher_credential", Identifier: identity.PodUID, Service: service},
-		}, "", "", nil, time.Now())
-		if err != nil {
-			signErr = err
-			return err
-		}
-		credentialID, err = c.TokenLogin(ctx, token, request)
-		return err
-	})
-	if signErr != nil {
-		refuse(fmt.Sprintf("%s --pod: sign the login request: %v", prefix, signErr))
-		return 1, nil
-	}
-	if err != nil {
-		refuse(podRefusal(prefix, "log in", identity, base, err) + personLoginRefusal(service, err))
-		return 1, nil
-	}
-	key, err := enrollSessionKey(out)
-	if err != nil {
-		refuse(fmt.Sprintf("%s --pod: %v", prefix, err))
-		return 1, nil
-	}
-	thumbprint, err := proof.Thumbprint(&key.PublicKey)
-	if err != nil {
-		refuse(fmt.Sprintf("%s --pod: thumbprint: %v", prefix, err))
-		return 1, nil
-	}
-	launcher := &podLauncherSigner{key: launcherKey, credentialID: credentialID}
-	var enrollmentID string
-	var alreadyLive bool
-	err = outages.call(func() (err error) {
-		enrollmentID, alreadyLive, err = c.CreatePodEnrollment(ctx, launcher, identity.runtimeID(), thumbprint, token, projects.keys)
-		return err
-	})
-	if refused := heldByLostKey(err, out); refused != nil {
-		return 1, &lostKeyHold{identity: identity, refused: refused}
-	}
-	if err != nil {
-		refuse(podRefusal(prefix, "enrol", identity, base, err) + projects.refusal(err))
-		return 1, nil
-	}
 	if alreadyLive {
 		session := &fileSigner{key: key, enrollmentID: enrollmentID}
 		if err := outages.call(func() error {
@@ -260,12 +287,12 @@ func enrolPodOnce(clk podClock, service, tokenFile, out string, projects podProj
 			return err
 		}); err != nil {
 			refuse(podRefusal(prefix, "renew the lease of the enrollment it already holds", identity, base, err))
-			return 1, nil
+			return 1
 		}
 	}
 	if err := writeFileAtomic(filepath.Join(out, enrollmentFile), []byte(enrollmentID+"\n")); err != nil {
 		refuse(fmt.Sprintf("%s --pod: write %s in %s: %v", prefix, enrollmentFile, outDir, redact.File(err)))
-		return 1, nil
+		return 1
 	}
 	if err := os.Remove(filepath.Join(out, enrollmentErrorFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(stderr, "%s --pod: remove the earlier refusal in %s in %s: %v\n", prefix, enrollmentErrorFile, outDir, redact.File(err))
@@ -273,7 +300,7 @@ func enrolPodOnce(clk podClock, service, tokenFile, out string, projects podProj
 	fmt.Fprintf(stderr, "%s --pod: enrolled; keep this lease alive with: AGENT_SECRETS_KEY_DIR=%s agent-secrets renew --pod-token-file %s\n",
 		prefix, shellword.Word(out), shellword.Word(tokenFile))
 	fmt.Fprintln(stdout, idWords(base, enrollmentID))
-	return 0, nil
+	return 0
 }
 
 func podRefusal(prefix, what string, identity podIdentity, base cipheraddr.Address, err error) string {
@@ -296,12 +323,13 @@ type podClock interface {
 }
 
 type podOutages struct {
+	ctx     context.Context
 	clock   podClock
 	started time.Time
+	end     time.Time
 }
 
-func (o podOutages) call(attempt func() error) error {
-	end := o.started.Add(podOutageBudget)
+func (o *podOutages) call(attempt func() error) error {
 	for {
 		err := attempt()
 		var refused *apiError
@@ -309,25 +337,33 @@ func (o podOutages) call(attempt func() error) error {
 			return err
 		}
 		now := o.clock.Now()
-		if !now.Add(refused.RetryAfter).Before(end) {
-			return &podOutage{answer: refused, tried: now.Sub(o.started)}
+		if !now.Add(refused.RetryAfter).Before(o.end) {
+			return &podOutage{answer: refused, tried: now.Sub(o.started), bound: o.end.Sub(o.started)}
 		}
-		<-o.clock.After(refused.RetryAfter)
+		select {
+		case <-o.ctx.Done():
+			return o.ctx.Err()
+		case <-o.clock.After(refused.RetryAfter):
+		}
 	}
 }
 
 type podOutage struct {
 	answer *apiError
 	tried  time.Duration
+	bound  time.Duration
 }
 
 func (e *podOutage) Error() string {
 	cause := "the broker could not serve the call"
-	if e.answer.Code == issuerUnavailable {
+	switch {
+	case e.answer.Code == issuerUnavailable:
 		cause = "the broker could not check the pod's token, because its issuer's discovery document or key set could not be read"
+	case e.answer.Status == http.StatusTooManyRequests:
+		cause = "the broker turned the call away, as too many came from this pod, its address or its account"
 	}
 	return fmt.Sprintf("%s (%s); tried for %s, and the wait of %s the broker asked for runs past the %s enroll --pod waits out an outage for",
-		cause, refusalWords(e.answer), e.tried.Round(time.Second), e.answer.RetryAfter, podOutageBudget)
+		cause, refusalWords(e.answer), e.tried.Round(time.Second), e.answer.RetryAfter, e.bound)
 }
 
 func (e *podOutage) Unwrap() error { return e.answer }
@@ -372,25 +408,26 @@ func personLoginRefusal(service string, err error) string {
 	return ". With no --service the pod logs in as a person's pod (" + personLoginService + "), which only a pod of a role namespace the broker's BROKER_PERSON_ROSTER_GROUPS names is: a pod of a service names its service with --service"
 }
 
-func (c *client) TokenLogin(ctx context.Context, token, request string) (string, error) {
+func (c *client) TokenLogin(ctx context.Context, token, request string) (string, time.Time, error) {
 	body, err := json.Marshal(map[string]string{"token": token, "request": request})
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	raw, err := c.do(ctx, http.MethodPost, c.route("/v1/launcher-credentials/token"), body, nil)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	var result struct {
-		CredentialID string `json:"credential_id"`
+		CredentialID string    `json:"credential_id"`
+		ExpiresAt    time.Time `json:"expires_at"`
 	}
 	if err := c.decode(raw, &result, "decode token login response"); err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	if result.CredentialID == "" {
-		return "", errors.New("the broker's token login answered no credential_id")
+		return "", time.Time{}, errors.New("the broker's token login answered no credential_id")
 	}
-	return result.CredentialID, nil
+	return result.CredentialID, result.ExpiresAt, nil
 }
 
 func enrollSessionKey(dir string) (*ecdsa.PrivateKey, error) {
