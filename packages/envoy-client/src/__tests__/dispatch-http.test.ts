@@ -3544,6 +3544,7 @@ async function heldDispatch(
     {
       deadlineMs: options.deadlineMs,
       signal: stop.signal,
+      sleep: async () => {},
       writeRetry: {
         ...DISPATCH_WRITE_RETRY,
         pause: async () => {},
@@ -3753,6 +3754,20 @@ describe("a read that gets no answer is asked once more", () => {
     dispatch.asks[0]?.socket.destroy();
     await dispatch.asked(2);
     answerWith(dispatch.asks[1], BUSY, "503 Service Unavailable");
+    await dispatch.asked(3);
+    dispatch.asks[2]?.socket.destroy();
+    expect(await settled("the read", read)).toBeInstanceOf(DispatchUnreachableError);
+    expect(dispatch.asks).toHaveLength(3);
+  });
+
+  test("and not again when it is sent again after an answer of no route", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
+    await dispatch.asked(1);
+    dispatch.asks[0]?.socket.destroy();
+    await dispatch.asked(2);
+    const missing = { code: "NO_ROUTE", error: "no route for GET /api/v1/projects" };
+    answerWith(dispatch.asks[1], missing, "404 Not Found");
     await dispatch.asked(3);
     dispatch.asks[2]?.socket.destroy();
     expect(await settled("the read", read)).toBeInstanceOf(DispatchUnreachableError);
