@@ -34,7 +34,7 @@ Each concern goes through one module (paths under `web/src/`):
   The alert of "Stop turn" reads it through `endedWithoutVerdict` too.
   The alerts of other features go by the last answer and by whether the reader stopped the write.
   A list that unsubscribes or unfollows its agents draws the press from the stored write (`useListedWrite`), not from the press of its own page, so its alert and its held buttons go by the same outcome as the row in Pending changes, also after a reload and after a Retry in either place.
-  The list draws its newest refusal alone, and none that is older than a press it has seen taken since; the row stays until the reader retries or discards it.
+  The list draws its newest refusal alone, and none that is older than a press it has seen taken since; the row stays until the reader retries it, discards it or presses the same agent again.
 
 - The words of an unsubscribe: `features/issue/unsubscribe-words.ts`, since a person's unsubscribe is a request until the agent's own program reports it, and no page says "unsubscribed" before that report.
 

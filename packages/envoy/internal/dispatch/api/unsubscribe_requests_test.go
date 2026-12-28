@@ -407,6 +407,9 @@ func TestReportUnsubscribeRequestReturnsNotFoundForInvalidOrOtherEventID(t *test
 		"session_id": brokerTestSession, "by": session, "topics": []string{issueSubscriberBase(fixture.issue) + ".>"},
 		"request_event_id": ownReq.ID, "reported": true,
 	}, time.Time{})
+	ownOther := seedUnsubscribeEvent(t, rig.database, own, "thread.follower_added", session, map[string]any{
+		"session_id": brokerTestSession, "by": session,
+	}, time.Time{})
 	var issueCreatedID int64
 	if err := rig.database.Pool.QueryRow(context.Background(), `
 		select id from events where issue_key = $1 and type = 'issue.created' limit 1
@@ -435,6 +438,7 @@ func TestReportUnsubscribeRequestReturnsNotFoundForInvalidOrOtherEventID(t *test
 		{name: "malformed leading zeros", eventID: "dispatch-007"},
 		{name: "malformed plus sign", eventID: "dispatch-+7"},
 		{name: "another event type", eventID: fmt.Sprintf("dispatch-%d", issueCreatedID)},
+		{name: "another event type that names the session", eventID: fmt.Sprintf("dispatch-%d", ownOther.ID)},
 		{name: "a report event itself", eventID: fmt.Sprintf("dispatch-%d", ownReport.ID)},
 		{name: "another session's request", eventID: fmt.Sprintf("dispatch-%d", otherReq.ID)},
 	} {
