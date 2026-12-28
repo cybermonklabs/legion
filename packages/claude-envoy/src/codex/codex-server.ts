@@ -84,6 +84,7 @@ import {
 import { attachCodexEnvoyRole, readCodexThreadMarker } from "../legion/codex-role-binding"
 import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
+import { StartupDeferral } from "../startup-deferral"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
 import {
@@ -1587,8 +1588,13 @@ function startCodexThreadRuntime(
                 : {
                     admission: {
                       clientId: registered.clientId,
-                      attempt: (prepare) =>
-                        attemptManagedCodexAdmission(managed, registered.clientId, prepare),
+                      attempt: (requireOpen, place) =>
+                        attemptManagedCodexAdmission(
+                          managed,
+                          registered.clientId,
+                          requireOpen,
+                          place,
+                        ),
                       accept: () => acceptManagedCodexAdmission(managed, registered.clientId),
                       retry: () => retryManagedCodexAdmission(managed, registered.clientId),
                     },
@@ -1704,7 +1710,7 @@ function startCodexThreadRuntime(
             delay(TRANSCRIPT_CATCH_UP_MS, undefined, { signal }),
           ])
           if (bindingCurrent === undefined) {
-            throw new Error("the Codex transcript is still being read")
+            throw new StartupDeferral("the Codex transcript is still being read")
           }
           return bindingCurrent
         } finally {
