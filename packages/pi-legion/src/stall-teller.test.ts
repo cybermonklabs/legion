@@ -984,7 +984,10 @@ test("a stall notice whose first try may be stored and whose retry is rate limit
       ownerTold: false,
     });
     await resendEnded(rig, "its owner was told");
-    expect(rig.waits.map((wait) => wait.ms), name).toEqual([2 * SECOND]);
+    expect(
+      rig.waits.map((wait) => wait.ms),
+      name
+    ).toEqual([2 * SECOND]);
     expect(keys, name).toEqual(Array(3).fill("legion-stall:toolu_stuck"));
   }
 });

@@ -1664,7 +1664,10 @@ test("a notice whose key another sender's message holds is sent again under a ne
 
 test("a notice no session held the architect role for is published again by the run's next reminder, under the same key", async () => {
   const unclaimed = { error: "no holder for role architect", reason: "unclaimed" };
-  const lapsed = { error: "role architect holder ses_former lapsed; claim retained", reason: "holder_lapsed" };
+  const lapsed = {
+    error: "role architect holder ses_former lapsed; claim retained",
+    reason: "holder_lapsed",
+  };
   for (const { body, wrapped = false } of [
     { body: unclaimed },
     { body: { ...lapsed, holder: "ses_former", holder_state: "gone" } },
