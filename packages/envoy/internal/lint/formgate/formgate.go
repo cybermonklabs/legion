@@ -29,7 +29,7 @@ var AskOpeningWriterCensus = map[string]string{
 	"openAsk":             "internal/dispatch/api/asks.go",
 	"createAskBlock":      "internal/dispatch/docs/ask_blocks.go",
 	"writeAsks":           "cmd/dispatch-seed/write_items.go",
-	"SeedMessageShapes":   "internal/dispatch/store/storetest/message_shapes.go",
+	"unrequestedShapes":   "internal/dispatch/store/storetest/message_shapes.go",
 	"writeEvalAsks":       "going/eval/write.go",
 	"asksStatement":       "internal/dispatch/store/storetest/listseed/listseed.go",
 	"threadAsksStatement": "internal/dispatch/store/storetest/listseed/listseed.go",

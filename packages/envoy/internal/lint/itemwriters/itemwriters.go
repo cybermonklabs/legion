@@ -205,9 +205,10 @@ var ItemRowWriters = map[string]map[string]string{
 		"writeBaseWindows": baseIndexFixtureException,
 	},
 	"internal/dispatch/store/storetest/message_shapes.go": {
-		"SeedMessageShapes": shapeFixtureException,
 		"citedBlock":        shapeFixtureException,
 		"message":           shapeFixtureException,
+		"requestedShapes":   shapeFixtureException,
+		"unrequestedShapes": shapeFixtureException,
 	},
 	"internal/dispatch/store/storetest/issuelistseed/issuelistseed.go": {
 		"writeBoard": issueListSeedException,
