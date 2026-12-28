@@ -176,6 +176,12 @@ func provideReviewedStores(t *testing.T, conn *natsgo.Conn, requests []apiReques
 			creates[name] = apiRequest{subject: "$JS.API.CONSUMER.CREATE." + name, verb: "CONSUMER.CREATE.", stream: r.stream, consumer: r.consumer}
 		}
 	}
+	filters := map[string][]string{}
+	for _, name := range slices.Sorted(maps.Keys(creates)) {
+		if r := creates[name]; r.rest != "" {
+			filters[r.stream] = append(filters[r.stream], subjectOfFilter(r.rest))
+		}
+	}
 	ctx := rigContext(t)
 	for _, stream := range slices.Sorted(maps.Keys(keys)) {
 		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
@@ -193,14 +199,28 @@ func provideReviewedStores(t *testing.T, conn *natsgo.Conn, requests []apiReques
 		}
 		_, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: stream, Subjects: subjects, Storage: jetstream.MemoryStorage})
 		require.NoError(t, err, "the stream %s", stream)
-		for range pulls {
-			_, err := js.Publish(ctx, subject, []byte("stored"))
-			require.NoError(t, err, "a message of %s", stream)
+		for _, subject := range append([]string{subject}, filters[stream]...) {
+			for range pulls {
+				_, err := js.Publish(ctx, subject, []byte("stored"))
+				require.NoError(t, err, "a message of %s on %s", stream, subject)
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(creates)) {
 		requireSucceeded(t, conn, creates[name])
 	}
+}
+
+// subjectOfFilter names a subject that the consumer filter matches, so that a reviewed pull on a
+// filtered consumer finds a message.
+func subjectOfFilter(filter string) string {
+	tokens := strings.Split(filter, ".")
+	for i, token := range tokens {
+		if token == "*" || token == ">" {
+			tokens[i] = "x"
+		}
+	}
+	return strings.Join(tokens, ".")
 }
 
 // The barrier deny holds on a snapshot of every applied hub stack: the static comparison of each
