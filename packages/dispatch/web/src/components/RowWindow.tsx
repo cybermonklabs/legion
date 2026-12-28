@@ -15,8 +15,8 @@ import {
 } from "react";
 
 import { dangerText } from "../theme/shell-classes";
-import { WINDOW_OVERSCAN } from "./DataTable";
 import { focusLost, focusOwnStop } from "./focus-place";
+import { WINDOW_OVERSCAN } from "./list/ListFrame";
 import {
   type PagingEvent,
   type PagingShown,

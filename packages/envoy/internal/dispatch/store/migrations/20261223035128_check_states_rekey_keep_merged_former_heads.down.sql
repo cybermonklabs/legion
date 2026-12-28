@@ -1,0 +1,31 @@
+create or replace function check_states_rekey_former_heads(p_old_repo text, p_new_repo text, p_number integer)
+returns void language plpgsql as $$
+declare
+  cutoff timestamptz;
+begin
+  if p_old_repo = p_new_repo then
+    return;
+  end if;
+  update pull_request_heads s
+     set closed_at = greatest(s.closed_at, o.closed_at),
+         opened_at = greatest(s.opened_at, o.opened_at)
+    from pull_request_heads o
+   where s.repo = p_new_repo and s.number = p_number
+     and o.repo = p_old_repo and o.number = p_number
+  returning greatest(s.closed_at, s.opened_at) into cutoff;
+  if not found then
+    return;
+  end if;
+  insert into pull_request_former_heads (repo, number, head_sha, event_at, left_at)
+  select p_new_repo, p_number, f.head_sha, f.event_at, f.left_at
+  from pull_request_former_heads f
+  where f.repo = p_old_repo and f.number = p_number
+  on conflict (repo, number, head_sha) do update
+    set event_at = greatest(pull_request_former_heads.event_at, excluded.event_at),
+        left_at = greatest(pull_request_former_heads.left_at, excluded.left_at);
+  if cutoff is not null then
+    delete from pull_request_former_heads f
+    where f.repo = p_new_repo and f.number = p_number
+      and (f.event_at is null or f.event_at <= cutoff);
+  end if;
+end $$;

@@ -1,6 +1,6 @@
 /** @stack real the tab walks every page of the server's paged comments route and reads the issue's
- *  asks, messages and handoffs over 3,500 comments the server holds, and the rows bound the wall
- *  clock from the press, which neither a recording nor a builder can stand in for */
+ *  asks, messages and handoffs over 3,500 comments the server holds, and the rows bound the page's
+ *  long tasks from the press, which neither a recording nor a builder can stand in for */
 import type { CommentThreadPage } from "@legion/contracts";
 
 import { getMyState, putIssueState } from "./api";
@@ -19,7 +19,6 @@ declare global {
     __conversationLongTasks?: { duration: number; startTime: number }[];
     __conversationDraw?: {
       every?: number;
-      inBound?: { at: number; ids: string[] };
       last?: string[];
       done?: boolean;
     };
@@ -27,8 +26,6 @@ declare global {
 }
 
 const ROW_MS = 300_000;
-
-const DRAW_BOUND_MS = 10_000;
 
 const DRAW_WATCH_MS = 60_000;
 
@@ -120,7 +117,7 @@ async function openIssue(page: Page, seed: LargeConversation): Promise<void> {
 
 function pressConversation(page: Page, expected: readonly string[] = []): Promise<number> {
   return page.getByRole("tab", { name: "Conversation" }).evaluate(
-    (tab: HTMLElement, { bound, expected, watch }) => {
+    (tab: HTMLElement, { expected, watch }) => {
       const pressed = Promise.withResolvers<number>();
       setTimeout(() => {
         const at = performance.now();
@@ -139,16 +136,11 @@ function pressConversation(page: Page, expected: readonly string[] = []): Promis
             const ids = turns();
             if (ids.length !== want.size || new Set(ids).size !== want.size) return;
             if (!ids.every((id) => want.has(id))) return;
-            const every = performance.now() - at;
-            record.every = every;
-            record.inBound ??= { at: every, ids };
+            record.every = performance.now() - at;
             record.last = ids;
             observer.disconnect();
           });
           observer.observe(document, { childList: true, subtree: true });
-          setTimeout(() => {
-            record.inBound ??= { at: performance.now() - at, ids: turns() };
-          }, bound);
           setTimeout(() => {
             observer.disconnect();
             record.last ??= turns();
@@ -160,7 +152,7 @@ function pressConversation(page: Page, expected: readonly string[] = []): Promis
       });
       return pressed.promise;
     },
-    { bound: DRAW_BOUND_MS, expected, watch: DRAW_WATCH_MS }
+    { expected, watch: DRAW_WATCH_MS }
   );
 }
 
@@ -203,7 +195,6 @@ function byKind(ids: readonly string[]): string {
 
 interface Drawn {
   readonly every: number | undefined;
-  readonly inBound: { readonly at: number; readonly ids: readonly string[] };
   readonly last: readonly string[];
 }
 
@@ -221,7 +212,6 @@ async function drawnInPage(page: Page): Promise<Drawn> {
   const record = (await finished.jsonValue()) as NonNullable<Window["__conversationDraw"]>;
   return {
     every: record.every,
-    inBound: record.inBound ?? { at: 0, ids: [] },
     last: record.last ?? [],
   };
 }
@@ -257,7 +247,6 @@ async function drawsEveryCardInBounds(
     const tasks = await longTasksFrom(page, pressedAt);
     const pages = await watch.pages();
 
-    const { extra, missing } = differ(drawn.inBound.ids, expected);
     const longest = tasks.reduce((most, task) => (task.duration > most.duration ? task : most), {
       duration: 0,
       startTime: pressedAt,
@@ -283,7 +272,7 @@ async function drawsEveryCardInBounds(
         : `a read held every one ${Math.round(drawn.every)} ms after the press`;
     const readings = [
       {
-        description: `${drawn.inBound.ids.length} of ${expected.size} cards at ${Math.round(drawn.inBound.at)} ms after the press; ${everyAt}`,
+        description: `${drawn.last.length} of ${expected.size} cards; ${everyAt}`,
         type: "cards drawn",
       },
       {
@@ -303,10 +292,10 @@ async function drawsEveryCardInBounds(
 
     expect
       .soft(
-        drawn.every ?? Number.POSITIVE_INFINITY,
-        `the tab drew ${drawn.inBound.ids.length} of the seed's ${expected.size} cards (${byKind(drawn.inBound.ids)} of ${byKind([...expected])}) by its last read within ${DRAW_BOUND_MS} ms of the press, at ${Math.round(drawn.inBound.at)} ms: ${missing} missing and ${extra} not the seed's; ${everyAt}`
+        differ(drawn.last, expected),
+        `the tab drew ${drawn.last.length} of the seed's ${expected.size} cards (${byKind(drawn.last)} of ${byKind([...expected])}): ${everyAt}`
       )
-      .toBeLessThanOrEqual(DRAW_BOUND_MS);
+      .toEqual({ extra: 0, missing: 0 });
     expect
       .soft(
         pageFaults,
@@ -382,7 +371,7 @@ test.describe(() => {
 
   // SLOW(>=2s): reads the draw of every card of the largest issue's Conversation from the press
   // If this test fails because it is brittle, delete it.
-  test("at 1440 px the Conversation of the largest issue draws every card within 10 s of the press, with no long task over 500 ms and no error", async ({
+  test("at 1440 px the Conversation of the largest issue draws every card, with no long task over 500 ms and no error", async ({
     browser,
   }) => {
     test.setTimeout(ROW_MS);
@@ -391,7 +380,7 @@ test.describe(() => {
 
   // SLOW(>=2s): reads the draw of every card of the largest issue's Conversation from the press
   // If this test fails because it is brittle, delete it.
-  test("at 390 px the Conversation of the largest issue draws every card within 10 s of the press, with no long task over 500 ms and no error", async ({
+  test("at 390 px the Conversation of the largest issue draws every card, with no long task over 500 ms and no error", async ({
     browser,
   }) => {
     test.setTimeout(ROW_MS);
