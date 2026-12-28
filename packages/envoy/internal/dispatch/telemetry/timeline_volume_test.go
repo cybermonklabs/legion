@@ -446,8 +446,13 @@ func timedReadErr(ctx context.Context, store *telemetrytest.Store, login telemet
 	return read{median: figures[0], rows: figures[1], bytes: figures[2]}, nil
 }
 
-// startRead runs query as login on its own goroutine: timed by timedReadErr, else once with no
-// answer. It gives a function that waits for the read and fails the test if the read failed.
+// concurrentReads bounds the reads startRead runs at once, so that no read waits behind every
+// other on a slow runner past the reader's own time limit.
+var concurrentReads = make(chan struct{}, 4)
+
+// startRead runs query as login on its own goroutine, at most cap(concurrentReads) at once: timed
+// by timedReadErr, else once with no answer. It gives a function that waits for the read and fails
+// the test if the read failed.
 func startRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string, timed bool) func() read {
 	t.Helper()
 	done := make(chan struct{})
@@ -455,6 +460,8 @@ func startRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 	var err error
 	go func() {
 		defer close(done)
+		concurrentReads <- struct{}{}
+		defer func() { <-concurrentReads }()
 		if timed {
 			result, err = timedReadErr(t.Context(), store, login, query)
 			return
