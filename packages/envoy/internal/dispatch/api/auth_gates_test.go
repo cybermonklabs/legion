@@ -199,11 +199,11 @@ func (g *gateReads) serve(served *server) http.Handler {
 func (g *gateReads) inside(served *server, asked *http.Request, gate func(r *http.Request) error) func() *httptest.ResponseRecorder {
 	return func() *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
-		g.watched("the gate", served.timeAuth(func(w http.ResponseWriter, r *http.Request) {
+		g.watched("the gate", served.timeAuth(served.routeContext(func(w http.ResponseWriter, r *http.Request) {
 			if err := gate(r); err != nil {
 				served.writeHandlerError(w, r, err)
 			}
-		}))(response, asked)
+		})))(response, asked)
 		return response
 	}
 }
@@ -546,7 +546,7 @@ func planGateRows(t *testing.T, gates *gateReads) []gateRow {
 			if err != nil {
 				return err
 			}
-			_, err = reader.ask(r.Context(), ask)
+			_, err = reader.ask(withHeldViewer(r.Context(), reader.viewer), ask)
 			return err
 		})},
 	}

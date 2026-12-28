@@ -693,6 +693,10 @@ var errGrantsRefused = errors.New("the store refused the grants' read")
 
 func (q refusingGrants) QueryRow(context.Context, string, ...any) pgx.Row { return refusedGrants{q.t} }
 
+func (q refusingGrants) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(q)
+}
+
 func (r refusedGrants) Scan(...any) error {
 	passTime(r.t, 2*time.Second)
 	return errGrantsRefused
@@ -1079,9 +1083,10 @@ func TestARewritesStreamIsObservedWhileItIsOpen(t *testing.T) {
 	}
 }
 
-// A stream of an answer or of a command run is observed before its response starts, and once. Each
-// poll of an answer that cites an item reads its reader's grants again (canReplayShortCard), and the
-// row holds that read, by which time the observation is made and after which it is unchanged.
+// A stream of an answer or of a command run is observed before its response starts, and once. The
+// admission reads its reader's grants, and each poll of an answer that cites an item reads them again
+// (canReplayShortCard). The row holds the poll's read, by which time the observation is made and after
+// which it is unchanged.
 //
 // Control: a stream that leaves its timer to timeAuth has no observation at either point.
 func TestAGoingStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
@@ -1121,6 +1126,8 @@ func TestAGoingStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 		}
 		before := authCounts(t, registry)
 
+		var reads atomic.Int32
+		held.when = func(context.Context, *pgx.Conn) bool { return held.armed.Load() && reads.Add(1) > 1 }
 		held.armed.Store(true)
 		sink, served := open(handler, "/api/v2/going-requests/"+run.ID+"/stream")
 		testwait.Receive(t, "the stream's poll to read its reader's grants", held.reached)
