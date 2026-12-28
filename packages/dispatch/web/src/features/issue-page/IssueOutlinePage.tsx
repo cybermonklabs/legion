@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
@@ -8,7 +8,7 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
+import { IssueContentsPane, PAGE_INSET, useContentsPaneWidth } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
 import { IssueLoadError } from "./IssueLoadError";
 import { useIssuePageDrawn } from "./issue-page-drawn";
@@ -55,6 +55,8 @@ export function IssueOutlinePage(): ReactNode {
  */
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const issue = useQuery(issueQuery(route.key, true));
+  const [body, setBody] = useState<HTMLDivElement | null>(null);
+  const contentsWidth = useContentsPaneWidth(body);
   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
   // lands an address on its cards by the page's rule.
   useDrawerPage(issue.data);
@@ -95,9 +97,9 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   return (
     <ProvidersSlot {...props}>
       <HeaderSlot {...props} />
-      <ViewRowSlot {...props} />
-      <div className="flex min-w-0 items-start">
-        <IssueContentsPane {...props} />
+      <ViewRowSlot {...props} contentsPaned={contentsWidth !== undefined} />
+      <div className="flex min-w-0 items-start" ref={setBody}>
+        <IssueContentsPane {...props} width={contentsWidth} />
         <div
           className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 ${PAGE_INSET}`}
           data-testid="issue-column"
