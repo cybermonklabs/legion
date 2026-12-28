@@ -1146,6 +1146,24 @@ test("an eval comment ends at LF, a cell that holds CR, U+2028 or U+2029 is unpa
     expect([text, callFromRow(call("eval", text))]).toEqual([text, subscribe]);
 });
 
+test("a write with a line end before its ( in an eval cell that names a subscription address is unparsed, also where its path is not literal; a write with a line end before its ( in a cell that names none is no call", () => {
+  for (const text of [
+    jsCell(
+      "const to = 'xd://envoy_subscribe';\nawait tool.write\n({ path: to, content: { topics: ['a.b'] } });"
+    ),
+    cell("to = 'xd://envoy_unsubscribe'\nawait tool.write\n({'path': to, 'content': {}})"),
+  ])
+    expect([text, callFromRow(call("eval", text))]).toEqual([
+      text,
+      { unparsed: expect.any(String) },
+    ]);
+  for (const text of [
+    jsCell("await tool.write\n({ path: 'notes.md', content: 'x' });"),
+    cell("await tool.write\n({'path': 'notes.md', 'content': 'x'})"),
+  ])
+    expect([text, callFromRow(call("eval", text))]).toEqual([text, null]);
+});
+
 test("an eval cell that names an Envoy call is read only when it holds printable ASCII, LF and tab alone, no JavaScript <!--, --> or leading #!, no Python line that starts with % or !, and no JavaScript backslash in code; any other such cell is unparsed", () => {
   const subscribe = { envoy: { at: 1000, op: "subscribe" as const, topics: ["a.b"] } };
   const js = "await tool.envoy_subscribe({ topics: ['a.b'] });";
