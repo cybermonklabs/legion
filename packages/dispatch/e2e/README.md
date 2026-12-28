@@ -589,7 +589,7 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 | --- | --- |
 | `e2e_cross_build_previous` | Rollback, lazy loads, current comment editing, references, and the unknown event type |
 | `e2e_cross_build_previous_compatibility` | Preservation across pages, with v40.2.0 |
-| `e2e_cross_build_previous_saved_edit_residuals` | Read-only pruning and writable deduplication of saved rows, with v40.2.0 |
+| `e2e_cross_build_previous_saved_edit_residuals` | Read-only pruning on A and writable deduplication during the B-only rollback, with v40.2.0 |
 | `e2e_cross_build_previous_saved_edit_refusals` | Saved edits after removed and hidden document responses, with v40.2.0 |
 | `e2e_cross_build_previous_saved_edit_recovery` | Rollback and login isolation, with v40.2.0 |
 | `e2e_cross_build_previous_before_comment_body_no_route` | Comment edit (a), which receives a no-route response from v35.150.1 |
@@ -801,27 +801,32 @@ A native reader can decode `document.body_base64`, verify `sha256`, check the in
 Without an insertion, `component_sha256` equals the raw response hash.
 The entry chunk always uses its raw response hash.
 
-The recording points cover the following browser sides.
-Every existing compatibility, migration, roll and rollback assertion still runs.
+The following table lists the app loads with browser-consumption receipts. A page and API pair identifies which process serves the app and which process serves its API.
 
-| Row | First served-body measurement |
+| Row | Measured app loads |
 | --- | --- |
 | Cross-build main direction, both directions | Initial project-list page on its page/API split, then the opposite build's read-back context on its first spec page. |
 | Kept write, both directions | Initial page and the first reload into the other build in the same tab. |
 | Retired tab | Initial B tab and the notice's reload into A. |
 | Newer-content hook | First spec page on each process in the same-build dashboard selection. |
 | Comment edit (a) | A's page against B's API. No B browser is opened by this row. |
-| Comment edits (b), (c) | First B page and first reload into A. Row (b)'s later rollback keeps its original B-body measurement and its existing rollback assertions. |
-| Comment edit (d) | First A page and first rollback into B against A's API. Its final roll back to A keeps the original A-body measurement and its existing save/ETag assertions. |
+| Comment edit (b) | B's page with B's API, the reload into A with A's API, and the reload back into B with B's API. |
+| Comment edit (c) | B's page with B's API and its reload into A with A's API. |
+| Comment edit (d) | A's page with A's API, the reload into B with A's API, and the reload back into A with A's API. |
 | Two-build route walks, both directions | First visit: document from the page process, entry bytes of that document's build from the asset process. |
 | Both focus rows | First page of the focused A or B tab. |
 | Given-pair rolls and applicable retention-pair rolls, both directions | Outgoing tab before the stop, plus a fresh survivor tab after it. The outgoing tab stays in its original document for every lazy-file and route assertion. |
-| Residuals R-1, R-2 | B's page against A's API, the context's first B page. Its entry chunk names B's build, and its document sockets open on A. |
-| Saved edits (c-pages, the root's test) | B's page against A's API, the context's first B page. The later pass against B's API loads B's entry from the context's cache, so it records no measurement. In both passes, before and after the prune's reload, its entry chunk names B's build and its document sockets open on that pass's server. |
+| Residual R-1 | Three A-only loads, one B-only load, then the old tab returning to A's API. |
+| Residual R-2 | Two A-only loads and two B-only loads, including the writable rollback, then the old tab returning to A's API. |
+| Saved edits (c-pages, the root's test) | Four loads with A's page and API, including the Inbox. Two use B's page and API. The old tab also returns to A's API. |
+| Saved edits (c-text-404) | Three B-only loads, then two loads of B's page with A's API, including the removed document response. |
+| Saved edits (hidden project) | One B-only load, then two loads of B's page with A's API, including the hidden document response. |
+| Saved edits (c-pages) | A's page with A's API and its reload with B's API. |
+| Saved edits (rollback) | Two loads with A's page and API, including the Inbox, and two loads with B's page and API. |
+| Saved edits (login) | Three loads with A's page and API, including the Inbox and Alice's reload, and one B-only load. |
 
-Later same-side navigations do not replace a first served measurement with a cached entry.
-The measured same-tab switches already install HTTP routes for their fault scenarios, including the retired tab's held label save before its reload.
-[Playwright's existing routing behavior disables HTTP cache](https://playwright.dev/docs/api/class-page#page-route); the measurement helper adds no route or cache override.
+The owned newer-content, comment and saved-edit rows record 46 loads. Their audit temporarily routes `**/assets/**` straight to the server to [disable Playwright's HTTP cache](https://playwright.dev/docs/api/class-page#page-route) while the page loads.
+The other rows use the existing first served-body recording points, including reloads with routes already installed for their test cases.
 The missing-asset row remains a negative routing control: it opens a JSON 404, not an app document with an entry chunk.
 Skipped rows produce no required measurement.
 A downstream proof must require the expected row/side coverage from a freshly executed, passing native test invocation; records from a failed, skipped or cached test result cannot fill that requirement.
