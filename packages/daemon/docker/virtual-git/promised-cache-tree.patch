@@ -1,0 +1,17 @@
+diff --git a/cache-tree.c b/cache-tree.c
+--- a/cache-tree.c
++++ b/cache-tree.c
+@@ -10,6 +10,7 @@
+ #include "bulk-checkin.h"
+ #include "object-file.h"
+ #include "object-store-ll.h"
++#include "packfile.h"
+ #include "read-cache-ll.h"
+ #include "replace-object.h"
+ #include "repository.h"
+@@ -250,3 +251,4 @@ static int must_check_existence(const struct cache_entry *ce)
+ {
+-	return !(repo_has_promisor_remote(the_repository) && ce_skip_worktree(ce));
++	return !(repo_has_promisor_remote(the_repository) &&
++		 (ce_skip_worktree(ce) || is_promisor_object(&ce->oid)));
+ }
