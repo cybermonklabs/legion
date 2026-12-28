@@ -164,6 +164,7 @@ type upgradeRun struct {
 	cfg                                   config.Config
 	d                                     *daemon
 	boots                                 int
+	controllerLaunch                      config.ControllerLaunch
 
 	work1, commit1Call   string
 	session              string
@@ -433,7 +434,7 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 		EnvoyTokenFile: r.envoyTokenFile, OperatorTokenFile: r.operatorTokenFile, Broker: r.broker,
 		Instructions: r.instructions, Image: image, Context: r.kubeContext,
 		RouteConfigMap: upgradeRouteConfigMap, GitBaseURL: r.origin.base, GitCAFile: r.origin.caFile,
-		Kubeconfig: r.daemonKubeconfig,
+		Kubeconfig: r.daemonKubeconfig, ControllerLaunch: r.controllerLaunch,
 	})
 	r.configPath = path
 	r.cfg = loadRoleProfileConfig(t, path)

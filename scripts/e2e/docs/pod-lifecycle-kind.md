@@ -73,6 +73,14 @@ The `start-unbound-launcher` arms remove a launcher Secret instead; no added rol
 - `start-stale-unbound`, `start-lost-answer-unbound` and `start-lost-answer-no-sweep-unbound` run the steps of `start-stale` and the two `start-lost-answer` arms with the deleted launcher Secret as the trigger.
   Each `-idle` control of theirs runs the step of `start-unbound-launcher-idle`.
 
+- `start-stale-unbound-controller` runs `start-stale-unbound` on the project controller's pod, which a daemon under `controller: daemon` launches; this arm and its control alone set that key.
+  The driver deletes the controller's launcher Secret, checks that the pod keeps running for 20 seconds, and has the operator stop the controller and then retry it.
+  The gate holds the suspension that names the controller's pod, and the driver recreates that pod and lets the suspension go, as in `start-stale`.
+  The replacement of a controller pod records no act, so the deleted Secret is the only reason the run plants.
+  The run says `UNKNOWN` in its `FAIL` line when no start of the controller reaches a suspension of its pod within five minutes of the stop.
+  Its `-idle` control lets the suspension go at once: the pod must go, and the controller must be ready in a new pod.
+  Neither arm ends with `no-controller-took-a-turn`, since the controller takes turns.
+
 ## Moved addresses
 
 These arms check R20's sentence *"Running agents finish under their original attempts"* across a move of one of the four addresses a pod is handed: the worker stream (`move-stream-*`), the daemon's URL (`move-daemon-*`), Envoy's URL (`move-envoy-*`) and the NATS URL (`move-nats-*`).

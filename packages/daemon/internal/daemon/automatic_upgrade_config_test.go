@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -36,6 +37,7 @@ type upgradeFile struct {
 	RouteConfigMap                    string
 	GitBaseURL, GitCAFile             string
 	Broker                            kindBroker
+	ControllerLaunch                  config.ControllerLaunch
 }
 
 const upgradeRoundGraceMinutes = 1
@@ -43,6 +45,11 @@ const upgradeRoundGraceMinutes = 1
 func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 	t.Helper()
 	pod := f.Broker.trustedBy(kindRoutePod("upgrade-route", f.RouteConfigMap))
+	controller := cmp.Or(f.ControllerLaunch, config.ControllerLaunchOperator)
+	resources := map[string]any{"issue": kindSmallResources}
+	if controller == config.ControllerLaunchDaemon {
+		resources["controller"] = kindSmallResources
+	}
 	file := map[string]any{
 		"project":                     f.Project,
 		"port":                        f.Port,
@@ -58,7 +65,7 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 		"dispatch_url":                f.DispatchURL,
 		"dispatch_token_broker":       true,
 		"nats_urls":                   f.NatsURLs,
-		"controller":                  string(config.ControllerLaunchOperator),
+		"controller":                  string(controller),
 		"instructions":                f.Instructions,
 		"admission_cap":               10,
 		"worker_boot_timeout_seconds": 600,
@@ -79,7 +86,7 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 			"context":            f.Context,
 			"session_store":      "postgres",
 			"session_dsn_secret": "SESSION_DSN",
-			"resources":          map[string]any{"issue": kindSmallResources},
+			"resources":          resources,
 			"pod":                pod,
 			"agent_secrets":      f.Broker.agentSecrets(),
 		}},

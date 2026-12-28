@@ -63,6 +63,8 @@ var podLifeArms = map[string][]string{
 		"a-start-over-an-unbound-launcher-replaces-the-idle-pod", "no-controller-took-a-turn"},
 	"start-lost-answer-no-sweep-unbound-idle": {"boot-with-the-first-image", "prepare-the-first-pod",
 		"a-start-over-an-unbound-launcher-replaces-the-idle-pod", "no-controller-took-a-turn"},
+	"start-stale-unbound-controller":      {"boot-with-the-first-image", "a-controller-start-replaces-only-the-controller-pod-it-judged"},
+	"start-stale-unbound-controller-idle": {"boot-with-the-first-image", "a-controller-start-over-an-unbound-launcher-replaces-the-idle-controller-pod"},
 	"act-completion": {"boot-with-the-first-image", "prepare-the-first-pod", "an-unsettled-act-holds-the-releases-completion",
 		"the-settled-act-starts-the-claim-once", "no-controller-took-a-turn"},
 	"act-boot": {"boot-with-the-first-image", "prepare-the-first-pod", "an-unsettled-act-holds-the-boot",
@@ -76,6 +78,10 @@ var podLifeArms = map[string][]string{
 func podLifeMoveSteps(step string) []string {
 	return []string{"give-the-moved-address-a-route-the-driver-owns", "boot-with-the-first-image", "prepare-the-first-pod", step,
 		"no-controller-took-a-turn"}
+}
+
+func podLifeRunsTheController(arm string) bool {
+	return strings.HasSuffix(arm, "-controller") || strings.HasSuffix(arm, "-controller-idle")
 }
 
 type podLifeControl struct {
@@ -144,6 +150,12 @@ func podLifeStepPlan(arm, fault string) ([]string, error) {
 func TestEveryPodLifecycleControlEndsAtAStepOfItsArm(t *testing.T) {
 	t.Parallel()
 	for arm, steps := range podLifeArms {
+		if podLifeRunsTheController(arm) {
+			if slices.Contains(steps, "no-controller-took-a-turn") {
+				t.Errorf("the %s arm runs the daemon's controller and still checks that no controller took a turn: %v", arm, steps)
+			}
+			continue
+		}
 		if steps[len(steps)-1] != "no-controller-took-a-turn" {
 			t.Errorf("the %s arm ends with %s, want the controller check", arm, steps[len(steps)-1])
 		}

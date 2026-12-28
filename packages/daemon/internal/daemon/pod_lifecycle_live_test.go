@@ -68,11 +68,15 @@ func TestThePodLifecycleKeepsReleasesAndRecoversLive(t *testing.T) {
 	if strings.HasPrefix(arm, "start-") || strings.HasPrefix(arm, "move-") {
 		p.installGate()
 	}
+	if podLifeRunsTheController(arm) {
+		p.controllerLaunch = config.ControllerLaunchDaemon
+	}
 	defer p.writeReport()
 	runs := p.stepRuns()
 	maps.Copy(runs, p.startStepRuns())
 	maps.Copy(runs, p.actStepRuns())
 	maps.Copy(runs, p.moveStepRuns())
+	maps.Copy(runs, p.controllerStepRuns())
 	for _, name := range plan {
 		run, ok := runs[name]
 		if !ok {

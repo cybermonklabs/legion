@@ -71,7 +71,8 @@ declare -A control_patch=(
 arms=(lifecycle background writer-ends recovery unknown-outcome act-completion act-boot act-forced act-stopped)
 starts=(start-turn start-writer start-stale start-lost-answer start-lost-answer-no-sweep start-unbound-launcher
   start-unbound-launcher-idle start-stale-unbound start-stale-unbound-idle start-lost-answer-unbound start-lost-answer-unbound-idle
-  start-lost-answer-no-sweep-unbound start-lost-answer-no-sweep-unbound-idle)
+  start-lost-answer-no-sweep-unbound start-lost-answer-no-sweep-unbound-idle start-stale-unbound-controller
+  start-stale-unbound-controller-idle)
 moves=(move-stream-reachable move-stream-disconnected move-stream-idle move-daemon-reachable move-daemon-disconnected move-daemon-idle
   move-envoy-reachable move-envoy-disconnected move-envoy-idle move-nats-reachable move-nats-disconnected move-nats-idle)
 controls=(restore-restamps-turn restore-read restore-helper-read treat-nonbreaking-drift-as-due close-guard close-read close-helper-read
