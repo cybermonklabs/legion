@@ -28,6 +28,7 @@ import { setModelRules } from "./fake-model-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { isPhone } from "./reading-pane";
 import { safariPress } from "./safari-press";
+import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -441,7 +442,14 @@ test("an approval request's menu holds no Rewrite with instructions…, and Shif
     const sent = rewritesSent(page, id);
     await page.goto("/agents");
     await peekTrigger(page).click();
-    const card = drawer(page).locator(`[data-inbox-row="${id}"] [data-ask-card="${id}"]`);
+    const row = drawer(page).locator(`[data-inbox-row="${id}"]`);
+    const shortHead = row.locator(":scope > div > [data-inbox-row-head]");
+    const card = row.locator(`[data-ask-card="${id}"]`);
+    const state = await settledState(`approval row ${id}`, [
+      ["short", shortHead],
+      ["open", card],
+    ]);
+    if (state === "short") await shortHead.locator("time").click();
     await expect(card).toBeVisible();
     await card.locator("[data-ask-menu-button]").click();
     const items = page.locator("[data-ask-menu] [data-ask-menu-item]");

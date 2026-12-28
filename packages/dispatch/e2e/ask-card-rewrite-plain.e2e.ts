@@ -14,6 +14,8 @@ import { drawer, peekTrigger } from "./inbox-drawer";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
+const FIRST_NEW_PHRASE = "Before any ledger row moves";
+
 const VIEWPORT = { height: 900, width: 1440 };
 const STEP_PX = 16;
 const STILL_FRAMES = 4;
@@ -118,6 +120,7 @@ interface Sample {
   readonly scrollY: number;
   readonly pane: number;
   readonly asked: string;
+  readonly phraseVisible?: boolean;
   readonly badge: string | null;
   readonly wording: string | null;
   readonly busy: string | null;
@@ -128,14 +131,46 @@ interface Sample {
 declare global {
   interface Window {
     __plainSamples?: Sample[];
+    __plainPressAt?: number;
   }
 }
 
 function startSampler(page: Page, opened: Opened): Promise<void> {
   return page.evaluate(
-    ({ cardSelector }) => {
+    ({ cardSelector, phrase }) => {
       const samples: Sample[] = [];
       window.__plainSamples = samples;
+      window.addEventListener("keydown", (event) => {
+        if (event.key === "r") window.__plainPressAt = performance.now();
+      }, true);
+      const phraseInView = (question: Element | undefined | null, viewport: Element | null) => {
+        if (!question || !question.textContent?.includes(phrase)) return false;
+        if (!question.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+          return false;
+        }
+        const box = question.getBoundingClientRect();
+        const pane = viewport?.getBoundingClientRect();
+        const clip = {
+          top: Math.max(0, box.top, pane?.top ?? 0),
+          bottom: Math.min(window.innerHeight, box.bottom, pane?.bottom ?? window.innerHeight),
+          left: Math.max(0, box.left, pane?.left ?? 0),
+          right: Math.min(window.innerWidth, box.right, pane?.right ?? window.innerWidth),
+        };
+        const nodes = document.createTreeWalker(question, NodeFilter.SHOW_TEXT);
+        for (let node = nodes.nextNode(); node !== null; node = nodes.nextNode()) {
+          const offset = node.textContent?.indexOf(phrase) ?? -1;
+          if (offset < 0) continue;
+          const range = document.createRange();
+          range.setStart(node, offset);
+          range.setEnd(node, offset + phrase.length);
+          const rects = Array.from(range.getClientRects());
+          return rects.length > 0 && rects.every((rect) =>
+            rect.top >= clip.top && rect.bottom <= clip.bottom &&
+            rect.left >= clip.left && rect.right <= clip.right
+          );
+        }
+        return false;
+      };
       const focused = document.activeElement;
       const tenths = (value: number) => Math.round(value * 10) / 10;
       const sample = (t: number) => {
@@ -165,6 +200,10 @@ function startSampler(page: Page, opened: Opened): Promise<void> {
           live: question?.getAttribute("aria-live") ?? null,
           options: pageTop(options),
           pane: paneTop,
+          phraseVisible: phraseInView(
+            question,
+            question?.closest('[data-testid="inbox-pane-scroller"]') ?? null
+          ),
           question: box === undefined ? null : tenths(box.top + down),
           scrollY: window.scrollY,
           t,
@@ -179,7 +218,7 @@ function startSampler(page: Page, opened: Opened): Promise<void> {
         })
       );
     },
-    { cardSelector: opened.cardSelector }
+    { cardSelector: opened.cardSelector, phrase: FIRST_NEW_PHRASE }
   );
 }
 
@@ -574,6 +613,23 @@ for (const surface of ["reading pane", "conversation"] as const) {
       const applied = samples.findIndex((sample) => sample.badge === "Rewritten");
       lastIndexBy(samples, (samples[applied]?.t ?? 0) + AFTER_END_MS);
       expectStationary(samples, applied);
+      const pressedAt = await page.evaluate(() => window.__plainPressAt);
+      if (pressedAt === undefined) throw new Error("The sampler missed the Rewrite keypress");
+      await test.info().attach("plain-rewrite-frames", {
+        body: JSON.stringify({ pressedAt, samples }),
+        contentType: "application/json",
+      });
+      const maxGap = Math.max(...samples.slice(1).map(
+        (sample, index) => sample.t - samples[index]!.t
+      ));
+      expect(maxGap, "the raw animation clock missed no interval over 50 ms").toBeLessThanOrEqual(50);
+      const newPhrase = samples.findIndex((sample) => sample.phraseVisible);
+      expect(samples[0]?.asked).not.toContain(FIRST_NEW_PHRASE);
+      expect(newPhrase, "a distinct phrase was visible in the streamed draft").toBeGreaterThan(0);
+      expect(newPhrase).toBeLessThan(applied);
+      expect((samples[newPhrase]?.t ?? 0) - pressedAt).toBeGreaterThan(0);
+      const move = largestMove(samples, newPhrase, newPhrase, ["options", "answer", "question"]);
+      expect(Math.abs(move.px), "first visible new phrase frame").toBeLessThanOrEqual(STILL_PX);
       for (const [index, paragraph] of REWRITTEN_PARAGRAPHS.entries()) {
         if (PARAGRAPHS[index] !== undefined) await expect(opened.question).toContainText(paragraph);
       }
