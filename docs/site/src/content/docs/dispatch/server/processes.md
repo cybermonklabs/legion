@@ -690,11 +690,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A version row holds its whole text, or a delta (`artifact_version_forms.text_form` 2) against the version after it — or, in a run of versions with equal text, against the run's highest version — and every reader of version text goes through one accessor (`internal/dispatch/versions`).
   The version form's metadata (the delta, the text's length and SHA-256, and the schema version) is stored in `artifact_version_forms`, keyed by the version row, with no foreign key (migration `20261222010748_artifact_versions_text_form`).
   A version write stores a whole row, as every build before this release does, and the version pass that each process of this release with the `worker` role runs (`versions.Pass`, [Backfills](/legion/dispatch/server/backfills/#the-version-pass)) then stores each older version as a delta.
-  Every process of this release records that it reads delta rows in a registration table of its own, `server_process_version_forms`, keyed by its instance, with no foreign key: `version_forms = 2` (`processes.VersionForms`, migration `20261222010750_server_processes_version_forms`), written in the statement that writes its `server_processes` row and deleted with that row; a process of an earlier build writes no row there.
+  Every process of this release records that it reads delta rows in a registration table of its own, `server_process_version_forms`, keyed by its instance, with no foreign key: `version_forms = 2` (`processes.VersionForms`, migration `20261222010750_server_processes_version_forms`), written in the statement that writes its `server_processes` row and deleted with that row; a process of a build before `legion-envoy-v42.0.0`, the first release that carries that migration, writes no row there.
   Neither migration takes a lock on `artifact_versions` or `server_processes`: each creates a table of its own and alters no existing one, and a foreign key to either table would take `SHARE ROW EXCLUSIVE` on it, which waits behind the previous release's readers.
-  Each call of the pass first reads the live processes of every role (`processes.LackingVersionForms`), and a call that finds one with no row in `server_process_version_forms`, a process of an earlier build, writes nothing and logs `dispatch: version pass waits for every live process to read delta rows`, naming each such process by its commit and instance, once each time that set changes.
-  So the first delta row is written once the roll has replaced every process of the earlier build.
-  From then on, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it (`internal/dispatch/files/backfill.go`, `nextVersion`).
+  Each call of the pass first reads the live processes of every role (`processes.LackingVersionForms`), and a call that finds one with no row in `server_process_version_forms`, a process of a build before `legion-envoy-v42.0.0`, writes nothing and logs `dispatch: version pass waits for every live process to read delta rows`, naming each such process by its commit and instance, once each time that set changes.
+  So a roll from such a build writes its first delta row once every process of that build is replaced.
+  A roll from `legion-envoy-v42.0.0` or later writes delta rows while both builds serve, about 30 seconds after its first `worker` process starts, and both builds read them.
+  From its first delta row on, the lowest build a rollback can go to, also in the middle of a roll, is `legion-envoy-v42.0.0`, the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it (`internal/dispatch/files/backfill.go`, `nextVersion`).
   A deployment that must keep a rollback past the delta-reading release open starts every process with `DISPATCH_VERSION_PASS=off`, which writes no delta row, until it no longer needs it.
   The two-build test reads every version the previous release wrote back through this release as the previous release answered it, and each build reads every version the other writes (`twobuild_versions_test.go`).
 
@@ -711,17 +712,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   ```
 
   If it answers `true`, run this release's `migrate`, or, with `DISPATCH_MIGRATE_STEP` off, start one process of it, so that its fill writes the missing records.
-  A version with no such record that the fill cannot read keeps the answer `true`: the fill logs `dispatch: defer task run starts for an unreadable version` with the document and the first such version.
-  Repair the text of that version, and in the same transaction clear what the fill stored for the later versions of its document, which it counted from the unreadable version on:
-
-  ```sql
-  update artifact_version_forms f set task_run_starts = null
-    from artifact_versions v
-   where v.id = f.version_id and v.artifact_id = '<document>' and v.number >= <version>;
-  ```
-
-  Where a later version of that document cannot be read either, repair it in the same transaction, since this statement clears its record too.
-  Then run the fill again the same way, and repeat this for each version it still names, until the query answers `false`.
+  If it still answers `true` after that, the fill could not read a version: it logs `dispatch: defer task run starts for an unreadable version` with the document and the first unreadable version that it meets.
+  Then do not roll back to one of these releases.
+  Never write another text into a stored version by hand: older versions can be deltas on it, and they would no longer read.
 
 - **NATS.**
   Dispatch does not create, reconcile or keep `ENVOY_NOTIFICATIONS` across a roll.

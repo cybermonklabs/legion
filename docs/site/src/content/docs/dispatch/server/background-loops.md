@@ -36,7 +36,7 @@ Its log lines:
 
 - `dispatch: version pass`, with `documents`, `changed`, `repointed`, `skipped`, `failed`, `owed_left` and `sweep_marked`, on a call that changed, marked or failed anything;
 
-- `dispatch: version pass waits for every live process to read delta rows`, with `waiting`, each time the set of live processes of an earlier build that the pass waits for changes to another set of one or more;
+- `dispatch: version pass waits for every live process to read delta rows`, with `waiting`, each time the set of live processes of a build before `legion-envoy-v42.0.0`, which the pass waits for, changes to another set of one or more;
 
 - `dispatch: version pass sweep finished`, with `marked` and `left`, once, on the call whose sweep finished;
 
