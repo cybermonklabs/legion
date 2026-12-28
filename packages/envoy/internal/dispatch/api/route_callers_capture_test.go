@@ -608,7 +608,11 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 //     row, the answer the decision gives in its place (callerRuleCheck.decided); a mount or a
 //     caller with no row fails, and so does a row of the part's mounts no answer was held to.
 //   - (b), (c), (d) and (e), on a tree whose routes declare who may call them, are
-//     route_callers_db_test.go's (callerRuleChecks).
+//     route_callers_db_test.go's (callerRuleChecks). In (e), a route that takes no credential still
+//     resolves the tokens it may have to refuse there, a personal, a broker-issued and a service
+//     account's, so each of the three counts on it. The worlds' own sign-in is of no type that
+//     envoy_dispatch_auth_duration_seconds names, so an IAP assertion it reads counts as none;
+//     auth_series_test.go holds an assertion's label.
 //
 // With -capture-caller-answers this test alone runs. It writes the table from the answers it gets,
 // and judges only the mounts no caller is answered below 400 on, which must be callerUnadmitted's

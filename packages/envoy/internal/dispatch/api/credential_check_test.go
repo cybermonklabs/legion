@@ -1682,10 +1682,10 @@ func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsViewerGateWai
 
 // A personal token's document upgrade is checked too while its admission reads the room's
 // document's project (seenDocumentSocket's roomReadBy), after the sight gate: the row holds that
-// read on artifacts, which roomReadBy's artifactProject reads and neither the caller's resolution
-// nor the viewer read does, and the token expires while it waits. The check at the end of B's entry
-// for the token refuses it and cancels the read, and the upgrade is refused 401 TOKEN_EXPIRED before
-// any 101, never the 404 of a room the caller cannot read.
+// read on artifacts, which callerReadsRoom's artifactProject reads and neither the caller's
+// resolution nor the viewer read does, and the token expires while it waits. The check at the end of
+// B's entry for the token refuses it and cancels the read, and the upgrade is refused 401
+// TOKEN_EXPIRED before any 101, never the 404 of a room the caller cannot read.
 //
 // Control, a planted edit: seenDocumentSocket answering a room read that failed with
 // RefuseHiddenDocument whatever a check found answers 404, and the row fails at its refusal, which

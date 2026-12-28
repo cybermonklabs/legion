@@ -309,13 +309,14 @@
 // resolves itself (GET /api/v1/inbox, GET /api/v1/asks/open, and POST
 // /api/v2/me/push-subscriptions as it enrolls a first device). It observes no request that
 // resolves no credential and runs no access gate: one of /healthz, /livez, /readyz, /metrics,
-// /auth/start, /auth/callback, /auth/_dev/signin and POST /api/csp-reports, and one of an API
-// route that takes no credential, such as GET /api/v1, unless it presents a personal,
-// broker-issued or service-account token, which Dispatch resolves there too. Nor does it observe
-// one refused before its route for its address, its host or its origin (api/auth_series.go).
-// credential is cookie, iap, header, personal_token, broker_token, shared_token, service_token or
-// none (a request that presented no credential its route reads), and the buckets are 0.0025,
-// 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.
+// /auth/start, /auth/callback, /auth/_dev/signin, GET /auth/github/callback, GET
+// /auth/github/complete and POST /api/csp-reports, and one of an API route that takes no
+// credential, such as GET /api/v1, unless it presents a token that Dispatch resolves there too: a
+// personal or a broker-issued one, or, on a deployment that lists service accounts, a service
+// account's. Nor does it observe one refused before its route for its address, its host or its
+// origin (api/auth_series.go). credential is cookie, iap, header, personal_token, broker_token,
+// shared_token, service_token or none (a request that presented no credential its route reads),
+// and the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.
 //
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or

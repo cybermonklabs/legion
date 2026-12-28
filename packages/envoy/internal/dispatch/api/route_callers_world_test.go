@@ -503,7 +503,12 @@ func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *call
 	w.said, w.personalTokens = map[string]bool{}, map[string]string{}
 	w.upgradeDone = make(chan struct{}, 1)
 	w.listener = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		defer func() { w.upgradeDone <- struct{}{} }()
+		defer func() {
+			select {
+			case w.upgradeDone <- struct{}{}:
+			default:
+			}
+		}()
 		w.handler.ServeHTTP(rw, r)
 	}))
 	testcleanup.Add(t, w.listener.Close)
