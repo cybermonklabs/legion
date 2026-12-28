@@ -47,6 +47,7 @@ go_test(
     srcs = [
         "burst_test.go",
         "callers_loss_recovery_test.go",
+        "callers_recovery_drive_test.go",
         "ci_ok_end_test.go",
         "ci_window_test.go",
         "cistore_test.go",
@@ -69,6 +70,7 @@ go_test(
         "merge_window_test.go",
         "missed_delivery_test.go",
         "open_listener_test.go",
+        "pending_jobs_loss_test.go",
         "pending_jobs_test.go",
         "read_requests_test.go",
         "reader_request_bound_test.go",
@@ -108,7 +110,10 @@ go_test(
         "verify_window_test.go",
         "whole_reads_test.go",
         "write_close_test.go",
+        "write_locked_test.go",
         "write_loss_recovery_test.go",
+        "write_read_back_test.go",
+        "write_role_test.go",
         "writer_test.go",
     ],
     data = [

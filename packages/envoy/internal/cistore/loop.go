@@ -85,13 +85,13 @@ const (
 )
 
 func (s *Store) keepExpiry(ctx context.Context) {
-	timer := time.NewTimer(0)
+	timer := s.clock.NewTimer(0)
 	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
+		case <-timer.C():
 		}
 		if err := s.learnMaxAge(); err != nil {
 			if s.maxAge.Load() == 0 {
@@ -621,6 +621,10 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 				slog.String("topic", env.Topic),
 				slog.String("sha", state.SHA),
 			)
+			if _, err := store.ReleaseClaim(key, state.Generation, claimID, claimedAt); err != nil {
+				logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", state.SHA))
+				return publishEnded
+			}
 			if err := store.markOverflowed(key); err != nil {
 				logger.Warn("checks overflow not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 			}

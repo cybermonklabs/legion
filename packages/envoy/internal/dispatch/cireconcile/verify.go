@@ -566,10 +566,11 @@ func verifyHeadKey(head contracts.CIHead) string {
 
 // requestedRead is what readRequested answers for the head a request names: what GitHub answered,
 // or, for a read that did not complete, what failed and its error, for the caller to back off or
-// give up on (verifyFailure). stopped says a rate limit or the pass's own end stopped the read,
-// which is no failure of the head's, and goOn then whether the pass goes on to the next request: a
-// limit on one installation's budget costs that installation's heads alone, and a limit on the
-// App's ends the pass. changed says the gate refused the writes (Verify), and standing is what the
+// give up on (verifyFailure). stopped says a rate limit, the pass's own end or a write that met
+// its NATS connection down stopped the read, which is no failure of the head's, and goOn then
+// whether the pass goes on to the next request: a limit on one installation's budget costs that
+// installation's heads alone, and a limit on the App's or a connection that is down ends the
+// pass. changed says the gate refused the writes (Verify), and standing is what the
 // rows said under the lock. pull is the head as a complete read reached it, with the token and
 // scope of its installation, for a named-pull read of its pull request (retireObsolete).
 type requestedRead struct {
@@ -582,7 +583,7 @@ type requestedRead struct {
 	pull     pullHead
 }
 
-func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, c *counts, answered func(headAnswer)) requestedRead {
+func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, c *counts, answered func(context.Context, headAnswer) (down error)) requestedRead {
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
@@ -621,14 +622,15 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	// on the record's revision before the GitHub read would lose to every write of a waiting head,
 	// its own claim's refresh included, and a busy head could wait for ever.
 	landed := false
-	write := func() {
-		if _, landed = r.record(ctx, writer, pull, answer); landed && answered != nil {
-			answered(answer)
+	write := func(ctx context.Context) (down error) {
+		if _, landed, down = r.record(ctx, writer, pull, answer); landed && answered != nil {
+			return answered(ctx, answer)
 		}
+		return down
 	}
 	number, err := strconv.Atoi(head.Number)
 	if r.Pool == nil || err != nil {
-		write()
+		_ = write(ctx)
 	} else {
 		var standing headStanding
 		wrote, err := r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, func(tx pgx.Tx) (bool, error) {
@@ -646,7 +648,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 			return standing == *before, nil
 		}, write)
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || errors.Is(err, errWriteMetConnectionDown) {
 				return requestedRead{stopped: true}
 			}
 			return requestedRead{what: "the pull request's head was not read under its lock", err: err}
@@ -724,15 +726,17 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	var decided bool
 	// A former head's request that no retirement may end waits verifyCurrentnessInterval before its
 	// next mark and attempt, as retireObsolete bounds its own reads.
-	formerHead := func() {
-		if !r.verifyFormer(ctx, writer, request, fields) {
-			return
+	formerHead := func() (goOn bool) {
+		held, goOn := r.verifyFormer(ctx, writer, request, fields)
+		if !held {
+			return goOn
 		}
 		failed.episode, failed.revision, failed.at = request.Episode, request.Revision, now
 		failed.failures = 0
 		failed.retryAt = now.Add(verifyCurrentnessInterval)
 		remember(&r.verifyFailed, key, failed)
 		decided = true
+		return goOn
 	}
 	fail := func(what string, err error) {
 		decided = true
@@ -762,8 +766,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	var standing *headStanding
 	if read, err := r.openHead(ctx, r.Pool, head, time.Time{}); err == nil {
 		if read.former {
-			formerHead()
-			return true, false
+			return formerHead(), false
 		}
 		standing = &read
 	} else {
@@ -776,29 +779,26 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	// is written, so a write that fails keeps them for the next read too.
 	var judged suiteJudgement
 	var unanswered error
-	requested := r.readRequested(ctx, writer, head, time.Time{}, standing, &c, func(answer headAnswer) {
+	requested := r.readRequested(ctx, writer, head, time.Time{}, standing, &c, func(ctx context.Context, answer headAnswer) (down error) {
 		judged = judgeSuites(answer.suites, answer.runs, failed.suiteRuns, now, r.every(verifyRetry))
 		failed.suiteRuns = judged.runs
 		if judged.held != "" {
-			return
+			return nil
 		}
 		_, unanswered = writer.MarkVerified(ctx, head, request.Revision, request.Stream)
 		if unanswered == nil {
 			decided = true
 			delete(r.verifyFailed, key)
 		}
+		return connectionDown(unanswered)
 	})
-	if ctx.Err() != nil {
-		// Keep the suites we judged even if writing the answer was interrupted.
+	if ctx.Err() != nil || requested.stopped {
 		if !decided && judged.runs != nil && context.Cause(ctx) != errVerifyRequestTimeout {
 			previous := r.verifyFailed[key]
 			previous.suiteRuns, previous.at = judged.runs, r.clock()
 			remember(&r.verifyFailed, key, previous)
 		}
-		return false, true
-	}
-	if requested.stopped {
-		return requested.goOn, true
+		return requested.goOn && ctx.Err() == nil, true
 	}
 	if requested.err != nil {
 		fail(requested.what, requested.err)
@@ -806,8 +806,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	}
 	if requested.changed {
 		if requested.standing.former {
-			formerHead()
-			return true, true
+			return formerHead(), true
 		}
 		decided = true
 		r.Logger.Info("ci verify wrote nothing of a head it read: its pull request moved on while GitHub answered", fields...)
@@ -862,12 +861,12 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 // every other outcome, here (markPullRequest). A retirement or a mark that fails is logged, and the
 // request stays for the next pass. held is true for an episode no retirement may end -- a request
 // that names no claim, or a record settled or answered already -- whose request stays with its
-// listener.
-func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any) (held bool) {
+// listener. goOn is false where the retirement met its NATS connection down, which ends the pass.
+func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any) (held, goOn bool) {
 	head := request.Head
 	number, err := strconv.Atoi(head.Number)
 	if err != nil {
-		return false
+		return false, true
 	}
 	outcome, revision, ran, err := r.retireUnderHeadLock(ctx, writer, request, number, func(tx pgx.Tx) (bool, error) {
 		standing, err := r.openHead(ctx, tx, head, time.Time{})
@@ -875,15 +874,15 @@ func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request co
 	})
 	if err != nil {
 		r.Logger.Warn("ci verify did not end the episode of a former head; it tries again at its next pass", append(fields, "error", err)...)
-		return false
+		return false, !errors.Is(err, errWriteMetConnectionDown)
 	}
 	if !ran {
-		return false
+		return false, true
 	}
 	if !retirementStopped(outcome) {
 		if err := r.markPullRequest(ctx, r.Pool, head.Owner+"/"+head.Repo, number, ""); err != nil {
 			r.Logger.Warn("ci verify did not mark the issues that hold a pull request of a former head; it marks them at its next pass", append(fields, "error", err)...)
-			return false
+			return false, true
 		}
 	}
 	if !retirementEndsEpisode(outcome) {
@@ -892,7 +891,7 @@ func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request co
 			reason = "the record holds an answer of the request already"
 		}
 		r.Logger.Info("ci verify left the request of a former head with its listener", append(fields, "reason", reason)...)
-		return true
+		return true, true
 	}
 	key := currentnessKey(request)
 	ended := r.verifyCurrentness[key]
@@ -904,7 +903,7 @@ func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request co
 		r.Logger.Info("ci verify found the episode of a former head already ended", fields...)
 	}
 	r.doneVerifying(ctx, writer, request)
-	return false
+	return false, true
 }
 
 // markGivenUp marks the issues that hold the pull request of a verify request given up
@@ -1075,8 +1074,9 @@ func retirementFields(request contracts.CIVerifyRequest) []any {
 func (r *Reconciler) retireUnderHeadLock(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, number int, check func(pgx.Tx) (bool, error)) (outcome retirementOutcome, revision uint64, ran bool, err error) {
 	head := request.Head
 	var writeErr error
-	ran, err = r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, check, func() {
-		outcome, revision, writeErr = writer.RetireVerify(ctx, request)
+	ran, err = r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, check, func(locked context.Context) (down error) {
+		outcome, revision, writeErr = writer.RetireVerify(locked, request)
+		return connectionDown(writeErr)
 	})
 	if err == nil {
 		err = writeErr
@@ -1102,7 +1102,7 @@ func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, reques
 	}
 	if err != nil {
 		r.Logger.Warn("ci verify did not retire an obsolete episode", append(fields, "error", err)...)
-		return false, ctx.Err() == nil
+		return false, ctx.Err() == nil && !errors.Is(err, errWriteMetConnectionDown)
 	}
 	if !retirementEndsEpisode(outcome) {
 		return false, true
