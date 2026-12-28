@@ -8,7 +8,9 @@ import {
   pageHairBg,
   pageHairBorder,
   pageInkBorder,
+  pageMarkBg,
   pagePaperBg,
+  pageRowHoverBg,
   surfaceMutedStrongBg,
 } from "../theme/classes";
 import {
@@ -18,6 +20,7 @@ import {
   dangerText,
   focusVisibleRing,
   pageInkFill,
+  pageInkText,
   pageMutedText,
   secondaryButtonHoverBorder,
   surfaceMutedBg,
@@ -32,7 +35,7 @@ type ChipTone = "neutral" | keyof typeof askBlockPill;
 
 type ChipSize = ControlSize | "narrow-or-short";
 
-type ChipPageShape = "pill" | { readonly composerKind: keyof typeof pageComposer.chipOn };
+type ChipPageShape = "ghost" | "pill" | { readonly composerKind: keyof typeof pageComposer.chipOn };
 
 type ChipLook = ChipTone | "resting" | "warning";
 
@@ -61,15 +64,22 @@ const pageChipColours: Record<ChipLook, string> = {
   warning: `${pageHairBorder} ${pagePaperBg} ${pageFailedText}`,
   neutral: `${pageInkFill} ${pageInkBorder}`,
   blocking: "border-page-failed bg-page-failed text-page-paper",
-  high: "border-page-waiting-text bg-page-waiting-text text-page-paper",
+  high: `${pageHairBorder} ${pageHairBg} ${pageMutedText}`,
   low: `${pageHairBorder} ${pageHairBg} ${pageMutedText}`,
-  med: "border-page-question bg-page-question text-page-paper",
+  med: `${pageHairBorder} ${pageHairBg} ${pageMutedText}`,
 };
 
-const pagePillShape = `max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
+const PAGE_PILL_TYPE = `px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
+
+const pagePillShape = `max-w-full rounded-full border ${PAGE_PILL_TYPE}`;
+
+const pageGhostShape = `max-w-full rounded-full ${PAGE_PILL_TYPE}`;
 
 function pageShapeClass(shape: ChipPageShape, colours: string, selected: boolean): string {
   if (shape === "pill") return `${pagePillShape} ${colours}`;
+  if (shape === "ghost") {
+    return `${pageGhostShape} ${selected ? `${pageMarkBg} ${pageInkText}` : `${pageMutedText} ${pageRowHoverBg}`}`;
+  }
   const kindColours = selected ? pageComposer.chipOn : pageComposer.chipOff;
   return `${pageComposer.chip} ${pageComposerControl} ${kindColours[shape.composerKind]}`;
 }

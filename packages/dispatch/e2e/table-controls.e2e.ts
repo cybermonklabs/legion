@@ -51,6 +51,7 @@ import {
 } from "./api";
 import { openAskRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
+import { CONTROL_HEIGHT } from "./design-audits";
 import { seedDismissedThreads } from "./dismissed-seed";
 import { documentEditor, placeCaret } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
@@ -3631,7 +3632,8 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  for (let label = 1; label <= 20; label += 1) {
+  const labelCount = 20;
+  for (let label = 1; label <= labelCount; label += 1) {
     const labelled = await createIssue({ project: "CORE", title: `Labelled ${label}` });
     await patchIssue(labelled.key, { labels: [`lab-${String(label).padStart(2, "0")}`] });
   }
@@ -3698,17 +3700,37 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
     await trigger.focus();
     await page.keyboard.press("Enter");
     const listbox = page.getByRole("listbox", { name: "Labels options" });
-    await expect(listbox.getByRole("option")).toHaveCount(20);
-    for (let step = 0; step < 6; step += 1) {
+    const options = listbox.getByRole("option");
+    await expect(options).toHaveCount(labelCount);
+    const rowHeight = await page.evaluate(
+      ({ coarse, fine }) => (matchMedia("(pointer: coarse)").matches ? coarse : fine),
+      CONTROL_HEIGHT
+    );
+    expect(
+      await options.evaluateAll((rows) => [
+        ...new Set(rows.map((row) => Math.round(row.getBoundingClientRect().height))),
+      ]),
+      `${where}: its options are not each one row of the control height`
+    ).toEqual([rowHeight]);
+    const atTheBottom = async () => {
+      const sight = await activeOptionSight();
+      return sight.name !== "no option" && Math.abs(sight.shownBottom - sight.bottom) <= 1;
+    };
+    let presses = 0;
+    while (presses < labelCount && !(await atTheBottom())) {
       await page.keyboard.press("ArrowDown");
       await nextFrames(page);
+      presses += 1;
     }
-    await expect
-      .poll(
-        () => activeOptionSight().then((sight) => Math.abs(sight.shownBottom - sight.bottom) <= 1),
-        { message: `${where}: six ArrowDown left the active option off the bottom of its box` }
-      )
-      .toBe(true);
+    expect(
+      await atTheBottom(),
+      `${where}: ${presses} ArrowDown left the active option off the bottom of its box`
+    ).toBe(true);
+    expect(
+      presses,
+      `${where}: the active option stood at the box's bottom before any ArrowDown`
+    ).toBeGreaterThan(0);
+    expect(presses, `${where}: the box showed every option`).toBeLessThan(labelCount);
     const marked = await activeOptionSight();
     const option = page.locator(`[id="${marked.id}"]`);
     const foot = listbox.locator("xpath=..").getByRole("button", { name: "Clear labels" });

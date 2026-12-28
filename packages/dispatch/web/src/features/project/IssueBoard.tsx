@@ -141,7 +141,7 @@ const BoardColumnView = memo(function BoardColumnView({
           // biome-ignore lint/plugin: a text size outside the type scale; the shared design's migration replaces it
           className={`flex items-center justify-between gap-2 text-base font-semibold ${textPrimaryOnSurface}`}
         >
-          <StatusPill>{statusLabel(column.status)}</StatusPill>
+          <StatusPill status={column.status}>{statusLabel(column.status)}</StatusPill>
           <Pill>{column.total ?? "–"}</Pill>
         </div>
       </header>
