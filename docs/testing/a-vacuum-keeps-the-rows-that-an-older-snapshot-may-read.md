@@ -7,6 +7,9 @@ Autovacuum turned off on the test's table does not prevent this.
 
 So such a test asks for no dead rows in one of a few tries, each on a new database.
 A snapshot that held the rows by chance costs another try, and a vacuum that does not do its work fails each of them.
+This holds only for dead rows whose removal leaves an identifier: the table has an index, and the rows were deleted or an indexed column of theirs was updated.
+A vacuum removes any other dead row without one, and the sum below is then 0 although no vacuum ran before.
+So such a test also has a case without the vacuum, which wants every dead row counted.
 
 It counts the dead rows by a second `VACUUM (VERBOSE)`, as the sum of three figures of its report, since each can be 0 while another is not:
 
