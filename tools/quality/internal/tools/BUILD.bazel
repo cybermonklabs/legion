@@ -56,6 +56,25 @@ _TSC_GROUPS = {
 
 _TSC_CASES = anchored([test for tests in _TSC_GROUPS.values() for test in tests])
 
+# These cases start processes one after another, so a loaded machine multiplies their time: each
+# group runs as a part of its own, under its own deadline, rather than inside tools_test's.
+_JS_CASES = [
+    "TestIntegrationDepcruise",
+    "TestIntegrationKnip",
+    "TestMarkdownlintIgnoresTheHeadsOwnConfig",
+    "TestMarkdownlintPathWithGlobCharactersIsLiteral",
+    "TestRylPathWithGlobCharactersIsLiteral",
+]
+
+_LINT_CASES = [
+    "TestIntegrationShellCheck",
+    "TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone",
+    "TestIntegrationSqruff",
+    "TestTscFailedOrCanceledPlanRetainsNoConfigDiscovery",
+    "TestTscRunDiscoversConfigsOutsideItsPlanDiscovery",
+    "TestTscRunDiscoversOnlyProgramsMissingFromThatSidesPlanDiscovery",
+]
+
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 
 go_test(
@@ -79,7 +98,7 @@ go_test(
         "tsc_test.go",
         "unread_test.go",
     ],
-    args = ["-test.skip=(" + _DOCKER_CASES + ")|(" + _TSC_CASES + ")"],  # keep
+    args = ["-test.skip=(" + _DOCKER_CASES + ")|(" + _TSC_CASES + ")|(" + anchored(_JS_CASES + _LINT_CASES) + ")"],  # keep
     data = glob(["testdata/**"]) + [
         "//:.dependency-cruiser.json",  # keep
         "//:.markdownlint.jsonc",  # keep
@@ -137,6 +156,30 @@ go_test(
     )
     for name, tests in _TSC_GROUPS.items()
 ]
+
+go_test_part(
+    name = "tools_js_test",
+    of = "tools_test",
+    args = ["-test.run=" + anchored(_JS_CASES)],
+    shared = True,
+    tools = [
+        "bun",
+        "node",
+        "tar",
+    ],
+)
+
+go_test_part(
+    name = "tools_lint_test",
+    of = "tools_test",
+    args = ["-test.run=" + anchored(_LINT_CASES)],
+    shared = True,
+    tools = [
+        "shellcheck",
+        "sqruff",
+        "tar",
+    ],
+)
 
 go_test_part(
     name = "tools_docker_test",
