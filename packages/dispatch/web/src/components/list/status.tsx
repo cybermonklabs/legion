@@ -1,90 +1,74 @@
+import { issueRing } from "@legion/design/forms";
 import type { HTMLAttributes, ReactNode } from "react";
 
 import { type IssueStatus, statusLabel, statusText } from "../../features/project/board-model";
 import {
   badgeLow,
+  dsStrokePaper,
   hasFocusVisibleRing,
   statusPill,
-  statusPillDot,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
 import { Pill } from "../Pill";
-import { type PageWords, usePageWords } from "../tooltips";
+import type { PageWords } from "../tooltips";
 import {
-  eachMark,
   GLYPH_BOX,
   GLYPH_VIEW_BOX,
-  type GlyphShape,
-  type StatusGlyphText,
-  statusGlyph,
   statusGlyphClassName,
+  statusIconTestId,
   statusTone,
 } from "./status-glyph";
 
-function reactShapes(shapes: readonly GlyphShape[]): readonly GlyphShape[] {
-  return shapes.map(({ attributes, tag }) => ({
-    attributes: Object.fromEntries(
-      Object.entries(attributes).map(([name, value]) => [
-        name.replace(/-([a-z])/gu, (_, letter: string) => letter.toUpperCase()),
-        value,
-      ])
-    ),
-    tag,
-  }));
-}
-
-const REACT_SHAPES = eachMark(reactShapes);
-
-export function StatusGlyph(
-  props: { readonly status: string } | { readonly glyph: StatusGlyphText }
-): ReactNode {
-  const glyph = "glyph" in props ? props.glyph : statusGlyph(props.status);
-  const shapes = REACT_SHAPES[glyph].map(({ attributes, tag: Shape }, index) => (
-    // biome-ignore lint/suspicious/noArrayIndexKey: a mark's shapes never move, and two of them may share a tag.
-    <Shape key={index} {...attributes} />
-  ));
-  return "glyph" in props ? (
+export function StatusGlyph({
+  decorative = false,
+  status,
+  testId = true,
+}: {
+  readonly decorative?: boolean;
+  readonly status: string;
+  readonly testId?: boolean;
+}): ReactNode {
+  return (
     <svg
-      aria-hidden="true"
-      className={GLYPH_BOX}
-      data-status-glyph={glyph}
+      aria-hidden={decorative || undefined}
+      aria-label={decorative ? undefined : statusText(status)}
+      className={decorative ? GLYPH_BOX : statusGlyphClassName(status)}
+      data-status-glyph={status}
       data-list-part="status"
       data-list-form="glyph"
+      data-testid={testId ? statusIconTestId(status) : undefined}
+      role={decorative ? undefined : "img"}
       viewBox={GLYPH_VIEW_BOX}
     >
-      {shapes}
-    </svg>
-  ) : (
-    <svg
-      aria-label={statusText(props.status)}
-      className={statusGlyphClassName(props.status)}
-      data-status-glyph={glyph}
-      data-list-part="status"
-      data-list-form="glyph"
-      role="img"
-      viewBox={GLYPH_VIEW_BOX}
-    >
-      {shapes}
+      {issueRing(status, dsStrokePaper)}
     </svg>
   );
 }
 
-export function StatusPill({ children }: { children: ReactNode }): ReactNode {
-  const page = usePageWords();
+function TonedGlyph({ status }: { readonly status: string }): ReactNode {
+  return (
+    <span aria-hidden="true" className={`inline-flex shrink-0 ${statusTone(status)}`}>
+      <StatusGlyph decorative status={status} />
+    </span>
+  );
+}
+
+export function StatusPill({
+  children,
+  status,
+}: {
+  children: ReactNode;
+  status: string;
+}): ReactNode {
   return (
     <Pill
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className="gap-1.5 font-semibold tracking-wide uppercase"
+      className="gap-2 font-semibold"
       data-list-part="status"
       data-list-form="pill"
       tone="status"
     >
-      {}
-      <span
-        aria-hidden="true"
-        className={`size-1.5 rounded-full ${page === null ? statusPillDot : "bg-page-quiet"}`}
-      />
+      <TonedGlyph status={status} />
       {children}
     </Pill>
   );
@@ -106,7 +90,7 @@ export function StatusOutline({
       data-list-form="outline"
     >
       <span className="self-center">
-        <StatusGlyph glyph={statusGlyph(status)} />
+        <StatusGlyph decorative status={status} />
       </span>
       {children}
     </label>
@@ -129,10 +113,7 @@ export function StatusSelectPill({
     >
       {children(
         <span className="flex items-center gap-2">
-          <span
-            aria-hidden="true"
-            className={`hidden h-2 w-2 rounded-full sm:block ${statusPillDot}`}
-          />
+          <TonedGlyph status={status} />
           {statusText(status)}
         </span>
       )}
@@ -155,7 +136,7 @@ export function StatusDetails({
       data-list-form="details"
       {...words.pageChrome}
     >
-      <StatusGlyph glyph={statusGlyph(status)} />
+      <StatusGlyph decorative status={status} />
       {words.issueStatusWord(status)}
     </span>
   );
@@ -186,13 +167,14 @@ export function StatusRail({
 }): ReactNode {
   return (
     <span
-      className={`text-sm font-semibold tracking-wide ${textPrimaryOnSurface}`}
+      className={`flex flex-col items-center gap-1 text-sm font-semibold tracking-wide ${textPrimaryOnSurface}`}
       data-list-part="status"
       data-list-form="rail"
-      style={{ writingMode: "vertical-rl" }}
-      {...{ elementtiming: elementTiming }}
     >
-      {statusLabel(status)}
+      <TonedGlyph status={status} />
+      <span style={{ writingMode: "vertical-rl" }} {...{ elementtiming: elementTiming }}>
+        {statusLabel(status)}
+      </span>
     </span>
   );
 }
@@ -210,19 +192,19 @@ export function StatusBadge({ status }: { status: string }): ReactNode {
   );
 }
 
-export function StatusDot({ status, testId }: { status: string; testId?: string }): ReactNode {
+export function StatusMark({ status, testId }: { status: string; testId?: string }): ReactNode {
   const words = statusText(status);
   return (
     <>
       <span
         aria-hidden="true"
-        className={`size-2 shrink-0 rounded-full bg-current ${statusTone(status)}`}
-        data-list-form="dot"
-        data-list-part="status"
+        className={`inline-flex shrink-0 ${statusTone(status)}`}
         data-status={status}
         data-testid={testId}
         title={words}
-      />
+      >
+        <StatusGlyph decorative status={status} testId={false} />
+      </span>
       <span className="sr-only">{words}</span>
     </>
   );

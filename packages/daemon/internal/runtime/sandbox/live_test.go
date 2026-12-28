@@ -867,8 +867,9 @@ func (r *liveRig) kubectl(args ...string) (string, error) {
 }
 
 const roleEnter = `role=$1; shift
-found=
+found= last=
 for d in /proc/[0-9]*; do
+  [ "$d" != "$last" ] || continue; last=$d
   args=$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null) || continue
   [ "$(printf '%s\n' "$args" | sed -n 2,3p | tr '\n' ' ')" = "launcher role-init " ] || continue
   [ "$(printf '%s\n' "$args" | sed -n '/^--$/q; /^--role$/{n;p;q;}')" = "$role" ] || continue
@@ -878,8 +879,9 @@ done
 [ -n "$found" ] || { echo "role $role runs no role-init in this container" >&2; exit 125; }
 [ "$1" != pid ] || { echo "$found"; exit 0; }
 exec nsenter -t "$found" -U -m -p -i --preserve-credentials -- sh -c '
-shim=
+shim= last=
 for d in /proc/[0-9]*; do
+  [ "$d" != "$last" ] || continue; last=$d
   [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$d/status" 2>/dev/null)" = 1 ] || continue
   [ "$(tr "\0" "\n" <"$d/cmdline" 2>/dev/null | sed -n 2p)" = worker-shim ] || continue
   [ -z "$shim" ] || { echo "the role runs two worker-shims under its role-init" >&2; exit 125; }
