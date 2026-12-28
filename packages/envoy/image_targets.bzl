@@ -79,6 +79,7 @@ def _notices(name, binaries, description):
 
 def _listener_image():
     binaries = {
+        "//packages/envoy/cmd/audit-reader": "envoy-audit-reader",
         "//packages/envoy/cmd/cipher": "agent-secrets",
         "//packages/envoy/cmd/cipherd": "envoy-broker",
         "//packages/envoy/cmd/dispatch": "envoy-dispatch",
