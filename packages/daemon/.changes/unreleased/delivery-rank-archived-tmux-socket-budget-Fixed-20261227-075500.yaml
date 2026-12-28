@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The delivery-rank rollback proof's archived-daemon fixture sizes its temporary
+  home and `TMUX_TMPDIR` directory with `testtmp.Dir` for the actual
+  `tmux-<euid>/legion-<project>` socket path instead of `worker-stream.sock`,
+  so `tmux` stays within the Unix domain socket path limit under long `TMPDIR`
+  values.
+time: 2026-12-27T07:55:00Z
+custom:
+    Issue: INFRA-7385

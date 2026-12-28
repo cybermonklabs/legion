@@ -1,4 +1,4 @@
-//go:build twobuild
+//go:build twobuild && testhooks
 
 package main
 
@@ -20,37 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var deliveryRankForwardFiles = []string{
-	"migrations/20261207062052_project_rank_orders_one_board_order.up.sql",
-	"migrations/20261208135834_merge_window_stack_lending.up.sql",
-}
-
-func deliveryRankMigrationFiles(t *testing.T) fstest.MapFS {
-	t.Helper()
-	set := fstest.MapFS{}
-	for _, migration := range loadStoreMigrations(t) {
-		if migration.Baseline != nil {
-			continue
-		}
-		set["migrations/"+migration.Name] = &fstest.MapFile{Data: []byte(migration.SQL)}
-	}
-	return set
-}
-
-func deliveryRankForwardMigrations(t *testing.T, all []pgmigrate.Migration) []pgmigrate.Migration {
-	t.Helper()
-	var forward []pgmigrate.Migration
-	for _, migration := range all {
-		if slices.Contains(deliveryRankForwardFiles, "migrations/"+migration.Name) {
-			forward = append(forward, migration)
-		}
-	}
-	if len(forward) != len(deliveryRankForwardFiles) {
-		t.Fatalf("read %d delivery-rank forward migrations, want %d", len(forward), len(deliveryRankForwardFiles))
-	}
-	return forward
-}
-
 func migrateAllButDeliveryRank(t *testing.T, url string) error {
 	t.Helper()
 	set := deliveryRankMigrationFiles(t)
@@ -65,26 +34,6 @@ func migrateAllButDeliveryRank(t *testing.T, url string) error {
 	defer database.Pool.Close()
 	storetest.WithBuildDeadline(database)
 	return database.MigrateSet(ctx, set)
-}
-
-func requireDeliveryRankMigrationRecords(t *testing.T, database *store.Store, forward []pgmigrate.Migration, applied bool) {
-	t.Helper()
-	recorded, err := pgmigrate.ReadRecorded(t.Context(), database.Pool, "schema_migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, migration := range forward {
-		at := slices.IndexFunc(recorded, func(row pgmigrate.Recorded) bool { return row.Version == migration.Version })
-		if !applied {
-			if at >= 0 {
-				t.Fatalf("%s was already applied: the lock measurement requires it pending", migration.Name)
-			}
-			continue
-		}
-		if at < 0 || recorded[at].Unnamed || recorded[at].Identity != migration.RecordedIdentity() || recorded[at].Applied != migration.Checksum {
-			t.Fatalf("the runner did not record the exact forward file %s as applied; schema_migrations: %+v", migration.Identity(), recorded)
-		}
-	}
 }
 
 func runDeliveryRankMigrationsHoldingProjects(t *testing.T, database *store.Store, set fs.FS) error {
@@ -106,85 +55,8 @@ func runDeliveryRankMigrationsHoldingProjects(t *testing.T, database *store.Stor
 		t.Fatalf("session %d no longer holds projects EXCLUSIVE after the migration runner returned", pid)
 	}
 	t.Logf("the store migration runner returned while session %d still held projects EXCLUSIVE: %v", pid, err)
-	release(t, holder)
+	endHoldingTransaction(t, holder)
 	return err
-}
-
-func holdInTransaction(t *testing.T, database *store.Store, statement string) pgx.Tx {
-	t.Helper()
-	ctx := context.Background()
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction for %q: %v", statement, err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(ctx) })
-	if _, err := holder.Exec(ctx, statement); err != nil {
-		t.Fatalf("%s: %v", statement, err)
-	}
-	return holder
-}
-
-func release(t *testing.T, holder pgx.Tx) {
-	t.Helper()
-	if err := holder.Rollback(context.Background()); err != nil {
-		t.Fatalf("end the transaction that holds the lock: %v", err)
-	}
-}
-
-type projectsLockCatalog struct {
-	projects    uint32
-	referencing []string
-}
-
-func readProjectsLockCatalog(ctx context.Context, q pgmigrate.Querier) (projectsLockCatalog, error) {
-	var catalog projectsLockCatalog
-	if err := q.QueryRow(ctx, `select 'projects'::regclass::oid,
-		coalesce(array_agg(distinct conrelid::regclass::text), '{}')
-		from pg_constraint where contype = 'f' and confrelid = 'projects'::regclass`).Scan(&catalog.projects, &catalog.referencing); err != nil {
-		return projectsLockCatalog{}, err
-	}
-	for i, name := range catalog.referencing {
-		catalog.referencing[i] = strings.TrimPrefix(name, "public.")
-	}
-	return catalog, nil
-}
-
-func deliveryRankProjectsLockRisks(ctx context.Context, q pgmigrate.Querier, catalog projectsLockCatalog, sql string) ([]string, error) {
-	touched := pgmigrate.TouchedTables(sql)
-	var risks []string
-	if slices.Contains(touched, "projects") {
-		risks = append(risks, "projects")
-	}
-	for _, name := range catalog.referencing {
-		if slices.Contains(touched, name) {
-			risks = append(risks, name)
-		}
-	}
-	first, err := pgmigrate.FirstLockTables(ctx, q, sql)
-	if err != nil {
-		return nil, err
-	}
-	if slices.ContainsFunc(first, func(table pgmigrate.FirstLockTable) bool { return table.OID == catalog.projects }) {
-		risks = append(risks, "projects")
-	}
-	slices.Sort(risks)
-	return slices.Compact(risks), nil
-}
-
-func deliveryRankForwardRisks(t *testing.T, q pgmigrate.Querier, forward []pgmigrate.Migration) [][]string {
-	t.Helper()
-	ctx := t.Context()
-	catalog, err := readProjectsLockCatalog(ctx, q)
-	if err != nil {
-		t.Fatalf("read the tables whose foreign keys reference projects: %v", err)
-	}
-	risks := make([][]string, len(forward))
-	for i, migration := range forward {
-		if risks[i], err = deliveryRankProjectsLockRisks(ctx, q, catalog, migration.SQL); err != nil {
-			t.Fatalf("read the forward file %s and its catalog dependencies: %v", migration.Name, err)
-		}
-	}
-	return risks
 }
 
 func proveDeliveryRankMigrationLocks(t *testing.T, earlier previousBuild) {
@@ -289,4 +161,132 @@ func checkDeliveryRankForwardReadControl(t *testing.T, added, wantRisk string) {
 		t.Fatalf("the runner applied the %s control on an empty fixture, but the forward-file read before it found %v, want %s", wantRisk, risks[0], wantRisk)
 	}
 	t.Logf("the runner applied the control on an empty fixture, but the forward-file read before it found its possible projects lock through %s", wantRisk)
+}
+
+var deliveryRankForwardFiles = []string{
+	"migrations/20261207062052_project_rank_orders_one_board_order.up.sql",
+	"migrations/20261208135834_merge_window_stack_lending.up.sql",
+}
+
+func deliveryRankMigrationFiles(t *testing.T) fstest.MapFS {
+	t.Helper()
+	set := fstest.MapFS{}
+	for _, migration := range loadStoreMigrations(t) {
+		if migration.Baseline != nil {
+			continue
+		}
+		set["migrations/"+migration.Name] = &fstest.MapFile{Data: []byte(migration.SQL)}
+	}
+	return set
+}
+
+func deliveryRankForwardMigrations(t *testing.T, all []pgmigrate.Migration) []pgmigrate.Migration {
+	t.Helper()
+	var forward []pgmigrate.Migration
+	for _, migration := range all {
+		if slices.Contains(deliveryRankForwardFiles, "migrations/"+migration.Name) {
+			forward = append(forward, migration)
+		}
+	}
+	if len(forward) != len(deliveryRankForwardFiles) {
+		t.Fatalf("read %d delivery-rank forward migrations, want %d", len(forward), len(deliveryRankForwardFiles))
+	}
+	return forward
+}
+
+func requireDeliveryRankMigrationRecords(t *testing.T, database *store.Store, forward []pgmigrate.Migration, applied bool) {
+	t.Helper()
+	recorded, err := pgmigrate.ReadRecorded(t.Context(), database.Pool, "schema_migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range forward {
+		at := slices.IndexFunc(recorded, func(row pgmigrate.Recorded) bool { return row.Version == migration.Version })
+		if !applied {
+			if at >= 0 {
+				t.Fatalf("%s was already applied: the lock measurement requires it pending", migration.Name)
+			}
+			continue
+		}
+		if at < 0 || recorded[at].Unnamed || recorded[at].Identity != migration.RecordedIdentity() || recorded[at].Applied != migration.Checksum {
+			t.Fatalf("the runner did not record the exact forward file %s as applied; schema_migrations: %+v", migration.Identity(), recorded)
+		}
+	}
+}
+
+func holdInTransaction(t *testing.T, database *store.Store, statement string) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction for %q: %v", statement, err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(ctx) })
+	if _, err := holder.Exec(ctx, statement); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	return holder
+}
+
+func endHoldingTransaction(t *testing.T, holder pgx.Tx) {
+	t.Helper()
+	if err := holder.Rollback(context.Background()); err != nil {
+		t.Fatalf("end the transaction that holds the lock: %v", err)
+	}
+}
+
+type projectsLockCatalog struct {
+	projects    uint32
+	referencing []string
+}
+
+func readProjectsLockCatalog(ctx context.Context, q pgmigrate.Querier) (projectsLockCatalog, error) {
+	var catalog projectsLockCatalog
+	if err := q.QueryRow(ctx, `select 'projects'::regclass::oid,
+		coalesce(array_agg(distinct conrelid::regclass::text), '{}')
+		from pg_constraint where contype = 'f' and confrelid = 'projects'::regclass`).Scan(&catalog.projects, &catalog.referencing); err != nil {
+		return projectsLockCatalog{}, err
+	}
+	for i, name := range catalog.referencing {
+		catalog.referencing[i] = strings.TrimPrefix(name, "public.")
+	}
+	return catalog, nil
+}
+
+func deliveryRankProjectsLockRisks(ctx context.Context, q pgmigrate.Querier, catalog projectsLockCatalog, sql string) ([]string, error) {
+	touched := pgmigrate.TouchedTables(sql)
+	var risks []string
+	if slices.Contains(touched, "projects") {
+		risks = append(risks, "projects")
+	}
+	for _, name := range catalog.referencing {
+		if slices.Contains(touched, name) {
+			risks = append(risks, name)
+		}
+	}
+	first, err := pgmigrate.FirstLockTables(ctx, q, sql)
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(first, func(table pgmigrate.FirstLockTable) bool { return table.OID == catalog.projects }) {
+		risks = append(risks, "projects")
+	}
+	slices.Sort(risks)
+	return slices.Compact(risks), nil
+}
+
+func deliveryRankForwardRisks(t *testing.T, q pgmigrate.Querier, forward []pgmigrate.Migration) [][]string {
+	t.Helper()
+	ctx := t.Context()
+	catalog, err := readProjectsLockCatalog(ctx, q)
+	if err != nil {
+		t.Fatalf("read the tables whose foreign keys reference projects: %v", err)
+	}
+	risks := make([][]string, len(forward))
+	for i, migration := range forward {
+		if risks[i], err = deliveryRankProjectsLockRisks(ctx, q, catalog, migration.SQL); err != nil {
+			t.Fatalf("read the forward file %s and its catalog dependencies: %v", migration.Name, err)
+		}
+	}
+	return risks
 }
