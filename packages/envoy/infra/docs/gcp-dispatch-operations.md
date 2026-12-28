@@ -42,8 +42,9 @@ old listener refuses fails its attempt, which the delivery records. The listener
 Dispatch's NATS user holds none of
 the session consumers' calls and no read of their selection bucket, so the listener's environment
 also carries `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, and the listener sends none of them, each of
-which the hub would refuse and log (`packages/envoy/deploy/README.md`); a listener image older than
-that variable ignores it. Both Envoy containers mount the NATS
+which the hub would refuse and log (`packages/envoy/deploy/README.md`). It takes no role send
+from the role service either, which that user's grant does not hold. A listener image older than that
+variable ignores it. Both Envoy containers mount the NATS
 seed at `/var/run/secrets/envoy/nats-seed`, which `NATS_NKEY_SEED_FILE` names; the seed remains
 outside Pulumi state. The seed reaches both through the Secret Manager add-on's CSI driver, and
 the component sets only the fields the add-on's documentation names: the volume's driver,
