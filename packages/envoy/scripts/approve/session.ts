@@ -6,7 +6,11 @@ import {
 } from "../../../contracts/src/held-secrets";
 import type { ApproveRoute } from "../../../envoy-client/src/bearer";
 import { brokerCredential } from "../../../envoy-client/src/broker-credential";
-import { approveRouteProxy, DispatchClient } from "../../../envoy-client/src/dispatch-http";
+import {
+  type ApproveRouteProxy,
+  approveRouteProxy,
+  DispatchClient,
+} from "../../../envoy-client/src/dispatch-http";
 import { answerBody, directURL, env, fail, PUBLIC, setting } from "./dispatch-env";
 
 function say(answer: Record<string, unknown>): void {
@@ -81,7 +85,7 @@ async function proxied(
   body?: unknown
 ): Promise<Response> {
   const proxy = approveRouteProxy(route);
-  const init: BunFetchRequestInit = {
+  const init: BunFetchRequestInit & { readonly proxy: ApproveRouteProxy } = {
     method,
     headers: {
       Accept: "application/json",
