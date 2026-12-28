@@ -435,6 +435,41 @@ func TestMergeStateHeartbeatRevisionThatFellIsNoChange(t *testing.T) {
 	}
 }
 
+// N's two edges and the dating of a change, on the reader's clock alone: a change a look sees is
+// dated to the look before it, and a subscribed record is readable until N = 65 s after that time
+// and not from it. 55 s stays readable, since an on-time listener's change can be that old
+// (interest_clocks.qnt: N = 55 s breaks subscribedReadsStayDue, N = 70 s breaks
+// claimsStopAfterTheListeners).
+func TestMergeStateLookDatesAChangeToThePreviousLookAndStopsAtN(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	b := newMemBucket()
+	revision, err := b.Create(HeartbeatKey, []byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Reader{Now: func() time.Time { return now }, Log: slog.New(slog.DiscardHandler)}
+	if r.look(b) {
+		t.Fatal("the reader's first look judged the listeners live")
+	}
+	previous := now
+	now = now.Add(PassInterval)
+	if _, err := b.Update(HeartbeatKey, []byte(`{}`), revision); err != nil {
+		t.Fatal(err)
+	}
+	if !r.look(b) {
+		t.Fatal("a look that saw a heartbeat change judged the listeners stopped")
+	}
+	for _, c := range []struct {
+		after time.Duration
+		want  bool
+	}{{55 * time.Second, true}, {65*time.Second - time.Millisecond, true}, {65 * time.Second, false}} {
+		now = previous.Add(c.after)
+		if got := r.alive(); got != c.want {
+			t.Errorf("%s after the look before the one that saw the change, readable %t, want %t", c.after, got, c.want)
+		}
+	}
+}
+
 // D3: once the listeners stop, Dispatch's reads stop within StopAfter of the last scan, measured on
 // Dispatch's clock alone; that holds also between two queries of one pass.
 func TestMergeStateReaderStopsAfterN(t *testing.T) {
