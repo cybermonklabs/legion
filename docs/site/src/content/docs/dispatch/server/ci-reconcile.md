@@ -223,11 +223,11 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The pass checks that the head is still current right before its first request of the head, and again under the lock every write of the pull request's head row takes (`delivery.LockPullRequestHead`) before it writes what GitHub answered (`writeUnderHeadLock`), so a push that moves the pull request while GitHub answers leaves the former head's record as it was; no GitHub request is made while the lock is held.
   No write under that lock waits for a connection to come back: a write whose connection drops, or that nats.go refuses while it reconnects, answers at once.
   A connection that only falls silent still holds the lock, for at most the write's own limit (`cistore.RecordWait`, 4 s).
-  At a lost connection the pass or the verify loop makes no later write of that head, lets the lock go and ends, which frees its lease; it does not take the lock again.
+  Where a write under that lock meets its connection down, the pass or the verify loop makes no later write of that head, lets the lock go and ends, which frees its lease; it does not take the lock again.
   It counts no failure against the head or the request, also where the request's own time ended meanwhile, leaves a whole-read or verify request standing, and logs `ci reconcile ends its pass: a write under a pull request's head lock met its NATS connection down; the next pass reads the head again` at WARN.
   Where a write of a head did not land, for a lost connection or any other failure, the pass asks a whole read of that head on its row (`ci_read_whole_sha`, `delivery.RequestCIWholeReads`).
   So the next pass that takes the head up reads it from GitHub again and writes it whole, even where its record already carries it; what a write had already landed changes nothing the second time.
-  The pass's own row records `cancelled` for a pass that a lost connection ended, and the WARN line tells it from a shutdown.
+  The pass's own row records `cancelled` for a pass that such a write ended, and the WARN line tells it from a shutdown.
   A write the pass gave up on that still lands on the NATS server after it returned is the one write the lock does not order, and it lands on the former head as a late webhook does.
   The verify loop deletes a read request of a former head unread.
   A verify request of one it never answers: it ends the episode as the listener's protocol has Dispatch end one it will not answer, with a guarded stop on the record (`cistore.Writer.RetireVerify`), and deletes the request only once the stop commits or the episode is found ended (`verifyFormer`), so the waiting listener drops its claim with no give-up ERROR.

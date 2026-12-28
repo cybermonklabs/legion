@@ -1,15 +1,16 @@
 kind: Fixed
 body: |-
-  When NATS drops, a CI record's writer no longer keeps other work waiting until the connection is
-  back.
-  In Dispatch, a CI reconcile or verify write that finds the connection down now lets its pull
-  request's head lock go, ends its pass and frees the pass's lease. The next pass reads the head
-  again and writes it whole. A new WARN line, `ci reconcile ends its pass: a write under a pull
-  request's head lock met its NATS connection down; the next pass reads the head again`, names the
-  head. The pass counts no failure against the head or the verify request. Before, each write of the
-  head waited for the connection in turn while the lock held up a push to the same pull request,
+  When NATS drops, a write of a CI record no longer keeps the record's other writes, or a push to its
+  pull request, waiting until the connection is back.
+  In Dispatch, a CI reconcile or verify write under a pull request's head lock that finds the
+  connection down now lets the lock go, ends its pass and frees the pass's lease. The next pass reads
+  the head again and writes it whole. A new WARN line, `ci reconcile ends its pass: a write under a
+  pull request's head lock met its NATS connection down; the next pass reads the head again`, names
+  the head. The pass counts no failure against the head or the verify request. Before, each write of
+  the head waited for the connection in turn while the lock held up a push to the same pull request,
   and the lost answer of a verify request counted as a failed one.
-  Such a pass reads `cancelled` in `ci_reconcile_passes`, as one that a shutdown ended does.
+  A pass that such a write ended reads `cancelled` in `ci_reconcile_passes`, as one that a shutdown
+  ended does.
   When only some of a head's writes land, for a lost connection or any other failure, the pass asks a
   whole read of the head. Before, a pass could take a head as read once its record held a check run,
   although its check suites or commit statuses were missing.
