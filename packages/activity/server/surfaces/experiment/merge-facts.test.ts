@@ -1122,6 +1122,38 @@ describe("the merge facts step, through a recording store", () => {
     expect(replaced).toMatchObject({ observedAt: null, publishedAt: null, version: null });
     expect(replaced.reason).not.toMatch(/\b403\b/);
   });
+
+  test("keeps a legacy last-good merge observation only for the saved read's project", async () => {
+    using db = model();
+    const { store } = answering({
+      [experiment]: [
+        coverage({ version: "saved-publication" }),
+        mergeRow("saved-merge", 17, "2026-12-25 00:00:01.000", { version: "saved-publication" }),
+      ],
+    });
+    await refreshed(db, store);
+    db.run(
+      `UPDATE surface_preparations
+       SET surface = 'experiment-merges', failed_at = ?, reason = ?
+       WHERE surface = ?`,
+      [cut.to + 3_600_000, "planted unowned failure", mergeFactsSurface(project)]
+    );
+
+    const held = readMerges(db, [experiment], from, to, "g2", project);
+    expect(held.delivered.pulls.map(({ number }) => number)).toEqual([17]);
+    expect(held.source).toMatchObject({
+      observedAt: "2026-12-27T06:00:00.000Z",
+      publishedAt: "2026-12-27T05:00:00.000Z",
+      version: "saved-publication",
+    });
+    for (const configured of ["ALPHA", undefined]) {
+      const unread = readMerges(db, [experiment], from, to, "g2", configured);
+      expect(unread.delivered.merges).toBeNull();
+      expect(unread.source).toMatchObject({ observedAt: null, publishedAt: null, version: null });
+      expect(unread.source.reason).not.toContain("planted unowned failure");
+    }
+    expect(held.source.reason).not.toContain("planted unowned failure");
+  });
 });
 
 describe("a read model that applied an earlier experiment.003", () => {

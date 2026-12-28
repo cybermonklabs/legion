@@ -295,6 +295,27 @@ function sourceOf(
   };
 }
 
+function mergePreparation(db: Database, project: string): SurfacePreparation | null {
+  const current = surfacePreparation(db, mergeFactsSurface(project));
+  if (keptRead(current) !== null) return current;
+  const legacy = surfacePreparation(db, "experiment-merges");
+  if (legacy?.generation == null || legacy.observedAt === null) return current;
+  const ownsSavedRead = db
+    .query<{ owned: number }, [string]>(
+      `SELECT EXISTS (SELECT 1 FROM experiment_merge_reads WHERE project = ?1)
+        AND NOT EXISTS (SELECT 1 FROM experiment_merge_reads WHERE project IS NOT ?1) AS owned`
+    )
+    .get(project);
+  if (ownsSavedRead?.owned !== 1) return current;
+  return {
+    generation: legacy.generation,
+    observedAt: legacy.observedAt,
+    completeFrom: legacy.completeFrom,
+    failedAt: current?.failedAt ?? null,
+    reason: current?.reason ?? null,
+  };
+}
+
 function readGap(
   preparation: SurfacePreparation | null,
   project: string | undefined
@@ -554,8 +575,7 @@ export function readMerges(
   const savedProject = project ?? null;
   const coverage = coverageOf(db, ids, from, to, savedProject);
   const noId = chosen.flatMap((choice) => (choice.experimentId === null ? [choice.reason] : []));
-  const preparation =
-    project === undefined ? null : surfacePreparation(db, mergeFactsSurface(project));
+  const preparation = project === undefined ? null : mergePreparation(db, project);
   const gap = readGap(preparation, project) ?? coverage.reason;
   const source = sourceOf(
     preparation,

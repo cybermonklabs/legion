@@ -380,10 +380,10 @@ function writeAnswers(db: Database, project: string, answers: readonly Answer[])
   db.run("DELETE FROM experiment_merge_facts");
   db.run("DELETE FROM experiment_merge_coverage");
   db.run("DELETE FROM experiment_merge_reads");
-  db.run("DELETE FROM surface_preparations WHERE surface GLOB ? AND surface <> ?", [
-    `${mergeFactsSurface("")}*`,
-    mergeFactsSurface(project),
-  ]);
+  db.run(
+    "DELETE FROM surface_preparations WHERE surface = 'experiment-merges' OR (surface GLOB ? AND surface <> ?)",
+    [`${mergeFactsSurface("")}*`, mergeFactsSurface(project)]
+  );
   const read = db.query(
     `INSERT INTO experiment_merge_reads
        (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at, project)
