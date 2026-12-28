@@ -22,7 +22,7 @@ func (m *Machine) repoint(ctx context.Context, observation runtime.Observation) 
 
 func (m *Machine) holdRepoint(observation runtime.Observation) {
 	if m.turnRepoint == nil {
-		m.log.Info("supervise: the process runs a role profile a process launched now is not handed; its relaunch waits for the agent's turn to end",
+		m.log.Info("supervise: the process holds an address or role profile a process launched now is not handed; its relaunch waits for the agent's turn to end",
 			"incarnation", observation.Locator.Incarnation, "detail", observation.Detail)
 	}
 	m.turnRepoint = &observation

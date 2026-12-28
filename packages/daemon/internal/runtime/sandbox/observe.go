@@ -214,19 +214,29 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	default:
 		return observe(runtime.Uncertain, "pod %s (uid %s) phase %s", name, pod.UID, pod.Status.Phase)
 	}
-	if moved := r.movedInPod(pod, role); len(moved) > 0 {
-		return observe(runtime.StaleAddress, "pod %s (uid %s) holds addresses a pod launched now is not handed: %s", name, pod.UID, describeMoved(moved))
+	podMoved := r.movedInPod(pod, role)
+	if len(podMoved) > 0 && (pod.Status.Phase != corev1.PodRunning || !waitsForTurn(podMoved)) {
+		return observe(runtime.StaleAddress, "pod %s (uid %s) holds addresses a pod launched now is not handed: %s", name, pod.UID, describeMoved(podMoved))
 	}
 	if pod.Status.Phase != corev1.PodRunning {
 		return observe(runtime.Alive, "pod %s (uid %s) %s", name, pod.UID, phaseOf(pod))
 	}
+	heldForTurn := func(why string) observation {
+		held := observe(runtime.StaleAddress, "pod %s (uid %s) holds addresses a pod launched now is not handed: %s; %s", name, pod.UID, describeMoved(podMoved), why)
+		held.AfterTurn = true
+		return held
+	}
 	status := containerStatus(pod, container)
 	if status == nil {
+		if len(podMoved) > 0 {
+			return heldForTurn("Running, it has no status for container " + container)
+		}
 		return observe(runtime.Uncertain, "pod %s (uid %s) Running has no status for container %s", name, pod.UID, container)
 	}
 	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
 	if connected && state.Child != nil && state.Child.Generation == loc.Sandbox.Generation {
 		moved, carried, err := r.movedEnvironment(v.sandbox, pod, role, loc.Sandbox.Generation)
+		moved = append(slices.Clip(podMoved), moved...)
 		var obs observation
 		switch {
 		case err != nil:
@@ -249,6 +259,9 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		return gone
 	}
 	if !connected {
+		if len(podMoved) > 0 {
+			return heldForTurn(fmt.Sprintf("role %s's launcher has not reached this daemon%s", role, containerRestarts(status)))
+		}
 		return observe(runtime.Uncertain, "pod %s (uid %s) role %s's launcher is disconnected%s", name, pod.UID, role, containerRestarts(status))
 	}
 	switch {
