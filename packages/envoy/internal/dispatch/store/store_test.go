@@ -2052,7 +2052,7 @@ func TestMigrate0035FoldsActionAsksIntoQuestions(t *testing.T) {
 // 0053 pairs an ask's kind with its approval; 0064 adds requested_version to that approval. An
 // approval ask carries the fields model.AskApproval decodes and no other kind carries approval,
 // not even JSON null. A hand-written row that breaks the pairing either way is refused at insert.
-// The rows named in residual are shapes 0053 admits and ScanAsk still fails on. They are skipped,
+// The rows named in residual are shapes 0053 admits and asks.Scan still fails on. They are skipped,
 // which go test reports only under -v, and dispatch://LEGION-429 deletes their entries when it
 // adds the check that refuses them.
 func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
@@ -2081,10 +2081,10 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 	}{
 		{"an approval ask naming no document", "approval", nil, true},
 		// The JSON value null is what encoding a nil *model.AskApproval writes (encodeJSON, as the
-		// approval-request route writes the column), and it names no document either: ScanAsk
+		// approval-request route writes the column), and it names no document either: asks.Scan
 		// reads it as an approval with no artifact, and answering the ask fails on it.
 		{"an approval ask whose approval is the JSON null", "approval", new("null"), true},
-		// What ScanAsk reads the JSON null as. It separates this check from one that asks only for
+		// What asks.Scan reads the JSON null as. It separates this check from one that asks only for
 		// an object.
 		{"an approval ask whose document id is empty, as the JSON null reads back", "approval", new(`{"artifact_id":"","name":"","version":0}`), true},
 		// An id that is not a uuid fails the cast answering the ask makes on it (22P02), and one in
@@ -2103,7 +2103,7 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		// null passes.
 		{"an approval ask naming no version", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md"}`), true},
 		{"an approval ask naming no document name", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","version":1}`), true},
-		// ScanAsk decodes the approval into model.AskApproval, whose version is an int and whose name
+		// asks.Scan decodes the approval into model.AskApproval, whose version is an int and whose name
 		// is a string, so a number that is no int, or a name that is no string, fails every read of
 		// the ask: the ask itself, its issue, the inbox, answering it, and each new version of its
 		// document, which reads the one open approval ask on the document to move it.
@@ -2132,7 +2132,7 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		{"an approval ask carrying a value nested past the decoder's depth limit", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"x":` + strings.Repeat("[", 10001) + strings.Repeat("]", 10001) + `}`), true},
 		{"a question naming a document", "question", new(approval), true},
 		// A check keyed on the approval being an object, (kind = 'approval') = (jsonb_typeof(approval)
-		// = 'object'), would store this, and ScanAsk would then put an approval on the question.
+		// = 'object'), would store this, and asks.Scan would then put an approval on the question.
 		{"a question carrying the JSON null", "question", new("null"), true},
 		{"an approval ask naming its document", "approval", new(approval), false},
 		// The route writes every version a document has, and a check that admitted too few would
@@ -2144,7 +2144,7 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if residual[row.name] {
-				t.Skip("0053 admits this shape and ScanAsk fails on it; dispatch://LEGION-429 refuses it and deletes this entry")
+				t.Skip("0053 admits this shape and asks.Scan fails on it; dispatch://LEGION-429 refuses it and deletes this entry")
 			}
 			_, err := store.Pool.Exec(ctx, `
 				insert into asks (issue_key, author, question, options, kind, approval)

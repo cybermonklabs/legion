@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -189,5 +190,15 @@ func TestANewVerificationVersionMovesTheRequestThatNamesBoth(t *testing.T) {
 	}
 	if read := readApproval(t, handler, verification.Artifact.ID); read.Approval.State != "awaiting" || read.Approval.WaitingOn != "agent" {
 		t.Fatalf("Verification document after its new version = %#v, want awaiting on the agent", read.Approval)
+	}
+
+	returned := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+		map[string]any{"actor": sessionActor(), "summary": "Adds the second check."})
+	if returned.Code != http.StatusCreated {
+		t.Fatalf("hand the request of both back: status=%d body=%s", returned.Code, returned.Body.String())
+	}
+	stated := requestedVersions(t, handler, issue.Key, askID)
+	if want := []string{"ask.opened 1 [1] [1]", "ask.edited 1 [1] [1]", "ask.edited 1 [1] [2]", "ask.handed_back 1 [1] [2]"}; !slices.Equal(stated, want) {
+		t.Fatalf("the request's events ask about %q, want %q", stated, want)
 	}
 }

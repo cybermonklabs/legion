@@ -941,6 +941,48 @@ func TestARefineOfAReplacedRunWritesNothing(t *testing.T) {
 	}
 }
 
+// A run whose heartbeat lapsed counts as stopped, so a second press starts a new run. When the first
+// run's model answers after that, while the new run is still rewriting, its words do not reach the
+// ask: the new run's alone do.
+// If this test fails because it is brittle, delete it.
+func TestARunThatANewerRunReplacedDoesNotWriteItsWords(t *testing.T) {
+	t.Parallel()
+	const late = "Ship the reviewer?\nThe held ask's test fails on its first call; wait for a fix or ship it today."
+	firstHold, releaseFirst := heldReply(t)
+	secondHold, releaseSecond := heldReply(t)
+	logged, logger := serverLog()
+	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{logger: logger, rules: []modeltest.Rule{
+		{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Hold: firstHold, Text: rewriteJSON(t, late, false,
+			option("Ship it", "Release it today, with the failing test."), option("Do not file", "Wait until the test passes."))}},
+		{Contains: rewriteMarker, Reply: modeltest.Reply{Hold: secondHold, Text: keptRewrite(t)}},
+	}})
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	first := rig.runRow(id).run
+	pollUntil(t, 20*time.Second, "the first run's model call", func() bool { return len(rig.rewriteRequests()) == 1 })
+	pollUntil(t, 20*time.Second, "a press that starts a second run", func() bool {
+		rig.ageHeartbeat(id, runHeartbeatLapse+time.Second)
+		return rig.rewrite(id).Started
+	})
+	pollUntil(t, 20*time.Second, "the second run's model call", func() bool { return len(rig.rewriteRequests()) == 2 })
+
+	releaseFirst()
+	if record := awaitRunRecord(t, logged, first); record["outcome"] != "not_applied" {
+		t.Fatalf("the replaced run's record is %v, want its words not applied", record)
+	}
+	if got := rig.question(id); got != rewriteQuestion {
+		t.Fatalf("the ask asks %q after the replaced run ended, want the agent's %q", got, rewriteQuestion)
+	}
+	if row := rig.runRow(id); row.run == first || row.state != model.RewriteRewriting {
+		t.Fatalf("the ask's run is %s, %s, want the second one still rewriting", row.run, row.state)
+	}
+	releaseSecond()
+	rig.waitRewrite(id, model.RewriteRewritten)
+	if got := rig.question(id); got != rewriteBody {
+		t.Fatalf("the ask asks %q, want the second run's %q", got, rewriteBody)
+	}
+}
+
 // A run that joins the side question an earlier run left waiting names that question on its row
 // from its start, so a third press, once the joining run has applied its rewrite and while the
 // question still waits, finds it waiting too and joins it: the writer session gets the one side

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -62,7 +63,7 @@ func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now tim
 		select a.id::text, viewer.login, coalesce(p.key, ''), i.key, i.title, ar.slug, ar.name,
 		       a.question, statement_timestamp(), `+inboxsql.WaitingOnExpression+`, sn.snoozed_until
 		`+inboxsql.AskReadFrom+`
-		join viewers viewer on viewer.login = `+inboxsql.AskedOfPersonExpression+pushWaitsScope, "", credentials)
+		join viewers viewer on viewer.login = `+askrows.AskedOfPersonExpression+pushWaitsScope, "", credentials)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +99,7 @@ func AskWaitsOn(ctx context.Context, q store.Queryer, askID, login string, now t
 	err = q.QueryRow(ctx, `with `+pushViewerScope+`
 		select `+inboxsql.WaitingOnExpression+`, sn.snoozed_until
 		`+inboxsql.AskReadFrom+`
-		join viewers viewer on viewer.login = `+inboxsql.AskedOfPersonExpression+pushWaitsScope+`
+		join viewers viewer on viewer.login = `+askrows.AskedOfPersonExpression+pushWaitsScope+`
 		  and a.id = $3`, "", []json.RawMessage{credential}, askID).
 		Scan(&count.WaitingOn, &count.SnoozedUntil)
 	if errors.Is(err, pgx.ErrNoRows) {

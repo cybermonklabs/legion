@@ -322,8 +322,8 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 		from ` + answerEvents + `
 	), decline_ids as (
 		-- A decline carries its own words, so the arm keeps the resolution the event recorded.
-		-- An ask holds at most one decline: a resolved ask is not resolved again (api's
-		-- transitionAskTx), and the only resolutions anything takes back are the retraction a
+		-- An ask holds at most one decline: a resolved ask is not resolved again
+		-- (usecases/asking), and the only resolutions anything takes back are the retraction a
 		-- document's settlement wrote when the block left (docs.settlementRetraction) and the
 		-- withdrawal an issue's close wrote, which its reopen undoes - never a decline. The
 		-- distinct on is what holds the list to one item per ask, the latest decline of it,

@@ -2,14 +2,15 @@ package inboxsql
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 var myRepliesNotOpenAsk = `
 	  and not exists (
-		select 1 from asks a` + AskedOfPersonJoins + `
+		select 1 from asks a` + askrows.AskedOfPersonJoins + `
 		where a.id = u.thread_id and ` + InboxOpenAsk + `
-		  and ` + AskedOfPersonExpression + ` = $1
+		  and ` + askrows.AskedOfPersonExpression + ` = $1
 	  )`
 
 // MyRepliesOwner is the filter every Reply read shares: the caller's rows ($1, their canonical

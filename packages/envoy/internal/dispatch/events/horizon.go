@@ -188,8 +188,7 @@
 // store package's template ladder (openMigratedTestStore) applies each file and only records the
 // baseline, so store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence reads what the files built;
 // storetest.Open's template runs the baseline. Go statements must keep the same writer invariant
-// and id-draw rule. The Go insert guard
-// (api.TestOnlyTheBrokerInsertsEvents) counts INSERT spelling, not COPY or UPDATE; Go review also
+// and id-draw rule. No check reads the Go inserts, so Go review covers them, and it also
 // covers indirect writer forms outside the SQL guards' stated coverage. LatestEventID reads the
 // insert's currval through pg_catalog's own functions and draws nothing.
 //

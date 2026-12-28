@@ -41,7 +41,7 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
 	t.Run("check opened event before owner lock", func(t *testing.T) {
-		plan := planWithoutSeqScans(t, database, askOwnerForTransitionQuery, "10000000-0000-0000-0000-000000000001")
+		plan := planWithoutSeqScans(t, database, askToHoldRead, "10000000-0000-0000-0000-000000000001")
 		explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan,
 			askPayloadIndex, "load the ask owner before locking it", explaintest.CondRequired)
 	})
