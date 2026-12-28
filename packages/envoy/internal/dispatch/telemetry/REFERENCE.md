@@ -3152,7 +3152,7 @@ The shared stage calculation over eligible record inputs, read from `events.issu
 
 ### events.issue_intervals_public
 
-The segments cut from the publicly eligible records alone, of projects marked public, as `events.issue_timeline_public` gives them from each issue's stored row (less its `computed_at`). They differ from `events.issue_intervals`' rows of the same issue while a private record of it has no stored proof ("Record-derived public projections" says why). They are as far behind the issue's newest change as `events.issue_timeline` is ("Each issue's timeline" says why), and the open segment runs to the read; a wait on a pull request of a repository in `events.private_repositories`, or on any pull request until Dispatch's first visibility snapshot, keeps its time and has no `ref`.
+The segments cut from the publicly eligible records alone, of projects marked public, as `events.issue_timeline_public` gives them from each issue's stored row (less its `computed_at`). They can differ from `events.issue_intervals`' rows of the same issue while a private record of it has no stored proof ("Record-derived public projections" says why). They are as far behind the issue's newest change as `events.issue_timeline` is ("Each issue's timeline" says why), and the open segment runs to the read; a wait on a pull request of a repository in `events.private_repositories`, or on any pull request until Dispatch's first visibility snapshot, keeps its time and has no `ref`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
