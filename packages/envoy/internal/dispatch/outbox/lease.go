@@ -104,9 +104,9 @@ const (
 	holdLost holdEnd = "lost"
 )
 
-// Outbox publishes durable Dispatch events to NATS, one process at a time. Every process runs one;
-// the one holding the publisher hold (publisherHold) reads and sends events, and the others stand
-// by to take the hold over.
+// Outbox publishes durable Dispatch events to NATS, one process at a time. Each process whose roles
+// include worker runs one; the one holding the publisher hold (publisherHold) reads and sends
+// events, and the others stand by to take the hold over.
 type Outbox struct {
 	deps Deps
 	// clock is Deps.Clock, or the real clock when that is nil. A test of this package can
