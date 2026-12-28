@@ -888,7 +888,6 @@
 //packages/envoy/internal/dispatch/platform/routing:routing_test	medium	moderate	-
 //packages/envoy/internal/dispatch/pmdoc/gen:check	medium	long	600
 //packages/envoy/internal/dispatch/pmdoc/gen:differential	medium	moderate	180
-//packages/envoy/internal/dispatch/pmdoc/gen:differential_test	small	long	600
 //packages/envoy/internal/dispatch/pmdoc/gen:typecheck	medium	long	600
 //packages/envoy/internal/dispatch/pmdoc/genviews:genviews_test	medium	moderate	-
 //packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test	medium	moderate	-
