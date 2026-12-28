@@ -218,6 +218,8 @@ The browser plots pull request and alert marks above each lane's activity bar, n
 Issues and experiments are ordered by their active effort in the window.
 At each publish, the writer stores every issue's and experiment's effort for the last day and the last 7 days (`timeline_target_ranks`; each window is stamped with the generation in `timeline_rank_windows`), so a page of those rolling windows ranks its rows without reading every target's work; another window ranks them from the work sums.
 It stores each of those windows with the part that first covers it, so a window that a fill has not reached yet ranks its rows from the work sums until it does.
+An opened row's roles are ordered by their active effort in the window, then by name, and come one page at a time with the number of roles, because an experiment can have thousands of roles and most of them hold little of its effort.
+The order reads every role's work, but the read measures only the page's roles; each role row and the issue's hours measure all of their sessions, not the page.
 A pointer can open the events near a mark without overlapping click targets.
 On a narrow screen, the inspector opens as a dialog so the selected issue stays in place.
 A session's inspector starts reading the first transcript page when it opens, and the Transcript tab shows that same read.

@@ -920,7 +920,7 @@ test.each([
       const measured = new Set<string>();
       for (const key of scope === "role" || scope === "issue" ? keys.slice(0, 1) : keys) {
         const roles = read
-          .roles(key)
+          .roles(key, null, Number.POSITIVE_INFINITY)
           .roles.filter(({ role }) => scope !== "role" || role === "tester");
         for (const { role } of roles) {
           const sessions = read.sessions(key, role, null, 10);
@@ -931,7 +931,9 @@ test.each([
       }
       const totals =
         scope === "role"
-          ? read.roles("DEMO-1").roles.find(({ role }) => role === "tester")
+          ? read
+              .roles("DEMO-1", null, Number.POSITIVE_INFINITY)
+              .roles.find(({ role }) => role === "tester")
           : scope === "issue"
             ? read.issueMeasures(["DEMO-1"]).get("DEMO-1")
             : read.totals(false).totals;
@@ -1010,7 +1012,9 @@ test.each([
         note: read
           .coverage({ issue: "DEMO-1", role: "tester" })
           .coverage.find(({ source }) => source === "work being measured again")?.detail,
-        totals: read.roles("DEMO-1").roles.find(({ role }) => role === "tester"),
+        totals: read
+          .roles("DEMO-1", null, Number.POSITIVE_INFINITY)
+          .roles.find(({ role }) => role === "tester"),
       };
     });
     expect(note).toBe(

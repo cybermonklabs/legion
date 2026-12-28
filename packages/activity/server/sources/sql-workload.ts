@@ -546,7 +546,7 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.deepEqual(
       rolesSchema
         .parse(await experimentRoles.json())
-        .roles.map(({ role, sessions }) => [role, sessions]),
+        .roles.rows.map(({ role, sessions }) => [role, sessions]),
       [[experimentRole, 1]]
     );
     const experimentRoleDetails = new URLSearchParams(experimentDetails);

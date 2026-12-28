@@ -30,6 +30,7 @@ export { migrations, refresh } from "./storage";
 // A page ends at its last row's active effort in the window (milliseconds) and its key.
 const issuePosition = z.tuple([z.int().nonnegative(), issueKeySchema]);
 const experimentPosition = z.tuple([z.int().nonnegative(), experimentIdSchema]);
+const rolePosition = z.tuple([z.int().nonnegative(), identifier]);
 const sessionPosition = z.tuple([z.int(), identifier, identifier]);
 const timePosition = z.tuple([z.int(), identifier]);
 const issueParameter = {
@@ -395,20 +396,32 @@ export function routes({
       path: "/api/timeline/roles",
       experiments: true,
       schema: rolesSchema,
-      summary: "Read roles for an issue in the selected scope.",
-      parameters: issueParameters,
+      summary:
+        "Read an issue's roles in the selected scope, by active effort in the window, highest first, then by name. `roles` holds one page of them and `total` counts them all; each role row and `issueHours` measure all of their sessions.",
+      parameters: [...issueParameters, cursorParameter],
       handle(context) {
         const issue = groupKey(context);
-        const generation = param(context.url, "generation", identifier, true);
-        return withSelection(
+        return withPage(
           model,
-          context.selection,
-          (snapshot) => {
-            const read = new TimelineRead(model, snapshot);
+          context,
+          rolePosition,
+          [issue],
+          (page) => {
+            const read = new TimelineRead(model, page.read);
             read.checkIssue(issue);
-            return { receipt: read.coverage({ issue }), ...read.roles(issue) };
+            const { roles, total, issueHours } = read.roles(issue, page.after, pageSize + 1);
+            return {
+              receipt: read.coverage({ issue }),
+              roles: page.page(
+                roles,
+                ({ effort, role }) => [effort, role],
+                ({ effort: _, ...row }) => row
+              ),
+              total,
+              ...(issueHours && { issueHours }),
+            };
           },
-          generation
+          param(context.url, "generation", identifier, true)
         );
       },
     }),

@@ -1,7 +1,6 @@
 import { EmptyState, Row } from "@legion/design/compositions";
 import { Status } from "@legion/design/forms";
 import { Button, Dialog, DialogPopup } from "@legion/design/ui";
-import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -25,7 +24,7 @@ import {
   type Timeline,
   timelinePageSchema,
 } from "../../../../shared/timeline";
-import { isStaleGeneration, readActivity } from "../../api";
+import { isStaleGeneration } from "../../api";
 import { useActivityPages } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
@@ -178,24 +177,17 @@ function TimelineRows({
   }, []);
   const generation = first.receipt.generation;
   const groupKind = groups[0]?.kind;
-  const roles = useQuery({
-    queryKey: [
-      timelinePath,
-      "roles",
-      selection,
+  const roles = useActivityPages(
+    `${timelinePath}/roles`,
+    rolesSchema,
+    selection,
+    {
+      ...(expandedGroup && { [groupParam(expandedGroup)]: expandedGroup.key }),
       generation,
-      expandedGroup?.kind,
-      expandedGroup?.key,
-    ],
-    queryFn:
-      expandedGroup === undefined
-        ? skipToken
-        : ({ signal }) =>
-            readActivity(`${timelinePath}/roles`, rolesSchema, selection, signal, {
-              [groupParam(expandedGroup)]: expandedGroup.key,
-              generation,
-            }),
-  });
+    },
+    (page) => page.roles,
+    expandedGroup !== undefined
+  );
   const sessions = useActivityPages(
     `${timelinePath}/sessions`,
     sessionsSchema,
@@ -224,10 +216,12 @@ function TimelineRows({
       expandedGroup &&
       groups.find(({ kind, key }) => kind === expandedGroup.kind && key === expandedGroup.key);
     if (group === undefined) return [];
-    return (roles.data?.roles ?? []).map((roleRow): RowData => {
-      const target: Target = { kind: "role", group, role: roleRow };
-      return { id: targetKey(target), target };
-    });
+    return (roles.data?.pages ?? []).flatMap(({ roles: page }) =>
+      page.rows.map((roleRow): RowData => {
+        const target: Target = { kind: "role", group, role: roleRow };
+        return { id: targetKey(target), target };
+      })
+    );
   }, [groups, expandedGroup, roles.data]);
   const sessionRows = useMemo(() => {
     const parent = roleRows.find(
@@ -433,22 +427,39 @@ function TimelineRows({
     getRowId: (row) => row.id,
   });
   const visible = table.getRowModel().rows;
-  const issueHours = roles.data?.issueHours;
+  const issueHours = roles.data?.pages[0]?.issueHours;
+  const roleTotal =
+    roles.hasNextPage && !roles.isFetchNextPageError ? roles.data?.pages[0]?.total : undefined;
+  const shownRoles = roleRows.length;
   const lanes = useMemo(() => {
     const result: (
       | { id: string; row: (typeof visible)[number] }
+      | { id: string; moreRoles: { shown: number; total: number } }
       | { id: string; issueHours: IssueHours }
     )[] = visible.map((row) => ({ id: row.id, row }));
-    if (expandedGroup?.kind === "issue" && issueHours) {
-      const { key } = expandedGroup;
-      const last = visible.findLastIndex(
-        ({ original: { target } }) => target.group.kind === "issue" && target.group.key === key
-      );
-      if (last >= 0)
-        result.splice(last + 1, 0, { id: JSON.stringify(["issue-hours", key]), issueHours });
-    }
+    if (!expandedGroup) return result;
+    const { kind, key } = expandedGroup;
+    const last = visible.findLastIndex(
+      ({ original: { target } }) => target.group.kind === kind && target.group.key === key
+    );
+    if (last < 0) return result;
+    result.splice(
+      last + 1,
+      0,
+      ...(roleTotal === undefined
+        ? []
+        : [
+            {
+              id: JSON.stringify(["more-roles", kind, key]),
+              moreRoles: { shown: shownRoles, total: roleTotal },
+            },
+          ]),
+      ...(kind === "issue" && issueHours
+        ? [{ id: JSON.stringify(["issue-hours", key]), issueHours }]
+        : [])
+    );
     return result;
-  }, [expandedGroup, issueHours, visible]);
+  }, [expandedGroup, issueHours, roleTotal, shownRoles, visible]);
   const virtualizer = useWindowVirtualizer({
     count: lanes.length,
     getItemKey: useCallback((index: number) => lanes[index]?.id ?? index, [lanes]),
@@ -479,7 +490,7 @@ function TimelineRows({
     if (stale) reload();
     else if (role !== undefined && sessions.error) {
       void (sessions.isFetchNextPageError ? sessions.fetchNextPage() : sessions.refetch());
-    } else void roles.refetch();
+    } else void (roles.isFetchNextPageError ? roles.fetchNextPage() : roles.refetch());
   };
   const restoreFocus = () =>
     invoker.current?.isConnected
@@ -572,6 +583,28 @@ function TimelineRows({
                 </div>
               );
             }
+            if ("moreRoles" in lane) {
+              const { shown, total } = lane.moreRoles;
+              return (
+                <div
+                  key={lane.id}
+                  ref={virtualizer.measureElement}
+                  data-index={item.index}
+                  className="absolute inset-x-0 top-0"
+                  style={{ transform: `translateY(${item.start - scrollMargin}px)` }}
+                >
+                  <div className="lane-message flex flex-wrap items-center gap-3">
+                    <p>{`Showing ${shown.toLocaleString()} of ${countLabel(total, "role")}`}</p>
+                    <Button
+                      pending={roles.isFetchingNextPage}
+                      onClick={() => void roles.fetchNextPage()}
+                    >
+                      Load more roles
+                    </Button>
+                  </div>
+                </div>
+              );
+            }
             const { row } = lane;
             return (
               <Row
@@ -601,7 +634,7 @@ function TimelineRows({
             action={stale ? "Reload timeline" : "Retry"}
           />
         )}
-        {expandedGroup && roles.data?.roles.length === 0 && (
+        {expandedGroup && roles.data?.pages[0]?.roles.rows.length === 0 && (
           <p className="lane-message" role="status">
             No roles recorded for {expandedGroup.key}.
           </p>

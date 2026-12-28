@@ -74,6 +74,13 @@ type Issue = {
   effort: number;
 };
 
+function highestEffortFirst(
+  a: { key: string; effort: number },
+  b: { key: string; effort: number }
+) {
+  return b.effort - a.effort || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+}
+
 /** The rows after `after` in effort order (highest first, then the key), at most `limit`. */
 function afterPosition<T extends { key: string; effort: number }>(
   rows: readonly T[],
@@ -255,11 +262,19 @@ export class TimelineRead {
     };
   }
 
-  private rolePopulation(issue: string): Population {
+  private rolePopulation(issue: string, roles?: readonly string[]): Population {
+    const listed =
+      roles === undefined
+        ? ""
+        : " AND coalesce(role, $unknown) IN (SELECT value FROM json_each($roles))";
     return {
       sql: `SELECT coalesce(role, $unknown) AS rowKey, host, session_id, from_at, to_at
-        FROM (${this.members(`${this.memberKey} = $issue`)})`,
-      values: { issue, unknown: unrecordedRole },
+        FROM (${this.members(`${this.memberKey} = $issue${listed}`)})`,
+      values: {
+        issue,
+        unknown: unrecordedRole,
+        ...(roles !== undefined && { roles: JSON.stringify(roles) }),
+      },
     };
   }
 
@@ -478,7 +493,7 @@ export class TimelineRead {
     const effort = this.effortByRow(rows.map(({ key }) => key));
     return rows
       .map((row) => ({ ...row, effort: Math.round(effort.get(row.key) ?? 0) }))
-      .sort((a, b) => b.effort - a.effort || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      .sort(highestEffortFirst);
   }
 
   /**
@@ -650,12 +665,41 @@ export class TimelineRead {
     return { work, hours: rows.length > 0 ? hours : undefined };
   }
 
-  roles(issue: string) {
+  /**
+   * The roles of `issue` by active effort in the window, highest first, then by name: at most
+   * `limit` after `after`, each measured over all its sessions, with the number of roles. Only the
+   * listed roles' measures are read; their order needs the work of every role.
+   */
+  roles(issue: string, after: readonly [number, string] | null, limit: number) {
     const issueWork = this.memberKey === "issue_key" ? this.issueRoleWork(issue) : undefined;
-    const roles = [...this.metrics(this.rolePopulation(issue), true, issueWork?.work)]
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([role, measures]) => ({ role, ...measures }));
-    return { roles, issueHours: issueWork?.hours };
+    const population = this.rolePopulation(issue);
+    const work =
+      issueWork?.work ??
+      readWork(this.db, `WITH RECURSIVE ${this.scoped}, population AS (${population.sql})`, {
+        ...this.bindings,
+        ...population.values,
+      });
+    const effort = effortByKey(work);
+    const all = this.all<{ key: string }>(
+      `WITH ${this.scoped}, population AS (${population.sql})
+      SELECT DISTINCT rowKey AS key FROM population WHERE ${inWindow}`,
+      population.values
+    )
+      .map(({ key }) => ({ key, effort: effort.get(key) ?? 0 }))
+      .sort(highestEffortFirst);
+    const listed = afterPosition(all, after, limit);
+    const keys = new Set(listed.map(({ key }) => key));
+    const measures = this.metrics(
+      this.rolePopulation(issue, [...keys]),
+      true,
+      work.filter(({ rowKey }) => keys.has(rowKey))
+    );
+    const roles = listed.map(({ key, effort }) => {
+      const measured = measures.get(key);
+      if (measured === undefined) throw new Error("Measures missing for a listed role.");
+      return { role: key, effort, ...measured };
+    });
+    return { roles, total: all.length, issueHours: issueWork?.hours };
   }
 
   sessions(

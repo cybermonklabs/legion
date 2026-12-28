@@ -31,7 +31,7 @@ If a page has a `next` value, send it as `cursor` with the same selection. A 409
 
 For one issue's detail, call these with the issue key, the first response's `generation` and the window from its receipt:
 
-1. `GET /api/timeline/roles`: the roles that worked on the issue.
+1. `GET /api/timeline/roles`: the roles that worked on the issue, by active effort in the window, highest first, page by page with `cursor`; `total` counts them all.
 2. `GET /api/timeline/sessions` with a `role` from step 1: that role's sessions.
 3. `GET /api/timeline/transcript` with a session's `host` and `session`: its entries, page by page with `cursor`.
 

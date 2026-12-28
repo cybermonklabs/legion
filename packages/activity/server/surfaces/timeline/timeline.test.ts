@@ -342,7 +342,7 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
     });
     const detail = `issue=DEMO-2&generation=${generation.id}`;
     const roles = rolesSchema.parse(await (await get("timeline/roles", detail)).json());
-    expect(roles.roles).toEqual([
+    expect(roles.roles.rows).toEqual([
       {
         role: "lead",
         sessions: 1,
@@ -1677,7 +1677,7 @@ test.each([
         const issue = timelineSchema.parse(await get("", "root=DEMO-1")).issues.rows[0];
         expect(issue).toMatchObject({ timeByPart: { work: 59_000 }, partialWorkSessions: 2 });
         const detail = `root=DEMO-1&issue=DEMO-1&generation=${failedGeneration.id}`;
-        expect(rolesSchema.parse(await get("/roles", detail)).roles).toMatchObject([
+        expect(rolesSchema.parse(await get("/roles", detail)).roles.rows).toMatchObject([
           { role: "worker", timeByPart: { work: 59_000 }, partialWorkSessions: 2 },
         ]);
         const { rows } = sessionsSchema.parse(
@@ -2310,7 +2310,7 @@ test("measures certified sessions on a pending host without counting stale inter
       })
     );
     const roles = rolesSchema.parse(await (await get(`timeline/roles?${detail}&${window}`)).json());
-    expect(roles.roles).toMatchObject([{ role: "worker", ...work }]);
+    expect(roles.roles.rows).toMatchObject([{ role: "worker", ...work }]);
     const rows = sessionsSchema.parse(
       await (await get(`timeline/sessions?${detail}&role=worker&${window}`)).json()
     ).sessions.rows;
@@ -2742,7 +2742,7 @@ test("reports partial live work past the proven frontier even with an observed s
     expect(roles.receipt.coverage).toContainEqual(
       expect.objectContaining({ source: "read model", state: "partial" })
     );
-    expect(roles.roles).toMatchObject([{ role: "worker", ...mixed }]);
+    expect(roles.roles.rows).toMatchObject([{ role: "worker", ...mixed }]);
     const sessions = sessionsSchema.parse(await get("timeline/sessions", `${detail}&role=worker`));
     expect(sessions.sessions.rows).toMatchObject([
       {
@@ -2760,7 +2760,7 @@ test("reports partial live work past the proven frontier even with an observed s
     ]);
     const endedDetail = `${root}&issue=DEMO-1&generation=${id}`;
     const endedRoles = rolesSchema.parse(await get("timeline/roles", endedDetail));
-    expect(endedRoles.roles).toMatchObject([{ role: "worker", partialWorkSessions: 1 }]);
+    expect(endedRoles.roles.rows).toMatchObject([{ role: "worker", partialWorkSessions: 1 }]);
     const ended = sessionsSchema.parse(
       await get("timeline/sessions", `${endedDetail}&role=worker`)
     );
@@ -3042,7 +3042,7 @@ test("finds a recorded descendant even when the selected ancestor has no issue r
     expect(timeline.issues.rows.map(({ key }) => key)).toEqual(["DEMO-2"]);
     const detail = await get("timeline/roles", "DEMO-9", `&issue=DEMO-2&generation=${id}`);
     expect(detail.status).toBe(200);
-    expect(rolesSchema.parse(await detail.json()).roles.map(({ role }) => role)).toEqual([
+    expect(rolesSchema.parse(await detail.json()).roles.rows.map(({ role }) => role)).toEqual([
       "lead",
       "worker",
     ]);

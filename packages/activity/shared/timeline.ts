@@ -285,11 +285,19 @@ const issueHoursSchema = z
 
 export type IssueHours = z.infer<typeof issueHoursSchema>;
 
-export const rolesSchema = z.strictObject({
-  receipt: receiptSchema,
-  roles: z.array(roleRowSchema),
-  issueHours: issueHoursSchema.optional(),
-});
+/**
+ * One page of a row's roles, by active effort in the window, highest first, then by name; `total`
+ * counts every role of the row in the window. Each role row and `issueHours` measure all of their
+ * sessions, on every page.
+ */
+export const rolesSchema = z
+  .strictObject({
+    receipt: receiptSchema,
+    roles: pageSchema(roleRowSchema),
+    total: count,
+    issueHours: issueHoursSchema.optional(),
+  })
+  .refine(({ roles, total }) => roles.rows.length <= total);
 export const sessionsSchema = z.strictObject({
   receipt: receiptSchema,
   sessions: pageSchema(sessionRowSchema),

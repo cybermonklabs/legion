@@ -2,7 +2,7 @@
 
 Activity shows recorded agent activity across issue trees, a project, all projects visible to the store reader, or a set of experiments.
 Open Timeline to scan activity by issue or experiment.
-Expand a row to see its roles and expand a role to see its sessions.
+Expand a row to see its roles, 50 at a time by active effort, and expand a role to see its sessions.
 Open Ask from the header, with Cmd/Ctrl+K, or from a row in the Timeline inspector.
 Authenticated Activity responses carry `Activity-Revision`, and the app prompts you to reload when the revision changes.
 
