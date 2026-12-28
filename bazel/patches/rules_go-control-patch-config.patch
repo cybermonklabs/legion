@@ -43,7 +43,7 @@ index 03c6087..b0292e4 100644
          "data": attr.label_list(
              allow_files = True,
 diff --git a/go/private/rules/transition.bzl b/go/private/rules/transition.bzl
-index 13f9a65..2c30a54 100644
+index 13f9a65..c4f1ade 100644
 --- a/go/private/rules/transition.bzl
 +++ b/go/private/rules/transition.bzl
 @@ -16,6 +16,10 @@ load(
@@ -123,11 +123,3 @@ index 13f9a65..2c30a54 100644
  
  _reset_transition_keys = sorted(_reset_transition_dict.keys())
  
-@@ -237,6 +291,7 @@ def _go_tool_transition_impl(settings, _attr):
-     # A target's -d=libfuzzer adds calls to hooks that only a fuzz test binary links.
-     # Inheriting it gives executables such as nogo undefined runtime symbols.
-     new_settings["//go/config:gc_goopts"] = []
-+
-     # Keeps nogo from running on nogo's own dependencies, which would be a
-     # dependency cycle.
-     new_settings["//go/private:bootstrap_nogo"] = True
