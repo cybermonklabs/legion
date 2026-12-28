@@ -306,6 +306,7 @@ func TestADeliveredRetryFreesTheFormerHoldersCopy(t *testing.T) {
 	if settled := awaitIntentSettled(t, rig.database, intentsOfPost(t, rig.database, comment)[1].ID); settled.State != model.IntentSent {
 		t.Fatalf("the Retry's intent settled as %+v, want sent", settled)
 	}
+	listener.answer(former, answersStored)
 	awaitFiring(t, timers, "the comment's event published", func() bool {
 		return publishedAt(t, rig.database, created) != nil
 	})
