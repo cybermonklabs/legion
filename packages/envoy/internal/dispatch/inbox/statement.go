@@ -530,12 +530,16 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 	if err != nil {
 		return nil, "", err
 	}
+	replyChains := inboxsql.AskReplyChains
+	if atCut {
+		replyChains = inboxsql.AskReplyChainsAtCut
+	}
 	ctes := `,
 	page_asks(ids) as materialized (
 		select coalesce(array_agg(p.id::uuid order by p.at desc, p.id desc), '{}') from paged p where p.kind = 'ask'
 	),
 	ask_replies as materialized (
-		select * from (` + bindFragment(inboxsql.AskReplyChains, pageAsks) + `) chain
+		select * from (` + bindFragment(replyChains, pageAsks) + `) chain
 	),
 	reply_ids(ids) as materialized (
 		select coalesce(array_agg(r.id::uuid), '{}') from ask_replies r

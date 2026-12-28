@@ -295,7 +295,7 @@ func listedPostAtCut(state string) string {
 
 type itemList struct {
 	start, name string
-	events      func(ids string) string
+	events      func(ids, cut string) string
 	state       func(cut string) string
 }
 
@@ -303,10 +303,11 @@ const listEnd = ` in one call */`
 
 var (
 	listedAsks = itemList{
-		start: `/* the asks of `, name: "ask_states_at_the_cut", events: askEvents, state: askStateAtCut,
+		start: `/* the asks of `, name: "ask_states_at_the_cut", events: askEventsThrough, state: askStateOf,
 	}
 	listedComments = itemList{
-		start: `/* the comments of `, name: "comment_states_at_the_cut", events: commentStates.events, state: commentStates.stateAtCut,
+		start: `/* the comments of `, name: "comment_states_at_the_cut", state: commentStates.stateAtCut,
+		events: func(ids, _ string) string { return commentStates.events(ids) },
 	}
 )
 
@@ -326,14 +327,14 @@ func (l *itemList) member(ids, cut string) string {
 	` + l.name + ` as materialized (
 		select coalesce(jsonb_object_agg(item.id, item.state), '{}') as states
 		from (
-			select ev.item as id, ` + l.state(cut) + ` as state
+			select ev.item collate "C" as id, ` + l.state(cut) + ` as state
 			from (
 				select named.item, null::bigint as id, null::text as type, null::timestamptz as created_at
 				from unnest(` + listed + `) named(item) where named.item is not null
 				union all
-				select own.payload->>'id', own.id, own.type, own.created_at from (` + l.events(listed) + `) own
+				select own.payload->>'id', own.id, own.type, own.created_at from (` + l.events(listed, cut) + `) own
 			) ev
-			group by ev.item
+			group by ev.item collate "C"
 		) item
 	)`
 }
@@ -341,7 +342,7 @@ func (l *itemList) member(ids, cut string) string {
 func (l *itemList) stateOf(id, cut string) string {
 	states := `(select listed.states from ` + l.name + ` listed)`
 	return `(case when ` + states + ` ? ` + id + `::text then ` + states + `->` + id + `::text
-			else (select ` + l.state(cut) + ` from (` + l.events(itemID(id)) + `) ev) end)`
+			else (select ` + l.state(cut) + ` from (` + l.events(itemID(id), cut) + `) ev) end)`
 }
 
 // postBodyAtCut is the body a comment or a message had at the cut, by decision 2's one clock,

@@ -19,21 +19,31 @@ const CommentThreadColumns = `c.id, c.issue_key, c.artifact_id, c.author, c.body
 		c.ask_id, c.turn, c.resolved, c.resolved_by, c.resolved_at, c.edited_at, c.suggestion, c.created_at, c.replies_to_block,
 		c.answers, c.deleted_at, c.deleted_by`
 
-// AskReplyChains hydrates every Inbox card's thread in one walk: the same recursion
-// as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a
-// comment under two asks yields one row per ask. Planned by query_plan_test.go too.
-const AskReplyChains = `
+const askReplyChainsSeed = `
 		with recursive replies as (
 			select c.ask_id as thread_id, ` + CommentThreadColumns + `
 			from comments c
 			where c.ask_id = any($1::uuid[])
 			union
 			select r.thread_id, ` + CommentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
+			from `
+
+const askReplyChainsAnswer = `
 		)
 		select ` + CommentColumns + `, thread_id::text
 		from replies
 		order by thread_id, created_at, id`
+
+// AskReplyChains hydrates every Inbox card's thread in one walk: the same recursion
+// as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a
+// comment under two asks yields one row per ask. Planned by query_plan_test.go too.
+const AskReplyChains = askReplyChainsSeed + `comments c join replies r on c.reply_to = r.id` + askReplyChainsAnswer
+
+// AskReplyChainsAtCut is AskReplyChains for a read at a cut: it finds the replies to each comment by that comment's id.
+// PostgreSQL does not see what the past of a comment costs to read, so it can plan the join of AskReplyChains to read
+// the past of every reply there is.
+const AskReplyChainsAtCut = askReplyChainsSeed +
+	`replies r cross join lateral (select c.* from comments c where c.reply_to = r.id offset 0) c` + askReplyChainsAnswer
 
 // ProjectAsks is the SQL array of the ids (text[]) of the asks that the project named by the SQL expression project
 // owns, or of every ask that the reader may see where project is empty: the asks whose state at a cut decides whether
@@ -47,8 +57,13 @@ func ProjectAsks(project string) string {
 // OpenAsks is the SQL array of the ids (uuid[]) of the asks that are open.
 const OpenAsks = `array(select a.id from asks a where a.state = 'open')`
 
-// AskThreadComments is the SQL array of the ids (text[]) of the comments that AskReplyChains and LastReplyJoin read of
-// the asks whose ids the SQL array asks (uuid[]) holds, for asof.ListComments.
+// AskReplies is the SQL array of the ids (text[]) of the comments that LastReplyJoin reads of the asks whose ids the SQL
+// array asks (uuid[]) holds, for asof.ListComments.
+func AskReplies(asks string) string {
+	return `array(select c.id::text from public.comments c where c.ask_id = any(` + asks + `))`
+}
+
+// AskThreadComments is AskReplies with the replies to those comments, which AskReplyChains reads.
 func AskThreadComments(asks string) string {
 	return `array(with recursive threaded as (
 			select c.id from public.comments c where c.ask_id = any(` + asks + `)

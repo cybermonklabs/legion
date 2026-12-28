@@ -179,9 +179,28 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 	args = append(args, refs.VisibilityArg(caller))
 	scopeColumn := askReaderScopeColumn(len(args))
 	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
-	items := ``
+	subjects := `subjects as (
+			select distinct i.key
+			from asks a
+			join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			where ` + listed + `
+		), `
+	items, priorities, priorityJoin := ``, refs.IssuePriorityTerms, refs.IssuePriorityJoin
 	if atCut {
-		items = asof.ListAsks(inboxsql.ProjectAsks("$1")) + asof.ListComments(inboxsql.AskThreadComments(inboxsql.OpenAsks))
+		const listedIDs = `array(select l.id from listed_asks l)`
+		subjects = `listed_asks as materialized (
+			select a.id, i.key
+			from asks a
+			left join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			where ` + listed + `
+		), subjects as (
+			select distinct l.key from listed_asks l where l.key is not null
+		), `
+		listed = `a.id = any(` + listedIDs + `)`
+		items = asof.ListAsks(inboxsql.ProjectAsks("$1")) + asof.ListComments(inboxsql.AskReplies(listedIDs))
+		priorities, priorityJoin = priorities+refs.IssuePriorityLookupTerm, refs.IssuePriorityLookup
 	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -194,18 +213,12 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 	}
 	args[3] = access.VisibilityArgument(viewer)
 	rows, err := tx.Query(ctx, priorityStatement(ctx, `
-		with recursive ask_visibility as materialized (select $4::jsonb as arg), subjects as (
-			select distinct i.key
-			from asks a
-			join issues i on i.key = a.issue_key
-			left join artifacts ar on ar.id = a.artifact_id
-			where `+listed+`
-		), `+refs.IssuePriorityTerms+`
+		with recursive ask_visibility as materialized (select $4::jsonb as arg), `+subjects+priorities+`
 		select `+inboxsql.AskReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`, `+scopeColumn+`
 		`+inboxsql.AskReadFrom+items+`
-		`+refs.IssuePriorityJoin+snoozeJoin+`
+		`+priorityJoin+snoozeJoin+`
 		where `+listed+`
 		  and ($2 = ''
 		       or ($2 = 'unassigned' and `+inboxsql.AskedOfPersonExpression+` is null)

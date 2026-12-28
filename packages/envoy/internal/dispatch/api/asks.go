@@ -833,8 +833,15 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	}
 	clock, args := `statement_timestamp()`, []any{author, since, project}
 	cut, atCut := asof.CutFrom(r.Context())
+	items, priorities, priorityJoin := ``, refs.IssuePriorityTerms, refs.IssuePriorityJoin
 	if atCut {
 		clock, args = `$4::timestamptz`, append(args, cut.Time())
+		scoped := inboxsql.ProjectAsks("$3")
+		if project == "" {
+			scoped = `array(select found.id::text from public.dispatch_session_ask_keys(array[$1::text]) found)`
+		}
+		items = asof.ListAsks(scoped) + asof.ListComments(inboxsql.AskReplies(`array(select a.id from mine a where a.state = 'open')`))
+		priorities, priorityJoin = priorities+refs.IssuePriorityLookupTerm, refs.IssuePriorityLookup
 	}
 	ctx := r.Context()
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -868,7 +875,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 			-- whole answer.
 			select distinct a.issue_key as key from mine a
 			where `+inboxsql.AskOpenOf("a")+` and a.issue_key is not null
-		), `+refs.IssuePriorityTerms+`, active as (
+		), `+priorities+`, active as (
 			select
 				a.id::text,
 				`+inboxsql.AskItemRefExpression+` as ref,
@@ -897,8 +904,8 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 				) end as last_reply,
 				`+inboxsql.WaitingOnExpression+` as waiting_on,
 				`+inboxsql.AskedOfPersonExpression+` as waiting_on_person
-			from mine a`+inboxsql.AskedOfPersonJoins+`
-			`+refs.IssuePriorityJoin+inboxsql.LastReplyJoin+`
+			from mine a`+inboxsql.AskedOfPersonJoins+items+`
+			`+priorityJoin+inboxsql.LastReplyJoin+`
 			where `+inboxsql.AskOpenOf("a")+` and (i.key is null or i.closed_at is null)
 		)
 		select

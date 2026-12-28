@@ -86,10 +86,12 @@ var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 
 const commentsOfAsk = `array(select c.id::text from public.comments c where c.ask_id = a.id)`
 
-func askStateAtCut(cut string) string {
-	return `jsonb_build_array(
-			max(ev.id) filter (where ev.created_at <= ` + cut + `),
-			max(ev.id) filter (where ev.type = 'ask.handed_back' and ev.created_at <= ` + cut + `))`
+func askEventsThrough(ids, cut string) string {
+	return askEvents(ids) + ` and e.created_at <= ` + cut
+}
+
+func askStateOf(string) string {
+	return `jsonb_build_array(max(ev.id), max(ev.id) filter (where ev.type = 'ask.handed_back'))`
 }
 
 func asksShadow(cut string) string {

@@ -238,14 +238,18 @@ func scanAskReach(row pgx.Row) (string, askReach, error) {
 	return askID, reach, nil
 }
 
-var inboxAskReplyChainsQuery = inboxsql.AskReplyChains + asof.ListComments(inboxsql.AskThreadComments(`$1::uuid[]`))
+var inboxAskReplyChainsAtCutQuery = inboxsql.AskReplyChainsAtCut + asof.ListComments(inboxsql.AskThreadComments(`$1::uuid[]`))
 
 func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, who model.Actor, askIDs []string) (map[string][]model.Comment, error) {
 	replies := make(map[string][]model.Comment, len(askIDs))
 	for _, askID := range askIDs {
 		replies[askID] = []model.Comment{}
 	}
-	rows, err := q.Query(ctx, inboxAskReplyChainsQuery, askIDs)
+	query := inboxsql.AskReplyChains
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		query = inboxAskReplyChainsAtCutQuery
+	}
+	rows, err := q.Query(ctx, query, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load inbox ask replies: %w", err)
 	}

@@ -134,12 +134,12 @@ func TestAPastReadCallsTheEventFunctionsAsOftenForManyItemsAsForFew(t *testing.T
 				from generate_series($1::int, $2::int) n, unnest(array['own', 'first']) place`,
 			`insert into comments (id, issue_key, ask_id, reply_to, author, body, created_at)
 				select md5(reply || a.id::text)::uuid, a.issue_key, case reply when 1 then a.id end, case reply when 2 then md5(1 || a.id::text)::uuid end,
-					'{"kind":"session","id":"replier"}', 'Reply ' || reply, '2026-10-04'
+					'{"kind":"session","id":"replier"}', 'Reply ' || reply, '2026-11-20'
 				from asks a, generate_series(1, 2) reply
 				where substring(a.question from '[0-9]+')::int between $1::int and $2::int
 				order by reply`,
 			`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, reply_id, created_at)
-				select md5(1 || a.id::text)::uuid, 'session:asker', 1, 'btw', 'asker', 'envelope', 'sent', md5(2 || a.id::text)::uuid, '2026-10-04'
+				select md5(1 || a.id::text)::uuid, 'session:asker', 1, 'btw', 'asker', 'envelope', 'sent', md5(2 || a.id::text)::uuid, '2026-11-20'
 				from asks a where substring(a.question from '[0-9]+')::int between $1::int and $2::int`,
 			`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 				select written.issue_key, 100 * $2::int + row_number() over (partition by written.issue_key order by written.at, written.id), written.type, written.author,
@@ -164,9 +164,13 @@ func TestAPastReadCallsTheEventFunctionsAsOftenForManyItemsAsForFew(t *testing.T
 	}
 	const cut = "as_of=2026-12-20T00:00:00Z"
 	const issuesList = "/api/v1/issues?" + cut
+	const beforeTheReplies = "as_of=2026-11-18T00:00:00Z"
 	reads := []struct{ target, item string }{
 		{"/api/v1/inbox?" + cut, "Question %d of own"},
 		{"/api/v2/me/inbox?" + cut, "Question %d of own"},
+		{"/api/v1/inbox?" + beforeTheReplies, "Question %d of own"},
+		{"/api/v2/me/inbox?" + beforeTheReplies, "Question %d of own"},
+		{"/api/v1/asks/open?project=KEYS&" + cut, "Question %d of own"},
 		{issuesList, "Issue %d"},
 	}
 	work := func(target, item string) (calls, listRows map[string]int, eventsByID int) {
@@ -178,7 +182,8 @@ func TestAPastReadCallsTheEventFunctionsAsOftenForManyItemsAsForFew(t *testing.T
 		}
 		calls, listRows = map[string]int{}, map[string]int{}
 		for _, statement := range statements.take() {
-			for _, node := range explaintest.Nodes(t, explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, statement.SQL, requestSettings, statement.Args...)) {
+			nodes := explaintest.Nodes(t, explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, statement.SQL, requestSettings, statement.Args...))
+			for _, node := range nodes {
 				if strings.HasSuffix(node.FunctionName, "_event_keys") {
 					calls[node.FunctionName] += int(node.Loops)
 				}
@@ -186,7 +191,11 @@ func TestAPastReadCallsTheEventFunctionsAsOftenForManyItemsAsForFew(t *testing.T
 					eventsByID += int(node.Loops * node.Rows)
 				}
 				if node.CTE != "" {
-					listRows[node.CTE] += int(node.Loops * (node.Rows + node.RowsRemovedByFilter))
+					rows := node.Loops * (node.Rows + node.RowsRemovedByFilter)
+					if node.Parent >= 0 && nodes[node.Parent].Type == "Aggregate" {
+						rows = max(rows, nodes[node.Parent].Loops*nodes[node.Parent].Rows)
+					}
+					listRows[node.CTE] += int(rows)
 				}
 			}
 		}

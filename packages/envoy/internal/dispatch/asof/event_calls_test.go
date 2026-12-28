@@ -147,6 +147,32 @@ var listedReads = []string{
 	`select to_jsonb(c)::text from comments c` + asof.ListComments(`array(select k.id::text from public.comments k)`),
 }
 
+func TestAReadThatListsItsAsksGroupsNoEventAfterTheCut(t *testing.T) {
+	t.Parallel()
+	w := openIndexedReads(t)
+	const asks = 400
+	grouped := func(at string) int {
+		t.Helper()
+		bound, err := asof.Bind(listedReads[0], mustCut(t, at))
+		if err != nil {
+			t.Fatalf("Bind(%q): %v", listedReads[0], err)
+		}
+		rows := 0.0
+		for _, node := range explaintest.Nodes(t, explainAsRequest(t, w, "analyze, timing off, format json", bound)) {
+			if node.Type == "Append" {
+				rows = max(rows, node.Loops*node.Rows)
+			}
+		}
+		return int(rows)
+	}
+	if rows := grouped("2026-11-01T00:00:00Z"); rows != asks {
+		t.Errorf("a read of %d asks from before their first event groups %d rows, want the %d ids alone", asks, rows, asks)
+	}
+	if rows := grouped("2026-11-10T00:00:00Z"); rows < 2*asks {
+		t.Errorf("control: a read of %d asks from after their events groups %d rows, want an event of each beside its id", asks, rows)
+	}
+}
+
 // Holds from PostgreSQL 18.7 on. An older server also searches an index past a policy with a value that a leaky
 // function takes from an outer row, so there this test passes whatever form the shadows have.
 func TestAReadThatListsItsItemsReadsTheirEventsByID(t *testing.T) {
