@@ -107,7 +107,7 @@ func afterRead(raw []byte, s standing) (verdict, error) {
 		}
 	case s.held && a.HolderEpoch == s.epoch && !h.HandedBack:
 	case s.wanted && !s.forbidden:
-		return verdict{do: claimSoftly}, nil
+		return verdict{do: claimSoftly, epoch: a.HolderEpoch}, nil
 	case !h.HandedBack:
 		return verdict{do: giveUp, epoch: a.HolderEpoch}, nil
 	}

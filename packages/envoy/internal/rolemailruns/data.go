@@ -8,9 +8,12 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type seconds float64
@@ -33,6 +36,7 @@ type Runs struct {
 		LiveFor        seconds            `json:"live_for"`
 		RestartAfter   seconds            `json:"restart_after"`
 		ReconnectAfter seconds            `json:"reconnect_after"`
+		Refusal        string             `json:"refusal"`
 	} `json:"world"`
 	Scripts []Script `json:"scripts"`
 	Faults  []Fault  `json:"faults"`
@@ -108,11 +112,19 @@ func (r Run) String() string {
 }
 
 var (
-	faultNames = []string{
-		"request_lost", "request_late", "request_twice", "answer_lost", "answer_late", "answer_unreadable", "answer_unavailable",
-		"answer_refused", "connection_breaks", "host_lets_go", "host_hands_back", "page_misses_one", "push_lost",
-		"crash_before_record", "crash_after_record", "host_fails", "host_not_given",
+	serviceCalls = []string{
+		native.RoleCallVerbClaim, native.RoleCallVerbRead, native.RoleCallVerbCatchup, native.RoleCallVerbReceipt,
+		native.RoleCallVerbRefuse, native.RoleCallVerbRelease,
 	}
+	everyCall  = append([]string{"heartbeat", "end"}, serviceCalls...)
+	faultCalls = map[string][]string{
+		"request_lost": everyCall, "request_late": everyCall, "request_twice": everyCall,
+		"answer_lost": everyCall, "answer_late": everyCall, "answer_unreadable": everyCall, "answer_unavailable": everyCall,
+		"connection_breaks": everyCall, "answer_refused": {"heartbeat", "end"},
+		"host_lets_go": serviceCalls, "host_hands_back": serviceCalls, "page_misses_one": {native.RoleCallVerbCatchup}, "push_lost": {"push"},
+		"crash_before_record": {"host"}, "crash_after_record": {"host"}, "host_fails": {"host"}, "host_not_given": {"host"},
+	}
+	callName  = regexp.MustCompile(`^((claim|read|catchup|receipt|refuse|release|host|push) [ab]|heartbeat|end) [1-9][0-9]*$`)
 	stepNames = []string{
 		"start", "store", "gap", "lose_leases", "take", "let_go", "host_claim", "host_release", "host_hand_back", "rights",
 		"break", "new_session", "stop", "take_own", "end_own", "open", "crash",
@@ -127,8 +139,8 @@ func Read(raw []byte) (Runs, error) {
 		return runs, err
 	}
 	for _, f := range runs.Faults {
-		if !slices.Contains(faultNames, f.Name) {
-			return runs, fmt.Errorf("no fault is named %q", f.Name)
+		if i := slices.IndexFunc(f.On, func(kind string) bool { return !slices.Contains(faultCalls[f.Name], kind) }); i >= 0 || len(f.On) == 0 {
+			return runs, fmt.Errorf("the fault %q on %q is none that a run can bring about", f.Name, f.On)
 		}
 	}
 	for _, s := range runs.Scripts {
@@ -136,8 +148,8 @@ func Read(raw []byte) (Runs, error) {
 			return runs, fmt.Errorf("script %q hits %d calls, and a mixed run needs %d", s.Name, len(s.Hit), runs.Mixed.Faults)
 		}
 		for _, call := range s.Hit {
-			if len(runs.faultsAt(call)) == 0 {
-				return runs, fmt.Errorf("script %q hits %q, which no fault is for", s.Name, call)
+			if !callName.MatchString(call) || len(runs.faultsAt(call)) == 0 {
+				return runs, fmt.Errorf("script %q hits %q, which is no call or has no fault", s.Name, call)
 			}
 		}
 		for _, step := range s.Steps {
@@ -155,7 +167,6 @@ func Read(raw []byte) (Runs, error) {
 	return runs, nil
 }
 
-// kindOf is a call without its number.
 func kindOf(call string) string { return call[:strings.LastIndex(call, " ")] }
 
 func (r Runs) faultsAt(call string) []Fault {
@@ -193,7 +204,6 @@ func (r Runs) singles(base func(Script) Outcome, calls func(Script, []Went) []st
 		went := base(s).Calls
 		for _, call := range calls(s, went) {
 			for _, f := range r.faultsAt(call) {
-				// A call that did not go out keeps its runs, so that they fail.
 				from := slices.IndexFunc(went, func(c Went) bool { return c.Call == call })
 				if from < 0 || slices.ContainsFunc(went[from:], func(c Went) bool { return kindOf(c.Call) == kindOf(call) && c.Can[f.Name] }) {
 					out = append(out, Run{Script: s, Faults: []At{{call, f}}})

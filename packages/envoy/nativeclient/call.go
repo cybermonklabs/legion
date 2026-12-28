@@ -3,6 +3,7 @@ package nativeclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"time"
 
@@ -24,12 +25,13 @@ type call struct {
 	verb  string
 	key   string
 	why   purpose
+	wish  int
 	body  func() ([]byte, error)
 	read  func(raw []byte) (verdict, error)
 	react func(verdict)
 
 	since  time.Time
-	sent   bool
+	went   time.Time
 	paused bool
 	stale  bool
 	blind  bool
@@ -54,6 +56,12 @@ func (c *call) again(now time.Time) {
 }
 
 func (h *holder) due(c *call) time.Time {
+	if h.needless(c) {
+		if c.open == 0 {
+			return time.Time{}
+		}
+		return c.went.Add(h.s.times.Repeat)
+	}
 	if p := h.pauses[c.key]; p.until.After(c.at) {
 		return p.until
 	}
@@ -73,10 +81,6 @@ func (h *holder) pause(c *call, until, now time.Time) {
 }
 
 func (h *holder) send(c *call, now time.Time) {
-	if c.open == 0 && h.needless(c) {
-		h.forget(c)
-		return
-	}
 	if h.due(c).After(now) {
 		return
 	}
@@ -89,7 +93,7 @@ func (h *holder) send(c *call, now time.Time) {
 	case h.needless(c):
 		h.forget(c)
 		return
-	case c.blind && c.sent:
+	case c.blind && !c.went.IsZero():
 		h.forget(c)
 		h.askBlindly()
 		return
@@ -97,9 +101,9 @@ func (h *holder) send(c *call, now time.Time) {
 	if c.since.IsZero() {
 		c.since = now
 	}
-	c.sent = true
+	c.went = now
 	if c == h.reading {
-		h.pushedNow = false
+		h.pushedNow, h.mailSince = false, c.since
 	}
 	c.tries++
 	wait := h.s.spread(doubled(h.s.times.Repeat, c.tries-1, h.s.times.RepeatMost))
@@ -119,6 +123,9 @@ func (h *holder) send(c *call, now time.Time) {
 		}
 	}
 	pending, err := h.link.call(c.verb, body)
+	if errors.Is(err, errOver) {
+		return
+	}
 	if err != nil {
 		h.log().Warn("a role call cannot be sent", "call", c.verb, "error", err)
 		return
@@ -135,19 +142,17 @@ func (h *holder) send(c *call, now time.Time) {
 }
 
 func (h *holder) needless(c *call) bool {
-	switch {
-	case c.verb == native.RoleCallVerbCatchup:
+	switch c.verb {
+	case native.RoleCallVerbCatchup:
 		return c.stale
-	case c.verb == native.RoleCallVerbClaim:
-		return !h.wanted || h.forbidden || h.ending || h.asksAnew(c)
-	case c.verb == native.RoleCallVerbRead:
-		return (c.why == beforeForce) != h.force || c.why == afterLoss && h.lossBy.IsZero()
+	case native.RoleCallVerbClaim:
+		return !h.wanted || h.forbidden || h.ending || c.wish != h.wish
+	case native.RoleCallVerbRead:
+		return h.releasing != 0 || (c.why == beforeForce) != h.force || c.why == afterLoss && h.lossBy.IsZero()
+	case native.RoleCallVerbRelease:
+		return h.releasing == 0
 	}
 	return false
-}
-
-func (h *holder) asksAnew(c *call) bool {
-	return c.verb == native.RoleCallVerbClaim && c.why == beforeForce && h.force && !h.seenRead
 }
 
 func (h *holder) forget(c *call) {
@@ -196,6 +201,14 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	c.stop()
 	delete(h.pauses, c.key)
 	h.movedAt = now
+	switch c.verb {
+	case native.RoleCallVerbRead:
+		h.looked = c.went
+	case native.RoleCallVerbClaim:
+		h.renewed = c.went
+	case native.RoleCallVerbCatchup:
+		h.mailSince = time.Time{}
+	}
 	c.react(v)
 }
 
@@ -216,10 +229,15 @@ func (h *holder) decided(c *call, v verdict) {
 	if c.verb == native.RoleCallVerbClaim {
 		h.leaseGone = false
 	}
-	if h.force && (c.why != beforeForce || h.asksAnew(c)) && v.do != hold && v.do != forbid {
+	older := c.verb == native.RoleCallVerbClaim && c.wish != h.wish || h.force && c.why != beforeForce
+	switch {
+	case v.do == hold, v.do == forbid, v.do == giveUp:
+	case older:
 		return
-	}
-	if c.verb == native.RoleCallVerbClaim && v.do == lose {
+	case v.do == claimSoftly && v.epoch != 0 && v.epoch <= h.dead && !h.lossBy.IsZero():
+		h.askLoss = c.why != afterLoss
+		return
+	case v.do == lose && c.verb == native.RoleCallVerbClaim:
 		h.asked = false
 	}
 	h.react(v)
@@ -241,7 +259,7 @@ func (h *holder) newClaim(why purpose) *call {
 		seen = nil
 	}
 	c := &call{
-		verb: native.RoleCallVerbClaim, key: native.RoleCallVerbClaim, why: why, blind: why == beforeForce && seen == nil,
+		verb: native.RoleCallVerbClaim, key: native.RoleCallVerbClaim, why: why, wish: h.wish, blind: why == beforeForce && seen == nil,
 		body: func() ([]byte, error) {
 			return native.EncodeRoleClaimRequest(native.RoleClaimRequest{
 				Role: h.role.Name, Project: h.role.Project, ClientInstanceID: h.s.cfg.ClientInstanceID,
@@ -322,7 +340,7 @@ func (h *holder) newRead(now time.Time) *call {
 	clear(h.doneSince)
 	var page native.RoleCatchupAnswer
 	c := &call{
-		verb: native.RoleCallVerbCatchup, key: native.RoleCallVerbCatchup,
+		verb: native.RoleCallVerbCatchup, key: native.RoleCallVerbCatchup, since: h.mailSince,
 		body: func() ([]byte, error) {
 			return native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: h.named(), After: after})
 		},

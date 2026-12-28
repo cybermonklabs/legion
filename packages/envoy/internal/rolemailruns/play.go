@@ -98,6 +98,7 @@ func (w *world) step(s Step) {
 				w.of[l].wanted = true
 			}
 		}
+		w.comes(s.Do)
 		w.mu.Unlock()
 		w.start("")
 		return
@@ -105,6 +106,7 @@ func (w *world) step(s Step) {
 	if s.Do == "new_session" {
 		w.mu.Lock()
 		previous, running := w.session(), w.out != nil
+		w.comes(s.Do)
 		w.mu.Unlock()
 		if running {
 			w.start(previous)
@@ -190,12 +192,10 @@ func (w *world) step(s Step) {
 		w.givesUp(l, false)
 		after = func() { client.Release(w.Named(l)) }
 	case "host_hand_back":
-		w.of[l].asks++
-		w.of[l].barred = false
 		w.givesUp(l, true)
 		after = func() { client.HandBack(w.Named(l)) }
 	case "stop":
-		w.stopping, w.stoppedOn = true, -1
+		w.stopping, w.stoppedOn, w.stoppedAt = true, -1, now
 		if w.up && w.beaten {
 			w.stoppedOn = w.conn
 		}

@@ -1,9 +1,11 @@
 package nativeclient_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -535,6 +537,41 @@ func TestCase_A6(t *testing.T) {
 	})
 }
 
+func TestCase_A7_TheOlderClaimComesAfterTenMinutes(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.treat = func(q request, _ int) *treatment {
+			if q.Verb == native.RoleCallVerbClaim && q.Authority == "full" {
+				return &treatment{delay: 10*time.Minute + time.Second}
+			}
+			return nil
+		}
+		r.svc.pushEachMinute(t.Context(), reviewer)
+		r.start(t)
+		after(time.Second)
+		changed := time.Now()
+		r.SetRights(rights("other"))
+		after(9*time.Minute + 40*time.Second)
+		pushReconnect(r)
+		after(time.Until(changed.Add(11 * time.Minute)))
+		if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.authority != "full" {
+			t.Fatalf("the claim of the old rights did not come last: %+v", l)
+		}
+		r.svc.store(reviewer, "one")
+		after(2 * time.Minute)
+		wantTexts(t, r, reviewer, "one")
+		if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.authority != "other" {
+			t.Errorf("the lease is %+v, want it under the present rights", l)
+		}
+		wantHeard(t, r, reviewer, nativeclient.WordHeld)
+		after(10 * time.Minute)
+		if last := slices.DeleteFunc(r.svc.sent(native.RoleCallVerbClaim, reviewer), func(q request) bool { return q.At.Sub(changed) < rightsLate }); len(last) != 1 {
+			t.Errorf("%d claims went out after the twelve minutes, want one: %+v", len(last), last)
+		}
+	})
+}
+
 func TestCase_A7(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -741,6 +778,148 @@ func TestAClaimBeyondTheRightsIsAnsweredWithoutACall(t *testing.T) {
 				r.SetRights(rights("full"))
 				after(time.Minute)
 				wantHeld(t, r, planner, r.svc.leaseOf(planner).epoch)
+			})
+		})
+	}
+}
+
+func TestCase_A7_AnOutageCoversTheEndOfTheSoftClaims(t *testing.T) {
+	t.Parallel()
+	for _, waits := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the claim after it is answered unavailable %t", waits), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				var back time.Time
+				r.svc.treat = func(q request, _ int) *treatment {
+					switch {
+					case q.Verb != native.RoleCallVerbClaim:
+					case q.Authority == "full":
+						return &treatment{delay: 10*time.Minute + time.Second}
+					case waits && !back.IsZero() && q.At.Sub(back) < 30*time.Second:
+						return &treatment{answer: unavailable(q.Verb, time.Minute)}
+					}
+					return nil
+				}
+				r.svc.pushEachMinute(t.Context(), reviewer)
+				r.start(t)
+				after(time.Second)
+				changed := time.Now()
+				r.SetRights(rights("other"))
+				after(9*time.Minute + 40*time.Second)
+				r.svc.lose(errors.New("the server is not there"))
+				after(time.Until(changed.Add(12*time.Minute + 30*time.Second)))
+				r.svc.with(func() { r.svc.refuse, back = nil, time.Now() })
+				r.svc.store(reviewer, "one")
+				after(2 * time.Minute)
+				wantTexts(t, r, reviewer, "one")
+				if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.authority != "other" {
+					t.Errorf("the lease is %+v, want it under the present rights", l)
+				}
+			})
+		})
+	}
+}
+
+func TestCase_A10(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const takes = 2 * time.Second
+		r := newRig(t, reviewer)
+		var dialled []string
+		r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+			r.svc.with(func() { dialled = append(dialled, rights.Authority) })
+			time.Sleep(takes)
+			return r.svc.dial(ctx, rights, events)
+		}
+		begun := time.Now()
+		r.start(t)
+		after(time.Second)
+		r.SetRights(rights("other"))
+		after(time.Minute)
+		r.svc.with(func() {
+			if !slices.Equal(dialled, []string{"full", "other"}) {
+				t.Errorf("the session dialled under %q, want the old rights once and then the new ones", dialled)
+			}
+			for _, q := range r.svc.requests {
+				if q.At.Sub(begun) < 2*takes || q.Verb != native.HeartbeatVerb && q.Authority != "other" {
+					t.Errorf("a %s went out %s after the start under the rights %q, want none before the second connection", q.Verb, q.At.Sub(begun), q.Authority)
+				}
+			}
+		})
+		wantHeard(t, r, reviewer, nativeclient.WordHeld)
+	})
+}
+
+func TestCase_A11(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.start(t)
+		after(10 * time.Second)
+		back := time.Now()
+		pushReconnect(r)
+		after(5 * time.Minute)
+		beats := r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})
+		last := beats[len(beats)-1]
+		if n := len(beats); n < 5 || last.beat.Presence == nil || time.Since(last.At) > 90*time.Second {
+			t.Errorf("%d heartbeats went out, the last one %s ago, want one every 90 seconds over the new connection too", n, time.Since(last.At))
+		}
+		if claims := r.svc.sent(native.RoleCallVerbClaim, reviewer); len(claims) != 2 || claims[1].At.Before(back) || claims[1].Authority != "full" {
+			t.Errorf("the claims are %+v, want one more under the rights that the session still has", claims)
+		}
+		r.SetRights(rights("other"))
+		after(time.Second)
+		if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.authority != "other" {
+			t.Errorf("the lease is %+v, want it under the new rights", l)
+		}
+		wantHeard(t, r, reviewer, nativeclient.WordHeld)
+	})
+}
+
+func TestNothingGoesOutUnderReplacedRights(t *testing.T) {
+	t.Parallel()
+	for _, whileCallsGo := range []bool{false, true} {
+		t.Run(fmt.Sprintf("they are replaced while calls go out %t", whileCallsGo), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer, tester, planner)
+				var session atomic.Pointer[nativeclient.Session]
+				var replaced atomic.Bool
+				var sent, late, made atomic.Int64
+				replace := func() {
+					session.Load().SetRights(rights("other"))
+					replaced.Store(true)
+				}
+				r.config.Dial = func(ctx context.Context, under nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+					time.Sleep(time.Second)
+					c, err := r.svc.dial(ctx, under, events)
+					return statusConnection{c, func() {
+						switch {
+						case under.Authority != "full":
+						case replaced.Load():
+							late.Add(1)
+						case whileCallsGo && sent.Add(1) == 2:
+							replace()
+						}
+					}}, err
+				}
+				presence := r.config.Presence
+				r.config.Presence = func() native.Presence {
+					if made.Add(1) == 2 && !whileCallsGo {
+						replace()
+					}
+					return presence()
+				}
+				r.start(t)
+				session.Store(r.Session)
+				after(3 * time.Minute)
+				if !replaced.Load() || late.Load() != 0 {
+					t.Errorf("%d requests went out over the connection under the old rights after they were replaced (%t), want none", late.Load(), replaced.Load())
+				}
+				for _, role := range []nativeclient.Role{reviewer, tester, planner} {
+					if l := r.svc.leaseOf(role); !tenureMine(l) || l.authority != "other" {
+						t.Errorf("the lease of %s is %+v, want it under the new rights", role, l)
+					}
+				}
 			})
 		})
 	}

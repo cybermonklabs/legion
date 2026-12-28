@@ -427,7 +427,7 @@ func TestWireNoClaimWaitsForTheHeartbeatsAnswer(t *testing.T) {
 		}
 		return nil
 	}
-	w.config.Times.HeartbeatMost = time.Hour
+	w.config.Times.HeartbeatAnswer = time.Hour
 	w.serve(t)
 	w.start(t)
 	w.awaitHeld(t, w.under[0].Authority)

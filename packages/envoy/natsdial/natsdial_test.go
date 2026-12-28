@@ -12,17 +12,14 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -30,398 +27,244 @@ import (
 	"github.com/sjawhar/envoy/natsdial"
 )
 
-var start = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+const (
+	bound     = time.Hour
+	firstStep = 20 * time.Minute
+)
 
-const bound = time.Hour
-
-var refused = &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
-
-type answer struct {
-	conn *nats.Conn
-	err  error
+type network struct {
+	lookUp func(ctx context.Context, host string) ([]string, error)
+	reach  func(ctx context.Context, address string) (net.Conn, error)
 }
 
-func connect(ctx context.Context, servers []string, opts natsdial.Options) <-chan answer {
-	answers := make(chan answer, 1)
+func (n network) LookupHost(ctx context.Context, host string) ([]string, error) {
+	return n.lookUp(ctx, host)
+}
+
+func (n network) DialContext(ctx context.Context, _, address string) (net.Conn, error) {
+	return n.reach(ctx, address)
+}
+
+type outcome struct {
+	conn  *nats.Conn
+	err   error
+	after time.Duration
+}
+
+func connect(t *testing.T, ctx context.Context, servers []string, n network, options ...nats.Option) outcome {
+	t.Helper()
+	ended := make(chan outcome, 1)
+	begun := time.Now()
 	go func() {
-		conn, err := natsdial.Connect(ctx, servers, bound, opts)
-		answers <- answer{conn: conn, err: err}
+		conn, err := natsdial.Connect(ctx, servers, natsdial.Options{Resolver: n, Dialer: n, NATS: append(options, nats.DontRandomize())})
+		ended <- outcome{conn, err, time.Since(begun)}
 	}()
-	return answers
+	select {
+	case got := <-ended:
+		if got.conn != nil {
+			t.Cleanup(got.conn.Close)
+		}
+		return got
+	case <-time.After(2 * bound):
+		t.Fatalf("the dial still runs %s after its start", 2*bound)
+		return outcome{}
+	}
 }
 
-func failed(t *testing.T, what string, answers <-chan answer) error {
+func wantFailure(t *testing.T, got outcome, after time.Duration, servers int, cause error) {
 	t.Helper()
-	got := testwait.Receive(t, what, answers)
 	if got.err == nil {
-		got.conn.Close()
-		t.Fatalf("%s: Connect connected, want it to fail", what)
+		t.Fatal("Connect connected, want it to fail")
 	}
-	return got.err
-}
-
-func connected(t *testing.T, what string, answers <-chan answer) *nats.Conn {
-	t.Helper()
-	got := testwait.Receive(t, what, answers)
-	if got.err != nil {
-		t.Fatalf("%s: %v", what, got.err)
+	if got.after != after {
+		t.Errorf("Connect failed after %s, want %s", got.after, after)
 	}
-	t.Cleanup(got.conn.Close)
-	return got.conn
-}
-
-func wantFailure(t *testing.T, err error, servers int, cause error) {
-	t.Helper()
-	if !errors.Is(err, cause) {
-		t.Errorf("Connect's error is %v, want %v beneath it", err, cause)
+	if !errors.Is(got.err, cause) {
+		t.Errorf("Connect's error is %v, want %v beneath it", got.err, cause)
 	}
 	at := "the server"
 	if servers > 1 {
 		at = fmt.Sprintf("the %d servers", servers)
 	}
-	for _, part := range []string{"NATS", at} {
-		if !strings.Contains(err.Error(), part) {
-			t.Errorf("Connect's error %q does not name %q", err, part)
-		}
-	}
-	class := natsconn.ConnectionClass(cause)
-	if errors.Is(cause, natsdial.ErrBound) {
-		class = natsdial.ErrBound.Error()
-	}
-	if !strings.HasSuffix(strings.ToLower(err.Error()), strings.ToLower(": "+class)) {
-		t.Errorf("Connect's error %q does not end with its class, %q", err, class)
+	if want := "could not connect to NATS at " + at + ": " + natsconn.ConnectionClass(cause); !strings.EqualFold(got.err.Error(), want) {
+		t.Errorf("Connect's error reads %q, want %q", got.err, want)
 	}
 }
 
-type dialCall struct {
-	ctx     context.Context
-	address string
-	answer  chan dialAnswer
-}
-
-type dialAnswer struct {
-	conn net.Conn
-	err  error
-}
-
-type heldDialer struct {
-	calls     chan dialCall
-	ignoreEnd bool
-}
-
-func newHeldDialer(ignoreEnd bool) *heldDialer {
-	return &heldDialer{calls: make(chan dialCall, 16), ignoreEnd: ignoreEnd}
-}
-
-func (d *heldDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	call := dialCall{ctx: ctx, address: address, answer: make(chan dialAnswer, 1)}
-	d.calls <- call
-	if d.ignoreEnd {
-		got := <-call.answer
-		return got.conn, got.err
-	}
+func hang(t *testing.T, ctx context.Context) error {
 	select {
-	case got := <-call.answer:
-		return got.conn, got.err
 	case <-ctx.Done():
-		return nil, &net.OpError{Op: "dial", Net: network, Err: ctx.Err()}
+	case <-t.Context().Done():
 	}
+	return context.Canceled
 }
 
-type addresses []string
-
-func (a addresses) LookupHost(context.Context, string) ([]string, error) { return a, nil }
-
-type lookupCall struct {
-	ctx    context.Context
-	host   string
-	answer chan error
-}
-
-type heldResolver struct {
-	calls chan lookupCall
-}
-
-func newHeldResolver() heldResolver { return heldResolver{calls: make(chan lookupCall, 16)} }
-
-func (r heldResolver) LookupHost(ctx context.Context, host string) ([]string, error) {
-	call := lookupCall{ctx: ctx, host: host, answer: make(chan error, 1)}
-	r.calls <- call
+func wait(t *testing.T, d time.Duration) {
 	select {
-	case err := <-call.answer:
-		return nil, err
-	case <-ctx.Done():
-		return nil, &net.DNSError{Err: ctx.Err().Error(), Name: host}
+	case <-time.After(d):
+	case <-t.Context().Done():
 	}
-}
-
-type closeRecorder struct {
-	net.Conn
-	once   sync.Once
-	closed chan struct{}
-}
-
-func (c *closeRecorder) Close() error {
-	c.once.Do(func() { close(c.closed) })
-	return c.Conn.Close()
-}
-
-type deadlines struct {
-	mu  sync.Mutex
-	set []string
-}
-
-func (d *deadlines) record(call string, at time.Time) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.set = append(d.set, fmt.Sprintf("%s(%s)", call, at.Format(time.RFC3339Nano)))
-}
-
-func (d *deadlines) list() []string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return slices.Clone(d.set)
-}
-
-type readingDialer struct {
-	reading   chan struct{}
-	deadlines *deadlines
-}
-
-func (d readingDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, network, address)
-	if err != nil {
-		return nil, err
-	}
-	return &readingConn{Conn: conn, reading: d.reading, deadlines: d.deadlines}, nil
-}
-
-type readingConn struct {
-	net.Conn
-	once      sync.Once
-	reading   chan struct{}
-	deadlines *deadlines
-}
-
-func (c *readingConn) Read(p []byte) (int, error) {
-	c.once.Do(func() { close(c.reading) })
-	return c.Conn.Read(p)
-}
-
-func (c *readingConn) SetDeadline(at time.Time) error {
-	c.deadlines.record("SetDeadline", at)
-	return c.Conn.SetDeadline(at)
-}
-
-func (c *readingConn) SetReadDeadline(at time.Time) error {
-	c.deadlines.record("SetReadDeadline", at)
-	return c.Conn.SetReadDeadline(at)
-}
-
-func (c *readingConn) SetWriteDeadline(at time.Time) error {
-	c.deadlines.record("SetWriteDeadline", at)
-	return c.Conn.SetWriteDeadline(at)
-}
-
-type recordingDialer struct {
-	calls     chan *closeRecorder
-	priorOpen chan bool
-	last      *lastDial
-}
-
-type lastDial struct {
-	mu   sync.Mutex
-	conn *closeRecorder
-}
-
-func newRecordingDialer(dials int) recordingDialer {
-	return recordingDialer{calls: make(chan *closeRecorder, dials), priorOpen: make(chan bool, dials), last: &lastDial{}}
-}
-
-func (d recordingDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	d.last.mu.Lock()
-	if previous := d.last.conn; previous != nil {
-		select {
-		case <-previous.closed:
-			d.priorOpen <- false
-		default:
-			d.priorOpen <- true
-		}
-	}
-	d.last.mu.Unlock()
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, network, address)
-	if err != nil {
-		return nil, err
-	}
-	recorded := &closeRecorder{Conn: conn, closed: make(chan struct{})}
-	d.last.mu.Lock()
-	d.last.conn = recorded
-	d.last.mu.Unlock()
-	d.calls <- recorded
-	return recorded, nil
-}
-
-type redirectDialer struct {
-	target    atomic.Pointer[string]
-	reading   chan struct{}
-	deadlines *deadlines
-}
-
-func (d *redirectDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	if target := d.target.Load(); target != nil {
-		return (readingDialer{reading: d.reading, deadlines: d.deadlines}).DialContext(ctx, network, *target)
-	}
-	var dialer net.Dialer
-	return dialer.DialContext(ctx, network, address)
-}
-
-func reconnectEndpoint(t *testing.T, scheme string) string {
-	t.Helper()
-	if scheme == "nats" {
-		_, url := testnats.StartConfig(t, "", nil, true)
-		return url
-	}
-	host, ports, err := testport.LoopbackPorts(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := net.JoinHostPort(host, fmt.Sprint(ports[0]))
-	testnats.StartConfig(t, fmt.Sprintf("websocket { listen: %q, no_tls: true }\n", address), nil, true)
-	return "ws://" + address
 }
 
 const infoLine = `INFO {"server_id":"NATSDIALTEST","server_name":"natsdial-test","version":"2.15.1","proto":1,"headers":true,"max_payload":1048576}` + "\r\n"
 
-func startEarlyCloser(t *testing.T) (string, <-chan struct{}) {
-	t.Helper()
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatalf("listen for the early closer: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	closed := make(chan struct{}, 16)
+func serve(pongs int) net.Conn {
+	near, far := net.Pipe()
 	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
+		defer far.Close()
+		if _, err := io.WriteString(far, infoLine); err != nil {
+			return
+		}
+		for lines := bufio.NewScanner(far); lines.Scan(); {
+			if lines.Text() != "PING" {
+				continue
+			}
+			if pongs == 0 {
 				return
 			}
-			go func() {
-				defer func() {
-					_ = conn.Close()
-					closed <- struct{}{}
-				}()
-				if _, err := io.WriteString(conn, infoLine); err != nil {
-					return
-				}
-				reader := bufio.NewReader(conn)
-				for {
-					line, err := reader.ReadString('\n')
-					if err != nil || line == "PING\r\n" {
-						return
-					}
-				}
-			}()
-		}
-	}()
-	return "nats://" + listener.Addr().String(), closed
-}
-
-type silentServer struct {
-	url      string
-	accepted <-chan net.Conn
-	ended    <-chan error
-}
-
-func startSilentServer(t *testing.T) silentServer {
-	t.Helper()
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatalf("listen for the silent server: %v", err)
-	}
-	accepted := make(chan net.Conn, 16)
-	ended := make(chan error, 16)
-	var mu sync.Mutex
-	var open []net.Conn
-	t.Cleanup(func() {
-		_ = listener.Close()
-		mu.Lock()
-		defer mu.Unlock()
-		for _, conn := range open {
-			_ = conn.Close()
-		}
-	})
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
+			pongs--
+			if _, err := io.WriteString(far, "PONG\r\n"); err != nil {
 				return
 			}
-			mu.Lock()
-			open = append(open, conn)
-			mu.Unlock()
-			accepted <- conn
-			go func() {
-				buf := make([]byte, 512)
-				for {
-					if _, err := conn.Read(buf); err != nil {
-						ended <- err
-						return
-					}
-				}
-			}()
 		}
 	}()
-	return silentServer{url: "nats://" + listener.Addr().String(), accepted: accepted, ended: ended}
+	return near
 }
 
-// The bound on the injected clock alone ends a handshake that never ends, the NATS and the
-// websocket one alike: no deadline nats.go sets during the handshake reaches the socket, so while
-// the clock is held nothing ends the dial, and the clock's move to the bound ends it with ErrBound
-// and closes the socket. A socket that took nats.go's wall-clock deadlines records them.
-func TestDialDeadlineFollowsTheInjectedClockDuringHandshakes(t *testing.T) {
+func TestOneBoundCoversTheLookupEveryAddressAndEveryServer(t *testing.T) {
 	t.Parallel()
-	for _, scheme := range []string{"nats", "ws"} {
-		t.Run(scheme, func(t *testing.T) {
+	type step func(ctx context.Context) error
+	finds := func(context.Context, string) ([]string, error) { return []string{"192.0.2.1", "192.0.2.2"}, nil }
+	handshakes := func(t *testing.T, next step) network {
+		return network{reach: func(context.Context, string) (net.Conn, error) {
+			near, far := net.Pipe()
+			open, closed := context.WithCancel(t.Context())
+			go func() {
+				defer closed()
+				_, _ = io.Copy(io.Discard, far)
+			}()
+			go func() {
+				defer far.Close()
+				_ = next(open)
+			}()
+			return near, nil
+		}}
+	}
+	for _, run := range []struct {
+		name    string
+		servers []string
+		network func(t *testing.T, next step) network
+	}{
+		{"the lookup of every server", []string{"nats://a.example:4222", "nats://b.example:4222"}, func(_ *testing.T, next step) network {
+			return network{lookUp: func(ctx context.Context, _ string) ([]string, error) { return nil, next(ctx) }}
+		}},
+		{"every address of a host", []string{"nats://a.example:4222"}, func(_ *testing.T, next step) network {
+			return network{lookUp: finds, reach: func(ctx context.Context, _ string) (net.Conn, error) { return nil, next(ctx) }}
+		}},
+		{"the handshake of every server", []string{"nats://192.0.2.1:4222", "nats://192.0.2.2:4222"}, handshakes},
+		{"the websocket handshake of every server", []string{"ws://192.0.2.1:80", "ws://192.0.2.2:80"}, handshakes},
+	} {
+		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()
-			server := startSilentServer(t)
-			fake := clocktest.New(start)
-			url := strings.Replace(server.url, "nats://", scheme+"://", 1)
-			reading := make(chan struct{})
-			socket := &deadlines{}
-			answers := connect(t.Context(), []string{url}, natsdial.Options{Clock: fake, Dialer: readingDialer{reading: reading, deadlines: socket}})
-			testwait.Receive(t, "the silent server's connection", server.accepted)
-			fake.AwaitArmedAt(t, "the handshake's bound", start.Add(bound))
-			testwait.Receive(t, "the handshake's first read, once nats.go has set its deadlines", reading)
-			if set := socket.list(); len(set) != 0 {
-				t.Errorf("deadlines reached the socket during the handshake: %v; want none, so that only the injected clock ends it", set)
-			}
-			fake.Advance(bound)
-			wantFailure(t, failed(t, "Connect at the injected handshake bound", answers), 1, natsdial.ErrBound)
-			if err := testwait.Receive(t, "the bounded handshake's socket close", server.ended); !errors.Is(err, io.EOF) {
-				t.Errorf("the server read ended with %v, want EOF", err)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), bound)
+				defer cancel()
+				var steps []context.Context
+				got := connect(t, ctx, run.servers, run.network(t, func(ctx context.Context) error {
+					steps = append(steps, ctx)
+					if len(steps) > 1 {
+						return hang(t, ctx)
+					}
+					wait(t, firstStep)
+					return errors.New("the first step failed")
+				}))
+				wantFailure(t, got, bound, len(run.servers), context.DeadlineExceeded)
+				synctest.Wait()
+				if len(steps) != 2 {
+					t.Fatalf("the dial took %d steps, want the first, which fails, and the second, which hangs", len(steps))
+				}
+				if steps[1].Err() == nil {
+					t.Error("the second step goes on after the dial has ended")
+				}
+			})
 		})
 	}
 }
 
-func TestCell15ASupersededWebsocketClosesWithoutClosingTheSelectedConnection(t *testing.T) {
+func TestAConnectionMadeAfterTheBoundIsClosed(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), bound)
+		defer cancel()
+		late, far := net.Pipe()
+		defer far.Close()
+		got := connect(t, ctx, []string{"nats://192.0.2.1:4222"}, network{reach: func(context.Context, string) (net.Conn, error) {
+			wait(t, bound+firstStep)
+			return late, nil
+		}})
+		wantFailure(t, got, bound, 1, context.DeadlineExceeded)
+		time.Sleep(firstStep)
+		synctest.Wait()
+		_ = far.SetReadDeadline(time.Now())
+		if _, err := far.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Errorf("a connection that comes after the bound stays open: its other end reads %v, want io.EOF", err)
+		}
+	})
+}
+
+func TestTheCallersContextEndsTheDialAtOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(firstStep, cancel)
+		got := connect(t, ctx, []string{"nats://192.0.2.1:4222"}, network{reach: func(ctx context.Context, _ string) (net.Conn, error) {
+			return nil, hang(t, ctx)
+		}})
+		wantFailure(t, got, firstStep, 1, context.Canceled)
+	})
+}
+
+func TestAServerThatClosesAfterItsInfoFailsTheDialAtOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		got := connect(t, t.Context(), []string{"nats://192.0.2.1:4222"}, network{reach: func(context.Context, string) (net.Conn, error) { return serve(0), nil }})
+		wantFailure(t, got, 0, 1, io.EOF)
+	})
+}
+
+func TestAnEarlyCloseMovesTheDialOnToTheNextServer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const closes, stands = "192.0.2.1:4222", "192.0.2.2:4222"
+		got := connect(t, t.Context(), []string{"nats://" + closes, "nats://" + stands}, network{reach: func(_ context.Context, address string) (net.Conn, error) {
+			if address == closes {
+				return serve(0), nil
+			}
+			return serve(math.MaxInt), nil
+		}})
+		if got.err != nil || got.after != 0 {
+			t.Fatalf("Connect ended after %s with the error %v, want a connection at once", got.after, got.err)
+		}
+		if url := got.conn.ConnectedUrl(); url != "nats://"+stands {
+			t.Errorf("the connection reached %q, want the second server", url)
+		}
+	})
+}
+
+func TestASupersededWebsocketClosesWithoutClosingTheSelectedConnection(t *testing.T) {
 	t.Parallel()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	rejected := make(chan net.Conn, 1)
 	ended := make(chan error, 1)
 	go func() {
 		conn, err := listener.Accept()
 		if err != nil {
 			return
 		}
-		rejected <- conn
+		defer conn.Close()
 		reader := bufio.NewReader(conn)
 		if _, err = http.ReadRequest(reader); err == nil {
 			_, err = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n")
@@ -435,404 +278,148 @@ func TestCell15ASupersededWebsocketClosesWithoutClosingTheSelectedConnection(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	selected := fmt.Sprintf("ws://%s:%d", host, ports[0])
-	testnats.StartConfig(t, fmt.Sprintf("websocket { listen: %q, no_tls: true }\n", net.JoinHostPort(host, fmt.Sprint(ports[0]))), nil, true)
-	dialer := newRecordingDialer(2)
-	answers := connect(t.Context(), []string{"ws://" + listener.Addr().String(), selected},
-		natsdial.Options{Clock: clocktest.New(start), Dialer: dialer, NATS: []nats.Option{nats.DontRandomize()}})
-	first := testwait.Receive(t, "the rejected websocket's socket", rejected)
-	t.Cleanup(func() { _ = first.Close() })
-	conn := connected(t, "Connect after the first websocket rejected its handshake", answers)
-	if got := conn.ConnectedUrl(); got != selected {
-		t.Fatalf("Connect selected %q, want %q", got, selected)
+	address := net.JoinHostPort(host, fmt.Sprint(ports[0]))
+	testnats.StartConfig(t, fmt.Sprintf("websocket { listen: %q, no_tls: true }\n", address), nil, true)
+	conn, err := natsdial.Connect(testwait.Context(t), []string{"ws://" + listener.Addr().String(), "ws://" + address},
+		natsdial.Options{NATS: []nats.Option{nats.DontRandomize()}})
+	if err != nil {
+		t.Fatalf("Connect after the first websocket rejected its handshake: %v", err)
 	}
-	firstDial := testwait.Receive(t, "the first websocket dial", dialer.calls)
-	selectedDial := testwait.Receive(t, "the selected websocket dial", dialer.calls)
-	t.Cleanup(func() { _ = firstDial.Close() })
-	t.Cleanup(func() { _ = selectedDial.Close() })
-	if open := testwait.Receive(t, "whether the superseded socket was open when the selected server's dial began", dialer.priorOpen); open {
-		t.Fatal("the superseded websocket socket was still open when the selected server's dial began")
+	t.Cleanup(conn.Close)
+	if err := testwait.Receive(t, "the close of the superseded websocket's socket", ended); err != nil {
+		t.Errorf("the superseded websocket's socket ended with %v, want its close", err)
 	}
-	select {
-	case <-selectedDial.closed:
-		t.Fatal("Connect closed the selected websocket socket")
-	default:
-	}
-	if err := testwait.Receive(t, "the superseded websocket's socket close", ended); err != nil {
-		t.Fatalf("reading the rejected socket: %v", err)
+	if got := conn.ConnectedUrl(); got != "ws://"+address {
+		t.Errorf("Connect selected %q, want the second server", got)
 	}
 	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatalf("the selected connection no longer answers: %v", err)
+		t.Errorf("the selected connection does not answer: %v", err)
 	}
-}
-
-// A server that closes the connection after its INFO, before its PONG, fails the dial at once: the
-// fake clock never moves, so neither the dial's bound nor anything else on it ended the dial, and
-// Connect still answers, with an error that names NATS, the one server and the read's EOF, which
-// stays beneath it. A dial that waited for its bound after the close would never answer.
-func TestAServerThatClosesAfterItsInfoFailsTheDialAtOnce(t *testing.T) {
-	t.Parallel()
-	server, _ := startEarlyCloser(t)
-	fake := clocktest.New(start)
-	err := failed(t, "Connect's answer to a server that closed after its INFO",
-		connect(t.Context(), []string{server}, natsdial.Options{Clock: fake}))
-	wantFailure(t, err, 1, io.EOF)
-	if armed := fake.Armed(); len(armed) != 0 {
-		t.Errorf("deadlines still armed once Connect answered: %v", armed)
-	}
-}
-
-// An early close fails that server alone: the dial moves on to the next server and connects to it
-// in the same dial, with the fake clock never moved. nats.DontRandomize keeps the closer first.
-func TestAnEarlyCloseMovesTheDialOnToTheNextServer(t *testing.T) {
-	t.Parallel()
-	closer, closed := startEarlyCloser(t)
-	_, live := testnats.StartConfig(t, "", nil, true)
-	fake := clocktest.New(start)
-	conn := connected(t, "Connect's answer past a server that closed after its INFO",
-		connect(t.Context(), []string{closer, live}, natsdial.Options{Clock: fake, NATS: []nats.Option{nats.DontRandomize()}}))
-	testwait.Receive(t, "the early closer's close of the dial's first connection", closed)
-	if got := conn.ConnectedUrl(); got != live {
-		t.Errorf("the connection reached %q, want the second server, %q", got, live)
-	}
-}
-
-const firstStep = 20 * time.Minute
-
-// One bound covers a dial whole, from its start: every server's lookup, every address a host
-// resolves to and every server's handshake together. In each row the dial's first step fails
-// 20 minutes into the dial and the dial moves on to the next lookup, address or server, which never
-// answers. The row moves the fake to a nanosecond before the bound, where that step is still in
-// flight, and then to the bound, an hour from the dial's start: Connect answers ErrBound at once,
-// and the step in flight ends with it. A bound armed again for each lookup, address or server
-// would leave that step running for another 20 minutes, and Connect without an answer, or
-// answering with the step still in flight; a bound on the wall clock would not be armed on the
-// fake at all.
-func TestOneBoundCoversTheLookupEveryAddressAndEveryServer(t *testing.T) {
-	t.Parallel()
-
-	t.Run("the lookup of every server", func(t *testing.T) {
-		t.Parallel()
-		resolver := newHeldResolver()
-		fake := clocktest.New(start)
-		answers := connect(t.Context(), []string{"nats://a.natsdial.test:4222", "nats://b.natsdial.test:4222"},
-			natsdial.Options{Clock: fake, Resolver: resolver, Dialer: newHeldDialer(false), NATS: []nats.Option{nats.DontRandomize()}})
-		first := testwait.Receive(t, "the lookup of the first server's host", resolver.calls)
-		fake.AwaitArmedAt(t, "the dial's bound", start.Add(bound))
-		fake.Advance(firstStep)
-		first.answer <- &net.DNSError{Err: "server misbehaving", Name: first.host, IsTemporary: true}
-		second := testwait.Receive(t, "the lookup of the second server's host", resolver.calls)
-		if second.host == first.host {
-			t.Fatalf("the dial looked %q up twice, want the second server's host next", second.host)
-		}
-		fake.Advance(bound - firstStep - time.Nanosecond)
-		if err := second.ctx.Err(); err != nil {
-			t.Fatalf("the second server's lookup ended a nanosecond before the bound: %v", err)
-		}
-		fake.Advance(time.Nanosecond)
-		wantFailure(t, failed(t, "Connect's answer at the bound", answers), 2, natsdial.ErrBound)
-		if second.ctx.Err() == nil {
-			t.Error("the second server's lookup was not cancelled at the bound")
-		}
-	})
-
-	t.Run("every address of a host", func(t *testing.T) {
-		t.Parallel()
-		dialer := newHeldDialer(false)
-		fake := clocktest.New(start)
-		answers := connect(t.Context(), []string{"nats://nats.natsdial.test:4222"},
-			natsdial.Options{Clock: fake, Resolver: addresses{"192.0.2.1", "192.0.2.2"}, Dialer: dialer})
-		first := testwait.Receive(t, "the dial of the host's first address", dialer.calls)
-		fake.AwaitArmedAt(t, "the dial's bound", start.Add(bound))
-		fake.Advance(firstStep)
-		first.answer <- dialAnswer{err: refused}
-		second := testwait.Receive(t, "the dial of the host's second address", dialer.calls)
-		if second.address == first.address {
-			t.Fatalf("the dial dialled %q twice, want the host's other address next", second.address)
-		}
-		fake.Advance(bound - firstStep - time.Nanosecond)
-		if err := second.ctx.Err(); err != nil {
-			t.Fatalf("the second address's dial ended a nanosecond before the bound: %v", err)
-		}
-		fake.Advance(time.Nanosecond)
-		wantFailure(t, failed(t, "Connect's answer at the bound", answers), 1, natsdial.ErrBound)
-		if second.ctx.Err() == nil {
-			t.Error("the second address's dial was not cancelled at the bound")
-		}
-	})
-
-	t.Run("every server's handshake", func(t *testing.T) {
-		t.Parallel()
-		first, second := startSilentServer(t), startSilentServer(t)
-		fake := clocktest.New(start)
-		answers := connect(t.Context(), []string{first.url, second.url},
-			natsdial.Options{Clock: fake, NATS: []nats.Option{nats.DontRandomize()}})
-		conn := testwait.Receive(t, "the first server's connection", first.accepted)
-		fake.AwaitArmedAt(t, "the dial's bound", start.Add(bound))
-		fake.Advance(firstStep)
-		_ = conn.Close()
-		testwait.Receive(t, "the second server's connection", second.accepted)
-		fake.Advance(bound - firstStep - time.Nanosecond)
-		select {
-		case err := <-second.ended:
-			t.Fatalf("the second server's connection ended a nanosecond before the bound: %v", err)
-		default:
-		}
-		fake.Advance(time.Nanosecond)
-		wantFailure(t, failed(t, "Connect's answer at the bound", answers), 2, natsdial.ErrBound)
-		if err := testwait.Receive(t, "the end of the second server's connection", second.ended); !errors.Is(err, io.EOF) {
-			t.Errorf("the second server's read ended with %v, want io.EOF, the client's close", err)
-		}
-	})
 }
 
 func TestARefusedCredentialIsNamedInTheError(t *testing.T) {
 	t.Parallel()
 	_, server := testnats.StartConfig(t, "authorization {\n  user: natsdial\n  password: right\n}\n", nil, false)
-	err := failed(t, "Connect's answer to a refused credential",
-		connect(t.Context(), []string{server}, natsdial.Options{Clock: clocktest.New(start), NATS: []nats.Option{nats.UserInfo("natsdial", "wrong")}}))
-	wantFailure(t, err, 1, nats.ErrAuthorization)
+	_, err := natsdial.Connect(testwait.Context(t), []string{server}, natsdial.Options{NATS: []nats.Option{nats.UserInfo("natsdial", "wrong")}})
+	wantFailure(t, outcome{err: err}, 0, 1, nats.ErrAuthorization)
 }
 
-// A connection that a dial makes after it was abandoned is closed, never handed on: the dialer
-// here ignores the end of its context and returns a connection only once Connect has answered
-// ErrBound, and that connection is closed.
-func TestAConnectionMadeAfterTheBoundIsClosed(t *testing.T) {
-	t.Parallel()
-	dialer := newHeldDialer(true)
-	fake := clocktest.New(start)
-	answers := connect(t.Context(), []string{"nats://192.0.2.1:4222"}, natsdial.Options{Clock: fake, Dialer: dialer})
-	call := testwait.Receive(t, "the dial", dialer.calls)
-	fake.AwaitArmedAt(t, "the dial's bound", start.Add(bound))
-	fake.Advance(bound)
-	wantFailure(t, failed(t, "Connect's answer at the bound", answers), 1, natsdial.ErrBound)
-	client, server := net.Pipe()
-	t.Cleanup(func() { _ = server.Close() })
-	late := &closeRecorder{Conn: client, closed: make(chan struct{})}
-	call.answer <- dialAnswer{conn: late}
-	testwait.Receive(t, "the close of the connection the dial made after its bound", late.closed)
-}
-
-func TestTheCallersContextEndsTheDialAtOnce(t *testing.T) {
-	t.Parallel()
-	dialer := newHeldDialer(false)
-	ctx, cancel := context.WithCancel(t.Context())
-	answers := connect(ctx, []string{"nats://192.0.2.1:4222"}, natsdial.Options{Clock: clocktest.New(start), Dialer: dialer})
-	call := testwait.Receive(t, "the address's dial", dialer.calls)
-	cancel()
-	wantFailure(t, failed(t, "Connect's answer once its context ended", answers), 1, context.Canceled)
-	if call.ctx.Err() == nil {
-		t.Error("the address's dial goes on after the caller's context has ended")
-	}
-}
-
-// A dial that reaches a NATS server returns the connection connected, with the caller's option
-// applied (its name) and its bound released, with the fake clock never moved; the connection does
-// not reconnect by itself.
-func TestConnectReturnsAConnectionWithTheCallersOptions(t *testing.T) {
+func TestConnectReturnsAConnectionThatOutlivesTheContext(t *testing.T) {
 	t.Parallel()
 	_, server := testnats.StartConfig(t, "", nil, true)
-	fake := clocktest.New(start)
-	conn := connected(t, "Connect's answer from a live server",
-		connect(t.Context(), []string{server}, natsdial.Options{Clock: fake, NATS: []nats.Option{nats.Name("natsdial-test")}}))
-	if !conn.IsConnected() {
-		t.Errorf("the connection's status is %v, want connected", conn.Status())
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	conn, err := natsdial.Connect(ctx, []string{server}, natsdial.Options{NATS: []nats.Option{nats.Name("natsdial-test")}})
+	cancel()
+	if err != nil {
+		t.Fatalf("Connect to a live server: %v", err)
 	}
+	t.Cleanup(conn.Close)
 	if conn.Opts.Name != "natsdial-test" {
 		t.Errorf("the connection is named %q, want the caller's %q", conn.Opts.Name, "natsdial-test")
 	}
-	if conn.Opts.AllowReconnect {
-		t.Error("the connection reconnects by itself; a caller that set no reconnect wants none")
-	}
-	if armed := fake.Armed(); len(armed) != 0 {
-		t.Errorf("deadlines still armed once Connect answered: %v", armed)
-	}
-}
-
-// A caller option that allows reconnects decides: the connection reconnects, and its dialer, this
-// package's, still dials the server once the dial that made the connection has ended, as each
-// reconnect asks it to.
-func TestACallerOptionThatAllowsReconnectsKeepsTheDialerDialling(t *testing.T) {
-	t.Parallel()
-	_, server := testnats.StartConfig(t, "", nil, true)
-	allowReconnect := func(o *nats.Options) error {
-		o.AllowReconnect = true
-		return nil
-	}
-	conn := connected(t, "Connect's answer from a live server",
-		connect(t.Context(), []string{server}, natsdial.Options{Clock: clocktest.New(start), NATS: []nats.Option{allowReconnect}}))
-	if !conn.Opts.AllowReconnect {
-		t.Fatal("the connection does not reconnect, though the caller's option allowed it")
-	}
-	again, err := conn.Opts.CustomDialer.Dial("tcp", strings.TrimPrefix(server, "nats://"))
-	if err != nil {
-		t.Fatalf("a reconnect's dial through the connection's dialer: %v", err)
-	}
-	_ = again.Close()
 	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatalf("a reconnect dial closed the selected live connection: %v", err)
+		t.Errorf("the connection does not answer after the end of the dial's context: %v", err)
 	}
 }
 
-func wantNoWallDeadline(t *testing.T, conn *nats.Conn) {
-	t.Helper()
-	if got := conn.Opts.Timeout; got != math.MaxInt64 {
-		t.Errorf("nats.go arms each handshake deadline %v ahead on the wall clock, want the longest Duration", got)
-	}
-}
-
-// A reconnect's handshake is bounded on the injected clock alone, as the initial dial's is:
-// nats.go arms its deadlines past any bound, none of them reaches the reconnect's socket, and the
-// clock's move to the bound ends the reconnect with ErrBound and closes the socket.
-func TestReconnectHandshakeDeadlineFollowsTheInjectedClock(t *testing.T) {
+func TestTheConnectionNeverReconnects(t *testing.T) {
 	t.Parallel()
-	for _, scheme := range []string{"nats", "ws"} {
-		t.Run(scheme, func(t *testing.T) {
+	for _, run := range []struct {
+		name  string
+		pongs int
+		loses func(context.Context, *nats.Conn) error
+		why   error
+	}{
+		{"the server closes it", 1, func(ctx context.Context, conn *nats.Conn) error { _ = conn.FlushWithContext(ctx); return nil }, io.EOF},
+		{"a reconnect is forced on it", math.MaxInt, func(_ context.Context, conn *nats.Conn) error { return conn.ForceReconnect() }, nats.ErrNoServers},
+	} {
+		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()
-			url := reconnectEndpoint(t, scheme)
-			silent := startSilentServer(t)
-			fake := clocktest.New(start)
-			socket := &deadlines{}
-			dialer := &redirectDialer{reading: make(chan struct{}), deadlines: socket}
-			errs := make(chan error, 16)
-			conn := connected(t, "the initial connection", connect(t.Context(), []string{url},
-				natsdial.Options{Clock: fake, Dialer: dialer, NATS: []nats.Option{
-					func(o *nats.Options) error { o.AllowReconnect = true; return nil },
-					nats.ReconnectWait(time.Hour), nats.ReconnectJitter(0, 0),
-					nats.ReconnectErrHandler(func(_ *nats.Conn, err error) { errs <- err }),
-				}}))
-			wantNoWallDeadline(t, conn)
-			target := strings.TrimPrefix(silent.url, "nats://")
-			dialer.target.Store(&target)
-			if err := conn.ForceReconnect(); err != nil {
-				t.Fatal(err)
-			}
-			testwait.Receive(t, "the reconnect socket", silent.accepted)
-			testwait.Receive(t, "the reconnect handshake's first read, once nats.go has set its deadlines", dialer.reading)
-			if set := socket.list(); len(set) != 0 {
-				t.Errorf("deadlines reached the reconnect's socket during its handshake: %v; want none, so that only the injected clock ends it", set)
-			}
-			fake.AwaitArmedAt(t, "the reconnect handshake bound", start.Add(bound))
-			fake.Advance(bound)
-			if err := testwait.Receive(t, "the reconnect's injected bound error", errs); !errors.Is(err, natsdial.ErrBound) {
-				t.Fatalf("reconnect returned %v, want ErrBound", err)
-			}
-			if err := testwait.Receive(t, "the reconnect socket close", silent.ended); !errors.Is(err, io.EOF) {
-				t.Fatalf("silent server read %v, want EOF", err)
-			}
-		})
-	}
-}
-
-// A reconnect forced from the connected callback, while Connect's own dial is still ending, is
-// bounded on the injected clock alone, as TestReconnectHandshakeDeadlineFollowsTheInjectedClock's.
-func TestConnectedCallbackForceReconnectThroughConnectFollowsInjectedClock(t *testing.T) {
-	t.Parallel()
-	for _, scheme := range []string{"nats", "ws"} {
-		t.Run(scheme, func(t *testing.T) {
-			t.Parallel()
-			url := reconnectEndpoint(t, scheme)
-			silent := startSilentServer(t)
-			fake := clocktest.New(start)
-			socket := &deadlines{}
-			dialer := &redirectDialer{reading: make(chan struct{}), deadlines: socket}
-			target := strings.TrimPrefix(silent.url, "nats://")
-			errs := make(chan error, 16)
-			callbackDone := make(chan error, 1)
-			conn := connected(t, "Connect with a ForceReconnect ConnectedCB", connect(t.Context(), []string{url},
-				natsdial.Options{Clock: fake, Dialer: dialer, NATS: []nats.Option{
-					func(o *nats.Options) error { o.AllowReconnect = true; return nil },
-					nats.ReconnectWait(time.Hour), nats.ReconnectJitter(0, 0),
-					nats.ReconnectErrHandler(func(_ *nats.Conn, err error) { errs <- err }),
-					nats.ConnectHandler(func(nc *nats.Conn) {
-						dialer.target.Store(&target)
-						callbackDone <- nc.ForceReconnect()
-					}),
-				}}))
-			wantNoWallDeadline(t, conn)
-			if err := testwait.Receive(t, "ForceReconnect inside ConnectedCB", callbackDone); err != nil {
-				t.Fatalf("ForceReconnect failed: %v", err)
-			}
-			testwait.Receive(t, "the callback reconnect socket", silent.accepted)
-			testwait.Receive(t, "the callback reconnect handshake's first read, once nats.go has set its deadlines", dialer.reading)
-			if set := socket.list(); len(set) != 0 {
-				t.Errorf("deadlines reached the callback reconnect's socket during its handshake: %v; want none, so that only the injected clock ends it", set)
-			}
-			fake.AwaitArmedAt(t, "the callback reconnect handshake bound", start.Add(bound))
-			fake.Advance(bound)
-			if err := testwait.Receive(t, "the callback reconnect's injected bound error", errs); !errors.Is(err, natsdial.ErrBound) {
-				t.Fatalf("callback reconnect returned %v, want ErrBound", err)
-			}
-			if err := testwait.Receive(t, "the callback reconnect socket close", silent.ended); !errors.Is(err, io.EOF) {
-				t.Fatalf("silent server read %v, want EOF", err)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), bound)
+				defer cancel()
+				dials := 0
+				got := connect(t, ctx, []string{"nats://192.0.2.1:4222"}, network{reach: func(context.Context, string) (net.Conn, error) {
+					dials++
+					return serve(run.pongs), nil
+				}}, func(o *nats.Options) error {
+					o.AllowReconnect, o.MaxReconnect = true, -1
+					return nil
+				})
+				if got.err != nil {
+					t.Fatalf("Connect: %v", got.err)
+				}
+				if err := run.loses(ctx, got.conn); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if !got.conn.IsClosed() || dials != 1 {
+					t.Errorf("the connection is %s after %d dials, want it closed after one", got.conn.Status(), dials)
+				}
+				if err := got.conn.LastError(); !errors.Is(err, run.why) {
+					t.Errorf("the connection ended with %v, want %v", err, run.why)
+				}
+			})
 		})
 	}
 }
 
 func TestTheErrorNamesNATSAndTheServersByTheirCountAlone(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
+	refused := &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 4222}, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+	unknown := &net.DNSError{Err: "no such host", Name: "hub.example", IsNotFound: true}
+	for _, run := range []struct {
 		name    string
 		servers []string
+		cause   error
 	}{
-		{"one server", []string{"nats://user:secret@127.0.0.1:1"}},
-		{"two servers", []string{"nats://user:secret@127.0.0.1:1", "nats://user:secret@127.0.0.1:2"}},
+		{"one server refuses", []string{"nats://user:secret@192.0.2.1:4222"}, refused},
+		{"two servers refuse", []string{"nats://user:secret@192.0.2.1:4222", "nats://user:secret@192.0.2.1:4223"}, refused},
+		{"no lookup finds the host", []string{"nats://user:secret@hub.example:4222"}, unknown},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()
-			dialer := newHeldDialer(false)
-			answers := connect(t.Context(), tc.servers, natsdial.Options{Clock: clocktest.New(start), Dialer: dialer})
-			for range tc.servers {
-				call := testwait.Receive(t, "a server's dial", dialer.calls)
-				if !strings.HasPrefix(call.address, "127.0.0.1:") {
-					t.Errorf("dialled %q, want an address of the URLs'", call.address)
+			synctest.Test(t, func(t *testing.T) {
+				got := connect(t, t.Context(), run.servers, network{
+					lookUp: func(context.Context, string) ([]string, error) { return nil, run.cause },
+					reach:  func(context.Context, string) (net.Conn, error) { return nil, run.cause },
+				})
+				wantFailure(t, got, 0, len(run.servers), run.cause)
+				for _, part := range []string{"nats://", "user", "secret", "192.0.2.1", "hub.example", ":422"} {
+					if strings.Contains(got.err.Error(), part) {
+						t.Errorf("Connect's error %q holds %q, a part of a URL", got.err, part)
+					}
 				}
-				call.answer <- dialAnswer{err: refused}
-			}
-			err := failed(t, "Connect's answer once every server refused", answers)
-			for _, part := range []string{"nats://", "user", "secret", "127.0.0.1", ":1", ":2"} {
-				if strings.Contains(err.Error(), part) {
-					t.Errorf("Connect's error %q holds %q, a part of a URL", err, part)
-				}
-			}
-			wantFailure(t, err, len(tc.servers), syscall.ECONNREFUSED)
+			})
 		})
 	}
 }
 
-func TestConnectRefusesABoundOrAListItCannotDial(t *testing.T) {
+func TestConnectRefusesAListItCannotDial(t *testing.T) {
 	t.Parallel()
-	servers := []string{"nats://192.0.2.1:4222"}
-	for _, tc := range []struct {
+	for _, run := range []struct {
 		name    string
-		bound   time.Duration
 		servers []string
 		want    string
 	}{
-		{"no bound", 0, servers, "bound is 0s"},
-		{"a bound below zero", -time.Second, servers, "bound is -1s"},
-		{"no server", bound, nil, "no NATS server URL"},
-		{"blank servers", bound, []string{"", " "}, "no NATS server URL"},
-		{"a URL nats.go reads other than as written", bound, []string{"nats://user:pa/ss@192.0.2.1:4222"}, "NATS server URL 1 of 1 cannot be read"},
+		{"no server", nil, "no NATS server URL"},
+		{"blank servers", []string{"", " "}, "no NATS server URL"},
+		{"a URL nats.go reads other than as written", []string{"nats://user:pa/ss@192.0.2.1:4222"}, "NATS server URL 1 of 1 cannot be read"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()
-			dialer := newHeldDialer(false)
-			conn, err := natsdial.Connect(t.Context(), tc.servers, tc.bound, natsdial.Options{Clock: clocktest.New(start), Dialer: dialer})
-			if err == nil {
-				conn.Close()
-				t.Fatal("Connect connected, want it to refuse")
-			}
-			if !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("Connect's refusal reads %q, want it to name %q", err, tc.want)
-			}
-			if strings.Contains(err.Error(), "pa/ss") || strings.Contains(err.Error(), "user") {
-				t.Errorf("Connect's refusal %q holds a part of a URL", err)
-			}
-			if got := len(dialer.calls); got != 0 {
-				t.Errorf("Connect dialled %d times before it refused, want 0", got)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				got := connect(t, t.Context(), run.servers, network{reach: func(_ context.Context, address string) (net.Conn, error) {
+					t.Errorf("Connect dials %s before it refuses", address)
+					return serve(0), nil
+				}})
+				if got.err == nil || !strings.Contains(got.err.Error(), run.want) {
+					t.Fatalf("Connect's refusal is %v, want it to name %q", got.err, run.want)
+				}
+				if strings.Contains(got.err.Error(), "pa/ss") || strings.Contains(got.err.Error(), "user") {
+					t.Errorf("Connect's refusal %q holds a part of a URL", got.err)
+				}
+			})
 		})
 	}
 }

@@ -1,6 +1,7 @@
 package nativeclient_test
 
 import (
+	"fmt"
 	"iter"
 	"slices"
 	"testing"
@@ -618,26 +619,52 @@ func TestAnAnswerToAnEarlierCallChangesNothing(t *testing.T) {
 
 func TestCase_G4(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t, reviewer)
-		always := func(a nativeclient.Answer) func(*given) *nativeclient.Answer {
-			return func(*given) *nativeclient.Answer { return &a }
-		}
-		hostAnswers(r, always(nativeclient.Never("no room")))
-		r.svc.with(func() { r.svc.gaps[reviewer] = time.Now().Add(-time.Hour) })
-		r.start(t)
-		after(7 * time.Second)
-		given := r.host.of(reviewer)
-		if len(given) != 2 || given[1].Item.PutOffs != 1 {
-			t.Fatalf("the gap was given as %+v, want it a second time with one put off", given)
-		}
-		if lines := r.logs.lines("ERROR"); len(lines) != 1 {
-			t.Errorf("the errors are %q, want one for the gap", lines)
-		}
-		hostAnswers(r, always(nativeclient.Handled))
-		after(time.Minute)
-		if n := len(r.host.of(reviewer)); n != 3 {
-			t.Errorf("the gap was given %d times, want 3 and none after it was saved", n)
-		}
-	})
+	for _, breaks := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the connection breaks %t", breaks), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				toAGap := func(a nativeclient.Answer) {
+					hostAnswers(r, func(g *given) *nativeclient.Answer {
+						if g.Item.Copy != nil {
+							return new(nativeclient.Handled)
+						}
+						return &a
+					})
+				}
+				gaps := func() (all []*given) {
+					return slices.DeleteFunc(r.host.of(reviewer), func(g *given) bool { return g.Item.Copy != nil })
+				}
+				toAGap(nativeclient.Never("no room"))
+				r.svc.with(func() { r.svc.gaps[reviewer] = time.Now().Add(-time.Hour) })
+				r.svc.store(reviewer, "behind the gap")
+				r.start(t)
+				after(7 * time.Second)
+				if all := gaps(); len(all) != 2 || all[1].Item.PutOffs != 1 {
+					t.Fatalf("the gap was given as %+v, want it a second time with one put off", all)
+				}
+				if lines := r.logs.lines("ERROR"); len(lines) != 1 {
+					t.Errorf("the errors are %q, want one for the gap", lines)
+				}
+				if breaks {
+					pushReconnect(r)
+					after(7 * time.Second)
+				}
+				refused := len(gaps())
+				if n := len(r.host.of(reviewer)) - refused; n != 0 {
+					t.Errorf("the host got %d messages while it had not saved the gap before them", n)
+				}
+				toAGap(nativeclient.Handled)
+				after(time.Minute)
+				all := gaps()
+				if len(all) != refused+1 {
+					t.Fatalf("the gap was given %d times after its last refusal, want once and none after it was saved", len(all)-refused)
+				}
+				last := r.host.of(reviewer)[refused+1:]
+				if len(last) != 1 || last[0].Text != "behind the gap" {
+					t.Fatalf("after the gap the host got %+v, want the one message behind it", last)
+				}
+				pushWithin(t, "the message comes after the gap is saved", last[0].At.Sub(all[refused].At), 0, lag)
+			})
+		})
+	}
 }

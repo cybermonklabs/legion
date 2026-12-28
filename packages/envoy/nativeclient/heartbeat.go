@@ -61,11 +61,12 @@ func (s *Session) presence() (native.Presence, *unfit) {
 
 func (s *Session) repaired(part string, bad *unfit, now bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if now && !s.repairs[part] {
+	first := now && !s.repairs[part]
+	s.repairs[part] = now
+	s.mu.Unlock()
+	if first {
 		s.log.Warn("a field of the session's presence does not fit, so it goes out changed or not at all", "field", bad.field, "bytes", bad.bytes)
 	}
-	s.repairs[part] = now
 }
 
 func fittingTitle(title string) string {
@@ -146,15 +147,28 @@ func (l *link) heartbeat(id string, body []byte, end bool) (Pending, error) {
 	if err != nil {
 		return nil, err
 	}
+	l.s.sending.Lock()
+	defer l.s.sending.Unlock()
 	l.s.mu.Lock()
-	defer l.s.mu.Unlock()
-	if !end && l.s.saidEnd {
-		return nil, errEnded
+	over := !end && (l.s.saidEnd || l.change != l.s.changes)
+	if !over {
+		l.s.saidEnd = end
 	}
-	l.s.saidEnd = end
+	if end {
+		l.s.openAtEnd = l.s.openBeat
+	}
+	l.s.mu.Unlock()
+	if over {
+		return nil, errOver
+	}
 	pending, err := l.conn.Send(subject, nil, body, id)
 	if err == nil {
+		l.s.mu.Lock()
 		l.s.shown = true
+		if !end {
+			l.s.openBeat = make(chan struct{})
+		}
+		l.s.mu.Unlock()
 	}
 	return pending, err
 }
@@ -182,7 +196,7 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 		if err == nil {
 			pending, err = l.heartbeat(id, body, false)
 		}
-		if errors.Is(err, errEnded) {
+		if errors.Is(err, errOver) {
 			break
 		}
 		if sent != nil {
@@ -204,6 +218,10 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 			try, cancel := s.clock.WithTimeout(ctx, s.times.HeartbeatAnswer)
 			answer, again = beaten(try, pending, id)
 			cancel()
+			s.mu.Lock()
+			close(s.openBeat)
+			s.openBeat = nil
+			s.mu.Unlock()
 		}
 		if ctx.Err() != nil {
 			break
@@ -268,17 +286,27 @@ func (s *Session) farewell(ctx context.Context, d time.Duration) {
 	for {
 		s.mu.Lock()
 		l, shown := s.link, s.shown
+		s.openAtEnd = nil
 		s.mu.Unlock()
 		if !shown {
 			return
 		}
 		try, stop := s.clock.WithTimeout(bound, min(time.Second, d/2))
 		heard := l != nil && l.farewell(try)
-		if !heard {
+		s.mu.Lock()
+		open := s.openAtEnd
+		s.mu.Unlock()
+		switch {
+		case !heard:
 			<-try.Done()
+		case open != nil:
+			select {
+			case <-open:
+			case <-bound.Done():
+			}
 		}
 		stop()
-		if heard || bound.Err() != nil {
+		if heard && open == nil || bound.Err() != nil {
 			return
 		}
 	}

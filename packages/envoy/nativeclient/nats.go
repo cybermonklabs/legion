@@ -23,8 +23,8 @@ import (
 
 // NATSConfig is what NATS dials the connections of a session with. Servers are the URLs of the NATS servers.
 // Session is the session's id, the same as in its Config. Name is the host's name for the connections: the
-// server lists each one by it, with this program's build behind it where the program names one. Resolver, Dialer
-// and Clock are those of natsdial.Options, the real ones where they are nil. Drops counts what the connections
+// server lists each one by it, with this program's build behind it where the program names one. Resolver and
+// Dialer are those of natsdial.Options, the real ones where they are nil. Drops counts what the connections
 // drop, where it is not nil.
 type NATSConfig struct {
 	Servers  []string
@@ -32,7 +32,6 @@ type NATSConfig struct {
 	Name     string
 	Resolver natsdial.Resolver
 	Dialer   natsdial.Dialer
-	Clock    clock.Clock
 	Drops    *NATSDrops
 }
 
@@ -47,8 +46,8 @@ func (d *NATSDrops) Frames() uint64 { return d.frames.Load() }
 
 // NATS dials the connections of a session to NATS, under the options of each one's Rights.
 //
-// A dial is one try over all the servers, since a Session dials again by itself. It has
-// DefaultTimes().Dial to connect, or the time that its context leaves where that is shorter.
+// A dial is one try over all the servers, since a Session dials again by itself. It ends when its context
+// does, which a Session gives Times.Dial.
 //
 // A connection never reconnects. It has ended when it breaks, and also when a holder of the nats.Conn
 // forces a reconnect, since its subscriptions then missed what came meanwhile. Where that happens before
@@ -80,8 +79,8 @@ func NATS(c NATSConfig) Dial {
 		if err != nil {
 			return nil, fmt.Errorf("nativeclient: %w", err)
 		}
-		conn, err := natsdial.Connect(ctx, c.Servers, DefaultTimes().Dial, natsdial.Options{
-			Clock: c.Clock, Resolver: c.Resolver, Dialer: c.Dialer,
+		conn, err := natsdial.Connect(ctx, c.Servers, natsdial.Options{
+			Resolver: c.Resolver, Dialer: c.Dialer,
 			NATS: slices.Concat(
 				[]nats.Option{
 					nats.PingInterval(20 * time.Second), nats.MaxPingsOutstanding(2),
@@ -93,7 +92,7 @@ func NATS(c NATSConfig) Dial {
 					}),
 				},
 				rights.NATS,
-				[]nats.Option{nats.Name(name), nats.NoReconnect()},
+				[]nats.Option{nats.Name(name)},
 			),
 		})
 		if err != nil {
