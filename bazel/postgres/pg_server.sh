@@ -68,6 +68,13 @@ if [ -n "${PG_SNAPSHOT_ARCHIVE:-}" ]; then
   "$runfiles/${PG_SNAPSHOT_TAR:?pg_server.sh: PG_SNAPSHOT_TAR is unset}" -xf "$runfiles/$PG_SNAPSHOT_ARCHIVE" \
     --no-same-owner -C "$data"
   timing snapshot_restore "$began"
+  # PostgreSQL would start, and then refuse each clone of the template.
+  made_with=$(cat -- "$data/made-with-libc")
+  here=$(LC_ALL=C getconf GNU_LIBC_VERSION)
+  if [ "$made_with" != "$here" ]; then
+    echo "pg_server.sh: the prepared database was made with $made_with, but this machine has $here, so PostgreSQL refuses to clone it: build the archive and run its tests on machines with one version (bazel/remote/README.md)" >&2
+    exit 1
+  fi
   # Every copy has the archive's system identifier, so testdb's connection slots go by the directory too.
   set -- -c "legion_test.snapshot_data_directory=$data" "$@"
 else
