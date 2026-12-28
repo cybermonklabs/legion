@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// launcherService is the service a Client that names none logs in as.
 const launcherService = "legion-daemon"
 
 var (

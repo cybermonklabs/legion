@@ -791,7 +791,7 @@ If the volume fills, a new key write can fail for any slot without deleting the 
   Anything in that role's namespaces that knows the broker's URL can renew it, though:
   the role's key directory is bound there and in no sibling's, the broker's projected token is mounted in the pod, the broker accepts a renewal on the key's proof and that pod's current token, and `agent-secrets renew`, which the image ships, needs only that URL, the key directory and the token file.
   So the enrollment can stay live until the pod is replaced, at the latest when its issue closes, plus one lease (`BROKER_LEASE_SECONDS`).
-  To end it at once, anyone signed in to Dispatch revokes the daemon's login on Dispatch's machine-login page (`/credentials/machine`), the row `legion-daemon on <namespace>/<account>` whose **Approved by** reads `No one:` and the daemon's ServiceAccount, which ends every session it enrolled;
+  To end it at once, anyone signed in to Dispatch revokes the daemon's login on Dispatch's machine-login page (`/credentials/machine`), the row `<launcher_service> on <namespace>/<account>` (`legion-daemon on <namespace>/<account>` where the block sets no `launcher_service`) whose **Approved by** reads `No one:` and the daemon's ServiceAccount, which ends every session it enrolled;
   the daemon logs in again with its token under a new credential, which enrolls the pods it launches next, and a pod already running stays without secrets until it is replaced (`docs/site/src/content/docs/broker/guides/revoke-a-session.md`, "End a machine's login").
 
 - **Moving the daemon's pods to another ServiceAccount under the secrets broker.**

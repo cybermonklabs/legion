@@ -1401,8 +1401,6 @@ func TestNewSecretsLoginLogsInAsTheConfiguredLauncherService(t *testing.T) {
 	}
 }
 
-// tokenLoginService reads the service a token login's request object asks for, as the broker
-// reads its authorization_details; it gives "" for a request it cannot read.
 func tokenLoginService(r *http.Request) string {
 	var body struct {
 		Request string `json:"request"`
