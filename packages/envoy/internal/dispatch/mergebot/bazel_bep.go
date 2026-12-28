@@ -48,14 +48,21 @@ type bazelTestEvidence struct {
 // FailedTargetsFromBEP keeps labels for failed tests or failed target builds.
 // Without source inputs, the labels cannot name a member or clear the group.
 func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
-	file, _, err := FailedTargetsForCommand(r, "")
-	return file, err
+	stream, err := ReadBazelFailureStream(r)
+	return stream.File, err
 }
 
-// FailedTargetsForCommand checks the expected command and returns its failures
-// and start time. Historical single streams accept either command. A missing
-// time leaves the failures intact.
-func FailedTargetsForCommand(r io.Reader, command string) (*FailedTargetsFile, time.Time, error) {
+// BazelFailureStream describes one invocation. A complete event stream can
+// still report an interrupted command or a failure without target labels.
+type BazelFailureStream struct {
+	Command  string
+	Started  time.Time
+	ExitCode int
+	File     *FailedTargetsFile
+}
+
+// ReadBazelFailureStream collects the invocation and its diagnostics in one pass.
+func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 	var started time.Time
 	tests := map[configuredBazelTest]bazelTestEvidence{}
 	var failedBuilds map[string]FailedTarget
@@ -106,11 +113,12 @@ func FailedTargetsForCommand(r io.Reader, command string) (*FailedTargetsFile, t
 		return nil
 	})
 	if err != nil {
-		return nil, time.Time{}, err
+		return BazelFailureStream{}, err
 	}
-	if !run.Complete || (command != "" && run.Command != command) {
-		return nil, time.Time{}, runner.ErrIncompleteBazelBEP
+	if !run.Complete {
+		return BazelFailureStream{}, runner.ErrIncompleteBazelBEP
 	}
+	stream := BazelFailureStream{Command: run.Command, Started: started, ExitCode: run.ExitCode}
 	file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true}
 	failedToBuild := run.ExitCode == 1 && buildFailure
 	if failedToBuild && (run.Command == "build" || run.Command == "test") {
@@ -123,7 +131,7 @@ func FailedTargetsForCommand(r io.Reader, command string) (*FailedTargetsFile, t
 		file.Targets = appendBazelFailedTests(file.Targets, tests)
 	}
 	if len(file.Targets) == 0 {
-		return nil, started, nil
+		return stream, nil
 	}
 	slices.SortFunc(file.Targets, func(a, b FailedTarget) int {
 		if byLabel := strings.Compare(a.Label, b.Label); byLabel != 0 {
@@ -131,7 +139,8 @@ func FailedTargetsForCommand(r io.Reader, command string) (*FailedTargetsFile, t
 		}
 		return strings.Compare(a.Status, b.Status)
 	})
-	return file, started, nil
+	stream.File = file
+	return stream, nil
 }
 
 func appendBazelFailedTests(targets []FailedTarget, tests map[configuredBazelTest]bazelTestEvidence) []FailedTarget {

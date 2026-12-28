@@ -73,6 +73,8 @@ func TestStagingKeepsTheFirstBuildFailure(t *testing.T) {
 	const passed = `{"id":{"started":{}},"started":{"command":"test"}}
 {"id":{"testSummary":{"label":"//:independent"}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}},"lastMessage":true}`
+	const noTests = `{"id":{"started":{}},"started":{"command":"test"}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"NO_TESTS_FOUND","code":4}},"lastMessage":true}`
 	t.Run("runner memory check fails after the build step", func(t *testing.T) {
 		const buildStep = `{"name":"Build and test","status":"completed","conclusion":"failure"}`
 		const oom = `{"name":"Check for runner out-of-memory kills","status":"completed","conclusion":"failure"}`
@@ -122,6 +124,8 @@ func TestStagingKeepsTheFirstBuildFailure(t *testing.T) {
 		unread     bool
 	}{
 		{"independent test passed", passed, 1, false},
+		{"no eligible tests", noTests, 1, false},
+		{"test failed without a diagnostic", strings.Replace(noTests, `"name":"NO_TESTS_FOUND","code":4`, `"name":"TESTS_FAILED","code":3`, 1), 1, true},
 		{"independent test failed", oneJobTestBEP, 2, false},
 		{"test wrote no stream", "", 1, true},
 		{"test was interrupted", strings.Split(passed, "\n")[0], 1, true},
@@ -247,7 +251,10 @@ func TestStagingPreservesBothBazelFailuresInCommandOrder(t *testing.T) {
 		buildRecord        bool
 		first              string
 	}{
-		{"separate records", oneJobTestBEP, build, true, "//pkg:x_test"},
+		{"no timestamps", oneJobTestBEP, build, true, "//:required"},
+		{"same start", withStart(oneJobTestBEP, `"startTimeMillis":"100"`), withStart(build, `"startTimeMillis":"100"`), true, "//:required"},
+		{"test first with both summaries", withStart(oneJobTestBEP, `"startTimeMillis":"100"`), withStart(build, `"startTimeMillis":"200"`), true, "//pkg:x_test"},
+		{"build first with both summaries", withStart(oneJobTestBEP, `"startTimeMillis":"200"`), withStart(build, `"startTimeMillis":"100"`), true, "//:required"},
 		{"lost records after test", withStart(oneJobTestBEP, `"startTimeMillis":"100"`), withStart(build, `"startTimeMillis":"200"`), false, "//pkg:x_test"},
 		{"build ran before test", withStart(oneJobTestBEP, `"startTimeMillis":"200"`), withStart(build, `"startTimeMillis":"100"`), false, "//:required"},
 		{"test timestamps", withStart(oneJobTestBEP, `"startTime":"2026-12-28T03:55:10.349Z"`), withStart(build, `"startTime":"2026-12-28T03:55:16.377Z"`), false, "//pkg:x_test"},
@@ -271,6 +278,49 @@ func TestStagingPreservesBothBazelFailuresInCommandOrder(t *testing.T) {
 			}
 			if verdict, named := failures.StagingCause(nil, nil).Verdict(); verdict != mergebot.CauseSplits || len(named) != 0 {
 				t.Fatalf("diagnostics gave verdict %s, named %v", verdict, named)
+			}
+		})
+	}
+}
+
+func TestStagingBazelPeerEvidence(t *testing.T) {
+	const interrupted = `{"id":{"started":{}},"started":{"command":"build"}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"INTERRUPTED","code":8}}}
+{"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`
+	const success = `{"id":{"started":{}},"started":{"command":"build"}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}},"lastMessage":true}`
+	buildSummary := stagingZipMember{"ci-failed-targets-build.json", []byte(`{"command":"build","exit_code":1}`)}
+	buildLog := stagingZipMember{"build-exec.binpb.zst", []byte("execution log")}
+	testLog := stagingZipMember{"test-exec.binpb.zst", []byte("execution log")}
+	for _, tc := range []struct {
+		name, stream string
+		extra        []stagingZipMember
+		label        string
+		unknown      bool
+	}{
+		{"historical test", oneJobTestBEP, nil, "//pkg:x_test", false},
+		{"successful build", oneJobTestBEP, []stagingZipMember{{"build.json", []byte(success)}}, "//pkg:x_test", false},
+		{"historical build", failedBuildBEP, nil, "//:required", false},
+		{"test with own log", oneJobTestBEP, []stagingZipMember{testLog, {"ci-failed-targets.json", []byte(`{"version":1,"command":"test","exit_code":3}`)}}, "//pkg:x_test", false},
+		{"build with own log", failedBuildBEP, []stagingZipMember{buildLog}, "//:required", false},
+		{"promoted build after missing test", failedBuildBEP, []stagingZipMember{buildSummary}, "//:required", true},
+		{"test missing after execution", failedBuildBEP, []stagingZipMember{testLog}, "//:required", true},
+		{"build missing after test", oneJobTestBEP, []stagingZipMember{buildSummary}, "//pkg:x_test", true},
+		{"build log survives", oneJobTestBEP, []stagingZipMember{buildLog}, "//pkg:x_test", true},
+		{"partial build summary", oneJobTestBEP, []stagingZipMember{{"ci-failed-targets-build.part", nil}}, "//pkg:x_test", true},
+		{"finished interrupted build", oneJobTestBEP, []stagingZipMember{{"build.json", []byte(interrupted)}}, "//pkg:x_test", true},
+		{"finished interrupted test", strings.Replace(interrupted, `"build"`, `"test"`, 1), []stagingZipMember{{"build.json", []byte(failedBuildBEP)}}, "//:required", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			members := append(tc.extra, stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
+			failures := oneJobBEPFailures(t, stagingZip(t, "bep.json", []byte(tc.stream), members...))
+			file := failures.Jobs[0].Evidence.File
+			if file == nil || len(file.Targets) != 1 || file.Targets[0].Label != tc.label || (file.Infrastructure != "") != tc.unknown {
+				t.Fatalf("want %s, unknown=%v, got %+v", tc.label, tc.unknown, file)
+			}
+			cause := failures.StagingCause(nil, nil)
+			if verdict, named := cause.Verdict(); verdict != mergebot.CauseSplits || len(named) != 0 || (cause.Unknown != "") != tc.unknown || cause.Complete {
+				t.Fatalf("staging cause = %+v, want unknown=%v and no member", cause, tc.unknown)
 			}
 		})
 	}

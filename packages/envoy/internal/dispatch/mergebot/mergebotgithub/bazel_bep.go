@@ -9,7 +9,6 @@ import (
 	"io"
 	"reflect"
 	"slices"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -24,48 +23,62 @@ func FailedTargetsFromArchive(archive *zip.Reader) (*mergebot.FailedTargetsFile,
 	has := func(name string) bool {
 		return slices.ContainsFunc(archive.File, func(f *zip.File) bool { return f.Name == name })
 	}
-	read := func(name, command string) (*mergebot.FailedTargetsFile, time.Time, error) {
-		var file *mergebot.FailedTargetsFile
-		var started time.Time
+	read := func(name, command string) (mergebot.BazelFailureStream, error) {
+		var stream mergebot.BazelFailureStream
 		err := delivery.VisitArtifactEntry(archive, name, runner.BazelBEPMaxBytes, func(input io.Reader) error {
 			var err error
-			file, started, err = mergebot.FailedTargetsForCommand(input, command)
+			stream, err = mergebot.ReadBazelFailureStream(input)
 			return err
 		})
 		if err != nil {
-			return nil, time.Time{}, fmt.Errorf("%s: %w", name, err)
+			return mergebot.BazelFailureStream{}, fmt.Errorf("%s: %w", name, err)
 		}
-		return file, started, nil
-	}
-	// The tests-first workflow writes a separate build summary. A kill can
-	// prevent that write, so use the invocation starts when it is absent.
-	testsFirst := has("ci-failed-targets-build.json")
-	if !testsFirst && !has(ownCIBuildFile) {
-		// A lone historical bep.json can be either command.
-		file, _, err := read(runner.BazelBEPFile, "")
-		return file, err
-	}
-	build, buildStart, buildErr := read(ownCIBuildFile, "build")
-	tests, testStart, testErr := read(runner.BazelBEPFile, "test")
-	if buildErr != nil {
-		if tests == nil {
-			return nil, buildErr
+		if command != "" && stream.Command != command {
+			return mergebot.BazelFailureStream{}, fmt.Errorf("%s: %w", name, runner.ErrIncompleteBazelBEP)
 		}
-		tests.Infrastructure = "the build event stream is missing or unreadable"
-		return tests, nil
+		return stream, nil
 	}
-	if build == nil {
-		return tests, testErr
+	if !has(ownCIBuildFile) {
+		// A lone bep.json can hold either command. The recorder can move a
+		// build here when a test ran without writing its event stream.
+		stream, err := read(runner.BazelBEPFile, "")
+		if err != nil || stream.File == nil {
+			return nil, err
+		}
+		// Without any trace of a peer the archive is indistinguishable
+		// from a historical single invocation.
+		if has("ci-failed-targets-build.json") || has("ci-failed-targets-build.part") ||
+			stream.Command == "test" && has("build-exec.binpb.zst") ||
+			stream.Command == "build" && has("test-exec.binpb.zst") {
+			stream.File.Infrastructure = "the other Bazel event stream is missing"
+		}
+		return stream.File, nil
 	}
-	if testErr != nil {
-		build.Infrastructure = "the test event stream is missing or unreadable"
+	build, buildErr := read(ownCIBuildFile, "build")
+	tests, testErr := read(runner.BazelBEPFile, "test")
+	if build.File == nil && tests.File == nil {
+		return nil, errors.Join(buildErr, testErr)
 	}
-	if tests == nil {
-		return build, nil
+	// A finished event and lastMessage close the file even on exit 8
+	// (interrupted). Only a successful peer or a test with no eligible
+	// targets (exit 4) can safely have no failure diagnostic.
+	if build.File == nil {
+		if buildErr != nil || build.ExitCode != 0 {
+			tests.File.Infrastructure = "the build has no usable result"
+		}
+		return tests.File, nil
 	}
-	first, second := build, tests
-	if testsFirst || (!testStart.IsZero() && testStart.Before(buildStart)) {
-		first, second = tests, build
+	if tests.File == nil {
+		if testErr != nil || (tests.ExitCode != 0 && tests.ExitCode != 4) {
+			build.File.Infrastructure = "the test command has no usable result"
+		}
+		return build.File, nil
+	}
+	// The recorder writes a separate build summary in either order.
+	// Tied or missing timestamps retain the historical build-first order.
+	first, second := build.File, tests.File
+	if !tests.Started.IsZero() && !build.Started.IsZero() && tests.Started.Before(build.Started) {
+		first, second = tests.File, build.File
 	}
 	// Both commands can report the same failed dependency. Preserve distinct
 	// failures for that label, including a test failure or a later signal.
