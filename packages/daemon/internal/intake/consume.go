@@ -313,7 +313,6 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 		}
 	}
 	stream, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Stream, error) { return readNotificationStream(ctx, js) })
-	eventline.APIError("openConsumerNaming", "STREAM.INFO", err)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open %s: %w", notificationStream, err)
 	}
@@ -336,7 +335,9 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 }
 
 func readNotificationStream(ctx context.Context, js jetstream.JetStream) (jetstream.Stream, error) {
-	return js.Stream(ctx, notificationStream)
+	stream, err := js.Stream(ctx, notificationStream)
+	eventline.APIError("readNotificationStream", "STREAM.INFO", err)
+	return stream, err
 }
 
 func (c *Consumers) Close() {
@@ -548,7 +549,6 @@ func recoverExistingGitHubGap(ctx context.Context, clk Clock, js jetstream.JetSt
 		return err
 	}
 	fresh, err := readEachTry(ctx, clk, func(ctx context.Context) (jetstream.Stream, error) { return readNotificationStream(ctx, js) })
-	eventline.APIError("recoverExistingGitHubGap", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("read %s retention before opening %s: %w", notificationStream, durable, err)
 	}
@@ -592,7 +592,6 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		return nil, err
 	}
 	fresh, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Stream, error) { return readNotificationStream(ctx, js) })
-	eventline.APIError("createConsumer", "STREAM.INFO", err)
 	if err != nil {
 		return nil, fmt.Errorf("read %s info: %w", notificationStream, err)
 	}
@@ -641,7 +640,6 @@ func (spec ConsumerSpec) beforeGitHubGap(ctx context.Context, durable string) er
 func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
 	if !c.spec.Scoped {
 		stream, err := readNotificationStream(ctx, c.js)
-		eventline.APIError("Consumers.DispatchTarget", "STREAM.INFO", err)
 		if err != nil {
 			return 0, fmt.Errorf("read notification stream info: %w", err)
 		}
