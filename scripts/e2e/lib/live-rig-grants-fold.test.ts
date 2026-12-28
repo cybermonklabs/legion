@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { copyFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
@@ -9,9 +9,6 @@ import {
   success,
   write,
 } from "./module-reader-fixture";
-
-// A case compiles Go programs, which takes a busy machine longer than bun's 5 s.
-setDefaultTimeout(30_000);
 
 const { scratch, run, git, commitAll } = moduleReaderHarness("live-rig-grants-fold");
 
