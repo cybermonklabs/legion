@@ -255,7 +255,7 @@ func (run *issueRun) scan(rows pgx.Rows) error {
 }
 
 func (run *issueRun) drop(read int) {
-	clear(run.parts[:(read+1)/issueRunPart])
+	_ = read
 }
 
 func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
