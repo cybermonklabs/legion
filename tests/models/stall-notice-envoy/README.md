@@ -243,7 +243,8 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   give-up counter that abandons a subscribed pull request.
 - Head and base triggers and subscription scans renew a 90-second interest lease. Retries stop
   after the lease expires, including a session that leaves before the first scan.
-- A fresh session and a listener's first scan refresh an existing clean record. Confirmation
+- A fresh session refreshes an existing clean record, and a listener start refreshes each record
+  with a live subscriber once; its first scan owes no second read. Confirmation
   of a returning conflict restores `Standing` even when that head's original session was told.
 - A close of a known pull request blocks its stale standing copy. With no subscriber, its
   cleanup read has an expired lease and makes no GitHub call until a later subscriber renews it.

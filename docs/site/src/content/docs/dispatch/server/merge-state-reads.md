@@ -15,6 +15,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   Dispatch opens the bucket once for each NATS connection, at the first pass that finds it (`mergestate.Bound`), and writes records through it, but creates no bucket and deletes no record.
 
 - A read is owed only for a pull request with a live subscriber.
+  A listener start owes one read of each retained record with a live subscriber; its first scan then owes no second read of a record that already holds each of its sessions, and resolves no topic again.
   The reader adds the second read that confirms a conflict, and the retries below.
   No pass reads a pull request no read is owed for, and no periodic read repairs a lost webhook.
 
@@ -36,6 +37,13 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   So an installation gets at most 901 queries in any hour, and at most 35 seconds of query time in any 60, however many pull requests have a subscriber and however often their bases move.
   When more reads are owed than fit, the pull request that was asked longest ago comes first, after those whose merge state GitHub is still computing.
   The limit holds only while every running Dispatch takes the hold.
+
+- The process with the hold logs `merge state read counts` at INFO, at its first query 10 minutes or more after its last such line; a reader that sends no query logs none.
+  The line gives its window (`since`, `until`), the `queries` it sent GitHub, their `reads` (one for each pull request in a query), and the `records` they read.
+  It splits the reads by what GitHub answered: `mergeable`, `conflicting`, `unknown` (GitHub is still computing), `closed`, and `unanswered` (the query failed or left the pull request out).
+  A read whose answer NATS did not take still shows in the `merge state read failed` warning.
+  `top` names the 20 records read most, each with its reads by class, for example `acme/widgets#7 reads=21 unknown=21`.
+  Counting sends GitHub nothing.
 
 - An `UNKNOWN` answer, which means that GitHub is still computing, is read again 4, 8, 16 and then each 30 seconds later (`mergestate.SettleWait`, `mergestate.LadderWait`).
   A new trigger starts these waits at 4 seconds again.

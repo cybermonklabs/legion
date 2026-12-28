@@ -39,7 +39,6 @@ type Listener struct {
 	Publisher   Publisher
 	Log         *slog.Logger
 	Now         func() time.Time
-	scanned     map[PullRequest]bool
 	retired     map[PullRequest]bool
 }
 
@@ -305,6 +304,9 @@ func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 	return l.publishQueued(r)
 }
 
+// scanOne owes a read for a record that was never read, or for a clean record that a new session
+// subscribed to. A record that already holds each session owes nothing here: RefreshSubscribed owes
+// each subscribed record its one read when the listener starts.
 func (l *Listener) scanOne(p PullRequest) error {
 	if l.retired[p] {
 		return nil
@@ -313,12 +315,9 @@ func (l *Listener) scanOne(p PullRequest) error {
 	if len(sessions) == 0 {
 		return nil
 	}
-	if l.scanned == nil {
-		l.scanned = map[PullRequest]bool{}
-	}
 	now := l.now()
 	_, _, err := update(l.Bucket, p, true, func(r *Record) error {
-		fresh := !l.scanned[p]
+		fresh := false
 		for _, session := range sessions {
 			if !slices.Contains(r.Observed, session) {
 				fresh = true
@@ -335,9 +334,6 @@ func (l *Listener) scanOne(p PullRequest) error {
 		}
 		return nil
 	})
-	if err == nil {
-		l.scanned[p] = true
-	}
 	return err
 }
 

@@ -9,6 +9,7 @@ go_library(
         "github.go",
         "listener.go",
         "move.go",
+        "read_counts.go",
         "reader.go",
         "record.go",
         "resolver.go",
