@@ -82,8 +82,6 @@ func TestStagingMemberPrefixesMatchRetainedIndex(t *testing.T) {
 	}
 }
 
-// batchOf is a batch of size pull requests whose heads are as long as commits. In a stack each member names the one
-// below it, so the batch is one unit.
 func batchOf(t *testing.T, repo string, size int, stack bool) mergebot.Staging {
 	t.Helper()
 	batch := mergebot.Staging{Repo: repo, ID: newID(t), Group: newID(t), BaseSHA: "base"}
@@ -97,7 +95,6 @@ func batchOf(t *testing.T, repo string, size int, stack bool) mergebot.Staging {
 	return batch
 }
 
-// storeBatch makes each write of batch from its start to its end with verdict, and names the one that fails.
 func storeBatch(t *testing.T, s *mergebotstore.Store, batch mergebot.Staging, run int64, verdict mergebot.StagingVerdict) (string, error) {
 	t.Helper()
 	ctx := t.Context()

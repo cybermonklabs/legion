@@ -207,7 +207,6 @@ func TestDeliveryStorageCutoverKeepsQueueOrderAndStagingPrefixes(t *testing.T) {
 			on conflict(repo,id) do update set sha=excluded.sha`, repo, stagingID)
 		checkPrefixes()
 	}
-	// A repository has one staging in flight at a time.
 	exec(`update merge_bot_stagings set ended_at=now(),verdict='not_ready' where repo=$1 and id=$2`, repo, stagingID)
 	checkPrefixes()
 	const unbuiltID = "00000000-0000-4000-8000-000000000080"
@@ -236,8 +235,6 @@ type stagingQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// stagingsBeginningWith finds the batches that begin with the pull requests of prefix, a prefix_key of
-// merge_bot_staging_prefixes.
 func stagingsBeginningWith(t *testing.T, q stagingQuerier, repo, prefix string) []string {
 	t.Helper()
 	statement, err := StagingLookupForTest()
@@ -287,7 +284,6 @@ func TestALookupTellsBatchesOfOneHashApart(t *testing.T) {
 		`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,sha,verdict,ended_at)
 			values('` + repo + `','` + first + `','` + first + `','base','[{"number":1,"head":"one"},{"number":2,"head":"two"}]','[]','built','not_ready',now()),
 			('` + repo + `','` + second + `','` + second + `','base','[{"number":1,"head":"one"},{"number":2,"head":"another two"}]','[]','built','not_ready',now())`,
-		// Postgres reads a table of a few batches whole, so the lookup needs more of them to use its index.
 		`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,sha,verdict,ended_at)
 			select '` + repo + `', gen_random_uuid(), gen_random_uuid(), 'base',
 				(select jsonb_agg(jsonb_build_object('number', 10 * batch + n, 'head', md5(batch || '/' || n))) from generate_series(1, 1 + batch % 8) n),

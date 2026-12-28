@@ -12,9 +12,6 @@ const headStatuses = `select asked.place, status.* from ` + eachAsked + ` cross 
 		where lower(repo) = lower(asked.repo) and head_sha = asked.sha offset 0) status
 	order by asked.place, status.context`
 
-// laneGapRules tests the state, the event and the age outside the search by commit: a partial index holds the rows that pass
-// them, and the planner would otherwise read all of those rows for each head. It finds a pull request's head by its commit
-// alone and compares the repository after it, since a commit is the head of few pull requests.
 const laneGapRules = `select (select max(gap_to) from ci_event_gaps),
 		exists (select 1 from (
 			select repo, state from pull_request_heads where head_sha = asked.sha offset 0) head

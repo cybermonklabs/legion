@@ -155,7 +155,6 @@ const (
 	changePruneFor   = 30 * time.Second
 )
 
-// A join on seq instead of ctid reads the whole table for each batch.
 const pruneChangeBatch = `
 	with aged as materialized (
 		select ctid as place, at from delivery_changes
@@ -168,13 +167,15 @@ const pruneChangeBatch = `
 
 // PruneChanges deletes the changes older than ChangeRetention, the oldest first, in batches that each commit. It stops
 // after changePruneFor and leaves the rest, as it leaves a change that another transaction holds, to the next call.
+//
+// A batch deletes by ctid, since a join on seq reads the whole table, and it starts where the batch before it ended: the
+// index keeps the deleted changes until a vacuum, so a batch that started at the oldest would read them all again.
 func PruneChanges(ctx context.Context, pool *store.Pool) (int64, error) {
 	return pruneChangesUntil(ctx, pool, changePruneBatch, time.Now().Add(changePruneFor))
 }
 
 func pruneChangesUntil(ctx context.Context, pool *store.Pool, batch int64, end time.Time) (int64, error) {
 	var total int64
-	// The index keeps the deleted changes until a vacuum, so a batch that started at the oldest would read them all again.
 	var from time.Time
 	for {
 		var pruned int64

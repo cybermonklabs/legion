@@ -636,8 +636,6 @@ func pullRequestIDs(prs []DeliveryPullRequest) []string {
 	return ids
 }
 
-// seedPullRequestsASecondApart writes the first pull request with the triggers of its table on, and the others as copies
-// of it. The triggers cost each row some milliseconds and write rows that no read of these tests asks for.
 func seedPullRequestsASecondApart(t *testing.T, ctx context.Context, pool *store.Pool, repo string, first, count int, after time.Time) {
 	t.Helper()
 	if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
@@ -670,8 +668,6 @@ func seedPullRequestsASecondApart(t *testing.T, ctx context.Context, pool *store
 	}
 }
 
-// attributeSeededToRun attributes the pull requests of seedPullRequestsASecondApart to the deploy of run. It writes both
-// tables that the mirror trigger keeps alike, because the trigger costs each row some milliseconds.
 func attributeSeededToRun(t *testing.T, ctx context.Context, pool *store.Pool, repo string, first, count int, run int64) {
 	t.Helper()
 	if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {

@@ -192,6 +192,12 @@ type Deploys struct {
 	Earlier []DeliveryPullRequest
 }
 
+// ReadDeploys reads the deploy runs that started in the window, and as Earlier the pull requests that they shipped and
+// that merged before it.
+//
+// The offset in that statement makes Postgres look up the pull requests of each deploy. It has no statistics of
+// lower(repo), so it expects few pull requests of one repository, and could look up the deploy of every pull request
+// instead.
 func ReadDeploys(ctx context.Context, q store.Queryer, settings DeliverySettings, from, to time.Time) (Deploys, error) {
 	started, err := listRunsWithJobsStartedIn(ctx, q, settings.DeployRepo, DeliveryRunKindDeploy, "main", "", from, to, settings.Production().JudgedJobNames())
 	if err != nil {
@@ -221,10 +227,6 @@ func deploysOf(ctx context.Context, q store.Queryer, settings DeliverySettings, 
 	return deploys, nil
 }
 
-// earlierPullRequests reads the pull requests that runIDs shipped.
-//
-// The offset makes Postgres look up the pull requests of each deploy. It has no statistics of lower(repo), so it expects
-// few pull requests of one repository, and could look up the deploy of every pull request instead.
 func earlierPullRequests(repo, runIDs, before string) string {
 	return `from (
 			select deploy.id as ship_deploy, deploy.run_id as ship_run, deploy.deployed_at as ship_at

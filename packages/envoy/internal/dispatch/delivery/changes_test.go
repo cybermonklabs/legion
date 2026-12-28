@@ -377,7 +377,6 @@ func TestPruneChangesCutsAtTheDatabasesClock(t *testing.T) {
 	}
 }
 
-// logIssueFacts leaves a change of issue_facts in the log for each age, in hours and oldest first, and no other change.
 func logIssueFacts(t *testing.T, ctx context.Context, pool *store.Pool, hours ...int) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `delete from delivery_changes`); err != nil {

@@ -808,6 +808,19 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"read": "'ci_reconcile'", "cause": "'seed cause'"},
 		},
 	},
+	"github_repository_observations": {
+		meets: "github_repository_observations_source_check and observation_shape keep delivery pairs separate from REST query evidence; observation_times orders each fact's first and last reads",
+		rows: []map[string]string{
+			{"source": "'github_delivery'", "source_key": "'seed-delivery'", "repository_id": "3130",
+				"repository": "'example/new'", "previous_repository": "'example/old'", "queried_repository": "''",
+				"action": "'renamed'", "visibility": "''",
+				"observed_at": "'2026-01-01 00:00:00+00'", "last_observed_at": "'2026-01-01 00:00:00+00'"},
+			{"source": "'repository_authority_rest'", "source_key": "'seed-rest'", "repository_id": "3131",
+				"repository": "''", "previous_repository": "''", "queried_repository": "'example/query'",
+				"action": "''", "visibility": "'PUBLIC'",
+				"observed_at": "'2026-01-02 00:00:00+00'", "last_observed_at": "'2026-01-03 00:00:00+00'"},
+		},
+	},
 	"github_repository_visibility.visibility": {meets: "github_repository_visibility_visibility_check", literal: "'PUBLIC'"},
 	"going_plans": {
 		meets: "going_plans_approver_check, a sign-in approver with the generation and expiry the seed writes, and a plan with no approver",

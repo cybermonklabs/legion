@@ -16,6 +16,7 @@ const (
 	readerGrantFile                      = "20261224052013_dispatch_reader_columns.up.sql"
 	readerTaskRunStartsGrantVersion      = 20261226015608
 	readerNewestOnMainAtTheCutoversMerge = 20261226082000
+	deployIndexesVersion                 = 20261225191830
 )
 
 var dispatchReaderNeverRead = []string{
@@ -266,7 +267,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
 			writtenAfterTheCutover := make(map[int]bool)
 			for _, migration := range migratedTemplates.migrations(t) {
-				writtenAfterTheCutover[migration.Version] = strings.Contains(migration.SQL, "dispatch_reader")
+				writtenAfterTheCutover[migration.Version] = strings.Contains(migration.SQL, "dispatch_reader") || migration.Version == deployIndexesVersion
 			}
 			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
 				return version > readerGrantVersion && version <= readerNewestOnMainAtTheCutoversMerge && !writtenAfterTheCutover[version]

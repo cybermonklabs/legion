@@ -288,11 +288,10 @@ func owedWakes(t *testing.T, database *store.Store) func() bool {
 }
 
 var refsIndexes = map[string][]string{
-	"refs_pkey":           {"from_id", "from_kind", "to_id", "to_kind"},
-	"refs_to":             {"to_id", "to_kind"},
-	"refs_to_block_range": {"to_id", "to_kind"},
-	"refs_excerpt_drift":  {"excerpt_version", "from_id", "from_kind"},
-	// A document, comment, ask or message whose keys change finds the references out of its blocks by it.
+	"refs_pkey":             {"from_id", "from_kind", "to_id", "to_kind"},
+	"refs_to":               {"to_id", "to_kind"},
+	"refs_to_block_range":   {"to_id", "to_kind"},
+	"refs_excerpt_drift":    {"excerpt_version", "from_id", "from_kind"},
 	"refs_from_block_owner": {"from_id", "from_kind"},
 }
 

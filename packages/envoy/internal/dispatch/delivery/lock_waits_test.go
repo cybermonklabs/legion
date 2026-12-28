@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -11,13 +12,15 @@ import (
 
 // Each lock a delivery request writer takes waits for its holder past the role's default
 // statement_timeout and gives its transaction back the bound in force before (store.ExecLockWait,
-// store.QueueLockWait): the deploy, the group write, the drain, the intake line, the head write,
+// store.QueueLockWait): the deploy, the intake line, the head write,
 // the write of a merged head's kept CI runs, a settlement holding a pull request's facts row
 // ahead, a base move's mark of a repository's merge-window base, a readiness write of a commit's
 // check runs, or a write of a repository's readiness policy holds it to its commit, and a
 // readiness read waits behind that policy write (storetest.RequireLockWaitsPastTheRolesDefault).
 // The park takes the link read's lock of each pull request it parks, the same lock a head write
-// of that pull request takes, so a park waits behind a head write.
+// of that pull request takes, so a park waits behind a head write. A write of a delivery takes
+// the rows of the pull request's head, item and runs one table after another, so it waits for a
+// holder of each.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
@@ -26,13 +29,32 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		insert into pull_request_window_facts (repo, number, head_sha) values ('example/wait', 7, 'head-7')`); err != nil {
 		t.Fatalf("seed the facts row the facts lock holds: %v", err)
 	}
+	for _, statement := range []string{
+		`insert into pull_request_heads (repo, number, head_sha, state) values ('example/wait', 9, 'head-9', 'merged')`,
+		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at)
+			values ('example/wait', 9, 'Waited for', 'https://github.com/example/wait/pull/9', 'octocat', now())`,
+		`insert into pull_request_items (repo, number) values ('example/wait', 9) on conflict do nothing`,
+		`insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, url)
+			values ('example/wait', 90, 'pr_checks', 9, 'head-9', now(), now(), 'https://github.com/example/wait/actions/runs/90')`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("seed the rows that a write of a delivery locks: %v", err)
+		}
+	}
+	heldRow := func(table, column string, number int) func(context.Context, pgx.Tx) error {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			held, err := tx.Exec(ctx, `select 1 from `+table+` where repo = 'example/wait' and `+column+` = $1 for update`, number)
+			if err == nil && held.RowsAffected() != 1 {
+				err = fmt.Errorf("the test holds %d rows of %s, want 1", held.RowsAffected(), table)
+			}
+			return err
+		}
+	}
+	aheadOfDelivery := func(ctx context.Context, tx pgx.Tx) error {
+		return lockRowsAheadOfDeliveries(ctx, tx, []string{"example/wait"}, []int{9})
+	}
 	deploys := func(ctx context.Context, tx pgx.Tx) error {
 		return lockDeployProgram(ctx, tx, "example/wait", "renderer")
-	}
-	changes := func(ctx context.Context, tx pgx.Tx) error {
-		batch := &pgx.Batch{}
-		queueLockChanges(batch)
-		return tx.SendBatch(ctx, batch).Close()
 	}
 	headLinkRead := func(ctx context.Context, tx pgx.Tx) error { return lockHeadLinkReadOf(ctx, tx, "example/wait", 7) }
 	parks := func(ctx context.Context, tx pgx.Tx) error {
@@ -61,8 +83,6 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a program's deploys (lockDeployProgram)", Hold: deploys, Wait: deploys},
-		{Name: "the session groups (lockSessionGroups)", Hold: lockSessionGroups, Wait: lockSessionGroups},
-		{Name: "the change log (queueLockChanges)", Hold: changes, Wait: changes},
 		{Name: "a pull request's link read (lockHeadLinkReadOf)", Hold: headLinkRead, Wait: headLinkRead},
 		{Name: "the park's link reads behind a head write (lockParkableLinkReadsOf)", Hold: headLinkRead, Wait: parks},
 		{Name: "a merged head's kept CI runs (lockMergedHeadCI)", Hold: mergedHeadCI, Wait: mergedHeadCI},
@@ -72,5 +92,8 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a commit's readiness check runs (lockReadinessChecks)", Hold: readinessChecks, Wait: readinessChecks},
 		{Name: "a repository's readiness policy (lockReadinessPolicy)", Hold: readinessPolicy, Wait: readinessPolicy},
 		{Name: "a readiness read behind a policy write (lockReadinessPolicyShared)", Hold: readinessPolicy, Wait: readinessPolicyRead},
+		{Name: "a delivery's head (lockRowsAheadOfDeliveries)", Hold: heldRow("pull_request_heads", "number", 9), Wait: aheadOfDelivery},
+		{Name: "a delivery's item (lockRowsAheadOfDeliveries)", Hold: heldRow("pull_request_items", "number", 9), Wait: aheadOfDelivery},
+		{Name: "a delivery's run (lockRowsAheadOfDeliveries)", Hold: heldRow("delivery_runs", "run_id", 90), Wait: aheadOfDelivery},
 	})
 }

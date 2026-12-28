@@ -214,11 +214,8 @@ func (a askedHeads) String() string {
 	return strconv.Itoa(len(a.shas)) + " heads"
 }
 
-// eachAsked is the FROM item of the asked heads, place counting them from 1. The statements that use it look up one head at a
-// time, and their `offset 0` keeps the planner from reading a whole table once many heads are asked.
 const eachAsked = `unnest($1::text[], $2::text[]) with ordinality asked(repo, sha, place)`
 
-// headRows asks for a repository's id once, not for each head: the answer can cost more than a head's search.
 const headRows = `with asked as materialized (select * from ` + eachAsked + `),
 	named as materialized (
 		select repo, public.ci_evidence_repository_id(repo) as id from (select distinct repo from asked) repository)
@@ -230,7 +227,6 @@ const headRows = `with asked as materialized (select * from ` + eachAsked + `),
 		offset 0) run
 	order by asked.place, run.check_run_id`
 
-// headSuites reads each suite at a head, and each that a run of the head names: $3 holds the heads' places, $4 the suites.
 const headSuites = `with wanted as (
 		select asked.place, held.check_suite_id as id from ` + eachAsked + ` cross join lateral (
 			select check_suite_id from ci_check_suites where lower(repo) = lower(asked.repo) and head_sha = asked.sha offset 0) held
@@ -299,7 +295,6 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	return heads[0], nil
 }
 
-// headRecord is the read of one head while its rows come in.
 type headRecord struct {
 	Head
 	lane          laneState
@@ -703,8 +698,6 @@ func (s Suite) notCurrentReason() string {
 	return GapSuiteRunning
 }
 
-// attemptsGap is the gap that a GitHub Actions suite's held attempts leave. Where below is not 0, the run may hold the
-// attempts under that number in another suite (heldBelow), and then there is no gap.
 func (s Suite) attemptsGap() (reason string, below int) {
 	if strconv.FormatInt(s.AppID, 10) != contracts.GithubActionsAppID {
 		return "", 0
@@ -729,7 +722,6 @@ const attemptsBelow = `select cut.suite, (select count(distinct run_attempt) fro
 		where run_id = cut.run and check_suite_id <> cut.suite and run_attempt < cut.below) = cut.below - 1
 	from unnest($1::bigint[], $2::bigint[], $3::bigint[]) cut(run, suite, below)`
 
-// heldBelow says for each suite of cut whether its workflow run holds every attempt under the suite's oldest.
 func heldBelow(ctx context.Context, q store.Queryer, cut []Suite) (map[int64]bool, error) {
 	if len(cut) == 0 {
 		return nil, nil
@@ -813,7 +805,6 @@ func collect[T any](ctx context.Context, q store.Queryer, query string, targets 
 	})
 }
 
-// byHead collects the rows of a statement over eachAsked by the head they are of, whose place is their first column.
 func byHead[T any](rows pgx.Rows, err error, asked askedHeads, targets func(*T) []any) ([][]T, error) {
 	if err != nil {
 		return nil, err
@@ -856,7 +847,6 @@ func (h *Head) goneGaps(r *runRow) []Gap {
 	return gaps
 }
 
-// suitesOfJobs is the suite of each workflow job of ids whose workflow run the record holds.
 func suitesOfJobs(ctx context.Context, q store.Queryer, ids []int64) (map[int64]int64, error) {
 	if len(ids) == 0 {
 		return nil, nil
