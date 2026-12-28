@@ -1999,7 +1999,7 @@ async function stageSavedEdit(
 ): Promise<StagedSavedEdit> {
   const page = await context.newPage();
   const transport = await documentTransport(page);
-  await auditedLoad(page, process, process, () => page.goto(document.path));
+  await auditedLoad(page, process === "a" ? "b" : "a", process, () => page.goto(document.path));
   await expect(documentEditor(page)).toContainText(document.shows);
   await expect
     .poll(
