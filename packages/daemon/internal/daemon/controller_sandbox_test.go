@@ -320,7 +320,7 @@ func (r *controllerSandboxRig) awaitServing(what, notUID string, after uint64) c
 	kept := false
 	r.await(what, func() bool {
 		c, listed := r.claim()
-		if !listed || !claimHeldIn(c, supervise.StateIdle, r.d.stored(r.token)) || c.Pending != nil || c.Generation <= after ||
+		if !listed || !claimHeldIn(c, supervise.StateReady, r.d.stored(r.token)) || c.Pending != nil || c.Generation <= after ||
 			c.Locator == nil || c.Locator.Sandbox == nil || !r.pods.shim(c.Generation).registered {
 			return false
 		}
@@ -360,7 +360,7 @@ func (r *controllerSandboxRig) awaitReadopted(first controllerSandboxServing) co
 			return false
 		}
 		c, listed := r.claim()
-		if !listed || !claimHeldIn(c, supervise.StateIdle, r.d.stored(r.token)) || c.Generation != first.generation ||
+		if !listed || !claimHeldIn(c, supervise.StateReady, r.d.stored(r.token)) || c.Generation != first.generation ||
 			c.Locator == nil || c.Locator.Sandbox == nil || c.Locator.Sandbox.PodUID != first.pod.uid {
 			return false
 		}
@@ -904,16 +904,6 @@ func (s *controllerSandboxShim) answer(writer *shimwire.Writer, frame shimwire.F
 			return err
 		}
 		return writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-	case shimwire.Prompt:
-		for _, reply := range []shimwire.Frame{
-			shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true},
-			shimwire.AgentStart{}, shimwire.AgentEnd{},
-			shimwire.PromptResult{ID: f.ID, AgentInvoked: true},
-		} {
-			if err := writer.WriteFrame(reply); err != nil {
-				return err
-			}
-		}
 	case shimwire.Shutdown:
 		return s.pods.die(s.generation)
 	}
