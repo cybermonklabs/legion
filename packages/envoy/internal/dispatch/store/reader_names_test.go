@@ -87,7 +87,7 @@ var readerOtherText = map[string]string{
 	"the id of an item, a document or a block":                                                  `after_guid after_id after_owner artifact_id ask_block_refs.from_node ask_blocks.node_id ask_followers.node_address asks.node_address block_id block_refs.node_address carried_from check_block_id check_id checks ci_lane_controls.id comment_block_refs.from_node comment_blocks.node_id comment_id comments.node_address component_depends.from_id component_depends.to_id component_facts.id component_id components.id covers cursor document_blocks.node_address embeddings.id embeddings_project_key_backfill.id excerpt_block_id item_id key meaning_vectors.id meaning_vectors_fill.id message_block_refs.from_node message_blocks.node_id owner_id owner_key parent parent_block_id priority_id priority_nodes.id priority_tuples.from_id priority_tuples.to_id ref_key replies_to_block result_ids search_items.id search_items.node_id search_items_bm25_terms.id search_items_bm25_terms_fill.id search_items_fill.id search_text_versions.id search_text_versions_spec.id slug source_block_id source_id target_id text_key workflow_nodes.id workflow_tuples.from_id`,
 	"a hash, a token or a random key":                                                           `applied_checksum backup_ref body_sha256 check_sha256 checksum config_fingerprint content_hash content_sha256 digest doc_update_row document_token embedded_hash envelope_id htu idempotency_key image_digest input jti owner_token prefix procedure_digest read_inputs_digest read_key request_digest send_request_key sha256 signing_keys spec_sha256 stamp summary_sha256 text_sha256 token token_id write_id`,
 	"a process, a build, a model or a setting of the server":                                    `attempt_owner broker_revocations.subject browser_principals.subject build build_commit ci_event_parked.subject computed_build dashboard_assets.path dashboard_build dashboard_build_assets.path dead_model definition delivery_owed_envelopes.subject device_label durable embedder embedder_identity fan_out_cursor foreign_state_ids github_connections.subject github_pending_links.subject github_reader_proofs.subject identity lease lease_owner merge_bot_runner_events_parked.subject metric model origin pass pipeline_version previous_state_id previous_state_url set_by skipped_state_ids slack_channels source_machine state_id state_url stream_id version waiting_worker written_build`,
-	"a text that somebody typed, or words from it":                                              `agent_answer agent_question answers artifact_versions.search ask_block_texts.text ask_blocks.excerpt asks.search body_from broadcasts.body check_program content description document_block_texts.text document_blocks.excerpt document_search.search draft fields file_text.text handoffs.body inputs instructions issues.search label lexemes line log markdown mime name negative_control note observed outcome_detail paths prose question related_checks.search replies_to_quote screenshots search_items.search search_items.text search_term_queue_sources.old_search spec spec_vector summary supertag terms title title_lexemes whole words`,
+	"a text that somebody typed, or words from it":                                              `agent_answer agent_question answers artifact_versions.search ask_block_texts.text ask_blocks.excerpt asks.search body_from broadcasts.body check_program content description document_block_texts.text document_blocks.excerpt document_search.search draft fields file_text.text handoffs.body inputs instructions issues.search label lexemes line log markdown mime name negative_control note observed outcome_detail paths prose question related_checks.search screenshots search_items.search search_items.text search_term_queue_sources.old_search spec spec_vector summary supertag terms title title_lexemes whole words`,
 	postWords: `comment_block_texts.text comment_blocks.excerpt comments.body comments.search embeddings.embedding embeddings.text_snapshot message_blocks.excerpt messages.body messages.search post_body_history.body refs.excerpt_text search_term_queue.old_search search_text_versions.body search_text_versions.search`,
 	"a reason or an error that names no agent":          `architecture_sources.last_error ci_event_parked.error delivery_owed_envelopes.last_error delivery_settings.last_error dispatch_refusal failure jobs_unfetchable_reason landing_failure legion_reads.error merge_bot_runner_events_parked.last_error reason refused_reason retry_after revoked_reason stop_reason unfetchable_reason waiting_reason word_questions.last_error`,
 	"who may read the row":                              `comment_list_mark_scopes.parties comment_list_mark_sources.parties copied_parties copied_reader_people previous_parties reader_person recipient_person subject_parties target_parties writer_origin writer_person`,
@@ -268,6 +268,9 @@ func publishReaderRows(t *testing.T, tx pgx.Tx, agent plantedAgent, columns []re
 		}
 		if len(set) == 0 {
 			continue
+		}
+		if second := table.secondProject(); second != "" {
+			set = append(set, second+" = case when "+second+" is not null then 'PUB' end")
 		}
 		if err := setReaderRows(t, tx, name, strings.Join(set, ", ")); err != nil {
 			t.Errorf("give the rows of %s to the project: %v", name, err)
@@ -516,13 +519,18 @@ func TestEveryColumnOfTheReadLoginIsJudged(t *testing.T) {
 	}
 }
 
-// TestTheOperatorsReadsWithTheNamesClosed: only a read of every column of a table that has a closed one is refused.
+// TestTheOperatorsReadsWithTheNamesClosed: a read is refused only where it asks for every column of a table that has a
+// closed one, or for a table of the server's own work.
 func TestTheOperatorsReadsWithTheNamesClosed(t *testing.T) {
 	t.Parallel()
 	tx := readerTx(t, openTestStore(t))
 	login := readerLogin(t, tx)
 	readerExec(t, tx, readerRules(t)+readerNames(t))
-	refused := []string{"select * from public.issues limit 1", "select * from public.answer_agreements limit 1"}
+	refused := []string{
+		"select * from public.issues limit 1",
+		"select * from public.answer_agreements limit 1",
+		"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at from public.agent_tokens limit 1",
+	}
 	for _, query := range operatorsReads {
 		err := readAs(t, tx, login, query)
 		if slices.Contains(refused, query) {
@@ -640,7 +648,7 @@ func TestTheReadLoginReadsNoRowThatNamesAHiddenProject(t *testing.T) {
 	asked, held := 0, 0
 	for _, column := range columns {
 		table, relation, quoted := RowSecurityClasses[column.Table], "public."+pgx.Identifier{column.Table}.Sanitize(), pgx.Identifier{column.Column}.Sanitize()
-		if table.Unkeyed || len(table.CustomKeyColumns) != 0 || table.Class == RowSecurityServer {
+		if table.Unkeyed || len(table.CustomKeyColumns) != 0 || readerReadsNoRow(t, column.Table) {
 			continue
 		}
 		named := column.Column == table.secondProject() || slices.Contains(readerNamedIssues[column.Table], column.Column)
@@ -745,7 +753,11 @@ func TestTheReadLoginReadsNoHiddenNameInATextOfDispatch(t *testing.T) {
 				t.Fatalf("the seed has no %s", text.post)
 			}
 			quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
-			readerExec(t, tx, `update public.`+posts+` set author = `+quote(text.author)+`, body = `+quote(text.body)+` where id = '`+ids[0]+`'`)
+			written := `author = ` + quote(text.author) + `, body = ` + quote(text.body)
+			if text.author == outbox {
+				written += `, undelivered_role = 'reviewer', undelivered_event_ids = '{4}'`
+			}
+			readerExec(t, tx, `update public.`+posts+` set `+written+` where id = '`+ids[0]+`'`)
 			var want []string
 			for _, column := range columns {
 				if !slices.Contains(strings.Fields(readerOtherText[postWords]), column.name()) || column.vector() {
@@ -760,7 +772,8 @@ func TestTheReadLoginReadsNoHiddenNameInATextOfDispatch(t *testing.T) {
 				}
 				value := quote(text.body)
 				if column.Type == "tsvector" {
-					value = "to_tsvector('simple', " + value + ")"
+					// A text search parser parts the key of an issue at its dash.
+					value = "array_to_tsvector(array[" + quote(strings.ToLower(text.word)) + "])"
 				}
 				set := pgx.Identifier{column.Column}.Sanitize() + " = " + value
 				if !copies {
