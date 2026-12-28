@@ -202,7 +202,7 @@ func TestAnIssueClosesOnOneSpellingPlaceWhileSomeoneTypesInItsChecks(t *testing.
 	c := newClosingIssue(t)
 	c.verifies(t, closingCheck+"\n"+pmdoctest.RespelledTitledParagraph+"\n")
 	c.merges(t)
-	c.passes(t, "k1", "implementer", c.head)
+	recordAfterMerge(t, c.handler, c.key, "k1", "implementer", "pass", c.head)
 	answer := c.closesWhile(t, "close an issue whose checks are typed in", typedByAPeer(t, routedDocuments(t, c.served), c.checks, misreadingParagraph(t)))
 	requireTaken(t, "close beside a typed paragraph in the Verification document", answer, http.StatusOK)
 	closeCheckStatus(t, c.database, c.key, "done", true)

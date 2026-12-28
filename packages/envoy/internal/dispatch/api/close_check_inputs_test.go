@@ -66,34 +66,13 @@ func (c *closingIssue) merges(t *testing.T) {
 	c.head = closeCheckStoredMerge(t, c.database, c.key)
 }
 
-func (c *closingIssue) passes(t *testing.T, check, role, commit string) {
-	t.Helper()
-	response := recordResult(t, c.handler, c.key, resultBody(check, "pass", commit, map[string]any{"role": role}))
-	requireTaken(t, "record the "+role+"'s pass of "+check, response, http.StatusCreated)
-}
-
 func (c *closingIssue) deploys(t *testing.T, run int64, commit string, done time.Time) {
 	t.Helper()
-	settings := delivery.DeliverySettings{
-		DeployRepo: closeCheckRepo, DeployWorkflowPath: ".github/workflows/deploy.yml",
-		ProductionJobNames: []string{"release / release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-	}
-	if _, err := delivery.PutSettings(t.Context(), c.database.Pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("store the delivery settings: %v", err)
-	}
-	started, success, jobSuccess := done.Add(-time.Minute), delivery.DeliveryRunConclusionSuccess, delivery.DeliveryJobConclusionSuccess
-	if err := delivery.UpsertRun(t.Context(), c.database.Pool, delivery.DeliveryRun{
-		Repo: closeCheckRepo, RunID: run, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: commit, HeadCommitAt: started,
-		CreatedAt: &started, StartedAt: started, CompletedAt: &done, Conclusion: &success,
-		URL: fmt.Sprintf("https://github.com/%s/actions/runs/%d", closeCheckRepo, run), HeadBranch: new("main"), Event: new("push"),
-	}); err != nil {
-		t.Fatalf("store deploy run %d: %v", run, err)
-	}
-	seedExec(t, c.database, "the commit of the deploy run", `update delivery_runs set head_sha = $3 where repo = $1 and run_id = $2`, closeCheckRepo, run, commit)
-	if err := delivery.UpsertRunJobs(t.Context(), c.database.Pool, closeCheckRepo, run, nil, []delivery.DeliveryRunJob{{
-		Repo: closeCheckRepo, RunID: run, Name: "release / release", StartedAt: &started, CompletedAt: &done, Conclusion: &jobSuccess,
-	}}, delivery.ListedAfterEnd(nil)); err != nil {
-		t.Fatalf("store the jobs of deploy run %d: %v", run, err)
+	upsertDeploy(t, c.database, run, done.Add(-time.Minute), done)
+	seedExec(t, c.database, "the commit of the deploy run", `update delivery_runs set head_sha = $2 where run_id = $1`, run, commit)
+	settings, err := delivery.GetSettings(t.Context(), c.database.Pool)
+	if err != nil {
+		t.Fatalf("read the delivery settings: %v", err)
 	}
 	if recorded, err := delivery.RecordProductionDeploys(t.Context(), c.database.Pool, events.NewBroker(), settings); err != nil || recorded != 1 {
 		t.Fatalf("record deploy run %d of %s: %d recorded, error %v, want 1", run, commit, recorded, err)
@@ -130,8 +109,9 @@ func TestACloseWhoseChecksChangeBetweenItsTriesIsJudgedAgain(t *testing.T) {
 		done := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
 		c.verifies(t, closingDeployedCheck)
 		writeKnownMergeOnBase(t, c.database, closeCheckRepo, 70, headCommit, c.key, "main", closingLanding)
+		seedHubSettings(t, c.database)
 		c.deploys(t, 100, closingDeployed, done)
-		c.passes(t, "k1", "tester", closingDeployed)
+		recordAfterMerge(t, c.handler, c.key, "k1", "tester", "pass", closingDeployed)
 		return done
 	}
 	for _, row := range []struct {
@@ -144,7 +124,7 @@ func TestACloseWhoseChecksChangeBetweenItsTriesIsJudgedAgain(t *testing.T) {
 			c.verifies(t, closingCheck)
 			approveVersion(t, c.handler, c.checks, "alice", 1)
 			c.merges(t)
-			c.passes(t, "k1", "implementer", c.head)
+			recordAfterMerge(t, c.handler, c.key, "k1", "implementer", "pass", c.head)
 			c.verifies(t, closingCheckReworded)
 			return func() { approveVersion(t, c.handler, c.checks, "alice", 2) }
 		}, check: "k1 ("},
@@ -166,7 +146,7 @@ func TestACloseWhoseChecksChangeBetweenItsTriesIsJudgedAgain(t *testing.T) {
 			}
 			c.verifies(t, closingCheck)
 			c.merges(t)
-			c.passes(t, "k1", "implementer", c.head)
+			recordAfterMerge(t, c.handler, c.key, "k1", "implementer", "pass", c.head)
 			before := read()
 			c.verifies(t, closingCheckReworded)
 			reworded := read()
@@ -182,7 +162,7 @@ func TestACloseWhoseChecksChangeBetweenItsTriesIsJudgedAgain(t *testing.T) {
 			writePullRequestHeads(t, c.database, pullRequestHead{repo: closeCheckRepo, number: number, state: "open", issue: c.key})
 			c.head = fmt.Sprintf("%040d", number)
 			c.ci.w().Head(cieventstest.Run{Repo: closeCheckRepo, SHA: c.head, Name: "lint", ID: 11, SuiteID: 1011, Conclusion: "success"})
-			c.passes(t, "job", "tester", c.head)
+			recordAfterMerge(t, c.handler, c.key, "job", "tester", "pass", c.head)
 			seedExec(t, c.database, "the merge of the pull request", `update pull_request_heads set state = 'merged', merged_at = $3 where repo = $1 and number = $2`,
 				closeCheckRepo, number, mergedHeadsAt)
 			return func() {
@@ -225,7 +205,7 @@ func TestAStaleCloseReadsItsChecksAgainWithNoSpellingPlaceHeld(t *testing.T) {
 	c := newClosingIssue(t)
 	c.verifies(t, closingCheck)
 	c.merges(t)
-	c.passes(t, "k1", "implementer", c.head)
+	recordAfterMerge(t, c.handler, c.key, "k1", "implementer", "pass", c.head)
 	service := routedDocuments(t, c.served)
 	service.SetSpellPlacesForTest(1, time.Minute)
 	held := func() int {
@@ -261,7 +241,7 @@ func TestACloseThatAlsoMovesItsIssueIsJudgedAsBeforeTheMoveInItsDryRunToo(t *tes
 	approveVersion(t, c.handler, c.checks, "alice", 1)
 	c.verifies(t, closingCheck)
 	c.merges(t)
-	c.passes(t, "k1", "implementer", c.head)
+	recordAfterMerge(t, c.handler, c.key, "k1", "implementer", "pass", c.head)
 	c.requireEveryCheckPasses(t)
 	parent := createOutcomeIssue(t, c.handler, closingProject, "The whole harbour")
 
