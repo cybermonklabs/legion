@@ -144,6 +144,7 @@ tool_harness_test(
     ],
     data = [
         ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-failed-targets.py",
         ".github/scripts/ci-oom-kills.sh",
         ".github/scripts/main-cache-parts.py",
         ".github/scripts/main_cache_parts_test.py",
