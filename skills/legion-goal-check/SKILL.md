@@ -31,10 +31,9 @@ The council studies the plan Legion runs, not a draft.
 
 2. **Start the council.**
    Start three `task(agent="goal-council")` subagents together, one per perspective.
-   Give each member the root key, goal, and approved spec document and version, or why they are unavailable.
-   List each issue by key with its running plan document and version, confirmed default task, or unavailable plan record.
-   Include the task and worker states from `read_record`.
-   Include the pull request step and the member's perspective.
+   Give each member its perspective, the root key, goal, and approved spec document and version, or why they are unavailable.
+   List each issue by key with its running plan document and version, and each pull request by repository and number.
+   Give references, not their contents; each member reads them.
    The records let each member judge the work rather than the wording of a status summary.
    Use `wait` until all three return findings.
 
@@ -88,7 +87,7 @@ The council studies the plan Legion runs, not a draft.
    If no plan document exists, use `dispatch artifact` to create `plan.md` with the same summary flag.
    If the token is stale, reread the plan before saving.
    Compare the exact saved version with the running plan, including tasks and plan-defined roles.
-   Reread the approved spec and running plan before registration.
+   After the council's last reply, and before `register_plan`, read the spec's `Approval:` line and `read_record` on each issue under the root, and the plan version each record names: a version approved while the council ran changes what you register.
    If they still support the change and the saved version contains only the intended changes, give it to Legion.
    Pass `issue`, `artifactId` and the saved `version` to `register_plan`.
    Confirm the result with `read_record`.
@@ -96,7 +95,7 @@ The council studies the plan Legion runs, not a draft.
 6. **Read the current state.**
    Use the running plan and current records after any registration attempt.
    List the next required results and each hold on the work.
-   Give each hold one line with its evidence link, its start time from the record (or `unknown`) and who can act.
+   Give each hold one line with a link to its evidence (a `dispatch://` reference or a URL; for an issue's record or step runs, `dispatch://<KEY>`), its start time from the record (or `unknown`) and who can act.
    For a list you confirm is empty, write `None`.
 
 7. **Write `goal-check.md`.**
@@ -113,5 +112,5 @@ The council studies the plan Legion runs, not a draft.
    To replace an existing version, read its `Document token:` with `dispatch doc-read --issue <ROOT> --artifact goal-check-md`.
    Add `--force --precondition-json '{"document":"<TOKEN>"}'` to the upload.
    Leave recipients unspecified and read the recipients line after each write.
-   The replacement is confirmed quiet when the line says nobody.
+   Upload the replacement without `--summary`: a summary names the version, and Dispatch shows a named version to the issue's subscribers.
    If a replacement names recipients or gives no audience, report what the write returned.

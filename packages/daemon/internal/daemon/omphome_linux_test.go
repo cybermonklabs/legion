@@ -209,15 +209,20 @@ func checkOmpProofWriterLock(t *testing.T, lock string, want error) {
 
 func takeDownOmpHome(t *testing.T, home string) {
 	t.Helper()
+	stopOmpHomeProcesses(t, home)
+	if err := os.RemoveAll(home); err != nil {
+		t.Errorf("remove the run's Oh My Pi home %s: %v", home, err)
+	}
+}
+
+func stopOmpHomeProcesses(t *testing.T, home string) {
+	t.Helper()
 	left, err := endProcessesUnderHome(home, 10*time.Second)
 	if err != nil {
 		t.Errorf("end the processes still running under %s: %v", home, err)
 	}
 	if len(left) != 0 {
 		t.Errorf("%d process(es) still run under %s after SIGKILL: %v", len(left), home, left)
-	}
-	if err := os.RemoveAll(home); err != nil {
-		t.Errorf("remove the run's Oh My Pi home %s: %v", home, err)
 	}
 }
 
