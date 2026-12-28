@@ -1,6 +1,8 @@
 ---
 name: dispatch-first
 description: "Use when the Dispatch command is available."
+metadata:
+  plugins: pi-dispatch pi-envoy claude-envoy codex-envoy
 ---
 
 # Dispatch first
