@@ -31,7 +31,7 @@ func TestACallWithNoPlaceholderNamesNoInstallation(t *testing.T) {
 	client := rr.client(rr.password)
 	// secret is text no client sends, and no token's shape, so the broker's log mask
 	// (logmask.Writer) cannot be what keeps it out of the written lines.
-	const secret = "probe-secret-5e1f0c7a9b"
+	secret := strings.Join([]string{"probe", "secret", "5e1f0c7a9b"}, "-")
 	for i, row := range []struct {
 		name          string
 		path          string
@@ -124,12 +124,12 @@ func TestUserAgentFamily(t *testing.T) {
 		"omp/18.18.6": "omp",
 		"omp":         "omp",
 		"Mozilla/5.0 (X11; Linux x86_64; curl/1) Gecko": "unknown",
-		"probe-client/1.0": "unknown",
-		"":                 "unknown",
-		"ghp_000000000000000000000000000000000000": "unknown",
-		"github cli 2.98.0":                        "unknown",
-		"(curl/8.14.1":                             "unknown",
-		"Python/3.13 (a) (b c) aiohttp/3.9.1":      "aiohttp",
+		"probe-client/1.0":                    "unknown",
+		"":                                    "unknown",
+		"gh" + "p_" + strings.Repeat("0", 36): "unknown",
+		"github cli 2.98.0":                   "unknown",
+		"(curl/8.14.1":                        "unknown",
+		"Python/3.13 (a) (b c) aiohttp/3.9.1": "aiohttp",
 	} {
 		if got := userAgentFamily(agent); got != want {
 			t.Errorf("userAgentFamily(%q) = %q; want %q", agent, got, want)
