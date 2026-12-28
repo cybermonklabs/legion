@@ -498,7 +498,8 @@ func openedServerStore(t *testing.T, databaseURL string, values map[string]strin
 	for name, value := range values {
 		env[name] = value
 	}
-	opened, err := openServerStore(testwait.Context(t), resolveWith(t, env))
+	boot := resolveWith(t, env)
+	opened, err := openServerStore(testwait.Context(t), boot, store.NewLeaseCallers(boot.Roles))
 	if err != nil {
 		t.Fatalf("openServerStore with %v: %v", values, err)
 	}
