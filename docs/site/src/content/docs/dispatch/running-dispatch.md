@@ -1707,8 +1707,8 @@ run once by each: the page and the `dispatch` command both retry such a write, a
 reach the other version. At one replica and without `roles`, the Deployment's `Recreate` already
 stops the old pod first; otherwise, scale to zero before the new version starts. Releases after it roll
 again.
-Do not roll Dispatch back past `legion-envoy-v51.5.9`, the rollback floor, except to finish the
-one-time fills of an older database ([Migrations](#migrations)). Fix forward instead. A tab opened
+Do not roll Dispatch back past `legion-envoy-v56.2.3` (`d9a8040c67e0`), the rollback floor, except to
+finish the one-time fills of an older database ([Migrations](#migrations)). Fix forward instead. A tab opened
 before the deploy needs a reload: its event route is gone and it shows
 **Live updates unavailable**, and its broadcast body still carries a field the new server refuses.
 
