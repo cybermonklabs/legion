@@ -53,7 +53,7 @@ func TestTheSettingsOfTheSessionPathsRefuse(t *testing.T) {
 	for name, setting := range map[string]struct{ variable, value string }{
 		"native-alone":        {NATSSessionProfilesVariable, "native"},
 		"another-order":       {NATSSessionProfilesVariable, "native,legacy"},
-		"no-session-id":       {NATSNativeSessionsVariable, "ses_a a/b"},
+		"no-session-id":       {NATSNativeSessionsVariable, "ses_a ses.b"},
 		"too-many-sessions":   {NATSNativeSessionsVariable, namedSessions(MaxNATSNativeSessions + 1)},
 		"unknown-path":        {NATSNewSessionPathVariable, "ended"},
 		"two-lines":           {NATSNativeInstallVariable, "tool 1.2.3\nor later"},
