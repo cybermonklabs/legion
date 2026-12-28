@@ -227,7 +227,7 @@ go_test(
     env = {
         "MERGE_BOT_CHECK_TEST_RUNFILE": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
     },  # keep
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     shards = 2,  # keep
     tools = [
         "git",
