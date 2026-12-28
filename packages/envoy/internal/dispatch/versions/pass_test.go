@@ -969,6 +969,32 @@ func TestADocumentWithACorruptChainStopsOnlyItself(t *testing.T) {
 	}
 }
 
+type countedQuery struct {
+	sql  string
+	args []any
+}
+
+type queryArgsTracer struct {
+	mu      sync.Mutex
+	queries []countedQuery
+}
+
+func (r *queryArgsTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.queries = append(r.queries, countedQuery{sql: data.SQL, args: slices.Clone(data.Args)})
+	return ctx
+}
+
+func (r *queryArgsTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (q countedQuery) names(id string) bool {
+	return slices.ContainsFunc(q.args, func(arg any) bool {
+		ids, list := arg.([]string)
+		return arg == id || list && slices.Contains(ids, id)
+	})
+}
+
 func TestCountLeftReadsOnlyOwedDocumentsOnceSweepFinished(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1000,14 +1026,14 @@ func TestCountLeftReadsOnlyOwedDocumentsOnceSweepFinished(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, `update artifact_version_pass_sweep set finished_at = now(), left_at = null`); err != nil {
 		t.Fatalf("mark sweep finished: %v", err)
 	}
-	tracer := &queryAuditTracer{}
+	tracer := &queryArgsTracer{}
 	traced := storetest.Traced(t, db.Pool, tracer, nil)
 	left, counted, err = versions.CountLeft(ctx, traced)
 	if err != nil || !counted || left != 4 {
 		t.Fatalf("CountLeft after sweep finished = (%d, %t, %v), want (4, true, nil)", left, counted, err)
 	}
-	for _, q := range tracer.Queries() {
-		if queryNamesID(q, repacked) {
+	for _, q := range tracer.queries {
+		if q.names(repacked) {
 			t.Errorf("CountLeft after sweep finished read non-owed repacked document %s: %s", repacked, q.sql)
 		}
 		if strings.Contains(q.sql, "select distinct v.artifact_id::text from artifact_versions") {
