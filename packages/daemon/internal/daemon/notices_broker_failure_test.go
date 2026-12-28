@@ -138,6 +138,9 @@ func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T
 				if _, err := publisher.Publish(t.Context(), topic, "a notice", map[string]any{}, "legion-outbox:1:1"); err == nil {
 					t.Fatal("the publish the listener answered 401 BROKER_TOKEN_NOT_ACTIVE succeeded")
 				}
+				if listener.notActive.Load() {
+					t.Fatal("the publish meant to get 401 BROKER_TOKEN_NOT_ACTIVE never reached the listener")
+				}
 			}
 			before := len(publishesIn(listener.received()))
 			_, publishErr := publisher.Publish(t.Context(), topic, "a notice", map[string]any{}, "legion-outbox:2:2")

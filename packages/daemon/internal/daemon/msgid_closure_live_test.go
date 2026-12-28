@@ -30,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -772,7 +773,8 @@ func (r *msgidRig) holderSubject() string {
 // stored role publish adds one frame: the listener's forward to the rig's holder, on the holder's
 // subject, under the forward's key, with the request's message as its summary and the request's
 // payload, and for a daemon key under the message ID the listener makes from that key, message and
-// payload. Each expected value comes from the request, none from the frame.
+// payload. An ordinary key's message ID is not checked: the plan asks only that an ordinary publish
+// store. Each expected value comes from the request, none from the frame.
 func (r *msgidRig) forwardOf(t *testing.T, step string, frames []msgidCopy, request []byte) msgidCopy {
 	t.Helper()
 	sent := readPublish(t, request)
@@ -783,13 +785,15 @@ func (r *msgidRig) forwardOf(t *testing.T, step string, frames []msgidCopy, requ
 		t.Fatalf("%s sent the message %q; the fixture sends one line of at most 160 characters, which the listener keeps whole as the summary (contracts.OneLineSummary)", step, sent.message)
 	}
 	c := frames[0]
-	wantID := c.msgID
+	want := fmt.Sprintf("on %s under the key %s, with the summary %q and the payload %q", r.holderSubject(), msgidRoleForwardPrefix+sent.key, sent.message, sent.payload)
+	ok := c.subject == r.holderSubject() && c.dedupeKey == msgidRoleForwardPrefix+sent.key && c.summary == sent.message && c.payload == sent.payload
 	if strings.HasPrefix(sent.key, "legion-") {
-		wantID = r.forwardMsgID(sent.key, sent.message, sent.payload)
+		wantID := r.forwardMsgID(sent.key, sent.message, sent.payload)
+		ok = ok && c.msgID == wantID
+		want += ", under the message ID " + wantID
 	}
-	if c.subject != r.holderSubject() || c.dedupeKey != msgidRoleForwardPrefix+sent.key || c.msgID != wantID || c.summary != sent.message || c.payload != sent.payload {
-		t.Fatalf("%s added %v; want it on %s under the key %s and the message ID %s, with the summary %q and the payload %q",
-			step, c, r.holderSubject(), msgidRoleForwardPrefix+sent.key, wantID, sent.message, sent.payload)
+	if !ok {
+		t.Fatalf("%s added %v; want it %s", step, c, want)
 	}
 	return c
 }
@@ -887,8 +891,8 @@ type msgidExchange struct {
 	request []byte
 	status  int
 	body    string
-	// answered is set when the body reads as a publish answer: a JSON envelope with an event ID.
-	// eventID and duplicate are read from that answer.
+	// answered is set when the body reads as the listener's answer to this publish request
+	// (publishAnswerOf). eventID and duplicate are read from that answer.
 	answered  bool
 	eventID   string
 	duplicate bool
@@ -923,12 +927,8 @@ func newMsgidFront(t *testing.T) *msgidFront {
 				return err
 			}
 			response.Body = io.NopCloser(bytes.NewReader(body))
-			var answer struct {
-				EventID   string `json:"event_id"`
-				Duplicate bool   `json:"duplicate"`
-			}
-			answered := json.Unmarshal(body, &answer) == nil && answer.EventID != ""
 			sent, _ := response.Request.Context().Value(msgidRequestBody{}).([]byte)
+			answer, answered := publishAnswerOf(sent, body)
 			f.note(msgidExchange{method: response.Request.Method, path: response.Request.URL.Path, credential: credentialClass(response.Request),
 				request: sent, status: response.StatusCode, body: string(body), answered: answered, eventID: answer.EventID, duplicate: answer.Duplicate})
 			if f.dropAnswers.Load() && response.Request.Method == http.MethodPost {
@@ -951,6 +951,24 @@ func newMsgidFront(t *testing.T) *msgidFront {
 	}))
 	t.Cleanup(f.Close)
 	return f
+}
+
+// publishAnswerOf reads body as the listener's answer to the publish request sent: the listener's
+// own wire type, listenerwire.PublishResponse, decoded with no unknown field, no field of another
+// type and nothing after it, with an event ID, and naming the topic and dedupe key that request
+// sent. ok is false for any other body, so a 200 that is not the answer to this request reads as no
+// publish answer at all.
+func publishAnswerOf(sent, body []byte) (answer listenerwire.PublishResponse, ok bool) {
+	var request listenerwire.PublishRequest
+	if json.Unmarshal(sent, &request) != nil {
+		return listenerwire.PublishResponse{}, false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&answer) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+		return listenerwire.PublishResponse{}, false
+	}
+	return answer, answer.EventID != "" && answer.Topic == request.Topic && answer.DedupeKey == request.DedupeKey
 }
 
 func credentialClass(request *http.Request) string {
