@@ -521,6 +521,7 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 		takes  bool
 		agent  bool
 		both   bool
+		noLead bool
 	}{
 		{name: "the role has no holder", fields: map[string]any{"keep": false}, change: release, status: http.StatusNotFound, both: true},
 		{name: "a send to a running session finds no holder", fields: map[string]any{"connected_only": true}, change: release, status: http.StatusConflict},
@@ -528,6 +529,7 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 			_, _, err := rig.deps.registry.SetRole(second, "test-machine", role, false)
 			return err
 		}, status: http.StatusForbidden},
+		{name: "no leader confirms that the role has no holder", fields: map[string]any{"keep": false}, change: release, status: http.StatusServiceUnavailable, agent: true, both: true, noLead: true},
 		{name: "the next forward is refused", later: refused, status: http.StatusForbidden, both: true},
 		{name: "the bus refuses to keep the message", change: release, keep: bus.ErrSubjectNotDeployed, status: http.StatusServiceUnavailable},
 		{name: "the message is too large to keep", change: release, keep: bus.ErrTooLarge, status: http.StatusRequestEntityTooLarge},
@@ -574,6 +576,9 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 					if exit.change != nil {
 						if err := exit.change(rig, first, second, role); err != nil {
 							t.Errorf("change role %s after its first forward: %v", role, err)
+						}
+						if exit.noLead {
+							swapRegistryRoleHandle(t, rig.deps.registry, withNoLeader)
 						}
 					}
 					return nil, earlier.err

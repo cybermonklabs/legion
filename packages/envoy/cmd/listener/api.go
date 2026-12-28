@@ -252,7 +252,7 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 
 func writeRetryableStoredError(w http.ResponseWriter, err, kind error, prefix string, maybeStored bool) int {
 	w.Header().Set("Retry-After", "1")
-	reason := strings.TrimPrefix(err.Error(), kind.Error()+": ")
+	reason := strings.Replace(err.Error(), kind.Error()+": ", "", 1)
 	answer := listenerwire.APIError{Error: fmt.Sprintf("%s: %s", prefix, reason)}
 	if maybeStored {
 		answer.Code = listenerwire.CodeMaybeStored
