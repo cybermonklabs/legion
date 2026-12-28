@@ -1,0 +1,196 @@
+{
+ "name": "Scratch timing of cached steps",
+ "on": {
+  "push": {
+   "branches": [
+    "scratch/infra-6469-cached-steps"
+   ]
+  }
+ },
+ "permissions": {
+  "contents": "read"
+ },
+ "jobs": {
+  "measure": {
+   "name": "${{ matrix.form }}",
+   "strategy": {
+    "fail-fast": false,
+    "matrix": {
+     "include": [
+      {
+       "form": "b64-c100-1",
+       "build": "--jobs=64",
+       "test": "",
+       "proxy": "true",
+       "rc": "true"
+      },
+      {
+       "form": "b64-c100-2",
+       "build": "--jobs=64",
+       "test": "",
+       "proxy": "true",
+       "rc": "true"
+      },
+      {
+       "form": "b256-c400-1",
+       "build": "--jobs=256 --remote_max_connections=4",
+       "test": "",
+       "proxy": "true",
+       "rc": "true"
+      },
+      {
+       "form": "b256-c400-2",
+       "build": "--jobs=256 --remote_max_connections=4",
+       "test": "",
+       "proxy": "true",
+       "rc": "true"
+      },
+      {
+       "form": "b256-c100-1",
+       "build": "--jobs=256",
+       "test": "",
+       "proxy": "true",
+       "rc": "true"
+      },
+      {
+       "form": "b128-c200-1",
+       "build": "--jobs=128 --remote_max_connections=2",
+       "test": "",
+       "proxy": "true",
+       "rc": "true"
+      },
+      {
+       "form": "b512-c800-1",
+       "build": "--jobs=512 --remote_max_connections=8",
+       "test": "",
+       "proxy": "true",
+       "rc": "true"
+      },
+      {
+       "form": "b64-c100-nodeps-1",
+       "build": "--jobs=64",
+       "test": "",
+       "proxy": "sed -i 's/--num_uploaders=0/--num_uploaders=0 --disable_grpc_ac_deps_check/' .github/actions/setup-bazel/remote-cache.sh",
+       "rc": "true"
+      }
+     ]
+    }
+   },
+   "runs-on": "ubuntu-24.04",
+   "cache-mode": "none",
+   "timeout-minutes": 90,
+   "env": {
+    "BAZELISK_SKIP_WRAPPER": "1",
+    "BAZEL_REPOSITORY_CACHE": ""
+   },
+   "defaults": {
+    "run": {
+     "working-directory": "source"
+    }
+   },
+   "steps": [
+    {
+     "name": "Free disk space",
+     "id": "free-disk",
+     "background": true,
+     "working-directory": ".",
+     "run": "df -h /\n# No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.\n# /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.\nsudo rm -rf -- \\\n  /usr/share/dotnet \\\n  /usr/local/lib/android \\\n  /opt/ghc \\\n  /usr/local/.ghcup \\\n  /opt/hostedtoolcache/CodeQL \\\n  /usr/local/share/boost \\\n  /usr/share/swift \\\n  /usr/local/share/powershell \\\n  /opt/hostedtoolcache/{PyPy,Python,Ruby,node} \\\n  /opt/{az,google,microsoft,pipx} \\\n  /usr/lib/google-cloud-sdk \\\n  /usr/local/julia* \\\n  /usr/local/share/chromium \\\n  /usr/share/az_* \\\n  /usr/share/miniconda \\\n  /home/packer \\\n  {/etc/skel,/home/runner}/.rustup\n# The tests' own Docker keeps its images elsewhere.\nsudo docker image prune --all --force || true\nif ! fallocate -l 256M -- \"$RUNNER_TEMP/ci-report-disk-reserve\"; then\n  rm -f -- \"$RUNNER_TEMP/ci-report-disk-reserve\"\n  echo '::warning::Could not reserve disk space for CI reports.'\nfi\ndf -h /\n"
+    },
+    {
+     "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "with": {
+      "ref": "15f332bf9519921b31bc2c7bc44d1c8b15682f51",
+      "fetch-depth": 1,
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Check out the pull request merge commit",
+     "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "with": {
+      "ref": "bdb7e7d6716f7280fdcf5ba0b0042f5634182c6a",
+      "path": "source",
+      "fetch-depth": 1,
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Find the comparison base",
+     "run": "set -euo pipefail\ngit -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin bdb7e7d6716f7280fdcf5ba0b0042f5634182c6a\nprintf 'LEGION_BASE_SHA=%s\\n' '15f332bf9519921b31bc2c7bc44d1c8b15682f51' >> \"$GITHUB_ENV\"\nprintf 'LEGION_BASE_KIND=%s\\n' 'pull-request' >> \"$GITHUB_ENV\"\nprintf 'REGISTRY_MODE=%s\\n' 'head' >> \"$GITHUB_ENV\"\nprintf 'REGISTRY_BASE_SHA=%s\\n' '15f332bf9519921b31bc2c7bc44d1c8b15682f51' >> \"$GITHUB_ENV\"\nprintf 'REGISTRY_HEAD_SHA=%s\\n' 'bdb7e7d6716f7280fdcf5ba0b0042f5634182c6a' >> \"$GITHUB_ENV\"\nprintf 'TESTED_SHA=%s\\n' 'bdb7e7d6716f7280fdcf5ba0b0042f5634182c6a' >> \"$GITHUB_ENV\"\nprintf 'BEP_DIR=%s/bazel-bep\\n' \"$RUNNER_TEMP\" >> \"$GITHUB_ENV\"\nprintf 'USE_BAZEL_VERSION=%s\\n' \"$(<\"$GITHUB_WORKSPACE/.bazelversion\")\" >> \"$GITHUB_ENV\"\ncd \"$GITHUB_WORKSPACE\"\nsed -i 's/--num_uploaders=16/--num_uploaders=0/' .github/actions/setup-bazel/remote-cache.sh\ngrep -q -- '--num_uploaders=0' .github/actions/setup-bazel/remote-cache.sh\n${{ matrix.proxy }}\n"
+    },
+    {
+     "uses": "./.github/actions/setup-bazel",
+     "with": {
+      "bazel-diff": "true",
+      "host-go": "true",
+      "export-go-env": "true",
+      "restore-repository-cache": "false",
+      "require-remote-cache": "true",
+      "cache-r2-endpoint": "${{ secrets.LEGION_CACHE_R2_ENDPOINT }}",
+      "cache-r2-bucket": "${{ secrets.LEGION_CACHE_R2_BUCKET }}",
+      "cache-r2-access-key-id": "${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}",
+      "cache-r2-secret-access-key": "${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}"
+     }
+    },
+    {
+     "name": "Write nothing to the shared cache",
+     "run": "set -euo pipefail\necho 'common --remote_upload_local_results=false' >> \"$HOME/.bazelrc\"\necho \"startup --host_jvm_args=-Xlog:gc:file=$RUNNER_TEMP/gc.log\" >> \"$HOME/.bazelrc\"\n${{ matrix.rc }}\n"
+    },
+    {
+     "name": "Use the pull request build toolchain",
+     "run": "set -euo pipefail\n# Read the proposed pins as data with the target's loader. For a Bazel upgrade, verify\n# the pinned bytes against the release publisher before inventory reads the new graph.\nsource \"$GITHUB_WORKSPACE/.github/scripts/ci-tools.sh\"\nreader=\"$GITHUB_WORKSPACE/.github/actions/setup-bazel\"\ntarget_bazel=\"$BAZELISK_HOME/downloads/sha256/$BAZELISK_VERIFY_SHA256/bin/bazel\"\nbinary=$target_bazel\nexport PYTHONSAFEPATH=1\nif ! cmp -s .bazelversion \"$GITHUB_WORKSPACE/.bazelversion\" ||\n   ! cmp -s .github/ci-tools.yaml \"$GITHUB_WORKSPACE/.github/ci-tools.yaml\"; then\n  export CI_TOOLS_MANIFEST=\"$PWD/.github/ci-tools.yaml\"\n  case \"$(uname -m)\" in\n    x86_64) row=bazel; machine=x86_64 ;;\n    aarch64 | arm64) row=bazel-aarch64; machine=arm64 ;;\n    *) echo '::error::No Bazel pin for this runner architecture.'; exit 1 ;;\n  esac\n  version=$(ci_tools_field \"$row\" version)\n  if [[ ! \"$version\" =~ ^[0-9][A-Za-z0-9._-]*$ || \"$version\" != \"$(tr -d '[:space:]' < .bazelversion)\" ]]; then\n    echo '::error::The pull request must pin the same Bazel version in .bazelversion and .github/ci-tools.yaml.'\n    exit 1\n  fi\n  digest=$(ci_tools_digest \"$row\")\n  [[ \"$digest\" =~ ^[a-f0-9]{64}$ ]]\n  binary=\"$BAZELISK_HOME/downloads/sha256/$digest/bin/bazel\"\n  mkdir -p \"$(dirname \"$binary\")\"\n  if [[ \"$version\" != \"$USE_BAZEL_VERSION\" || \"$digest\" != \"$BAZELISK_VERIFY_SHA256\" ]]; then\n    asset=\"bazel-$version-linux-$machine\"\n    release=\"$(curl --fail --silent --show-error --location --max-time 30 \\\n      \"https://releases.bazel.build/$version/release/$asset.sha256\")\"\n    if [[ \"${release%%[[:space:]]*}\" != \"$digest\" ]]; then\n      echo '::error::The proposed Bazel checksum does not match the official release.'\n      exit 1\n    fi\n    ci_tools_fetch \"$row\" \"$binary\"\n    chmod +x \"$binary\"\n  fi\n  [[ \"$(sha256sum \"$binary\" | cut -d' ' -f1)\" == \"$digest\" ]]\nfi\n[[ -x \"$target_bazel\" && -x \"$binary\" ]]\nprintf 'BAZEL=%s\\nLEGION_TARGET_BAZEL=%s\\n' \"$binary\" \"$target_bazel\" >> \"$GITHUB_ENV\"\nhead_go=$(bash \"$reader/go-version.sh\" \"$PWD/go.work\")\ntarget_go=$(bash \"$reader/go-version.sh\")\nif [[ \"$head_go\" != \"$target_go\" ]]; then\n  printf 'LEGION_BUILD_GO_VERSION=%s\\n' \"$head_go\" >> \"$GITHUB_ENV\"\nfi\n"
+    },
+    {
+     "name": "Stage the base files used by sandboxed tests",
+     "run": "set -euo pipefail\nsnapshots=\"$RUNNER_TEMP/change-base\"\npython3 -I - \"$GITHUB_WORKSPACE/bazel/stage-change-base.py\" \"$LEGION_BASE_SHA\" \"$snapshots\" <<'PY'\nfrom pathlib import Path\nimport runpy\nimport sys\n\nstage = runpy.run_path(sys.argv[1])[\"stage\"]\nstage(Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)\nPY\nprintf 'LEGION_BASE_SNAPSHOTS=%s\\n' \"$snapshots\" >> \"$GITHUB_ENV\"\n"
+    },
+    {
+     "name": "Select affected targets with bazel-diff",
+     "run": "set -euo pipefail\nscratch=$(mktemp -d \"$RUNNER_TEMP/bazel-diff.XXXXXXXX\")\nbase_tree=$scratch/base\n# The runner discards this worktree and its output base after the job.\n# A batch query needs no server cleanup before the head build can start.\nselected=\"$RUNNER_TEMP/affected-targets.txt\"\n# Bazel's graph does not see these, and a change to one changes how every target builds or\n# every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails\n# the step rather than selecting less.\nshared=$(python3 \"$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py\" shared \"$LEGION_BASE_SHA\" \"$TESTED_SHA\")\nif [[ -n \"${LEGION_SELECT_ALL:-}\" ]]; then\n  printf 'No comparison base whose run passed (%s); select all targets.\\n' \"$LEGION_SELECT_ALL\"\n  printf '//...\\n' > \"$selected\"\nelif ! git cat-file -e \"$LEGION_BASE_SHA:MODULE.bazel\" ||\n   [[ $(git show \"$LEGION_BASE_SHA:.bazelversion\") != \"$(<.bazelversion)\" ]]; then\n  echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'\n  printf '//...\\n' > \"$selected\"\nelif [[ \"$shared\" == '//...' ]]; then\n  echo 'Cannot follow the shared Bazel configuration; select all targets.'\n  printf '//...\\n' > \"$selected\"\nelif [[ -n \"$shared\" ]]; then\n  printf 'A shared input of every target changed (%s); select all targets.\\n' \"$(paste -sd ' ' <<< \"$shared\")\"\n  printf '//...\\n' > \"$selected\"\nelse\n  git worktree add --quiet --detach \"$base_tree\" \"$LEGION_BASE_SHA\"\n  bazel_bin=${BAZEL:-$(command -v bazel)}\n  bazel-diff generate-hashes --workspacePath \"$base_tree\" --bazelPath \"$bazel_bin\" \\\n    --bazelStartupOptions=--batch --bazelStartupOptions=\"--output_base=$scratch/base-output\" \\\n    --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \\\n    --bazelCommandOptions=--config=ci --partialGraph \"$scratch/base.json\"\n  bazel-diff generate-hashes --workspacePath \"$PWD\" --bazelPath \"$bazel_bin\" \\\n    --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \\\n    --bazelCommandOptions=--config=ci --partialGraph --baseHashes \"$scratch/base.json\" \\\n    --partialGraphRebuildPattern go.mod,go.sum,go.work.sum \"$scratch/head.json\"\n  bazel-diff get-impacted-targets --startingHashes \"$scratch/base.json\" \\\n    --finalHashes \"$scratch/head.json\" --targetType Rule --output \"$selected\"\n  # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches\n  # it: when the selection holds that program's rule, every test is affected.\n  run_under=$(python3 \"$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py\" run-under \"$TESTED_SHA\")\n  runner_match=1\n  if [[ -n \"$run_under\" && \"$run_under\" != '//...' ]]; then\n    sed -E 's/^@@?//' \"$selected\" > \"$scratch/normalized-targets.txt\"\n    runner_match=0\n    grep -qxF -f /dev/stdin \"$scratch/normalized-targets.txt\" <<< \"$run_under\" || runner_match=$?\n    if (( runner_match > 1 )); then exit \"$runner_match\"; fi\n  fi\n  if [[ \"$run_under\" == '//...' ]]; then\n    echo 'Cannot resolve the --run_under program; select all targets.'\n    printf '//...\\n' > \"$selected\"\n  elif (( runner_match == 0 )); then\n    printf 'The --run_under program changed (%s); select all targets.\\n' \"$(paste -sd ' ' <<< \"$run_under\")\"\n    printf '//...\\n' > \"$selected\"\n  fi\nfi\nselected_count=$(wc -l < \"$selected\")\nprintf 'Selected %s affected target patterns.\\n' \"$selected_count\"\n# The build step accepts \"no eligible tests\" only for a selection this step completed.\nprintf 'LEGION_SELECTION_COMPLETE=%s\\n' \"$TESTED_SHA\" >> \"$GITHUB_ENV\"\n"
+    },
+    {
+     "name": "Locate Bazel test reports",
+     "run": "\"${BAZEL:-bazel}\" info --config=ci bazel-testlogs > \"$RUNNER_TEMP/testlogs-path\""
+    },
+    {
+     "name": "Start isolated test Docker",
+     "id": "test-docker",
+     "run": "set -euo pipefail\nsettings=$(bash \"$GITHUB_WORKSPACE/bazel/tools/test-docker.sh\" start)\nif [[ -z \"$settings\" ]]; then\n  echo '::error::The GitHub runner did not start the isolated test Docker.' >&2\n  exit 1\nfi\nprintf '%s\\n' \"$settings\" >> \"$GITHUB_ENV\"\n# with-tools.sh moves each requires-docker test into this cgroup to close its network,\n# and linux-sandbox mounts /sys read-only, so the test may write this one directory.\nnet=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< \"$settings\")\necho \"build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}\" >> \"$HOME/.bazelrc\"\n"
+    },
+    {
+     "wait": "free-disk"
+    },
+    {
+     "name": "Report free space before build",
+     "run": "df -h /"
+    },
+    {
+     "name": "Build and test",
+     "timeout-minutes": 60,
+     "run": "set -euo pipefail\npython3 -c \"$BENCH_SAMPLER\" \"$RUNNER_TEMP/samples.tsv\" &\nsampler=$!\ntrap 'kill \"$sampler\"; rm -f -- \"$RUNNER_TEMP/ci-report-disk-reserve\"' EXIT\nif [[ -f \"$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh\" ]]; then\n  source \"$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh\"\n  PATH=\"${BAZEL:+${BAZEL%/*}:}$PATH\" ci_bazel_prepare 3590\n  bazel() { ci_bazel_run \"$@\"; }\nelse\n  mkdir -p \"$BEP_DIR\"\n  \"$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh\" > \"$RUNNER_TEMP/oom-kills-before\"\n  bazel() { command \"${BAZEL:-bazel}\" \"$@\"; }\nfi\n# A remote cache lookup holds a job slot without reserving local execution resources.\nbazel_flags=(--config=ci --remote_download_minimal\n  --nobuild_runfile_links\n  --skip_incompatible_explicit_targets\n  \"--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA\"\n  \"--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND\"\n  \"--repo_env=REGISTRY_MODE=$REGISTRY_MODE\"\n  \"--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA\"\n  \"--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA\"\n  \"--build_metadata=COMMIT_SHA=$TESTED_SHA\"\n  --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion\n  \"--repository_cache=$BAZEL_REPOSITORY_CACHE\"\n  --jobs=64)\nselected=\"$RUNNER_TEMP/affected-targets.txt\"\n# A selection that the selector step did not complete for this head may miss a test, and\n# \"no eligible tests\" from it would pass. Without a complete one, test every target.\nif [[ \"${LEGION_SELECTION_COMPLETE:-}\" != \"$TESTED_SHA\" || ! -f \"$selected\" ]]; then\n  echo '::warning::No complete selection of affected targets for this head; test every target.'\n  printf '//...\\n' > \"$selected\"\nfi\npatterns=\"--target_pattern_file=$selected\"\nsandbox_line=$(grep -F LEGION_TEST_SANDBOX \"$HOME/.bazelrc\" || true)\nif [[ ! \"$sandbox_line\" =~ ^test\\ --test_env=LEGION_TEST_SANDBOX=linux-sandbox-[0-9a-f]{12}$ ]]; then\n  echo \"::error::$HOME/.bazelrc needs exactly one test line with --test_env=LEGION_TEST_SANDBOX=linux-sandbox-<12 hex digits>, which setup-bazel writes.\"\n  exit 1\nfi\n# Affected labels can include native Arm tests not runnable on this x86 runner.\n# Unlike //..., Bazel-diff's explicit labels can include manual fixtures.\n# Preserve the invocation syntax read by the deadline inventory.\n# A pull request's small tests run first, so a run that ends during the rest of the build keeps\n# their results, and its build stops at the first failure. A compile beside a test takes the\n# processors that the test's time limit counts on, so what the small tests need is built before\n# them. The other runs build first, because the merge bot reads the failed targets of a staging\n# run from one of the two event files. The merge train runs this step with no event name.\nphases=(build test)\nkeep_going=1\nif [[ pull_request == pull_request ]]; then\n  phases=(test-build)\n  keep_going=0\nfi\nresult=0\nfor phase in \"${phases[@]}\"; do\n  status=0\n  if [[ $phase == test-build ]]; then\n    # This build has no event file, because bazel test builds a failed part again and reports it.\n    ci_bazel_phase=test-build bazel build \"${bazel_flags[@]}\" $BENCH_BUILD_FLAGS --profile=\"$BEP_DIR/test-build.profile.gz\" \"$patterns\" --build_tests_only --test_tag_filters=-manual \\\n      --test_size_filters=small --config=test-env \"${sandbox_line#test }\" --config=ci-test-env || status=$?\n    # An older ci-build-and-test.sh records this build as `build`. Its status must not stand for the last build's.\n    rm -f -- \"$RUNNER_TEMP/ci-build-and-test/build.exit\"\n  elif [[ $phase == build ]]; then\n    bazel build \"${bazel_flags[@]}\" $BENCH_BUILD_FLAGS --profile=\"$BEP_DIR/build.profile.gz\" \"$patterns\" --build_tag_filters=-manual \"--keep_going=$keep_going\" \\\n      --config=test-env \"${sandbox_line#test }\" --config=ci-test-env \\\n      --build_event_json_file=\"$BEP_DIR/build.json\" \\\n      --execution_log_compact_file=\"$BEP_DIR/build-exec.binpb.zst\" || status=$?\n  else\n    # Tests that start together share this runner's four processors, so fewer jobs than a build.\n    bazel test \"${bazel_flags[@]}\" \"$patterns\" $BENCH_TEST_FLAGS --profile=\"$BEP_DIR/test.profile.gz\" ${BENCH_RUN_AGAIN:+\"--runs_per_test=$BENCH_RUN_AGAIN@2\"} --build_tests_only \\\n      --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \\\n      --build_event_json_file=\"$BEP_DIR/bep.json\" \\\n      --execution_log_compact_file=\"$BEP_DIR/test-exec.binpb.zst\" || status=$?\n    # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for\n    # the complete selection above.\n    if [[ $status == 4 ]]; then status=0; fi\n    # Saved now, because a build that fills the disk leaves a later step no room to write it.\n    recorder=\"$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh\"\n    if [[ ${phases[-1]} == build && -f \"$recorder\" ]]; then\n      true \"$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB\" ||\n        echo '::warning::The record of the tests could not be saved before the build.'\n    fi\n  fi\n  if [[ $result == 0 ]]; then result=$status; fi\n  # The tests need what the build made. The build does not need the tests.\n  if [[ $phase == build && $status != 0 ]]; then break; fi\n  # No command starts after an interruption or the deadline. ci-build-and-test.sh reads the same codes.\n  case $status in 8 | 12[4-9] | 1[3-9]? | 2??) break ;; esac\ndone\nexit \"$result\"\n",
+     "env": {
+      "BENCH_BUILD_FLAGS": "${{ matrix.build }}",
+      "BENCH_TEST_FLAGS": "${{ matrix.test }}",
+      "BENCH_RUN_AGAIN": "",
+      "BENCH_SAMPLER": "\nimport os, sys, time\nout = open(sys.argv[1], \"w\", buffering=1)\ndef find():\n    found = {}\n    for pid in filter(str.isdigit, os.listdir(\"/proc\")):\n        try:\n            line = open(f\"/proc/{pid}/cmdline\", \"rb\").read().split(b\"\\0\")\n        except OSError:\n            continue\n        if line[0].endswith(b\"/bazel-remote\"): found[\"proxy\"] = pid\n        elif b\"A-server.jar\" in b\" \".join(line): found[\"bazel\"] = pid\n    return found\ndef ticks(pid):\n    try:\n        rest = open(f\"/proc/{pid}/stat\").read().rsplit(\") \", 1)[1].split()\n        return int(rest[11]) + int(rest[12]), int(rest[21]) * 4 // 1024\n    except (OSError, IndexError):\n        return 0, 0\nprint(\"time user nice system idle iowait irq softirq steal bazel bazel_mb proxy proxy_mb available_mb disk_free_mb load\", file=out)\nwhile True:\n    pids = find()\n    cpu = open(\"/proc/stat\").readline().split()[1:9]\n    memory = next(l for l in open(\"/proc/meminfo\") if l.startswith(\"MemAvailable\")).split()[1]\n    disk = os.statvfs(\"/\")\n    print(round(time.time(), 1), *cpu, *ticks(pids.get(\"bazel\", 0)), *ticks(pids.get(\"proxy\", 0)), int(memory) // 1024,\n          disk.f_bavail * disk.f_frsize >> 20, open(\"/proc/loadavg\").read().split()[0], file=out)\n    time.sleep(2)\n"
+     }
+    },
+    {
+     "name": "Keep the measurements",
+     "if": "always()",
+     "working-directory": ".",
+     "run": "cp -- \"$RUNNER_TEMP/samples.tsv\" \"$RUNNER_TEMP/gc.log\" \"$RUNNER_TEMP/affected-targets.txt\" \"$RUNNER_TEMP/bazel-bep/\"\nbash .github/actions/setup-bazel/remote-cache.sh stop\ncut -c1-19 \"$RUNNER_TEMP/bazel-remote.log\" | sort | uniq -c > \"$RUNNER_TEMP/bazel-bep/proxy-lines.txt\"\ngrep -oE '(S3|GRPC) [A-Z]+( [A-Z]+)?' \"$RUNNER_TEMP/bazel-remote.log\" | sort | uniq -c | tee \"$RUNNER_TEMP/bazel-bep/proxy-calls.txt\"\n"
+    },
+    {
+     "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+     "with": {
+      "name": "bench-${{ matrix.form }}",
+      "path": "${{ runner.temp }}/bazel-bep/",
+      "retention-days": 14
+     },
+     "if": "always()"
+    }
+   ]
+  }
+ }
+}
