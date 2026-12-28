@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `DispatchEvent` carries `issue.role_failed`
+  (`IssueRoleFailedEventPayload {key, id, role, session, cause, at}`), and `DISPATCH_EVENT_TYPES`
+  lists it.
+time: 2026-12-25T05:59:31Z
+custom:
+  Issue: INFRA-3570

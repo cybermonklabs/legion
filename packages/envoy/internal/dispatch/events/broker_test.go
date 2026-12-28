@@ -74,6 +74,7 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		{name: "a priority's write", event: model.Event{Type: "priority.updated", Actor: person, Payload: model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityChanged}}, quiet: true},
 		{name: "a late index's publication", event: model.Event{Type: "references.published", Actor: person}, quiet: true},
 		{name: "the daemon's change of an issue's role holders", event: model.Event{Type: "issue.role_holders_changed", Actor: model.Actor{Kind: "session", ID: "legion-daemon:ACME"}}, quiet: true},
+		{name: "the daemon's record of a role's failed exit", event: model.Event{Type: model.IssueRoleFailedEventType, Actor: model.Actor{Kind: "session", ID: "legion-daemon:ACME"}}, quiet: true},
 		{
 			name: "a targeted message its session already had",
 			event: model.Event{Type: "message.created", Actor: person, Payload: model.MessageEventPayload{

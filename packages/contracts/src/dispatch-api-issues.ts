@@ -253,6 +253,23 @@ export type IssueEligibilityChangedEventPayload = z.output<
   typeof IssueEligibilityChangedEventPayloadSchema
 >;
 
+export const IssueRoleFailedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueRoleFailedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        key: z.string(),
+        id: z.string(),
+        role: legionStepRole,
+        session: z.string(),
+        cause: z.string(),
+        at: z.iso.datetime({ offset: true }),
+      })
+      .readonly()
+);
+
+export type IssueRoleFailedEventPayload = z.output<typeof IssueRoleFailedEventPayloadSchema>;
+
 export const IssueDeployedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "IssueDeployedEventPayloadSchema",
   () =>

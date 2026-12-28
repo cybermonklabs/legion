@@ -10,6 +10,12 @@
         }
       ]
     },
+    "failures": {
+      "items": {
+        "$ref": "#/components/schemas/IssueRoleFailure"
+      },
+      "type": "array"
+    },
     "holders": {
       "items": {
         "$ref": "#/components/schemas/IssueRoleHolderSetEntry"

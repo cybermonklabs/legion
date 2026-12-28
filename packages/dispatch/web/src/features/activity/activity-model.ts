@@ -126,6 +126,8 @@ function describe(
       return event.payload.holders.length === 0
         ? "cleared the role holders"
         : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+    case "issue.role_failed":
+      return `recorded that the ${event.payload.role} ${event.payload.session === "" ? "" : `session ${event.payload.session} `}failed${event.payload.cause === "" ? "" : `: ${event.payload.cause}`}`;
     case "deploy.recorded":
       return `recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
     case "deploy.written":

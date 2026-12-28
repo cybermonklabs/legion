@@ -426,6 +426,18 @@ takes its priority from it, since their priority stays P0. The event is quiet: i
 shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
 daemon, reads it there.
 
+The Legion daemon's publication of an issue's role holders
+(`PUT /api/v2/issues/<KEY>/role-holder-session-set`) can name `failures`, the failed or
+unproductive exits of the issue's agents. In the transaction of the publication, Dispatch appends
+one `issue.role_failed` `{key, id, role, session, cause, at}` for each failure whose `id` no
+`issue.role_failed` of the issue names yet, so a failure sent again appends nothing, also when the
+holders are the ones already stored. A failure with an empty `id`, an `id` over 256 bytes or named
+twice, a `role` outside the role grammar, a `cause` over 2000 bytes or no `at` is refused with
+400 `INVALID_ROLE_HOLDER`, and nothing is stored.
+
+`issue.role_failed` is quiet: it wakes no route or claimant, and a session subscribed to the
+issue's topic is not shown it. The stream keeps it for the Legion daemon.
+
 Dispatch appends one `check.state_changed` on an issue each time the state of one of its
 `before_merge` checks at a head changes or the failed CI runs to report change. The optional
 `failed_ci_run_ids` lists completed job failures for the notice. `results` names only the

@@ -2665,6 +2665,23 @@ func (p IssueEligibilityChangedEventPayload) WithEligibility(unmet []string) any
 	return p
 }
 
+// IssueRoleFailedEventType is the event a Legion daemon's publication of an issue's role holders
+// appends for each failure it names whose id the issue's events do not hold yet (api's
+// putIssueRoleHoldersFrom), in the transaction of that publication.
+const IssueRoleFailedEventType = "issue.role_failed"
+
+// IssueRoleFailedEventPayload is `issue.role_failed`: one failed or unproductive exit of a role's
+// agent as the daemon recorded it. ID names the failure once for its issue, Session is the
+// session it ran as ("" when it had none), Cause the daemon's words for it and At when it happened.
+type IssueRoleFailedEventPayload struct {
+	Key     string    `json:"key"`
+	ID      string    `json:"id"`
+	Role    string    `json:"role"`
+	Session string    `json:"session"`
+	Cause   string    `json:"cause"`
+	At      time.Time `json:"at"`
+}
+
 // AskEditEventPayload is the full edited ask plus its prior mutable content, the actor who made
 // the edit, and what the new question text moved in the reference graph.
 type AskEditEventPayload struct {

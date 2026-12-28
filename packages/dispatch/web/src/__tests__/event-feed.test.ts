@@ -1943,6 +1943,19 @@ test("closing a pull request does not refresh verification results", () => {
   ]);
 });
 
+test.each(["issue.role_failed"] as const)(
+  "%s refreshes its issue's reads, its log and its project's lists, and nothing else",
+  (type) => {
+    expect(eventRefreshTargets(eventsByType[type], "alice")).toEqual([
+      { exact: true, queryKey: ["issue", "CORE-1"] },
+      { exact: true, queryKey: ["issue", "CORE-1", "full"] },
+      { queryKey: ["events", "CORE-1"] },
+      { queryKey: ["issues", "project", "CORE"] },
+      { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
+    ]);
+  }
+);
+
 test("a retracted result refreshes the results of the check's issue and of the recording issue", () => {
   const retracted = event("result.retracted", {
     check_block_id: "k1",
@@ -2337,6 +2350,14 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { issue_key: null, notify: false, project: "CORE", seq: 0 }
   ),
   "issue.released": event("issue.released", { key: "CORE-1" }),
+  "issue.role_failed": event("issue.role_failed", {
+    at: "2026-12-25T06:00:00.123456789Z",
+    cause: "the pod ran out of memory",
+    id: "legion-core-core-1-implementer:death:2026-12-25T06:00:00.123456789Z",
+    key: "CORE-1",
+    role: "implementer",
+    session: "ses-implementer",
+  }),
   "issue.role_holders_changed": event("issue.role_holders_changed", {
     holders: [],
     key: "CORE-1",
