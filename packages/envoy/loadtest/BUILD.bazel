@@ -310,6 +310,7 @@ go_test(
         "readers_test.go",
         "refs_census_test.go",
         "replay_bundle_requests_test.go",
+        "replay_check_test.go",
         "replay_record_linux_test.go",
         "replay_request_sizes_test.go",
         "rosterfront_test.go",
@@ -327,7 +328,6 @@ go_test(
     data = glob(["testdata/**"]) + [
         "asks-census-2026-12-03.json",  # keep
         "cluster/manifests/oidc-issuer.yaml",  # keep
-        "common.sh",  # keep
         "job/issue-list-job.yaml",  # keep
         "job/issue-list-run.sh",  # keep
         "listener-census-2026-12-03.json",  # keep
