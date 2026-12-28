@@ -1,12 +1,16 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime/pprof"
 	"slices"
 	"sort"
 	"strings"
@@ -393,6 +397,17 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 // The rows walked and the test hooks left out are held to the rows the server mounts.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	t.Parallel()
+	if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); dir != "" {
+		if file, err := os.Create(filepath.Join(dir, "profile-sight.pprof")); err == nil {
+			if pprof.StartCPUProfile(file) == nil {
+				defer func() { pprof.StopCPUProfile(); file.Close() }()
+			} else {
+				t.Logf("PROBE: another test holds the CPU profile")
+			}
+		}
+	}
+	probeStart := time.Now()
+	pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "sight", "part", "1", "phase", "setup")))
 	tour := newRouteTour(t)
 	var seenChild, reportIssue string
 	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) {
@@ -434,6 +449,8 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	waiting.issue = f.seenWaiting
 	child := f.seen
 	child.issue = seenChild
+	t.Logf("PROBE part 1 setup %.2fs", time.Since(probeStart).Seconds())
+	pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "sight", "part", "1", "phase", "walk")))
 	for _, route := range f.rig.served.routes() {
 		name := route.Method + " " + route.Pattern
 		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
@@ -582,6 +599,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	if len(reportPaths) != 0 {
 		t.Errorf("the sight walk missed report routes %v", reportPaths)
 	}
+	t.Logf("PROBE part 1 done %.2fs", time.Since(probeStart).Seconds())
 	if walked == 0 || walked+hooks != mounted {
 		t.Fatalf("walked %d rows and left out %d test hooks, want every one of the %d the server mounts", walked, hooks, mounted)
 	}

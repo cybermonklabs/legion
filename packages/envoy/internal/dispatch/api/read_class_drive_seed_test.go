@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"runtime/pprof"
 	"testing"
 	"time"
 
@@ -69,8 +70,13 @@ func (w *driveWorld) fill(t *testing.T, target string) string {
 
 func newDriveWorld(t *testing.T) *driveWorld {
 	t.Helper()
+	probeAt := time.Now()
 	world := newDriveRig(t)
+	probeRig := time.Since(probeAt)
+	pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "drive", "phase", "seed")))
 	world.seed(t)
+	t.Logf("PROBE newDriveRig %.2fs, seed %.2fs", probeRig.Seconds(), time.Since(probeAt).Seconds()-probeRig.Seconds())
+	pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "drive", "phase", "after-seed")))
 	world.seedReportReads(t)
 	awaitSettledDocuments(t, world.raw)
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
