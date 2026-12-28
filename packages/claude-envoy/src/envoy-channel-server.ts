@@ -1372,17 +1372,12 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
     },
     status(content) {
       return queued(async () => {
-        if (input.stopping?.() === true) {
-          input.stderr(`envoy-channel: gap-diag status skipped stopping=true\n`)
-          return
-        }
-        input.stderr(`envoy-channel: gap-diag status notifying card=${input.notifier.card !== undefined}\n`)
+        if (input.stopping?.() === true) return
         if (input.notifier.card !== undefined) {
           await input.notifier.card({ content, status: true })
         } else {
           await input.notifier.notification({ content, status: true })
         }
-        input.stderr(`envoy-channel: gap-diag status notified\n`)
       })
     },
     inbox() {
@@ -1737,16 +1732,24 @@ function installChannelSetup<Host extends object, Mod>(
   let ledgerBound: string | undefined
 
   let gapEpoch = 0
-  let pendingGap: { notice: ConsumerGapNotice; relay: Relay | undefined } | undefined
+  let gapAckPending: { relay: Relay; epoch: number } | undefined
 
   const tellGapNotice = (notice: ConsumerGapNotice): Promise<void> => {
     if (notice.kind === "retention_gap") {
-      ++gapEpoch
-      pendingGap = { notice, relay: vars.relay }
-      sessionStderr(
-        `envoy-channel: gap-diag tell epoch=${gapEpoch} relay=${vars.relay !== undefined} kind=${notice.kind}\n`,
-      )
-      return Promise.resolve()
+      const epoch = ++gapEpoch
+      const relay = vars.relay
+      gapAckPending = undefined
+      return showStatus(gapNoticeText(notice))
+        .then(() => {
+          if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
+            gapAckPending = { relay, epoch }
+          }
+        })
+        .catch((error: unknown) => {
+          sessionStderr(
+            `envoy-channel: ${notice.message} (the session could not be told — ${messageFor(error)})\n`,
+          )
+        })
     }
     return showNotice(gapNoticeText(notice)).catch((error: unknown) => {
       sessionStderr(
@@ -1756,50 +1759,15 @@ function installChannelSetup<Host extends object, Mod>(
     })
   }
 
-  let gapObserveCount = 0
-
   const displayPendingGap = (event: { readonly kind: string }): void => {
-    ++gapObserveCount
-    if (event.kind === "turn-start") {
-      sessionStderr(
-        `envoy-channel: gap-diag observe-turn-start pending=${pendingGap !== undefined} epoch=${gapEpoch} relay_defined=${vars.relay !== undefined} observe_count=${gapObserveCount}\n`,
-      )
-    }
-    if (event.kind !== "turn-start" || pendingGap === undefined) return
-    const { notice, relay } = pendingGap
-    const relayMatch = vars.relay === relay
-    sessionStderr(
-      `envoy-channel: gap-diag display relay_match=${relayMatch} relay_defined=${relay !== undefined} epoch=${gapEpoch}\n`,
-    )
-    if (vars.relay !== relay || relay === undefined) {
-      pendingGap = undefined
+    if (event.kind !== "turn-start" || gapAckPending === undefined) return
+    const { relay, epoch } = gapAckPending
+    if (gapEpoch !== epoch || vars.relay !== relay) {
+      gapAckPending = undefined
       return
     }
-    pendingGap = undefined
-    const epoch = gapEpoch
-    sessionStderr(`envoy-channel: gap-diag showStatus called epoch=${epoch}\n`)
-    showStatus(gapNoticeText(notice)).then(
-      () => {
-        const epochMatch = gapEpoch === epoch
-        const relayStillMatch = vars.relay === relay
-        sessionStderr(
-          `envoy-channel: gap-diag ack epoch_match=${epochMatch} relay_match=${relayStillMatch}\n`,
-        )
-        if (epochMatch && relayStillMatch) {
-          relay.delivery.gapDisplayed()
-          sessionStderr(`envoy-channel: gap-diag gapDisplayed called\n`)
-        }
-      },
-      (error: unknown) => {
-        const epochMatch = gapEpoch === epoch
-        sessionStderr(
-          `envoy-channel: gap-diag reject epoch_match=${epochMatch} error=${messageFor(error)}\n`,
-        )
-        if (epochMatch) {
-          pendingGap = { notice, relay }
-        }
-      },
-    )
+    gapAckPending = undefined
+    relay.delivery.gapDisplayed()
   }
 
   const ledger: DeliveryLedger = createDeliveryLedger({
@@ -2151,12 +2119,7 @@ function installRelay(
         return true
       },
     })
-    if (restored !== undefined) {
-      consumer.restore(restored)
-      sessionStderr(
-        `envoy-channel: gap-diag restore gap_pending=${restored.gap_pending ?? false} gap_floor=${restored.gap_floor ?? "none"}\n`,
-      )
-    }
+    if (restored !== undefined) consumer.restore(restored)
     const owner: Relay = {
       sessionID,
       delivery: consumer,
@@ -2234,7 +2197,6 @@ function installRelay(
   function closeRelay(): void {
     const owner = vars.relay
     if (owner === undefined) return
-    sessionStderr(`envoy-channel: gap-diag closeRelay session=${owner.sessionID}\n`)
     const refusal = closedRelayRefusal()
     vars.relay = undefined
     owner.subscription?.unsubscribe()
