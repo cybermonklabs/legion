@@ -566,12 +566,13 @@ func RecordRequestStart(next http.Handler) http.Handler {
 // aborts with http.ErrAbortHandler) still writes its line, marked aborted=true, as the panic
 // passes on to net/http, unless the request was marked closed by its client (MarkClosedByClient):
 // that line reads 499 and carries no aborted, whether the handler ended its body by panicking or
-// not. Under the answer boundary (httpanswer), a write-deadline cut and an unexpected panic that
-// the boundary recovered outrank that mark: the line keeps the status sent and reads aborted=true
-// (AnswerObservation). The time the line records is read on the real clock, and the line goes to
-// the default logger as it is when the line is written (HandlerOn). The line's address is the
-// caller's as Dispatch keys it (auth.ForwardedAddress). The line's db_ms is charged to the
-// request's caller on shares (Shares), nil charging nothing.
+// not. Under the answer boundary (httpanswer), the line reads the answer's one outcome
+// (AnswerObservation.Outcome): a write-deadline cut and an unexpected panic that the boundary
+// recovered outrank that mark, and the line keeps the status sent and reads aborted=true. The time
+// the line records is read on the real clock, and the line goes to the default logger as it is
+// when the line is written (HandlerOn). The line's address is the caller's as Dispatch keys it
+// (auth.ForwardedAddress). The line's db_ms is charged to the request's caller on shares (Shares),
+// nil charging nothing.
 func Handler(route string, next http.Handler, shares *Shares) http.Handler {
 	return HandlerOn(route, next, nil, nil, shares)
 }
@@ -1246,7 +1247,7 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if (layer.answer != nil && layer.answer.WriteDeadline) || !errors.Is(layer.request.Err(), context.Canceled) {
+			if layer.answer.outranksClientClose() || !errors.Is(layer.request.Err(), context.Canceled) {
 				return nil
 			}
 			return layer
@@ -1283,8 +1284,8 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // begun when its client closes (api's streamed issue listing) panics with http.ErrAbortHandler
 // after it marks the request closed, so net/http drops the connection and a client that only
 // half-closed does not read the cut body as whole; the line of a marked request reads 499 and
-// carries no aborted, unless the answer boundary recorded a write-deadline cut or recovered an
-// unexpected panic (AnswerObservation).
+// carries no aborted, unless the answer boundary recorded an outcome that outranks it
+// (AnswerObservation.Outcome).
 func MarkClosedByClient(w http.ResponseWriter) bool {
 	return markClosedByClient(w) != nil
 }
@@ -1293,10 +1294,13 @@ func markClosedByClient(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if (layer.answer != nil && layer.answer.WriteDeadline) || !errors.Is(layer.request.Err(), context.Canceled) || layer.timedOut() {
+			if layer.answer.outranksClientClose() || !errors.Is(layer.request.Err(), context.Canceled) || layer.timedOut() {
 				return nil
 			}
 			layer.closedByClient = true
+			if layer.answer != nil {
+				layer.answer.Record(ClientClosed)
+			}
 			return layer
 		case Part:
 			return closedRecorder(layer.PartOf())
@@ -1510,12 +1514,13 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	inboxQuoted, inboxQuotedSet := rec.inboxQuoted, rec.inboxQuotedSet
 	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
 	rec.mu.Unlock()
-	deadlineCut, panicked := false, false
+	closedByClient, deadlineCut := rec.closedByClient, false
 	writeMS := int64(0)
 	hasWriteMS := false
 	if rec.answer != nil {
-		deadlineCut, panicked = rec.answer.WriteDeadline, rec.answer.Panicked
-		aborted = aborted || rec.answer.Aborted
+		outcome := rec.answer.Outcome
+		closedByClient, deadlineCut = outcome == ClientClosed, outcome == DeadlineCut
+		aborted = outcome != Answered && !closedByClient
 		if rec.answer.Status != 0 {
 			rec.status = rec.answer.Status
 		}
@@ -1528,7 +1533,6 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			hasWriteMS = true
 		}
 	}
-	closedByClient := rec.closedByClient && !deadlineCut && !panicked
 	status := rec.status
 	switch {
 	case closedByClient:

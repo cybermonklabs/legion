@@ -39,7 +39,6 @@ func uploadTooLarge(storage string) *apiError {
 	return errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB; put a larger file in %s, and link it from the issue", storage)
 }
 
-// writeHandlerError passes every error through it, so the handlers, the keyed layer (refuseKeyed)
 func (s *server) uploadRefusal(err error) error {
 	if errors.Is(err, errUploadTooLarge) {
 		return uploadTooLarge(s.deps.LargeFileStorage)
@@ -47,7 +46,6 @@ func (s *server) uploadRefusal(err error) error {
 	return err
 }
 
-// any layer behind it answers (refuseLimitedToken).
 var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", tokenExpiresHeader}
 
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -79,14 +77,18 @@ type drainedBody struct {
 	read    int64
 	touched bool
 	ended   bool
+	failed  bool
 }
 
 func (b *drainedBody) Read(p []byte) (int, error) {
 	b.touched = true
 	n, err := b.ReadCloser.Read(p)
 	b.read += int64(n)
-	if err != nil {
+	switch {
+	case errors.Is(err, io.EOF):
 		b.ended = true
+	case err != nil:
+		b.failed = true
 	}
 	return n, err
 }
@@ -110,6 +112,10 @@ func (w *drainingWriter) begin(status int) {
 	w.begun = true
 	body := w.body
 	if body.ended || body.read > w.limit || (w.askedContinue && !body.touched) {
+		return
+	}
+	if body.failed {
+		w.ResponseWriter.Header().Set("Connection", "close")
 		return
 	}
 	lift := w.readFor(w.ResponseWriter)

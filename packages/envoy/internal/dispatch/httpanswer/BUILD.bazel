@@ -16,7 +16,10 @@ go_library(
 go_test(
     name = "httpanswer_test",
     size = "small",
-    srcs = ["httpanswer_test.go"],
+    srcs = [
+        "httpanswer_test.go",
+        "moments_test.go",
+    ],
     embed = [":httpanswer"],
     deps = [
         "//packages/envoy/clock/clocktest",

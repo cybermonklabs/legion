@@ -250,52 +250,6 @@ func TestDownloadsAndEventStreamsOutliveWholeAnswers(t *testing.T) {
 	}
 }
 
-func TestEventFrameSharesWritesAndFlushBudget(t *testing.T) {
-	t.Parallel()
-	const bound = time.Second
-	first := make(chan struct{})
-	release := make(chan struct{})
-	logged := &logtest.Buffer{}
-	handler := accesslog.HandlerOn("/events", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		Declare(w, EventStream)
-		BeginFrame(w)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte("data: "))
-		close(first)
-		<-release
-		_, _ = w.Write(bytes.Repeat([]byte("x"), 8<<20))
-		_ = http.NewResponseController(w).Flush()
-	}), nil, slog.New(slog.NewTextHandler(logged, nil)), nil)
-	_, listener := startTransport(t, handler, Options{Bounds: Bounds{EventFrame: bound}})
-	connected := make(chan *transportConn, 1)
-	client, err := net.DialTCP("tcp", nil, listener.Addr().(*net.TCPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = client.Close() }()
-	if err := client.SetReadBuffer(4096); err != nil {
-		t.Fatal(err)
-	}
-	connected <- <-listener.accepted
-	_, _ = fmt.Fprint(client, "GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n")
-	<-first
-	elapsed := time.NewTimer(3 * bound / 4)
-	defer elapsed.Stop()
-	<-elapsed.C
-	began := time.Now()
-	close(release)
-	expired := time.NewTimer(bound / 2)
-	defer expired.Stop()
-	select {
-	case <-(<-connected).closed:
-	case <-expired.C:
-		t.Fatalf("a later write of the frame, released with a quarter of its %s budget left, was not cut %s later: it received a fresh budget", bound, time.Since(began))
-	}
-	if !strings.Contains(logged.String(), "cut=write_deadline") {
-		t.Fatalf("frame cut missing: %s", logged.String())
-	}
-}
-
 func TestWholeAnswerStartsAtTransportCommitment(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{0, http.StatusCreated} {
@@ -357,6 +311,7 @@ func TestTheBoundarySetsAReadDeadlineOnABodyNotReadToItsEnd(t *testing.T) {
 	start := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
 	deadline := []time.Time{start.Add(time.Minute)}
 	inner := start.Add(2 * time.Minute)
+	earlier := start.Add(30 * time.Second)
 	for _, row := range []struct {
 		name  string
 		body  io.Reader
@@ -371,7 +326,8 @@ func TestTheBoundarySetsAReadDeadlineOnABodyNotReadToItsEnd(t *testing.T) {
 		{"every byte read and its end not yet seen", strings.NewReader("abcde"), nil, 5, false, deadline},
 		{"body read to its end", strings.NewReader("abcde"), nil, 0, true, nil},
 		{"body whose end comes with its last bytes", iotest.DataErrReader(strings.NewReader("abcde")), nil, 5, false, nil},
-		{"body partly read under an inner layer's own read deadline", strings.NewReader("abcde"), []time.Time{inner}, 2, false, []time.Time{inner}},
+		{"body partly read under an inner layer's own later read deadline", strings.NewReader("abcde"), []time.Time{inner}, 2, false, []time.Time{inner, start.Add(time.Minute)}},
+		{"body partly read under an inner layer's own earlier read deadline", strings.NewReader("abcde"), []time.Time{earlier}, 2, false, []time.Time{earlier, earlier}},
 		{"body partly read after an inner layer lifted its read deadline", strings.NewReader("abcde"), []time.Time{inner, {}}, 2, false, []time.Time{inner, {}, start.Add(time.Minute)}},
 	} {
 		recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
@@ -469,7 +425,7 @@ func TestA101BoundsTheReadOfABodyUntilAHijackTakesTheConnection(t *testing.T) {
 			if _, _, err := http.NewResponseController(w).Hijack(); err != nil {
 				t.Errorf("hijack: %v", err)
 			}
-		}, []time.Time{bound, {}}},
+		}, []time.Time{bound}},
 	} {
 		recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
 		var w http.ResponseWriter = recorder
@@ -561,73 +517,6 @@ func TestAnAbortSetsAReadDeadlineOfNowOnABodyNotReadToItsEnd(t *testing.T) {
 		if !slices.EqualFunc(recorder.readDeadlines, row.want, time.Time.Equal) {
 			t.Errorf("%s: read deadlines = %v, want %v", row.name, recorder.readDeadlines, row.want)
 		}
-	}
-}
-
-func TestAnAbortBeforeItsHeaderEndsTheDiscardOfABodyHeldBack(t *testing.T) {
-	t.Parallel()
-	returned := make(chan struct{})
-	handler := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		defer close(returned)
-		_, _ = io.ReadFull(r.Body, make([]byte, 2))
-		panic(http.ErrAbortHandler)
-	})
-	_, listener := startTransport(t, handler, Options{Bounds: Bounds{Whole: time.Minute}})
-	client, served := dialTransport(t, listener)
-	if _, err := fmt.Fprint(client, "POST /abort HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nabcd"); err != nil {
-		t.Fatal(err)
-	}
-	<-returned
-	awaitClosed(t, served, time.Second, "an abort before its header, with the last byte of its body held back")
-}
-
-func TestADownloadKeepsItsWriteDeadlineUntilAFlushSucceeds(t *testing.T) {
-	t.Parallel()
-	recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
-	var afterWrites [][]time.Time
-	var afterFlush []time.Time
-	handler := Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		Declare(w, Download)
-		chunk := bytes.Repeat([]byte("x"), accesslog.BufferBeforeChunkingSize+1)
-		for range 2 {
-			if _, err := w.Write(chunk); err != nil {
-				t.Errorf("write a chunk of the download: %v", err)
-			}
-			afterWrites = append(afterWrites, slices.Clone(recorder.deadlines))
-		}
-		if err := http.NewResponseController(w).Flush(); err != nil {
-			t.Errorf("flush the download: %v", err)
-		}
-		afterFlush = slices.Clone(recorder.deadlines)
-	}), Options{Bounds: Bounds{Download: time.Minute}})
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/download", nil))
-	for index, deadlines := range afterWrites {
-		if len(deadlines) == 0 || deadlines[len(deadlines)-1].IsZero() {
-			t.Errorf("the write deadlines through write %d of the download = %v, want the write's own still armed: net/http's buffers send its bytes later", index+1, deadlines)
-		}
-	}
-	if len(afterFlush) == 0 || !afterFlush[len(afterFlush)-1].IsZero() {
-		t.Errorf("the write deadlines through the download's flush = %v, want none once the flush succeeded", afterFlush)
-	}
-}
-
-func TestAFlushedFrameClearsTheWriteDeadline(t *testing.T) {
-	t.Parallel()
-	recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
-	var flushed []time.Time
-	handler := Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		Declare(w, EventStream)
-		w.Header().Set("Content-Type", "text/event-stream")
-		BeginFrame(w)
-		_, _ = io.WriteString(w, "data: first\n\n")
-		if err := http.NewResponseController(w).Flush(); err != nil {
-			t.Errorf("flush the frame: %v", err)
-		}
-		flushed = slices.Clone(recorder.deadlines)
-	}), Options{Bounds: Bounds{EventFrame: time.Minute}})
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/events", nil))
-	if len(flushed) < 2 || flushed[len(flushed)-2].IsZero() || !flushed[len(flushed)-1].IsZero() {
-		t.Fatalf("the write deadlines through the frame's flush = %v, want the frame's deadline, then none", flushed)
 	}
 }
 
@@ -871,26 +760,6 @@ func TestADownloadSourcesDeadlineErrorIsNoWriteCut(t *testing.T) {
 	awaitClosed(t, served, 2*time.Second, "a download cut short by its source")
 	if row := logged.String(); !strings.Contains(row, "status=200") || strings.Contains(row, "cut=write_deadline") {
 		t.Fatalf("the source's deadline error was logged as a write cut: %s", row)
-	}
-}
-
-func TestAHeadAnswerObservesItsHeaderWrite(t *testing.T) {
-	t.Parallel()
-	const bound = 150 * time.Millisecond
-	logged := &logtest.Buffer{}
-	handler := accesslog.HandlerOn("/head", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("X-Large", strings.Repeat("x", 8<<20))
-	}), nil, slog.New(slog.NewTextHandler(logged, nil)), nil)
-	_, listener := startTransport(t, handler, Options{Bounds: Bounds{Whole: bound}})
-	client, served := dialTransport(t, listener)
-	if _, err := fmt.Fprint(client, "HEAD /head HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
-		t.Fatal(err)
-	}
-	awaitClosed(t, served, bound+time.Second, "a HEAD header the client does not read")
-	for _, field := range []string{"aborted=true", "cut=write_deadline"} {
-		if !strings.Contains(logged.String(), field) {
-			t.Errorf("missing %s in %s", field, logged.String())
-		}
 	}
 }
 

@@ -37,20 +37,22 @@ That budget starts when the header reaches net/http, not when the request arrive
 A header buffered by compression or conditional-read middleware has not reached that boundary.
 The handler declares another answer kind before header commitment:
 
-- A successful file-version download, or an artifact version answered as a file, has a 20 s budget for each write.
+- A successful file-version download, or an artifact version answered as a file, has a 20 s budget for each write and each flush.
   Each write's budget starts once its bytes are read from their source, so a slow source cuts nothing.
   It has no total duration bound.
   An error, JSON or 304 answer on the same route remains whole.
 
-- Each frame of an event stream (the going-request and going-run streams, and the model-draft streams of a Rewrite and a Define) has one 10 s budget across its writes and flush.
+- Each write and each flush of an event stream's frame (the going-request and going-run streams, and the model-draft streams of a Rewrite and a Define) has its own 10 s budget.
   The stream has no total duration bound, and a pause between its frames cuts nothing.
 
 - The unpaged issue listing (`GET /api/v1/issues` streamed) ends every write at its own bound, counted from the listing's start.
   The bound is 130 s unless `DISPATCH_ISSUE_STREAM_BOUND` sets another.
   The whole-answer budget does not apply to it once it writes; an error it answers before its first write is a whole answer.
 
-- A socket upgrade has no HTTP write deadline.
-  `/ws/live` retains its 10 s per-write bound, and `/ws/doc/{room}` retains ygo's per-write bound.
+- A socket upgrade's `101` has the whole-answer budget until the connection is handed to the socket.
+  From there `/ws/live` retains its 10 s per-write bound, and `/ws/doc/{room}` retains ygo's per-write bound.
+
+The last budget a download or an event stream set covers what net/http still sends after its handler returns, the end of a chunked body included.
 
 A write-deadline cut closes the connection.
 The existing access-log line records `cut=write_deadline` and `aborted=true`.
@@ -59,9 +61,9 @@ This `cut` identifies a transport failure, not the historical-read selection rec
 For a whole answer, `write_ms` measures milliseconds from header commitment to the handler's return.
 The line is written after recovery and final flushing, so a failed final flush appears on that same line.
 The deadline does not reach the next request on a reused connection.
-When a handler leaves all or part of a request body unread, net/http reads and discards the rest as the header goes out; that read ends at the answer's own deadline.
-Where the API's drain before its answer set its own 60 s read deadline and kept it, that read ends at the drain's deadline instead.
-A request whose handler aborts with `http.ErrAbortHandler` or panics after its header, or whose answer fails a write, stops that read at once, and its connection closes.
+When a request body has not reached its end when the answer's header reaches net/http, net/http reads and discards the rest as the header goes out, or as the answer ends; that read ends at the answer's own deadline.
+Where the API's drain before its answer set its own 60 s read deadline and kept it, that read ends at the drain's deadline instead, and a body whose read failed is not read again before the answer, which says `Connection: close`.
+A request whose handler aborts with `http.ErrAbortHandler` or panics after its header, or whose answer fails a write, stops that read and its writes at once, and its connection closes.
 A panic recovered to the fixed 500 before its header ends as other answers do: the 500 is an answer with its own deadline.
 A cut request still has one access-log line, its own.
 
@@ -77,7 +79,18 @@ Before the header reaches net/http, recovery discards stale headers, keeping a `
 An existing access-log line records `status=500`, `aborted=true` and the fixed body's bytes.
 After header commitment or a socket upgrade, recovery closes the connection without sending another status.
 The existing line keeps the sent status and records `aborted=true`.
-An unexpected panic outranks a client close: the line keeps the status sent and `aborted=true`, never `499`, even if the handler had marked its client's close.
+
+The line reads one outcome of the answer: of the ones that happened, the highest in this list, whatever their order.
+
+1. a panic recovered to the fixed 500: `status=500` and `aborted=true`, even if its 500 is then cut;
+2. a write-deadline cut: the sent status, `cut=write_deadline` and `aborted=true`;
+3. a panic after header commitment or a socket upgrade: the sent status and `aborted=true`;
+4. a client close the handler marked: `499`, with no `aborted`;
+5. an abort with `http.ErrAbortHandler` or a failed write: the sent status and `aborted=true`.
+
+So an unexpected panic or a cut outranks a client close, never `499`, while a client close outranks the abort it causes.
+The panic's ERROR line and counter below do not depend on the outcome the line reads.
+
 Recovery adds no access-log line to a mount that writes none.
 
 Each unexpected panic writes one ERROR line, `dispatch: a handler panicked`, with the method, route, clipped panic text and stack.
