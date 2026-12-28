@@ -159,6 +159,7 @@ func (startup *startupState) configureRuntime() {
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
 		AgentPublisher: agentPublisher,
+		RoleSender:     startup.roleSender,
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
