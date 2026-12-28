@@ -35,6 +35,7 @@ type Store struct {
 	storeSettings
 	ranking              atomic.Pointer[SearchRanking]
 	searchItemsQueueRows atomic.Int64
+	recipientsCatchUp    recipientsCatchUp
 	owable               struct {
 		once    sync.Once
 		indexes []OwableIndex
@@ -45,7 +46,6 @@ type Store struct {
 type storeSettings struct {
 	TextVersionsReachMargin        time.Duration
 	SearchItemsWorkerIdle          time.Duration
-	recipientsCatchUp              recipientsCatchUp
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
 	inBaseline                     func(ctx context.Context) error
