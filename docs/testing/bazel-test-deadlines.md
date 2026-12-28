@@ -2,14 +2,18 @@
 
 Bazel runs each test's `tools/test/test-setup.sh` under a runner: the first process of `linux-sandbox`'s namespace, or `process-wrapper` under `processwrapper-sandbox` and `local`.
 Bazel arms the timer for the test's timeout (`TEST_TIMEOUT`) just after that runner starts, and sends `test-setup.sh`'s process group TERM when it fires.
-`bazel/sh/test-path.sh`, which runs every test (`--run_under` in `.bazelrc`), reads the runner's start from `/proc` and exports that start plus `TEST_TIMEOUT` less 1 s, in epoch milliseconds, as `LEGION_ACTION_DEADLINE_MS`, so it comes about 1 s before Bazel's TERM: it reads the start and `/proc/uptime` to the 10 ms, so the stamp can land a few milliseconds late, which the time Bazel takes to arm its timer after the runner starts usually covers.
-It takes the start from field 22 of the runner's `/proc/<pid>/stat`, in the kernel's clock ticks of 100 a second (`USER_HZ`, which `getconf CLK_TCK` prints), and reads the clock before `/proc/uptime`, so a pause between the two reads makes the stamp early, never late.
-When the parent of `test-setup.sh` is neither runner, it counts from `test-setup.sh`'s own start, and prints a warning once it exports that stamp.
-It exports nothing when it cannot read a start (no `/proc`, bash older than 5, or no `test-setup.sh` above it), or when that start lies more than `TEST_TIMEOUT` back.
-Where `LEGION_ACTION_DEADLINE_MS` is already set, as in a `test-path.sh` that a test runs itself, it keeps that value and prints nothing.
+`bazel/sh/action-deadline.sh` prints that runner's start, read from `/proc`, plus the test's timeout less 1 s, in epoch milliseconds, so the stamp comes about 1 s before Bazel's TERM: it reads the start and `/proc/uptime` to the 10 ms, so the stamp can land a few milliseconds late, which the time Bazel takes to arm its timer after the runner starts usually covers.
+`bazel/go/wrapper.sh`, which runs every public Go test, and `bazel/sh/deadline.sh`, which runs every test with a `deadline`, export it as `LEGION_ACTION_DEADLINE_MS`; a shell or browser test with no `deadline` gets none and reads none.
+The script takes the start from field 22 of the runner's `/proc/<pid>/stat`, in the kernel's clock ticks of 100 a second (`USER_HZ`, which `getconf CLK_TCK` prints), and reads the clock before `/proc/uptime`, so a pause between the two reads makes the stamp early, never late.
+It takes the timeout from the `TEST_TIMEOUT` that `test-setup.sh` started with, since rules_itest's service runner takes the time its services took to start off that variable, and `deadline.sh` sets it to a budget.
+When the parent of `test-setup.sh` is neither runner, it counts from `test-setup.sh`'s own start, and prints a warning beside that stamp.
+It prints nothing when it cannot read a start (no `/proc`, bash older than 5, or no `test-setup.sh` above it), or when that start lies more than the timeout back, and the test then runs with no stamp.
+Where `LEGION_ACTION_DEADLINE_MS` is already set, `wrapper.sh` and `deadline.sh` keep that value, so a Go test with a `deadline` has the one `deadline.sh` exports.
+Both fail before the test runs, naming the file, where the target's runfiles lack `action-deadline.sh`; the Go macros and those that take a `deadline` declare it.
+`deadline.sh` run outside Bazel takes no stamp, and neither does a `wrapper.sh` that a test runs on runfiles of its own (`LEGION_GO_CASE_RUNFILES`).
 A stamp is decimal digits with no sign and no leading zero, and an empty one is none: `deadline.sh` and every Go test binary that rules_go builds refuse any other value, so the test fails before it runs, naming the value.
 
-So where `test-path.sh` counts from the runner, a Go test binary that rules_go builds, with a TestMain or without one, cuts `-test.timeout` to what is left until the stamp each time the flag is set (item 3 below).
+So where the stamp counts from the runner, a Go test binary that rules_go builds, with a TestMain or without one, cuts `-test.timeout` to what is left until the stamp each time the flag is set (item 3 below).
 Go starts go test's alarm, which prints every goroutine's stack, in `m.Run` from the flag's last value, so a cut alarm fires at the stamp plus any pause between that last set and `m.Run`.
 A Go test binary that rules_go does not build, such as those that `//packages/envoy/scripts:forced_order_v2_10_29_test` builds with `go test -c`, gets no cut: its alarm counts its own `-test.timeout` from `m.Run`.
 Without a stamp, the alarm counts `TEST_TIMEOUT` from `m.Run`, after the runner started, so Bazel's TERM can come first unless a `deadline`'s budget ends sooner.

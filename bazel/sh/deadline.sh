@@ -12,10 +12,19 @@ if ! [[ $seconds =~ ^[1-9][0-9]*$ ]]; then
   echo "deadline.sh: the deadline '$seconds' is not a whole number of seconds above 0; $usage" >&2
   exit 2
 fi
+stamp=${LEGION_ACTION_DEADLINE_MS:-}
+if [ -z "$stamp" ] && [ -n "${BAZEL_TEST:-}" ]; then
+  action_deadline=$TEST_SRCDIR/_main/bazel/sh/action-deadline.sh
+  [ -x "$action_deadline" ] || {
+    echo "deadline.sh: missing runfile $action_deadline" >&2
+    exit 2
+  }
+  stamp=$("$action_deadline") || stamp=
+  export LEGION_ACTION_DEADLINE_MS=$stamp
+fi
 lead=5
 now=$(date +%s)
 budget=$((seconds - lead))
-stamp=${LEGION_ACTION_DEADLINE_MS:-}
 if [ -n "$stamp" ]; then
   if ! [[ $stamp =~ ^[1-9][0-9]*$ && $((stamp)) == "$stamp" ]]; then
     echo "deadline.sh: LEGION_ACTION_DEADLINE_MS='$stamp' is not epoch milliseconds: decimal digits with no sign and no leading zero" >&2

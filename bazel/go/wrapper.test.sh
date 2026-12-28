@@ -22,6 +22,8 @@ SH
 chmod +x "$work/cap-check"
 export TEST_SRCDIR="$work" LEGION_CASE_CAPS=default LEGION_CASE_CAP_TARGET=//fixture:go_test LEGION_CASE_CAP_CHECK=cap-check TEST_UNDECLARED_OUTPUTS_DIR="$work/outputs"
 mkdir -p "$work/outputs/casecap"
+mkdir -p "$work/_main/bazel/sh"
+ln -s "$script_dir/../sh/action-deadline.sh" "$work/_main/bazel/sh/action-deadline.sh"
 cat > "$work/clock/date" <<'SH'
 #!/usr/bin/env bash
 [ "$#" = 1 ] && [ "$1" = +%s ] || exit 2

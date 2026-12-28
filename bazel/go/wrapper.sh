@@ -28,6 +28,11 @@
 # and its working directory, the runfiles root of the main repository, from which the target's
 # $(rootpath) arguments are found.
 #
+# It exports the LEGION_ACTION_DEADLINE_MS that bazel/sh/action-deadline.sh prints, so that the
+# inner's alarm comes before Bazel's TERM (docs/testing/bazel-test-deadlines.md), and keeps a value
+# already set, as deadline.sh sets one. A run that a test starts on runfiles of its own
+# (LEGION_GO_CASE_RUNFILES) gets none, since those need not hold that script.
+#
 # deadline.sh's TERM reaches this script and tee as well as the inner, which ignores it (rules_go's
 # test main does when TEST_TIMEOUT is set) and writes its own failure, or Go's goroutine dump at
 # its alarm, if it still runs. So a checked inner's run waits for the inner, and tee ignores TERM,
@@ -164,6 +169,12 @@ fi
 if [ "$caps" != default ]; then
   caps=$runfiles/$caps
   [ -f "$caps" ] || case_error "$target: missing caps runfile $caps"
+fi
+if [ -z "${LEGION_ACTION_DEADLINE_MS:-}" ] && [ -z "${LEGION_GO_CASE_RUNFILES:-}" ]; then
+  action_deadline=$runfiles/_main/bazel/sh/action-deadline.sh
+  [ -x "$action_deadline" ] || case_error "$target: missing runfile $action_deadline"
+  LEGION_ACTION_DEADLINE_MS=$("$action_deadline") || LEGION_ACTION_DEADLINE_MS=
+  export LEGION_ACTION_DEADLINE_MS
 fi
 
 # Use the public launcher's PID to distinguish concurrent converter reports. The

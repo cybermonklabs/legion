@@ -73,9 +73,9 @@ of its own (each wrapper names the inner in its args).
 wrapper.sh runs every public Go test's cases and checks its target-local caps.
 
 The inner gets no -test.timeout from the wrapper: rules_go sets the inner's Go timeout from
-TEST_TIMEOUT, which wrapper.sh sets to what is left of a deadline's budget.
-docs/testing/bazel-test-deadlines.md has how the inner's test main cuts that timeout to
-LEGION_ACTION_DEADLINE_MS, every other bound and the order they come in.
+TEST_TIMEOUT, which wrapper.sh sets to what is left of a deadline's budget. wrapper.sh also exports
+LEGION_ACTION_DEADLINE_MS, or keeps deadline.sh's, and the inner's test main cuts that timeout to it.
+docs/testing/bazel-test-deadlines.md has how, every other bound and the order they come in.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")

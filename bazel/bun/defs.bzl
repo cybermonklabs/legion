@@ -54,7 +54,7 @@ commit the copy; with `git_index = "ids"` it holds object ids alone and no objec
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/go:services.bzl", "SERVICES", "service_data")
-load("//bazel/sh:defs.bzl", "REQUIRES_DOCKER", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
+load("//bazel/sh:defs.bzl", "ACTION_DEADLINE", "REQUIRES_DOCKER", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
 _PINS = [
@@ -286,6 +286,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
                 service_data(services, data),
                 [_RUNNER] + ([_WITH_TOOLS] if tools or images or REQUIRES_DOCKER in tags else []) +
                 ([_DEADLINE] if deadline != None and not services else []) +
+                ([ACTION_DEADLINE] if deadline != None else []) +
                 [SERVICES[service].label for service in services],
             ),
             testonly = True,
