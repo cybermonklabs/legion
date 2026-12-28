@@ -150,7 +150,6 @@
 ["TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection"]	1800
 ["TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration"]	1800
 ["TestGitHubLinkFlowIsTakenOnceByItsOwnPrincipalWithinItsBound"]	1800
-["TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues"]	1800
 ["TestGithubTokenSealBindsTheOwnerAndTheKind"]	1800
 ["TestGithubTokenSealDrawsAFreshNonce"]	1800
 ["TestGithubTokenSealHasAPurposeOfItsOwn"]	1800
@@ -337,7 +336,6 @@
 ["TestReadSideBySideAnswersTheFirstErrorAndEndsTheOtherReads"]	1800
 ["TestReadSideBySideGivesEachReadAMarkOfItsOwn"]	1800
 ["TestReadSideBySideRefusesACallerHoldingAConnectionBeforeAnyRead"]	1800
-["TestRecordingAGitHubReadAttemptNotifiesItsChannel"]	1800
 ["TestRequestKeyWireMigrationPreservesLegacyAndNormalizesEnvelopes"]	1800
 ["TestRequestKeyWireMigrationRefusesAnEnvelopeWithoutItsValue"]	1800
 ["TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem"]	1800
@@ -436,7 +434,6 @@
 ["TestTheGateRetirementAndARetiredBuildReadBothFinish"]	1800
 ["TestTheGateRetirementKeepsTheLastReleasesFleetObjects"]	1800
 ["TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack"]	1800
-["TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer"]	1800
 ["TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues"]	1800
 ["TestTheIssueCreateMigrationKeepsStoredScopesAndAdmitsIssueCreate"]	1800
 ["TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders"]	1800
