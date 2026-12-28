@@ -199,7 +199,7 @@ type pass struct {
 }
 
 func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
-	raws, err := r.ask(ctx, natsgrant.HoldCensusAccountz, struct{}{})
+	raws, err := r.ask(ctx, "", natsgrant.HoldCensusAccountz, struct{}{})
 	if err != nil {
 		return nil, err
 	}
@@ -371,7 +371,7 @@ func restartedAs(server, id, began string) error {
 }
 
 func (r reader) one(ctx context.Context, server, subject string, body any) (answer, error) {
-	raws, err := r.ask(ctx, subject, body)
+	raws, err := r.ask(ctx, server, subject, body)
 	if err != nil {
 		return answer{}, err
 	}
@@ -395,7 +395,7 @@ func (r reader) one(ctx context.Context, server, subject string, body any) (answ
 	return answer{}, fmt.Errorf("%w: %q answered %s %d times", ErrPartial, server, subject, len(answers))
 }
 
-func (r reader) ask(ctx context.Context, subject string, body any) ([][]byte, error) {
+func (r reader) ask(ctx context.Context, server, subject string, body any) ([][]byte, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -409,6 +409,16 @@ func (r reader) ask(ctx context.Context, subject string, body any) ([][]byte, er
 	if err := r.nc.PublishRequest(subject, inbox, data); err != nil {
 		return nil, fmt.Errorf("natscensus: send %s: %w", subject, err)
 	}
+	answers, err := r.listen(ctx, sub, subject)
+	for err == nil && r.o.seam.owed(server, subject, len(answers)) {
+		var more [][]byte
+		more, err = r.listen(ctx, sub, subject)
+		answers = append(answers, more...)
+	}
+	return answers, err
+}
+
+func (r reader) listen(ctx context.Context, sub *nats.Subscription, subject string) ([][]byte, error) {
 	wait, cancel := context.WithTimeout(ctx, r.o.Wait)
 	defer cancel()
 	var answers [][]byte
@@ -569,9 +579,14 @@ func quoted(names []string) string {
 }
 
 type seam struct {
+	Owed           func(server, subject string, answers int) bool
 	BeforePage     func(server string, page int, previous []Connection)
 	BeforeAccounts func(server string)
 	Restarted      func(server string)
+}
+
+func (s seam) owed(server, subject string, answers int) bool {
+	return s.Owed != nil && s.Owed(server, subject, answers)
 }
 
 func (s seam) beforePage(server string, page int, previous []Connection) {
