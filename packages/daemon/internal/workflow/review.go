@@ -233,7 +233,7 @@ func settledViewOf(pr record.PullRequest) settledView {
 	}
 	runs := make(map[string]int64, len(pr.CheckRuns))
 	for _, run := range pr.CheckRuns {
-		shown[run.Name] = shownAs(run, conclusions[run.Name])
+		shown[run.Name] = shownAs(pr, run, conclusions[run.Name])
 		runs[run.Name] = run.ID
 	}
 	return settledView{head: pr.CheckedHead, shown: shown, runs: runs, statuses: namedStatuses(keptStatuses(pr, pr.CheckedHead)), report: pr.CurrentReport()}
@@ -289,7 +289,7 @@ func headChecks(pr record.PullRequest) string {
 	runs := classify.HeadRuns(pr)
 	shown := make(map[string]string, len(runs))
 	for _, run := range runs {
-		shown[run.Name] = shownAs(run, run.Conclusion)
+		shown[run.Name] = shownAs(pr, run, run.Conclusion)
 	}
 	if len(shown) == 0 {
 		return ""
@@ -302,11 +302,33 @@ func headChecks(pr record.PullRequest) string {
 		namedStatuses(statuses) + skippedClause(shown)
 }
 
-func shownAs(run record.AttemptRun, conclusion record.RunConclusion) string {
+func shownAs(pr record.PullRequest, run record.AttemptRun, conclusion record.RunConclusion) string {
+	word := string(conclusion)
 	if run.GitHubConclusion != "" && run.Conclusion == conclusion {
-		return run.GitHubConclusion
+		word = run.GitHubConclusion
 	}
-	return string(conclusion)
+	if isListedUnderReplaced(pr, run, conclusion) {
+		word += listedUnderReplaced
+	}
+	return word
+}
+
+const listedUnderReplaced = ", listed under a run that an earlier event named as replaced"
+
+func isListedUnderReplaced(pr record.PullRequest, run record.AttemptRun, conclusion record.RunConclusion) bool {
+	report := pr.AcceptedReport()
+	if report == nil || pr.CurrentReport() != nil || conclusion != record.RunFailed && conclusion != record.RunCancelled {
+		return false
+	}
+	listed := run.ID
+	if run.RanNothing() && run.Verdict.ID != 0 {
+		listed = run.Verdict.ID
+	}
+	return slices.Contains(report.Superseded, listed) &&
+		!slices.ContainsFunc(report.Hidden, func(held record.CheckRunDetail) bool {
+			return held.Name == run.Name && (held.Group == record.GroupFailed || held.Group == record.GroupCancelled)
+		}) &&
+		!slices.ContainsFunc(report.NamedOnly, func(outcome record.NamedOutcome) bool { return outcome.Name == run.Name })
 }
 
 func namedConclusions(shown map[string]string) string {
