@@ -24,7 +24,7 @@ func newStoredDiscardRig(t *testing.T, every uint64) *outcomeRig {
 	setStoredDiscardEvery(t, every)
 	rig := outcomeRigOver(newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, bus.WithKeepInterval(time.Hour)))
 	rig.relays.logger = logging.NewWithWriter(rig.relays.machineID, rig.harness.logs)
-	process := metrics.NewProcessIdentityOf("0123456789abcdef0123456789abcdef", time.Now())
+	process := metrics.NewProcessIdentity()
 	rig.relays.setLog(newRelayLog(true, rig.relays.logger, process))
 	return rig
 }

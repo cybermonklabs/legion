@@ -21,7 +21,6 @@ const listenerType = "envoy-infra:host:Listener"
 const (
 	defaultContainerName = "envoy-listener"
 	waitTimeout          = 90
-	stopTimeout          = 30
 )
 
 type ListenerArgs struct {
@@ -191,7 +190,7 @@ func NewListener(ctx *pulumi.Context, name string, args *ListenerArgs, opts ...p
 		Image:               image.ImageId,
 		Command:             pulumi.StringArray{pulumi.String("/usr/local/bin/envoy-listener")},
 		Restart:             pulumi.String("unless-stopped"),
-		StopTimeout:         pulumi.Int(stopTimeout),
+		StopTimeout:         pulumi.Int(30),
 		DestroyGraceSeconds: pulumi.Int(30),
 		NetworkMode:         pulumi.String("host"),
 		LogOpts:             pulumi.StringMap{"max-file": pulumi.String("5"), "max-size": pulumi.String("20m")},

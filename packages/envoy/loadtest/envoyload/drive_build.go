@@ -10,8 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 const driveProgramStopWait = 45 * time.Second
@@ -34,6 +38,16 @@ func (s BuildSpec) binaryFile() string {
 
 func (s BuildSpec) revision() string { return cmp.Or(s.Digest, s.Commit) }
 
+func (s BuildSpec) requestWaitSet() string {
+	for _, name := range []string{"storeRequestWaitBuild", "sendRequestBudgetBuild"} {
+		_, set := s.Flags[name]
+		if set || slices.ContainsFunc(s.LDFlags, func(flag string) bool { return strings.Contains(flag, "."+name+"=") }) {
+			return name
+		}
+	}
+	return ""
+}
+
 func buildName(program, drive string) string {
 	if drive == "" {
 		return program
@@ -46,26 +60,37 @@ func (w *loadWorkload) driveBuild(program, drive string) (binary string, build B
 	if !ok {
 		return "", build, fmt.Errorf("the run builds no %s for drive %s", program, drive)
 	}
+	if name := build.requestWaitSet(); drive == failedRequestsDrive && name != "" {
+		return "", build, fmt.Errorf("the %s of drive %s sets main.%s: the drive works out when its unanswered read ends from the %s that a build without it waits", program, drive, name, directReadWait)
+	}
 	return filepath.Join(w.oc.WorkDir, "builds", build.binaryFile()), build, nil
 }
 
-func (w *loadWorkload) startDriveProgram(ctx context.Context, drive, program string, generation RunGeneration, resources map[string]string) (*ProcessSpool, error) {
+// startDriveProgram returns the program once it is ready, and the address it serves on. It holds the
+// program's port until then: the program binds it only at the end of its start.
+func (w *loadWorkload) startDriveProgram(ctx context.Context, drive, program string, generation RunGeneration, resources map[string]string) (*ProcessSpool, string, error) {
 	binary, build, err := w.driveBuild(program, drive)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	user, ok := w.auth.User(generation.NATSUser)
 	if !ok {
-		return nil, fmt.Errorf("the authorization has no user %s", generation.NATSUser)
+		return nil, "", fmt.Errorf("the authorization has no user %s", generation.NATSUser)
 	}
+	reservation, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
+	if err != nil {
+		return nil, "", fmt.Errorf("hold a port for the drive's %s: %w", program, err)
+	}
+	defer func() { _ = syscall.Close(reservation) }()
+	generation.Address = net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	start, err := w.newProgramStart(RunProgram{Program: program}, generation, build, user.MachineID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	base, env := w.programEnv(start)
 	maps.Copy(env, resources)
 	if err := os.MkdirAll(env["HOME"], 0o700); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	cmd := w.opts.Command(ctx, binary)
 	cmd.Env, cmd.Dir = workloadEnv(base, env), w.oc.WorkDir
@@ -80,7 +105,7 @@ func (w *loadWorkload) startDriveProgram(ctx context.Context, drive, program str
 	}
 	w.sampleMu.Unlock()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	entry := map[string]any{
 		"program": program, "mode": nil, "measured": false, "instance_id": generation.InstanceID, "machine_id": user.MachineID,
@@ -92,9 +117,9 @@ func (w *loadWorkload) startDriveProgram(ctx context.Context, drive, program str
 	w.programs = append(w.programs, entry)
 	w.recordMu.Unlock()
 	if err := w.waitProgram(ctx, ReplicaProcess{InstanceID: generation.InstanceID, Address: generation.Address}, program); err != nil {
-		return child, err
+		return child, "", err
 	}
-	return child, w.emit(ctx, "process_start", entry)
+	return child, generation.Address, w.emit(ctx, processStartRow, entry)
 }
 
 func (w *loadWorkload) stopDriveProgram(ctx context.Context, child *ProcessSpool) error {
@@ -120,12 +145,4 @@ func (w *loadWorkload) stopDriveProgram(ctx context.Context, child *ProcessSpool
 		}
 	}
 	return nil
-}
-
-func freeLoopbackAddress() (string, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
-	}
-	return listener.Addr().String(), listener.Close()
 }

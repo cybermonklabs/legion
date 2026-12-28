@@ -8,7 +8,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -36,7 +35,6 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	raw, _, err := bus.BoundedOnConnection(call, m.cfg.client, func() (*nats.RawStreamMsg, error) {
 		return m.cfg.client.JS().GetMsg(cievidence.CopiesStream, reference.RawSequence, nats.Context(call))
 	})
-	eventline.APIError("sessionRelays.resolveCICopy", "STREAM.MSG.GET", err)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return msg, false, nil
 	}

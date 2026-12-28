@@ -92,7 +92,8 @@ func (f FamilyStores) short() bool {
 // StepLoad is how a step kept its schedule. Steady holds each axis over the schedule's steady
 // window, from the ramp's end to the schedule's, and the fetches of each service durable that the
 // harness reads itself beside them (fetches/<durable>). StoredByFamily sets what the stream stored
-// in that window beside the profile. Lag is how late each kind of action began, over the whole
+// in that window beside the profile, and ControlWakes counts the wakes in it that the listeners
+// stored for messages of the harness's own, which are no load. Lag is how late each kind of action began, over the whole
 // schedule, each durable's fetches a kind of their own; Waited counts the actions that waited for a
 // free slot (bound) and for their turn (turn); NotStarted counts those the schedule ended before.
 // Refused holds each axis the system refused some of over the whole schedule, but the burst, whose
@@ -108,6 +109,7 @@ type StepLoad struct {
 	Short          []string                  `json:"short"`
 	Steady         map[string]LoadCounts     `json:"steady"`
 	StoredByFamily map[string]FamilyStores   `json:"stored_by_family"`
+	ControlWakes   int                       `json:"control_wakes"`
 	Refused        map[string]AxisRefusals   `json:"refused"`
 	RefusedActions map[string]AxisRefusals   `json:"refused_actions"`
 	NotServed      map[string]float64        `json:"not_served"`
@@ -140,6 +142,9 @@ func familyStores(axes ProfileAxes, schedule Schedule, ramp time.Duration, repla
 		families[message.Family] = stores
 	}
 	for _, message := range stored {
+		if message.Control {
+			continue
+		}
 		stores := families[message.Family]
 		stores.Stored++
 		families[message.Family] = stores

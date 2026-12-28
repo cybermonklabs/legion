@@ -23,7 +23,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -108,6 +107,7 @@ type connectOpts struct {
 	reconnectWait               time.Duration
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
+	unreadable                  unreadableSeries
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -367,7 +367,6 @@ type Client struct {
 	consumerAnswered            atomic.Bool
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
-	deleteFinished              atomic.Pointer[func(sessionID string)]
 	beforeRequestWait           func(loss <-chan struct{})
 	replyWaitBegins             atomic.Pointer[func()]
 	beforeConfirmedPublish      atomic.Pointer[func(requestCtx context.Context)]
@@ -458,6 +457,7 @@ type Client struct {
 	dialClock               clock.Clock
 	requestWait             time.Duration
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
+	unreadable              unreadableSeries
 	finishedTakeovers       finishedTakeovers
 
 	recovering int32
@@ -640,6 +640,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
 		connectedVersion:            opts.connectedVersion,
+		unreadable:                  opts.unreadable,
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
@@ -1173,12 +1174,7 @@ func (c *Client) markHooksDueLocked() {
 	}
 }
 
-// Subscribe binds the durable consumer durable of stream, which it never creates, and delivers
-// its messages on subject to handler: it passes nats.Bind(stream, durable) to nats.go's Subscribe
-// before opts, so nats.go's one JetStream API request there is its read of the consumer, which
-// SkipConsumerLookup among opts leaves out. The client binds it again on each connection that
-// replaces its own.
-func (c *Client) Subscribe(subject, stream, durable string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
+func (c *Client) Subscribe(subject string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
 	c.mu.Unlock()
@@ -1186,7 +1182,7 @@ func (c *Client) Subscribe(subject, stream, durable string, handler nats.MsgHand
 		transport: jetStreamSubscription,
 		subject:   subject,
 		handler:   handler,
-		opts:      append([]nats.SubOpt{nats.Bind(stream, durable)}, opts...),
+		opts:      opts,
 	}, conn, js)
 }
 
@@ -1329,9 +1325,7 @@ func describeSubscription(subject, queue string) string {
 
 func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
 	if registration.transport == jetStreamSubscription {
-		sub, err := js.Subscribe(registration.subject, registration.handler, registration.opts...)
-		eventline.APIError("bind", "CONSUMER.INFO", err)
-		return sub, err
+		return js.Subscribe(registration.subject, registration.handler, registration.opts...)
 	}
 	var sub *nats.Subscription
 	var err error
@@ -2067,6 +2061,13 @@ func validSubject(subject string) bool {
 		!strings.Contains(subject, "..") && !strings.ContainsAny(subject, " \t\r\n")
 }
 
+// ConcreteSubject reports whether subject is well formed and holds no wildcard. KeepOf takes no other
+// subject as an origin. nats-server lets a client publish on a literal * or >, so the subject that a
+// message arrived on can fail it.
+func ConcreteSubject(subject string) bool {
+	return validSubject(subject) && !strings.ContainsAny(subject, "*>")
+}
+
 // PublishBound is how long a publish waits for the server's acknowledgement before it answers that
 // none came.
 const PublishBound = 5 * time.Second
@@ -2101,11 +2102,11 @@ type StoredAck struct {
 }
 
 func (c *Client) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, nil)
+	return c.publishStoredAck(ctx, subject, item, msgID, nil, nil)
 }
 
 func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, keep.header())
+	return c.publishStoredAck(ctx, subject, item, msgID, keep.header(), keep.OriginDropped)
 }
 
 func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
@@ -2120,23 +2121,23 @@ func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Env
 	return ack.Sequence, nil
 }
 
-func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
+func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredEnvelope(ctx, subject, item, msgID, header)
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, header, originDropped)
 }
 
-func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
+func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
-	if err := c.checkSend(msg); err != nil {
+	if err := c.fitForward(msg, item, originDropped); err != nil {
 		return StoredAck{}, err
 	}
 	return c.sendStoredWithin(ctx, msg)
@@ -2233,14 +2234,11 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 	willNotTake := func(ctx context.Context) bool {
 		return streamWillNotTake(ctx, msg.Subject, c,
 			func() (*nats.StreamInfo, error) {
-				info, err := c.JS().StreamInfo(expected, nats.Context(ctx))
-				eventline.APIError("Client.sendStored", "STREAM.INFO", err)
-				return info, err
+				return c.JS().StreamInfo(expected, nats.Context(ctx))
 			},
 			func(readCtx context.Context) (bool, error) {
 				return refusedBy(c, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
 					name, err := c.JS().StreamNameBySubject(msg.Subject, nats.Context(readCtx))
-					eventline.APIError("Client.sendStored", "STREAM.NAMES", err)
 					if err != nil {
 						return false, err
 					}
@@ -2484,7 +2482,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, err
 	}
 	forward := &nats.Msg{Subject: subject, Data: data, Header: forwardHeader(msgID, keep)}
-	if err := c.checkSend(forward); err != nil {
+	if err := c.fitForward(forward, item, keep.OriginDropped); err != nil {
 		return nil, err
 	}
 	if err := c.connForRequest(ctx); err != nil {
