@@ -408,11 +408,20 @@ func TestStartSelectsPodsByControllerUID(t *testing.T) {
 			}
 			noReading(t, result, ReasonCensusOutput)
 			require.Equal(t, "no pod is controlled by the claimed census Job UID", result.NoReading.Message)
+			w.requireNoJobLeft(t)
 			for _, request := range w.sent() {
 				require.NotContains(t, request, "/log")
 			}
 		})
 	}
+	t.Run("two pods of this Job", func(t *testing.T) {
+		w := newStartWorld(t)
+		w.fixture.AddPod(censusRunPod("nats-census-read-second", "job-1", "nats-census-read", "job-1"), framed(fixtureBody(t)))
+		result := w.run(t)
+		noReading(t, result, ReasonCensusOutput)
+		require.Equal(t, "claimed census Job has multiple log pods", result.NoReading.Message)
+		w.requireNoJobLeft(t)
+	})
 	for _, row := range []struct {
 		name string
 		pod  corev1.Pod
@@ -751,8 +760,8 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 		{"route refused", answer{403, map[string]string{"error": "forbidden"}}, answer{}, "", ReasonHoldUnreadable},
 		{"route failed", answer{500, map[string]string{"error": "failed"}}, answer{}, "", ReasonHoldUnreadable},
 		{"no row disabled", noRow, answer{}, "", ""},
-		{"no row, then a first hold that came and went", noRow, answer{200, released(1, 2*time.Hour)}, "", ReasonHoldChanged},
-		{"a released row, then no row", answer{200, released(1, 2*time.Hour)}, noRow, "", ReasonHoldChanged},
+		{"no row, then a first hold that came and went", noRow, answer{200, released(0, 2*time.Hour)}, "", ReasonHoldChanged},
+		{"a released row, then no row", answer{200, released(0, 2*time.Hour)}, noRow, "", ReasonHoldChanged},
 		{"no row enabled", answer{404, map[string]any{"error": "no_row", "message": "absent", "hold_read": true}}, answer{}, "", ReasonHoldUnreadable},
 		{"no row legacy", answer{404, map[string]any{"error": "no_row", "message": "absent"}}, answer{}, "", ReasonHoldUnreadable},
 	}
@@ -897,6 +906,10 @@ func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 	stoppingOne := hubStatefulSet{start: 2, replicas: 2, pods: 3, generation: 2, observed: 2}
 	stoppedOne := hubStatefulSet{start: 2, replicas: 2, pods: 2, generation: 2, observed: 2}
 	unobserved := hubStatefulSet{start: 2, replicas: 2, pods: 2, generation: 2, observed: 1}
+	secondServer := func(from, to string) []string {
+		varz := `"id":"SERVER3",` + varzBeforeText + "," + varzAfterText
+		return []string{varz, strings.ReplaceAll(varz, from, to)}
+	}
 	for _, row := range []struct {
 		name, file    string
 		edits         []string
@@ -920,8 +933,8 @@ func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 		{"a change during the Job the controller has not observed", "start-two-servers.txt", nil, true, stoppedOne, unobserved, ReasonServerMissing, "the hub StatefulSet's controller has not observed its last change"},
 		{"replicas changed during the Job", "start-two-servers.txt", nil, true, settled(2, 3), settled(2, 2), ReasonServerMissing, "the hub StatefulSet's declared servers changed during the census"},
 		{"ordinals.start changed during the Job", "start-two-servers.txt", nil, true, settled(1, 2), settled(2, 2), ReasonServerMissing, "the hub StatefulSet's declared servers changed during the census"},
-		{"second server on an unmarked build", "start-two-servers.txt", []string{`"id":"SERVER3",` + varzBeforeText + "," + varzAfterText, `"id":"SERVER3",` + strings.ReplaceAll(varzBeforeText+","+varzAfterText, `"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`)}, false, settled(2, 2), settled(2, 2), ReasonServerBuild, "server hub-3 build 2.15.4 at commit bad1234 does not carry fix-closed-client-teardown"},
-		{"a server that started as the range moved to it", "start-two-servers.txt", []string{`"id":"SERVER3",` + varzBeforeText + "," + varzAfterText, `"id":"SERVER3",` + strings.ReplaceAll(varzBeforeText+","+varzAfterText, `"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`)}, true, stoppedOne, stoppedOne, ReasonServerRecentChange, "server hub-3 started or reloaded inside the guarded interval"},
+		{"second server on an unmarked build", "start-two-servers.txt", secondServer(`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`), false, settled(2, 2), settled(2, 2), ReasonServerBuild, "server hub-3 build 2.15.4 at commit bad1234 does not carry fix-closed-client-teardown"},
+		{"a server that started as the range moved to it", "start-two-servers.txt", secondServer(`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`), true, stoppedOne, stoppedOne, ReasonServerRecentChange, "server hub-3 started or reloaded inside the guarded interval"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newStartWorld(t)

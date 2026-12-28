@@ -51,7 +51,7 @@ func TestHoldCallerClaimsAgainWhenAnotherRunAppearsAfterItsCreate(t *testing.T) 
 						return false
 					case lists == 2:
 						w.fixture.AddJob(run, "", w.deps.clock.Now())
-					case lists == 4 && !tc.wantDelete:
+					case lists == 5 && !tc.wantDelete:
 						w.fixture.AddJob(run, batchv1.JobComplete, w.deps.clock.Now())
 					}
 					listed := w.answerJobs(out, r)
@@ -78,7 +78,7 @@ func TestHoldCallerClaimsAgainWhenAnotherRunAppearsAfterItsCreate(t *testing.T) 
 			require.Equal(t, []string{"nats-census-read own", "nats-census-read own"}, holds, "each claim carries the caller's own hold")
 			if !tc.wantDelete {
 				require.Equal(t, []string{"nats-census-read job-1", "nats-census-read job-2"}, deletes, "a run under the caller's own hold is waited for, never deleted")
-				require.GreaterOrEqual(t, created[1].Sub(created[0]), 2*time.Second, "the caller waits until its own hold's run is gone")
+				require.GreaterOrEqual(t, created[1].Sub(created[0]), 3*time.Second, "the caller waits until its own hold's run is gone")
 				return
 			}
 			require.Equal(t, []string{other + " other-uid", "nats-census-read job-1", "nats-census-read job-2"}, deletes, "the other run goes first, by its own UID, then the caller's own Job")
@@ -155,4 +155,46 @@ func (w *startWorld) deletedJob(r *http.Request) string {
 		return name
 	}
 	return name + " " + string(*options.Preconditions.UID)
+}
+
+func TestCallerWithoutAHoldWaitsForAnotherRunAndDeletesNone(t *testing.T) {
+	t.Parallel()
+	const other = "nats-census-29000000"
+	for _, tc := range []struct {
+		name        string
+		from, until int
+		claims      []int
+	}{
+		{"running before its create", 1, 3, []int{3}},
+		{"running only after its create", 2, 5, []int{1, 5}},
+		{"ended before its create", 1, 1, []int{1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newStartWorld(t)
+			run, began := scheduledRun(other, "other-uid", "foreign"), w.deps.clock.Now().Add(-10*time.Minute)
+			lists := 0
+			var claims []int
+			w.hook = func(_ http.ResponseWriter, r *http.Request) bool {
+				if !strings.HasSuffix(r.URL.Path, "/jobs") {
+					return false
+				}
+				if r.Method == http.MethodPost {
+					claims = append(claims, lists)
+					return false
+				}
+				lists++
+				if lists == tc.from {
+					w.fixture.AddJob(run, "", began)
+				}
+				if lists == tc.until {
+					w.fixture.AddJob(run, batchv1.JobComplete, began)
+				}
+				return false
+			}
+			require.NotNil(t, w.run(t).Reading)
+			require.Equal(t, tc.claims, claims, "the caller claims only after a list in which no other run is active")
+			require.NotContains(t, w.sent(), "DELETE /apis/batch/v1/namespaces/census/jobs/"+other)
+		})
+	}
 }

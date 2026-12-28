@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -156,10 +155,11 @@ func TestOperatorTokenExpiresAtTheEarlierOfItsClaimAndItsStatus(t *testing.T) {
 			if row.want == "" {
 				require.NotNil(t, result.NoReading, "the fixture's route issued no such token")
 				require.Equal(t, ReasonHoldUnreadable, result.NoReading.Code)
+				require.Contains(t, w.sent(), "GET /v1/nats-hold")
 				return
 			}
 			noReading(t, result, row.want)
-			require.Zero(t, w.fixture.Effects().HoldReads)
+			require.NotContains(t, w.sent(), "GET /v1/nats-hold")
 			require.Zero(t, w.fixture.Effects().Jobs)
 		})
 	}
@@ -285,8 +285,18 @@ func TestCredentialsSendNothingToAnUnencryptedAddress(t *testing.T) {
 	t.Parallel()
 	for _, operator := range []bool{false, true} {
 		for _, field := range []string{"token_url", "credential_source.url"} {
-			for _, address := range []string{"http off loopback", "302 to http off loopback", "307 to http off loopback", "308 to http off loopback", "http on loopback", "https off loopback"} {
-				t.Run(fmt.Sprintf("operator=%t/%s/%s", operator, field, address), func(t *testing.T) {
+			for _, row := range []struct {
+				address  string
+				redirect int
+			}{
+				{"http off loopback", 0},
+				{"http off loopback", http.StatusFound},
+				{"http off loopback", http.StatusTemporaryRedirect},
+				{"http off loopback", http.StatusPermanentRedirect},
+				{"http on loopback", 0},
+				{"https off loopback", 0},
+			} {
+				t.Run(fmt.Sprintf("operator=%t/%s/%s/redirect=%d", operator, field, row.address, row.redirect), func(t *testing.T) {
 					t.Parallel()
 					w := newStartWorld(t)
 					if operator {
@@ -306,19 +316,17 @@ func TestCredentialsSendNothingToAnUnencryptedAddress(t *testing.T) {
 					routes := map[string]string{}
 					trusted := httptest.NewTLSServer(http.NotFoundHandler())
 					t.Cleanup(trusted.Close)
-					switch address {
-					case "http off loopback", "302 to http off loopback", "307 to http off loopback", "308 to http off loopback":
+					switch row.address {
+					case "http off loopback":
 						require.NoError(t, server.Listener.Close())
 						listener, host := listenOffLoopback(t)
 						server.Listener = listener
 						origin, routes[host] = "http://"+host, listener.Addr().String()
 						server.Start()
-						if code, _, redirected := strings.Cut(address, " to "); redirected {
-							status, err := strconv.Atoi(code)
-							require.NoError(t, err)
+						if row.redirect != 0 {
 							unencrypted := origin
 							redirecting := httptest.NewServer(asked.before(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-								http.Redirect(out, r, unencrypted+r.URL.Path, status)
+								http.Redirect(out, r, unencrypted+r.URL.Path, row.redirect)
 							})))
 							t.Cleanup(redirecting.Close)
 							origin = redirecting.URL
@@ -349,11 +357,11 @@ func TestCredentialsSendNothingToAnUnencryptedAddress(t *testing.T) {
 					require.NoError(t, os.WriteFile(w.fixture.CredentialsFile, raw, 0600))
 
 					result := w.run(t)
-					if strings.HasSuffix(address, "http off loopback") {
+					if row.address == "http off loopback" {
 						require.Empty(t, received.requests(), "an unencrypted address receives nothing")
 						require.Equal(t, censusfixturetest.Effects{}, w.fixture.Effects())
 						noReading(t, result, ReasonTokenMint)
-						if address == "http off loopback" {
+						if row.redirect == 0 {
 							require.Contains(t, result.NoReading.Message, field)
 						} else {
 							require.Len(t, asked.requests(), 1)
