@@ -23,6 +23,7 @@ func TestTheServerRetriesOnlyTheLostAnswerAfterTheReceiptClaimLeaseLapses(t *tes
 	}
 	t.Parallel()
 	r := newOutageRig(t)
+	r.env["DISPATCH_SIGNING_KEY"] = multiprocessSigningKey
 	r.auditLossFinish()
 	control := r.object("C", contracts.GithubCheckRun, 81001, "", "success")
 	cut := r.object("lost answer", contracts.GithubCheckRun, 81006, "", "success")
@@ -93,8 +94,8 @@ func TestTheServerRetriesOnlyTheLostAnswerAfterTheReceiptClaimLeaseLapses(t *tes
 				and raw_seq>answered_through and lease_through=claimed_through and claimed_at<'infinity'`,
 			cievidence.CopiesStream, cutReceipt.RawEpoch, int64(cutReceipt.RawSequence), cutReceipt.DeliveryGUID, minutes)
 	}
-	before := len(r.leaseScans(peer, gap))
 	age(29)
+	before := len(r.leaseScans(peer, gap))
 	r.awaitLeaseScan(peer, gap, before, "scanned=0 ", "finished=false")
 	r.requireLossReady(gap.first, gap.last)
 	r.requireReceiptLease(cutReceipt, false)
@@ -117,12 +118,12 @@ func TestTheServerRetriesOnlyTheLostAnswerAfterTheReceiptClaimLeaseLapses(t *tes
 	r.requireReceiptLease(cutReceipt, true)
 	line = r.awaitLeaseScan(peer, gap, before, "finished=true")
 	var phase string
-	var finishes, unpaid int
-	if err := r.database.Pool.QueryRow(testwait.Context(t), `select phase, count(a.range_id), coalesce(sum(a.unpaid),0)
+	var finishes, unpaid, live int
+	if err := r.database.Pool.QueryRow(testwait.Context(t), `select phase, count(a.range_id), coalesce(sum(a.unpaid),0), coalesce(sum(a.live),0)
 		from ci_loss_recovery l left join outage_test.loss_finishes a on a.range_id=l.id
 		where l.stream_epoch=$1 and l.first_seq=$2 and l.last_seq=$3 group by l.id`, cutReceipt.RawEpoch, int64(gap.first), int64(gap.last)).
-		Scan(&phase, &finishes, &unpaid); err != nil || phase != "finished" || finishes != 1 || unpaid != 0 {
-		t.Fatalf("the loss range is %q, with %d finish transitions and %d unpaid receipts at those transitions (%v); want finished once with both receipts answered", phase, finishes, unpaid, err)
+		Scan(&phase, &finishes, &unpaid, &live); err != nil || phase != "finished" || finishes != 1 || unpaid != 0 || live != 0 {
+		t.Fatalf("the range is %q, with %d finish transitions, %d unpaid receipts and %d live leases at those transitions (%v); want finished once after both answers and lease ends", phase, finishes, unpaid, live, err)
 	}
 	if released := outageLeaseLog(peer, "released a lapsed claim", cut.id); released == "" {
 		t.Fatal("the overlapping repair boot never logged release of the lapsed claim")
@@ -179,13 +180,15 @@ func (r *outageRig) requireReceiptLease(receipt contracts.GitHubCIReceipt, answe
 func (r *outageRig) auditLossFinish() {
 	r.t.Helper()
 	for _, statement := range []string{
-		`create table outage_test.loss_finishes (range_id bigint, unpaid bigint)`,
+		`create table outage_test.loss_finishes (range_id bigint, unpaid bigint, live bigint)`,
 		`create function outage_test.loss_finished() returns trigger language plpgsql as $$
 		begin
-			insert into outage_test.loss_finishes (range_id, unpaid)
-			select new.id, count(*) from ci_receipt_debts
-			where raw_stream='ENVOY_CI_COPIES' and stream_epoch=new.stream_epoch
-				and raw_seq between new.first_seq and new.last_seq and raw_seq>answered_through;
+			insert into outage_test.loss_finishes (range_id, unpaid, live)
+			select new.id, count(*) filter (where raw_seq>answered_through),
+				count(*) filter (where claimed_through>=raw_seq and lease_through=claimed_through
+					and claimed_at<'infinity' and claimed_at>clock_timestamp()-interval '30 minutes')
+			from ci_receipt_debts where raw_stream='ENVOY_CI_COPIES' and stream_epoch=new.stream_epoch
+				and raw_seq between new.first_seq and new.last_seq;
 			return new;
 		end $$`,
 		`create trigger outage_loss_finished after update of phase on ci_loss_recovery
