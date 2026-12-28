@@ -113,3 +113,5 @@ func WriteRouteIndex(w io.Writer, version int) error {
 	}
 	return api.WriteRouteIndexOf(w, version, routesOf(composed))
 }
+
+var _ = h7RedControlImporter
