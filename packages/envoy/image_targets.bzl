@@ -80,6 +80,7 @@ def _notices(name, binaries, description):
 
 def _listener_and_dispatch_proof_images():
     binaries = {
+        "//packages/envoy/cmd/audit-reader": "envoy-audit-reader",
         "//packages/envoy/cmd/cipher": "agent-secrets",
         "//packages/envoy/cmd/cipherd": "envoy-broker",
         _DISPATCH: "envoy-dispatch",
