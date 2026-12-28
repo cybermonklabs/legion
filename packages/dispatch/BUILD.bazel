@@ -607,7 +607,6 @@ filegroup(
     name = "e2e_group_inputs",
     srcs = [
         "bunfig.toml",
-        "e2e/dispatch-browser-ports.py",
         "e2e/package.json",
         "e2e/tsconfig.json",
         "package.json",
@@ -729,6 +728,8 @@ _STUB_GROUP_OF = {
     for spec in group["specs"]
 }
 
+_FULL_SHARD_WORKERS = 4
+
 _BROWSER_GROUPS = [
     {
         "id": "real_%d" % (1001 + index),
@@ -775,6 +776,7 @@ _BROWSER_GROUPS = [
             index + 1,
             len(BROWSER_SPLIT_SPECS[spec]["shards"]),
         ),
+        "workers": BROWSER_SPLIT_SPECS[spec].get("workers", _FULL_SHARD_WORKERS),
     }
     for spec in sorted(BROWSER_SPLIT_SPECS)
     if spec in _ALL_BROWSER_SPECS
@@ -843,6 +845,7 @@ filegroup(
 )
 
 _REAL_BROWSER_DATA = [
+    "e2e/dispatch-browser-ports.py",
     "e2e/fake-broker-account-token",
     "e2e/fake-listener-account-token",
     "e2e/migrate-database.sh",
@@ -859,8 +862,6 @@ _BROWSER_BUILT_RUNFILES = {
     "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
-
-_FULL_SHARD_WORKERS = 4
 
 [
     bun_script_test(
@@ -901,7 +902,7 @@ _FULL_SHARD_WORKERS = 4
         ),
         env = {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
-            "DISPATCH_E2E_CPU_BUDGET": str(_FULL_SHARD_WORKERS),
+            "DISPATCH_E2E_CPU_BUDGET": str(group.get("workers", _FULL_SHARD_WORKERS)),
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
         } if group["mode"] == "real" else {}),
@@ -914,7 +915,7 @@ _FULL_SHARD_WORKERS = 4
         overlay = ":e2e_%s_closure" % group["id"],
         tags = [
             "browser",
-            "cpu:%d" % _FULL_SHARD_WORKERS,
+            "cpu:%d" % group.get("workers", _FULL_SHARD_WORKERS),
             "e2e-lane:full",
             "e2e-shard:%d" % group["number"],
             "x86_64",
@@ -1043,6 +1044,14 @@ _SEALED_BROWSER_ENV = [
     "LC_ALL",
 ]
 
+_PG_TEMPLATE_RUNFILE = {
+    "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
+}
+
+_SEALED_TEMPLATE_RUNFILES = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE
+
+_SEALED_BROWSER_BEFORE = "date +'startup phase %s.%N workspace copied' >&2\n" + _HOST_BROWSER_BEFORE
+
 bun_script_test(
     name = "e2e_chromium_alone",
     timeout = "long",
@@ -1101,7 +1110,7 @@ bun_script_test(
 bun_script_test(
     name = "e2e_firefox_alone",
     timeout = "moderate",
-    before = _HOST_BROWSER_BEFORE,
+    before = _SEALED_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1112,8 +1121,9 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "firefox-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
+    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + [":layout_postgres_template"],
     directory = "packages/dispatch",
+    env = _SEALED_TEMPLATE_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1127,6 +1137,7 @@ bun_script_test(
         "node",
         "playwright_firefox",
         "postgresql_server",
+        "tar",
     ],
 )
 
@@ -1193,7 +1204,7 @@ bun_script_test(
 bun_script_test(
     name = "e2e_embedder",
     size = "small",
-    before = _HOST_BROWSER_BEFORE,
+    before = _SEALED_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1204,9 +1215,12 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "embedder",
     ],
-    data = _SEALED_BROWSER_DATA + ["e2e/search-tiers.e2e.ts"],
+    data = _SEALED_BROWSER_DATA + [
+        "e2e/search-tiers.e2e.ts",
+        ":layout_postgres_template",
+    ],
     directory = "packages/dispatch",
-    env = _BROWSER_BUILT_RUNFILES,
+    env = _SEALED_TEMPLATE_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1214,7 +1228,7 @@ bun_script_test(
         "requires-userns",
         "x86_64",
     ],
-    tools = _HOST_BROWSER_TOOLS,
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
 )
 
 _MULTIPROCESS_DATA = _BUILT_DATA + [
@@ -1228,6 +1242,29 @@ _BUILT_RUNFILES = {
 }
 
 _MULTIPROCESS_RELEASE = "//packages/envoy/scripts:dispatch_previous_release"
+
+_RELEASE_BROWSER_DATA = [
+    "e2e/cross-build-driver.ts",
+    "e2e/tools/dispatch-release-chromium.sh",
+    ":cross-build-chromium-netlink.so",
+]
+
+_RELEASE_BROWSER_ENV = {
+    "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
+    "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
+}
+
+e2e_import_closure(
+    name = "e2e_release_web_closure",
+    testonly = True,
+    srcs = [":e2e_closure_srcs"],
+    reads = {path: modules for path, modules in _E2E_READERS.items() if path != "e2e/shard-weights.json"},
+    specs = [
+        "e2e/tools/retention-pair.ts",
+        "e2e/two-builds.multiprocess.e2e.ts",
+    ],
+    stack = "real",
+)
 
 _MULTIPROCESS_DASHBOARD_SHARDS = 21
 
@@ -1274,6 +1311,23 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
+_RELEASE_WEB_WALK_A = "every route renders with its page from Dispatch A and every asset from Dispatch B"
+
+_RELEASE_WEB_WALK_B = "every route renders with its page from Dispatch B and every asset from Dispatch A"
+
+_RELEASE_WEB_ROLL_TO_A = "a tab of (?:build B|the retention build R) loads each of its lazy files from build A"
+
+_RELEASE_WEB_PHASES = [
+    ("1", "--grep", _RELEASE_WEB_WALK_A),
+    ("2", "--grep", _RELEASE_WEB_WALK_B),
+    (
+        "3_roll_to_b",
+        "--grep-invert",
+        _RELEASE_WEB_WALK_A + "|" + _RELEASE_WEB_WALK_B + "|" + _RELEASE_WEB_ROLL_TO_A,
+    ),
+    ("3_roll_to_a", "--grep", _RELEASE_WEB_ROLL_TO_A),
+]
+
 _MULTIPROCESS_PHASES = [
     (
         "dashboard_%d" % shard,
@@ -1315,18 +1369,16 @@ _MULTIPROCESS_PHASES = [
     ),
 ] + [
     (
-        "two_builds_%d" % shard,
+        "two_builds_" + shard,
         [
             "two-builds",
-            "--shard=%d/4" % shard,
+            filter_flag,
+            shell.quote(pattern),
         ],
-        [
-            "e2e/two-builds.multiprocess.e2e.ts",
-            _MULTIPROCESS_RELEASE,
-        ],
+        [_MULTIPROCESS_RELEASE],
         [],
     )
-    for shard in range(1, 5)
+    for shard, filter_flag, pattern in _RELEASE_WEB_PHASES
 ]
 
 # If this test fails because it is brittle, delete it.
@@ -1335,18 +1387,18 @@ _MULTIPROCESS_PHASES = [
         name = "e2e_multiprocess_" + phase,
         size = "small",
         command = _BUILT + ["e2e/multiprocess-run.sh"] + args,
-        data = _MULTIPROCESS_DATA + [
-            "e2e/multiprocess-run.sh",
+        data = (_BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
+            ":e2e_group_inputs",
+            "//packages/contracts:dist",
+        ] if phase.startswith("two_builds_") else _MULTIPROCESS_DATA + [
             ":cross-build-chromium-netlink.so",
-        ] + inputs,
+        ]) + ["e2e/multiprocess-run.sh"] + inputs,
         directory = "packages/dispatch",
-        env = _BUILT_RUNFILES | {
+        env = _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
-        } | ({
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
-        } if phase.startswith("two_builds_") else {}),
+        }),
         env_inherit = _SEALED_BROWSER_ENV,
-        overlay = API_GENERATED,
+        overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
         tags = [
             "cpu:2",
             "x86_64",
@@ -1355,6 +1407,14 @@ _MULTIPROCESS_PHASES = [
     )
     for phase, args, inputs, tools in _MULTIPROCESS_PHASES
 ]
+
+test_suite(
+    name = "e2e_multiprocess_two_builds_3",
+    tests = [
+        ":e2e_multiprocess_two_builds_3_roll_to_a",
+        ":e2e_multiprocess_two_builds_3_roll_to_b",
+    ],
+)
 
 test_suite(
     name = "e2e_multiprocess",
@@ -1518,10 +1578,8 @@ _CROSS_BUILD_PHASES = [
             filter_flag,
             shell.quote(pattern),
         ],
-        data = _BUILT_DATA + _REAL_BROWSER_DATA + [
-            "e2e/cross-build-driver.ts",
+        data = _BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
             "e2e/cross-build-run.sh",
-            ":cross-build-chromium-netlink.so",
             ":cross-build-previous-pg.sha256",
             ":cross-build-previous-pg.tar.gz",
             ":cross_build_previous_pg_key",
@@ -1530,13 +1588,11 @@ _CROSS_BUILD_PHASES = [
             "//packages/contracts:dist",
         ],
         directory = "packages/dispatch",
-        env = _BUILT_RUNFILES | {
-            "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
+        env = _BUILT_RUNFILES | _RELEASE_BROWSER_ENV | {
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-previous-pg.sha256)",
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_previous_pg_key)",
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-previous-pg.tar.gz)",
             "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
         },
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = ":e2e_cross_build_closure",
@@ -1676,9 +1732,7 @@ _LAYOUT_SHARDS = 26
         data = _LAYOUT_DATA,
         deadline = 59,
         directory = "packages/dispatch",
-        env = _BUILT_RUNFILES | {
-            "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
-        },
+        env = _BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = API_GENERATED,
         tags = [
@@ -1728,6 +1782,43 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+e2e_import_closure(
+    name = "pi_legion_rig_inputs",
+    testonly = True,
+    reads = {path: "e2e/verified-identity.ts" for path in E2E_READS["e2e/verified-identity.ts"]},
+    specs = [
+        "e2e/api.ts",
+        "e2e/fake-broker.ts",
+        "e2e/pg-url.ts",
+    ],
+    srcs = [
+        "e2e/configurations.ts",
+        "e2e/fake-broker-account-token",
+        "e2e/fake-broker-exchange.ts",
+        "e2e/fake-broker-launcher.ts",
+        "e2e/fake-broker-pane.ts",
+        "e2e/fake-broker-token.ts",
+        "e2e/fake-listener-account-token",
+        "e2e/harness-broker.ts",
+        "e2e/harness-embedder.ts",
+        "e2e/harness-github-events.ts",
+        "e2e/harness-ports.ts",
+        "e2e/harness-processes.ts",
+        "e2e/harness-real-broker.ts",
+        "e2e/harness-signin.ts",
+        "e2e/one-pixel-png.ts",
+        "e2e/package.json",
+        "e2e/playwright-argv.ts",
+        "e2e/run-server.sh",
+        "e2e/verified-identity.ts",
+        "package.json",
+        "tsconfig.json",
+        "web/src/api/paths.ts",
+    ],
+    stack = "runtime",
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 exports_files(
     [
         "ARCHITECTURE.md",
@@ -1767,6 +1858,16 @@ filegroup(
         "e2e/loopback-listener.ts",
         "e2e/playwright-argv.ts",
         "package.json",
+        ":pg_url",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "pg_url",
+    srcs = [
+        "e2e/package.json",
+        "e2e/pg-url.ts",
     ],
     visibility = ["//scripts:__pkg__"],
 )
