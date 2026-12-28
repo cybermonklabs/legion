@@ -115,7 +115,24 @@ func edgeScopeOf(r *http.Request, repositories *edgeRepositories) *edgeScope {
 }
 
 func (s *edgeScope) shows(entry session.SessionEntry) bool {
-	return s == nil || (entry.SessionID != "" && slices.ContainsFunc(entry.Projects, func(project string) bool { return slices.Contains(s.projects, project) }))
+	return s == nil || (entry.SessionID != "" && s.serves(entry.Projects))
+}
+
+func (s *edgeScope) serves(projects []string) bool {
+	return slices.ContainsFunc(projects, func(project string) bool { return slices.Contains(s.projects, project) })
+}
+
+func (s *edgeScope) hidesNamed(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	entry, state := sessions.Lookup(sessionID)
+	if notGone(state) && s.shows(entry) {
+		return false, nil
+	}
+	record, recorded := known.Get(sessionID)
+	scopes, held, err := stoppedScopes(known, entry, record, recorded)
+	return err == nil && (!held || slices.ContainsFunc(scopes, func(scope sessionScope) bool { return !s.serves(scope.projects) })), err
 }
 
 func (s *edgeScope) showsConfirmed(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) (bool, error) {
@@ -209,8 +226,12 @@ func (s *edgeScope) confirmUnanswered(sessionID string, err error) error {
 
 func (s *edgeScope) malformedConfirmed(ctx context.Context, sessions *session.SessionRegistry, issue string, err error) error {
 	var malformed legionagents.MalformedEntriesError
-	if s == nil || !errors.As(err, &malformed) {
+	switch {
+	case s == nil || err == nil:
 		return err
+	case !errors.As(err, &malformed):
+		s.logger.Warn("edge listener could not list Legion agents of its registry; its answer names no agent", slog.String("error", err.Error()))
+		return &edgeHolderHidden{text: "list the agents", err: err}
 	}
 	for _, entry := range malformed {
 		shown, confErr := s.showsAgentConfirmed(ctx, sessions, legionagents.Entry{SessionID: entry.SessionID, Issue: issue})

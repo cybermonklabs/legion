@@ -7,9 +7,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -211,6 +214,36 @@ func TestAnEdgeAnswersTheRoleReadsAnsweringFlagOnlyOfItsOwnProjects(t *testing.T
 		}
 		if len(answer.Entries) != 0 || answer.Answering == nil || *answer.Answering != tc.want {
 			t.Errorf("GET %s through the edge = %s, want no entries and answering %t", path, recorder.Body.String(), tc.want)
+		}
+	}
+}
+
+// TestAnEdgeListThatFailsNamesNoAgent: the listing's error names the record whose read failed, which can be
+// of a session that the edge does not show.
+func TestAnEdgeListThatFailsNamesNoAgent(t *testing.T) {
+	t.Parallel()
+	const outside, inHouse, role = "ses_failed_list_outside", "ses_failed_list_in_house", "legion-priv-priv-7-tester"
+	rig := newEdgeRigServing(t, []string{"PRIV"})
+	token := rig.personToken(outside, "PRIV")
+	requireStatus(t, rig.subscribe(t, token, outside), http.StatusOK, "the outside session's registration")
+	rig.placeElsewhere(t, inHouse, "PUB")
+	if _, err := rig.agents.Put(t.Context(), legionagents.Entry{SessionID: inHouse, LegionProject: "priv", Issue: "PRIV-7", RoleToken: role,
+		Role: "tester", Title: "Legion tester", Harness: "omp", StartedAt: "2026-11-20T00:00:00Z"}); err != nil {
+		t.Fatalf("record %s: %v", inHouse, err)
+	}
+	ended := kvwatchtest.StartEndedWatches(t, rig.url, bus.LegionAgentBucket)
+	unanswered := testnats.StartUnansweredRelayOn(t, ended, "$JS.API.STREAM.MSG.GET.KV_"+bus.LegionAgentBucket)
+	conn := testnats.Connect(t, unanswered.URL())
+	t.Cleanup(conn.Close)
+	if err := rig.agents.Reopen(testwait.Context(t), conn); err != nil {
+		t.Fatalf("open the registry through the relays: %v", err)
+	}
+	unanswered.Arm(1000)
+	for _, path := range []string{"/v1/legion/agents?issue=PRIV-7", "/v1/legion/agents/roles/" + role} {
+		recorder := rig.call(t, http.MethodGet, token, path, "")
+		requireStatus(t, recorder, http.StatusServiceUnavailable, "GET "+path)
+		if strings.Contains(recorder.Body.String(), inHouse) {
+			t.Errorf("GET %s answers %s, which names a session that the edge does not show", path, recorder.Body.String())
 		}
 	}
 }

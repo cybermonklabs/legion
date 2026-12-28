@@ -1,12 +1,15 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -53,6 +56,7 @@ type privateRigOptions struct {
 	noBucket bool
 	nakDelay time.Duration
 	url      string
+	logs     io.Writer
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -63,7 +67,7 @@ func newPrivateRig(t *testing.T) *privateRig {
 func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	t.Helper()
 	var conn func() *natsgo.Conn
-	private := newPrivateProjects(func() *natsgo.Conn { return conn() }, logging.New("test"))
+	private := newPrivateProjects(func() *natsgo.Conn { return conn() }, logging.NewWithWriter("test", cmp.Or[io.Writer](options.logs, os.Stderr)))
 	if options.now != nil {
 		private.now = options.now
 	}

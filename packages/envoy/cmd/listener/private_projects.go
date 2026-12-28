@@ -664,12 +664,15 @@ func unseenSession(why error) soughtSession {
 
 func (s soughtSession) held() bool { return s.recorded || s.entry.MachineID != "" }
 
-func (s soughtSession) needsList(hold *privateHold, read legionEntryRead) bool {
-	return errors.Is(s.unseen, errPrivateProjectsUnknown) || !s.held() && read.entry == nil && hold.blind()
+func (s soughtSession) withAgent(read legionEntryRead, hold *privateHold) (sought soughtSession, needsList bool) {
+	if read.unseen != nil {
+		s = unseenSession(read.unseen)
+	}
+	return s, errors.Is(s.unseen, errPrivateProjectsUnknown) || !s.held() && read.entry == nil && hold.blind()
 }
 
-func (s soughtSession) refusal(sessions *session.SessionRegistry, sessionID string) listenerwire.NoLiveSessionRefusal {
-	if s.unseen != nil {
+func (s soughtSession) refusal(sessions *session.SessionRegistry, sessionID string, hold *privateHold) listenerwire.NoLiveSessionRefusal {
+	if s.unseen != nil || !s.held() && hold.mayHide() {
 		return unknownSession(sessionID)
 	}
 	return noLiveSession(sessions, sessionID, s.entry, s.state)
@@ -678,23 +681,29 @@ func (s soughtSession) refusal(sessions *session.SessionRegistry, sessionID stri
 func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, sessionID string, bound time.Duration, accept func(session.State) bool) (session.SessionEntry, session.State, error) {
 	entry, state := d.sessions.Lookup(sessionID)
 	if accept(state) && (!edgeScopeOf(r, nil).shows(entry) || d.privateProjects.holdOf(r).unseen(entryScope(entry)) != nil) {
-		return readSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)
+		if read, readState, err := readSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh); err != nil {
+			return read, readState, err
+		}
 	}
 	return liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)
 }
 
 func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error) (soughtSession, error) {
-	var unseen error
 	if err == nil {
-		if unseen = hold.unseen(entryScope(entry)); unseen == nil {
+		unseen := hold.unseen(entryScope(entry))
+		switch {
+		case unseen == nil:
 			return soughtSession{entry: entry, state: state}, nil
+		case knownUnread(d.known):
+			return soughtSession{}, hold.unjudged(sessionID)
 		}
-		err = nats.ErrKeyNotFound
+		return unseenSession(unseen), nats.ErrKeyNotFound
 	}
 	if !errors.Is(err, nats.ErrKeyNotFound) {
 		return soughtSession{}, err
 	}
-	hidden, hideErr := hold.hidesStopped(d.known, sessionID, entry, false)
+	known, recorded := d.known.Get(sessionID)
+	hidden, hideErr := hold.hidesRecorded(d.known, sessionID, entry, known, recorded, false)
 	switch {
 	case hidden:
 		return unseenSession(errHidden), err
@@ -702,10 +711,7 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 		return unseenSession(hideErr), err
 	case hideErr != nil:
 		return soughtSession{}, hideErr
-	case unseen != nil:
-		return unseenSession(unseen), err
 	}
-	known, recorded := d.known.Get(sessionID)
 	return soughtSession{entry: entry, state: state, known: known, recorded: recorded}, err
 }
 
@@ -736,10 +742,14 @@ func (h *privateHold) hidesScope(scopes ...sessionScope) (bool, error) {
 }
 
 func (h *privateHold) hidesStopped(known *session.KnownSessions, sessionID string, entry session.SessionEntry, unheld bool) (bool, error) {
+	record, recorded := known.Get(sessionID)
+	return h.hidesRecorded(known, sessionID, entry, record, recorded, unheld)
+}
+
+func (h *privateHold) hidesRecorded(known *session.KnownSessions, sessionID string, entry session.SessionEntry, record session.KnownSession, recorded, unheld bool) (bool, error) {
 	if !h.mayHide() {
 		return false, nil
 	}
-	record, recorded := known.Get(sessionID)
 	scopes, held, err := stoppedScopes(known, entry, record, recorded)
 	switch {
 	case err != nil:

@@ -151,7 +151,7 @@ func (s *Store) Entry(ctx context.Context, sessionID string) (Entry, error) {
 // WithReplacement lists the agents of entry's role to name the one that took over from it. Beside a
 // MalformedEntriesError it answers from the entries that decode, as ByRoleToken and ByIssue do.
 func (s *Store) WithReplacement(ctx context.Context, entry Entry) (Agent, error) {
-	siblings, err := s.list(ctx, rolePrefix(entry.RoleToken), func(sibling Entry) bool { return sibling.RoleToken == entry.RoleToken })
+	siblings, err := s.list(ctx, rolePrefix(entry.RoleToken), ofRole(entry.RoleToken))
 	siblings = slices.DeleteFunc(siblings, func(sibling Entry) bool { return sibling.SessionID == entry.SessionID })
 	agents := succession(append(siblings, entry))
 	return agents[slices.IndexFunc(agents, func(agent Agent) bool { return agent.SessionID == entry.SessionID })], err
@@ -161,8 +161,13 @@ func (s *Store) ByRoleToken(ctx context.Context, token string) ([]Agent, error) 
 	if err := ValidateRoleToken(token); err != nil {
 		return nil, err
 	}
-	entries, err := s.list(ctx, rolePrefix(token), func(entry Entry) bool { return entry.RoleToken == token })
+	entries, err := s.list(ctx, rolePrefix(token), ofRole(token))
 	return succession(entries), err
+}
+
+func ofRole(token string) func(Entry) bool {
+	_, issue := RoleTokenParts(token)
+	return func(entry Entry) bool { return entry.RoleToken == token && entry.Issue == issue }
 }
 
 func (s *Store) ByIssue(ctx context.Context, issue string) ([]Agent, error) {

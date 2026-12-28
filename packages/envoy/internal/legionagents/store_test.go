@@ -576,6 +576,33 @@ func TestListingWarnsWhichRegistryRowItIgnored(t *testing.T) {
 	t.Fatal("no warning identified the skipped registry row by key, session ID and issue")
 }
 
+// TestARoleListPassesOverAnEntryOfAnotherIssue: whoever may read a role's agents is decided by the role
+// token, so an entry stored under it that is of another issue is no agent of that role.
+func TestARoleListPassesOverAnEntryOfAnotherIssue(t *testing.T) {
+	r := openRegistry(t)
+	started := r.clock.Now().Format(time.RFC3339)
+	own := agent("sample", "SAMPLE-17", "tester", "ses-own", started)
+	if _, err := r.store.Put(ctx(t), own); err != nil {
+		t.Fatalf("store the role's own agent: %v", err)
+	}
+	other := agent("sample", "OTHER-3", "tester", "ses-other", started)
+	other.RoleToken = own.RoleToken
+	raw, err := json.Marshal(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.raw.Put("role."+own.RoleToken+"."+other.SessionID, raw); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := r.store.ByRoleToken(ctx(t), own.RoleToken)
+	if err != nil || !slices.Equal(sessionIDs(listed), []string{own.SessionID}) {
+		t.Errorf("ByRoleToken = %v (%v), want %s alone", sessionIDs(listed), err, own.SessionID)
+	}
+	if replaced, err := r.store.WithReplacement(ctx(t), own); err != nil || replaced.ReplacedBy != nil {
+		t.Errorf("WithReplacement = %+v (%v), want no replacement", replaced, err)
+	}
+}
+
 func TestAnEntryOfAPlanRoleIsValidAndListedAfterTheSix(t *testing.T) {
 	r := openRegistry(t)
 	if _, err := r.store.Put(ctx(t), agent("infra", "INFRA-448", "checker", "ses-checker", "2026-10-26T01:00:00Z")); err != nil {

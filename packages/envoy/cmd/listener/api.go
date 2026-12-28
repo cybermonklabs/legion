@@ -684,7 +684,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		if aliasTarget && err != nil {
-			if sought.needsList(hold, legionEntryRead{}) {
+			if _, needsList := sought.withAgent(legionEntryRead{}, hold); needsList {
 				refuseWithoutList(w, record)
 				return
 			}
@@ -744,10 +744,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.accept(w, handedOffSendResponse(item, body.ExpectsReply, handed, duplicate))
 				return
 			}
-			if entryRead.unseen != nil {
-				sought = unseenSession(entryRead.unseen)
-			}
-			if sought.needsList(hold, entryRead) {
+			var needsList bool
+			if sought, needsList = sought.withAgent(entryRead, hold); needsList {
 				refuseWithoutList(w, record)
 				return
 			}
@@ -760,7 +758,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			wakeOwed = true
 			if !sought.recorded {
 				wake()
-				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, sought.refusal(d.sessions, targetSession))
+				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, sought.refusal(d.sessions, targetSession, hold))
 				return
 			}
 		}
@@ -1454,11 +1452,12 @@ func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *htt
 	hold := d.privateProjects.holdOf(r)
 	sought, err := d.sought(hold, sessionID, found, session.Gone, err)
 	entry := sought.entry
+	_, needsList := sought.withAgent(legionEntryRead{}, hold)
 	switch {
-	case errors.Is(err, nats.ErrKeyNotFound) && sought.needsList(hold, legionEntryRead{}):
+	case errors.Is(err, nats.ErrKeyNotFound) && needsList:
 		privateProjectsUnknownRefusal().write(w)
 	case errors.Is(err, nats.ErrKeyNotFound):
-		writeJSON(w, http.StatusNotFound, sought.refusal(d.sessions, sessionID))
+		writeJSON(w, http.StatusNotFound, sought.refusal(d.sessions, sessionID, hold))
 	case err != nil:
 		writeBusUnavailable(w, err)
 	default:
@@ -1651,14 +1650,12 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 				return
 			}
 			read, handsOff := d.handoff.handsOffSession(ctx, sessionID, sought, hold)
-			if read.unseen != nil {
-				sought = unseenSession(read.unseen)
-			}
-			if sought.needsList(hold, read) {
+			sought, needsList := sought.withAgent(read, hold)
+			if needsList {
 				privateProjectsUnknownRefusal().write(w)
 				return
 			}
-			refusal := sought.refusal(d.sessions, sessionID)
+			refusal := sought.refusal(d.sessions, sessionID, hold)
 			refusal.Handoff = handsOff
 			writeJSON(w, http.StatusNotFound, refusal)
 		case err != nil:
