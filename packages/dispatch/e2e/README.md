@@ -167,7 +167,7 @@ An existing listed table is always included, even when its creating version is n
 A missing table whose version is recorded, or whose creator is not unique, still fails with its name.
 
 Search reads `search_items`, which the server's search items worker fills from the live tables when the write's commit notifies it, at most one pass a second, so a write becomes searchable shortly after its commit, not at once.
-A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item for at most 5 s.
+A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item.
 The reset runs before every row by default, as the automatic fixture `freshDatabase`
 (`e2e/test.ts`). Three kinds of group run it once instead, each group overriding
 `freshDatabase` with no reset and resetting the database once in its `beforeAll`, before its
@@ -395,8 +395,10 @@ server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
 migrated database instead of migrating its own; a run with Dispatch B of another
 build, or an IAP pair, migrates at each server's boot as before. Where `DISPATCH_E2E_PG_TEMPLATE`
 names the archive of a prebuilt, migrated cluster (`:layout_postgres_template`), each stack unpacks that
-archive into its own directory, so a run neither creates a cluster nor migrates one: the layout shards, the real full shards,
-`e2e_chromium_bus`, `e2e_embedder`, `e2e_firefox_alone` and the verified GitHub targets start so. Either way the server runs with
+archive into its own directory, so a run neither creates a cluster nor migrates one: the layout and
+dashboard shards, the real full shards, `e2e_chromium_bus`, `e2e_embedder`, `e2e_firefox_alone`, `e2e_going_agent`
+and the verified GitHub targets start so.
+Its write-ahead log has segments of 1 MiB, so no stack writes 16 MiB files that hold next to nothing. Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
