@@ -1900,7 +1900,6 @@ e2e_import_closure(
 
 exports_files(
     [
-        "ARCHITECTURE.md",
         "e2e/package.json",
         "package.json",
     ],
