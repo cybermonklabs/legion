@@ -34,7 +34,7 @@ $$;
 create function issue_order_on_change() returns trigger language plpgsql
   security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  perform public.priority_members_lock();
+  perform public.priority_members_trigger_lock('issue_order_on_change', false);
   perform public.issue_order_refresh(array[new.key]);
   return null;
 end $$;

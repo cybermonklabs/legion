@@ -4,10 +4,10 @@ package api
 
 import (
 	"bytes"
-	"net/http/httptest"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
@@ -15,13 +15,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -32,30 +32,42 @@ func signedRoleReader(t *testing.T, db *store.Store) cookieRequest {
 	sessions := peoplestore.NewPgSessionStore(db.Pool)
 	login := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
 	broker := events.NewBroker()
-	service := docs.New(docs.Deps{Store:db, Events:broker, Identity:login, Settle:time.Hour})
-	testcleanup.Add(t, func(){_ = service.Shutdown(ctx)})
-	requests := storetest.Request(t,db)
-	deps,err := NewDeps(DepsInput{
-		Store: requests,System: db, Identity: login, AgentTokens: sharedAgentTokens(t,"agent-token"),
-		Docs: service, Events:broker,
+	service := docs.New(docs.Deps{Store: db, Events: broker, Identity: login, Settle: time.Hour})
+	testcleanup.Add(t, func() { _ = service.Shutdown(ctx) })
+	requests := storetest.Request(t, db)
+	deps, err := NewDeps(DepsInput{
+		Store: requests, System: db, Identity: login, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Docs: service, Events: broker,
 	})
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	handler := http.NewServeMux()
-	testcleanup.Add(t, Register(handler,ctx,deps).Wait)
-	gen,err := sessions.EnsureSession(ctx,"alice@d.example")
-	if err != nil { t.Fatal(err) }
-	seedPeople(t,db,"alice@d.example")
-	cookie,err := http.ParseSetCookie(auth.IssueSessionCookie("alice@d.example", gen, testSigningKey,true))
-	if err!=nil {t.Fatal(err)}
-	return func(method,target string,body any) *httptest.ResponseRecorder {
-		raw,err:=json.Marshal(body)
-		if err!=nil {t.Fatal(err)}
-		if body==nil {raw=nil}
-		req:=httptest.NewRequest(method,target,bytes.NewReader(raw))
-		if body!=nil {req.Header.Set("Content-Type","application/json")}
+	testcleanup.Add(t, Register(handler, ctx, deps).Wait)
+	gen, err := sessions.EnsureSession(ctx, "alice@d.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedPeople(t, db, "alice@d.example")
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice@d.example", gen, testSigningKey, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(method, target string, body any) *httptest.ResponseRecorder {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body == nil {
+			raw = nil
+		}
+		req := httptest.NewRequest(method, target, bytes.NewReader(raw))
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		req.AddCookie(cookie)
-		res:=httptest.NewRecorder()
-		handler.ServeHTTP(res,req)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
 		return res
 	}
 }
@@ -101,28 +113,40 @@ func TestIssueListScale(t *testing.T) {
 			where (r.rank,r.updated_at,r.created_at,r.status,r.project_key) =
 				(i.rank,i.updated_at,i.created_at,i.status,i.project_key)
 			and r.priority is not distinct from coalesce(i.priority,case when i.parent_key is not null then 1 end)
-			and r.repo is null and not r.repo_too_deep`).Scan(&normal,&matched)
-		if err != nil || !normal || matched != n { t.Fatalf("normal triggers %t, projection %d/%d: %v",normal,matched,n,err) }
-		t.Logf("origin triggers active; %d/%d projection matches",matched,n)
+			and r.repo is null and not r.repo_too_deep`).Scan(&normal, &matched)
+		if err != nil || !normal || matched != n {
+			t.Fatalf("normal triggers %t, projection %d/%d: %v", normal, matched, n, err)
+		}
+		t.Logf("origin triggers active; %d/%d projection matches", matched, n)
 	}
 	check(7)
 	tx, err := db.Pool.Begin(ctx)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer tx.Rollback(ctx)
 	for _, statement := range []string{
 		`select set_config('statement_timeout','0',true)`,
 		`set local session_replication_role = replica`,
 	} {
-		if _, err := tx.Exec(ctx, statement); err != nil { t.Fatal(err) }
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _,err := tx.Exec(ctx,insert,8,size,projects); err != nil { t.Fatal(err) }
-	if _,err := tx.Exec(ctx,`insert into issue_resolved (issue_key,repo_too_deep,priority,priority_source,
+	if _, err := tx.Exec(ctx, insert, 8, size, projects); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `insert into issue_resolved (issue_key,repo_too_deep,priority,priority_source,
 		rank,created_at,updated_at,project_key,status)
 		select key,false,coalesce(priority,case when parent_key is not null then 1 end),
 		case when priority is not null then key else parent_key end,
 		rank,created_at,updated_at,project_key,status from issues
-		on conflict(issue_key) do nothing`); err != nil { t.Fatal(err) }
-	if err := tx.Commit(ctx); err != nil { t.Fatal(err) }
+		on conflict(issue_key) do nothing`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 	check(size)
 	var count, projectCount, children int
 	if err := db.Pool.QueryRow(ctx, `select count(*),count(distinct project_key),count(*) filter(where parent_key='QA00-1') from issues`).Scan(&count, &projectCount, &children); err != nil || count != size || projectCount != 24 || children != 5050 {
@@ -138,12 +162,14 @@ func TestIssueListScale(t *testing.T) {
 		}
 	}
 	request := signedRoleReader(t, db)
-	for _, priority := range []int{2,1} {
-		reply := request(http.MethodPatch,"/api/v1/issues/QA00-1",map[string]any{"priority":priority})
-		if reply.Code!=200 {t.Fatalf("request role update: %d %.300s",reply.Code,reply.Body.String())}
+	for _, priority := range []int{2, 1} {
+		reply := request(http.MethodPatch, "/api/v1/issues/QA00-1", map[string]any{"priority": priority})
+		if reply.Code != 200 {
+			t.Fatalf("request role update: %d %.300s", reply.Code, reply.Body.String())
+		}
 		var inherited int
-		if err:=db.Pool.QueryRow(ctx,`select priority from issue_resolved where issue_key='QA06-1'`).Scan(&inherited);err!=nil||inherited!=priority{
-			t.Fatalf("inherited priority %d != %d: %v",inherited,priority,err)
+		if err := db.Pool.QueryRow(ctx, `select priority from issue_resolved where issue_key='QA06-1'`).Scan(&inherited); err != nil || inherited != priority {
+			t.Fatalf("inherited priority %d != %d: %v", inherited, priority, err)
 		}
 	}
 	check(size)

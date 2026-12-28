@@ -2,6 +2,7 @@ package api
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
@@ -45,6 +46,51 @@ func TestIssueResolvedCopiesFollowIssues(t *testing.T) {
 	}
 	if n, err := database.FillIssueOrder(ctx); err != nil || n != 0 {
 		t.Fatalf("completed fill repeated %d issues: %v", n, err)
+	}
+}
+
+func TestIssueOrderRefreshSharesThePriorityWriterLock(t *testing.T) {
+	t.Parallel()
+	handler, db, _, _ := newRegisteredTestServer(t, testServerOptions{})
+	seedPeople(t, db, "alice")
+	createTestProject(t, handler, "AA")
+	seedExec(t, db, "seed a ranked issue", `insert into issues
+		(key,project_key,number,title,status,created_by,rank)
+		values ('AA-1','AA',1,'Task','todo','{"kind":"user","id":"alice"}','U1')`)
+
+	ctx := t.Context()
+	holder, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `select public.priority_members_lock_shared()`); err != nil {
+		t.Fatal(err)
+	}
+
+	writer, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback(ctx)
+	if _, err := writer.Exec(ctx, `set local lock_timeout='2s'`); err != nil {
+		t.Fatal(err)
+	}
+	var updatedAt time.Time
+	if err := writer.QueryRow(ctx, `update issues set updated_at=updated_at+interval '1 second'
+		where key='AA-1' returning updated_at`).Scan(&updatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatalf("order refresh blocked by an ordinary priority writer: %v", err)
+	}
+
+	var projectedAt time.Time
+	if err := db.Pool.QueryRow(ctx, `select updated_at from issue_resolved where issue_key='AA-1'`).Scan(&projectedAt); err != nil {
+		t.Fatal(err)
+	}
+	if !projectedAt.Equal(updatedAt) {
+		t.Fatalf("projected update time %v, want %v", projectedAt, updatedAt)
 	}
 }
 
