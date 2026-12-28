@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -1192,15 +1191,9 @@ func TestAReversalWhoseWriteConflictsRunsAgainUnderItsKey(t *testing.T) {
 	fault := armTestConflict(t, w.alice, http.MethodPatch, patch, "40001", "every", store.CommitConflict, 1, "")
 
 	const key = "one-row-reversal"
-	before := tableDigests(t, w.db)
+	before := databaseFingerprint(t, w.db)
 	requireWriteConflict(t, reverseCommandUnder(w.alice, path, key), key)
-	if after := tableDigests(t, w.db); !maps.Equal(after, before) {
-		for table, digest := range after {
-			if before[table] != digest {
-				t.Errorf("the reversal that conflicted changed %s", table)
-			}
-		}
-	}
+	assertUnchanged(t, "the reversal that conflicted", before, databaseFingerprint(t, w.db))
 	conflicted := 0
 	for _, attempt := range readTestAttempts(t, w.alice, http.MethodPatch, patch) {
 		if attempt.CaseID == fault {
@@ -1263,20 +1256,4 @@ func clearTestConflict(t *testing.T, handler http.Handler, id string) {
 	if clear := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/writes/_test/conflicts/"+id, nil, "alice"); clear.Code != http.StatusNoContent {
 		t.Fatalf("clear the conflict: %d %s", clear.Code, clear.Body)
 	}
-}
-
-func tableDigests(t *testing.T, database *store.Store) map[string]string {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `select tablename, query_to_xml(format(
-		'select md5(string_agg(r::text, chr(10) order by r::text)) from public.%I r', tablename), true, false, '')::text
-		from pg_tables where schemaname = 'public'`)
-	if err != nil {
-		t.Fatalf("read the tables: %v", err)
-	}
-	digests := make(map[string]string)
-	var table, digest string
-	if _, err := pgx.ForEachRow(rows, []any{&table, &digest}, func() error { digests[table] = digest; return nil }); err != nil {
-		t.Fatalf("read the tables: %v", err)
-	}
-	return digests
 }

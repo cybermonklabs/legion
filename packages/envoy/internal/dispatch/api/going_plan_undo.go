@@ -407,9 +407,6 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 	return line, false, errorf(apicode.GoingPlanChanged, "the item changed during reversal; try again")
 }
 
-// goingReversalServerError passes on a server error of the write that reverses a row, with its code
-// and Retry-After: it says nothing about the row, so the reversal can be sent again. It wraps no
-// error of that write, which has already made its own attempts.
 func goingReversalServerError(row int, answer agentwire.CallAnswer, header http.Header) error {
 	code, name := apicode.InternalError, goingAnswerCode(answer)
 	for _, known := range apicode.All() {
