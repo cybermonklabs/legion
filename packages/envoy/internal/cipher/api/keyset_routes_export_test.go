@@ -17,6 +17,7 @@ var keySetClasses = map[routeAuth]string{
 	authService:      KeySetService,
 	authEdgeListener: KeySetEdgeListener,
 	authOperator:     KeySetOperator,
+	authSessionMove:  KeySetOperator,
 }
 
 type KeySetRoute struct {

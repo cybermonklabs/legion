@@ -23,6 +23,8 @@ func writePageRefusal(w http.ResponseWriter, status int, code, msg, approveURL s
 
 func writeHoldRefusal(w http.ResponseWriter, status int, code, msg string) { writeJSON(w, status) }
 
+func writePathRefusal(w http.ResponseWriter, status int, code, msg string, state any) { writeJSON(w, status) }
+
 func writeLifetimeRefusal(w http.ResponseWriter, status int, code, msg string, maxSeconds int) { writeJSON(w, status) }
 
 func writeSuccessorRefusal(w http.ResponseWriter, status int, code, msg string, end any) { writeJSON(w, status) }

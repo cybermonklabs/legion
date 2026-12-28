@@ -56,6 +56,9 @@ func bucketIsolationRows() []bucketIsolationRow {
 		{method: "DELETE", pattern: "/v1/nats-hold/records"},
 		{method: "PUT", pattern: "/v1/nats-hold/cutover", body: `{}`},
 		{method: "GET", pattern: "/v1/nats-hold/cutover"},
+		{method: "GET", pattern: "/v1/nats/sessions/{session}/path"},
+		{method: "PUT", pattern: "/v1/nats/sessions/{session}/path", body: `{}`},
+		{method: "GET", pattern: "/v1/nats/sessions"},
 		{method: "GET", pattern: "/approve/{record}", page: true},
 		{method: "POST", pattern: "/approve", page: true},
 		{method: "GET", pattern: "/signin/callback", page: true},
@@ -66,7 +69,7 @@ func bucketIsolationRows() []bucketIsolationRow {
 
 func (row bucketIsolationRow) call(t *testing.T, ts *testServer, client *http.Client, address string) answered {
 	t.Helper()
-	path := strings.NewReplacer("{record}", isolationRecord, "{id}", isolationID).Replace(row.pattern)
+	path := strings.NewReplacer("{record}", isolationRecord, "{id}", isolationID, "{session}", pathSession).Replace(row.pattern)
 	bearer := ts.uiToken
 	switch row.pattern {
 	case "/v1/grant-log":
@@ -86,10 +89,13 @@ func (row bucketIsolationRow) call(t *testing.T, ts *testServer, client *http.Cl
 	return send(t, client, request(t, row.method, ts.URL+path+row.query, strings.NewReader(row.body), headers))
 }
 
+// bucketIsolationBurst lets one address send each row once, and then sign in, approve and sign out.
+func bucketIsolationBurst() int { return len(bucketIsolationRows()) + 5 }
+
 func bucketIsolationServer(t *testing.T) (*testServer, *http.Client) {
 	t.Helper()
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.AccountLimit = &ratelimit.Limit{Every: time.Hour, Burst: 40}
+		d.AccountLimit = &ratelimit.Limit{Every: time.Hour, Burst: bucketIsolationBurst()}
 		d.IntrospectionLimit = &ratelimit.Limit{Every: time.Hour, Burst: 3}
 		d.TrustedProxyHeader = "X-Forwarded-For"
 		d.APIAccounts[inCluster(reviewAccount)] = ciphertest.Caller(t, "access-review")
@@ -101,7 +107,7 @@ func bucketIsolationServer(t *testing.T) (*testServer, *http.Client) {
 
 func drainBucket(t *testing.T, ts *testServer, introspection bool, address string) {
 	t.Helper()
-	for range 41 {
+	for range bucketIsolationBurst() + 1 {
 		status, _, body := accountCall(t, ts, introspection, ts.uiToken, address)
 		if status == http.StatusTooManyRequests {
 			if decode[wireError](t, body).Code != "RATE_LIMITED" {
