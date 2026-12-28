@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  The listener can answer five NATS request subjects for Dispatch: the follows of a topic, the
+  removal of a follow, the resolve of a send, a session's successors, and the roles of all sessions.
+  `ENVOY_DISPATCH_ENDPOINTS=on` turns them on, and unset or `off` it subscribes to none of them. No
+  Dispatch build sends these requests yet, so leave it off until a Dispatch release asks for it. Set
+  it only on the listener that connects as Dispatch's NATS user. `/healthz` then answers
+  `dispatch_endpoints`, and `/metrics` serves `envoy_dispatch_endpoint_requests_total` and
+  `envoy_dispatch_endpoint_duration_seconds` whatever the setting.
+
+  Dispatch's NATS grant (`natsgrant.Dispatch`) gains the five subjects for its own machine id, to
+  publish and, in the queue group `envoy-dispatch-endpoints` alone, to subscribe, and the publish of
+  the answers under `_INBOX_envoy.dispatch.<machine id>.endpoints.`. Roll the hub's users or the
+  secrets broker before a listener that has the setting on. Moving a VM hub with a
+  `dispatchMachineId` user to this release replaces its VM once; a clustered hub reloads its users.
+
+  Whatever the setting, a listener no longer hands a stored message of a private project to the
+  Legion daemon of a stopped agent: the daemon gets the wake alone, with none of the message. While
+  the listener cannot read which projects are private, it sends a stored message that names a
+  project back and decides it again. A listener that connects as a static NATS user reads no project
+  as private, so it hands off as before.
+time: 2026-12-28T06:00:00Z
+custom:
+    Issue: INFRA-9354
