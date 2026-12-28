@@ -1,7 +1,6 @@
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { constants } from "node:os";
+import type { Subprocess } from "bun";
 import {
   previousPgDigestVariable,
   previousPgKeyVariable,
@@ -31,16 +30,24 @@ export async function runWithPrivateStack(
   stop: (keepLogs: boolean) => Promise<void>
 ): Promise<number> {
   const cancellation = new AbortController();
-  const browser = spawn(program, args, {
+  let connected = true;
+  // Bun.spawn, not node:child_process: Bun 1.4.4's node:child_process reports a signal it names by
+  // number, such as a real-time signal, as exit 0. Playwright runs under Node, so its messages are JSON.
+  const browser = Bun.spawn([program, ...args], {
     detached: true,
-    stdio: ["ignore", "inherit", "inherit", "ipc"],
+    stdio: ["ignore", "inherit", "inherit"],
+    serialization: "json",
+    ipc: (value) => received(value),
+    onDisconnect: () => {
+      connected = false;
+    },
   });
-  const exit = once(browser, "close") as Promise<[number | null, NodeJS.Signals | null]>;
-  // The child can fail first, including before Playwright sends its request.
-  void exit.catch(() => {});
+  const exit = browser.exited.then(() => {
+    connected = false;
+  });
   const pid = browser.pid;
   const birth = startTimeOf(pid);
-  const tracked = pid !== undefined && birth !== undefined ? groupKey(pid) : undefined;
+  const tracked = birth !== undefined ? groupKey(pid) : undefined;
   let killTimer: NodeJS.Timeout | undefined;
   let cleanupTimer: NodeJS.Timeout | undefined;
   let accepted = false;
@@ -51,7 +58,7 @@ export async function runWithPrivateStack(
   let cleanup: Promise<void> | undefined;
   let status = 1;
   const signalGroup = (signal: NodeJS.Signals): void => {
-    if (pid === undefined || birth === undefined) {
+    if (birth === undefined) {
       browser.kill(signal);
       return;
     }
@@ -104,7 +111,7 @@ export async function runWithPrivateStack(
     handOffOnTimeout(deadlineCleanupGraceMs, 128 + constants.signals[externalSignal]);
     void stopStack(true);
   };
-  browser.on("message", (value) => {
+  const received = (value: unknown): void => {
     if (value === privateStackAccepted && offered) {
       accepted = true;
       return;
@@ -112,30 +119,28 @@ export async function runWithPrivateStack(
     if (value !== privateStackRequest || requested) return;
     requested = true;
     void started.then((stack) => {
-      if (stack === undefined || !browser.connected || cancellation.signal.aborted) return;
+      if (stack === undefined || !connected || cancellation.signal.aborted) return;
       offered = true;
-      browser.send(
-        { kind: privateStackRequest, stack: { index: stack.index, env: stack.env } },
-        (error) => {
-          if (error) {
-            console.error(`cross-build-run: cannot deliver the private stack: ${error.message}`);
-            terminate();
-          }
-        }
-      );
+      try {
+        browser.send({ kind: privateStackRequest, stack: { index: stack.index, env: stack.env } });
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        console.error(`cross-build-run: cannot deliver the private stack: ${why}`);
+        terminate();
+      }
     });
-  });
+  };
   for (const signal of signals) process.on(signal, shutdown);
   try {
     if (tracked !== undefined) {
       reapIfAbandoned(tracked, { group: pid, start: birth, reapGroupAfterLeaderExit: true });
     }
-    const [code, signal] = await exit;
-    if (stackFailed || (code === 0 && !accepted)) {
+    await exit;
+    if (stackFailed || (browser.exitCode === 0 && !accepted)) {
       if (!stackFailed)
         console.error("cross-build-run: Playwright did not accept its private stack");
     } else {
-      status = code ?? (signal === null ? 1 : 128 + constants.signals[signal]);
+      status = endedStatus(browser);
     }
   } finally {
     terminate();
@@ -155,10 +160,16 @@ export async function runWithPrivateStack(
   return externalSignal === undefined ? status : 128 + constants.signals[externalSignal];
 }
 
-export async function runListing([program, ...args]: readonly string[]): Promise<number> {
-  const listing = spawn(program, args, { stdio: "inherit" });
-  const [code] = (await once(listing, "exit")) as [number | null];
-  return code ?? 1;
+export async function runListing(command: readonly string[]): Promise<number> {
+  const listing = Bun.spawn([...command], { stdio: ["inherit", "inherit", "inherit"] });
+  await listing.exited;
+  return endedStatus(listing);
+}
+
+function endedStatus(child: Subprocess): number {
+  const signal = child.signalCode;
+  if (signal === null) return child.exitCode ?? 1;
+  return 128 + (typeof signal === "number" ? signal : constants.signals[signal]);
 }
 
 if (import.meta.main) {
