@@ -228,9 +228,10 @@ func chooseRun(text string, need, maxJSON int) (int, int) {
 	starts := append(sectionStarts(text), len(text))
 	enc := jsonPrefix(text)
 	bestS, bestE, longS, longE := 0, 0, 0, 0
+	schema := pmdoc.CurrentSchemaContext()
 	for i := 0; i < len(starts)-1; i++ {
 		for j := i + 1; j < len(starts); j++ {
-			if pmdoc.HoldsWaitingOpener(text[starts[i]:starts[j]]) || enc[starts[j]]-enc[starts[i]] > maxJSON {
+			if schema.HoldsWaitingOpener(text[starts[i]:starts[j]]) || enc[starts[j]]-enc[starts[i]] > maxJSON {
 				break
 			}
 			n := starts[j] - starts[i]
@@ -399,6 +400,7 @@ func rewriteAskDirectives(text string, rewrite func(kind, id string, attrs *pmdo
 		blocks[id] = true
 	}
 	lines := strings.Split(text, "\n")
+	schema := pmdoc.CurrentSchemaContext()
 	for i, line := range lines {
 		if !strings.Contains(line, ":::") {
 			continue
@@ -407,7 +409,7 @@ func rewriteAskDirectives(text string, rewrite func(kind, id string, attrs *pmdo
 		start := len(line) - len(opener)
 		opener = strings.TrimRight(opener, " \t\r")
 		kind, attrs, ok := pmdoc.ParseTypedDirectiveOpen(opener)
-		if !ok || !pmdoc.TypeWaitsOnPerson(kind) {
+		if !ok || !schema.TypeWaitsOnPerson(kind) {
 			continue
 		}
 		id, _ := attrs[pmdoc.BlockIDAttr].(string)
@@ -416,7 +418,7 @@ func rewriteAskDirectives(text string, rewrite func(kind, id string, attrs *pmdo
 		}
 		if rewrite(kind, id, &attrs) {
 			brace := strings.IndexByte(opener, '{')
-			lines[i] = line[:start+brace+1] + pmdoc.RenderTypedDirectiveAttributes(kind, attrs) + "}" + line[start+len(opener):]
+			lines[i] = line[:start+brace+1] + schema.RenderTypedDirectiveAttributes(kind, attrs) + "}" + line[start+len(opener):]
 		}
 	}
 	return strings.Join(lines, "\n")
