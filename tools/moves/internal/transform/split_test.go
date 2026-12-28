@@ -254,8 +254,10 @@ func TestSplitTransform(t *testing.T) {
 	})
 
 	t.Run("a glob destination whose [ no ] closes", func(t *testing.T) {
+		t.Parallel()
 		bracket := splittest.Beside(splittest.JoinedMap("20261201120000-guide", "docs/guide.md", "docs", "^entry "), "docs/entry-[")
 		t.Run("beside a file of that name", func(t *testing.T) {
+			t.Parallel()
 			r, dir, tree := repo(t, map[string]string{"docs/guide.md": "# The guide.\n\n@entry docs/entry-[\n", "docs/entry-[": "entry bracket\n"})
 			tree, m := splittest.WithRegistry(t, r, tree, bracket)
 			got, err := transform.Rejoin(ctx, r, tree, m)
@@ -274,6 +276,7 @@ func TestSplitTransform(t *testing.T) {
 			}
 		})
 		t.Run("with no file of that name", func(t *testing.T) {
+			t.Parallel()
 			r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
 			tree, m := splittest.WithRegistry(t, r, tree, bracket)
 			if got, err := transform.Rejoin(ctx, r, tree, m); err != nil || got != tree {
