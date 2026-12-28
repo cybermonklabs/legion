@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const readsRole, readsHolder, readsHost = "outbox-reads", "ses_outbox_reads", "outbox-reads-host"
@@ -159,7 +160,8 @@ func TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther(t 
 			enter: func(t *testing.T, pair *outboxReadsPair) (model.Event, *testnats.Withheld) {
 				t.Helper()
 				seedRoleHolder(t, pair.admin, readsHolder, readsHost, readsRole)
-				read := pair.withholdRead(t, bus.KeptExpiredSubjectPrefix)
+				read := pair.outbox.Withhold("$JS.API.CONSUMER.MSG.NEXT."+topology.KeptNoticesStream+"."+topology.KeptNoticesDurable, "")
+				t.Cleanup(read.Drop)
 				return pair.write(t, "first"), read
 			},
 		},
