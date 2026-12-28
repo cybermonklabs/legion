@@ -33,7 +33,7 @@ type publishedSchema struct {
 	Properties           map[string]json.RawMessage `json:"properties"`
 }
 
-func readPublishedSchemas(t *testing.T) map[string]publishedSchema {
+func readPublishedSchemas(t *testing.T) map[string]json.RawMessage {
 	t.Helper()
 	files, err := app.RenderOpenAPI()
 	if err != nil {
@@ -45,7 +45,7 @@ func readPublishedSchemas(t *testing.T) map[string]publishedSchema {
 		}
 		var document struct {
 			Components struct {
-				Schemas map[string]publishedSchema `json:"schemas"`
+				Schemas map[string]json.RawMessage `json:"schemas"`
 			} `json:"components"`
 		}
 		if err := json.Unmarshal(file.Bytes, &document); err != nil {
@@ -126,8 +126,15 @@ func TestMirrorShapesHoldDispatchsPublishedContract(t *testing.T) {
 	} {
 		t.Run(tc.schema, func(t *testing.T) {
 			t.Parallel()
-			schema, found := schemas[tc.schema]
-			if !found || len(schema.Properties) == 0 {
+			raw, found := schemas[tc.schema]
+			if !found {
+				t.Fatalf("%s is missing from the Dispatch v2 contract", tc.schema)
+			}
+			var schema publishedSchema
+			if err := json.Unmarshal(raw, &schema); err != nil {
+				t.Fatalf("read %s from the Dispatch v2 contract: %v", tc.schema, err)
+			}
+			if len(schema.Properties) == 0 {
 				t.Fatalf("%s lists no property in the Dispatch v2 contract", tc.schema)
 			}
 			if schema.AdditionalProperties == nil || *schema.AdditionalProperties {
