@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
+	"time"
 )
 
 const (
@@ -185,7 +186,9 @@ func TestTheWrittenVersionBackfillFillsOlderRows(t *testing.T) {
 func TestComponentFactsSeedEveryComponentUnrecorded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	profAt := profCase(t, "ComponentFacts", "start", time.Now())
 	store := openMigratedTestStore(t, beforeNodeFacts)
+	profAt = profCase(t, "ComponentFacts", "open the template at 129", profAt)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name) values ('CORE', 'Core'), ('OPS', 'Operations');
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -204,9 +207,11 @@ func TestComponentFactsSeedEveryComponentUnrecorded(t *testing.T) {
 		t.Fatalf("seed components: %v", err)
 	}
 	nameADefaultAssigneeOnEveryProject(t, store)
+	profAt = profCase(t, "ComponentFacts", "seed", profAt)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	profCase(t, "ComponentFacts", "Migrate to head (728 steps)", profAt)
 	rows, err := store.Pool.Query(ctx, `
 		select project_key || '/' || id, made_at is null and changed_at is null and digest is null
 		from component_facts order by project_key, id`)

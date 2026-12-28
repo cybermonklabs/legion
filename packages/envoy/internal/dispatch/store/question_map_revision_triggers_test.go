@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
@@ -291,6 +292,7 @@ func requireTheHeadsTriggers(t *testing.T, which string, database, head map[stri
 func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	profAt := profCase(t, "QuestionMap", "start", time.Now())
 	first, err := os.ReadFile(questionMapRevisionsFirstTextFile)
 	if err != nil {
 		t.Fatalf("read e46dcf5c's text: %v", err)
@@ -303,10 +305,12 @@ func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T)
 		t.Fatalf("e46dcf5c's text creates %d triggers on the nine tables, want the twenty-one its header names", len(wanted))
 	}
 
+	profAt = profCase(t, "QuestionMap", "read first text", profAt)
 	if problems := questionMapTriggerSplitProblems(migrationFiles, string(first)); len(problems) != 0 {
 		t.Errorf("the embedded migrations break the split of the question map's triggers:\n%s", strings.Join(problems, "\n"))
 	}
 
+	profAt = profCase(t, "QuestionMap", "split problems of the embedded set", profAt)
 	lastTriggerVersion := questionMapTriggerVersion(len(questionMapTriggerTables) - 1)
 	t.Run("a set whose one migration creates the triggers of project_access and projects fails naming both", func(t *testing.T) {
 		set := migrationsThrough(t, lastTriggerVersion)
@@ -340,26 +344,35 @@ func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T)
 		requireAProblemNaming(t, questionMapTriggerSplitProblems(set, string(first)), revisions, "projects_question_revisions_changed on projects")
 	})
 
+	profAt = profCase(t, "QuestionMap", "three planted sets", profAt)
 	names := slices.Sorted(maps.Keys(wanted))
 	firstText := openMigratedTestStore(t, migrationBefore(t, questionMapRevisionsVersion))
+	profAt = profCase(t, "QuestionMap", "open the template before 165018", profAt)
 	firstSet := migrationsThrough(t, questionMapRevisionsVersion)
 	firstSet["migrations/"+questionMapUpFile(t, questionMapRevisionsVersion)] = &fstest.MapFile{Data: first}
 	if err := firstText.MigrateSet(ctx, firstSet); err != nil {
 		t.Fatalf("migrate through 20261203165018 with e46dcf5c's text: %v", err)
 	}
-	head := questionMapStoredTriggers(t, ctx, OpenLatestMigratedTestStore(t), names)
+	profAt = profCase(t, "QuestionMap", "MigrateSet through 165018 with the first text", profAt)
+	headStore := OpenLatestMigratedTestStore(t)
+	profAt = profCase(t, "QuestionMap", "open the head template", profAt)
+	head := questionMapStoredTriggers(t, ctx, headStore, names)
 	for _, name := range names {
 		if got, ok := head[name]; !ok || got.table != wanted[name].table {
 			t.Errorf("the head's database holds the trigger %s on %q, want it on %s", name, got.table, wanted[name].table)
 		}
 	}
 	requireTheHeadsTriggers(t, "a database that ran e46dcf5c's text", questionMapStoredTriggers(t, ctx, firstText, names), head)
+	profAt = profCase(t, "QuestionMap", "read triggers", profAt)
 	if err := firstText.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the database that ran e46dcf5c's text as the next release's boot does: %v", err)
 	}
+	profAt = profCase(t, "QuestionMap", "Migrate to head (375 steps)", profAt)
 	requireTheHeadsTriggers(t, "that database migrated to the head", questionMapStoredTriggers(t, ctx, firstText, names), head)
 
 	locks := openMigratedTestStore(t, questionMapRevisionsVersion)
+	profAt = profCase(t, "QuestionMap", "open the template at 165018", profAt)
+	defer func() { profCase(t, "QuestionMap", "nine trigger migrations with their locks", profAt) }()
 	for i, table := range questionMapTriggerTables {
 		name := questionMapUpFile(t, questionMapTriggerVersion(i))
 		text, err := migrationFiles.ReadFile("migrations/" + name)
@@ -405,4 +418,12 @@ func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T)
 			t.Fatalf("commit %s: %v", name, err)
 		}
 	}
+}
+
+var profStart = time.Now()
+
+func profCase(t *testing.T, name, phase string, at time.Time) time.Time {
+	t.Helper()
+	t.Logf("PROFCASE %s %s %.2fs at %.2fs", name, phase, time.Since(at).Seconds(), time.Since(profStart).Seconds())
+	return time.Now()
 }

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
@@ -493,8 +494,11 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 
 func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	t.Parallel()
+	profAt := profCase(t, "RunnerGrants", "start", time.Now())
 	st := openEmptyTestStore(t)
+	profAt = profCase(t, "RunnerGrants", "open empty", profAt)
 	migrateAbove(t, st, 0, readerGrantVersion)
+	profAt = profCase(t, "RunnerGrants", "apply the files alone through readerGrantVersion (837 steps)", profAt)
 	columns := []string{"version", "applied_at", "name", "checksum", "applied_checksum"}
 	tx := readerTx(t, st)
 	role := readerProbeRole(t, tx)
@@ -513,9 +517,11 @@ func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	if _, err := st.Pool.Exec(t.Context(), "alter table schema_migrations add column future_column text"); err != nil {
 		t.Fatalf("add a column outside the runner's grant list: %v", err)
 	}
+	profAt = profCase(t, "RunnerGrants", "first checks", profAt)
 	if err := st.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	profCase(t, "RunnerGrants", "Migrate to head (20 steps)", profAt)
 	tx = readerTx(t, st)
 	role = readerProbeRole(t, tx)
 	query := "select " + strings.Join(columns, ", ") + " from schema_migrations limit 0"
