@@ -233,6 +233,33 @@ func TestALinkNeedsTheLeaseAndOnePrincipal(t *testing.T) {
 	}
 }
 
+func TestTheLeaseHoldsThePrincipalThatItsHolderNamedLast(t *testing.T) {
+	at := func(l *rolelease.Lease) rolelease.Facts { return facts(*l, seen(0)) }
+	as := func(id, principal string) rolelease.Caller {
+		by := session(id, "ACME")
+		by.Principal = principal
+		return by
+	}
+	first := claim(facts(leaseless()), as("s1", "ann"), "p1", soft).Next
+	named := claim(at(first), as("s1", "bob"), "p1", soft)
+	if named.Next == nil || named.Next.Epoch != first.Epoch || named.Next.Holder.Principal != "bob" || !named.Next.Holder.ClaimedAt.Equal(first.Holder.ClaimedAt) {
+		t.Fatalf("a claim that names another one writes %+v", named.Next)
+	}
+	if d := claim(at(first), as("s1", ""), "p1", soft); d.Answer.HolderEpoch != first.Epoch || d.Next != nil {
+		t.Errorf("a claim that names nobody: %+v, writes %+v", d.Answer, d.Next)
+	}
+	for what, f := range map[string]rolelease.Facts{"the lease": facts(*first), "the key of a suspended role": facts(leaseless(), keyOfS1, suspended)} {
+		if d := claim(f, as("s1", ""), "p2", soft); d.Next == nil || d.Next.Holder.Process != "p2" || d.Next.Holder.Principal != "ann" {
+			t.Errorf("with %s, the next process names nobody: %+v, writes %+v", what, d.Answer, d.Next)
+		}
+	}
+	for principal, linked := range map[string]bool{"bob": true, "ann": false} {
+		if d := claim(at(named.Next), as("s2", principal), "p2", hard, replacing("s1")); d.Next == nil || (d.Link != nil) != linked {
+			t.Errorf("the next session, of %s: %+v with link %+v", principal, d.Answer, d.Link)
+		}
+	}
+}
+
 func TestEpochRisesOnlyWithTheHolder(t *testing.T) {
 	at := func(l rolelease.Lease, minutes int) rolelease.Facts {
 		f := facts(l, storeAge(72*time.Hour))

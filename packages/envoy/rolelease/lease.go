@@ -13,8 +13,9 @@ const CopyAge = 72 * time.Hour
 
 const maxEpoch = native.JSONSequenceMax
 
-// Holder is the session that holds a role. Context is the one that claimed last, where a push goes, and Sees
-// is what it sees. If Sees is not known, no push and no wake is held back.
+// Holder is the session that holds a role. Principal is the last one that a claim of it named. Context is the
+// one that claimed last, where a push goes, and Sees is what it sees. If Sees is not known, no push and no
+// wake is held back.
 type Holder struct {
 	Session      string
 	Process      string
