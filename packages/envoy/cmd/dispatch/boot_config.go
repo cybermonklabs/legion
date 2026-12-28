@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/listenfd"
 )
 
-// bootConfig holds the settings the whole server reads and one embedded part for each module. A
-// module's new setting belongs to its part, in boot_config_<module>.go, so independent work does
-// not converge on this declaration.
 type bootConfig struct {
 	DatabaseURL              string
 	Roles                    dispatchroles.Set
