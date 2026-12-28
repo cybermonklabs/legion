@@ -43,7 +43,7 @@ func MemberFaults(version int, operations []routing.OperationFacts, schemas map[
 		if _, served := facts.Registration(version); !served {
 			continue
 		}
-		for _, value := range jsonTypes(facts) {
+		for _, value := range JSONValues(facts) {
 			t := reflect.TypeOf(value)
 			if t == nil || seen[t] {
 				continue
@@ -56,7 +56,8 @@ func MemberFaults(version int, operations []routing.OperationFacts, schemas map[
 	return slices.Compact(slices.Sorted(slices.Values(c.faults))), slices.Compact(slices.Sorted(slices.Values(c.uncompared)))
 }
 
-func jsonTypes(facts routing.OperationFacts) []any {
+// JSONValues is a value of each type that the operation of facts reads or answers as JSON.
+func JSONValues(facts routing.OperationFacts) []any {
 	values := []any{facts.Body.Type}
 	for _, arm := range slices.Sorted(maps.Keys(facts.Body.Arms)) {
 		values = append(values, facts.Body.Arms[arm])
@@ -166,7 +167,7 @@ func (c *comparison) compareNulls(t reflect.Type, members, schema map[string]any
 		field := fields[name]
 		switch member := members[name].(type) {
 		case nil:
-			if field.Tag.Get("nullable") != "false" && !c.allowsNull(property) {
+			if field.Tag.Get("nullable") != "false" && !AllowsNull(property, c.schemas) {
 				c.faults = append(c.faults, fmt.Sprintf("%s writes null for %s where it is empty, and its schema allows none", c.at(place), name))
 			}
 		case map[string]any:
@@ -177,12 +178,13 @@ func (c *comparison) compareNulls(t reflect.Type, members, schema map[string]any
 	}
 }
 
-// allowsNull reports whether every keyword of schema that bounds a value lets null through.
-func (c *comparison) allowsNull(schema map[string]any) bool {
-	allows := func(part any) bool { return c.allowsNull(part.(map[string]any)) }
+// AllowsNull reports whether every keyword of schema that bounds a value lets null through. schemas
+// are the component schemas that its references name.
+func AllowsNull(schema map[string]any, schemas map[string]json.RawMessage) bool {
+	allows := func(part any) bool { return AllowsNull(part.(map[string]any), schemas) }
 	if reference, ok := schema["$ref"].(string); ok {
 		var component map[string]any
-		if json.Unmarshal(c.schemas[strings.TrimPrefix(reference, routing.SchemaPrefix)], &component) != nil || !c.allowsNull(component) {
+		if json.Unmarshal(schemas[strings.TrimPrefix(reference, routing.SchemaPrefix)], &component) != nil || !allows(component) {
 			return false
 		}
 	}

@@ -89,7 +89,7 @@ type level int
 // that is no pointer, and null to a pointer.
 type integers struct {
 	Plain     int    `json:"plain"`
-	Maybe     *int   `json:"maybe" nullable:"true"`
+	Maybe     *int   `json:"maybe"`
 	Omitted   *int   `json:"omitted,omitempty"`
 	List      []int  `json:"list"`
 	Wide      int64  `json:"wide"`
@@ -111,13 +111,6 @@ type nulls struct {
 	Labels map[string]string `json:"labels"`
 	Ref    *lowerThing       `json:"ref"`
 	State  *string           `json:"state" enum:"open,closed"`
-}
-
-func (nulls) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
-	s.Properties["labels"].Nullable = true
-	s.Properties["ref"] = &huma.Schema{AnyOf: []*huma.Schema{s.Properties["ref"], {Type: huma.TypeNull}}}
-	s.Properties["state"].Enum = append(s.Properties["state"].Enum, nil)
-	return s
 }
 
 type answerRequired struct {
@@ -353,6 +346,7 @@ func TestTheRegistryKeepsTodaysSchemaRules(t *testing.T) {
 	t.Run("Integers", func(t *testing.T) {
 		registry := NewRegistry(nil)
 		registry.Schema(reflect.TypeFor[integers](), true, "")
+		FinishSchemas(registry, 1, SchemaSets{})
 		requireJSON(t, "the integers", component(t, registry, "Integers")["properties"], `{
 			"plain": {"type": "integer"},
 			"maybe": {"type": ["integer", "null"]},
@@ -367,6 +361,7 @@ func TestTheRegistryKeepsTodaysSchemaRules(t *testing.T) {
 	t.Run("Null", func(t *testing.T) {
 		registry := NewRegistry(nil)
 		registry.Schema(reflect.TypeFor[nulls](), true, "")
+		FinishSchemas(registry, 1, SchemaSets{})
 		requireJSON(t, "the nullable members", component(t, registry, "Nulls")["properties"], `{
 			"note": {"type": ["string", "null"]},
 			"when": {"type": ["string", "null"], "format": "date-time"},

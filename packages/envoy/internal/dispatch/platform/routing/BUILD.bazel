@@ -37,6 +37,7 @@ go_test(
         "composition_facts_test.go",
         "input_reader_test.go",
         "mount_test.go",
+        "null_rule_test.go",
         "operation_test.go",
         "parameters_test.go",
         "policy_layer_test.go",

@@ -112,46 +112,44 @@ type aroundARefusal struct {
 	Held refusesAll `json:"held"`
 }
 
-// owned holds each form of a member that an empty value writes as null.
+// owned holds each form of a member that an empty value writes as null, a list that its author says
+// is never null, and pointers that an empty value leaves out. The pass after the build lets each be
+// null that has to be.
 type owned struct {
+	Owner   *Head          `json:"owner"`
+	Rank    *int           `json:"rank"`
+	State   *string        `json:"state" enum:"open,closed"`
+	Counts  map[string]int `json:"counts"`
+	Tags    []string       `json:"tags"`
+	Any     any            `json:"any"`
+	Always  []string       `json:"always" nullable:"false"`
+	Omitted *Head          `json:"omitted,omitempty"`
+	Zeroed  *Head          `json:"zeroed,omitzero"`
+	Inline  struct {
+		Owner *Head `json:"owner"`
+	} `json:"inline"`
+}
+
+// statedByHand states its own schema, which the pass leaves as it is, and forgets each null.
+type statedByHand struct {
 	Owner  *Head          `json:"owner"`
-	Rank   *int           `json:"rank"`
-	State  *string        `json:"state" enum:"open,closed"`
 	Counts map[string]int `json:"counts"`
-	Tags   []string       `json:"tags"`
-	Note   *string        `json:"note"`
-	Any    any            `json:"any"`
+	Always *Head          `json:"always" nullable:"false"`
 	Inline struct {
 		Owner *Head `json:"owner"`
 	} `json:"inline"`
 }
 
-// ownedAsToday is owned with what keeps the null of each member in its schema, a list that its author
-// says is never null, and pointers that an empty value leaves out.
-type ownedAsToday struct {
-	Owner   *Head          `json:"owner"`
-	Rank    *int           `json:"rank" nullable:"true"`
-	State   *string        `json:"state" enum:"open,closed"`
-	Counts  map[string]int `json:"counts"`
-	Tags    []string       `json:"tags" nullable:"false"`
-	Omitted *Head          `json:"omitted,omitempty"`
-	Zeroed  *Head          `json:"zeroed,omitzero"`
+func (statedByHand) Schema(r huma.Registry) *huma.Schema {
+	head := r.Schema(reflect.TypeFor[Head](), true, "")
+	return &huma.Schema{Type: huma.TypeObject, Properties: map[string]*huma.Schema{
+		"owner": head, "counts": {Type: huma.TypeObject, AdditionalProperties: &huma.Schema{Type: huma.TypeInteger}}, "always": head,
+		"inline": {Type: huma.TypeObject, Properties: map[string]*huma.Schema{"owner": head}},
+	}}
 }
 
-func (ownedAsToday) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
-	s.Properties["owner"] = &huma.Schema{AnyOf: []*huma.Schema{s.Properties["owner"], {Type: huma.TypeNull}}}
-	s.Properties["state"].Enum = append(s.Properties["state"].Enum, nil)
-	s.Properties["counts"].Nullable = true
-	return s
-}
-
-type ownedLines struct {
-	Lines []*ownedLine `json:"lines"`
-}
-
-type ownedLine struct {
-	Head
-	Owner *Head `json:"owner"`
+type linesByHand struct {
+	Lines []*statedByHand `json:"lines"`
 }
 
 type recipients struct {
@@ -205,16 +203,16 @@ func TestAMemberThatTheDocumentStatesOtherwiseIsNamed(t *testing.T) {
 			"GET /notes: humadoctest.aroundARefusal at held: humadoctest.refusesAll writes its own JSON, and refuses a filled value: it has no JSON",
 			"GET /notes: humadoctest.aroundARefusal: no member of it is compared, since a type in it refuses its empty value too: it has no JSON",
 		}},
-		{"members that an empty value writes as null", read(owned{}), []string{
-			"GET /notes: humadoctest.owned at inline writes null for owner where it is empty, and its schema allows none",
-			"GET /notes: humadoctest.owned writes null for counts where it is empty, and its schema allows none",
-			"GET /notes: humadoctest.owned writes null for owner where it is empty, and its schema allows none",
-			"GET /notes: humadoctest.owned writes null for rank where it is empty, and its schema allows none",
-			"GET /notes: humadoctest.owned writes null for state where it is empty, and its schema allows none",
+		{"members that an empty value writes as null", read(owned{}), nil, nil},
+		{"a schema that forgets a null", read(statedByHand{}), []string{
+			"GET /notes: humadoctest.statedByHand at inline writes null for owner where it is empty, and its schema allows none",
+			"GET /notes: humadoctest.statedByHand writes null for counts where it is empty, and its schema allows none",
+			"GET /notes: humadoctest.statedByHand writes null for owner where it is empty, and its schema allows none",
 		}, nil},
-		{"the same members with the null kept", read(ownedAsToday{}), nil, nil},
-		{"a null below a list of pointers", read(ownedLines{}), []string{
-			"GET /notes: humadoctest.ownedLines at lines[] writes null for owner where it is empty, and its schema allows none",
+		{"one below a list of pointers", read(linesByHand{}), []string{
+			"GET /notes: humadoctest.linesByHand at lines[] writes null for counts where it is empty, and its schema allows none",
+			"GET /notes: humadoctest.linesByHand at lines[] writes null for owner where it is empty, and its schema allows none",
+			"GET /notes: humadoctest.linesByHand at lines[].inline writes null for owner where it is empty, and its schema allows none",
 		}, nil},
 		{"a request body", operationOf(http.MethodPost, routing.RequestBody{Kind: routing.BodyJSON, Type: hiddenHead{}},
 			routing.AnswerSet{Status: http.StatusOK, Response: shownHead{}}), []string{
@@ -257,9 +255,9 @@ func TestAMemberThatTheDocumentStatesOtherwiseIsNamed(t *testing.T) {
 }
 
 func TestASchemaAllowsNullWhereEachPartOfItDoes(t *testing.T) {
-	c := &comparison{schemas: map[string]json.RawMessage{
+	schemas := map[string]json.RawMessage{
 		"Closed": json.RawMessage(`{"type":"object"}`), "Open": json.RawMessage(`{"type":["object","null"]}`),
-	}}
+	}
 	for schema, allowed := range map[string]bool{
 		`{}`:                         true,
 		`{"type":"string"}`:          false,
@@ -279,7 +277,7 @@ func TestASchemaAllowsNullWhereEachPartOfItDoes(t *testing.T) {
 		if err := json.Unmarshal([]byte(schema), &read); err != nil {
 			t.Fatal(err)
 		}
-		if got := c.allowsNull(read); got != allowed {
+		if got := AllowsNull(read, schemas); got != allowed {
 			t.Errorf("%s allows null: %t, want %t", schema, got, allowed)
 		}
 	}
