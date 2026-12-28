@@ -1807,7 +1807,6 @@
 ["TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit"]	300
 ["TestAnEditAnchoredInsideAPlanTaskThatEndsThePlanLandsInsideIt"]	300
 ["TestAnEditBesideABrokenCICheckIsNotRefused"]	300
-["TestAnEditBodyEndingInAStrayBracketIsReadAsItsOneValue"]	300
 ["TestAnEditDroppingABlockAnOpenAskPointsAtIsRefused"]	300
 ["TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk"]	300
 ["TestAnEditOfAnOlderVersionLeavesDocumentSearchAsItWas"]	300
@@ -4097,7 +4096,6 @@
 ["TestTheLiveSocketUpgradesForACallerThatTakesGzip"]	300
 ["TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone"]	300
 ["TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow"]	300
-["TestTheMaintenanceLoopResumesOwedDeliveries"]	300
 ["TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners"]	300
 ["TestTheMaintenancePassEndsAGoingRunNobodyReads"]	300
 ["TestTheMaintenancePassSweepsSearchRecords"]	300

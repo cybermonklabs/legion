@@ -319,7 +319,8 @@ func TestAShorterPeriodBringsTheWindowsCompleteReadsNoSooner(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	ctx := t.Context()
-	r.WithEventFeed(caughtUpFeed()).WithPeriod(210 * time.Second)
+	r.WithEventFeed(caughtUpFeed())
+	r.period = 210 * time.Second
 	fake.mu.Lock()
 	fake.pulls = []map[string]any{windowTestPull(7, "main")}
 	fake.direct[7] = windowTestPull(7, "main")

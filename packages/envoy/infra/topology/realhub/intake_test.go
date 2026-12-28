@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -63,9 +64,12 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 	tokens := natscallout.PlatformTokens{Verifiers: []platformidentity.CallerVerifier{provider.CallerVerifier([]string{intakeAudience})}}
 	services, err := config.ParseNATSServices("topology/-/*=google:"+googleWriter+" intake-receiver/-/*=google:"+googleReceiver, boot.Settings{})
 	require.NoError(t, err)
+	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{"fixture-listener"})
+	require.NoError(t, err)
 	callout, err := natscallout.Start(t.Context(), natscallout.Settings{
 		URLs: h.URLs[:1], SeedFile: filepath.Join(h.Keys, "service.seed"),
 		IssuerSeedFile: filepath.Join(h.Keys, "issuer.seed"), XKeySeedFile: filepath.Join(h.Keys, "xkey.seed"), Services: services,
+		Protected: protected,
 	}, natscallout.Deps{ServiceToken: tokens.Verify, Log: slog.Default()})
 	require.NoError(t, err)
 	t.Cleanup(callout.Close)

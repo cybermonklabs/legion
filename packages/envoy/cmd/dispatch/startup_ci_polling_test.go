@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -46,13 +48,16 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		}
 		periods := boot.loopPeriods()
 		periods.ciReconcile = 3 * time.Second
+		var leases bootLeases
+		leases.jobs[jobCIReconcile] = storetest.Leases(t, database.Pool)
 		s := &startupState{
 			database:      database,
 			natsClient:    client,
 			appCfg:        &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
 			ciRecordClock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 			ciInstance:    &registeredInstance{},
-			leases:        startupLeases{ciReconcile: storetest.Leases(t, database.Pool)},
+			runner:        jobRunner{roles: roles.All},
+			leases:        leases,
 			boot:          boot,
 			periods:       periods,
 		}
@@ -108,13 +113,56 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 // with the cap would not show that.
 func TestACapLeavesTheCIReconcilePassItsProductionBound(t *testing.T) {
 	t.Parallel()
+	const periodCap = time.Second
+	natsURL, _, reads := startCappedCIPolling(t, periodCap)
+	awaitCIReconcileHeadRecord(t, ciStateBucket(t, natsURL), cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA))
+	if left := reads.longest(); left < cireconcile.Interval/2 {
+		t.Fatalf("under a %s cap the CI reconcile pass's queries had %s left at most, want near production's bound of %s: the cap moves no deadline", periodCap, left, cireconcile.Interval)
+	}
+}
+
+// TestACapShortensTheCIVerifyLoop: under DISPATCH_PERIOD_CAP the verify loop lists the read requests
+// again within the cap. It fails where the cap reaches the loop's least gap alone, since the listing
+// then waits its production minute, and where it reaches the Reconciler alone, since two passes then
+// start VerifyInterval apart.
+func TestACapShortensTheCIVerifyLoop(t *testing.T) {
+	t.Parallel()
+	const periodCap = time.Second
+	_, listings, _ := startCappedCIPolling(t, periodCap)
+	last := testwait.Receive(t, "the verify loop's first listing of the read requests", listings)
+	for range 5 {
+		next := testwait.Receive(t, "the verify loop's next listing of the read requests", listings)
+		if next.Sub(last) < cireconcile.VerifyInterval/2 {
+			return
+		}
+		last = next
+	}
+	t.Fatalf("under a %s cap no two listings of the read requests in six came within %s of each other", periodCap, cireconcile.VerifyInterval/2)
+}
+
+func startCappedCIPolling(t *testing.T, periodCap time.Duration) (natsURL string, listings <-chan time.Time, reads *ciReconcileReads) {
+	t.Helper()
 	database := storetest.Open(t)
 	seedCIReconcileHead(t, database)
-	_, natsURL := testnats.Start(t)
+	_, natsURL = testnats.Start(t)
 	ci := makeCIStateBucket(t, natsURL)
 	t.Cleanup(ci.StopWatch)
 	client := connectDispatchPublisher(t, natsURL, natsURL)
-	const periodCap = time.Second
+	listed := make(chan time.Time, 64)
+	observer := testnats.Connect(t, natsURL)
+	if _, err := observer.Subscribe("$JS.API.CONSUMER.CREATE.KV_"+bus.CIStateBucket+".>", func(msg *natsgo.Msg) {
+		if strings.Contains(string(msg.Data), bus.CIStateBucket+".read.") {
+			select {
+			case listed <- time.Now():
+			default:
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := observer.Flush(); err != nil {
+		t.Fatal(err)
+	}
 	github := startCIReconcileGitHub(t)
 	_, pem := githubtest.Key(t)
 	boot := bootConfig{
@@ -123,20 +171,20 @@ func TestACapLeavesTheCIReconcilePassItsProductionBound(t *testing.T) {
 		VerdictAppID:       ciReconcileVerdictApp,
 		PeriodCap:          periodCap,
 	}
-	reads := &ciReconcileReads{}
+	reads = &ciReconcileReads{}
+	var leases bootLeases
+	leases.jobs[jobCIReconcile] = storetest.Leases(t, database.Pool)
 	startLegacyPollingForTest(t, &startupState{
 		database:   storetest.TracedStore(t, database, reads),
 		natsClient: client,
 		appCfg:     &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
 		ciInstance: &registeredInstance{},
-		leases:     startupLeases{ciReconcile: storetest.Leases(t, database.Pool)},
+		runner:     jobRunner{roles: roles.All},
+		leases:     leases,
 		boot:       boot,
 		periods:    boot.loopPeriods(),
 	})
-	awaitCIReconcileHeadRecord(t, ciStateBucket(t, natsURL), cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA))
-	if left := reads.longest(); left < cireconcile.Interval/2 {
-		t.Fatalf("under a %s cap the CI reconcile pass's queries had %s left at most, want near production's bound of %s: the cap moves no deadline", periodCap, left, cireconcile.Interval)
-	}
+	return natsURL, listed, reads
 }
 
 type ciReconcileReads struct {

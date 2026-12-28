@@ -28,10 +28,6 @@ body: |-
   `DISPATCH_TEST_COVERAGE_FILL_TIMEOUT`, `DISPATCH_TEST_COVERAGE_FILL_BACKOFF` and
   `DISPATCH_TEST_COVERAGE_FILL_FAILURES` are gone. A server ignores them; `config check` and `migrate`
   exit 1 while one is set.
-  The lease pool holds 45 connections, so a server opens at most 137 connections to Postgres, and
-  the Pulumi component's `dispatchConnectionsPerPod` is 137. Keep the older release's higher
-  `connectionBudget.roles.server` (`DISPATCH_CONNECTION_BUDGET`) until you no longer need to roll back
-  to it, because an older build refuses to start below its own budget.
   On the current schema form, the seed copies document versions newest first, preserving their text
   and schema versions while avoiding repeated updates of the latest document-search row.
   Paired-seed and heavy Inbox tests retain their phase output in separate files, including when the

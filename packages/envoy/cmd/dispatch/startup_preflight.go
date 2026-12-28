@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -30,6 +31,7 @@ func prepareStartup() *startupState {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
+	runner, leaseCallers, leases, declaredCallers := reserveLeases(boot)
 	logConnectionBudget(boot.ConnectionBudget)
 	logPeriodCap(slog.Default(), boot.PeriodCap)
 	if boot.EnvoyGoogleAudience != "" {
@@ -79,7 +81,7 @@ func prepareStartup() *startupState {
 	} else {
 		slog.Info("dispatch: loaded github app", "slug", appCfg.Slug, "client_id", appCfg.ClientID, "source", appSource.String())
 	}
-	if boot.DevSignIn {
+	if boot.DevSignIn && boot.Roles.Has(dispatchroles.API) {
 		cookies := "cookies are valid on this process only"
 		if boot.DevSignInSharedKey != "" {
 			cookies = "cookies are valid on every process given this DISPATCH_DEV_SIGNIN_SHARED_KEY"
@@ -90,18 +92,22 @@ func prepareStartup() *startupState {
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx, cancel := context.WithCancel(signals)
 	return &startupState{
-		env:         env,
-		boot:        boot,
-		periods:     boot.loopPeriods(),
-		envoyConfig: envoyConfig,
-		serverURL:   serverURL,
-		dataDir:     dataDir,
-		appCfg:      appCfg,
-		signals:     signals,
-		stopSignals: stopSignals,
-		ctx:         ctx,
-		cancel:      cancel,
-		met:         metrics.New(),
+		env:             env,
+		boot:            boot,
+		periods:         boot.loopPeriods(),
+		envoyConfig:     envoyConfig,
+		serverURL:       serverURL,
+		dataDir:         dataDir,
+		appCfg:          appCfg,
+		signals:         signals,
+		stopSignals:     stopSignals,
+		ctx:             ctx,
+		cancel:          cancel,
+		runner:          runner,
+		leaseCallers:    leaseCallers,
+		leases:          leases,
+		declaredCallers: declaredCallers,
+		met:             metrics.New(),
 	}
 }
 

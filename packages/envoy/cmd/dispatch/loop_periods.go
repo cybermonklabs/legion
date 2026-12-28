@@ -48,6 +48,12 @@ type dispatchPeriods struct {
 
 func (boot *bootConfig) loopPeriods() dispatchPeriods {
 	capped := func(period time.Duration) time.Duration { return pace.Capped(boot.PeriodCap, period) }
+	override := func(period time.Duration) time.Duration {
+		if boot.PeriodCap == 0 && boot.LeaseInterval == 0 {
+			return 0
+		}
+		return capped(cmp.Or(boot.LeaseInterval, period))
+	}
 	ciReconcile := cmp.Or(boot.CIReconcileInterval, cireconcile.Interval)
 	deliveryReconcile := cmp.Or(boot.DeliveryReconcileInterval, delivery.ReconcileInterval)
 	return dispatchPeriods{
@@ -55,11 +61,11 @@ func (boot *bootConfig) loopPeriods() dispatchPeriods {
 		streamSubjects:         capped(bus.StreamSubjectsRefresh),
 		streamPresence:         capped(streamFollowEvery),
 		ciReconcile:            capped(ciReconcile),
-		ciVerify:               capped(cireconcile.VerifyInterval),
+		ciVerify:               override(cireconcile.VerifyInterval),
 		redelivery:             capped(cmp.Or(boot.RedeliveryInterval, redeliver.Interval)),
 		deliveryReconcile:      capped(deliveryReconcile),
-		windowReconcile:        capped(delivery.WindowReconcileInterval),
-		settlementResume:       capped(cmp.Or(boot.SettlementResumePeriod, docs.SettlementResumeInterval)),
+		windowReconcile:        override(delivery.WindowReconcileInterval),
+		settlementResume:       capped(cmp.Or(boot.SettlementResumePeriod, boot.LeaseInterval, docs.SettlementResumeInterval)),
 		gitHubRatePublish:      capped(cmp.Or(boot.GitHubRatePublishPeriod, githubrateevents.Interval)),
 		privateProjects:        capped(privateprojects.Interval),
 		mergeStateReader:       capped(mergestate.PassInterval),
