@@ -19,7 +19,7 @@ filegroup(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
-# gazelle:build_tags basebuild
+# gazelle:build_tags basebuild,testhooks
 
 go_library(
     name = "api",
