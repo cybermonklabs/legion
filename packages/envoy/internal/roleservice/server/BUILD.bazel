@@ -1,7 +1,10 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
-PLAIN_CASES = ["TestTheBuiltProgramsPassARoleSendOn"]
+PLAIN_CASES = [
+    "TestTheBuiltProgramsPassARoleSendOn",
+    "TestTheBuiltProgramsServeARole",
+]
 
 go_library(
     name = "server",
@@ -46,6 +49,7 @@ go_test(
     srcs = [
         "calls_test.go",
         "metrics_test.go",
+        "plain_calls_test.go",
         "plain_cases_test.go",
         "rig_test.go",
         "send_test.go",
