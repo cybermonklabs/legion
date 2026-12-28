@@ -227,7 +227,9 @@ func receiptCount(t *testing.T, root string) string {
 // gh's own commands print them): the 403 answers whose first error is a FORBIDDEN entry and whose
 // later error names a limit are not marked; fails. m-SIXp (the SAML enforcement message dropped
 // from gh-read.sh's six): saml_enforcement is marked unclassified; fails. m-429p (gh-read.sh reads
-// a documented message on a 429 too): the 429 rows are not marked; fails.
+// a documented message on a 429 too): the 429 rows are not marked; fails. m-RETRYDATEp (gh-read.sh
+// reads a Retry-After of seconds only): forbidden_with_retry_after_date is marked unclassified;
+// fails.
 func TestGhReadsPrintsOfOneRefusedAnswerScanAsOneRecord(t *testing.T) {
 	ran := 0
 	for _, c := range refusalCases(t) {

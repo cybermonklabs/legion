@@ -774,7 +774,7 @@ _gh_read_class() {
     return 0
   elif [ "$(_gh_read_header x-ratelimit-remaining "$2/answer")" = 0 ]; then
     echo primary
-  elif [[ $(_gh_read_header retry-after "$2/answer") =~ ^[0-9]+$ ]]; then
+  elif _gh_read_retry_after "$2/answer" > /dev/null; then
     echo secondary
   elif grep -qE "$_GH_READ_SECONDARY" "$2/err" 2> /dev/null; then
     echo secondary
@@ -802,11 +802,28 @@ _gh_read_own_permission() {
 # Header-only calculation shared by rate recovery and permanent classification. No network.
 _gh_read_limit() {
   local retry
-  retry=$(_gh_read_header retry-after "$1")
-  if [[ $retry =~ ^[0-9]+$ ]]; then
+  if retry=$(_gh_read_retry_after "$1"); then
     echo "secondary $retry"
   elif [ "$(_gh_read_header x-ratelimit-remaining "$1")" = 0 ]; then
     echo budget
+  fi
+}
+
+# _gh_read_retry_after <answer>: the seconds the answer's Retry-After asks to wait, given as seconds
+# or as an HTTP date (RFC 9110's IMF-fixdate, "Mon, 28 Dec 2026 03:01:00 GMT"; a date past is 0);
+# it fails where the answer has no Retry-After of either form. The reader reads both as rule 4's
+# Retry-After (table.go, retryAfterHeader).
+_gh_read_retry_after() {
+  local retry at now
+  retry=$(_gh_read_header retry-after "$1")
+  if [[ $retry =~ ^[0-9]+$ ]]; then
+    echo "$retry"
+  elif [[ $retry =~ ^(Mon|Tue|Wed|Thu|Fri|Sat|Sun),\ [0-9]{2}\ (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\ [0-9]{4}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\ GMT$ ]] &&
+    at=$(date -u -d "$retry" +%s 2> /dev/null); then
+    now=$(date -u +%s)
+    echo $((at > now ? at - now : 0))
+  else
+    return 1
   fi
 }
 
