@@ -265,18 +265,22 @@ func (s *server) beginMyAnswersRead(ctx context.Context) (pgx.Tx, error) {
 
 func (s *server) readMyAnswersV2(r *http.Request, caller model.Actor, query pageQuery) ([]myAnswerItemV2, int, error) {
 	ctx := r.Context()
+	credential, err := s.requestCredentialArgument(r)
+	if err != nil {
+		return nil, 0, err
+	}
 	tx, err := s.beginMyAnswersRead(ctx)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read my answers: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	answers, err := readMyAnswers(ctx, tx, caller, query.Limit, query.Offset, historyFilters{}, reader)
+	answers, err := readMyAnswers(ctx, tx, caller, credential, query.Limit, query.Offset, historyFilters{}, reader)
 	if err != nil {
 		return nil, 0, err
 	}
 	if len(answers.Rows) == 0 && query.Offset > 0 {
-		first, err := readMyAnswers(ctx, tx, caller, 1, 0, historyFilters{}, nil)
+		first, err := readMyAnswers(ctx, tx, caller, credential, 1, 0, historyFilters{}, nil)
 		if err != nil {
 			return nil, 0, err
 		}

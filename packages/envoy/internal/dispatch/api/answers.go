@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -56,8 +57,13 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	credential, err := s.requestCredentialArgument(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	response, err := readMyAnswers(r.Context(), s.deps.Store.Pool, caller, limit, offset, filters, reader)
+	response, err := readMyAnswers(r.Context(), s.deps.Store.Pool, caller, credential, limit, offset, filters, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -69,8 +75,13 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
-func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, offset int, filters historyFilters, reader *displayTreeReader) (displaymodel.MyAnswersResponse, error) {
-	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
+var (
+	myAnswersVisibility = `ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$5") + ` as arg)`
+	myAnswersAskVisible = access.ItemOwnerClause("a.issue_key", "a.artifact_id", inboxViewer)
+)
+
+func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, credential []byte, limit, offset int, filters historyFilters, reader *displayTreeReader) (displaymodel.MyAnswersResponse, error) {
+	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller), credential}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
 	rows, err := q.Query(ctx, `
 		with answered as (
@@ -85,7 +96,7 @@ func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, of
 			select c.created_at, 'reply', c.ask_id::text, null, c.id, c.body, null, c.edited_at, c.deleted_at, c.deleted_by, c.author->'act'
 			from comments c
 			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
-		)
+		), `+myAnswersVisibility+`
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
 		       `+inboxsql.AskItemRefExpression+` as ref,
 		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
@@ -94,7 +105,7 @@ func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, of
 		       `+myAnswerScopeColumns+`
 		from mine m
 		join asks a on a.id = m.ask_id::uuid`+inboxsql.AskedOfPersonJoins+`
-		where true `+where+`
+		where `+myAnswersAskVisible+` `+where+`
 		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
 		limit $2 offset $3
 	`, args...)

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -244,7 +245,12 @@ func (s *server) listMyAgreements(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyAgreements(r.Context(), model.CanonicalLogin(caller.ID), askIDs, limit, offset)
+	credential, err := s.requestCredentialArgument(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	response, err := s.readMyAgreements(r.Context(), model.CanonicalLogin(caller.ID), credential, askIDs, limit, offset)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -252,13 +258,17 @@ func (s *server) listMyAgreements(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
-func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []string, limit, offset int) (model.MyAgreementsResponse, error) {
+var myAgreementsAskVisible = access.ItemOwnerClause("agreed_ask.issue_key", "agreed_ask.artifact_id", inboxViewer)
+
+func (s *server) readMyAgreements(ctx context.Context, login string, credential []byte, askIDs []string, limit, offset int) (model.MyAgreementsResponse, error) {
 	rows, total, err := queryAgreements(ctx, s.deps.Store.Pool, `
+			with `+myAnswersVisibility+`
 			select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, count(*) over () as total
 			from answer_agreements g
-			where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))
+			join asks agreed_ask on agreed_ask.id = g.ask_id
+			where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[])) and `+myAgreementsAskVisible+`
 			order by g.agreed_at desc, g.answer_event_id desc
-			limit $3 offset $4`, login, askIDs, limit, offset)
+			limit $3 offset $4`, login, askIDs, limit, offset, credential)
 	if err != nil {
 		return model.MyAgreementsResponse{}, fmt.Errorf("list my agreements: %w", err)
 	}

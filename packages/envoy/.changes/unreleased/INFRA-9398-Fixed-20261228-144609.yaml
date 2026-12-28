@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/me/answers`, `GET /api/v2/me/answers` and `GET /api/v1/me/agreements` list and count
+  a row only while the caller's credential sees the project of its ask. Before, a person taken off a
+  private project's list, or a person token whose list leaves that project out, still read their
+  answers, replies and agree marks there, with the question and its owner, and `total` counted them.
+time: 2026-12-28T14:46:09Z
+custom:
+  Issue: INFRA-9398
