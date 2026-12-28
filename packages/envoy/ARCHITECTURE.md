@@ -21,6 +21,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
+- The native client (`nativeclient`) is a library: a Go program that contains it takes part in Envoy as an agent's session does, holds roles and gets their mail.
+  It is the Go twin of the TypeScript library in `packages/envoy-client`, and both keep one list of rules and cases.
+  It reaches the role service and the read service by requests of the contracts in `listenerwire/native`, and imports no code of a server.
+  To its host it is one interface, `Host`: the library says what came and what became of a role, and the host alone shows, records and decides.
+  No program contains it yet; its Bazel target names each package that may.
+
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views and writes counts from a replay of the default branch, not its patches.
 
 - `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, conflict, review-fix and approval facts that only git answers.
@@ -292,6 +298,12 @@ The three share one module, which pins their dependency versions, and one image;
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the role service's chain request and answer, a session's heartbeat and its answer, the read service's record of itself, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
   A missing or old presence says that a session is away only while the service that writes the presences has done so without a break for the 300 seconds that a session counts as live after one: `presence.ServiceRecord` is where every reader asks that.
+
+- A session of `nativeclient` stores nothing in NATS: its heartbeat, its claims and its receipts are requests, and the services store what they say.
+  Each role has one loop, which waits for no call, so a slow host or a stuck request of one role delays no other.
+  A role's items go to the host in stored order, at most 16 at one time, and what the host's answers change stands behind one lock (`delivery.go`): the count of its "not now"s and the choice of the next item are one step, or the host could show a message past one that it put off.
+  An answer counts only for the present epoch, rights and connection.
+  A connection never reconnects by itself, since nats.go would subscribe the subjects of the old rights again: the session dials a new one, claims, and reads from the first copy.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.

@@ -207,10 +207,15 @@ func (s *Session) Claim(role Role, byForce bool) error {
 	if err := checkRole(role); err != nil {
 		return err
 	}
+	if s.ctx.Err() != nil {
+		return errEnded
+	}
 	h := s.holder(role)
 	h.post(func() { h.claimed(byForce) })
 	return nil
 }
+
+var errEnded = errors.New("nativeclient: the session has ended")
 
 // Release gives a role up, so that another session can take it at once.
 func (s *Session) Release(role Role) { s.giveUp(role, native.RoleReleaseModeRelease) }
@@ -237,14 +242,20 @@ func (s *Session) Status() []RoleStatus {
 	return all
 }
 
-// SetRights gives the session the rights of a new sign-in. The session goes on over a new connection,
-// and nothing of the old one goes over to it.
+// SetRights gives the session what a new sign-in gave it. Where the rights are other ones, the session
+// goes on over a new connection, and nothing of the old one goes over to it. Where they are the same, the
+// connection stays, and the next one signs in with the new options.
 func (s *Session) SetRights(rights Rights) {
 	s.mu.Lock()
+	same := rights.Context == s.rights.Context && rights.Authority == s.rights.Authority
 	s.rights = rights
-	s.changes++
+	if !same {
+		s.changes++
+	}
 	s.mu.Unlock()
-	s.nudge()
+	if !same {
+		s.nudge()
+	}
 }
 
 func (s *Session) nudge() {
@@ -263,7 +274,7 @@ func (s *Session) present() (Rights, int) {
 // stayConnected dials a connection under the present rights whenever there is none, until the session
 // ends.
 func (s *Session) stayConnected() {
-	last, tries := 0, 0
+	last, tries := -1, 0
 	for s.ctx.Err() == nil {
 		rights, change := s.present()
 		if rights.Context == "" {
@@ -299,7 +310,7 @@ func (s *Session) stayConnected() {
 		}
 		tries = 0
 		l.conn = conn
-		s.up(l, change != last)
+		s.up(l, last >= 0 && change != last)
 		last = change
 		for s.ctx.Err() == nil {
 			if err, broken := s.await(lost, 0); broken {
@@ -430,7 +441,7 @@ func (s *Session) within(ctx context.Context, d time.Duration, done <-chan struc
 }
 
 // Close ends the session at once, as a crash would. Whatever the host still has comes again to the next
-// holder of its role.
+// holder of its role. It waits for the calls of the host that run, so no method of the host may call it.
 func (s *Session) Close() {
 	s.cancel()
 	s.work.Wait()

@@ -437,6 +437,7 @@ func (h *holder) takeAnswers(now time.Time) {
 		}
 	}
 	if anew && !h.anewAsked && h.held && !h.leaseless {
+		h.stopReading()
 		h.anewAsked, h.readWanted, h.fromStart = true, true, true
 	}
 }
@@ -451,11 +452,12 @@ func (h *holder) end(id string, seq uint64, reason *native.DeadLetterReason, now
 func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 	now := h.now()
 	h.takeAnswers(now)
+	if h.anewAsked && !anew {
+		return
+	}
+	h.anewAsked = false
 	h.next = max(a.Next, after)
 	h.readWanted = h.readWanted || a.More
-	if anew {
-		h.anewAsked = false
-	}
 	var gap *Item
 	if at := time.UnixMilli(int64(a.GapAt)); a.GapAt != 0 && at.After(h.savedGap) {
 		gap = &Item{Role: h.role, Gap: at}

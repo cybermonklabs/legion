@@ -181,7 +181,10 @@ func (r *row) answer(e *entry, a Answer) uint64 {
 		}
 		r.entries = slices.Delete(r.entries, at, at+1)
 		if r.flows {
+			// The read that brings e again can need several pages to reach it, so whatever the host puts off
+			// from here on comes by that read too.
 			r.keepOpenLocked()
+			r.run++
 			r.anew = true
 		}
 	}
@@ -221,10 +224,14 @@ func (r *row) flow() {
 }
 
 // add takes the items of one page, and the role's gap before them where the page names a new one. A
-// copy that the host has is passed over. anew says that the page answers what taken asked for.
+// copy that the host has is passed over. anew says that the page answers what taken asked for: until it
+// comes, no other page counts.
 func (r *row) add(gap *Item, copies []*entry, anew bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.anew && !anew {
+		return
+	}
 	knows := func(like func(*entry) bool) bool {
 		return slices.ContainsFunc(r.entries, like) || slices.ContainsFunc(r.answers, func(a answered) bool { return like(a.entry) })
 	}

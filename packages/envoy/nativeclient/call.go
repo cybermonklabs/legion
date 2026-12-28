@@ -263,7 +263,9 @@ func (h *holder) newEnd(id string, seq uint64, reason *native.DeadLetterReason) 
 	c.react = func(v verdict) {
 		if v.do == settled {
 			delete(h.ends, id)
-			h.doneSince[id] = true
+			if h.reading != nil {
+				h.doneSince[id] = true
+			}
 			return
 		}
 		h.react(v)

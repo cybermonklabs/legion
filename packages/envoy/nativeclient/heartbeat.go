@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -15,7 +16,8 @@ func newRequestID() string {
 	return hex.EncodeToString(id[:])
 }
 
-// heartbeat puts one heartbeat of l on its way, under a new id. end names the process that ends.
+// heartbeat puts one heartbeat of l on its way, under a new id. end says that this process ends: from
+// then on no heartbeat with a presence goes, and Send keeps the order.
 func (l *link) heartbeat(end bool) (Pending, string, error) {
 	request := native.HeartbeatRequest{RequestID: newRequestID()}
 	if end {
@@ -33,6 +35,12 @@ func (l *link) heartbeat(end bool) (Pending, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	l.s.mu.Lock()
+	defer l.s.mu.Unlock()
+	if !end && l.s.saidEnd {
+		return nil, "", errEnded
+	}
+	l.s.saidEnd = end
 	pending, err := l.conn.Send(subject, nil, body)
 	return pending, request.RequestID, err
 }
@@ -58,14 +66,11 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 	told := false
 	tries := 0
 	for ctx.Err() == nil {
-		s.mu.Lock()
-		over := s.saidEnd
-		s.mu.Unlock()
-		if over {
-			break
-		}
 		at := s.clock.Now()
 		pending, id, err := l.heartbeat(false)
+		if errors.Is(err, errEnded) {
+			break
+		}
 		if sent != nil {
 			close(sent)
 			sent = nil
@@ -136,7 +141,6 @@ func (s *Session) tick(ctx context.Context) {
 // longest. No heartbeat with a presence goes after it.
 func (s *Session) farewell(ctx context.Context) {
 	s.mu.Lock()
-	s.saidEnd = true
 	l := s.link
 	s.mu.Unlock()
 	if l == nil {
