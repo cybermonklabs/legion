@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The event store's container tests share one test binary: each target still runs its own tests, and a
+  build of the package links three binaries where it linked one for each target.
+time: 2026-12-28T03:20:00Z
+custom:
+  Issue: INFRA-9932
