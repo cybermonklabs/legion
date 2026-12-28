@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -331,6 +333,77 @@ func TestAnOlderOrRepeatedTodoConsumesNoPersonHoldCapturedAfterANewerOne(t *test
 	readPersonTodo(t, mirrored(), events, 7, bob)
 	if got, want := holds(), []string{"LEGION-209//person alice/dispatch-6", "LEGION-209//person bob/dispatch-7"}; !slices.Equal(got, want) {
 		t.Fatalf("person holds after a todo of revision 7 = %q, want %q", got, want)
+	}
+}
+
+func TestAPersonsTodoLogsEachPersonHoldCapturedAtItsRevisionOrLater(t *testing.T) {
+	t.Parallel()
+	st := taskCustodyTestStore(t)
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 1, "", "")
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 1, "build", "escalated")
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 1, "check", "escalated")
+	held := map[string]int64{}
+	for task, captured := range map[string]int64{"build": 6, "check": 5} {
+		var id int64
+		if err := st.Pool().QueryRow(t.Context(), `update person_holds set captured_seq = $3 where issue = $1 and task = $2 returning id`,
+			custodyTestIssue, task, captured).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		held[task] = id
+	}
+	events := &lifecycleEvents{}
+	queue := lifecycleQueue(t, st, lifecycleServer(t, events))
+	var logs bytes.Buffer
+	queue.work.log = slog.New(slog.NewJSONHandler(&logs, nil))
+	type standing struct {
+		Level       string `json:"level"`
+		Task        string `json:"task"`
+		Hold        int64  `json:"hold"`
+		CapturedSeq int64  `json:"captured_seq"`
+		TodoSeq     int64  `json:"todo_seq"`
+	}
+	lines := func() []standing {
+		t.Helper()
+		var got []standing
+		for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+			var entry struct {
+				Msg string `json:"msg"`
+				standing
+			}
+			if line == "" {
+				continue
+			}
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				t.Fatalf("decode the log line %q: %v", line, err)
+			}
+			if strings.HasPrefix(entry.Msg, "task queue: a person's todo leaves a person hold of the issue standing") {
+				got = append(got, entry.standing)
+			}
+		}
+		return got
+	}
+	const bob = `{"kind":"user","id":"bob"}`
+
+	readPersonTodo(t, queue, events, 5, bob)
+
+	if got, want := personHoldRows(t, st), []string{"LEGION-209//person bob/dispatch-5", "LEGION-209/build/-/-", "LEGION-209/check/-/-"}; !slices.Equal(got, want) {
+		t.Fatalf("person holds after a todo of revision 5 = %q, want %q", got, want)
+	}
+	want := []standing{
+		{Level: "INFO", Task: "build", Hold: held["build"], CapturedSeq: 6, TodoSeq: 5},
+		{Level: "INFO", Task: "check", Hold: held["check"], CapturedSeq: 5, TodoSeq: 5},
+	}
+	if got := lines(); !slices.Equal(got, want) {
+		t.Fatalf("the todo of revision 5 logged the holds it leaves standing as %+v, want %+v", got, want)
+	}
+
+	readPersonTodo(t, queue, events, 7, bob)
+
+	if got := personHoldRows(t, st); slices.Contains(got, "LEGION-209/build/-/-") || slices.Contains(got, "LEGION-209/check/-/-") {
+		t.Fatalf("person holds after a todo of revision 7 = %q, want every hold released", got)
+	}
+	if got := lines(); !slices.Equal(got, want) {
+		t.Fatalf("after the todo of revision 7 the lines of holds left standing are %+v, want only the two of revision 5", got)
 	}
 }
 

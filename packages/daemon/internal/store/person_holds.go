@@ -54,3 +54,34 @@ func ConsumePersonHoldsTx(ctx context.Context, tx pgx.Tx, issue, by, consumption
 	}
 	return held, nil
 }
+
+// CapturedPersonHold is a person hold with the newest Dispatch sequence of its issue the store had
+// taken when the conversion captured it.
+type CapturedPersonHold struct {
+	PersonHold
+	CapturedSeq int64
+}
+
+// PersonHoldsCapturedSinceTx reads, in tx, the person holds standing at issue's current generation
+// that were captured at sequence seq or later, which a release of sequence seq does not consume.
+func PersonHoldsCapturedSinceTx(ctx context.Context, tx pgx.Tx, issue string, seq int64) ([]CapturedPersonHold, error) {
+	rows, err := tx.Query(ctx, `select h.id, h.conversion_id::text, h.issue, h.generation, h.plan_version, h.task, h.hold_reason,
+			h.waits_for, h.held_at, h.captured_seq
+		from person_holds h join issues i on i.key = h.issue and i.generation = h.generation
+		where h.issue = $1 and h.consumed_at is null and h.captured_seq >= $2 order by h.task collate "C"`, issue, seq)
+	if err != nil {
+		return nil, fmt.Errorf("read the person holds of %s captured at sequence %d or later: %w", issue, seq, err)
+	}
+	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (CapturedPersonHold, error) {
+		var h CapturedPersonHold
+		var generation int64
+		err := row.Scan(&h.ID, &h.ConversionID, &h.Issue, &generation, &h.PlanVersion, &h.Task, &h.HoldReason, &h.WaitsFor,
+			&h.HeldAt, &h.CapturedSeq)
+		h.Generation = uint64(generation)
+		return h, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the person holds of %s captured at sequence %d or later: %w", issue, seq, err)
+	}
+	return held, nil
+}

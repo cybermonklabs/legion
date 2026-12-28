@@ -855,6 +855,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	records := q.work.records
 	var changed []string
 	var released []store.PersonHold
+	var standing []store.CapturedPersonHold
 	write := taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) (err error) {
 		// Recovery takes admission before changing the issue or its Dispatch copy.
 		if err := store.LockAdmission(ctx, tx); err != nil {
@@ -877,6 +878,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			if err == nil && fact.DispatchUser() != "" {
 				released, err = store.ConsumePersonHoldsTx(ctx, tx, hint.Issue, "person "+fact.DispatchUser(), event, fact.Seq)
 			}
+			if err == nil && fact.DispatchUser() != "" {
+				standing, err = store.PersonHoldsCapturedSinceTx(ctx, tx, hint.Issue, fact.Seq)
+			}
 		}
 		return err
 	})
@@ -889,6 +893,11 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	for _, hold := range released {
 		q.work.log.Info("task queue: a person's todo released a person hold of the issue", "issue", hold.Issue, "generation", hold.Generation,
 			"task", hold.Task, "hold_reason", hold.HoldReason, "conversion", hold.ConversionID, "by", fact.DispatchUser(), "event", event)
+	}
+	for _, hold := range standing {
+		q.work.log.Info("task queue: a person's todo leaves a person hold of the issue standing: the hold was captured when the store had taken the todo's revision or a later one, so only a later todo releases it",
+			"issue", hold.Issue, "generation", hold.Generation, "task", hold.Task, "hold", hold.ID, "hold_reason", hold.HoldReason,
+			"conversion", hold.ConversionID, "captured_seq", hold.CapturedSeq, "todo_seq", fact.Seq, "by", fact.DispatchUser(), "event", event)
 	}
 	for _, key := range changed {
 		for _, source := range stoppedSources[key] {
