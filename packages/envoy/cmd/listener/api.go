@@ -911,9 +911,10 @@ func daemonStopsWithin(r *http.Request, entry session.SessionEntry) bool {
 }
 
 // sameStopScope answers whether two revisions of a registration have the scope a daemon's clean stop
-// judges: the same projects, the same broker-token mark, and the scope recorded in both or in neither.
+// judges: the same projects, the same broker-token mark, and the credential recorded in both or in
+// neither (SessionEntry.CredentialRecorded).
 func sameStopScope(a, b session.SessionEntry) bool {
-	return a.BrokerToken == b.BrokerToken && entryScope(a).same(entryScope(b))
+	return a.BrokerToken == b.BrokerToken && a.CredentialRecorded() == b.CredentialRecorded() && slices.Equal(a.Projects, b.Projects)
 }
 
 func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
@@ -973,23 +974,32 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		copyScope := func(ctx context.Context, stopping session.Stopping) error {
 			err := d.known.RecordStopScopeWithin(ctx, sessionID, stopping, sentSeries(d.checkCounters.RecordWrites, "term", "clean_stop"))
-			if err != nil && !errors.Is(err, session.ErrStopRevisionMoved) {
+			if err != nil && !errors.Is(err, session.ErrStopRevisionMoved) && !errors.Is(err, session.ErrStopNotAdmitted) {
 				logger.Warn("listener could not copy a stopping session's scope onto its known-session record; the stop is answered as failed and deletes nothing",
 					slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			}
 			return err
 		}
-		var admits func(session.SessionEntry) bool
+		var outcome session.DeleteOutcome
+		var err error
 		if daemonStop {
-			// first passed daemonStopsWithin, so a revision of its scope passes it too.
-			admits = func(entry session.SessionEntry) bool { return sameStopScope(first, entry) }
+			// Each revision the stop reads must pass daemonStopsWithin and keep the scope of the
+			// revision the stop was first allowed for.
+			admits := func(entry session.SessionEntry) bool {
+				return daemonStopsWithin(r, entry) && sameStopScope(first, entry)
+			}
+			outcome, err = d.sessions.StopWithinAdmitted(ctx, sessionID, conditions, admits, copyScope)
+		} else {
+			outcome, err = d.sessions.StopWithin(ctx, sessionID, conditions, copyScope)
 		}
-		outcome, err := d.sessions.StopWithinAdmitted(ctx, sessionID, conditions, admits, copyScope)
-		if errors.Is(err, session.ErrStopNotAdmitted) {
+		switch {
+		case errors.Is(err, session.ErrStopNotAdmitted):
 			writeJSONError(w, http.StatusForbidden, sessionNotBound(r, logger, sessionID), "session_id")
 			return
-		}
-		if err != nil {
+		case errors.Is(err, session.ErrStopContended):
+			writeJSONError(w, http.StatusConflict, "the registration changed under each delete the stop tried; nothing was deleted", "session_id")
+			return
+		case err != nil:
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return
 		}

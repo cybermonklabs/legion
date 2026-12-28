@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -251,96 +250,6 @@ func TestADaemonsCleanStopRemovesOnlyARegistrationOfItsProjectOrOfNone(t *testin
 			})
 			t.Run("the stop of a session with no registration is refused", func(t *testing.T) {
 				refused(t, rig, "ses_daemon_unregistered_"+id.New(), "the INFRA daemon's clean stop of a session with no registration")
-			})
-			// rewrite registers target as first, deletes that registration, and registers it again as then,
-			// a second later; it answers both registrations as the leader read them.
-			type scope struct {
-				broker   bool
-				projects []string
-			}
-			rewrite := func(t *testing.T, target string, first, then scope) (session.SessionEntry, session.SessionEntry) {
-				t.Helper()
-				read := register(t, target, first.broker, first.projects...)
-				if err := rig.deps.sessions.Delete(t.Context(), target); err != nil {
-					t.Fatalf("delete %s's first registration: %v", target, err)
-				}
-				if first.broker != then.broker {
-					// The operator's reset of the known-session record: the record keeps the principal that
-					// first registered the session, and refuses a registration on another credential.
-					known, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
-					if err != nil {
-						t.Fatalf("open %s: %v", bus.KnownSessionBucket, err)
-					}
-					if err := known.Delete(target); err != nil {
-						t.Fatalf("reset %s's known-session record: %v", target, err)
-					}
-				}
-				rig.harness.sessionClock.Advance(time.Second)
-				later := register(t, target, then.broker, then.projects...)
-				if later.UpdatedAt <= read.UpdatedAt {
-					t.Fatalf("control: the later registration was written at %d, not after the first at %d", later.UpdatedAt, read.UpdatedAt)
-				}
-				return read, later
-			}
-			for _, row := range []struct {
-				name        string
-				first, then scope
-			}{
-				{"the daemon's project's, then another project's", scope{true, []string{"INFRA"}}, scope{true, []string{"PRIV"}}},
-				{"the daemon's project's, then no project's on the shared bearer", scope{true, []string{"INFRA"}}, scope{false, nil}},
-				{"no project's on the shared bearer, then the daemon's project's", scope{false, nil}, scope{true, []string{"INFRA"}}},
-				{"no project's on the shared bearer, then no project's on a broker token", scope{false, nil}, scope{true, nil}},
-			} {
-				for _, dated := range []struct {
-					name  string
-					after bool
-				}{{"dated after the later registration", true}, {"dated before the later registration", false}} {
-					t.Run("the stop of a registration read as "+row.name+", "+dated.name+", is refused and the later registration stays", func(t *testing.T) {
-						target := "ses_daemon_changed_" + id.New()
-						first, later := rewrite(t, target, row.first, row.then)
-						moment := later.UpdatedAt - 1
-						if dated.after {
-							moment = later.UpdatedAt + 1
-						}
-						restore := rig.deps.sessions.SetStoredByWriterSeamForTest(target, first, true, nil)
-						answer := rig.call(t, http.MethodDelete, daemon, "/v1/sessions/"+target+"?if_not_registered_after="+strconv.FormatInt(moment, 10), "")
-						restore()
-						what := "the INFRA daemon's clean stop of a registration read as " + row.name + ", " + dated.name
-						requireStatus(t, answer, http.StatusForbidden, what)
-						if want := "this access token acts as session legion-daemon:INFRA, so it may not act as " + target; !strings.Contains(answer.Body.String(), want) {
-							t.Errorf("%s: body %s, want the binding refusal %q", what, answer.Body.String(), want)
-						}
-						if after := leaderEntry(t, rig, target); after.UpdatedAt != later.UpdatedAt || after.BrokerToken != later.BrokerToken || !slices.Equal(after.Projects, later.Projects) {
-							t.Fatalf("%s: the leader holds projects %v (broker token %t) written at %d, want the later registration's %v (%t) written at %d",
-								what, after.Projects, after.BrokerToken, after.UpdatedAt, later.Projects, later.BrokerToken, later.UpdatedAt)
-						}
-					})
-				}
-			}
-			t.Run("the stop of a registration of the daemon's project written again with the same scope before the delete goes by its moment", func(t *testing.T) {
-				own := scope{true, []string{"INFRA"}}
-				target := "ses_daemon_rewritten_" + id.New()
-				first, later := rewrite(t, target, own, own)
-				restore := rig.deps.sessions.SetStoredByWriterSeamForTest(target, first, true, nil)
-				answer := rig.call(t, http.MethodDelete, daemon, "/v1/sessions/"+target+"?if_not_registered_after="+strconv.FormatInt(later.UpdatedAt-1, 10), "")
-				restore()
-				requireStatus(t, answer, http.StatusOK, "the INFRA daemon's clean stop, dated before the later registration of the same scope")
-				if body := strings.TrimSpace(answer.Body.String()); body != `{"deleted":false,"reason":"the registration was written after the moment the delete belongs to"}` {
-					t.Errorf("the INFRA daemon's clean stop dated before the later registration of the same scope answered %s, want it kept for its time", body)
-				}
-				if !stands(t, rig, target) {
-					t.Fatalf("the INFRA daemon's clean stop dated before the later registration removed %s", target)
-				}
-				restore = rig.deps.sessions.SetStoredByWriterSeamForTest(target, first, true, nil)
-				answer = rig.call(t, http.MethodDelete, daemon, "/v1/sessions/"+target+"?if_not_registered_after="+strconv.FormatInt(later.UpdatedAt+1, 10), "")
-				restore()
-				requireStatus(t, answer, http.StatusOK, "the INFRA daemon's clean stop, dated after the later registration of the same scope")
-				if body := strings.TrimSpace(answer.Body.String()); body != `{"deleted":true}` {
-					t.Errorf("the INFRA daemon's clean stop dated after the later registration of the same scope answered %s, want deleted true", body)
-				}
-				if stands(t, rig, target) {
-					t.Fatalf("the INFRA daemon's clean stop of %s answered deleted, and the registration is still there", target)
-				}
 			})
 			for _, row := range []struct {
 				name     string

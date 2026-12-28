@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -78,7 +79,7 @@ func (c DeleteConditions) keeps(stored SessionEntry) DeleteOutcome {
 }
 
 func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, conditions DeleteConditions) (DeleteOutcome, error) {
-	return r.deleteIf(ctx, sessionID, conditions, false, nil, nil)
+	return r.deleteIf(ctx, sessionID, conditions, false, nil)
 }
 
 type Stopping struct {
@@ -94,21 +95,10 @@ func (s Stopping) Stands(ctx context.Context) (bool, error) {
 var ErrStopRevisionMoved = errors.New("session: the live revision the stop read is no longer the one the bucket holds")
 
 func (r *SessionRegistry) StopWithin(ctx context.Context, sessionID string, conditions DeleteConditions, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
-	return r.deleteIf(ctx, sessionID, conditions, true, nil, beforeDelete)
+	return r.deleteIf(ctx, sessionID, conditions, true, beforeDelete)
 }
 
-// ErrStopNotAdmitted is StopWithinAdmitted's answer for a revision its stopper may not remove.
-var ErrStopNotAdmitted = errors.New("session: the stopper may not remove the registration the stop read")
-
-// StopWithinAdmitted is StopWithin for a stopper that may remove only some registrations. admits
-// judges each revision the stop reads, before the conditions and beforeDelete do; a revision it
-// does not admit ends the stop with ErrStopNotAdmitted, deleting nothing, whatever the conditions
-// would answer. The delete is fenced on the revision admits judged.
-func (r *SessionRegistry) StopWithinAdmitted(ctx context.Context, sessionID string, conditions DeleteConditions, admits func(SessionEntry) bool, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
-	return r.deleteIf(ctx, sessionID, conditions, true, admits, beforeDelete)
-}
-
-func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, conditions DeleteConditions, fromLeader bool, admits func(SessionEntry) bool, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
+func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, conditions DeleteConditions, fromLeader bool, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
 	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
 	fence := r.cache.FenceFor(epoch, sessionID)
@@ -144,9 +134,6 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 				slog.Uint64("revision", revision),
 				slog.String("error", err.Error()),
 			)
-		}
-		if admits != nil && !admits(stored) {
-			return EntryUnanswered, ErrStopNotAdmitted
 		}
 		if kept := conditions.keeps(stored); kept != EntryDeleted {
 			if !fromLeader {
@@ -199,6 +186,110 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 			return EntryUnanswered, err
 		}
 	}
+}
+
+// ErrStopNotAdmitted is StopWithinAdmitted's answer when a revision it read is one its stopper may
+// not remove.
+var ErrStopNotAdmitted = errors.New("session: the stopper may not remove the registration the stop read")
+
+// ErrStopContended is StopWithinAdmitted's answer when the registration moved under each of its
+// tries: it deleted nothing.
+var ErrStopContended = errors.New("session: the registration changed under each try of the stop, which deleted nothing")
+
+// admittedStopTries bounds the revisions StopWithinAdmitted reads and tries to delete.
+const admittedStopTries = 3
+
+// StopWithinAdmitted is StopWithin for a stopper that may remove only some registrations: it
+// deletes only a revision it read and admits judged. Each try reads the registration's newest
+// revision at the leader, judges it with admits before the conditions and beforeDelete see it, and
+// deletes with that revision as the delete's precondition. Stopping.Stands judges the revision it
+// finds as well when that is another one. A delete that loses to a write, or a Stopping that no
+// longer stands, starts the next try, which reads and judges again. The first revision admits
+// refuses ends the stop with ErrStopNotAdmitted, deleting nothing, whatever the conditions would
+// answer; a registration that moves under each of admittedStopTries tries ends it with
+// ErrStopContended, deleting nothing. A key the leader holds no registration under is
+// EntryDeleted.
+func (r *SessionRegistry) StopWithinAdmitted(ctx context.Context, sessionID string, conditions DeleteConditions, admits func(SessionEntry) bool, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
+	r.mu.Lock()
+	kv, epoch := r.watcher.Handle()
+	fence := r.cache.FenceFor(epoch, sessionID)
+	r.beginOwnDeleteLocked(sessionID)
+	r.mu.Unlock()
+	defer r.endOwnDelete(sessionID)
+	read := func(ctx context.Context) (nats.KeyValueEntry, error) {
+		entry, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, sessionID) })
+		if !answered {
+			return nil, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+		}
+		return entry, err
+	}
+	judge := func(entry nats.KeyValueEntry) (SessionEntry, bool, error) {
+		stored, err := DecodeEntry(sessionID, entry.Value())
+		if err != nil {
+			stored = SessionEntry{}
+			r.logger().Warn("session registry judging a malformed value under an admitted stop",
+				slog.String("key", entry.Key()),
+				slog.Uint64("revision", entry.Revision()),
+				slog.String("error", err.Error()),
+			)
+		}
+		if !admits(stored) {
+			return SessionEntry{}, false, ErrStopNotAdmitted
+		}
+		return stored, err == nil, nil
+	}
+	for range admittedStopTries {
+		entry, err := read(ctx)
+		switch {
+		case errors.Is(err, nats.ErrKeyNotFound):
+			return EntryDeleted, nil
+		case err != nil:
+			return EntryUnanswered, err
+		}
+		revision := entry.Revision()
+		stored, record, err := judge(entry)
+		if err != nil {
+			return EntryUnanswered, err
+		}
+		if kept := conditions.keeps(stored); kept != EntryDeleted {
+			return kept, nil
+		}
+		if beforeDelete != nil {
+			stands := func(ctx context.Context) (bool, error) {
+				held, err := read(ctx)
+				switch {
+				case errors.Is(err, nats.ErrKeyNotFound):
+					return false, nil
+				case err != nil:
+					return false, err
+				case held.Revision() == revision:
+					return true, nil
+				}
+				_, _, err = judge(held)
+				return false, err
+			}
+			err := beforeDelete(ctx, Stopping{Entry: stored, Record: record, stands: stands})
+			switch {
+			case errors.Is(err, ErrStopRevisionMoved):
+				continue
+			case err != nil:
+				return EntryUnanswered, err
+			}
+		}
+		_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
+			return struct{}{}, kv.DeleteWithin(ctx, sessionID, jetstream.LastRevision(revision))
+		})
+		switch {
+		case !answered:
+			return EntryUnanswered, fmt.Errorf("delete session %s from the bucket at revision %d: %w", sessionID, revision, err)
+		case err == nil:
+			r.reconcileDeleted(ctx, kv, epoch, sessionID, max(fence, revision))
+			return EntryDeleted, nil
+		case !bus.IsCASConflict(err):
+			return EntryUnanswered, err
+		}
+	}
+	return EntryUnanswered, ErrStopContended
 }
 
 func (r *SessionRegistry) readForStop(ctx context.Context, kv bus.KeyValue, sessionID string, fromLeader bool) (nats.KeyValueEntry, error) {

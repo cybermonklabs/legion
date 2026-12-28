@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -52,6 +53,7 @@ type privateRigOptions struct {
 	noBucket bool
 	nakDelay time.Duration
 	url      string
+	sessions []session.SessionRegistryOption
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -77,10 +79,13 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 		}
 	}
 	var rig *edgeRig
-	if options.url == "" {
+	switch {
+	case options.url != "":
+		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil, options.sessions...), configure)
+	case len(options.sessions) > 0:
+		rig = newEdgeRigServingOn(t, nil, newRelayRigUnowned(t, relayPauseFirst, relayPauseMax, options.sessions...), configure)
+	default:
 		rig = newEdgeRigServing(t, nil, configure)
-	} else {
-		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
 	}
 	conn = rig.harness.client.Connection
 	onStillClock(rig.deps, rig.harness.sessionClock)

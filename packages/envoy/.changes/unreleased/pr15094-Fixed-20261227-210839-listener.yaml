@@ -12,8 +12,10 @@ body: |-
   A Legion daemon's clean stop of another session (`DELETE /v1/sessions/<session>` naming
   `if_not_registered_after`) removes only a registration whose projects are exactly the daemon's
   one project, or one made without a broker token and recorded as naming no project, and only
-  while the registration keeps the scope the stop first read. Every other stop gets `403`, as a
-  token gets for acting as another session.
+  while each revision the stop reads keeps the scope the stop first read, the credential's
+  recorded mark included. The stop deletes only a revision it read and judged. Every other stop
+  gets `403`, as a token gets for acting as another session. A stop whose delete loses to a
+  write at each of its three tries gets `409` and deletes nothing.
 time: 2026-12-27T21:08:39Z
 custom:
     Issue: pr15094
