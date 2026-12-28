@@ -13,7 +13,17 @@ import (
 
 var (
 	primaryRefusalPrefixes = [...]string{"API rate limit exceeded", "API rate limit already exceeded"}
-	permissionMessages     = [...]string{"Resource not accessible by integration", "Must have admin rights"}
+	// permissionMessages are the messages of GitHub's 403s that refuse access, not a rate:
+	// a token without the permission (docs.github.com/rest/using-the-rest-api/troubleshooting-the-rest-api#resource-not-accessible),
+	// an organization's SAML enforcement, an organization's IP allow list and a suspended installation.
+	permissionMessages = [...]string{
+		"Resource not accessible by integration",
+		"Resource not accessible by personal access token",
+		"Must have admin rights",
+		"Resource protected by organization SAML enforcement",
+		"Although you appear to have the correct authorization credentials",
+		"This installation has been suspended",
+	}
 )
 
 type ruleBody struct {
@@ -202,8 +212,9 @@ type AnswerReading struct {
 
 // ReadAnswer reads GitHub's answer to one call by the refusal rule as its body passes, unchanged,
 // to whoever reads the body it returns. The rule: a 429 is always a refusal; a 403 is one unless
-// its body's message is a documented non-rate message ("Resource not accessible by integration",
-// "Must have admin rights"), whatever its headers say; a GraphQL query's 200 (graphQL) is one when
+// its body's message is one of GitHub's non-rate messages (permissionMessages: a missing
+// permission, SAML enforcement, an IP allow list, a suspended installation), whatever its headers
+// say; a GraphQL query's 200 (graphQL) is one when
 // the errors of its body name a rate limit, by type RATE_LIMITED or by a documented rate message.
 // A refusal's kind is primary for X-RateLimit-Remaining 0, else secondary for any Retry-After, else
 // the limit its body's documented rate message names ("API rate limit exceeded" or "API rate limit
