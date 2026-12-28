@@ -109,6 +109,7 @@ type CheckRunRef struct {
 	AppID      uint64 `json:"app_id,omitempty"`
 }
 
+// checkAppID gives the GitHub App id of a check, and zero where it names none.
 func checkAppID(check Check) uint64 {
 	if !contracts.IsGithubAppID(check.AppID) {
 		return 0
