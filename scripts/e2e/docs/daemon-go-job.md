@@ -99,7 +99,7 @@ To run a whole package, use a quoted step such as `--step 'packages/envoy:./inte
 This form names one package, not a package pattern.
 The Job reads the inventory of tests, fuzz seeds and examples that `go test -list` reports on the tested checkout.
 It does not run benchmarks.
-It uses the default Go build or the race build with `--race`; tests that need a target-specific build tag are not in that inventory.
+It uses the default Go build or the race build with `--race`, and in a step of the Envoy module (`github.com/sjawhar/envoy`) also `-tags testhooks`, the tag every test of that module builds with; tests that need another build tag are not in that inventory.
 It records those names in `run.json` even if one does not produce a result.
 The directory is relative to the repository root; optional `.` and empty path components do not change which module a step selects.
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
@@ -200,6 +200,7 @@ The run's own inputs (its pack, tools, configuration and patch) and its outputs 
 The runner enables cgo for Go tests.
 When NATS is enabled, the runner passes `-p 1` to each Go test step because packages share one server.
 The NATS server is the nats-server that the commit's `packages/envoy/go.mod` names: the module and version its `replace` gives where it has one, or else the version its `require` gives.
+Where `packages/envoy/go.mod` has that `replace`, it names the nats-server fork whose release the nats-hub image (`//bazel/images/nats-hub`) runs.
 A commit without it gets the release its `require` names, or v2.15.4, the daemon's NATS test release, where that release is older, as semantic versioning orders them (v2.9.29 and v2.15.4-RC.1 come before v2.15.4), or where its `go.mod` requires no nats-server: an older `require` can be below the oldest server the daemon's NATS test pool accepts, and with no `require` the build would take whatever release the module proxy calls newest.
 `lib/daemon-go-job-run.sh`'s `daemon_go_nats_build` builds the server with `go build -modfile` on a copy of that `go.mod` and its `go.sum`, under `CGO_ENABLED=0`, `GOWORK=off` and `GOFLAGS=-mod=mod`; it raises or adds the `require` in the copy with `go mod edit`, the build may add sums the commit's `go.sum` lacks, and the checkout's files do not change.
 The client runs it before it uploads the run's inputs, where the bucket holds no copy of that build, and a node that is not x86_64 runs it before the first step.
