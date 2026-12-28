@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/dispatch/delivery/stored_attribution.go b/packages/envoy/internal/dispatch/delivery/stored_attribution.go
+--- a/packages/envoy/internal/dispatch/delivery/stored_attribution.go
++++ b/packages/envoy/internal/dispatch/delivery/stored_attribution.go
+@@ -47,6 +47,7 @@
+ 		return 0, 0, false, err
+ 	}
+ 	judged := movesTogether(found)
++	judged = found
+ 	if err := lockStoredPullRequests(ctx, tx, judged); err != nil {
+ 		return 0, 0, false, err
+ 	}

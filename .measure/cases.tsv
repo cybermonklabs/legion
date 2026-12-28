@@ -1,0 +1,5 @@
+compile	compile.sh	-
+part-5a-cases3/routes	part-5a-cases3-routes.tsv	-
+part-5a-cases3/delivery	part-5a-cases3-delivery.sh	-
+part-5a-cases3/control-no-head-rule	part-5a-cases3-guard.tsv	part-5a-cases3-control-no-head-rule.diff
+part-5a-cases3/control-one-pass	part-5a-cases3-pass.tsv	part-5a-cases3-control-one-pass-transaction.diff
