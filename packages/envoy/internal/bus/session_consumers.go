@@ -1398,7 +1398,7 @@ func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string
 	if err != nil {
 		return 0, fmt.Errorf("bus: read the read floor for session %s's first own message: %w", sessionID, err)
 	}
-	subjects := SessionOwnSubjects(sessionID)
+	subjects := contracts.TopicForms(contracts.LegacyAgentSubject(sessionID))
 	found, err := FirstStoredOf(subjects, math.MaxUint64, func(subject string) (StoredMessage, error) {
 		return s.client.NextStoredMessageAbove(ctx, floor, subject, floor.Seq)
 	})
