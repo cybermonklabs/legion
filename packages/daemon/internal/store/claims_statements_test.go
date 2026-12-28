@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -36,8 +37,8 @@ insert into claims (token, project, tree, issue, role, generation, session, sess
 	('legion-legion-legion-47-implementer', 'legion', 'LEGION-9', 'LEGION-47', 'implementer', 1, 'ses-47a', '', 'failed', 0, 0, 0, 0);
 with paused as (insert into project_pauses (project, began_at, by_kind, reason, holds_controller)
 	values ('LEGION', now(), 'operator', 'the plan rows', true) returning id, project, began_at)
-insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as)
-	select paused.id, paused.project, c.token, c.issue, c.role, paused.began_at, paused.began_at, 'stopped'
+insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as, launch_owed)
+	select paused.id, paused.project, c.token, c.issue, c.role, paused.began_at, paused.began_at, 'stopped', true
 	from paused join claims c on c.issue = 'LEGION-45' and c.project = lower(paused.project);
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, confirmed_at) values
 	('legion-legion-legion-7-implementer', 'delivery-kept', 'the task', now(), now());
@@ -65,6 +66,40 @@ analyze issues;
 analyze issue_plans;
 analyze plan_tasks;
 analyze retained_task_roles`
+
+const holdEffectSeed = `insert into effect_reconciliations (conversion_id, operation, project, issue, claim_token, incarnation, reason)
+	select conversion_id, 'supervise_start', 'legion', 'LEGION-42', 'legion-legion-legion-42-architect', 'inc-1', 'the plan rows'
+	from upgrade_cutover where state <> 'reversed';
+insert into claim_holds (conversion_id, token, class, project, tree, issue, role, tree_epoch, claim_generation, session, held_at,
+		consumed_at, consumed_by, consumed_by_session, consumption_id)
+	select conversion_id, 'legion-legion-legion-43-architect', 'operator', 'legion', 'LEGION-43', 'LEGION-43', 'architect', 0, 0,
+		'ses-shared', now(), now(), 'operator', '', 'plan-consumption'
+	from upgrade_cutover where state <> 'reversed';
+analyze effect_reconciliations;
+analyze claim_holds`
+
+const taskCustodySeed = `update claims set locator = '{"incarnation": "inc-6"}', process_ended_at = timestamptz '2026-12-05T00:00:00Z',
+	process_ended_incarnation = 'inc-6' where token = 'legion-legion-legion-6-implementer';
+insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at) values
+	('legion-legion-legion-6-implementer', 'relaunch:plan', 'the task', now());
+insert into task_issue_custody (issue, team_run)
+	select 'LEGION-' || n, format('aaaaaaaa-0000-4000-8000-%s', lpad(n::text, 12, '0'))::uuid
+	from unnest(array[2, 3, 4, 6, 42, 44, 46, 47]) as n;
+insert into task_agent_launches (issue, task_key, attempt, launch, binding_id, claim_token, session, team_run, process_locator, ended_at)
+	select 'LEGION-' || n, 'a', format('bbbbbbbb-0000-4000-8000-%s', lpad(n::text, 12, '0'))::uuid, launch,
+		format('%s-0000-4000-8000-%s', lpad(launch::text, 8, '0'), lpad(n::text, 12, '0'))::uuid,
+		format('legion-legion-legion-%s-%s', n, role), session, format('aaaaaaaa-0000-4000-8000-%s', lpad(n::text, 12, '0'))::uuid,
+		locator, ended_at
+	from (values (2, 'implementer', '', 1, null::jsonb, timestamptz '2026-12-05T00:00:00Z'), (3, 'implementer', '', 1, null, null),
+		(4, 'implementer', '', 1, null, null), (6, 'implementer', '', 1, '{"incarnation": "inc-6"}', timestamptz '2026-12-05T00:00:00Z'),
+		(6, 'implementer', '', 2, null, null), (42, 'architect', 'ses-shared', 1, null, null), (46, 'implementer', '', 1, null, null))
+		as launches (n, role, session, launch, locator, ended_at);
+insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+	values ('LEGION-47', 'LEGION', 'eeeeeeee-0000-4000-8000-000000000047', 1, '[]', '{}');
+insert into task_workflow_continuations (issue, run, legacy, request)
+	values ('LEGION-47', 'bbbbbbbb-0000-4000-8000-000000000047', '{}', '{"attempt": {"task": "a"}}');
+analyze task_issue_custody;
+analyze task_agent_launches`
 
 const (
 	planLive       = pgplan.FixtureLive + 3
@@ -209,6 +244,15 @@ func byProject(rows int64) pgplan.Bound {
 	return scans(pgplan.Scan{Index: "claims_project", Key: []string{"project"}, Rows: rows})
 }
 
+func plannedLaunch(issue int, role string, launch uint64) SavedTaskLaunch {
+	id := func(kind string) string { return fmt.Sprintf("%s-0000-4000-8000-%012d", kind, issue) }
+	return SavedTaskLaunch{
+		TaskLaunch:      claim.TaskLaunch{Issue: fmt.Sprintf("LEGION-%d", issue), Task: "a", Attempt: id("bbbbbbbb"), Launch: launch},
+		TaskLaunchProof: claim.TaskLaunchProof{TeamRun: id("aaaaaaaa"), BindingID: id(fmt.Sprintf("%08d", launch))},
+		Claim:           claim.Token(fmt.Sprintf("legion-legion-legion-%d-%s", issue, role)),
+	}
+}
+
 func runPlanRows(t *testing.T, f *planFixture, rows []planRow) []string {
 	t.Helper()
 	var keys []string
@@ -297,13 +341,13 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	var keys []string
 	t.Run("the fixture", func(t *testing.T) {
-		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed), fixtureRows(t))...)
+		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed, holdEffectSeed), fixtureRows(t))...)
 	})
 	t.Run("the project fixture", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ProjectFixture), projectRows())...)
 	})
 	t.Run("the writes", func(t *testing.T) {
-		keys = append(keys, runPlanRows(t, newWriteFixture(t, pgplan.ClaimsFixture, planSeed), writeRows())...)
+		keys = append(keys, runPlanRows(t, newWriteFixture(t, pgplan.ClaimsFixture, planSeed, taskCustodySeed), writeRows())...)
 	})
 	t.Run("the launches", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed, launchSeed), launchReplayRows())...)
@@ -554,6 +598,28 @@ func fixtureRows(t *testing.T) []planRow {
 			_, err := f.st.ProjectReleaseStopSet(ctx, "legion")
 			return err
 		}),
+		one("internal/store pauseLaunchesTx 1", byAgentTokens(2), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			var pause int64
+			if err := tx.QueryRow(ctx, `select id from project_pauses where project = 'LEGION'`).Scan(&pause); err != nil {
+				return err
+			}
+			owed, err := pauseLaunchesTx(ctx, tx, pause)
+			if err == nil && len(owed) != 2 {
+				err = fmt.Errorf("pause %d owes %d launches, want the two stops of LEGION-45", pause, len(owed))
+			}
+			return err
+		})),
+		one("internal/store OwedHoldLaunches 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			owed, err := OwedHoldLaunches(ctx, f.st.pool, func(string, string) bool { return true })
+			if err == nil && len(owed) != 1 {
+				err = fmt.Errorf("the consumed holds owe %d launches, want the one of legion-legion-legion-43-architect", len(owed))
+			}
+			return err
+		}),
+		one("internal/store Store.PendingProcessEffectOf 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			_, _, err := f.st.PendingProcessEffectOf(ctx, "legion-legion-legion-42-architect", "inc-held")
+			return err
+		}),
 	}
 }
 
@@ -699,6 +765,49 @@ func writeRows() []planRow {
 		},
 		one("internal/store upsertClaim 1", pgplan.Bound{Allowance: 1}, upsert(existing)),
 		one("internal/store upsertClaim 1", pgplan.Bound{}, upsert(fresh)),
+		one("internal/store TaskWaitReleaseAllowed 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := TaskWaitReleaseAllowed(ctx, tx, "LEGION-42", nil)
+				return err
+			})
+		}),
+		one("internal/store TaskDeliveryHeld 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			l := plannedLaunch(42, "architect", 1)
+			_, err := TaskDeliveryHeld(ctx, f.st.pool, l.TaskLaunch, l.TaskLaunchProof, l.Claim, 0, "ses-shared")
+			return err
+		}),
+		one("internal/store CompleteTaskWorkflowImport 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			l := plannedLaunch(44, "implementer", 1)
+			return CompleteTaskWorkflowImport(ctx, f.st.pool, l.Issue, "eeeeeeee-0000-4000-8000-000000000044", []byte(`{}`),
+				[]ImportedTaskProcess{{TaskLaunch: l.TaskLaunch, TaskLaunchProof: l.TaskLaunchProof, Claim: string(l.Claim),
+					Session: "ses-44a", Generation: 1}})
+		}),
+		one("internal/store CompleteTaskContinuation 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			l := plannedLaunch(47, "implementer", 1)
+			stage := TaskWorkflowImportStage{ID: "eeeeeeee-0000-4000-8000-000000000047", PendingRun: l.Attempt,
+				PendingRequest: []byte(`{"attempt": {"task": "a"}}`)}
+			return CompleteTaskContinuation(ctx, f.st.pool, l.Issue, stage, &ImportedTaskProcess{TaskLaunch: l.TaskLaunch,
+				TaskLaunchProof: l.TaskLaunchProof, Claim: string(l.Claim), Session: "ses-47a", Generation: 1}, []byte(`{"accepted": true}`))
+		}),
+		one("internal/store Store.ClearUnstartedTaskProcess 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			return f.st.ClearUnstartedTaskProcess(ctx, plannedLaunch(3, "implementer", 1).Claim, 0)
+		}),
+		one("internal/store Store.RecordTaskCheckoutMismatch 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			return f.st.RecordTaskCheckoutMismatch(ctx, plannedLaunch(4, "implementer", 1), 0)
+		}),
+		{
+			keys:   []string{"internal/store Store.bindTaskProcess 1", "internal/store Store.bindTaskProcess 2"},
+			bounds: []planBound{{Bound: byToken()}, {Bound: byToken()}},
+			call: func(ctx context.Context, f *planFixture) error {
+				return f.st.BindTaskProcess(ctx, plannedLaunch(46, "implementer", 1), 1)
+			},
+		},
+		one("internal/store Store.MarkTaskRecoveryNotice 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			return f.st.MarkTaskRecoveryNotice(ctx, plannedLaunch(6, "implementer", 2), "relaunch:plan")
+		}),
+		one("internal/store Store.RecordTaskProcessExit 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			return f.st.RecordTaskProcessExit(ctx, plannedLaunch(2, "implementer", 1))
+		}),
 	}
 }
 
