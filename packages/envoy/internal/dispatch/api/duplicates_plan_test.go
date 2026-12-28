@@ -46,7 +46,7 @@ func seedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 		{"the issues", `insert into issues (key, project_key, number, title, status, created_by, rank)
 			select p.key || '-' || n, p.key, n, 'Survey ' || n || ' of ' || ` + word("n % 60") + ` || ' and ' || ` + word("(n / 60) % 60") + `,
 			       'todo', '{"kind":"user","id":"alice"}', 'G' || lpad(n::text, 6, '0')
-			  from (select key, case key when 'GATE' then 3000 when 'OTH1' then 250 else 10 end as size
+			  from (select key, case key when 'GATE' then 3000 when 'OTH1' then 30 else 10 end as size
 			          from projects where key = 'GATE' or key like 'OTH%') p
 			 cross join lateral generate_series(1, p.size) n`},
 		{"their specs", `insert into artifacts (project_key, issue_key, slug, name, kind, is_primary, created_by)
