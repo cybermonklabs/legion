@@ -1,14 +1,17 @@
 import { describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runListing, runWithPrivateStack } from "./cross-build-driver";
 
 const protocol = fileURLToPath(new URL("./cross-build-channel.ts", import.meta.url));
 const driver = fileURLToPath(new URL("./cross-build-driver.ts", import.meta.url));
+const makeDirectory = temporaryDirectories("cross-build-driver");
 
 test.each([
   ["an earlier executable", { DISPATCH_E2E_BINARY_B: "/another/dispatch" }],
@@ -243,4 +246,50 @@ test("a listing sees the driver's environment as it is when the listing starts",
   } finally {
     restore();
   }
+}, 30_000);
+
+test.if(process.platform === "linux")(
+  "the driver exits 164 when signal 36 ends Playwright --list",
+  async () => {
+    const bin = makeDirectory();
+    writeFileSync(
+      join(bin, "node"),
+      '#!/bin/sh\n[ "$*" = "node_modules/@playwright/test/cli.js test --list" ] || exit 97\nkill -36 $$\n',
+      { mode: 0o755 }
+    );
+    const child = Bun.spawn([process.execPath, driver, "--list"], {
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+        DISPATCH_E2E_SUPERVISED_STACK: "web",
+        DISPATCH_E2E_PROCESSES: "2",
+        DISPATCH_E2E_PG_CONNECTIONS: "12",
+        DISPATCH_E2E_WEB_DIST_B: "/earlier/web",
+      },
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect(status, stderr).toBe(164);
+  },
+  30_000
+);
+
+test("a missing browser command fails before the private stack starts", async () => {
+  let started = false;
+  const call = runWithPrivateStack(
+    [join(makeDirectory(), "missing-playwright")],
+    async () => {
+      started = true;
+      return { index: 0, env: {} };
+    },
+    async () => undefined
+  );
+  expect(
+    await call.then(
+      () => "resolved",
+      (error: unknown) => error
+    )
+  ).toMatchObject({ code: "ENOENT" });
+  expect(started).toBe(false);
 }, 30_000);

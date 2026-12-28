@@ -93,17 +93,24 @@ async function docker(
   const run = Bun.spawn(["docker", ...args], {
     stdout: "pipe",
     stderr: "pipe",
-    timeout: Math.max(1, Math.ceil(deadline - performance.now())),
-    killSignal: "SIGKILL",
   });
+  let timedOut = false;
+  const timer = setTimeout(
+    () => {
+      if (run.exitCode !== null || run.signalCode !== null) return;
+      timedOut = true;
+      run.kill("SIGKILL");
+    },
+    Math.max(1, Math.ceil(deadline - performance.now()))
+  );
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(run.stdout).text(),
     new Response(run.stderr).text(),
-    run.exited,
+    run.exited.finally(() => clearTimeout(timer)),
   ]);
   if (run.signalCode !== null) {
     throw new Error(
-      run.signalCode === "SIGKILL" && performance.now() >= deadline
+      timedOut
         ? `docker ${args.join(" ")} had not returned when ${whose} time ran out`
         : `docker ${args.join(" ")} was killed by signal ${run.signalCode}: ${stderr.trim()}`
     );

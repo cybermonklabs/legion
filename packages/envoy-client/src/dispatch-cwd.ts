@@ -18,67 +18,86 @@ function abortError(signal: AbortSignal): Error {
 }
 
 export const defaultExec: ExecFn = async (file, args, { cwd, signal }) => {
-  if (signal.aborted) throw abortError(signal);
-  const child = Bun.spawn([file, ...args], {
-    cwd,
-    env: { ...process.env },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const cmd = [file, ...args].join(" ");
+  if (signal.aborted) throw Object.assign(abortError(signal), { cmd, stdout: "", stderr: "" });
+  let child: Bun.Subprocess<"ignore", "pipe", "pipe">;
+  try {
+    child = Bun.spawn([file, ...args], {
+      cwd,
+      env: { ...process.env },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  } catch (error) {
+    throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
+      cmd,
+      stdout: "",
+      stderr: "",
+      path: file,
+      syscall: `spawn ${file}`,
+      spawnargs: args,
+    });
+  }
   const out = child.stdout.getReader();
   const err = child.stderr.getReader();
+  const kept = { stdout: [] as Uint8Array[], stderr: [] as Uint8Array[] };
+  const text = (stream: keyof typeof kept) => Buffer.concat(kept[stream]).toString("utf8");
   const answer = Promise.withResolvers<{ readonly stdout: string }>();
-  const stop = (why: Error) => {
+  let done = false;
+  const fail = (error: unknown) => {
+    if (done) return;
+    done = true;
+    answer.reject(
+      error instanceof Error
+        ? Object.assign(error, { cmd, stdout: text("stdout"), stderr: text("stderr") })
+        : error
+    );
+  };
+  const stop = (why: unknown) => {
+    if (done) return;
+    fail(why);
     child.kill("SIGKILL");
-    void out.cancel();
-    void err.cancel();
-    answer.reject(why);
+    void out.cancel().catch(() => undefined);
+    void err.cancel().catch(() => undefined);
   };
   const aborted = () => stop(abortError(signal));
   signal.addEventListener("abort", aborted, { once: true });
-  const collect = async (stream: "stdout" | "stderr") => {
+  const collect = async (stream: keyof typeof kept) => {
     const reader = stream === "stdout" ? out : err;
-    const chunks: Uint8Array[] = [];
     let length = 0;
     for (let read = await reader.read(); !read.done; read = await reader.read()) {
+      kept[stream].push(read.value.subarray(0, OUTPUT_LIMIT_BYTES - length));
       length += read.value.byteLength;
       if (length > OUTPUT_LIMIT_BYTES) {
         stop(
-          Object.assign(
-            new RangeError(`${file} wrote more than ${OUTPUT_LIMIT_BYTES} bytes to ${stream}`),
-            {
-              code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
-            }
-          )
+          Object.assign(new RangeError(`${stream} maxBuffer length exceeded`), {
+            code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+          })
         );
-        break;
-      }
-      chunks.push(read.value);
-    }
-    return Buffer.concat(chunks).toString("utf8");
-  };
-  Promise.all([collect("stdout"), collect("stderr"), child.exited]).then(
-    ([stdout, stderr]) => {
-      if (child.exitCode === 0) {
-        answer.resolve({ stdout });
         return;
       }
-      const how =
-        child.signalCode === null
-          ? `exited ${child.exitCode}`
-          : `was killed by signal ${child.signalCode}`;
-      answer.reject(
-        Object.assign(new Error(`${file} ${how}`), {
-          code: child.exitCode,
-          signal: child.signalCode,
-          stdout,
-          stderr,
-        })
-      );
-    },
-    (error: unknown) => answer.reject(error)
-  );
+    }
+  };
+  Promise.all([collect("stdout"), collect("stderr"), child.exited]).then(() => {
+    if (done) return;
+    if (child.exitCode === 0) {
+      done = true;
+      answer.resolve({ stdout: text("stdout") });
+      return;
+    }
+    const how =
+      child.signalCode === null
+        ? `exited ${child.exitCode}`
+        : `was killed by signal ${child.signalCode}`;
+    fail(
+      Object.assign(new Error(`${file} ${how}`), {
+        code: child.exitCode,
+        signal: child.signalCode,
+        killed: false,
+      })
+    );
+  }, stop);
   try {
     return await answer.promise;
   } finally {

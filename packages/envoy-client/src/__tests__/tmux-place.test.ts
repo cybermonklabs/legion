@@ -166,21 +166,21 @@ describe("readTmuxPlace", () => {
   });
 
   it("reports no place for a pane that is not this session's", async () => {
-    const child = Bun.spawnSync([
-      process.execPath,
-      "-e",
-      "process.stdout.write(String(process.pid))",
-    ]);
-    const strangerPid = child.stdout.toString();
-    expect({ exitCode: child.exitCode, strangerPid }).toEqual({
-      exitCode: 0,
-      strangerPid: expect.stringMatching(/^[1-9][0-9]*$/),
+    const child = Bun.spawn([process.execPath, "-e", "await Bun.stdin.text()"], {
+      stdin: "pipe",
     });
-    for (const panePid of ["1", strangerPid]) {
-      const { exec, calls } = fakeExec({ [CALL]: answer({ panePid }) });
-      expect(await readTmuxPlace(ENV, exec)).toEqual({ kind: "refused" });
-      expect(calls).toEqual([CALL]);
+    try {
+      expect(process.kill(child.pid, 0)).toBe(true);
+      for (const panePid of ["1", String(child.pid)]) {
+        const { exec, calls } = fakeExec({ [CALL]: answer({ panePid }) });
+        expect(await readTmuxPlace(ENV, exec)).toEqual({ kind: "refused" });
+        expect(calls).toEqual([CALL]);
+      }
+    } finally {
+      child.stdin.end();
+      await child.exited;
     }
+    expect(child.exitCode).toBe(0);
   });
 
   // If this test fails because it is brittle, delete it.

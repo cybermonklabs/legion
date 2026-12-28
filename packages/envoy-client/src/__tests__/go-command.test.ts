@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { goOutput, goOutputSync } from "@legion/test-fixtures/go-command";
@@ -86,17 +86,51 @@ test("goOutput without an environment of its own finds go on PATH as the process
 
 test("goOutput interrupts a go it is told to stop with SIGINT, as go build expects", async () => {
   const command = standInGo(
-    "trap 'echo > interrupted; exit 7' INT\necho > started\nwhile :; do sleep 0.1; done"
+    "trap 'echo > interrupted; exit 7' INT\nmkfifo hold || exit 1\nexec 3<> hold\necho $$ > started\nread -r ignored <&3"
   );
+  const started = join(command.cwd, "started");
   const stop = new AbortController();
   const ended = goOutput(["version"], { ...command, signal: stop.signal }).then(
     () => "resolved",
-    (error: Error) => error.message
+    (error: unknown) => (error instanceof Error ? error.message : String(error))
   );
-  await until("the stand-in go to start", () => existsSync(join(command.cwd, "started")));
-  stop.abort();
-  expect(await ended).toStartWith(`go version in ${command.cwd} exited 7:\n`);
-  expect(existsSync(join(command.cwd, "interrupted"))).toBe(true);
+  try {
+    await until(
+      "the stand-in go to start",
+      () => existsSync(started) && readFileSync(started, "utf8").trim()
+    );
+    stop.abort();
+    expect(await ended).toStartWith(`go version in ${command.cwd} exited 7:\n`);
+    expect(existsSync(join(command.cwd, "interrupted"))).toBe(true);
+  } finally {
+    stop.abort();
+    const pid = existsSync(started) ? readFileSync(started, "utf8").trim() : "";
+    if (pid !== "") Bun.spawnSync(["kill", "-KILL", pid], { stderr: "ignore" });
+  }
+}, 20_000);
+
+test("goOutput prints go's standard error and keeps both streams when go fails", async () => {
+  const command = standInGo("echo partial; echo diagnostic >&2; exit 3");
+  const module = import.meta.resolve("@legion/test-fixtures/go-command");
+  const script = `import { goOutput } from ${JSON.stringify(module)};
+const command = { cwd: ${JSON.stringify(command.cwd)}, env: { ...process.env } };
+try { await goOutput(["version"], command); }
+catch (error) { console.log(JSON.stringify({ message: error.message, stderr: error.stderr })); }`;
+  const child = Bun.spawn([process.execPath, "-e", script], {
+    env: command.env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  expect({ code: child.exitCode, stderr }).toEqual({ code: 0, stderr: "diagnostic\n" });
+  expect(JSON.parse(stdout)).toEqual({
+    message: `go version in ${command.cwd} exited 3:\npartial\n--- standard error ---\ndiagnostic\n`,
+    stderr: "diagnostic\n",
+  });
 }, 20_000);
 
 test("goOutput keeps a byte-order mark at the start of what go printed", async () => {
@@ -104,16 +138,14 @@ test("goOutput keeps a byte-order mark at the start of what go printed", async (
   expect(await goOutput(["version"], command)).toBe("\uFEFFok");
 }, 20_000);
 
-const node = Bun.which("node");
-
-test.if(node !== null)("goOutput runs under Node, which loads the Dispatch e2e harness", async () => {
+test("goOutput runs under Node, which loads the Dispatch e2e harness", async () => {
   const command = standInGo('if [ "$1" = fail ]; then exit 3; fi; echo printed');
   const module = join(import.meta.dir, "..", "..", "..", "test-fixtures", "src", "go-command.ts");
   const script = `import { goOutput } from ${JSON.stringify(module)};
 const command = { cwd: ${JSON.stringify(command.cwd)}, env: process.env };
 console.log(JSON.stringify(await goOutput(["version"], command)));
 console.log(await goOutput(["fail"], command).then(() => "resolved", (error) => error.message.split("\\n")[0]));`;
-  const child = Bun.spawn([node ?? "node", "--input-type=module", "-e", script], {
+  const child = Bun.spawn(["node", "--input-type=module", "-e", script], {
     env: command.env,
     stdout: "pipe",
     stderr: "pipe",

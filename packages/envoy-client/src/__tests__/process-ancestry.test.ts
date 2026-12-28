@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { isAncestor, nearestAncestorNamed } from "../process-ancestry";
 
-test("isAncestor finds this process and its parent, and not a process outside its chain", () => {
+test("isAncestor finds this process and its parent, and not a process outside its chain", async () => {
   expect(isAncestor(String(process.pid))).toBe(true);
   expect(isAncestor("1")).toBe(false);
   const module = new URL("../process-ancestry.ts", import.meta.url).pathname;
@@ -12,17 +12,17 @@ process.stdout.write(\`\${run.stdout.toString()} \${process.pid} \${run.stderr.t
   const chain = Bun.spawnSync([process.execPath, "-e", child]);
   const [answer, parent, childPid] = chain.stdout.toString().split(" ");
   expect({ parent, answer }).toEqual({ parent: childPid, answer: "true" });
-  const stranger = Bun.spawnSync([
-    process.execPath,
-    "-e",
-    "process.stdout.write(String(process.pid))",
-  ]);
-  const strangerPid = stranger.stdout.toString();
-  expect({ exitCode: stranger.exitCode, strangerPid }).toEqual({
-    exitCode: 0,
-    strangerPid: expect.stringMatching(/^[1-9][0-9]*$/),
+  const stranger = Bun.spawn([process.execPath, "-e", "await Bun.stdin.text()"], {
+    stdin: "pipe",
   });
-  expect(isAncestor(strangerPid)).toBe(false);
+  try {
+    expect(process.kill(stranger.pid, 0)).toBe(true);
+    expect(isAncestor(String(stranger.pid))).toBe(false);
+  } finally {
+    stranger.stdin.end();
+    await stranger.exited;
+  }
+  expect(stranger.exitCode).toBe(0);
 });
 
 describe("nearestAncestorNamed", () => {

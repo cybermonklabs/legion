@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { DELIVERY_CAPABILITIES, EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
 import { endedAs } from "@legion/test-fixtures/child-ending";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { connect, Events, type KV, type NatsConnection, StringCodec } from "nats";
 import { z } from "zod";
@@ -270,7 +271,7 @@ function startStalledSession(
 test.if(process.platform === "linux")(
   "a stalled session that a real-time signal ends before its claim is said to have exited by that signal",
   async () => {
-    const nowhere = "127.0.0.1:9";
+    const nowhere = new URL(refusingOrigin()).host;
     const stack: EnvoyStack = {
       envoyUrl: `http://${nowhere}`,
       natsUrl: `nats://${nowhere}`,
@@ -293,7 +294,7 @@ test.if(process.platform === "linux")(
     );
     const outcome = started.then(
       () => "claimed",
-      (error: Error) => error.message
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
     );
     process.kill(session.pid, 36);
     expect(await outcome).toStartWith(

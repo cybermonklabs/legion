@@ -51,6 +51,7 @@ _RUNTIME_READS = {
     "test/ci-results-stack.ts": "test/dispatch-stack-ready.test.ts",
     "test/fixtures/standalone-nkey.conf": "src/__tests__/standalone-nkey.test.ts",
     "test/gated-cli.ts": "test/gated-step.ts",
+    "test/nats-server.ts": "src/__tests__/child-ending.test.ts",
     ":kind_at_cut_recordings": "test/kind-at-cut/recordings.ts",
 }
 
@@ -193,6 +194,7 @@ _DISPATCH_SUBCOMMANDS = [
         reads = _RUNTIME_READS,
         script = None,
         tmpdir_left_empty = True,
+        tools = ["node"] if name == "bun_test" else [],
     )
     for name, files in [
         (

@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import type { EndedChild } from "./child-ending";
 
 export interface GoCommand {
   readonly cwd: string;
@@ -56,7 +57,7 @@ async function goOutputUnderNode(args: readonly string[], command: GoOutputComma
     process.stderr.write(chunk);
     errors.push(chunk);
   });
-  const ended = Promise.withResolvers<{ exitCode: number | null; signalCode: string | null }>();
+  const ended = Promise.withResolvers<EndedChild>();
   child.once("error", (error) => {
     if (child.pid === undefined || command.signal?.aborted !== true) ended.reject(error);
   });
@@ -131,10 +132,7 @@ export function goSpawnSync(args: readonly string[], command: GoCommandSync): Go
 function failure(
   args: readonly string[],
   command: GoCommand,
-  ended: {
-    readonly exitCode: number | null;
-    readonly signalCode: number | string | null;
-  },
+  ended: EndedChild,
   stdout: string,
   stderr: string
 ) {

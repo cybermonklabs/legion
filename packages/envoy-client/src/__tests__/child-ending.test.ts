@@ -44,19 +44,28 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
     ).rejects.toThrow("natsd exited (signal 36): (no log)");
   }, 20_000);
 
-  test("the NATS test server's docker reader says that the signal ended docker, not that time ran out", async () => {
+  test.each([
+    ["a numbered signal", "kill -36 $$", 15_000, "was killed by signal 36"],
+    ["its deadline", "exec sleep 60", 500, "had not returned when the start's time ran out"],
+    [
+      "a kill from outside while a child holds its output open",
+      "sleep 3 & kill -KILL $$",
+      2_000,
+      "was killed by signal SIGKILL",
+    ],
+  ])("the NATS test server's docker reader tells %s apart", async (_ending, script, deadlineMs, expected) => {
     const bin = makeDirectory();
-    writeFileSync(join(bin, "docker"), "#!/bin/sh\nkill -36 $$\n", { mode: 0o755 });
+    writeFileSync(join(bin, "docker"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
     const module = join(import.meta.dir, "..", "..", "test", "nats-server.ts");
-    const script = `import { natsServer } from ${JSON.stringify(module)};
+    const run = `import { natsServer } from ${JSON.stringify(module)};
 try {
-  await natsServer(${JSON.stringify(bin)}).start(performance.now() + 15_000);
+  await natsServer(${JSON.stringify(bin)}).start(performance.now() + ${deadlineMs});
   console.log("started");
 } catch (error) {
   console.log(String(error));
 }`;
     const { TESTNATS_SERVER_2_10_29: _native, ...inherited } = process.env;
-    const child = Bun.spawn([process.execPath, "-e", script], {
+    const child = Bun.spawn([process.execPath, "-e", run], {
       env: { ...inherited, PATH: `${bin}:${process.env.PATH}` },
       stdout: "pipe",
       stderr: "pipe",
@@ -68,7 +77,7 @@ try {
     ]);
     expect({ exitCode: child.exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
     expect(stdout).toContain("docker create");
-    expect(stdout).toContain("was killed by signal 36");
+    expect(stdout).toContain(expected);
   }, 20_000);
 });
 

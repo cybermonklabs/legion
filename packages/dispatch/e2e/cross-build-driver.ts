@@ -1,6 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { constants } from "node:os";
-import type { Subprocess } from "bun";
 import {
   previousPgDigestVariable,
   previousPgKeyVariable,
@@ -31,6 +30,7 @@ export async function runWithPrivateStack(
 ): Promise<number> {
   const cancellation = new AbortController();
   let connected = true;
+  const disconnected = Promise.withResolvers<void>();
   const browser = Bun.spawn([program, ...args], {
     detached: true,
     env: { ...process.env },
@@ -39,10 +39,12 @@ export async function runWithPrivateStack(
     ipc: (value) => received(value),
     onDisconnect: () => {
       connected = false;
+      disconnected.resolve();
     },
   });
-  const exit = browser.exited.then(() => {
+  const exit = browser.exited.then((ended) => {
     connected = false;
+    return ended;
   });
   const pid = browser.pid;
   const birth = startTimeOf(pid);
@@ -134,17 +136,22 @@ export async function runWithPrivateStack(
     if (tracked !== undefined) {
       reapIfAbandoned(tracked, { group: pid, start: birth, reapGroupAfterLeaderExit: true });
     }
-    await exit;
-    if (stackFailed || (browser.exitCode === 0 && !accepted)) {
+    const ended = await exit;
+    if (ended === 0 && offered && !accepted) {
+      if (externalSignal === undefined) handOffOnTimeout(cleanupGraceMs, 1);
+      signalGroup("SIGKILL");
+      await disconnected.promise;
+    }
+    if (stackFailed || (ended === 0 && !accepted)) {
       if (!stackFailed)
         console.error("cross-build-run: Playwright did not accept its private stack");
     } else {
-      status = endedStatus(browser);
+      status = ended;
     }
   } finally {
     terminate();
     if (externalSignal === undefined) handOffOnTimeout(cleanupGraceMs, status || 1);
-    const stoppedBrowser = Promise.allSettled([exit]).then(() => {
+    const stoppedBrowser = exit.then(() => {
       clearTimeout(killTimer);
       signalGroup("SIGKILL");
     });
@@ -159,19 +166,11 @@ export async function runWithPrivateStack(
   return externalSignal === undefined ? status : 128 + constants.signals[externalSignal];
 }
 
-export async function runListing(command: readonly string[]): Promise<number> {
-  const listing = Bun.spawn([...command], {
+export function runListing(command: readonly string[]): Promise<number> {
+  return Bun.spawn([...command], {
     env: { ...process.env },
     stdio: ["inherit", "inherit", "inherit"],
-  });
-  await listing.exited;
-  return endedStatus(listing);
-}
-
-function endedStatus(child: Subprocess): number {
-  const signal = child.signalCode;
-  if (signal === null) return child.exitCode ?? 1;
-  return 128 + (typeof signal === "number" ? signal : constants.signals[signal]);
+  }).exited;
 }
 
 if (import.meta.main) {
