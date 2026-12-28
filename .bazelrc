@@ -65,3 +65,6 @@ build:pulumilive --@rules_go//go/config:tags=pulumilive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+test:ci --test_timeout=300,300,900,4200
+test:ci --test_output=streamed
+test:ci --run_under="/bin/bash -c 'u() { while read -r k v; do if [ $k = usage_usec ]; then echo $v; fi; done < /sys/fs/cgroup/cpu.stat; }; a=$(u); s=$EPOCHREALTIME; \"$@\"; r=$?; e=$EPOCHREALTIME; b=$(u); echo CPUTIME $TEST_TARGET wall_us=$((${e/./}-${s/./})) cpu_us=$((b-a)) exit=$r; exit $r' --"
