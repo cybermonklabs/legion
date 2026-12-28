@@ -240,7 +240,6 @@ func TestPostMergeRepositoryEvidenceBelongsToOneMerge(t *testing.T) {
 						`","when":"default_branch","compared_with":[{"kind":"branch","repo":"` + repo +
 						`","branch":"trunk"` + tc.raw + `}],"pass_stands":{"answer":"no","reason":"no_result"}}]}}`
 					answer, decoded := DecodeCheckAnswer(json.RawMessage(raw))
-					// A malformed optional identifier must not discard the check.
 					if !decoded || len(answer.Results.Checks) != 1 {
 						t.Fatalf("%s: old v1 response did not decode: %+v", repo, answer)
 					}
@@ -315,7 +314,6 @@ func TestReviewWitnessConflictDropsDistinctGitHubID(t *testing.T) {
 		}{
 			{0, 710, false}, {973, 710, false}, {710, 710, true}, {710, 710, false}, {973, 973, true}, {973, 973, false},
 		} {
-			// The prerequisite will supply this identity with the trusted merge observation.
 			merge.MergedAt = merge.MergedAt.Add(time.Second)
 			merge.RepositoryID = tc.observed
 			saved, err := records.PutMergeSnapshot(ctx, tx, issue, merge)

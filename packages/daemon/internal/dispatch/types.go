@@ -297,7 +297,6 @@ type RepositoryID int64
 func (id *RepositoryID) UnmarshalJSON(raw []byte) error {
 	value, err := strconv.ParseInt(string(raw), 10, 64)
 	if err != nil || value <= 0 {
-		// An unusable identity must not discard the comparison or its sibling checks.
 		*id = 0
 		return nil
 	}

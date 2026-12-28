@@ -1806,7 +1806,6 @@ func TestScopedBranchComparisonNamesTheCurrentRepository(t *testing.T) {
 	writeKnownMergeOnBase(t, database, own, 43, headCommit, issue.Key, "integration/x", integrationCommit)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		ciCheckBlock("scoped", `ci_repo="acme/gizmos" when="default_branch"`))
-	// Keep the former repository in the process cache even after the name is reused.
 	if branch, read := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, scope, served.resultsNow()); branch != "trunk" || read != delivery.RepositoryReadable {
 		t.Fatalf("could not prime the former repository metadata: branch=%q read=%v", branch, read)
 	}

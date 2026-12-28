@@ -73,7 +73,6 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 					return fmt.Errorf("seed pre-transfer merge: written=%t, err=%v", written, err)
 				}
 				if tc.untrusted {
-					// This second merge is recorded only on a linked pull request.
 					const linkedNumber = 44
 					if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
 						Issue: issue, Linked: true, Repo: oldRepo, Number: linkedNumber, Branch: "fix/linked",
@@ -125,7 +124,6 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 					pass.run(ctx, nil)
 					return
 				}
-				// Supply the trusted merge observation the prerequisite will record.
 				toRepo, id, left := pass.transferred(ctx, renames.Pairs()[0])
 				if left != "" {
 					return
@@ -268,7 +266,6 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 				now = now.Add(time.Second)
 				block := dispatch.DocumentBlock{Type: "check", ID: stage.check, Text: "The repository responds.",
 					Attributes: map[string]string{"ci_repo": stage.scope, "when": stage.when}}
-				// Decode the comparison as sent across the Dispatch boundary, including its optional repository ID.
 				var basis dispatch.CheckBasis
 				if err := json.Unmarshal(fmt.Appendf(nil, `{"kind":"branch","repo":%q,"branch":%q,"merge_commit":%q,"repository_id":%d}`,
 					stage.scope, stage.branch, stage.commit, stage.repositoryID), &basis); err != nil {
@@ -285,8 +282,6 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 				}
 				if tc.malformed {
 					const malformedID = "c-malformed"
-					// Dispatch returns both approved checks together. Decode the malformed
-					// alternate name before the exact-name check in the same response.
 					genuine, err := json.Marshal(answer.Results.Checks[0])
 					if err != nil {
 						t.Fatal(err)

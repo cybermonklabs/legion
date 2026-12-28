@@ -87,13 +87,12 @@ type PhaseCopy struct {
 }
 
 type Merge struct {
-	Number   int
-	Head     string
-	SHA      string
-	Base     string
-	Repo     string
-	MergedAt time.Time
-	// RepositoryID is captured with the merge observation, never inferred from Repo.
+	Number       int
+	Head         string
+	SHA          string
+	Base         string
+	Repo         string
+	MergedAt     time.Time
 	RepositoryID int64 `json:",omitempty"`
 }
 

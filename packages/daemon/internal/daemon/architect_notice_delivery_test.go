@@ -809,9 +809,6 @@ type overdueReadInput struct {
 	TrustedMerges    map[string]record.Merge
 }
 
-// overdueFixtureStore is a test-only reader. It adds a fixture repository ID
-// to a matching issue merge so the test can exercise the overdue notice matcher.
-// This reader is only needed until #14441 supplies the ID from storage.
 type overdueFixtureStore struct {
 	record.Store
 	merges map[string]record.Merge

@@ -96,7 +96,6 @@ func (f CloseFacts) transferredMerge(name string, repositoryID int64, merge Merg
 	if repositoryID <= 0 || merge.RepositoryID != repositoryID || f.recordsRepository(name) {
 		return false
 	}
-	// The two names may come from different transfers of this same repository and merge.
 	var named, recorded bool
 	for _, transfer := range f.mergeRenames {
 		if transfer.RepositoryID != repositoryID || transfer.Number != merge.Number || !sameCommit(transfer.SHA, merge.SHA) {
@@ -114,7 +113,6 @@ func (f CloseFacts) transferredMerge(name string, repositoryID int64, merge Merg
 func (f CloseFacts) postMergeRepositoryMatches(check dispatch.CheckBlock, basis dispatch.CheckBasis, merge Merge) bool {
 	scope := ghconfig.RepositoryName(strings.TrimSpace(check.CIRepo))
 	if scope != "" && !strings.EqualFold(scope, merge.Repo) {
-		// Dispatch omits the basis name when the scoped repository owns the issue.
 		return (basis.Repo == "" || strings.EqualFold(basis.Repo, scope)) &&
 			f.transferredMerge(scope, int64(basis.RepositoryID), merge)
 	}
