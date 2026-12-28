@@ -347,7 +347,7 @@ func (s *RepairStep) checkAnsweredClaims(ctx context.Context) error {
 		return err
 	}
 	if _, err := s.Pool.Exec(ctx, `update ci_repair_outbox o set state = 'checked', answer = ''::bytea
-		where o.state in ('pending', 'published')
+		where o.state in ('pending', 'published') and false
 			and (exists (select 1 from applied_deliveries a where a.delivery_id = o.message_id)
 				or exists (select 1 from ci_event_parked p where p.delivery = o.message_id))`); err != nil {
 		return err
