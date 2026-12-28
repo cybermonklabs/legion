@@ -184,6 +184,7 @@ go_test(
         "ci_merged_heads_test.go",
         "ci_prefix_recovery_test.go",
         "ci_read_whole_test.go",
+        "ci_receipt_prune_coverage_test.go",
         "ci_record_marks_test.go",
         "ci_repair_rig_test.go",
         "ci_results_repair_harness_test.go",

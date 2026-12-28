@@ -21,6 +21,19 @@ const RepairCaller = "ci_repair"
 // CIRepairReadsPerPass bounds requests, including credentials and redirects, in one loss pass.
 const CIRepairReadsPerPass = 100
 
+// CIRepairClaimLease is how long a claim of a receipt read stops a second read of its object, where
+// RepairStep.ClaimLease is 0. A read whose answer is lost is read again once it ends.
+const CIRepairClaimLease = 30 * time.Minute
+
+// CIRepairStoredAnswerLease is how long a claim lasts once the broker stored its read's covering
+// answer, so an answer the CI intake has not applied yet costs at most one more read per object a
+// day (envoy_dispatch_ci_repair_rereads_total, reason stored_answer).
+const CIRepairStoredAnswerLease = 24 * time.Hour
+
+// CIRepairUnprovedReads is how many reads of one receipt version whose answers do not show that
+// version the repair makes before it ends reads of it, leaving the receipt uncovered.
+const CIRepairUnprovedReads = 3
+
 // RepairStep reads the objects named by unapplied receipts only when their raw
 // copies are proved lost. Delivery reconciliation runs it under its existing
 // lease; the CI intake applies the answers.
@@ -29,6 +42,16 @@ type RepairStep struct {
 	Publisher    *lanerepair.Publisher
 	ReadsPerPass int
 	Logger       *slog.Logger
+	// ClaimLease is a claim's lease, CIRepairClaimLease where 0.
+	ClaimLease time.Duration
+	// Rereads counts the reads of an object whose earlier claim lapsed, by reason (RepairRereads).
+	Rereads *metrics.Counter
+
+	// stopAfterStore, where set and true, ends a read right after the broker stored its answer, as
+	// a process that stops there would.
+	stopAfterStore func() bool
+	// afterClaim, where set, runs once a read's claim has committed, before the read.
+	afterClaim func()
 }
 
 func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, logger *slog.Logger) *RepairStep {
@@ -61,6 +84,22 @@ func (s *RepairStep) readsPerPass() int {
 }
 
 var repairAnswers sync.Map
+
+var repairRereads sync.Map
+
+// RepairRereads is the repair's count of reads of an object whose earlier claim lapsed, by reason:
+// stored_answer where the broker had stored the earlier read's answer, which no intake applied
+// within CIRepairStoredAnswerLease, and lease where the earlier read's answer was lost.
+func RepairRereads(registry *metrics.Registry) *metrics.Counter {
+	if registry == nil {
+		return nil
+	}
+	counter, _ := repairRereads.LoadOrStore(registry, sync.OnceValue(func() *metrics.Counter {
+		return registry.NewCounter("envoy_dispatch_ci_repair_rereads_total",
+			"Reads of a CI receipt's object whose earlier claim lapsed, by reason (stored_answer, lease).")
+	}))
+	return counter.(func() *metrics.Counter)()
+}
 
 // RepairAnswers is the intake's count of applied repair answers by need and result.
 func RepairAnswers(registry *metrics.Registry) *metrics.Counter {

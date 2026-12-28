@@ -30,6 +30,11 @@ const CIIntakeGapAlertMessage = "dispatch ci intake: messages left the stream be
 
 const CIReceiptWindowIncomplete = "receipt_window_incomplete"
 
+// rangeFinished is whether loss range $1 is finished (ci_loss_range_finished): its receipt window
+// is complete and no receipt of it on stream $2 from copy $3 on is owed, $4 the receipt TTL. No pass
+// stores it; the scan reads it after its cursor write and logs it.
+const rangeFinished = `select ci_loss_range_finished(l, $2, $3, $4) from ci_loss_recovery l where id = $1`
+
 // LogCIReceiptWindowIncomplete reports a proven prefix whose receipt coverage
 // is unknown. Call only after the durable cursor first records that outcome.
 func LogCIReceiptWindowIncomplete(log *slog.Logger, epoch int64, first, last uint64) {
@@ -398,13 +403,19 @@ func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stre
 		next = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
 	}
 	if next != c.after || through != c.through {
-		_, err = s.Pool.Exec(ctx, `insert into ci_loss_interior_scan
-			(stream_epoch,through_seq,after_raw,after_receipt,after_guid) values ($1,$2,$3,$4,$5)
-			on conflict (stream_epoch) do update set through_seq=excluded.through_seq,
-			after_raw=excluded.after_raw,after_receipt=excluded.after_receipt,after_guid=excluded.after_guid`,
-			c.epoch, through, next.raw, next.receipt, next.guid)
+		err = s.saveInteriorCursor(ctx, c, through, next)
 	}
 	return len(page), started, err
+}
+
+// saveInteriorCursor stores the interior scan's cursor of c's epoch at through and next.
+func (s *RepairStep) saveInteriorCursor(ctx context.Context, c interiorCursor, through int64, next lossPosition) error {
+	_, err := s.Pool.Exec(ctx, `insert into ci_loss_interior_scan
+		(stream_epoch,through_seq,after_raw,after_receipt,after_guid) values ($1,$2,$3,$4,$5)
+		on conflict (stream_epoch) do update set through_seq=excluded.through_seq,
+		after_raw=excluded.after_raw,after_receipt=excluded.after_receipt,after_guid=excluded.after_guid`,
+		c.epoch, through, next.raw, next.receipt, next.guid)
+	return err
 }
 
 func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt, requests int,

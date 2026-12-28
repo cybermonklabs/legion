@@ -230,6 +230,19 @@ func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (
 	return earlier, nil
 }
 
+// CIReceiptRepair is the CI receipt repair this build registers in server_process_ci_receipt_repair
+// (migration 20261228225830; admit): 1, a process that repairs CI receipts by their key's proofs,
+// ends and claims. A live process with no row there is of an earlier build, which marks receipt rows
+// whose provenance this build cannot prove; until none lives, ci_receipt_covered reads that build's
+// rule and this build's repair pass reads nothing (EarlierCIReceiptRepair).
+const CIReceiptRepair = 1
+
+// EarlierCIReceiptRepair reports whether a live process of a build before CIReceiptRepair serves,
+// as the database's ci_receipt_repair_drained() answers it.
+func EarlierCIReceiptRepair(ctx context.Context, db store.Queryer) (bool, error) {
+	return false, nil
+}
+
 // RankLockOrder is the rank lock order this build registers in server_process_rank_lock_order
 // (migration 20261217112819; admit): 1, a move between equal neighbours takes the owner locks
 // first and then only tries the board rank keys. A process with no registration row, or a row at

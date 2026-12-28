@@ -172,3 +172,30 @@ func TestARepairEnvelopeOfEachReasonValidates(t *testing.T) {
 		}
 	})
 }
+
+// A read answer carries the claim generation of the read that made it, so the CI intake ends only
+// that claim; an answer with no generation (a read of a release before the claim lease) names none.
+// The generation is no part of the message id, so republishing an answer keeps its id.
+func TestARepairAnswerCarriesItsClaimGeneration(t *testing.T) {
+	t.Parallel()
+	in := contracts.RepairInput{Kind: contracts.GithubCheckRun, Repo: "acme/app", ObjectID: 70000, Need: "11",
+		HeadSHA: "0123456789abcdef0123456789abcdef01234567", Reason: contracts.RepairOverdue, Boundary: 3, BoundaryEpoch: 9,
+		ReadAt: time.Unix(1_800_000_000, 0), Status: 200, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(`{"id":70000}`),
+		ClaimGeneration: 41}
+	got, err := contracts.DecodeCIRepair([]byte(contracts.GithubCIRepairEnvelope(in).Payload))
+	if err != nil || got.ClaimGeneration != 41 {
+		t.Fatalf("the answer of generation 41 decodes with generation %d, %v; want 41", got.ClaimGeneration, err)
+	}
+	without := in
+	without.ClaimGeneration = 0
+	if a, b := contracts.RepairMessageID(in), contracts.RepairMessageID(without); a != b {
+		t.Errorf("the message id with generation 41 is %q and without it %q, want one id", a, b)
+	}
+	payload := contracts.GithubCIRepairEnvelope(without).Payload
+	if bytes.Contains([]byte(payload), []byte("claim_generation")) {
+		t.Errorf("an answer with no generation names one: %s", payload)
+	}
+	if got, err := contracts.DecodeCIRepair([]byte(payload)); err != nil || got.ClaimGeneration != 0 {
+		t.Errorf("the answer with no generation decodes with generation %d, %v; want 0", got.ClaimGeneration, err)
+	}
+}

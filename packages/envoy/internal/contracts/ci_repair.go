@@ -94,6 +94,8 @@ type RepairInput struct {
 	Body              json.RawMessage
 	EventID           string
 	TraceID           string
+	// ClaimGeneration is the generation of the claim the read was made under, 0 for none.
+	ClaimGeneration int64
 }
 
 type CIRepair struct {
@@ -118,6 +120,8 @@ type CIRepair struct {
 	Cut           []Cut           `json:"cut"`
 	ReplayOf      *ReplayOf       `json:"replay_of"`
 	Body          json.RawMessage `json:"body"`
+	// ClaimGeneration is the generation of the claim the read was made under, 0 for none.
+	ClaimGeneration int64 `json:"claim_generation"`
 }
 
 func (r CIRepair) IsRead() bool { return r.Reason != RepairReplay }
@@ -143,6 +147,8 @@ type repairRead struct {
 	Delivery      string          `json:"delivery,omitempty"`
 	Cut           []Cut           `json:"cut,omitempty"`
 	Body          json.RawMessage `json:"body,omitempty"`
+	// ClaimGeneration is no part of the message id (RepairMessageID).
+	ClaimGeneration int64 `json:"claim_generation,omitempty"`
 }
 
 type repairReplay struct {
