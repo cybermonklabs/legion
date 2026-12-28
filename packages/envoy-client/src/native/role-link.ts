@@ -8,7 +8,6 @@ import {
   decodeRolePush,
   ENVOY_CATCHUP_REPLY_TOKEN,
   ENVOY_HEARTBEAT_VERB,
-  type EnvoyPresence,
   encodeHeartbeatRequest,
   encodeRoleCatchupRequest,
   encodeRoleClaimRequest,
@@ -33,6 +32,7 @@ import {
   PermissionViolationError,
 } from "@nats-io/nats-core";
 import type { HeartbeatAnswer } from "./heartbeat";
+import type { FittedPresence } from "./presence";
 import { Listener, ReplyInbox, randomToken } from "./reply-inbox";
 import type { RoleAnswer, RoleRequest } from "./role";
 import type { RoleWire } from "./role-mail";
@@ -51,7 +51,7 @@ export interface RoleLinkOptions extends RoleLinkEvents {
   readonly rights: CanonicalScope;
   readonly session: string;
   readonly process: string;
-  readonly presence: () => EnvoyPresence;
+  readonly presence: () => FittedPresence;
 }
 
 export class RoleLink implements Omit<RoleWire, "close"> {
@@ -102,6 +102,16 @@ export class RoleLink implements Omit<RoleWire, "close"> {
 
   beat(end: boolean, answer: (answer: HeartbeatAnswer) => void): () => void {
     const { connection, session, process, presence } = this.#options;
+    const said = end ? { end: process } : presence();
+    if ("unfit" in said) {
+      let isDropped = false;
+      queueMicrotask(() => {
+        if (!isDropped) answer({ result: "unfit", field: said.unfit });
+      });
+      return () => {
+        isDropped = true;
+      };
+    }
     const request_id = randomToken();
     return this.#catchup.request(
       request_id,
@@ -116,9 +126,7 @@ export class RoleLink implements Omit<RoleWire, "close"> {
       () =>
         connection.publish(
           sessionServiceSubject(ENVOY_HEARTBEAT_VERB, session, this.#context),
-          encodeHeartbeatRequest(
-            end ? { request_id, end: process } : { request_id, presence: presence() }
-          )
+          encodeHeartbeatRequest({ request_id, ...said })
         )
     );
   }

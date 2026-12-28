@@ -5,6 +5,7 @@ import {
 } from "@legion/contracts/envoy-native";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { type NativeClock, systemClock } from "./clock";
+import { type FittedPresence, fittingPresence } from "./presence";
 import { RoleLink } from "./role-link";
 import { RoleMail, type RoleMailOptions, type RoleWire } from "./role-mail";
 
@@ -38,6 +39,7 @@ type Mail = Pick<RoleMail, "up" | "down" | "rights" | "noRights" | "push">;
 export class RoleLinks implements RoleWire {
   readonly #options: RoleLinksOptions;
   readonly #clock: NativeClock;
+  readonly #presence: () => FittedPresence;
   #mail: Mail | undefined;
   #current: Current | undefined;
   #connecting = false;
@@ -49,6 +51,7 @@ export class RoleLinks implements RoleWire {
   constructor(options: RoleLinksOptions) {
     this.#options = options;
     this.#clock = options.clock ?? systemClock;
+    this.#presence = fittingPresence(options.presence, options.log);
   }
 
   start(mail: Mail): void {
@@ -119,14 +122,14 @@ export class RoleLinks implements RoleWire {
       this.#mail?.noRights();
       return;
     }
-    const { session, process, presence, log } = this.#options;
+    const { session, process, log } = this.#options;
     const isCurrent = () => this.#current?.link === link;
     const link: RoleLink = new RoleLink({
       connection,
       rights,
       session,
       process,
-      presence,
+      presence: this.#presence,
       up: () => {
         if (isCurrent()) this.#mail?.up();
       },

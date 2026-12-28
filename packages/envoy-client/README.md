@@ -338,6 +338,7 @@ The host names a role with its project.
 The host's open calls have most of it, then their receipts.
 The end of the session's presence always keeps a share, since a start that comes while the last program still counts as live hears `pending` for its own roles.
 A `want` for a role that the session holds already gives no word, so the host keeps the last word itself.
+After the word `lost`, the library claims the role only when the host asks for it again.
 
 The library calls `RoleHost.give` with one item of a role: a message (`copy`, with its decoded `envelope`), or the word that messages of the role expired or can have been lost, and when (`gap`).
 The calls of a role start in stored order, and at most 16 of them are open.
@@ -369,6 +370,8 @@ Two rules are the host's:
 | `silent`, `answers` | The role has had no definite answer for two minutes, and has one again |
 
 `tellSession` does the same for the heartbeat: `presence-silent`, `presence-answers`, and `presence-refused` with the service's code.
+`presence-unfit` names a field of the presence that the service cannot take, such as a directory that is too long, and the session is not present until the host gives one that fits.
+A title that does not fit is changed and a tmux place that does not fit is left out, each with a line in the log.
 None of these ends a role.
 Its word `no-rights` means that the session's sign-in states no rights: the library makes no call for a role any more, and the session's mail stays with the listener.
 

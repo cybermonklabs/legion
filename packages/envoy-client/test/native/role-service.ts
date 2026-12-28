@@ -13,6 +13,7 @@ import {
   ENVOY_HEARTBEAT_VERB,
   ENVOY_ROLE_CALL_VERBS,
   ENVOY_ROLE_SERVICE_PREFIX,
+  type EnvoyPresence,
   encodeHeartbeatAnswer,
   encodeRoleCatchupAnswer,
   encodeRoleClaimAnswer,
@@ -99,6 +100,7 @@ export class StandInRoleService {
   instead: ((verb: Verb) => string | undefined) | undefined;
   isSilentTo: (text: string) => boolean = () => false;
   heartbeatsWait: number | undefined;
+  readonly presences: EnvoyPresence[] = [];
   readonly #pushes: NatsConnection;
   readonly #heartbeats: NatsConnection | undefined;
   readonly #clock: NativeClock;
@@ -286,7 +288,10 @@ export class StandInRoleService {
     if (verb === "heartbeat" || verb === "end") {
       const request = decodeHeartbeatRequest(message.data, sid);
       if ("end" in request) this.#beats.delete(sid + request.end);
-      else this.beat(sid, request.presence.client_instance_id);
+      else {
+        this.presences.push(request.presence);
+        this.beat(sid, request.presence.client_instance_id);
+      }
       if (this.heartbeatsWait !== undefined) {
         return encodeHeartbeatAnswer({
           request_id: request.request_id,

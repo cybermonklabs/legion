@@ -86,6 +86,10 @@ A lint rule in `biome.json` holds that.
 - A due claim says why it goes.
   One that the host asked for outlasts what an older call still answers, and one that follows a lost lease keeps a growing distance to the last one, so that nothing goes round without a pause.
 
+- A role that the host was told is lost counts as one that it does not want, until it asks again.
+  Else a claim from before the loss, a new connection or new rights would give the session a role that its host knows as lost.
+  What the host asked for before the word reached it still stands.
+
 - No role call waits for the heartbeat, and a heartbeat that fails ends no role.
   While none is taken, two of them are 40 seconds apart at most: 10 for an answer and 30 of pause, also where the service names a longer one.
   The read service relies on that when it judges after an absence of its own which sessions are gone.

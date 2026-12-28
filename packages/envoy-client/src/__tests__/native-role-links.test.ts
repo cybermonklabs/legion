@@ -18,7 +18,7 @@ import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { until } from "@legion/test-fixtures/wait";
 import type { Msg, NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
-import { Bench } from "../../test/native/role-bench";
+import { Bench, TESTER } from "../../test/native/role-bench";
 import { StandInRoleService } from "../../test/native/role-service";
 import {
   NATS_START_HOOK_MS,
@@ -92,6 +92,9 @@ test("rights that are gone at a later sign-in end the calls, and nothing is sile
   const bench = new Bench();
   const others = bench.hub.connected;
   const program = bench.start({ session: SESSION });
+  await bench.run(1);
+  bench.service.plan("claim", { request: "lost" });
+  program.mail.want(TESTER);
   await bench.run(1);
   program.signInAgain(undefined);
   await bench.run(10 * 60);
@@ -379,7 +382,7 @@ authorization { users: [
       rights: rightsTo("ACME"),
       session: SESSION,
       process: PROCESS,
-      presence: () => PRESENCE,
+      presence: () => ({ presence: PRESENCE }),
       up: () => events.push("up"),
       down: () => events.push("down"),
       push: () => {},

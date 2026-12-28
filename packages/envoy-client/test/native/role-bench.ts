@@ -1,4 +1,4 @@
-import type { CanonicalScope } from "@legion/contracts/envoy-native";
+import type { CanonicalScope, EnvoyPresence } from "@legion/contracts/envoy-native";
 import type { RoleHost, RoleWord } from "../../src/native/host";
 import { openRoleMail, type SignedIn } from "../../src/native/role-links";
 import type { RoleMail } from "../../src/native/role-mail";
@@ -46,6 +46,7 @@ export class Bench {
   readonly open = new Map<string, (word: RoleWord) => void>();
   host: (what: string) => RoleWord | "open" | "throws" = () => "handled";
   random = 0;
+  presence: Partial<EnvoyPresence> = {};
   program!: Program;
   readonly hub = new MemoryHub(this.clock);
   #mark = 0;
@@ -99,6 +100,7 @@ export class Bench {
         dir: "/",
         title: "a session",
         capabilities: [],
+        ...this.presence,
       }),
       signIn:
         options.signIn ??
@@ -189,7 +191,10 @@ export class Bench {
         if (notice.kind === "newer") of = ` ${notice.format}`;
         this.said.push(`${role} ${notice.kind}${of}`);
       },
-      tellSession: ({ kind }) => this.said.push(kind),
+      tellSession: (notice) =>
+        this.said.push(
+          notice.kind === "presence-unfit" ? `${notice.kind} ${notice.field}` : notice.kind
+        ),
     };
   }
 }

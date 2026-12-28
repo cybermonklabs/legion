@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  type EnvoyPresence,
   encodeRoleCatchupAnswer,
   encodeRoleLeaseRead,
   encodeRoleRequestAuthority,
@@ -810,6 +811,50 @@ describe("claims", () => {
     expect(bench.asked("claim")).toEqual([`claim reviewer hard seen ${epoch}`]);
     expect(bench.hears()).toEqual(["reviewer held"]);
   });
+
+  test("K14", async () => {
+    for (const again of ["connection", "rights"] as const) {
+      const bench = newBench();
+      bench.service.give("reviewer", OTHER_SESSION);
+      const { mail, ...program } = bench.start();
+      await bench.run(1);
+      expect(bench.hears()).toEqual([`${LOST}${OTHER_SESSION}`]);
+      bench.service.loseLeases();
+      await bench.run(20 * MINUTE);
+      bench.forgetAsked();
+      if (again === "rights") program.signInAgain(rightsTo("ACME", "OPS"));
+      else {
+        program.break();
+        await bench.run(1);
+        program.comeBack();
+      }
+      await bench.run(20 * MINUTE);
+      expect(bench.asked("claim")).toEqual([]);
+      expect(bench.hears()).toEqual([]);
+      mail.want(REVIEWER);
+      await bench.run(1);
+      expect(bench.asked("claim")).toEqual(["claim reviewer soft"]);
+      expect(bench.hears()).toEqual(["reviewer held"]);
+    }
+    const bench = newBench();
+    bench.service.give("reviewer", OTHER_SESSION);
+    bench.service.plan("claim", { request: { lateBy: 2 * MINUTE * 1_000 } });
+    const { mail } = bench.start();
+    await bench.run(10);
+    expect(bench.hears()).toEqual([`${LOST}${OTHER_SESSION}`]);
+    bench.service.loseLeases();
+    bench.forgetAsked();
+    await bench.run(2 * MINUTE);
+    const late = epochOf(bench);
+    expect(isFree(bench)).toBe(false);
+    await bench.run(20 * MINUTE);
+    expect(bench.asked("claim", "release")).toEqual([`release reviewer release ${late}`]);
+    expect(isFree(bench)).toBe(true);
+    expect(bench.hears()).toEqual([]);
+    mail.want(REVIEWER);
+    await bench.run(1);
+    expect(bench.hears()).toEqual(["reviewer held"]);
+  });
 });
 
 describe("rights", () => {
@@ -921,6 +966,8 @@ describe("rights", () => {
   test("A5", async () => {
     const bench = newBench();
     bench.start({ rights: "none", roles: [REVIEWER, TESTER] });
+    await bench.run(20 * MINUTE);
+    bench.program.mail.want(PLANNER);
     await bench.run(20 * MINUTE);
     expect([bench.asked(), bench.hears()]).toEqual([[], ["no-rights"]]);
   });
@@ -1240,8 +1287,19 @@ describe("the connection", () => {
       bench.start({
         signIn: async () => ({ ...(await signIn()), follow: () => () => {} }),
         random: draw,
+        roles: [REVIEWER, TESTER],
       });
-      await bench.run(11 * MINUTE);
+      await bench.run(119);
+      expect(bench.hears()).toEqual([]);
+      await bench.run(8 * MINUTE - 1);
+      expect(bench.hears()).toEqual(["reviewer silent", "tester silent"]);
+      expect(bench.logged.filter((line) => line.startsWith("error: "))).toEqual(
+        ["reviewer", "tester"].map((role) => expect.stringContaining(`role ${role} of ACME waits`))
+      );
+      await bench.run(MINUTE + 2);
+      expect(bench.hears().sort()).toEqual(
+        ["reviewer", "tester"].flatMap((role) => [`${role} answers`, `${role} held`])
+      );
       const longestDial = isRefused ? 0 : 10;
       const pauses = waits(dials).map((gap) => gap - longestDial);
       expect(Math.max(...pauses)).toBeLessThanOrEqual(30);
@@ -1252,6 +1310,54 @@ describe("the connection", () => {
       const [firstBeat = Number.POSITIVE_INFINITY] = bench.askedAt("heartbeat");
       expect(firstBeat - connected).toBeLessThan(0.1);
     }
+  });
+
+  test("P15", async () => {
+    const PLACE = {
+      socket: "default",
+      server_pid: "1",
+      session_name: "work",
+      window_id: "@1",
+      window_index: 0,
+      window_name: "x".repeat(257),
+      pane_id: "%1",
+      pane_index: 0,
+      zoomed: false,
+    };
+    const fits = [
+      [{ title: "é".repeat(513) }, { title: "é".repeat(512) }, "title", 1_026],
+      [{ title: `a${"😀".repeat(256)}` }, { title: `a${"😀".repeat(255)}` }, "title", 1_025],
+      [{ title: "red\nroof" }, { title: "red roof" }, "title", 8],
+      [{ title: "\u001b[31mred" }, { title: " [31mred" }, "title", 8],
+      [{ title: "half \ud83d" }, { title: "half \ufffd" }, "title", 8],
+      [{ tmux_place: PLACE }, {}, "tmux_place.window_name", 257],
+    ] as const;
+    for (const [given, sent, field, bytes] of fits) {
+      const bench = await held();
+      const before = bench.service.presences.at(-1);
+      bench.presence = given;
+      await bench.run(20 * MINUTE);
+      expect(bench.service.presences.at(-1)).toEqual({ ...before, ...sent } as EnvoyPresence);
+      expect(Math.max(...waits(bench.askedAt("heartbeat")))).toBeLessThanOrEqual(90);
+      expect(bench.hears()).toEqual([]);
+      expect(isFree(bench)).toBe(false);
+      expect(bench.logged).toEqual([expect.stringContaining(`${field} (${bytes} bytes)`)]);
+      expect(bench.logged.join()).not.toMatch(/red|half|é|😀|xx/);
+    }
+    const bench = await held();
+    bench.presence = { dir: `/${"d".repeat(4_096)}` };
+    bench.forgetAsked();
+    await bench.run(100);
+    expect(bench.hears()).toEqual(["presence-unfit dir"]);
+    await bench.run(20 * MINUTE);
+    expect(bench.hears()).toEqual(["presence-silent"]);
+    expect(bench.asked("heartbeat")).toEqual([]);
+    expect(bench.logged).toEqual([expect.stringContaining("dir (4097 bytes)")]);
+    expect(bench.logged.join()).not.toContain("dddd");
+    bench.presence = {};
+    await bench.run(100);
+    expect(bench.asked("heartbeat")).not.toEqual([]);
+    expect(bench.hears()).toEqual(["presence-answers"]);
   });
 });
 

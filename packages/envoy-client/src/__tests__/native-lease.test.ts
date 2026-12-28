@@ -273,6 +273,7 @@ describe("a claim", () => {
     const desk = new Desk().someone("s2").start();
     desk.held = undefined;
     desk.claim({ verb: "claim", mode: "soft" });
+    desk.lease = want(desk.lease, desk.now);
     desk.since();
     expect(desk.beat().since()).toEqual(["read", "claim soft"]);
     expect(desk.told).toEqual(["lost s2", "held"]);
@@ -567,6 +568,61 @@ describe("new rights while a call has no answer", () => {
     desk.take(superseded(desk.lease, desk.now)).run().since();
     expect(changed(desk)).toEqual([]);
     expect(desk.told).toEqual(["held", "lost s2"]);
+  });
+
+  test("K14: a claim that is answered after the word lost gives the role back without a word", () => {
+    const desk = new Desk().start().silent("claim");
+    desk.lease = connected(desk.lease, desk.now);
+    desk.run().take(superseded(desk.lease, desk.now));
+    desk.now += 5 * SECOND;
+    desk.take(holderBy(desk.lease, desk.now)).since();
+    const { open } = desk.lease;
+    if (open === undefined) throw new Error("no claim is open");
+    desk.held = undefined;
+    desk.silent().answer(open).run();
+    expect(desk.since()).toEqual(["release 2", "read"]);
+    expect([desk.told, desk.held]).toEqual([["held", "lost ?"], undefined]);
+  });
+
+  test("A8 and K14: a claim refused after the loss or the release still leaves no lease behind", () => {
+    for (const end of [
+      (desk: Desk) => {
+        desk.take(superseded(desk.lease, desk.now));
+        desk.now += 5 * SECOND;
+        desk.take(holderBy(desk.lease, desk.now));
+      },
+      (desk: Desk) => {
+        desk.lease = giveUp(desk.lease, "release");
+      },
+    ]) {
+      const desk = new Desk().start().silent("claim", "release");
+      desk.lease = connected(desk.lease, desk.now);
+      desk.run();
+      end(desk);
+      desk.claim({ verb: "claim", mode: "soft" }, "p2");
+      desk.claim({ verb: "claim", mode: "soft" });
+      const { open } = desk.lease;
+      if (open === undefined) throw new Error("no claim is open");
+      desk.silent().allowed = false;
+      desk.answer(open).run();
+      expect(desk.held).toBeUndefined();
+      expect(desk.told).not.toContain("not-allowed");
+    }
+  });
+
+  test("K14: what the host asks for after the loss is still its request under new rights", () => {
+    for (const ask of [(lease: Lease) => want(lease, 0), (lease: Lease) => take(lease, 1n)]) {
+      const desk = new Desk().start().silent("claim", "read");
+      desk.run().take(superseded(desk.lease, desk.now));
+      desk.lease = ask(desk.lease);
+      desk.run();
+      desk.lease = rightsChanged(desk.lease, desk.now);
+      desk.now += 5 * SECOND;
+      desk.take(holderBy(desk.lease, desk.now)).run();
+      desk.held = undefined;
+      desk.silent().repeat();
+      expect(desk.told).toEqual(["held", "lost ?", "held"]);
+    }
   });
 
   test("rule 8: after superseded the read still comes before any claim", () => {

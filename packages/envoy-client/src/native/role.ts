@@ -81,6 +81,7 @@ export type RoleEvent =
   | { readonly kind: "beat" }
   | { readonly kind: "down" | "up" }
   | { readonly kind: "rights" }
+  | { readonly kind: "no-rights" }
   | { readonly kind: "end" }
   | { readonly kind: "time" };
 
@@ -125,6 +126,7 @@ interface Question {
 export interface Role {
   readonly inputs: RoleInputs;
   readonly up: boolean;
+  readonly barred: boolean;
   readonly ending: boolean;
   readonly lease: Lease;
   readonly mail: HandOver;
@@ -150,6 +152,7 @@ export function newRole(inputs: RoleInputs): Role {
   return {
     inputs,
     up: false,
+    barred: false,
     ending: false,
     lease: newLease(inputs.me),
     mail: newHandOver(),
@@ -237,11 +240,14 @@ class Step {
         this.#recallAll();
         break;
       case "up":
-        this.#set({ up: true, lease: connected(lease, now) });
+        this.#set({ up: true, barred: false, lease: connected(lease, now) });
         break;
       case "rights":
-        this.#set({ up: true, lease: rightsChanged(lease, now) });
+        this.#set({ up: true, barred: false, lease: rightsChanged(lease, now) });
         this.#recallAll();
+        break;
+      case "no-rights":
+        this.#set({ barred: true });
         break;
       case "end":
         this.#set({ ending: true });
@@ -429,7 +435,7 @@ class Step {
 
   #callLease(): void {
     const { up, ending, mail, leaseWait, letGoBy, questions } = this.#role;
-    if (!up || !this.#canGo(leaseWait)) return;
+    if (!this.#canGo(leaseWait)) return;
     const check = this.#role.lease.check || questions.some(({ asked }) => !asked);
     const lease: Lease = { ...this.#role.lease, check };
     const settled = isSettled(this.#role) || this.#now >= letGoBy;
@@ -444,6 +450,10 @@ class Step {
     }
     const forReceipts = lease.stale && mail.endings.length > 0;
     if (ending && call.verb !== "release" && !forReceipts) return;
+    if (!up) {
+      this.#set({ leaseWait: leaseWait ?? { since: this.#now, tries: 0, until: this.#now } });
+      return;
+    }
     this.#set({ lease: sent(next.lease, call, this.#now) });
     if (call.verb === "read") {
       this.#set({ questions: questions.map((question) => ({ ...question, asked: true })) });
@@ -567,7 +577,8 @@ class Step {
   }
 
   #serviceWait(): Standstill | undefined {
-    const { leaseWait, readWait, endWaits, answeredAt, mail } = this.#role;
+    const { barred, leaseWait, readWait, endWaits, answeredAt, mail } = this.#role;
+    if (barred) return undefined;
     let oldest: Wait | undefined;
     const ends = mail.endings.map(({ copy }) => endWaits.get(copy));
     for (const wait of [leaseWait, mail.held ? readWait : undefined, ...ends]) {

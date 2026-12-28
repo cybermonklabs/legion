@@ -15,7 +15,8 @@ export type HeartbeatEvent =
 export type HeartbeatAnswer =
   | { readonly result: "stands" | "ended" }
   | { readonly result: "unavailable"; readonly retry_after_ms: number }
-  | { readonly result: "refused"; readonly code: string };
+  | { readonly result: "refused"; readonly code: string }
+  | { readonly result: "unfit"; readonly field: string };
 
 export interface Heartbeat {
   readonly up: boolean;
@@ -28,6 +29,7 @@ export interface Heartbeat {
   readonly since: number | undefined;
   readonly silent: boolean;
   readonly refused: boolean;
+  readonly unfit: string | undefined;
 }
 
 export interface HeartbeatStep {
@@ -50,6 +52,7 @@ export function newHeartbeat(): Heartbeat {
     since: undefined,
     silent: false,
     refused: false,
+    unfit: undefined,
   };
 }
 
@@ -126,8 +129,20 @@ function taken(
         const pause = Math.max(wait(state.tries, random), named);
         return { ...state, open: undefined, againAt: now + pause };
       }
-      const quiet = { ...state, open: undefined, againAt: undefined, tries: 0, since: undefined };
+      const quiet = {
+        ...state,
+        open: undefined,
+        againAt: undefined,
+        tries: 0,
+        since: undefined,
+        unfit: undefined,
+      };
       if (state.ending !== "no") return { ...quiet, ending: "done" };
+      if (answer.result === "unfit") {
+        const { field } = answer;
+        if (field !== state.unfit) tell.push({ kind: "presence-unfit", field });
+        return { ...quiet, since: state.since, unfit: field };
+      }
       if (answer.result === "refused") {
         if (!state.refused) tell.push({ kind: "presence-refused", code: answer.code });
         return { ...quiet, since: state.since, refused: true };

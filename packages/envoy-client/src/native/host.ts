@@ -36,6 +36,7 @@ export type SessionNotice =
   | { readonly kind: "presence-silent"; readonly since: number }
   | { readonly kind: "presence-answers" }
   | { readonly kind: "presence-refused"; readonly code: string }
+  | { readonly kind: "presence-unfit"; readonly field: string }
   | { readonly kind: "no-rights" };
 
 export interface RoleHost {
