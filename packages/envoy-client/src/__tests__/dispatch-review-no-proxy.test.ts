@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { startStubProxy } from "../../test/stub-proxy";
+import { type StubProxyAnswer, startStubProxy } from "../../test/stub-proxy";
 import type { ApproveRoute, RequestCredential } from "../bearer";
 import {
   approveRouteProxy,
@@ -51,15 +51,18 @@ async function withProxyVariables<T>(
   }
 }
 
+const REFUSED: StubProxyAnswer = {
+  status: 407,
+  reason: "Proxy Authentication Required",
+  code: "GRANT_NOT_LIVE",
+};
+
 async function throughStubProxy<T>(
   set: Readonly<Record<string, string>>,
-  send: (route: ApproveRoute) => Promise<T>
+  send: (route: ApproveRoute) => Promise<T>,
+  answer: (connect: number) => StubProxyAnswer = () => REFUSED
 ): Promise<{ readonly connects: readonly string[]; readonly ended: T }> {
-  const proxy = startStubProxy(() => ({
-    status: 407,
-    reason: "Proxy Authentication Required",
-    code: "GRANT_NOT_LIVE",
-  }));
+  const proxy = startStubProxy(answer);
   try {
     const route: ApproveRoute = {
       placeholder: `agent-secrets-placeholder-approve-${"B".repeat(32)}`,
@@ -122,3 +125,41 @@ for (const [named, set] of ENVIRONMENTS) {
     }
   );
 }
+
+test.serial(
+  "the request-key probe of a streamed review goes through Cipher's proxy under NO_PROXY=* no_proxy=*",
+  async () => {
+    const asked = new AbortController();
+    const paths: string[] = [];
+    const recording = Object.assign(
+      (input: Parameters<typeof fetch>[0], init?: BunFetchRequestInit) => {
+        paths.push(new URL(String(input)).pathname.replace(/[0-9a-f-]{36}/, "<key>"));
+        return fetch(input, init);
+      },
+      { preconnect: () => {} }
+    ) as typeof fetch;
+    const { connects } = await throughStubProxy(
+      { NO_PROXY: "*", no_proxy: "*" },
+      (route) =>
+        new DispatchClient("https://dispatch.example", credential(route), recording, {
+          signal: asked.signal,
+          writeRetry: { ...DISPATCH_WRITE_RETRY, pausesMs: [], silenceMs: 4_000 },
+        })
+          .reviewArtifact("artifact-1", 3, { state: "approved", reason: "r".repeat(1 << 20) })
+          .catch(() => undefined),
+      (connect) => {
+        if (connect === 1) return "hold";
+        asked.abort();
+        return REFUSED;
+      }
+    );
+    expect({ paths, connects }).toEqual({
+      paths: [
+        "/api/v1/artifacts/artifact-1/versions/3/reviews",
+        "/api/v1/request-keys/<key>/received",
+      ],
+      connects: ["dispatch.example:443", "dispatch.example:443"],
+    });
+  },
+  20_000
+);

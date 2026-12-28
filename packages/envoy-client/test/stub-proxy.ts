@@ -1,6 +1,7 @@
 import type { Socket } from "bun";
 
 export type StubProxyAnswer =
+  | "hold"
   | { readonly status: number; readonly reason: string; readonly code: string }
   | "open-then-close";
 
@@ -20,6 +21,7 @@ export function startStubProxy(answer: (connect: number) => StubProxyAnswer): St
   const answerConnect = (socket: Socket<Link>, target: string): void => {
     connects.push(target);
     const given = answer(connects.length);
+    if (given === "hold") return;
     if (given === "open-then-close") {
       socket.data.tunnel = true;
       socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
