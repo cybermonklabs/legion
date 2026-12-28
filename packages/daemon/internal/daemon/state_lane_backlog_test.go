@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
@@ -18,16 +19,16 @@ import (
 )
 
 type stateProgressNotices struct {
-	outboxNotices
+	notify.Roles
 	afterPublish func(context.Context)
 }
 
-func (p *stateProgressNotices) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
-	id, err := p.outboxNotices.Publish(ctx, topic, message, payload, key)
+func (p *stateProgressNotices) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	published, err := p.Roles.Publish(ctx, topic, message, payload, key)
 	if err == nil {
 		p.afterPublish(ctx)
 	}
-	return id, err
+	return published, err
 }
 
 func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
@@ -113,7 +114,7 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 	firstCommit := make(chan struct{})
 	committed := make(chan struct{}, 1)
 	producerDone := make(chan struct{})
-	r.runner.notices = &stateProgressNotices{outboxNotices: r.publisher, afterPublish: func(ctx context.Context) {
+	r.runner.notices = &stateProgressNotices{Roles: r.publisher, afterPublish: func(ctx context.Context) {
 		if publishedCount() == 50 {
 			close(publishing)
 			select {
