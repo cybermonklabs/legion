@@ -5,21 +5,23 @@ body: |-
   started, and written again before the read's consumer had delivered the first record, that record
   was gone, and the read completed without the key. The key was then missing from the interest,
   session, role claim, known-session or CI copy until its next record arrived, and a row that the
-  copy already held was removed. A read now sees that its consumer skipped a revision, or that the
-  leader's newest record is older than its stream's state, lists the keys that the leader holds, and
-  completes only once each of them has been delivered or has left the bucket, and once the newest
-  record of its keys, or a later one, has been delivered. It waits for no key first written after
-  that list, so only a key that is replaced before each of its deliveries can keep a read waiting. A
-  key whose delivered record left no row, a delete or a value that the cache refuses, can still be
-  missing until its next record arrives, when it is written twice before the first write is delivered.
+  copy already held was removed. A read now sees that its consumer skipped a revision after the
+  read's scan, or that the leader's newest record is older than its stream's state, lists the keys
+  that the leader holds, and completes only once each of them has been delivered or has left the
+  bucket, and once the newest record of its keys, or a later one, has been delivered. It waits for
+  no key first written after that list, so only a key that is replaced before each of its deliveries
+  can keep a read waiting. A key whose delivered record left no row, a delete or a value that the
+  cache refuses, can still be missing until its next record arrives, when it is written twice before
+  the first write is delivered.
 
   A read that cannot get that list keeps every row, logs a WARN, "could not list the keys its bucket
   holds", and is read again. For each cache but the role claims, it counts toward the cache's "KV
   read unavailable" on `/healthz`, as a read that cannot read the newest record of its keys does. A
   read that waits longer than the copy's stale bound is reported there too, and says whether it
-  waits for its newest record or for keys that the bucket holds. After a bucket was deleted and
-  created again, an older record can remove a newer row in the first read and in one that overlaps
-  it. Such a read is read again when it had to list its keys.
+  waits for its newest record or for keys that the bucket holds, unless an earlier read that counts
+  has failed: that failure stays in the report until a read completes. After a bucket was deleted
+  and created again, an older record can remove a newer row in the first read and in one that
+  overlaps it. Such a read is read again when it had to list its keys.
 time: 2026-12-27T22:35:00Z
 custom:
   Issue: INFRA-8444

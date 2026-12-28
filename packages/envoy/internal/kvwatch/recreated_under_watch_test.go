@@ -114,8 +114,8 @@ func TestABucketRecreatedUnderALiveWatcherIsReadWholeWithoutCheck(t *testing.T) 
 // remove that row: a delete marker, or a value that the cache cannot decode. Here it removes k,
 // which this listener writes through its copy once the new bucket's consumer has sent the older
 // record. k is written again before its delivery, so the older record is all the read sees of it.
-// A read that has to list its keys has missed a record, and nothing it saw vouches for a row: it
-// completes nothing and is read again, and the re-read keeps its fences. The older record can also
+// A read that has to list its keys may have missed a record, and nothing it saw vouches for a row:
+// it completes nothing and is read again, and the re-read keeps its fences. The older record can also
 // arrive after that list, as where an unwatched record makes the read list at its scan's end. A
 // read that a disconnect ended arms no re-read, since the reconnect's Rewatch reads the bucket.
 func TestARecreatedBucketsReadThatMissedARecordIsReadAgain(t *testing.T) {

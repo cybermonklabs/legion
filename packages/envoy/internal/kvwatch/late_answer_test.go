@@ -31,7 +31,8 @@ func (l *lateLeader) LastRevisionFromLeader(ctx context.Context, keys string) (u
 // A server that has not stored the last writes yet names an older record as the newest one. The
 // read knows from its stream's state, or from the keys it is owed, that there is more, so it does
 // not take that answer as the end of what it waits for: k, which this listener wrote through the
-// copy in the read's window, stays.
+// copy in the read's window, stays. In the last row only a second question would get a late answer,
+// and the read asks once.
 func TestALateNewestRecordEndsNoReadThatIsOwedAKey(t *testing.T) {
 	t.Parallel()
 	for _, late := range []struct {

@@ -123,11 +123,11 @@ completed read removes the rows it did not find, so an incomplete read removes n
 listener reads again itself. A completed read removes no row whose key the bucket held throughout
 the read. Except for a key whose delivered record left no row (below), its copy holds each key that
 the bucket held from the making of the read's consumer until the read completed. After its scan the
-read waits for the newest record of its keys, as the
-stream's leader names it. A bucket keeps one record a key, so a key written again before its earlier
-record was delivered shows only as a gap in the delivered revisions. After a gap, or at its scan's
-end when that newest record is older than the last one in the leader's stream state, or when that
-state came from another server, the read lists the keys that the leader holds
+read waits for the newest record of its keys, as the stream's leader names it. A bucket keeps one
+record a key, so a key written again before its earlier record was delivered shows only as a gap in
+the delivered revisions. After a gap past its scan's end, or at its scan's end when that newest
+record is older than the last one in the leader's stream state, or when that state came from another
+server, the read lists the keys that the leader holds
 (`bus.KeyValue.StoredKeys`). It then also waits until its consumer has delivered each one it had not
 delivered yet, at any revision, or until that key has left the bucket. A list takes nothing off the
 wait for the newest record, since an older record of a key pays for that key in the list. The read
@@ -142,7 +142,7 @@ A key whose delivered record left no row can be missing from a completed read's 
 written again and that record is replaced before its delivery. That is a key that was deleted when
 the read's consumer was made, or after it, or one with a value that the cache refuses. Its next
 record brings it, as in a copy that only follows its bucket. The leader's stream state is taken as
-current.
+current. A server that is behind and wrongly calls itself the leader can end a read early.
 A rewatch that cannot be created is logged at WARN. The role claim
 watcher also reads its bucket in full one minute after each read that completed
 (`kvwatch.WithScheduledRead`, `roleClaimRepairInterval` in `internal/store/role_claim_repair.go`),

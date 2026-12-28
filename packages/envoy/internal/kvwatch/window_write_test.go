@@ -34,8 +34,8 @@ const (
 // The other two keys are the control that the read still removes what the bucket does not hold: a
 // key deleted from the bucket in the same window, which the copy was never told of, and a row
 // whose records the bucket no longer holds at all. A read that kept every row it did not see would
-// fail both. The deleted key's write is sent before its delete, so no revision is skipped: a
-// recreated bucket's read that skips one is read again.
+// fail both. In a recreated bucket's read the deleted key's write is sent before its delete, so that
+// the read skips no revision: one that skips a revision is read again.
 func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
