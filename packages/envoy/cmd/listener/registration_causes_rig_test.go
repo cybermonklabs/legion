@@ -353,6 +353,9 @@ func (c *causeCase) registerBody(t *testing.T, s *causeSession, body causeBody, 
 	answer, from := registerOnWire(t, c.wire, rig.sessionConsumerRig, rig.met, s, what, want, func() *httptest.ResponseRecorder {
 		if c.held != nil {
 			c.held.release(t, "the window of \""+what+"\" is open")
+			defer func() {
+				t.Logf("control: when %s was answered, before its window closed, restartAtFloor had made %d reads of the consumer and %d of them had left the hold for the wire", what, c.held.reads.Load(), c.held.sent.Load())
+			}()
 		}
 		route, recorded := rig.deps.clock.(*causeRouteClock)
 		if !recorded {

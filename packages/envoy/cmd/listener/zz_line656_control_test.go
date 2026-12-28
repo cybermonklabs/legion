@@ -14,7 +14,7 @@ type heldRestartRead struct {
 	reached, open chan struct{}
 	reachOnce     sync.Once
 	openOnce      sync.Once
-	reads         atomic.Int32
+	reads, sent   atomic.Int32
 }
 
 func inRestartAtFloor() bool {
@@ -68,6 +68,7 @@ func holdRestartRead(t *testing.T, c *causeCase, s *causeSession, let func()) *h
 		h.reachOnce.Do(func() { close(h.reached) })
 		select {
 		case <-h.open:
+			h.sent.Add(1)
 		case <-bound.Done():
 		}
 		return nil
