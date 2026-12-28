@@ -1518,12 +1518,15 @@ test("Priority of CORE-1 hands the focus on at its press", async () => {
     expect(document.activeElement === moved, `Focus was ${boardFocus()}`).toBe(true);
 
     const picked = { priority: 3, priority_from: null, resolved_priority: 3 } as const;
+    const before = listIssues.mock.calls.length;
     listIssues.mockResolvedValue(
       laneIssues.map((row) => (row.key === "CORE-1" ? { ...row, ...picked } : row))
     );
     await act(async () => answer.resolve({ ...patched, ...picked, key: "CORE-1" }));
-    await waitFor(() => expect(listIssues.mock.calls.length).toBeGreaterThan(1));
-    expect(document.activeElement).toBe(moved);
+    await waitFor(() => expect(listIssues.mock.calls.length).toBeGreaterThan(before));
+    await act(settle);
+    await afterFrameAndTasks();
+    expect(document.activeElement === moved, `Focus was ${boardFocus()}`).toBe(true);
   } finally {
     stopFixup();
     cleanup();
