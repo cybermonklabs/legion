@@ -622,19 +622,19 @@ describe("safe_url", () => {
   });
 
   test("safe_url prints no part of a URL that is not a Postgres one", () => {
-    const token = `${fixtureSecret("tok")}:?`;
+    const token = fixtureSecret("tok");
     const withToken = new URL("nats://127.0.0.1:4222");
     withToken.username = token;
     const { code, stdout, stderr } = bash(
       `. ${JSON.stringify(pgUrl)}\n${fn("safe_url")}\nfor url; do safe_url "$url"; done`,
       [withToken.href, `NATS${withToken.href.slice(4)}`, withToken.href.slice("nats://".length)]
     );
-    expect(code).toBe(0);
-    expect(stderr).toBe("");
-    expect(stdout).not.toContain(token);
-    expect(stdout).not.toContain(encodeURIComponent(token));
-    expect(stdout).not.toContain(withToken.host);
-    expect(stdout).not.toMatch(/\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"']+/i);
+    expect({ code, stdout, stderr, leaked: stdout.includes(token) }).toEqual({
+      code: 0,
+      stdout: "<a URL that is not a Postgres one>\n".repeat(3),
+      stderr: "",
+      leaked: false,
+    });
   });
 });
 
