@@ -49,6 +49,32 @@ func (p *Publisher) PublishEachWithin(ctx context.Context, item contracts.Envelo
 	return p.bus.PublishEachWithin(ctx, item, published)
 }
 
+// heldBus is a Bus that answers the envelope the stream holds for each publish (bus.Client).
+type heldBus interface {
+	PublishHeldWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) (contracts.Envelope, error)
+}
+
+// PublishHeldWithin publishes item as PublishEachWithin does and answers the envelope the stream
+// holds for it under the current name: the one an earlier publish stored where the stream already
+// held item's id. A bus that cannot read what the stream holds answers item.
+func (p *Publisher) PublishHeldWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) (contracts.Envelope, error) {
+	held := item
+	if bus, ok := p.bus.(heldBus); ok {
+		var err error
+		if held, err = bus.PublishHeldWithin(ctx, item, published); err != nil {
+			return contracts.Envelope{}, err
+		}
+	} else if err := p.bus.PublishEachWithin(ctx, item, published); err != nil {
+		return contracts.Envelope{}, err
+	}
+	former, ok := p.formerTopic(item.Topic)
+	if !ok {
+		return held, nil
+	}
+	item.Topic = former
+	return held, p.bus.PublishEachWithin(ctx, item, published)
+}
+
 func (p *Publisher) MaxPayload(ctx context.Context) (int64, bool) {
 	return p.bus.MaxPayload(ctx)
 }
@@ -65,7 +91,13 @@ func (p *Publisher) PublishStoredEachWithin(ctx context.Context, item contracts.
 	return sequence, err
 }
 
+// formerTopic is the subject under the repository's former name that a copy of topic also goes to.
+// A repository's body subject has none: its readers take one body copy for each delivery, on the
+// current name alone.
 func (p *Publisher) formerTopic(topic string) (string, bool) {
+	if contracts.IsGithubBodySubject(topic) {
+		return "", false
+	}
 	former, pair, named := p.renames.rewrite(topic)
 	if !named {
 		return "", false

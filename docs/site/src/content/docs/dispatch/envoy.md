@@ -67,22 +67,28 @@ notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull req
 notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its github_body
 ```
 
-An agent session receives `ci`, `stream` and `body` topics only when its subscription names that
-kind. For example, `notifications.github.<owner>.<repo>.>` takes repository events other than those
-kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>`, `….stream.>` or `….body`. A
-wildcard in the owner or repository position does not replace the kind name. The Legion daemon names
-`stream.>` for each repository it reads; Dispatch's intake excludes those kinds. While its NATS grant
-refuses those filters, Dispatch's intake uses the one filter `notifications.github.>`; it then
-receives the `body` copies too and acknowledges each without reading it.
+An agent session receives `ci`, `stream`, `readiness` and `body` topics only when its subscription
+names that kind in the kind position, the token after the repository. For example,
+`notifications.github.<owner>.<repo>.>` and `notifications.github.<owner>.<repo>.*` take repository
+events other than those kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>`,
+`….stream.>`, `….readiness` or `….body`. The owner and repository may be wildcards
+(`notifications.github.*.*.body`), but a wildcard in the kind position does not replace the kind
+name. The Legion daemon names `stream.>` for each repository it reads. Dispatch's intake leaves out
+`ci`, `stream` and `body` and names two of those subjects itself: `….stream.*.merge_conflict` and
+`….readiness`. While its NATS grant refuses those filters, Dispatch's intake uses the one filter
+`notifications.github.>`; it then receives the `body` copies too and acknowledges each without
+decoding it, so a copy changes no merge window.
 
 With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `github_event` and
 `github_body`. The body keeps the fields Dispatch decodes and uses to check the delivery's identity.
 It keeps push commit entries intact because Dispatch reads them as raw JSON.
 If the projection does not fit, `github_body_omitted` identifies the delivery's object instead.
 Other events do not carry these fields. The capped `payload` is unchanged.
-The listener then publishes each of those deliveries once more, last, on its repository's `body`
-subject: the same envelope, with the same `github_body` or `github_body_omitted`. A reader that
-needs the whole body reads that subject. A copy that would not fit within the hub's max payload
+The listener then publishes each of those deliveries once more, last, after the delivery's CI copy
+records, on its repository's `body` subject under its current name alone: the envelope the stream
+holds for the delivery, with the same `event_id`, `trace_id` and `issued_at` when GitHub sent the
+delivery again, and the same `github_body` or `github_body_omitted`. A reader that needs the whole
+body reads that subject. A copy that would not fit within the hub's max payload
 less 8 KiB goes as the `github_body_omitted` marker, and the listener logs `github body copy
 omitted` with the delivery, the topic, `body_bytes` and the reason.
 

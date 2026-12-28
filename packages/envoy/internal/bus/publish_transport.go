@@ -2,6 +2,8 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -60,6 +62,48 @@ func (c *Client) PublishEachWithin(ctx context.Context, item contracts.Envelope,
 		published(item.Topic, ack.Duplicate, ack.Resent)
 	}
 	return nil
+}
+
+// PublishHeldWithin publishes item as PublishEachWithin does and answers the envelope the stream
+// holds for it on its subject: item where the stream stored it, and, where the stream already held a
+// message of item's id (a duplicate), the envelope stored at the sequence the duplicate verdict
+// names, which carries the event id, trace id and issue time of the publish that stored it. A
+// sequence it cannot read, or a stored message of another dedupe key, answers an error.
+func (c *Client) PublishHeldWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) (contracts.Envelope, error) {
+	ack, err := c.PublishAckWithin(ctx, item)
+	if err != nil {
+		return contracts.Envelope{}, err
+	}
+	if published != nil {
+		published(item.Topic, ack.Duplicate, ack.Resent)
+	}
+	if !ack.Duplicate {
+		return item, nil
+	}
+	return c.storedEnvelopeAt(ctx, item, ack.Sequence)
+}
+
+// storedEnvelopeAt is the envelope the stream holds at seq on item's subject, which must carry item's
+// dedupe key.
+func (c *Client) storedEnvelopeAt(ctx context.Context, item contracts.Envelope, seq uint64) (contracts.Envelope, error) {
+	if seq == 0 {
+		return contracts.Envelope{}, fmt.Errorf("the stream's duplicate verdict on %s named no sequence", item.Topic)
+	}
+	stored, err := c.NextStoredMessage(ctx, item.Topic, seq)
+	if err != nil {
+		return contracts.Envelope{}, fmt.Errorf("read sequence %d of %s: %w", seq, item.Topic, err)
+	}
+	if stored.Sequence != seq {
+		return contracts.Envelope{}, fmt.Errorf("the stream holds nothing at sequence %d of %s, and its next message there is at %d", seq, item.Topic, stored.Sequence)
+	}
+	var held contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &held); err != nil {
+		return contracts.Envelope{}, fmt.Errorf("decode sequence %d of %s: %w", seq, item.Topic, err)
+	}
+	if held.DedupeKey != item.DedupeKey {
+		return contracts.Envelope{}, fmt.Errorf("sequence %d of %s holds dedupe key %q, not %q", seq, item.Topic, held.DedupeKey, item.DedupeKey)
+	}
+	return held, nil
 }
 
 func (c *Client) MaxPayload(ctx context.Context) (int64, bool) {

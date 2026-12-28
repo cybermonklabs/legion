@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -308,38 +309,44 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if ordinary {
 			items = contracts.GithubEnvelopes(input, trigger)
 		}
+		bodyCopy, items := splitBodyCopy(items)
 		carried := deliveryBody{input: input, size: len(body)}
-		publish := func(item contracts.Envelope) bool {
+		publish := func(item contracts.Envelope) (contracts.Envelope, bool) {
 			if err := item.Validate(); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
-				return false
+				return contracts.Envelope{}, false
 			}
 			fields := ""
 			if event == "merge_group" {
 				fields = mergeGroupFields(item.Payload)
 			}
 			item = carried.prepare(answer, publisher, item)
-			err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))
+			held, err := publishHeld(answer, publisher, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))
 			if errors.Is(err, bus.ErrTooLarge) && item.GithubBody != "" {
 				item = carried.omit(item, err.Error())
-				err = publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))
+				held, err = publishHeld(answer, publisher, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))
 			}
 			if err != nil {
 				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, item.Topic})
-				return false
+				return contracts.Envelope{}, false
 			}
 			carried.copyOmitted(item)
-			return true
+			return held, true
 		}
+		// original is the envelope the stream holds for the delivery's own envelope, the last of items
+		// (GithubEnvelopes puts the body copy right after it): a retry of a delivery the stream already
+		// holds answers the envelope of the attempt that stored it.
+		var original contracts.Envelope
 		for _, item := range items {
-			if !publish(item) {
+			var ok bool
+			if original, ok = publish(item); !ok {
 				return
 			}
 		}
 		readinessPublished := false
 		if readiness {
 			if item, ok := contracts.GithubReadinessEnvelope(input); ok {
-				if !publish(item) {
+				if _, ok := publish(item); !ok {
 					return
 				}
 				readinessPublished = true
@@ -363,6 +370,16 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if laneStored && !options.publishCILane(answer, w, failures, delivery, targetID, event, action, payload, body) {
 			return
 		}
+		// The body copy is the delivery's last record, after the CI copy's and the CI lane's, so a
+		// reader that takes it has every other record of the delivery before it. It is the envelope
+		// the stream holds for the delivery but for its subject.
+		if bodyCopy != nil {
+			copied := *bodyCopy
+			copied.EventID, copied.TraceID, copied.IssuedAt = original.EventID, original.TraceID, original.IssuedAt
+			if _, ok := publish(copied); !ok {
+				return
+			}
+		}
 		effect := "ignored"
 		switch {
 		case len(items) > 0 || laneStored || (copied && copyIsThePublish(event)):
@@ -377,7 +394,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		} else {
 			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
 		}
-		if len(items) > 1 && githubEvent(event) {
+		if githubEvent(event) && slices.ContainsFunc(items, func(item contracts.Envelope) bool { return contracts.IsGithubMentionSubject(item.Topic) }) {
 			log.Printf("github mention detected delivery=%q trigger=%s", delivery, strings.TrimSpace(trigger))
 		}
 		if options.mergeState != nil {
@@ -691,4 +708,30 @@ func githubPayloadDigest(raw []byte) (digest, members string) {
 		return fmt.Sprintf("%x", hasher.Sum(nil)), ""
 	}
 	return fmt.Sprintf("%x", hasher.Sum(nil)), named.String()
+}
+
+// splitBodyCopy takes the body copy, the last of a delivery's envelopes where they carry GitHub's
+// body (contracts.GithubEnvelopes), from the others.
+func splitBodyCopy(items []contracts.Envelope) (*contracts.Envelope, []contracts.Envelope) {
+	n := len(items)
+	if n < 2 || !contracts.IsGithubBodySubject(items[n-1].Topic) {
+		return nil, items
+	}
+	copied := items[n-1]
+	return &copied, items[:n-1]
+}
+
+// heldPublisher is a Publisher that answers the envelope the stream holds for each publish
+// (ghrename.Publisher over bus.Client).
+type heldPublisher interface {
+	PublishHeldWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) (contracts.Envelope, error)
+}
+
+// publishHeld publishes item and answers the envelope the stream holds for it, or item where the
+// publisher cannot read what the stream holds.
+func publishHeld(ctx context.Context, publisher Publisher, item contracts.Envelope, published func(topic string, duplicate, resent bool)) (contracts.Envelope, error) {
+	if held, ok := publisher.(heldPublisher); ok {
+		return held.PublishHeldWithin(ctx, item, published)
+	}
+	return item, publisher.PublishEachWithin(ctx, item, published)
 }

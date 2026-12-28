@@ -217,7 +217,8 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 ### GitHub's body on the envelope
 
 With `ENVOY_GITHUB_BODIES=on`, the listener adds these fields to `pull_request`,
-`pull_request_review` and `push` envelopes, including any mention copies:
+`pull_request_review` and `push` envelopes, including any mention copies. A `repository_ruleset`
+readiness envelope carries `github_event` and GitHub's whole body as `github_body` too:
 
 - `github_event`: the delivery's `X-GitHub-Event`.
 - `github_body`: a JSON object encoded as a string. It keeps only the fields the event's decoder
@@ -232,10 +233,14 @@ The capped `payload` is unchanged. Other events and listeners with the setting o
 these fields. Go readers use `githubbody.Of` to check the body against the envelope's subject.
 The separate CI copies do not use these fields.
 
-Each delivery that carries these fields is published once more, after its own envelopes, on
-`notifications.github.{owner}.{repo}.body`: its own envelope, with the same `event_id`,
-`dedupe_key`, `payload`, `github_event` and `github_body` or `github_body_omitted`. A reader of the
-whole projection takes that one copy. Only a topic that names the `body` kind receives it. A copy
+Each `pull_request`, `pull_request_review` and `push` delivery that carries these fields is
+published once more, last, after its own envelopes and its CI copy records, on
+`notifications.github.{owner}.{repo}.body` under the repository's current name alone: the envelope
+the stream holds for the delivery, with the same `event_id`, `trace_id`, `issued_at`,
+`dedupe_key`, `payload`, `github_event` and `github_body` or `github_body_omitted`, also when
+GitHub sends the delivery again. A `repository_ruleset` readiness envelope gets no copy. A reader
+of the whole projection takes that one copy. Only a topic that names `body` in the kind position
+receives it; the owner and repository may be wildcards. A copy
 that would not fit goes as the `github_body_omitted` marker, under the hub's limit with its
 headers, so its reader knows to read the object from GitHub; the listener logs
 `github body copy omitted` with the delivery, the topic, `body_bytes` and the reason.
