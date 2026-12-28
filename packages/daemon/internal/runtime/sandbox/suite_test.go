@@ -43,6 +43,11 @@ func TestRuntimeSuiteControlWrongHarness(t *testing.T) {
 	runtimetest.Control(t, suiteFixture, runtimetest.WrongHarness)
 }
 
+func TestRuntimeSuiteOmpSeventh(t *testing.T) {
+	t.Parallel()
+	runtimetest.Run(t, suiteFixture, runtime.BackendOmp)
+}
+
 func suiteFixture(t *testing.T, _ runtime.Backend) runtimetest.Fixture {
 	g := newRig(t, nil)
 	return runtimetest.Fixture{
