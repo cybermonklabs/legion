@@ -50,27 +50,34 @@ func (r *runner) settle(ctx context.Context, s *sideServers, done *served) (stri
 		return "", err
 	}
 	done.changes = append(append(done.changes, before...), later...)
+	return s.still(ctx, *done, fmt.Sprintf("had not settled after %s; in the next %s it wrote %s", bound, watched, rowsByTable(later)))
+}
+
+// still adds to what a side that is not at rest does the tables that hold work it owes.
+func (s *sideServers) still(ctx context.Context, done served, does string) (string, error) {
 	owed, err := stillOwed(ctx, s.pool, done.changes)
 	if err != nil {
 		return "", err
 	}
-	rows := map[string]int{}
-	for _, written := range later {
-		rows[written.Table]++
-	}
-	writes := "nothing"
-	if len(rows) > 0 {
-		var tables []string
-		for _, table := range slices.Sorted(maps.Keys(rows)) {
-			tables = append(tables, fmt.Sprintf("%d rows of %s", rows[table], table))
-		}
-		writes = strings.Join(tables, ", ")
-	}
-	does := fmt.Sprintf("had not settled after %s; in the next %s it wrote %s", bound, watched, writes)
 	if len(owed) > 0 {
 		does += "; still owed: " + strings.Join(owed, ", ")
 	}
 	return does, nil
+}
+
+func rowsByTable(written []change) string {
+	if len(written) == 0 {
+		return "nothing"
+	}
+	rows := map[string]int{}
+	for _, row := range written {
+		rows[row.Table]++
+	}
+	var tables []string
+	for _, table := range slices.Sorted(maps.Keys(rows)) {
+		tables = append(tables, fmt.Sprintf("%d rows of %s", rows[table], table))
+	}
+	return strings.Join(tables, ", ")
 }
 
 // stop ends the world at a request that a side did not settle after. The answers are compared; the rows

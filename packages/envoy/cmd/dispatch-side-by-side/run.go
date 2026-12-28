@@ -261,8 +261,13 @@ func (r *runner) serve(ctx context.Context, which side, at int, request sidebysi
 				return done, err
 			}
 			done.changes = append(done.changes, later...)
-			if len(later) == 0 || round == settleRounds {
+			if len(later) == 0 {
 				break
+			}
+			if round == settleRounds {
+				done.unsettled, err = s.still(ctx, done, fmt.Sprintf("still wrote after each of %d settles, the last time %s", settleRounds, rowsByTable(later)))
+				done.end = time.Now()
+				return done, err
 			}
 		}
 	}

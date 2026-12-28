@@ -75,47 +75,59 @@ func TestARowWrittenAnotherNumberOfTimesIsNoDifferenceWhereEverythingEndsTheSame
 // the world ends there, since later requests would start from two states.
 func TestASideThatNeverSettlesIsADifferenceAndEndsItsWorld(t *testing.T) {
 	t.Parallel()
-	left, right := newStub(t, `create table versions (n int); create table settlements_pending (id int)`), newStub(t, `create table versions (n int); create table settlements_pending (id int)`)
-	for _, s := range []*stub{left, right} {
-		s.mux.HandleFunc("POST /reopen", func(w http.ResponseWriter, r *http.Request) {
-			s.answers(w, r, http.StatusOK, `with owed as (insert into settlements_pending values (1)) select '{}'::bytea`)
+	for _, tc := range []struct {
+		name     string
+		settling func(t *testing.T, s *stub)
+		does     []string
+	}{
+		{"its settle never ends", func(t *testing.T, s *stub) {
+			for t.Context().Err() == nil {
+				_, _ = s.pool.Exec(t.Context(), `insert into versions values (1)`)
+			}
+		}, []string{"had not settled after 300ms", "rows of versions", "still owed: settlements_pending"}},
+		{"it writes after each settle", func(t *testing.T, s *stub) { s.exec(t, `insert into versions values (1)`) },
+			[]string{"still wrote after each of 8 settles, the last time 1 rows of versions", "still owed: settlements_pending"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const schema = `create table versions (n int); create table settlements_pending (id int)`
+			left, right := newStub(t, schema), newStub(t, schema)
+			for _, s := range []*stub{left, right} {
+				s.mux.HandleFunc("POST /reopen", func(w http.ResponseWriter, r *http.Request) {
+					s.answers(w, r, http.StatusOK, `with owed as (insert into settlements_pending values (1)) select '{}'::bytea`)
+				})
+			}
+			left.settling = func(context.Context) { left.exec(t, `delete from settlements_pending`) }
+			right.settling = func(context.Context) { tc.settling(t, right) }
+			reopen := sidebyside.Request{World: "writes", Mount: "POST /reopen", Method: http.MethodPost, Target: "/reopen", Writes: true, Answer: &sidebyside.Answer{Status: http.StatusOK}}
+			requests := []sidebyside.Request{reopen, reopen, reopen}
+			right.which = head
+			shapes, err := tableShapes(t.Context(), left.pool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			log := newRunLog(nil)
+			log.Requests = requests
+			r := &runner{cmp: newComparer(), client: newClient(), sides: [2]*sideServers{left.sideServers, right.sideServers}, shapes: shapes, log: log,
+				settleBound: 300 * time.Millisecond, restlessFor: 100 * time.Millisecond}
+			if err := r.sendAll(t.Context(), requests); err != nil {
+				t.Fatalf("send: %v, want the run to go on without the world", err)
+			}
+			if len(log.Differences) != 1 || log.Differences[0].Where != "settle" || log.Differences[0].Base != "settled" ||
+				slices.ContainsFunc(tc.does, func(does string) bool { return !strings.Contains(log.Differences[0].Head, does) }) {
+				t.Errorf("differences %+v, want the head's settle alone, which says %q", log.Differences, tc.does)
+			}
+			if log.Sent != [2]int{1, 1} || log.Stopped == nil || log.Stopped.Request != 0 {
+				t.Errorf("sent %v, stopped %+v; want the world stopped at its first request", log.Sent, log.Stopped)
+			}
+			whole := joinRuns([]worldRun{{name: "reads", log: newRunLog(nil)}, {name: "writes", log: log}})
+			found := newReport(nil, nil, whole.log, scope{})
+			if exit, why := found.verdict(); exit != 1 || !strings.Contains(why, "1 worlds stopped where a side never settled") {
+				t.Errorf("exit %d (%s), want 1 and the world named", exit, why)
+			}
+			if summary := found.markdown(); !strings.Contains(summary, "The world writes stopped at request 0, after which the head never settled: 2 of its 3 lines were not sent.") {
+				t.Errorf("the report does not say where the world stopped:\n%s", summary)
+			}
 		})
-	}
-	left.settling = func(context.Context) { left.exec(t, `delete from settlements_pending`) }
-	right.settling = func(context.Context) {
-		for t.Context().Err() == nil {
-			_, _ = right.pool.Exec(t.Context(), `insert into versions values (1)`)
-			time.Sleep(5 * time.Millisecond)
-		}
-	}
-	reopen := sidebyside.Request{World: "writes", Mount: "POST /reopen", Method: http.MethodPost, Target: "/reopen", Writes: true, Answer: &sidebyside.Answer{Status: http.StatusOK}}
-	requests := []sidebyside.Request{reopen, reopen, reopen}
-	right.which = head
-	shapes, err := tableShapes(t.Context(), left.pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	log := newRunLog(nil)
-	log.Requests = requests
-	r := &runner{cmp: newComparer(), client: newClient(), sides: [2]*sideServers{left.sideServers, right.sideServers}, shapes: shapes, log: log,
-		settleBound: 300 * time.Millisecond, restlessFor: 100 * time.Millisecond}
-	if err := r.sendAll(t.Context(), requests); err != nil {
-		t.Fatalf("send: %v, want the run to go on without the world", err)
-	}
-	if len(log.Differences) != 1 || log.Differences[0].Where != "settle" || log.Differences[0].Base != "settled" ||
-		!strings.Contains(log.Differences[0].Head, "had not settled after 300ms") || !strings.Contains(log.Differences[0].Head, "versions") ||
-		!strings.Contains(log.Differences[0].Head, "still owed: settlements_pending") {
-		t.Errorf("differences %+v, want the head's settle alone, with the table it writes and the one that is owed", log.Differences)
-	}
-	if log.Sent != [2]int{1, 1} || log.Stopped == nil || log.Stopped.Request != 0 {
-		t.Errorf("sent %v, stopped %+v; want the world stopped at its first request", log.Sent, log.Stopped)
-	}
-	whole := joinRuns([]worldRun{{name: "reads", log: newRunLog(nil)}, {name: "writes", log: log}})
-	found := newReport(nil, nil, whole.log, scope{})
-	if exit, why := found.verdict(); exit != 1 || !strings.Contains(why, "1 worlds stopped where a side never settled") {
-		t.Errorf("exit %d (%s), want 1 and the world named", exit, why)
-	}
-	if summary := found.markdown(); !strings.Contains(summary, "The world writes stopped at request 0, after which the head never settled: 2 of its 3 lines were not sent.") {
-		t.Errorf("the report does not say where the world stopped:\n%s", summary)
 	}
 }
