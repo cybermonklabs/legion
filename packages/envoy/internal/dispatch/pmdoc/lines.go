@@ -46,23 +46,25 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 	if err != nil {
 		return nil, err
 	}
+	made := budget.elements.made
 	count.weigh(root, source)
+	sent := budget.elements.made
 	if refusal := count.refusal(source, at.line); refusal != nil {
 		return nil, refusal
 	}
 	if err, _ := pc.Get(tablePaddingErrorKey).(error); err != nil {
 		return nil, err
 	}
-	if reader.written {
-		took, err := takeLinkDefinitions(root, source, pc, budget, at)
-		if reader.tookDefinitions != nil {
-			*reader.tookDefinitions = took
-		}
-		if err != nil {
-			return nil, err
-		}
+	if !reader.written {
+		return root, nil
 	}
-	return root, nil
+	if *reader.definitions, err = readLinkDefinitions(root, source, pc, budget, at); err != nil || !reader.definitions.found {
+		return root, err
+	}
+	budget.elements.made = made
+	count.weigh(root, source)
+	budget.elements.made = max(budget.elements.made, sent)
+	return root, count.refusal(source, at.line)
 }
 
 func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int) (ast.Node, *parseCount, parser.Context, error) {

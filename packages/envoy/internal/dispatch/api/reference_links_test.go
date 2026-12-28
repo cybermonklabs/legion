@@ -1,10 +1,10 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -15,8 +15,8 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	const (
-		content = "See [text][ref].\n\n[ref]: https://example.com/a\n"
-		stored  = "See [text](https://example.com/a).\n"
+		content = "See [text][ref].\n\n[TODO]: fix\n\n[old]: https://example.com/b\n\n[ref]: https://example.com/a\n"
+		stored  = "See [text](https://example.com/a).\n\n\\[TODO]: fix\n\n\\[old]: https://example.com/b\n"
 		address = "https://example.com/a"
 	)
 	type markdownAnswer struct {
@@ -40,19 +40,7 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 	}
 	requireLinkInTree(t, text, "markdown_tree", "text", address)
 
-	body, err := json.Marshal(map[string]string{"body": content})
-	if err != nil {
-		t.Fatal(err)
-	}
-	post := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", bytes.NewReader(body))
-	post.Header.Set("Content-Type", "application/json")
-	post.Header.Set("X-Dispatch-User", "alice")
-	post.Header.Set("Dispatch-Trees", "1")
-	comment := httptest.NewRecorder()
-	handler.ServeHTTP(comment, post)
-	if comment.Code != http.StatusCreated {
-		t.Fatalf("the comment answers %d %s, want 201", comment.Code, comment.Body)
-	}
+	comment := postTrees(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": content}, true, http.StatusCreated)
 	requireLinkInTree(t, comment, "body_tree", "text", address)
 
 	roundTrip := dispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{"markdown": content}, "alice")
@@ -68,6 +56,46 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 	}
 	if got := decodeBody[markdownAnswer](t, treesRequest(t, handler, "/api/v1/artifacts/"+id+"/text", false)).Markdown; got != stored {
 		t.Fatalf("the document stores %q after the replacement upload, want %q", got, stored)
+	}
+
+	const aroundALine = "[a]: /u\n(one (two\n[b]: /v\n[c]: /w"
+	for name, content := range map[string]string{"line.md": aroundALine, "part.md": "[a]: /u\n\"words\" [b]: /v\n"} {
+		refused := dispatchRequest(t, handler, http.MethodPost, artifacts, map[string]string{"name": name, "content": content}, "alice")
+		if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "line 2 ") {
+			t.Errorf("the upload of %q answers %d %s, want 400 naming line 2", content, refused.Code, refused.Body)
+		}
+	}
+	kept := ""
+	for _, test := range []struct{ name, content, stored string }{
+		{"text.md", "text\n[a]: /u\n", "text \\[a]: /u\n"},
+		{"image.md", "![x][img]\n\n[img]: /i.png\n", "![x](/i.png)\n"},
+		{"kept.md", "See [x][a].\n\n[a]: /u\nThis line stays.\n", "See [x](/u).\n\nThis line stays.\n"},
+	} {
+		taken := dispatchRequest(t, handler, http.MethodPost, artifacts, map[string]string{"name": test.name, "content": test.content}, "alice")
+		if taken.Code != http.StatusCreated {
+			t.Fatalf("the upload of %q answers %d %s, want 201", test.content, taken.Code, taken.Body)
+		}
+		kept = decodeBody[struct {
+			Artifact model.Artifact `json:"artifact"`
+		}](t, taken).Artifact.ID
+		if got := decodeBody[markdownAnswer](t, treesRequest(t, handler, "/api/v1/artifacts/"+kept+"/text", false)).Markdown; got != test.stored {
+			t.Errorf("the upload of %q stores %q, want %q", test.content, got, test.stored)
+		}
+	}
+
+	refused := refuseEdit(t, handler, kept, []map[string]any{{"op": "replace", "find": "This line stays.", "with": aroundALine}})
+	if !strings.Contains(refused.Error, "line 2 ") {
+		t.Errorf("the edit that would lose a line answers %q, want it refused naming line 2", refused.Error)
+	}
+	edit := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+kept+"/edits", map[string]any{
+		"ops": []map[string]any{{"op": "replace", "find": "This line stays.", "with": "[TODO]: fix"}},
+	}, "alice")
+	if edit.Code != http.StatusOK {
+		t.Fatalf("the edit to a definition that no link uses answers %d %s, want 200", edit.Code, edit.Body)
+	}
+	const want = "See [x](/u).\n\n\\[TODO]: fix\n"
+	if got := decodeBody[markdownAnswer](t, treesRequest(t, handler, "/api/v1/artifacts/"+kept+"/text", false)).Markdown; got != want {
+		t.Errorf("the document stores %q after the edit, want %q", got, want)
 	}
 }
 

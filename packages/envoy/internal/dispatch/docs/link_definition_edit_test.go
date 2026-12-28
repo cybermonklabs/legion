@@ -13,9 +13,25 @@ import (
 
 func TestAnEditSpellsAReferenceLinkInline(t *testing.T) {
 	t.Parallel()
-	const document = "Hello world.\n"
+	const (
+		document   = "Hello world.\n"
+		linkedNote = "[^1]: See [text][r].\n\n[r]: /u"
+		fencedNote = "---\n~~~\n---\n[^1]: Note.\n\n[r]: /u\n~~~"
+		laterCode  = "Intro.\n\n```\nold\nlate\n```\n\none\n"
+	)
 	note := model.EditOp{Op: "insert", After: "end", Markdown: "[^1]: Note."}
 	replace := func(with string) []model.EditOp { return []model.EditOp{{Op: "replace", Find: "world", With: with}} }
+	comma := func(with string) []model.EditOp { return []model.EditOp{{Op: "replace", Find: ",", With: with}} }
+	first, second := 0, 1
+	laterEdits := func(last *int) []model.EditOp {
+		return []model.EditOp{
+			{Op: "insert", After: "Intro.", Markdown: "See[^one] A[^two]B"},
+			{Op: "replace", Find: "old", With: "[^one]: x"},
+			{Op: "replace", Find: "one", Occurrence: &second, With: "[t][r]\n\n[r]: /u"},
+			{Op: "replace", Find: "late", With: "[^two]: y"},
+			{Op: "replace", Find: "A B", Occurrence: last, With: "Done"},
+		}
+	}
 	for _, test := range []struct {
 		name, markdown string
 		ops            []model.EditOp
@@ -25,12 +41,120 @@ func TestAnEditSpellsAReferenceLinkInline(t *testing.T) {
 		{name: "a definition after its use", markdown: document, ops: replace("[text][ref]\n\n[ref]: /u"), want: "Hello [text](/u).\n"},
 		{name: "a definition before its use", markdown: document, ops: replace("[ref]: /u 'title'\n\n[ref] and ![ref]"), want: "Hello [ref](/u \"title\") and ![ref](/u \"title\").\n"},
 		{name: "a definition on its use's paragraph", markdown: document, ops: replace("[ref]: /u\n[text][ref]"), want: "Hello [text](/u).\n"},
-		{name: "a definition nothing uses", markdown: document, ops: replace("there\n\n[ref]: /u"), want: "Hello there.\n"},
-		{name: "a space before the use", markdown: "Hello,world.\n", ops: []model.EditOp{{Op: "replace", Find: ",", With: " [and][r]\n\n[r]: /u\n"}}, want: "Hello [and](/u)world.\n"},
+		{name: "a definition nothing uses", markdown: document, ops: replace("[TODO]: fix"), want: "Hello \\[TODO]: fix.\n"},
+		{name: "an insert of a definition nothing uses", markdown: document, ops: []model.EditOp{{Op: "insert", After: "end", Markdown: "[TODO]: fix"}}, want: document + "\n\\[TODO]: fix\n"},
+		{name: "spaces before a definition", markdown: "Hello,world.\n", ops: comma(" [and][r] \n\n[r]: /u"), want: "Hello [and](/u) world.\n"},
+		{name: "spaces after a definition", markdown: "# Hello,world\n", ops: comma("[r]: /u\n\n [and][r] "), want: "# Hello [and](/u) world\n"},
+		{name: "spaces of a definition", markdown: "Hello,world.\n", ops: comma("  [q]: /v\n\n[and][r] [or][q]\n\n[r]: /u "), want: "Hello[and](/u) [or](/v)world.\n"},
+		{
+			name: "spaces the find holds outside its markup", markdown: "Alpha **beta** gamma.\n",
+			ops: []model.EditOp{{Op: "replace", Find: " **beta** ", With: "[a]: /a\n\n [x][a] [y][b] \n\n[b]: /b"}}, want: "Alpha [x](/a) [y](/b) gamma.\n",
+		},
+		{
+			name: "a space after a use the find's own spaces stand before", markdown: "# A betaend\n",
+			ops: []model.EditOp{{Op: "replace", Find: "    beta", With: "    [x][r] \n\n[r]: /u"}}, want: "# A [x](/u) end\n",
+		},
+		{
+			name: "a footnote's definition in a field the operation does not write", markdown: document,
+			ops: []model.EditOp{{Op: "insert", After: "end", Markdown: "It happens.[^1]", With: "[^1]: See [text][r].\n\n[r]: /u"}}, want: document + "\nIt happens.[^1]\n",
+		},
+		{
+			name: "a footnote's definition written into code", markdown: "Intro.\n\n```\nworld\n```\n",
+			ops:  append([]model.EditOp{{Op: "insert", After: "end", Markdown: "It happens.[^1]"}}, replace("[^1]: See [text][r].\n\n[r]: /u")...),
+			want: "Intro.\n\n```\n[^1]: See [text][r].\n\n[r]: /u\n```\n\nIt happens.[^1]\n",
+		},
 		{name: "a heading", markdown: "# Hello world\n", ops: replace("[text][ref]\n\n[ref]: /u"), want: "# Hello [text](/u)\n"},
 		{name: "two paragraphs", markdown: "Hello.\n\nworld\n", ops: replace("[text][ref]\n\nmore\n\n[ref]: /u"), want: "Hello.\n\n[text](/u)\n\nmore\n"},
+		{
+			name: "a footnote's definition written into code after an edit of its reference", markdown: "Intro.\n\n```\nworld\n```\n",
+			ops:  append([]model.EditOp{{Op: "insert", After: "end", Markdown: "It happens.[^1]"}, {Op: "replace", Find: "1", With: "2"}}, replace(linkedNote)...),
+			want: "Intro.\n\n```\n[^1]: See [text][r].\n\n[r]: /u\n```\n\nIt happens.[^2]\n",
+		},
+		{
+			name: "a footnote's definition written into code after an edit in a callout", markdown: "Intro.\n\n```\nworld\n```\n",
+			ops:  append([]model.EditOp{{Op: "insert", After: "end", Markdown: ":::callout{#c1 kind=\"note\" title=\"T\"}\nIt happens.[^1]\n:::"}, {Op: "replace", Find: "[^1]", With: "x"}}, replace(linkedNote)...),
+			want: "Intro.\n\n```\n[^1]: See [text][r].\n\n[r]: /u\n```\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nIt happens.x\n:::\n",
+		},
+		{
+			name: "a footnote's definition written into code after an edit in a table", markdown: "Intro.\n\n```\nworld\n```\n",
+			ops:  append([]model.EditOp{{Op: "insert", After: "end", Markdown: "| a |\n| --- |\n| b[^1] |"}, {Op: "replace", Find: "[^1]", With: "x"}}, replace(linkedNote)...),
+			want: "Intro.\n\n```\n[^1]: See [text][r].\n\n[r]: /u\n```\n\n| a |\n| --- |\n| bx |\n",
+		},
+		{
+			name: "a footnote's definition inside a fence that opens under a rule", markdown: "Intro.\n\nworld\n",
+			ops:  append([]model.EditOp{{Op: "insert", After: "Intro.", Markdown: "See[^1]"}, {Op: "replace", Find: "1", With: "2"}}, replace(fencedNote)...),
+			want: "Intro.\n\nSee[^2]\n\n---\n\n```\n---\n[^1]: Note.\n\n[r]: /u\n```\n",
+		},
+		{
+			name: "an insert of such a fence before the reference", markdown: "Intro.\n",
+			ops:  []model.EditOp{{Op: "insert", After: "Intro.", Markdown: fencedNote}, {Op: "insert", After: "end", Markdown: "See[^1]"}},
+			want: "Intro.\n\n---\n\n```\n---\n[^1]: Note.\n\n[r]: /u\n```\n\nSee[^1]\n",
+		},
+		{
+			name: "a replace by such a fence before the reference", markdown: "Intro.\n\nworld\n",
+			ops:  append(replace(fencedNote), model.EditOp{Op: "insert", After: "end", Markdown: "See[^1]"}),
+			want: "Intro.\n\n---\n\n```\n---\n[^1]: Note.\n\n[r]: /u\n```\n\nSee[^1]\n",
+		},
+		{
+			name: "a footnote a scan takes for front matter, and one written into code", markdown: "Intro.\n\n```\nworld\n```\n",
+			ops:  append([]model.EditOp{{Op: "insert", After: "Intro.", Markdown: "See[^1]"}, {Op: "insert", After: "end", Markdown: "---\n[^1]: Note.\n\n---"}}, replace(linkedNote)...),
+			want: "Intro.\n\nSee\\[^1]\n\n```\n[^1]: See [text][r].\n\n[r]: /u\n```\n\n---\n\n[^1]: Note.\n\n---\n",
+		},
+		{
+			name: "a definition behind a comment in a line, and one beside a footnote written into code", markdown: "Intro.\n\nHello world now.\n\n```\ncode\n```\n",
+			ops:  append([]model.EditOp{{Op: "insert", After: "Intro.", Markdown: "See[^1]"}, {Op: "replace", Find: "code", With: linkedNote}}, replace("<!-- c -->\n[a]: /u\n[x][a]")...),
+			want: "Intro.\n\nSee[^1]\n\nHello <!-- c --> \\[a]: /u [x][a] now.\n\n```\n[^1]: See [text][r].\n\n[r]: /u\n```\n",
+		},
+		{
+			name: "a footnote behind a fence a scan takes for a definition", markdown: "Intro.\n\nworld\n",
+			ops:  append([]model.EditOp{{Op: "insert", After: "Intro.", Markdown: "See[^1]"}}, replace(fencedNote+"\n\n[^1]: Last.")...),
+			want: "Intro.\n\nSee\\[^1]\n\n---\n\n```\n---\n[^1]: Note.\n\n[r]: /u\n```\n\n[^1]: Last.\n",
+		},
+		{
+			name: "a reference beside a fence that a scan takes for its footnote", markdown: "Intro.\n\n[^1]: Real.\n",
+			ops:  []model.EditOp{{Op: "insert", After: "Intro.", Markdown: fencedNote + "\n\nSee[^1]"}},
+			want: "Intro.\n\n---\n\n```\n---\n[^1]: Note.\n\n[r]: /u\n```\n\nSee[^1]\n\n[^1]: Real.\n", footnotes: []string{"1"},
+		},
+		{
+			name: "a definition that a later edit writes into the label of a footnote in code", markdown: laterCode, ops: laterEdits(nil),
+			want: "Intro.\n\nSee[^one] Done\n\n```\n[^[t][r]\n\n[r]: /u]: x\n[^two]: y\n```\n\none\n",
+		},
+		{
+			name: "such a batch whose last edit has a second place to go", markdown: laterCode + "\nA B\n", ops: laterEdits(&first),
+			want: "Intro.\n\nSee[^one] Done\n\n```\n[^[t][r]\n\n[r]: /u]: x\n[^two]: y\n```\n\none\n\nA B\n",
+		},
+		{
+			name: "a footnote beside a block a write refuses, in a field the operation does not write", markdown: "Intro.\n",
+			ops: []model.EditOp{
+				{Op: "insert", After: "end", Markdown: "A[^1]B", With: "[^1]: x\n\n:::plan_task{#task size=\"90m\"}\nBody.\n:::"}, {Op: "replace", Find: "A B", With: "Done."},
+			},
+			want: "Intro.\n\nDone.\n",
+		},
+		{
+			name: "a footnote in a field the operation does not write, whose reference the batch replaces", markdown: "Intro.\n",
+			ops:  []model.EditOp{{Op: "insert", After: "end", Markdown: "A[^1]B", With: "[^1]: x"}, {Op: "replace", Find: "A B", With: "Done."}},
+			want: "Intro.\n\nDone.\n",
+		},
+		{
+			name: "a footnote defined beside a link and one defined alone", markdown: document,
+			ops: []model.EditOp{
+				{Op: "insert", After: "end", Markdown: "[^2]: Note."}, {Op: "insert", After: "Hello world.", Markdown: "It happens.[^1][^2]"}, {Op: "insert", After: "end", Markdown: linkedNote},
+			},
+			want: document + "\nIt happens.[^1][^2]\n\n[^2]: Note.\n\n[^1]: See [text](/u).\n", footnotes: []string{"1", "2"},
+		},
+		{
+			name: "a footnote defined beside a link before its reference", markdown: document,
+			ops:  []model.EditOp{{Op: "insert", After: "end", Markdown: linkedNote}, {Op: "insert", After: "Hello world.", Markdown: "It happens.[^1]"}},
+			want: document + "\nIt happens.[^1]\n\n[^1]: See [text](/u).\n", footnotes: []string{"1"},
+		},
+		{
+			name: "a reference to a footnote a later replace defines beside a link", markdown: "Hello.\n\nworld\n",
+			ops:  append([]model.EditOp{{Op: "insert", After: "Hello.", Markdown: "It happens.[^1]"}}, replace(linkedNote)...),
+			want: "Hello.\n\nIt happens.[^1]\n\n[^1]: See [text](/u).\n", footnotes: []string{"1"},
+		},
 		{name: "a label and a colon that define nothing", markdown: document, ops: replace("[a]\n[a]: /u"), want: "Hello [a] \\[a]: /u.\n"},
 		{name: "a definition after a block of HTML", markdown: document, ops: replace("<!-- c -->\n[a]: /u\n[x][a]"), want: "Hello <!-- c --> \\[a]: /u [x][a].\n"},
+		{name: "a definition whose label takes two lines after a block of HTML", markdown: document, ops: replace("<!-- c -->\n[a\nb]: /u\n\"title\" tail"), want: "Hello <!-- c --> \\[a b]: /u \"title\" tail.\n"},
 		{name: "an insert", markdown: document, ops: []model.EditOp{{Op: "insert", After: "end", Markdown: "[text][ref]\n\n[ref]: /u"}}, want: document + "\n[text](/u)\n"},
 		{
 			name: "a replace that refers to a footnote the batch defines", markdown: document,
@@ -87,14 +211,15 @@ func TestAnEditSpellsAReferenceLinkInline(t *testing.T) {
 
 func TestAnEditRefusesDefinitionsItCannotStore(t *testing.T) {
 	t.Parallel()
-	const alone = "link reference definitions and no text"
+	const empty = `links no text to "/u"`
 	for _, test := range []struct {
 		name          string
 		op            model.EditOp
 		field, reason string
 	}{
-		{"a replace by definitions alone", model.EditOp{Op: "replace", Find: "world", With: "[a]: /u\n\n[b]: /v"}, "with", alone},
-		{"an insert of definitions alone", model.EditOp{Op: "insert", After: "end", Markdown: "[a]: /u"}, "markdown", alone},
+		{"a replace by a link without text", model.EditOp{Op: "replace", Find: "world", With: "[][r]\n\n[r]: /u"}, "with", empty},
+		{"an insert of a link without text", model.EditOp{Op: "insert", After: "end", Markdown: "[r]: /u\n\n[][r]"}, "markdown", empty},
+		{"a reference to a footnote only an unwritten field defines", model.EditOp{Op: "insert", After: "end", Markdown: "It happens.[^1]", With: "[^1]: See text."}, "markdown", "reads back"},
 		{"a definition beside a block of HTML", model.EditOp{Op: "replace", Find: "world", With: "[a]: /u\n[x][a]\n<div>y</div>"}, "with", "block HTML is not accepted by Proof"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -143,15 +268,15 @@ func TestAnAcceptedSuggestionSpellsAReferenceLinkInline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := acceptedSuggestionTree(valid, match, "s1", "[text][ref]\n\n[ref]: /u")
+	next, err := acceptedSuggestionTree(valid, match, "s1", "[r]: /u\n\n [text][r] ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if markdown, err := renderTree(next); err != nil || markdown != "Hello [text](/u).\n" {
+	if markdown, err := renderTree(next); err != nil || markdown != "Hello  [text](/u) .\n" {
 		t.Errorf("the document reads %q (%v), want the link inline", markdown, err)
 	}
-	if next, err := acceptedSuggestionTree(valid, match, "s1", "[ref]: /u"); err == nil {
-		t.Errorf("a suggestion of a definition alone leaves %v, want it refused and the text kept", next)
+	if next, err := acceptedSuggestionTree(valid, match, "s1", "[][r]\n\n[r]: /u"); err == nil {
+		t.Errorf("a suggestion of a link without text leaves %v, want it refused and the text kept", next)
 	}
 }
 

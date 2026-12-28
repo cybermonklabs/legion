@@ -25,9 +25,8 @@ const nodeGuard = 2
 var ErrTooManyElements = errors.New("document too large to store")
 
 type elementCount struct {
-	limit, made  int
-	nodes        int
-	inlinedBytes int
+	limit, made int
+	nodes       int
 }
 
 func newElementCount(limit int) elementCount {
