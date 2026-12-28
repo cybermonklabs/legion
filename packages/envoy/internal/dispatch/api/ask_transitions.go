@@ -347,7 +347,7 @@ func (s *server) sessionOrPerson(w http.ResponseWriter, r *http.Request, supplie
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, "", false
 	}
-	if named := requestSession(r); actsAsPerson(r) && named != "" && named != noted {
+	if named := requestSession(r); actsAsPerson(r) && named != "" && named != strings.TrimSpace(noted) {
 		accesslog.NoteActingSession(r.Context(), named)
 	} else {
 		noteActorSession(r, noted)
