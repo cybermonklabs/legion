@@ -39,6 +39,7 @@ go_library(
         "published_notice_keys.go",
         "release_records.go",
         "retired_outbox.go",
+        "role_epochs.go",
         "role_holders.go",
         "scoped.go",
         "start_queued.go",
