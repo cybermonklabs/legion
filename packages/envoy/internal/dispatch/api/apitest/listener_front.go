@@ -11,9 +11,19 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+// StartListener runs the real listener on the NATS server at natsURL until t ends, with the shared
+// agent token token and the settings env, and returns its address once it is ready.
+func StartListener(t testing.TB, natsURL, token string, env ...string) string {
+	t.Helper()
+	listener := listenertest.Start(t, listenertest.Options{NATSURL: natsURL, MachineID: "removal", Token: token, Env: env})
+	listener.WaitForOutput(t, `"msg":"envoy-listener ready (NATS connected)"`)
+	return listener.URL
+}
 
 // ListenerFront stands before the real listener at URL and passes every request on, but for a change
 // of the record of a session that the test refuses or holds.

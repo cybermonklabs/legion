@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -712,14 +711,9 @@ func newRemovalRig(t *testing.T) *removalRig {
 	issuer := oidctest.New(t)
 	const principal, audience = "system:serviceaccount:dispatch:example-dispatch", "removal-listener"
 	dispatchIdentity := issuer.Mint(t, issuer.PublishKey(t, "removal-key"), issuer.Claims(principal, audience))
-	listener := listenertest.Start(t, listenertest.Options{
-		NATSURL: natsURL, MachineID: "removal", Token: removalListenerToken,
-		Env: []string{
-			"ENVOY_OIDC_ISSUER=" + issuer.URL(), "ENVOY_OIDC_AUDIENCE=" + audience, "ENVOY_OIDC_ACCOUNTS=" + principal,
-			"ENVOY_DISPATCH_PRINCIPAL=" + principal,
-		},
-	})
-	listener.WaitForOutput(t, `"msg":"envoy-listener ready (NATS connected)"`)
+	listener := apitest.StartListener(t, natsURL, removalListenerToken,
+		"ENVOY_OIDC_ISSUER="+issuer.URL(), "ENVOY_OIDC_AUDIENCE="+audience, "ENVOY_OIDC_ACCOUNTS="+principal,
+		"ENVOY_DISPATCH_PRINCIPAL="+principal)
 	conn := testnats.Connect(t, natsURL)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -732,8 +726,8 @@ func newRemovalRig(t *testing.T) *removalRig {
 		t.Fatalf("provision the CI evidence streams: %v", err)
 	}
 	rig := &removalRig{
-		natsURL: natsURL, conn: conn, listener: listenerAs(t, listener.URL, removalListenerToken),
-		front: apitest.NewListenerFront(t, listenerAs(t, listener.URL, dispatchIdentity)), broker: ciphertokentest.NewStubBroker(t),
+		natsURL: natsURL, conn: conn, listener: listenerAs(t, listener, removalListenerToken),
+		front: apitest.NewListenerFront(t, listenerAs(t, listener, dispatchIdentity)), broker: ciphertokentest.NewStubBroker(t),
 		dispatch: cmdtest.BuildCommand(t, cmdtest.Command{
 			Name: "envoy-dispatch", Dir: "../../../cmd/dispatch", Flags: []string{"-tags", "testhooks"},
 		}),
