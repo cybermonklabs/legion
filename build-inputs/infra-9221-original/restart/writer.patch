@@ -1,0 +1,436 @@
+diff --git a/packages/dispatch/web/src/features/inbox/draft-store.ts b/packages/dispatch/web/src/features/inbox/draft-store.ts
+index ee178817ae605f4db92417a146040f999793a5d7..35bc4686d6e844596bd7270c50377751378333b1 100644
+--- a/packages/dispatch/web/src/features/inbox/draft-store.ts
++++ b/packages/dispatch/web/src/features/inbox/draft-store.ts
+@@ -2,6 +2,7 @@
+ 
+ import { keyedListeners } from "../../lib/keyed-listeners";
+ import { ownWords } from "../threads/quote-reply";
++import { removeCopy, saveCopy } from "../writes/restart-copies";
+ import {
+   entryNames,
+   pageStorage,
+@@ -149,7 +150,8 @@
+     if (keptTotal - before + text.length > STORE_KEPT_UNITS) return "store full";
+     if (storage === undefined || saved === undefined) return "refused";
+     try {
+-      storage.setItem(
++      saveCopy(
++        storage,
+         entry,
+         JSON.stringify({
+           ...kind.fields?.(draft),
+@@ -172,7 +174,7 @@
+       const entry = `${prefix}${key}`;
+       const saved = readEntry(storage, entry);
+       if (saved !== undefined && (!keptDraftShape(saved) || saved.login === owner)) {
+-        removeEntry(storage, entry);
++        removeCopy(storage, entry);
+       }
+     }
+     if (units === undefined) return;
+@@ -266,7 +268,7 @@
+     ended = false;
+     forget();
+     if (storage !== undefined) {
+-      for (const entry of entryNames(storage, prefix)) removeEntry(storage, entry);
++      for (const entry of entryNames(storage, prefix)) removeCopy(storage, entry);
+     }
+   };
+ 
+@@ -292,11 +294,12 @@
+       const next = update(current);
+       if (kind.same(current, next)) return;
+       if (kind.isEmpty(next)) {
+-        removeEntry(storage, entry);
++        removeCopy(storage, entry);
+         return;
+       }
+       try {
+-        storage.setItem(
++        saveCopy(
++          storage,
+           entry,
+           JSON.stringify({ ...kept, ...kind.fields?.(next), text: kind.kept(next) })
+         );
+@@ -318,7 +321,7 @@
+       for (const entry of entryNames(storage, prefix)) {
+         const kept = readEntry(storage, entry);
+         if (typeof kept === "object" && kept !== null && Reflect.get(kept, "login") === login) {
+-          removeEntry(storage, entry);
++          removeCopy(storage, entry);
+         }
+       }
+     },
+diff --git a/packages/dispatch/web/src/features/writes/PendingWritesIndicator.tsx b/packages/dispatch/web/src/features/writes/PendingWritesIndicator.tsx
+index 5c1b731717cfacd9764bd8d2a80d1e98ba4d9f89..f25e7ac239482f47089e195ab443c3e353ea2070 100644
+--- a/packages/dispatch/web/src/features/writes/PendingWritesIndicator.tsx
++++ b/packages/dispatch/web/src/features/writes/PendingWritesIndicator.tsx
+@@ -6,6 +6,7 @@
+   useId,
+   useLayoutEffect,
+   useRef,
++  useSyncExternalStore,
+ } from "react";
+ 
+ import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
+@@ -34,6 +35,7 @@
+ } from "./keyed-write";
+ import { StopTrying } from "./StopTrying";
+ import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
++import { hasLostCopy, listenForCopies } from "./restart-copies";
+ import { EVERY_WRITE } from "./write-groups";
+ import { ofKind, useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+ import { DISCARD_LABEL } from "./write-words";
+@@ -199,7 +201,8 @@
+   const writes = useWrites();
+   const rows = useWriteSelection("indicator", [EVERY_WRITE], shown);
+   const panel = usePanelFocusReturn();
+-  if (rows.length === 0) return null;
++  const atRisk = useSyncExternalStore(listenForCopies, hasLostCopy);
++  if (rows.length === 0 && !atRisk) return null;
+   const out = rows.filter(
+     (row) =>
+       checkingEdit(row) === undefined &&
+@@ -229,6 +232,7 @@
+       {...ARM_ON_PRESS}
+       ref={panel}
+     >
++      {atRisk ? <p role="alert">Some unsent changes will not survive a browser restart. Keep this tab open.</p> : null}
+       {out.length === 0 ? null : (
+         <p aria-live="polite" className={`font-medium ${textSecondaryOnSurface}`} role="status">
+           {late ? `Dispatch has not confirmed ${count} — still trying` : `Saving ${count}…`}
+diff --git a/packages/dispatch/web/src/features/writes/restart-copies.ts b/packages/dispatch/web/src/features/writes/restart-copies.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b6dff6accc36bb21722da67c6c420495b9dc0525
+--- /dev/null
++++ b/packages/dispatch/web/src/features/writes/restart-copies.ts
+@@ -0,0 +1,226 @@
++import { newSendKey } from "../../lib/send-key";
++import { entryNames, pageStorage, readEntry, removeEntry } from "./tab-storage";
++
++const TAB = "dispatch.tab-owner";
++const COPY = "dispatch.restart:";
++const OWNER = "dispatch.owner:";
++const LEASE_MS = 5000;
++let tabStorage: Storage | undefined;
++let owner: string | undefined;
++let release: (() => void) | undefined;
++let database: Promise<IDBDatabase> | undefined;
++const lost = new Set<string>();
++const notifications = new EventTarget();
++
++function warn(event: BeforeUnloadEvent) {
++  event.preventDefault();
++  event.returnValue = true;
++}
++
++function recordLoss(key: string, failed: boolean) {
++  const before = lost.size;
++  if (failed) lost.add(key);
++  else lost.delete(key);
++  if (before === lost.size) return;
++  if (before === 0) window.addEventListener("beforeunload", warn);
++  if (lost.size === 0) window.removeEventListener("beforeunload", warn);
++  notifications.dispatchEvent(new Event("change"));
++}
++
++export function listenForCopies(notify: () => void) {
++  const changed = (event: StorageEvent) => {
++    if (event.key === null || event.key.startsWith(COPY)) notify();
++  };
++  notifications.addEventListener("change", notify);
++  window.addEventListener("storage", changed);
++  return () => {
++    notifications.removeEventListener("change", notify);
++    window.removeEventListener("storage", changed);
++  };
++}
++
++export function hasLostCopy() {
++  return lost.size !== 0;
++}
++
++function openLeases(): Promise<IDBDatabase> {
++  if (database) return database;
++  const { promise, resolve, reject } = Promise.withResolvers<IDBDatabase>();
++  const request = indexedDB.open("dispatch-tab-leases", 1);
++  request.onupgradeneeded = () => request.result.createObjectStore("leases");
++  request.onerror = () => reject(request.error);
++  request.onblocked = () => reject(new Error("The browser could not open the tab leases."));
++  request.onsuccess = () => resolve(request.result);
++  database = promise;
++  return promise;
++}
++
++async function lease(id: string, token: string, operation: "claim" | "release" | "renew") {
++  const db = await openLeases();
++  const { promise, resolve, reject } = Promise.withResolvers<boolean>();
++  const tx = db.transaction("leases", "readwrite");
++  const store = tx.objectStore("leases");
++  const read = store.get(id);
++  let acquired = false;
++  read.onsuccess = () => {
++    const held = read.result as { token: string; until: number } | undefined;
++    if (operation === "release") {
++      if (held?.token === token) store.delete(id);
++      return;
++    }
++    if (operation === "renew" && held?.token !== token) return;
++    if (held !== undefined && held.token !== token && held.until > Date.now()) return;
++    store.put({ token, until: Date.now() + LEASE_MS }, id);
++    acquired = true;
++  };
++  tx.oncomplete = () => resolve(acquired);
++  tx.onabort = () => reject(tx.error);
++  return promise;
++}
++
++async function acquire(id: string, hold: boolean): Promise<(() => void) | undefined> {
++  if (navigator.locks !== undefined) {
++    const claimed = Promise.withResolvers<(() => void) | undefined>();
++    const done = Promise.withResolvers<void>();
++    void navigator.locks.request(OWNER + id, { ifAvailable: true }, (lock) => {
++      claimed.resolve(lock === null ? undefined : done.resolve);
++      if (lock !== null) return done.promise;
++    }).catch(claimed.reject);
++    return claimed.promise;
++  }
++  const token = newSendKey();
++  if (!(await lease(id, token, "claim"))) return undefined;
++  const timer = hold ? window.setInterval(() => {
++    void lease(id, token, "renew").then((ok) => {
++      if (!ok) window.clearInterval(timer);
++    }).catch(() => window.clearInterval(timer));
++  }, LEASE_MS / 3) : undefined;
++  return () => {
++    window.clearInterval(timer);
++    void lease(id, token, "release").catch(() => undefined);
++  };
++}
++
++export async function startTab() {
++  const session = pageStorage();
++  if (session === undefined) return;
++  tabStorage = session;
++  try {
++    const previous = session.getItem(TAB);
++    let id = previous ?? newSendKey();
++    let unlock = await acquire(id, true);
++    if (unlock === undefined) {
++      id = newSendKey();
++      unlock = await acquire(id, true);
++      if (unlock === undefined) return;
++      for (const prefix of ["dispatch.write:", "dispatch.draft:"]) {
++        for (const key of entryNames(session, prefix)) removeEntry(session, key);
++      }
++    }
++    owner = id;
++    release = unlock;
++    session.setItem(TAB, id);
++    window.addEventListener("pagehide", () => {
++      release?.();
++      release = undefined;
++    }, { once: true });
++    window.addEventListener("pageshow", (event) => {
++      if (event.persisted) window.location.reload();
++    });
++  } catch {
++    release?.();
++    owner = undefined;
++  }
++}
++
++export function saveCopy(storage: Storage, name: string, bytes: string) {
++  storage.setItem(name, bytes);
++  if (storage !== tabStorage) return;
++  const key = `${COPY}${owner}:${name}`;
++  try {
++    if (owner === undefined) throw new Error("No tab owner");
++    localStorage.setItem(key, bytes);
++    recordLoss(name, false);
++  } catch {
++    try { localStorage.removeItem(key); } catch {}
++    recordLoss(name, true);
++  }
++}
++
++export function removeCopy(storage: Storage | undefined, name: string) {
++  removeEntry(storage, name);
++  if (storage === undefined || storage !== tabStorage) return;
++  try {
++    localStorage.removeItem(`${COPY}${owner}:${name}`);
++    recordLoss(name, false);
++  } catch {
++    recordLoss(name, true);
++  }
++}
++
++export function clearCopies(login: string) {
++  if (tabStorage === undefined) return;
++  try {
++    for (const key of entryNames(localStorage, COPY)) {
++      const value = readEntry(localStorage, key);
++      if (value && typeof value === "object" && Reflect.get(value, "login") === login) {
++        localStorage.removeItem(key);
++      }
++    }
++    notifications.dispatchEvent(new Event("change"));
++  } catch {
++    recordLoss(login, true);
++  }
++}
++
++export interface Copy {
++  key: string;
++  tab: string;
++  name: string;
++  bytes: string;
++  value: unknown;
++  occupied: boolean;
++}
++
++export async function copiesFor(login: string, prefix: string): Promise<Copy[]> {
++  if (owner === undefined) return [];
++  const copies: Copy[] = [];
++  const live = new Map<string, boolean>();
++  for (const key of entryNames(localStorage, COPY)) {
++    const separator = key.indexOf(":", COPY.length);
++    const tab = key.slice(COPY.length, separator);
++    const name = key.slice(separator + 1);
++    if (separator < 0 || tab === owner || !name.startsWith(prefix)) continue;
++    const bytes = localStorage.getItem(key);
++    if (bytes === null) continue;
++    let value: unknown;
++    try { value = JSON.parse(bytes); } catch { continue; }
++    if (!value || typeof value !== "object" || Reflect.get(value, "login") !== login) continue;
++    if (!live.has(tab)) {
++      if (navigator.locks !== undefined) {
++        const snapshot = await navigator.locks.query();
++        live.set(tab, snapshot.held?.some((lock) => lock.name === OWNER + tab) !== false);
++      } else {
++        const unlock = await acquire(tab, false);
++        live.set(tab, unlock === undefined);
++        unlock?.();
++      }
++    }
++    copies.push({ key, tab, name, bytes, value, occupied: live.get(tab) === true });
++  }
++  return copies;
++}
++
++export async function takeCopy(copy: Copy, take: () => boolean) {
++  if (copy.occupied) return;
++  const unlock = await acquire(copy.tab, false);
++  if (unlock === undefined) return;
++  try {
++    if (localStorage.getItem(copy.key) === copy.bytes && take()) {
++      localStorage.removeItem(copy.key);
++      notifications.dispatchEvent(new Event("change"));
++    }
++  } finally {
++    unlock();
++  }
++}
+diff --git a/packages/dispatch/web/src/features/writes/write-storage.ts b/packages/dispatch/web/src/features/writes/write-storage.ts
+index 10e3480dd3e4e5ab117c7204e7d9075e15343d0b..f9952a8d4e89c7705989d31691b8c64af4de3017 100644
+--- a/packages/dispatch/web/src/features/writes/write-storage.ts
++++ b/packages/dispatch/web/src/features/writes/write-storage.ts
+@@ -14,6 +14,7 @@
+   SendStoppedError,
+   stoppedErrorFor,
+ } from "./keyed-write";
++import { removeCopy, saveCopy } from "./restart-copies";
+ import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
+ import { DEFAULT_MADE } from "./write-words";
+ 
+@@ -207,9 +208,9 @@
+     const name = `${ENTRY_PREFIX}${write.key}`;
+     let kept = this.#storage !== undefined;
+     try {
+-      this.#storage?.setItem(name, JSON.stringify({ ...write, version: FORMAT_VERSION }));
++      if (this.#storage) saveCopy(this.#storage, name, JSON.stringify({ ...write, version: FORMAT_VERSION }));
+     } catch {
+-      removeEntry(this.#storage, name);
++      removeCopy(this.#storage, name);
+       kept = false;
+     }
+     this.#confirm(write.key, WriteStorage.#settled(write));
+@@ -218,13 +219,13 @@
+ 
+   keepNothing(write: Pick<KeptWrite, "key" | "presentation" | "state">): void {
+     if (this.#retired) return;
+-    removeEntry(this.#storage, `${ENTRY_PREFIX}${write.key}`);
++    removeCopy(this.#storage, `${ENTRY_PREFIX}${write.key}`);
+     this.#confirm(write.key, WriteStorage.#settled(write));
+   }
+ 
+   forget(key: string): void {
+     if (this.#retired) return;
+-    removeEntry(this.#storage, `${ENTRY_PREFIX}${key}`);
++    removeCopy(this.#storage, `${ENTRY_PREFIX}${key}`);
+     this.#confirm(key, true);
+   }
+ 
+@@ -278,7 +279,7 @@
+     this.#unconfirmed.clear();
+     const storage = this.#storage;
+     if (storage === undefined) return;
+-    for (const name of entryNames(storage, ENTRY_PREFIX)) removeEntry(storage, name);
++    for (const name of entryNames(storage, ENTRY_PREFIX)) removeCopy(storage, name);
+   }
+ 
+   #confirm(key: string, confirmed: boolean): void {
+diff --git a/packages/dispatch/web/src/features/writes/write-store.ts b/packages/dispatch/web/src/features/writes/write-store.ts
+index f54ca5e40b707cdea45eb26d4a6e38b849376a33..65c9126a5706a58255f1c2723b7e60715694e2c3 100644
+--- a/packages/dispatch/web/src/features/writes/write-store.ts
++++ b/packages/dispatch/web/src/features/writes/write-store.ts
+@@ -35,6 +35,7 @@
+   WriteDiscardedError,
+   writeUnderKey,
+ } from "./keyed-write";
++import { clearCopies } from "./restart-copies";
+ import type { Shape } from "./tab-storage";
+ import { type GroupPick, together, WriteGroups, type WritePick } from "./write-groups";
+ import {
+@@ -777,11 +778,13 @@
+   }
+ 
+   signedOut(login: string): void {
++    clearCopies(login);
+     this.clear();
+     for (const listener of this.#signedOut) listener(login);
+   }
+ 
+   dropLogin(login: string): void {
++    clearCopies(login);
+     this.#signingOut.delete(login);
+     this.#signingOutElsewhere.delete(login);
+     this.#drop([...this.#entries.values()].filter((entry) => entry.write.login === login));
+diff --git a/packages/dispatch/web/src/main.tsx b/packages/dispatch/web/src/main.tsx
+index 64f08bac5789d7624db1d3cd25c480ff70bf6d84..87ac1d6b36e50f67c7e0a03c639f23b324c81fa7 100644
+--- a/packages/dispatch/web/src/main.tsx
++++ b/packages/dispatch/web/src/main.tsx
+@@ -14,6 +14,7 @@
+   installChunkFailureRecovery,
+ } from "./features/shell/DeploymentResilience";
+ import { ErrorBoundary } from "./features/shell/ErrorBoundary";
++import { startTab } from "./features/writes/restart-copies";
+ import { observeBrowserTimings } from "./lib/browser-timings";
+ import { observeFirstLoadPresses } from "./lib/first-load";
+ import { observeResourceReads } from "./lib/read-observation";
+@@ -49,7 +50,7 @@
+   loadRum(rumConfig);
+ }
+ 
+-createRoot(root).render(
++void startTab().then(() => createRoot(root).render(
+   <StrictMode>
+     <QueryClientProvider client={queryClient}>
+       <BrowserRouter>
+@@ -62,4 +63,4 @@
+       </BrowserRouter>
+     </QueryClientProvider>
+   </StrictMode>
+-);
++));

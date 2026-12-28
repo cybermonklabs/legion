@@ -1,0 +1,12 @@
+7321eab6735d9620d9a3316ba972ccb90b1ad6d945b83da0333df704c3b3d2c5  packages/dispatch/web/src/app-sign-out.test.tsx
+2c92bd3b3c08917040698b846d6bb7c3b19617348396e2faae25b1e976ea4718  packages/dispatch/web/src/app.tsx
+d059ea2044613387887ad1cbb5c9527ad3f2a26deb5650f4ede6c9aaff60b4a0  packages/dispatch/web/src/features/agent-view/live-views.test.ts
+bbd7f24f1ad16dc4645d8a723faa7d9eca47892d5e43673f0fcb38b2994e04b3  packages/dispatch/web/src/features/agent-view/live-views.ts
+ee4240164cc0c0fd5abb351a9ef6e78f689949e2f2a797fa7e8a2d03fd0d41f5  packages/dispatch/web/src/features/inbox/DraftsNotKept.tsx
+640f531e11aba6c384dfc08079370f1821955e1a8a5f7713fdfc057e6db530b4  packages/dispatch/web/src/features/inbox/draft-store.test.ts
+f66b236aae7008f04c9f2db9da479650adc41b9cd2745af5a4797d57394e858d  packages/dispatch/web/src/features/inbox/draft-store.ts
+232a7a0802a47b4b318b4c901661b4164d79efb65cba635439d90a229cdde156  packages/dispatch/web/src/features/writes/PendingWritesIndicator.tsx
+20c29325fd078ed0eacddf6bb605de83a5730013ef35d19527698a47cbcbb715  packages/dispatch/web/src/features/writes/restart-copies.ts
+9f05bfe81e8197ba94ec17a7585f79a501790e2e614a9e3102aa1a7d1855deda  packages/dispatch/web/src/features/writes/write-storage.ts
+e1ae40b15d4931c5ba975b8577f74f48cf66fd7097d09ccbd3197f4c265b43cd  packages/dispatch/web/src/features/writes/write-store.ts
+e1dd06962c2e7570d82533e053b4d33323dc9c931833f88d0faa57df11d097ee  packages/dispatch/web/src/main.tsx

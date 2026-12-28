@@ -1,0 +1,323 @@
+diff --git a/packages/dispatch/web/src/app.tsx b/packages/dispatch/web/src/app.tsx
+index d839ac7758a5ec18683b4ce02fae91e647cb12e7..8c3c1b31001d098de82944833cf1a5bbffa104c4 100644
+--- a/packages/dispatch/web/src/app.tsx
++++ b/packages/dispatch/web/src/app.tsx
+@@ -984,7 +984,7 @@
+           className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
+           ref={statusCornerRef}
+         >
+-          <PendingWritesIndicator />
++          <PendingWritesIndicator key={user.login} login={user.login} />
+           <DraftsNotKept />
+           {connection === "stuck" ? (
+             <LiveUpdatesStopped />
+diff --git a/packages/dispatch/web/src/features/inbox/draft-store.ts b/packages/dispatch/web/src/features/inbox/draft-store.ts
+index 35bc4686d6e844596bd7270c50377751378333b1..95f09d3b9be2b568d1024e61906cd9ac5d8673bd 100644
+--- a/packages/dispatch/web/src/features/inbox/draft-store.ts
++++ b/packages/dispatch/web/src/features/inbox/draft-store.ts
+@@ -2,7 +2,7 @@
+ 
+ import { keyedListeners } from "../../lib/keyed-listeners";
+ import { ownWords } from "../threads/quote-reply";
+-import { removeCopy, saveCopy } from "../writes/restart-copies";
++import { copiesFor, removeCopy, saveCopy, takeCopy } from "../writes/restart-copies";
+ import {
+   entryNames,
+   pageStorage,
+@@ -242,6 +242,26 @@
+     }
+   };
+ 
++  const recover = async (login: string) => {
++    if (storage === undefined || storage !== pageStorage()) return;
++    for (const copy of await copiesFor(login, prefix)) {
++      const kept = copy.value;
++      if (copy.occupied || !keptDraftShape(kept)) continue;
++      const key = copy.name.slice(prefix.length);
++      await takeCopy(copy, () => {
++        if (owner !== login || ended || drafts.has(key) || storage.getItem(copy.name) !== null) {
++          return false;
++        }
++        const draft = kind.parse(kept.text, kept);
++        if (draft === undefined || kind.isEmpty(draft)) return false;
++        if (write(key, draft, kept.text) !== undefined) return false;
++        drafts.set(key, draft);
++        tell(key);
++        return true;
++      });
++    }
++  };
++
+   function useSelected<T>(key: string, select: (draft: D) => T): T {
+     const subscribeToKey = useCallback((listener: () => void) => subscribe(key, listener), [key]);
+     return useSyncExternalStore(subscribeToKey, () => select(read(key)));
+@@ -311,6 +331,7 @@
+       ended = false;
+       owner = login;
+       load(login);
++      void recover(login).catch(() => noteNotKept(prefix, "refused"));
+     },
+     signedOut: (login) => {
+       if (login === owner) {
+diff --git a/packages/dispatch/web/src/features/writes/PendingWritesIndicator.tsx b/packages/dispatch/web/src/features/writes/PendingWritesIndicator.tsx
+index f25e7ac239482f47089e195ab443c3e353ea2070..6bffc72bf1c0f2d477ce60a7447eb758d6d19fec 100644
+--- a/packages/dispatch/web/src/features/writes/PendingWritesIndicator.tsx
++++ b/packages/dispatch/web/src/features/writes/PendingWritesIndicator.tsx
+@@ -6,6 +6,7 @@
+   useId,
+   useLayoutEffect,
+   useRef,
++  useState,
+   useSyncExternalStore,
+ } from "react";
+ 
+@@ -35,7 +36,7 @@
+ } from "./keyed-write";
+ import { StopTrying } from "./StopTrying";
+ import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
+-import { hasLostCopy, listenForCopies } from "./restart-copies";
++import { type Copy, copiesFor, hasLostCopy, listenForCopies } from "./restart-copies";
+ import { EVERY_WRITE } from "./write-groups";
+ import { ofKind, useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+ import { DISCARD_LABEL } from "./write-words";
+@@ -197,12 +198,41 @@
+   return panel;
+ }
+ 
+-export function PendingWritesIndicator(): ReactNode {
++function useRestartedWrites(login: string | undefined) {
++  const [copies, setCopies] = useState<Copy[]>([]);
++  useEffect(() => {
++    if (login === undefined) return;
++    let generation = 0;
++    let timer: number | undefined;
++    const refresh = () => {
++      const reading = ++generation;
++      window.clearTimeout(timer);
++      void copiesFor(login, "dispatch.write:").then((found) => {
++        if (reading !== generation) return;
++        setCopies(found);
++        if (found.some((copy) => copy.occupied)) timer = window.setTimeout(refresh, 1000);
++      }).catch(() => {
++        if (reading === generation) setCopies([]);
++      });
++    };
++    const stop = listenForCopies(refresh);
++    refresh();
++    return () => {
++      generation++;
++      stop();
++      window.clearTimeout(timer);
++    };
++  }, [login]);
++  return copies;
++}
++
++export function PendingWritesIndicator({ login }: { login?: string }): ReactNode {
+   const writes = useWrites();
+   const rows = useWriteSelection("indicator", [EVERY_WRITE], shown);
+   const panel = usePanelFocusReturn();
+   const atRisk = useSyncExternalStore(listenForCopies, hasLostCopy);
+-  if (rows.length === 0 && !atRisk) return null;
++  const restarted = useRestartedWrites(login);
++  if (rows.length === 0 && !atRisk && restarted.length === 0) return null;
+   const out = rows.filter(
+     (row) =>
+       checkingEdit(row) === undefined &&
+@@ -233,6 +263,30 @@
+       ref={panel}
+     >
+       {atRisk ? <p role="alert">Some unsent changes will not survive a browser restart. Keep this tab open.</p> : null}
++      {login === undefined ? null : restarted.map((copy) => {
++        const kept = writes.recoveredWrite(copy, login);
++        return (
++          <div className="flex flex-wrap items-center gap-2" key={copy.key}>
++            <span className="min-w-0 flex-1">
++              {copy.occupied ? "Another tab is sending this change." :
++                kept ? `${kept.label} — Not confirmed` : "This build cannot resume a saved change."}
++            </span>
++            {copy.occupied ? null : (
++              <>
++                {kept ? (
++                  <button className={secondaryButtonCompact} type="button"
++                    onClick={() => void writes.takeRecovered(copy, login, "retry")}>Retry</button>
++                ) : (
++                  <button className={secondaryButtonCompact} type="button"
++                    onClick={() => window.location.reload()}>Reload</button>
++                )}
++                <button className={secondaryButtonCompact} type="button"
++                  onClick={() => void writes.takeRecovered(copy, login, "discard")}>Discard</button>
++              </>
++            )}
++          </div>
++        );
++      })}
+       {out.length === 0 ? null : (
+         <p aria-live="polite" className={`font-medium ${textSecondaryOnSurface}`} role="status">
+           {late ? `Dispatch has not confirmed ${count} — still trying` : `Saving ${count}…`}
+diff --git a/packages/dispatch/web/src/features/writes/write-storage.ts b/packages/dispatch/web/src/features/writes/write-storage.ts
+index f9952a8d4e89c7705989d31691b8c64af4de3017..8352da44b8308214bba7ebc4407f1576b3d3a1a1 100644
+--- a/packages/dispatch/web/src/features/writes/write-storage.ts
++++ b/packages/dispatch/web/src/features/writes/write-storage.ts
+@@ -136,6 +136,23 @@
+   version: shape.oneOf(FORMAT_VERSION),
+ }) satisfies Shape<KeptEntry>;
+ 
++export function readKeptWrite(entry: unknown, name: string, login: string): KeptWrite | undefined {
++  if (!keptEntryShape(entry) || `${ENTRY_PREFIX}${entry.key}` !== name || entry.login !== login) {
++    return undefined;
++  }
++  const { carried: keptCarried, keyed, made, subject, version: _version, ...write } = entry;
++  const derived = write.sent && write.request !== null ? write.request.method : null;
++  const carried = keptCarried === undefined ? derived : keptCarried;
++  const method = write.request?.method ?? carried;
++  return {
++    ...write,
++    carried,
++    keyed: keyed ?? (method === null || goesUnderKey(method)),
++    made: made ?? DEFAULT_MADE,
++    ...(subject === undefined ? {} : { subject }),
++  };
++}
++
+ export function keptRefusal(error: Error): KeptRefusal {
+   if (error instanceof SendInterruptedError) return { kind: "interrupted" };
+   if (error instanceof SendStoppedError) return { kind: "stopped" };
+@@ -239,25 +256,9 @@
+     const loaded: KeptWrite[] = [];
+     for (const name of entryNames(storage, ENTRY_PREFIX)) {
+       const entry = readEntry(storage, name);
+-      if (
+-        !keptEntryShape(entry) ||
+-        `${ENTRY_PREFIX}${entry.key}` !== name ||
+-        entry.login !== login
+-      ) {
+-        removeEntry(storage, name);
+-        continue;
+-      }
+-      const { carried: keptCarried, keyed, made, subject, version: _version, ...write } = entry;
+-      const derived = write.sent && write.request !== null ? write.request.method : null;
+-      const carried = keptCarried === undefined ? derived : keptCarried;
+-      const method = write.request?.method ?? carried;
+-      loaded.push({
+-        ...write,
+-        carried,
+-        keyed: keyed ?? (method === null || goesUnderKey(method)),
+-        made: made ?? DEFAULT_MADE,
+-        ...(subject === undefined ? {} : { subject }),
+-      });
++      const write = readKeptWrite(entry, name, login);
++      if (write !== undefined) loaded.push(write);
++      else removeEntry(storage, name);
+     }
+     return loaded.sort((a, b) => a.pressedAt - b.pressedAt);
+   }
+diff --git a/packages/dispatch/web/src/features/writes/write-store.ts b/packages/dispatch/web/src/features/writes/write-store.ts
+index 65c9126a5706a58255f1c2723b7e60715694e2c3..020a0b45ac6156e8cea16176f0c0814e753e9eec 100644
+--- a/packages/dispatch/web/src/features/writes/write-store.ts
++++ b/packages/dispatch/web/src/features/writes/write-store.ts
+@@ -28,6 +28,7 @@
+ import {
+   endedWithoutVerdict,
+   KEYED_SEND_ATTEMPT_MS,
++  keySpent,
+   retriesUnderItsKey,
+   SEND_DEADLINE_MS,
+   SendStoppedError,
+@@ -35,7 +36,7 @@
+   WriteDiscardedError,
+   writeUnderKey,
+ } from "./keyed-write";
+-import { clearCopies } from "./restart-copies";
++import { clearCopies, type Copy, takeCopy } from "./restart-copies";
+ import type { Shape } from "./tab-storage";
+ import { type GroupPick, together, WriteGroups, type WritePick } from "./write-groups";
+ import {
+@@ -46,6 +47,7 @@
+   keptRefusal,
+   keptRequest,
+   type Presentation,
++  readKeptWrite,
+   refusalFrom,
+   requestFrom,
+   resumesOnItsOwn,
+@@ -848,6 +850,34 @@
+     for (const kind of kinds.values()) kind.reset?.();
+   }
+ 
++  recoveredWrite(copy: Copy, login: string): KeptWrite | undefined {
++    const kept = readKeptWrite(copy.value, copy.name, login);
++    if (kept === undefined || !kept.keyed || keySpent(kept.carried, kept.key, Date.now())) return;
++    const kind = kinds.get(kept.kind);
++    if (kind === undefined || !kind.kept(kept.detail)) return;
++    if (kept.request === null || "form" in kept.request) return;
++    if (!kept.request.path.startsWith("/api/") || !goesUnderKey(kept.request.method)) return;
++    return kept;
++  }
++
++  async takeRecovered(copy: Copy, login: string, action: "retry" | "discard") {
++    await takeCopy(copy, () => {
++      if (login !== signedInLogin(this.#client) || login !== this.#login || this.#lapsed ||
++          this.#signingOut.has(login) || this.#signingOutElsewhere.has(login)) return false;
++      if (action === "discard") return true;
++      const kept = this.recoveredWrite(copy, login);
++      if (!kept || this.rows().some((row) => row.key === kept.key)) return false;
++      const kind = kinds.get(kept.kind);
++      if (!kind) return false;
++      const detail = kind.restore === undefined ? kept.detail : kind.restore(kept.detail);
++      if (kind.checksOnTakeUp?.(detail)) return false;
++      if (!this.#kept.keep(kept)) return false;
++      if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
++      this.#resume(kept, kind, detail, Date.now(), undefined, true);
++      return true;
++    });
++  }
++
+   resume(login: string): void {
+     if (this.#resumed) return;
+     this.#resumed = true;
+@@ -872,7 +902,14 @@
+     void this.#files.keepOnly(login);
+   }
+ 
+-  #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
++  #resume(
++    kept: KeptWrite,
++    kind: AnyKind,
++    detail: unknown,
++    now: number,
++    file?: File,
++    explicitRetry = false
++  ): void {
+     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
+     let attempt: Attempt<unknown> | undefined;
+     if (kind.resume !== undefined) attempt = kind.resume(detail, request);
+@@ -921,7 +958,7 @@
+         login: kept.login,
+         made: kept.made,
+         presentation:
+-          kind.recoverInIndicator?.(detail) === true
++          explicitRetry || kind.recoverInIndicator?.(detail) === true
+             ? "indicator"
+             : kept.presentation === "indicator" && kind.keptInIndicator?.(detail) === true
+               ? "composer"
+@@ -929,7 +966,7 @@
+         pressedAt: kept.pressedAt,
+         pressedKey: key,
+         resumed: true,
+-        retried: false,
++        retried: explicitRetry,
+         sent: checks ? false : kept.sent,
+         signingOutElsewhere: this.#signingOutElsewhere.has(kept.login),
+         status: "queued",
+@@ -938,8 +975,8 @@
+         uploaded: undefined,
+       },
+     };
+-    if (onItsOwn) {
+-      this.#join(entry, checks ? "sending" : resumedFrom(kept.state));
++    if (explicitRetry || onItsOwn) {
++      this.#join(entry, checks || explicitRetry ? "sending" : resumedFrom(kept.state));
+       return;
+     }
+     const refusal = refusalFrom(
