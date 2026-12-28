@@ -87,7 +87,7 @@ refuses 'a file of another extension' note.md 'takes only .yaml files' 'text'
 refuses 'a fragment in a directory' nested/deep.yaml 'takes only .yaml files' $'kind: Added\nbody: text'
 
 packages=0
-while IFS= read -r package; do
+while IFS= read -r package || [ -n "$package" ]; do
   packages=$((packages + 1))
   if [ ! -f "$root/$package/.changie.yaml" ]; then
     fail "$package has no .changie.yaml here, so its fragments go unread; in Bazel, add //$package:changelog to the data"
