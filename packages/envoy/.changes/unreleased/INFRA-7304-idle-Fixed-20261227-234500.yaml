@@ -6,18 +6,9 @@ body: |-
   that wait for them go on. The request whose session was ended answers a 5xx and stores nothing,
   and can be sent again under its `Idempotency-Key`. A pooler in front of Dispatch must pass the new
   startup parameter `idle_in_transaction_session_timeout`: PgBouncer refuses one it does not know.
-  A transaction that waits for a document to load, for the document's previous writer, for a
-  command run's calls or for another store has a limit for that work, 60 or 70 seconds in most
-  places, and its session ends only after it. A document load or a write that passes such a limit
-  answers `503` and leaves the document's room open. A request that computes the edits of a
-  document has no limit on them, and a second after it began its edits, its session may sit idle
-  for 75 seconds. A document whose room has closed before its version is written no longer loads
-  again under its lock, which held up its writes for up to 60 seconds. It settles again instead. A
-  review of a command run's plan that passes its 60 seconds answers
-  `503 TRANSACTION_TIMEOUT`, or `503 TRANSACTION_OUTCOME_UNKNOWN` where its commit had begun.
-  `/metrics` counts the sessions that Postgres ended this way in
-  `dispatch_db_idle_transaction_sessions_ended_total`, and the server logs each with its pool, its
-  backend's process id and its place in the code. Work that its own limit ended logs its place too.
+  A transaction that waits for longer work outside Postgres, or computes the edits of a document,
+  keeps the longer limit that it sets for that. The first step of a document's edits has the 15
+  seconds.
 time: 2026-12-27T23:45:00Z
 custom:
   Issue: INFRA-7304-idle

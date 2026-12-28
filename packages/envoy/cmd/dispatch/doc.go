@@ -316,11 +316,6 @@
 // each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
 // A scrape opens no pool.
 //
-// dispatch_db_idle_transaction_sessions_ended_total counts the sessions of the store's pools that
-// Postgres ended for sitting idle in a transaction, whichever limit ended them (Idle transactions,
-// below). On a healthy server only the task progress worker can add to it, whose limit is half a
-// second. A line in the log names each ended session's pool and place.
-//
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
 // logs "dispatch: a result write named its role" at INFO with the issue, the session and held.
@@ -445,50 +440,6 @@
 // each Deployment, counting the processes from that Deployment's replica count and update rule
 // (packages/envoy/infra/docs/gcp-dispatch-inputs.md, "Connection budget"). The dispatch_db_pool_*
 // series (Prometheus metrics, above) show the pools' use.
-//
-// # Idle transactions
-//
-// Postgres ends a session of Dispatch that sits idle inside a transaction for 15 seconds
-// (idle_in_transaction_session_timeout, which every connection of store.Open and store.ConnConfig
-// sends). The transaction rolls back and its locks go free. The next statement on the session fails
-// with SQLSTATE 25P03, a 5xx for the request, which can be sent again under its Idempotency-Key. A
-// session that waits for a lock runs a statement and is not idle.
-//
-// A transaction that waits for work outside Postgres ends that work by a limit of its own, and may
-// then sit idle for that limit plus the 15 seconds (store.AllowIdle, store.AllowIdleDuring): 60
-// seconds for the load of a document, for a command run's calls, for the writes under a pull
-// request head's lock, for the merge window's read of a head's CI record and for a deleted
-// document's room to be free to close, 70 seconds for the document's previous writer, and 5 minutes
-// for a compaction's read. The commands census --store and stored-order compute over what they read,
-// and issue-records writes it out, so they have 5 minutes too. Neither they nor a compaction's read
-// hold a lock that a write waits for.
-//
-// The edits of a document have no limit on their computing. Between two steps, a request that began
-// to compute them more than a second ago lets its session sit idle for 75 seconds, up to its commit.
-// A first step that computes for longer than 15 seconds still loses its session. A server that
-// freezes over such a request holds the locks of the document and of its issue for up to those 75
-// seconds.
-//
-// Some transactions have a limit of their own in place of the 15 seconds: the streamed list of issues
-// (130 seconds, a setting), a batch of the search items worker (30 seconds), a write under a lease's
-// fence and the two passes over the text of versions (10 seconds each) and the task progress worker
-// (half a second).
-//
-// So a frozen process or a cut link still holds up a write for about 15 seconds for each of its
-// sessions that stands ahead in the lock's queue, and for up to 85 seconds for a session that froze
-// while it waited for other work or computed edits. A batch of the search items worker that froze
-// holds the lock of the search items for about 30 seconds, which the fills of the search counts and
-// a search's own drain wait for. A lock that a session holds outside a transaction, such as a
-// document room's, has no limit.
-//
-// A process that goes on logs "dispatch: Postgres ended a session that sat idle in a transaction
-// past its limit" with the pool, the backend's process id and the place in the code. The log takes the
-// pool's name from store.PoolTable, and the pool label of /metrics is another one for some pools: the
-// log's shared, lease and delivery relay are requests, leases and relay there (store.Pool.Stats).
-// Postgres's own log names the same id beside "terminating connection due to idle-in-transaction
-// timeout". A process that stays frozen logs and counts nothing, so its sessions show in Postgres's
-// log alone. Work that its own limit ends logs "dispatch: work that a transaction waits for reached
-// its own limit" with the work, the limit and the place.
 //
 // # Default statement timeout
 //

@@ -307,7 +307,9 @@ func TestACloseStopsWaitingForALoadingRoomWhenItsTimeEnds(t *testing.T) {
 
 //nolint:paralleltest // it writes the package variable coldReadTimeout.
 func TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom(t *testing.T) {
-	database := storetest.Open(t)
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(store.IdleTransactionTimeout.Milliseconds(), 10)
+	})
 	artifactID := createDocument(t, database, "Alpha paragraph.\n")
 	versioned := NewPgVersioned(database)
 	logs, logger := testLogger(slog.LevelWarn)
@@ -360,13 +362,23 @@ func TestAWriteThatComputesPastTheIdleLimitKeepsItsSession(t *testing.T) {
 	t.Parallel()
 	const bound = 3 * time.Second
 	alice := model.Actor{Kind: "user", ID: "alice"}
+	unguarded := func(*testing.T, *Service, string) *model.EditPrecondition { return nil }
+	last := model.EditOp{Op: "replace", Find: "Charlie", With: "Foxtrot"}
+	const stored = "Delta paragraph.\n\nEcho paragraph.\n\nFoxtrot paragraph.\n"
 	for _, guard := range []struct {
 		name  string
+		last  model.EditOp
+		want  string
 		steps int
 		by    func(t *testing.T, service *Service, artifactID string) *model.EditPrecondition
 	}{
-		{"with no precondition", 6, func(*testing.T, *Service, string) *model.EditPrecondition { return nil }},
-		{"with block preconditions, which run the edits a second time", 9, func(t *testing.T, service *Service, artifactID string) *model.EditPrecondition {
+		{"with no precondition", last, stored, 6, unguarded},
+		{
+			"with a later replacement that defines a footnote, which first runs the edits as a trial",
+			model.EditOp{Op: "replace", Find: "Charlie paragraph.", With: "Foxtrot paragraph.[^1]\n\n[^1]: A note."},
+			"Delta paragraph.\n\nEcho paragraph.\n\nFoxtrot paragraph.[^1]\n\n[^1]: A note.\n", 9, unguarded,
+		},
+		{"with block preconditions, which run the edits a second time", last, stored, 9, func(t *testing.T, service *Service, artifactID string) *model.EditPrecondition {
 			blocks, err := service.Blocks(context.Background(), artifactID)
 			if err != nil {
 				t.Fatalf("read the blocks' tokens: %v", err)
@@ -395,7 +407,7 @@ func TestAWriteThatComputesPastTheIdleLimitKeepsItsSession(t *testing.T) {
 				_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{
 					{Op: "replace", Find: "Alpha", With: "Delta"},
 					{Op: "replace", Find: "Bravo", With: "Echo"},
-					{Op: "replace", Find: "Charlie", With: "Foxtrot"},
+					guard.last,
 				}, alice, precondition)
 				return errors.Join(err, requireIdleBound(ctx, "75s"))
 			}); err != nil {
@@ -404,7 +416,7 @@ func TestAWriteThatComputesPastTheIdleLimitKeepsItsSession(t *testing.T) {
 			if steps < guard.steps {
 				t.Errorf("the write said %d times that it still computes, want at least %d: before each edit of each run, and before its result", steps, guard.steps)
 			}
-			waitForDocumentText(t, service, artifactID, "Delta paragraph.\n\nEcho paragraph.\n\nFoxtrot paragraph.\n")
+			waitForDocumentText(t, service, artifactID, guard.want)
 		})
 	}
 }
