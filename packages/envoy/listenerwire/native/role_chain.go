@@ -108,6 +108,9 @@ func (r *recordReader) roleChainRow(i int, value []byte) RoleChainRow {
 	return RoleChainRow{Successor: row.session("successor"), Predecessor: row.session("predecessor"), State: row.word("state", roleChainStates)}
 }
 
+// checkRoleChainPage holds each row to the sessions named before it. A session can replace two others, so
+// a row goes on from any of them. A row of a later page can go on from a session of an earlier page, which
+// only the reader that joins the pages can check.
 func checkRoleChainPage(r *recordReader, a RoleChainAnswer, req RoleChainRequest) {
 	switch {
 	case req.Session == "":
@@ -117,17 +120,14 @@ func checkRoleChainPage(r *recordReader, a RoleChainAnswer, req RoleChainRequest
 		r.fail("a continuation beside no row")
 		return
 	}
-	named := make(map[string]bool, len(a.Rows)+1)
+	named := map[string]bool{req.Session: true}
 	for i, row := range a.Rows {
-		if i == 0 {
-			if req.Continuation == "" && row.Successor != req.Session {
-				r.fail("the first row's successor %s is not the request's session", row.Successor)
+		if !named[row.Successor] {
+			if req.Continuation == "" {
+				r.fail("row %d goes on from %s, which neither the request nor an earlier row names", i, row.Successor)
 				return
 			}
 			named[row.Successor] = true
-		} else if row.Successor != a.Rows[i-1].Predecessor {
-			r.fail("row %d does not continue the row before it", i)
-			return
 		}
 		if named[row.Predecessor] {
 			r.fail("row %d names %s again", i, row.Predecessor)

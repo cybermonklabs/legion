@@ -160,13 +160,14 @@ func passedPublishRequest(envelope contracts.Envelope) (listenerwire.PublishRequ
 }
 
 func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
+	keep := bus.ForwardKeep(s.item.Topic, s.retention)
 	if s.vouched == nil {
-		return keepForNextHolder(*s.d.delivery, s.role, s.item, s.retention)
+		return keepForNextHolder(*s.d.delivery, s.role, s.item, keep)
 	}
 	if err := keepsNothing(*s.d.delivery, s.role); err != nil {
 		return keptRoleCopy{}, err
 	}
-	return keepRoleMessageUnder(*s.d.delivery, s.role, s.item, bus.KeptAttemptMsgID(s.item.DedupeKey, s.role, s.vouched.attempt), s.retention)
+	return keepRoleMessageUnder(*s.d.delivery, s.role, s.item, bus.KeptAttemptMsgID(s.item.DedupeKey, s.role, s.vouched.attempt), keep)
 }
 
 func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, role string) bool {

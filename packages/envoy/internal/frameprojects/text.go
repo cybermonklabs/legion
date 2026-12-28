@@ -27,9 +27,10 @@ type Text struct {
 	RoleErr   error
 	Source    string
 	SourceErr error
-	// Frame is the text as the relay reads a role message. It is empty where the role cannot be read.
-	Frame    roleframe.Frame
-	frameErr error
+	// Role is the key of the role that the relay reads: that of the topic, or else that of the mark.
+	// The relay takes the last of two equal keys, so Role can be set beside a TopicErr or a RoleErr.
+	Role       string
+	roleUnread error
 
 	// Event is the event of a message whose source is Dispatch, and Delivery how it is delivered to
 	// one session. Both are nil for every other message.
@@ -47,12 +48,25 @@ func Read(data []byte) Text {
 	text := Text{Data: data}
 	text.Topic, _, text.TopicErr = roleframe.Field(data, "topic")
 	text.RoleMark, _, text.RoleErr = roleframe.Field(data, "role")
-	text.Frame, text.frameErr = roleframe.Read(data)
+	text.Role, text.roleUnread = readRole(data)
 	text.Source, _, text.SourceErr = roleframe.Field(data, "source")
 	if text.SourceErr == nil && text.Source == "dispatch" {
 		text.readEvent()
 	}
 	return text
+}
+
+func readRole(data []byte) (string, error) {
+	frame, err := roleframe.Read(data)
+	if err != nil {
+		return "", err
+	}
+	_, topicErr := roleframe.FieldText("topic", frame.Topic)
+	_, markErr := roleframe.FieldText("role", frame.Mark)
+	if topicErr != nil || markErr != nil {
+		return frame.Role, roleframe.ErrUnreadable
+	}
+	return frame.Role, nil
 }
 
 func (t *Text) readEvent() {
@@ -137,40 +151,48 @@ func (t Text) EventProjects() ([]string, error) {
 	return named, nil
 }
 
-// Projects returns every project that a role message names: by its topic, by the role of its topic
-// and of its mark, and by its Dispatch event. A project that is named twice stands in it twice.
+// RoleProjects returns every project that a role message names by its topic, by the role of its topic
+// and by that of its mark. It leaves out the projects of the Dispatch event. A project that is named
+// twice stands in it twice.
 //
-// An error means that the message can be of any project. That holds for a text whose role cannot be
-// read (roleframe.ErrUnreadable), and by default for a person's direct message to a session and for
-// Dispatch's announcement of its start (ErrDispatchProjectUnread): those two are of no project, but
-// only the subject and the reader show it, which the text does not name.
-func (t Text) Projects() ([]string, error) {
+// An error means that the message can be of any project. It is roleframe.ErrUnreadable for a text
+// whose role cannot be read, and for one whose topic or mark is no text.
+func (t Text) RoleProjects() ([]string, error) {
 	switch {
 	case t.TopicErr != nil:
 		return nil, t.TopicErr
 	case t.RoleErr != nil:
 		return nil, t.RoleErr
-	case t.frameErr != nil:
-		return nil, t.frameErr
-	}
-	topic, topicErr := roleframe.FieldText("topic", t.Frame.Topic)
-	mark, markErr := roleframe.FieldText("role", t.Frame.Mark)
-	if topicErr != nil || markErr != nil {
-		return nil, roleframe.ErrUnreadable
+	case t.roleUnread != nil:
+		return nil, t.roleUnread
 	}
 	var named []string
-	if !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
-		named = contracts.SubjectProjects(topic)
+	if !strings.HasPrefix(t.Topic, contracts.AgentTopicPrefix) {
+		named = contracts.SubjectProjects(t.Topic)
 	}
-	roles := []string{t.Frame.Role}
-	if mark != "" {
-		claim, _ := contracts.RoleClaimOf(mark)
+	roles := []string{t.Role}
+	if t.RoleMark != "" {
+		claim, _ := contracts.RoleClaimOf(t.RoleMark)
 		roles = append(roles, claim.Key)
 	}
 	for _, role := range roles {
 		if project, _ := contracts.ParseRoleClaimKey(role); project != "" && project != contracts.NoProject {
 			named = append(named, project)
 		}
+	}
+	return named, nil
+}
+
+// Projects returns every project that a role message names: those of RoleProjects and those of
+// EventProjects.
+//
+// An error means that the message can be of any project. A person's direct message to a session and
+// Dispatch's announcement of its start get that answer too (ErrDispatchProjectUnread): those two are
+// of no project, but only the subject and the reader show it, which the text does not name.
+func (t Text) Projects() ([]string, error) {
+	named, err := t.RoleProjects()
+	if err != nil {
+		return nil, err
 	}
 	event, err := t.EventProjects()
 	if err != nil {
