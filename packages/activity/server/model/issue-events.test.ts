@@ -5,7 +5,6 @@ import { type Model, openModel } from "./index";
 const first = { from: 0, to: 100, observedAt: 200 };
 const second = { from: 20, to: 120, observedAt: 300 };
 const signal = () => new AbortController().signal;
-// An event's place in the store's order of an issue's events, as text that sorts in that order.
 const at = (issuedAt: number, eventId: number) =>
   `${String(issuedAt).padStart(15, "0")}${String(eventId).padStart(20, "0")}${String(issuedAt).padStart(15, "0")}`;
 
@@ -36,9 +35,6 @@ const issues = (model: Model) => ({
   note: model.db.query("SELECT detail FROM coverage WHERE source = 'issue snapshots'").get(),
 });
 
-// The first refresh reads every issue's events. The next reads only the issues with events the
-// store wrote since, and keeps every other issue as it was; for a re-read issue, the newer of its
-// kept and new answers stands, for its project and for its snapshot apart.
 const full: IssueRecord[] = [
   {
     key: "DEMO-1",
@@ -66,7 +62,6 @@ const full: IssueRecord[] = [
   },
 ];
 const changed: IssueRecord[] = [
-  // A newer event moves the project; its snapshot is older than the kept one, so the title stays.
   {
     key: "DEMO-1",
     project: "MOVED",
@@ -75,7 +70,6 @@ const changed: IssueRecord[] = [
     ancestors: [],
     order: { newest: at(110, 11), snapshot: at(35, 12) },
   },
-  // An older event of an issue whose snapshot is new: the project stays, the snapshot moves.
   {
     key: "DEMO-3",
     project: "OTHER",
@@ -130,7 +124,6 @@ test("a refresh after a generation whose writer kept no issue orders reads every
   const input = sources(() => full);
   try {
     await model.refresh(input, first, signal());
-    // A writer from before the orders publishes without them.
     model.db.run("UPDATE generation SET issue_events_generation_id = NULL");
     await model.refresh(input, second, signal());
     expect(input.cuts.map(({ previous }) => previous)).toEqual([null, null]);

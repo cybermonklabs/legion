@@ -596,7 +596,6 @@ describe("the surface step contract", () => {
       return states(state)(sql, params);
     };
     await publishSteps(logged, storageSequences["a failed refresh"], () => undefined);
-    // The first refresh has no kept map to start from; the failed one reads nothing.
     expect(reads).toContain("history: pulls:newest");
     const after = reads.filter((read) => read.startsWith("new receipt: "));
     expect(after).toContain("new receipt: selected GitHub repository names");

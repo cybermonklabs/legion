@@ -323,12 +323,12 @@ export function* partsWithinFieldLimit<T>(
   limitBytes = formFieldLimitBytes
 ): Generator<T[]> {
   let part: T[] = [];
-  let bytes = 2; // the brackets
+  let bytes = 2;
   for (const item of items) {
     const size = Buffer.byteLength(format(param(item), true));
     if (size + 2 > limitBytes)
       throw new RangeError("One key alone passes the store's form-field limit.");
-    const added = (part.length > 0 ? 1 : 0) + size; // a comma before every item but the first
+    const added = (part.length > 0 ? 1 : 0) + size;
     if (bytes + added > limitBytes) {
       yield part;
       part = [];

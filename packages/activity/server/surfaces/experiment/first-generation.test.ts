@@ -49,8 +49,6 @@ function sourcesFor(members: readonly ExperimentMembership[]): Sources {
   };
 }
 
-// The cut guard's host statement finds each host with one load before the cut; it is not a read
-// of the surface's own.
 function storeFor(reads: string[]): StoreReader {
   return async function* <T>(sql: string, params: Params, decode: (row: unknown) => T) {
     if (sql === cutHostsSql) {

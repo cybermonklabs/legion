@@ -31,7 +31,6 @@ export function childProcesses(pid: number): string {
       ? tasks.flatMap((task) => read(`/proc/${pid}/task/${task}/children`).trim().split(/\s+/))
       : readdirSync("/proc").filter((entry) => {
           if (!/^\d+$/.test(entry)) return false;
-          // The parent is the second field after the command, which sits in parentheses.
           const stat = read(`/proc/${entry}/stat`);
           return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1] === String(pid);
         })

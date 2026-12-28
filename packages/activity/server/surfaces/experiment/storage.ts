@@ -29,7 +29,14 @@ import type { ReadCut } from "../../sources/types";
  * each later day it kept hours on, because the pipeline's view keeps a call's time per day and a
  * call's new version can end earlier than its old one, and each such session's cost over the
  * window, as loaded by the cut; every other hour stays as it was read. A list of keys longer than
- * the store's form field is read in parts, and nothing is kept until every part is read.
+ * the store's form field is read in parts, and nothing is kept until every part is read. A read by
+ * key also tests each (host, session) pair, because the store finds a key's rows through the view's
+ * sort key only with the pair: with the day in the tuple alone it scans every session of the day.
+ * Each read's statements, the change read's too, run between two checks of their hosts by the cut
+ * guard at the cut's observation: a host whose loads before the cut it does not prove (none, one
+ * still loading, or a change between the checks) fails the step, so the kept rows and the last kept
+ * read stay. After a reset of one of a session's files, the refresh reads that session's tool time
+ * on every day of the window again.
  */
 export const experimentSurface = "experiment";
 
@@ -113,11 +120,6 @@ function decoder<S extends z.ZodType>(name: string, schema: S) {
 const viewTime = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 const viewDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
-/**
- * The listed sessions, and the listed sessions on the listed UTC days, that a read is limited to.
- * The store finds a key's rows through the view's sort key only with the (host, session) pair:
- * with the day in the tuple it scans every session of the day.
- */
 const sessionKeys =
   "SELECT arrayJoin(arrayZip({keyHosts:Array(String)}, {keySessions:Array(String)}))";
 const dayKeys =
@@ -208,7 +210,6 @@ interface Part {
   costs: CostRow[];
 }
 
-/** A session that the batches loaded since the last read wrote, and the days its time changed on. */
 interface Change {
   host: string;
   sessionId: string;
@@ -221,7 +222,6 @@ async function collect<T>(rows: AsyncIterable<T>) {
   return all;
 }
 
-/** Every session's tool time and cost from `from` to `to`. */
 async function readPart(
   store: StoreReader,
   hosts: readonly string[],
@@ -251,7 +251,6 @@ async function readPart(
   return { from, to, tools, costs };
 }
 
-/** The changed sessions' tool time on their changed days, and their cost over the window. */
 async function readChanges(
   store: StoreReader,
   hosts: readonly string[],
@@ -356,11 +355,6 @@ function checkExperimentHosts(
 
 const floorHour = (ms: number) => Math.floor(ms / hourMs) * hourMs;
 
-/**
- * Runs `read` between the cut guard's two checks of `hosts` at `observed`: a host whose loads before
- * the cut it does not prove (none, one still loading, or a change between the checks) fails the
- * step, so the kept rows and the last kept read stay.
- */
 async function atCut<T>(
   store: StoreReader,
   hosts: readonly string[],
@@ -402,11 +396,6 @@ export function planRead(
   return { fresh: true, from: Math.max(floorHour(cut.from), floorDay(cut.to) - dayMs) };
 }
 
-/**
- * The days inside the window that each change reads again: the days its batches wrote tool time
- * on and each later day the session kept hours on (`keptDays`), or every day of the window after a
- * reset of one of the session's files.
- */
 function changedDays(
   rows: readonly ChangeRow[],
   from: number,

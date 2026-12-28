@@ -19,7 +19,6 @@ import {
 import type { ReadCut, RejectedLink, Sources } from "./types";
 
 const cut = { from: 1_900_000_000_000, to: 1_900_000_060_000, previous: null };
-// A refresh 15 minutes after the last one, whose window ended a millisecond before it observed.
 const incremental = {
   ...cut,
   to: cut.to + 900_000,
@@ -381,8 +380,6 @@ async function fixture(
   }
 }
 
-// Where an event stands in the store's order of an issue's events (issue time, event ID, write
-// time), as the read's text that sorts in that order.
 const eventOrder = (issuedAt: number, eventId: number, writtenAt: number) =>
   `${String(issuedAt).padStart(15, "0")}${String(eventId).padStart(20, "0")}${String(writtenAt).padStart(15, "0")}`;
 
@@ -434,8 +431,6 @@ test("distinguishes no snapshot from known empty ancestors", async () => {
   );
 });
 
-// A full read takes every event; a read after a previous refresh takes the events the store wrote
-// since that refresh's observation, and those issued since its window's end.
 test("reads the issue events written or issued since the previous refresh", async () => {
   await fixture(async (source, requests) => {
     const read = async (issueCut: ReadCut) => {
@@ -451,8 +446,6 @@ test("reads the issue events written or issued since the previous refresh", asyn
   });
 });
 
-// A read after a previous refresh takes the Dispatch marks of the events written or issued since,
-// each with its whole history in the window; a full read takes every mark of the window.
 test("reads the Dispatch marks of the events written or issued since the previous refresh", async () => {
   const seen: [string, unknown, unknown][] = [];
   // biome-ignore lint/correctness/useYield: the test reads the parameters only, so the store answers no row.
@@ -473,8 +466,6 @@ test("reads the Dispatch marks of the events written or issued since the previou
   ]);
 });
 
-// A full read takes every claim; one after a previous refresh takes the claims written or issued
-// since it.
 test("reads the claims written or issued since the previous refresh", async () => {
   const seen: unknown[][] = [];
   // biome-ignore lint/correctness/useYield: the test reads the parameters only, so the store answers no row.
@@ -495,7 +486,6 @@ test("each incremental read bounded by a store stamp overlaps the previous cut",
   const read: StoreReader = async function* (sql, params, decode) {
     const name = names.get(sql);
     if (name !== undefined && "previous" in params) starts.set(name, Number(params.previous));
-    // A candidate's own start of what changed is a store stamp as well.
     if (Array.isArray(params.since))
       starts.set(`${name}.since`, Math.max(...params.since.map(Number)));
     if (sql === queries.epochChanges) yield decode({ n: 0 });
@@ -1347,8 +1337,6 @@ test("a non-host source receipt reports the observation without claiming complet
   });
 });
 
-// The membership read returns every live link, and the reader counts and drops those with an
-// invalid issue key or no host; the coverage read takes the counts and the links' hosts from it.
 test("issue link coverage counts the links the membership read rejected, and sends the coverage read their hosts", async () => {
   const link = (issueKey: string, linkHost: string, sessionId: string) => ({
     issueKey,
@@ -1387,9 +1375,6 @@ test("issue link coverage counts the links the membership read rejected, and sen
   ]);
 });
 
-// A refresh after the last reads the links of the sessions a write may have moved, not every link:
-// the store keeps links by issue, so a read of named sessions passes them in a list, and a list
-// longer than the store takes in one form field is read in parts.
 test("reads only the named sessions' links, in parts within the store's form-field limit", async () => {
   await fixture(async (source, requests) => {
     const sessions = Array.from({ length: 4_000 }, (_, index) => ({
@@ -1427,9 +1412,6 @@ test("a read of no named sessions reads no link", async () => {
   });
 });
 
-// The writer keeps what each read rejected, with the link's stored span and, from a read of named
-// sessions, its transcript end, so a refresh that reads some sessions again can keep the others'
-// rejected links while they are in the window and count them as a read of every link does.
 test("tells the writer each link it does not publish, why, and when it was live", async () => {
   const link = (issueKey: string, linkHost: string, linkSession: string) => ({
     issueKey,
@@ -1500,8 +1482,6 @@ test("tells the writer each link it does not publish, why, and when it was live"
   }
 });
 
-// After a refresh that read only some sessions' links, the writer gives the counts and hosts of
-// the window's links from the links it keeps.
 test("the coverage read takes the writer's account of the window's links when it gives one", async () => {
   const linkHosts: unknown[] = [];
   // biome-ignore lint/correctness/useYield: the test reads the parameters only, so the store answers no row.

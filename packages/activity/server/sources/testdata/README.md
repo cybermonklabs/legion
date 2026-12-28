@@ -50,6 +50,11 @@ The membership receipt names the modern host. It names the legacy host only when
 
 Neither replay nor the live workload tests production counts, parent agreement, or the physical `FINAL` behavior of MergeTree tables.
 
+## Experiment membership
+
+`experiment-sql.json` holds ClickHouse's answers for `server/sources/experiments.test.ts`, recorded over that test's inline transcript rows; `bun test server/sources/experiments.test.ts` replays them.
+`ACTIVITY_RECORD_SYNTHETIC_SQL=1 bun test server/sources/experiments.test.ts` with a signed-in `tq` runs the same reads on ClickHouse and replaces the recordings.
+
 ## What a read reads
 
 `query-reads.json` holds ClickHouse's answers, with the rows and bytes it read, for the reads `server/sources/queries.test.ts` measures; `bun test server/sources/queries.test.ts` replays them.

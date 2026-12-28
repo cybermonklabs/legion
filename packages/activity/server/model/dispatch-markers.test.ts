@@ -14,9 +14,6 @@ const mark = (id: string, at: number, label = id): MarkerRecord => ({
   href: null,
 });
 
-// A refresh after a full one reads the Dispatch marks of the events written since the previous
-// observation (with each such event's whole history in the window), and keeps the other Dispatch
-// marks of the window. Marks of other kinds are read whole each refresh.
 test("a refresh after a full one keeps the Dispatch marks it did not read again", async () => {
   const model = openModel(":memory:");
   const cuts: ReadCut[] = [];

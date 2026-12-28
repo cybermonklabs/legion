@@ -115,8 +115,6 @@ const windowStart = at("2026-12-25T12:00:00Z");
 type Read = { label: string; params: Params };
 type Answers = Partial<Record<string, (params: Params) => unknown[]>>;
 
-// The cut guard's host statement: each host committed one load before the cut, unless the test
-// answers `cut:hosts` itself. Its reads are not in `reads`.
 function fakeStore(answers: Answers, reads: Read[]): StoreReader {
   return async function* <T>(sql: string, params: Params, decode: (raw: unknown) => T) {
     if (sql === cutHostsSql) {
@@ -141,12 +139,6 @@ function fakeStore(answers: Answers, reads: Read[]): StoreReader {
   } as StoreReader;
 }
 
-// Store rows for the changes read of a refresh after a read kept at 12:00, which reads the batches
-// loaded from 11:45 (the visibility margin before it) to the cut's observation at 12:15. Batch 2
-// of h1, loaded at 12:00, wrote sessions A and B: it reset A's file (no scope) and only B's usage
-// (scope 'usage'), and holds B's one tool call, on 27 December. C's reset is in batch 1, loaded at
-// 11:00, before the read; D's in batch 3, loaded at 12:20, after the observation; E's on host h2,
-// which the read does not name.
 const utc = (iso: string) => `fromUnixTimestamp64Milli(${at(iso)}, 'UTC')`;
 const changesRelations: Record<string, string> = {
   "transcripts.loads FINAL": `values('host String, batch Int32, loaded_at DateTime64(3, \\'UTC\\')',
@@ -162,7 +154,6 @@ const changesRelations: Record<string, string> = {
     ('h2', 2, 'E', NULL))`,
 };
 
-/** The changes read over `changesRelations`, its parameters bound: SQL that reads only inline rows. */
 function changesFixtureSql(sql: string, params: BoundParameters) {
   if (!sql.startsWith("/* experiment:changes */"))
     throw new Error("The changes fixture answers only the Experiment changes read.");
@@ -182,23 +173,15 @@ function changesFixtureSql(sql: string, params: BoundParameters) {
       throw new Error(`Unexpected changes fixture parameter ${name}`);
     return `CAST(${value}, '${type}')`;
   });
-  // Outside string literals, no table is left but the inline rows.
   const masked = bound.replace(/'(?:\\.|[^'\\])*'/g, "''");
   if (/\b[a-z_]\w*\.[a-z_]\w*\b|;|\b(?:SETTINGS|FORMAT|INTO)\b/i.test(masked))
     throw new Error("The changes fixture SQL names a store table.");
   return bound;
 }
 
-/**
- * The changes read's store: ClickHouse's answers over `changesRelations`, recorded in
- * `testdata/experiment-changes-sql.json`. `ACTIVITY_RECORD_SYNTHETIC_SQL=1 bun test --timeout 60000
- * server/surfaces/experiment/storage.test.ts` with a signed-in `tq` records them again; each
- * recorded read may take up to 25 s, past the test's default timeout.
- */
 async function changesFixture() {
   const file = new URL("./testdata/experiment-changes-sql.json", import.meta.url);
   if (process.env.ACTIVITY_RECORD_SYNTHETIC_SQL !== "1") {
-    // The recording this test wrote; its shape is the recorder's.
     const replay = replaySql((await Bun.file(file).json()) as Recording[]);
     return { read: replay.read, done: async () => replay.assertUsed() };
   }
@@ -222,7 +205,6 @@ async function changesFixture() {
     read: recording.read,
     done: async () => {
       await Bun.write(file, `${JSON.stringify(recording.recordings(), null, 2)}\n`);
-      // The repository's pinned formatter, as the Overview recorder runs it.
       const formatted = Bun.spawnSync(
         ["bunx", "@biomejs/biome@2.5.15", "format", "--write", file.pathname],
         { stdout: "pipe", stderr: "pipe" }
@@ -234,11 +216,6 @@ async function changesFixture() {
   };
 }
 
-/**
- * Runs `run` with a store whose changes read goes through the store reader, over HTTP, to the
- * changes fixture, and whose other reads `fakeStore` answers. `changes` collects the decoded rows
- * of the changes read.
- */
 async function withChangesFixture(
   answers: Answers,
   reads: Read[],
@@ -281,10 +258,6 @@ async function withChangesFixture(
   }
 }
 
-/**
- * A read model with the Experiment tables, one member host, and hours read before by a read whose
- * window ran from the cut's first hour to 12:00 on 27 December.
- */
 function model() {
   const db = new Database(":memory:");
   for (const { sql } of migrations) db.exec(sql);
@@ -303,7 +276,6 @@ function model() {
   const cost = db.query(
     "INSERT INTO experiment_cost_hours (host, session_id, hour, usd, unpriced) VALUES ('h1', ?, ?, ?, 0)"
   );
-  // An hour before the window, which every refresh drops.
   tool.run("A", hour("2026-12-25T11:00:00Z"), 5);
   cost.run("A", hour("2026-12-25T11:00:00Z"), 0.5);
   for (const [session, iso, ms, usd] of [
@@ -397,13 +369,11 @@ describe("an Experiment refresh after a kept read", () => {
       "experiment:tools",
     ]);
     const read = (label: string) => reads.find((r) => r.label === label)?.params;
-    // From the visibility margin before that read: a batch the read replica showed late is read.
     expect(read("experiment:changes")).toEqual({
       hosts: ["h1"],
       since: at("2026-12-27T11:45:00Z"),
       observed: cut.observedAt,
     });
-    // Tool time: the one changed day of the one changed session.
     expect(read("experiment:tools")).toMatchObject({
       hosts: ["h1"],
       from: windowStart,
@@ -415,7 +385,6 @@ describe("an Experiment refresh after a kept read", () => {
       keySessions: ["A"],
       keyDays: ["2026-12-27"],
     });
-    // Cost: the changed session's whole window, as loaded by the cut.
     expect(read("experiment:cost")).toMatchObject({
       hosts: ["h1"],
       from: windowStart,
@@ -488,17 +457,12 @@ describe("an Experiment refresh after a kept read", () => {
     });
   });
 
-  // The changes read runs over the store rows of `changesRelations`. Fails if it drops its reset
-  // selection (A reads none of its days and keeps its old hours), counts a reset with a scope (B
-  // reads every day), or counts a reset of a batch outside the read (C, D) or of a host the read
-  // does not name (E).
   test("a reset of a session's file reads every day of that session in the window", async () => {
     const db = model();
     const reads: Read[] = [];
     const answers = { "experiment:tools": () => [], "experiment:cost": () => [] };
     await withChangesFixture(answers, reads, async (store, changes) => {
       await prepare(db, store, last, 30_000);
-      // In any order: the store does not order the changed sessions.
       expect(changes).toHaveLength(2);
       expect(changes).toEqual(
         expect.arrayContaining([
@@ -521,7 +485,6 @@ describe("an Experiment refresh after a kept read", () => {
     const cost = reads.find((r) => r.label === "experiment:cost")?.params;
     const costSessions = (cost?.keySessions ?? []) as string[];
     expect([...costSessions].sort()).toEqual(["A", "B"]);
-    // The answers hold no hour of A or B, so none of A's hours is kept, nor B's on the 27th.
     expect(rows(db)).toEqual({ tools: [], costs: [] });
   });
 
@@ -548,7 +511,6 @@ describe("an Experiment refresh after a kept read", () => {
   test("a session's kept days after its earliest changed day are read again, so a shortened call leaves no stale hour", async () => {
     const db = model();
     const reads: Read[] = [];
-    // A's call of 26 December used to run into the 27th; its new version ends on the 26th.
     const store = fakeStore(
       {
         "experiment:changes": () => [
@@ -616,7 +578,6 @@ describe("an Experiment refresh after a kept read", () => {
 
   test("a host the cut guard does not prove fails the step, and the kept rows stay", async () => {
     for (const [answer, status] of [
-      // A load that has not committed, at the first check.
       [
         () => [
           { host: "h1", state: "committed", loads: 1, batch: 1, at: 1, block: 1, hash: "1" },
@@ -624,7 +585,6 @@ describe("an Experiment refresh after a kept read", () => {
         ],
         "open_load",
       ],
-      // A load the replica showed between the two checks.
       [
         (() => {
           let checks = 0;
@@ -664,7 +624,6 @@ describe("an Experiment refresh after a kept read", () => {
       expect((refused as HostCoverageError).hosts).toEqual([{ host: "h1", status }]);
       expect(rows(db)).toEqual(before);
     }
-    // Control: the same reads with the host proven write the step.
     const db = model();
     const before = rows(db);
     await prepare(
@@ -698,7 +657,6 @@ describe("an Experiment refresh whose last read ended its window before it obser
       to: at("2026-12-27T13:15:00Z"),
       observedAt: at("2026-12-27T13:15:00Z"),
     };
-    // A cost row at 12:20, in a batch loaded at 12:30: after the first window's end, before its read.
     const loadedAt = at("2026-12-27T12:30:00Z");
     const row = {
       host: "h1",

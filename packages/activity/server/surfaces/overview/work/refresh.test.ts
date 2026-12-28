@@ -87,23 +87,14 @@ const life = (key: string, statuses: [number, string][]): Life => ({
   blockedBy: [[]],
 });
 
-/** What the store holds; a test changes it between two refreshes. */
 type World = {
   snapshots: Snapshot[];
   lives?: Life[];
-  /** The versions of the estimate comments. */
   comments?: Comment[];
-  /** The comment change read that the store refuses, counted from 0 in this refresh. */
   refusedCommentChange?: number;
 };
 type Read = { sql: string; params: Params; snapshotEvents?: number[] };
 
-/**
- * The store's answers: the full reads as of the cut, and the change reads as the rows of the full
- * reads written from `lower` or issued after `previousTo`. A read observed before a row's
- * `visibleAt`, its write by default, does not see it. The lives read leaves out the issues with a
- * snapshot visible at the cut, or, in its keyed form, the issues it names.
- */
 function storeOf(world: World, reads: Read[]): StoreReader {
   return async function* (sql, params, decode) {
     const read: Read = { sql, params };
@@ -148,7 +139,6 @@ function storeOf(world: World, reads: Read[]): StoreReader {
   };
 }
 
-/** One refresh of the work step, kept as the writer keeps it, with its reads. */
 async function refresh(
   db: Database,
   world: World,
@@ -192,7 +182,6 @@ function model() {
   return { db: opened.db, close: () => opened.close() };
 }
 
-/** The work rows of a refresh with no kept preparation, at `cut`. */
 async function fullRead(world: World, cut: { to: number; observedAt: number }) {
   const full = model();
   try {
@@ -230,12 +219,9 @@ test("a refresh after a kept one reads the snapshots the store wrote since it, o
     await refresh(db, world, first, null);
     expect(publishedSnapshotEvents(db)).toEqual([101, 201, 202]);
     world.snapshots.push(
-      // Written after the kept read.
       snapshot("TEST-1", 102, at("12:05:00"), "in_progress"),
       snapshot("TEST-3", 301, at("12:07:00"), "todo"),
-      // Issued before the kept read's window end, written after its read.
       snapshot("TEST-2", 203, at("11:58:00"), "todo", at("12:06:00")),
-      // Issued after the kept read's window end, written before its read and its overlap.
       snapshot("TEST-4", 401, at("12:01:00"), "todo", at("11:40:00"))
     );
     const reads = await refresh(db, world, second, first.observedAt);
@@ -408,10 +394,6 @@ test("the comment change read names the kept estimate comments, and adds its ver
   }
 });
 
-// The store refuses a request whose form field passes its limit, so the comment change read names
-// the kept estimate comments in parts that each fit, and the refresh keeps nothing until every part
-// answered. Fails if the read sends every kept comment in one request, or keeps the parts that
-// answered before one the store refused.
 test("the comment change read names the kept estimate comments in parts under the store's form-field limit, and keeps nothing when one fails", async () => {
   const author = "11111111-1111-4111-8111-000000000001";
   const ids = Array.from(
@@ -456,9 +438,6 @@ test("the comment change read names the kept estimate comments in parts under th
   }
 });
 
-// A list of snapshot keys longer than the store's form-field limit would be refused, so that
-// refresh leaves the issues out by a scan of the snapshots instead. Fails on a writer that sends
-// the long list, and on one that always scans: the short list is sent.
 test("an issue-life read whose snapshot keys pass the form-field limit scans the snapshots instead", async () => {
   const many = Array.from({ length: 12_000 }, (_, index) =>
     snapshot(`TEST-${100_000 + index}`, 101, at("10:00:00"), "todo")

@@ -169,7 +169,6 @@ const tables: Record<string, string> = {
   "system.columns": `values('database String, table String, name String',
     ('events','issue_sessions','found_by'), ('events','issue_sessions','version'))`,
 };
-// The cut guard reads the raw call rows; the fixture's are the rows of their FINAL view.
 tables["transcripts.tool_calls"] = tables["transcripts.calls"] ?? "";
 
 // Restrict the SQL passed to the read-only store to local expressions over inline rows.
@@ -190,8 +189,6 @@ export function fixtureQuery(
   const resetFixture =
     [queries.recoverableWork, queries.recoverableWorkProofs, queries.intervalSizes].includes(sql) &&
     params.some(([name, value]) => name === "hosts" && value === recoveryHostsParam);
-  // The change and classifier change controls' reads start at most two hours before their last
-  // cut, which no other read of the fixture's time comes near.
   const changeFixture = params.some(
     ([name, value]) =>
       name === "previous" &&
@@ -562,8 +559,6 @@ export async function verifyRecoveryResets(
       completeThrough: 1_900_000_021_000,
     },
   ]);
-  // A read takes one stored version of each session, so its size is that of the largest stored
-  // version: `covered` keeps two versions of one interval each.
   const sizeNdjson = await read(
     queries.intervalSizes,
     params.filter(([name]) => name !== "revisions")
@@ -580,10 +575,6 @@ export async function verifyRecoveryResets(
   );
 }
 
-/**
- * Sources whose store answers each request with `read`, through the writer's own reader over a
- * loopback HTTP server, so the parameters the reader binds are the ones a real store receives.
- */
 async function withLoopbackSources<T>(
   read: (sql: string, params: BoundParameters) => string | Promise<string>,
   use: (sources: Sources) => Promise<T>
@@ -617,8 +608,6 @@ async function withLoopbackSources<T>(
   }
 }
 
-// The change read starts 15 minutes before the previous window's end. A row from 5 minutes
-// before that end is in the overlap, and a row from 50 minutes before it is outside it.
 const changePrevious = at + 100_000_000;
 export const changeCut = {
   from: at,
@@ -806,7 +795,6 @@ export async function verifyNamedMembers(
     ]
       .map(([, host = "", sessionId = ""]) => ({ host, sessionId }))
       .concat([{ host: h, sessionId: "not-linked" }]);
-    // The fixture is one that a read with a missed rule answers differently.
     const names = (rows: readonly SessionKey[]) => rows.map((row) => row.sessionId);
     assert(names(whole.rows).includes("stale-link"));
     assert(!names(whole.rows).includes("deleted"));
@@ -828,7 +816,6 @@ export async function verifyNamedMembers(
     });
     const named = await answer({ ...cut, sessions: linked });
     assert.deepEqual(withoutEnds(named), whole);
-    // `${other}`'s transcript loaded at the observation, which is not before it.
     assert.deepEqual(
       named.rows
         .filter((row) => [s, "stale-link", "membership-only"].includes(row.sessionId))
@@ -849,9 +836,11 @@ export async function verifyNamedMembers(
   });
 }
 
-// The cut guard control's rows, selected by its observation alone. Host `fixture-guard` committed
-// batches 1 and 2 before the cut; its batch 3 loaded after it. No session batch index names batch
-// 3, as when the index has not caught up with a reset.
+/**
+ * The cut guard control's cut, which selects that control's rows by its observation alone. Host
+ * `fixture-guard` committed batches 1 and 2 before the cut; its batch 3 loaded after it. No session
+ * batch index names batch 3, as when the index has not caught up with a reset.
+ */
 export const guardCut = {
   from: at + 600_000,
   to: at + 770_000,
@@ -864,21 +853,15 @@ const guardCalls = `values('host String, session_id String, batch Int32, call_id
     ('${guardHost}','first-row',3,'c2',${time(765_000)},1), ('${guardHost}','late-call',3,'c3',${time(780_000)},1),
     ('${guardHost}','no-start',3,'c4',NULL,1), ('${guardHost}','steady',1,'c5',${time(705_000)},1))`;
 const guardRelations = {
-  // `fixture-guard-restored` has `fixture-guard`'s batches and load times in other blocks, as a
-  // restore of the host's loads leaves them; `fixture-guard-open` has a load that never commits;
-  // `fixture-guard-never` and `fixture-guard-link` have no load.
   "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3), _block_number UInt64',
     ('${guardHost}',1,${time(700_000)},1), ('${guardHost}',2,${time(710_000)},2), ('${guardHost}',3,${time(800_000)},3),
     ('fixture-guard-restored',1,${time(700_000)},11), ('fixture-guard-restored',2,${time(710_000)},12),
     ('fixture-guard-open',1,${time(700_000)},4))`,
   "transcripts.load_starts": `values('host String, batch Int32, started_at DateTime64(3)',
     ('${guardHost}',3,${time(790_000)}), ('fixture-guard-open',2,${time(770_000)}))`,
-  // `reset-empty` has no row left in any batch, as a reset that left its file empty.
   "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String)',
     ('${guardHost}',3,'reset',NULL), ('${guardHost}',3,'reset-empty',NULL), ('${guardHost}',3,'usage','usage'),
     ('${guardHost}',1,'committed-reset',NULL))`,
-  // `call` keeps its committed row beside the row that replaced it; `first-row` lost its committed
-  // row to a merge (or never had one): the guard refuses both alike.
   "transcripts.tool_calls": guardCalls,
   "transcripts.calls": `(SELECT * FROM ${guardCalls} ORDER BY rev DESC LIMIT 1 BY host, session_id, call_id)`,
   "transcripts.sessions": `values('host String, session_id String, batch Int32',
@@ -934,7 +917,6 @@ export async function verifyCutGuard(
       ["fixture-guard-restored", "committed", [...generation, "12"]],
     ]
   );
-  // A restore that kept the count, batches and load times still changes the hash.
   assert.notEqual(hosts[0]?.hash, hosts[3]?.hash);
   const keys = [
     "call",
@@ -980,14 +962,10 @@ export async function verifyCutGuard(
       }
     };
     const steady = { host: guardHost, sessionId: "steady" };
-    // A never-captured host with a session in the read refuses the whole read: no point of it or
-    // of the other hosts.
     const never = await points([steady, { host: "fixture-guard-never", sessionId: s }]);
     assert.deepEqual(never.published, []);
     assert(never.error instanceof HostCoverageError);
     assert.deepEqual(never.error.hosts, [{ host: "fixture-guard-never", status: "no_baseline" }]);
-    // A never-captured host that is only a link host is not in the read: the read publishes, and
-    // its coverage is unknown.
     assert.deepEqual(await points([steady]), { published: [["steady", 705_000, 2]] });
     const coverage = await sources.coverage(guardCut, signal, {
       invalidKey: 0,
@@ -999,11 +977,9 @@ export async function verifyCutGuard(
       (row) => row.source === "transcripts" && row.host === "fixture-guard-link"
     );
     assert.deepEqual([link?.state, link?.detail], ["unknown", "No committed transcript load."]);
-    // A load that has not committed refuses the whole read.
     const open = await points([{ host: "fixture-guard-open", sessionId: s }]);
     assert(open.error instanceof HostCoverageError);
     assert.deepEqual(open.error.hosts, [{ host: "fixture-guard-open", status: "open_load" }]);
-    // A refused session comes after every point, and the proven ones keep theirs.
     const changed = await points([steady, { host: guardHost, sessionId: "call" }]);
     assert.deepEqual(changed.published, [
       ["call", 760_000, 1],
@@ -1017,8 +993,6 @@ export async function verifyCutGuard(
   );
 }
 
-// The store's door sometimes refuses a request (503) or holds it past the timeout; the reads are of
-// inline rows, so a try that the door stopped is tried again, at most three times in all.
 function readClickHouse(tq: string, sql: string) {
   for (let attempt = 1; ; attempt++) {
     const output = Bun.spawnSync(

@@ -12,8 +12,6 @@ export async function registerDom(url: string) {
   // Under happy-dom, a closing Base UI popup waits about 25 s for its exit animations.
   Object.assign(globalThis, { BASE_UI_ANIMATIONS_DISABLED: true });
   afterAll(async () => {
-    // The last unmount leaves React's scheduler a callback that reads `window`; let it run while
-    // the window is still registered.
     const turn = Promise.withResolvers<void>();
     bunTimers.setTimeout(turn.resolve, 0);
     await turn.promise;

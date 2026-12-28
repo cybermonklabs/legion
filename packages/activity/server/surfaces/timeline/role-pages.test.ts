@@ -147,10 +147,6 @@ async function pages(
   return { head, tail };
 }
 
-// Fails if the roles read returns every role at once (the read is unbounded), orders them by name
-// instead of by active effort, counts only the page's roles, drops the sessions with no recorded
-// role from a page, shows unmeasured work as zero, or measures a page's roles differently from
-// one read of all of them.
 test("the roles read pages 50 roles by active effort, with the number of roles, and its pages join to the unbounded rows", async () => {
   await withRoles(async (get, unbounded) => {
     const { head, tail } = await pages(get, { experiment: "big", experimentId: "big" });
@@ -171,7 +167,6 @@ test("the roles read pages 50 roles by active effort, with the number of roles, 
   });
 });
 
-// Fails if an issue's own and subagent hours count only the roles on the page.
 test("each page of an issue's roles keeps the issue's hours over all its sessions", async () => {
   await withRoles(async (get, unbounded) => {
     const { head, tail } = await pages(get, { root: "DEMO-1", issue: "DEMO-1" });

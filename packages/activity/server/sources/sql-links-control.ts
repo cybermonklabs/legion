@@ -3,7 +3,6 @@ import { queries } from "./queries";
 
 const to = Date.parse("2026-12-23T21:00:15.895Z");
 const from = to - 24 * 60 * 60 * 1000;
-// The issue read with no previous refresh takes every event (`previous`, `previousTo` 0).
 const parameters = {
   from,
   to,

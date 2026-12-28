@@ -135,7 +135,6 @@ test("a refresh adds at most its limit of new members, the newest work first, an
       ["s4", { startedAt: 10, endedAt: 60 }],
       ["s5", { startedAt: 30, endedAt: 80 }],
     ]);
-    // The store wrote their links since the last refresh.
     state.changed = new Set(state.issue.keys());
     asked.length = 0;
     await model.refresh(sources, c1, signal(), [], { newMemberLimit: 2 });
@@ -187,7 +186,6 @@ test("new experiment members count against the same limit", async () => {
       ["t1", { startedAt: 10, endedAt: 70 }],
       ["t2", { startedAt: 10, endedAt: 30 }],
     ]);
-    // The new sessions' batches loaded since the last refresh.
     state.changed = new Set(["s1", "t1", "t2"]);
     await model.refresh(sources, c1, signal(), [], { newMemberLimit: 1 });
     expect(sessions(model, "memberships")).toEqual(["old"]);
@@ -201,7 +199,6 @@ test("new experiment members count against the same limit", async () => {
       ["s1", { startedAt: 10, endedAt: 50 }],
       ["t1", { startedAt: 10, endedAt: 70 }],
     ]);
-    // t1's link was written since the last refresh.
     state.changed = new Set(["t1"]);
     await model.refresh(sources, c2, signal(), [], { newMemberLimit: 1 });
     expect(sessions(model, "memberships")).toEqual(["old", "s1", "t1"]);
@@ -231,7 +228,6 @@ test("a waiting new member is not held, and a held member is not new", async () 
       ["s2", { startedAt: 10, endedAt: 50 }],
       ["s3", { startedAt: 10, endedAt: 60 }],
     ]);
-    // The store wrote their links since the last refresh.
     state.changed = new Set(state.issue.keys());
     await model.refresh(sources, c1, signal(), [], { newMemberLimit: 1 });
     expect(visibleAsked).toEqual([["old"]]);

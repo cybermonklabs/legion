@@ -174,11 +174,6 @@ function parameters(cut: ReadCut): CutParameters {
 
 type SessionBatch = CutParameters & { hosts: string[]; sessions: string[] };
 
-/**
- * The previous refresh's observation, less the visibility margin, and its window end, when a read
- * takes only what the store wrote since (both set), or zeros, which make the same read take
- * everything.
- */
 function since(cut: ReadCut, observedAt: number) {
   const { previous, previousTo } = cut;
   if (previous === null || previousTo === undefined) return { previous: 0, previousTo: 0 };
@@ -362,6 +357,12 @@ export const stagePartIssues = 32;
  */
 export const droppedMembershipLimit = 1_000;
 
+/**
+ * The store's source readers. The points read (`activity`) is one logical read over all its parts
+ * at one cut: a host the cut guard does not prove fails it whole; the sessions a batch the cut did
+ * not commit can have changed come after every point, in `SessionCoverageError`, and the caller
+ * decides what of them it keeps.
+ */
 export function createSources(
   env: NodeJS.ProcessEnv = process.env,
   read = createReader(env),
@@ -576,7 +577,6 @@ export function createSources(
     },
     async *memberships(cut, signal, onRejected) {
       const named = cut.sessions !== undefined;
-      // The coverage takes this read's account of the window's links only if it read them all.
       lastLinks = undefined;
       if (cut.sessions?.length === 0) return;
       // A later store version adds `claim_periods`; read it once it is there.
@@ -606,8 +606,6 @@ export function createSources(
           throw new Error("The activity store returned an invalid membership row.");
         }
       });
-      // A link with an invalid issue key or no host is no membership, and nor is a row the schema
-      // refuses: count each, keep its host, and tell the writer.
       const linkOf = (raw: unknown) => {
         const fields = (raw ?? {}) as Record<string, unknown>;
         const invalidKey = !issueKeySchema.safeParse(fields.issueKey).success;
@@ -635,8 +633,6 @@ export function createSources(
         return row;
       };
       const params = parameters(cut);
-      // The store takes a list of the named sessions in one form field, so a long list is read in
-      // parts that each fit it.
       const reads: [string, Params][] = cut.sessions
         ? Array.from(
             partsWithinFieldLimit(cut.sessions, ({ host, sessionId }) => [host, sessionId]),
@@ -665,7 +661,6 @@ export function createSources(
     async *markers(cut, signal) {
       const decode = decoder("marker", marker);
       const params = parameters(cut);
-      // After a previous refresh, the Dispatch marks of the events it did not read.
       const changes = since(cut, params.observedAt);
       if (changes.previous > 0)
         yield* read(queries.changedMarkers, { ...params, ...changes }, decode, signal);
@@ -740,8 +735,6 @@ export function createSources(
         return read(queries.sessionKeys, params, decoder("session key", session), signal);
       if (!Number.isSafeInteger(cut.previous) || cut.previous > params.observedAt)
         throw new RangeError("Use valid source checkpoints in observation order.");
-      // A link written since can have no host; the writer reads its session's links again, and
-      // such a session is never a member.
       return read(
         queries.changes,
         { previous: visibleSince(cut.previous) },
@@ -898,9 +891,6 @@ export function createSources(
         revision === null ? key : { ...key, revision }
       );
     },
-    // The points read is one logical read over all its parts at one cut. A host the guard does not
-    // prove fails it whole; the sessions a batch the cut did not commit can have changed come after
-    // every point, in `SessionCoverageError`, and the caller decides what of them it keeps.
     async *activity(cut, signal) {
       const decode = decoder("activity", activity);
       const guard = cutGuard(read, {

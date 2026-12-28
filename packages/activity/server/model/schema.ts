@@ -29,13 +29,9 @@ const tablesAtCore001 = {
   coverage: `source TEXT NOT NULL, host TEXT, through INTEGER, state TEXT NOT NULL, detail TEXT, complete_through INTEGER`,
 } as const;
 
-// Each link in the window that the membership read refused (`RejectedLink`), with its stored span
-// (null when the row was unreadable), so a refresh that keeps the window's links keeps these too.
 const rejectedLinkColumns = `issue_key TEXT NOT NULL, host TEXT NOT NULL, session_id TEXT NOT NULL,
   started_at INTEGER, ended_at INTEGER, invalid_key INTEGER NOT NULL, no_host INTEGER NOT NULL,
   unreadable INTEGER NOT NULL`;
-// Each session of a link that a read of named sessions gave, with its transcript end at that read's
-// cut (`MembershipRecord.transcriptTo`; null: none).
 const transcriptEndColumns = `host TEXT NOT NULL, session_id TEXT NOT NULL, transcript_to INTEGER,
   PRIMARY KEY (host, session_id)`;
 
@@ -51,17 +47,29 @@ export const tables = {
   session_work_coverage: `host TEXT NOT NULL, session_id TEXT NOT NULL, complete_through INTEGER NOT NULL,
     PRIMARY KEY (host, session_id)`,
   membership_claims: membershipClaimColumns,
-  // Each issue with public events: where its newest event and its newest snapshot stand in the
-  // order of its events (`IssueRecord.order`). `snapshot_event` null: no snapshot.
+  /**
+   * Each issue with public events: where its newest event and its newest snapshot stand in the
+   * order of its events (`IssueRecord.order`). `snapshot_event` null: no snapshot.
+   */
   issue_events: `issue_key TEXT PRIMARY KEY, newest_event TEXT NOT NULL, snapshot_event TEXT`,
-  // The classifier revision read's answer for each member session (`IntervalRevision`), as the
-  // store gave it: `interval_revisions` holds the revision the writer counts, which can be older.
+  /**
+   * The classifier revision read's answer for each member session (`IntervalRevision`), as the
+   * store gave it: `interval_revisions` holds the revision the writer counts, which can be older.
+   */
   revision_answers: `host TEXT NOT NULL, session_id TEXT NOT NULL, revision TEXT NOT NULL,
     certified INTEGER NOT NULL, refused INTEGER NOT NULL, PRIMARY KEY (host, session_id)`,
-  // Every claim of an issue by a session that the claims read gave (`ClaimRecord`).
+  /** Every claim of an issue by a session that the claims read gave (`ClaimRecord`). */
   issue_claims: `issue_key TEXT NOT NULL, session_id TEXT NOT NULL, at INTEGER NOT NULL,
     PRIMARY KEY (issue_key, session_id, at)`,
+  /**
+   * Each link in the window that the membership read refused (`RejectedLink`), with its stored span
+   * (null when the row was unreadable), so a refresh that keeps the window's links keeps these too.
+   */
   rejected_links: rejectedLinkColumns,
+  /**
+   * Each session of a link that a read of named sessions gave, with its transcript end at that
+   * read's cut (`MembershipRecord.transcriptTo`; null: none).
+   */
   transcript_ends: transcriptEndColumns,
   /**
    * The projects whose Dispatch rows the store showed at the generation's reads (`VisibleProject`).
@@ -300,10 +308,6 @@ const surfaceHistoryStatus: Migration = {
   ) WITHOUT ROWID, STRICT;`,
 };
 
-// Where each issue's newest event and newest snapshot stand in the order of its events, so a
-// refresh reads only the events written since the previous one. A writer from before this table
-// publishes without it, so the stamp tells the next refresh whether its rows describe the
-// generation; one that does not reads every issue's events.
 const issueEvents: Migration = {
   id: "core.022",
   sql: `CREATE TABLE issue_events (
@@ -312,9 +316,6 @@ const issueEvents: Migration = {
   ALTER TABLE generation ADD COLUMN issue_events_generation_id TEXT;`,
 };
 
-// The classifier revision read's answers, so a refresh reads only the sessions a store write moved
-// since. A writer from before this table publishes without it; the stamp then makes the next
-// refresh read every member's revision.
 const revisionAnswers: Migration = {
   id: "core.023",
   sql: `CREATE TABLE revision_answers (
@@ -324,9 +325,6 @@ const revisionAnswers: Migration = {
   ALTER TABLE generation ADD COLUMN revision_answers_generation_id TEXT;`,
 };
 
-// The claims of issues by sessions, so a refresh reads only the claims written since the previous
-// one. A writer from before this table publishes without it; the stamp then makes the next refresh
-// read every claim.
 const issueClaims: Migration = {
   id: "core.024",
   sql: `CREATE TABLE issue_claims (
@@ -336,8 +334,6 @@ const issueClaims: Migration = {
   ALTER TABLE generation ADD COLUMN issue_claims_generation_id TEXT;`,
 };
 
-// The sessions that wait to be added as members. A writer from before this table publishes without
-// it; the stamp then makes the next refresh read every experiment member.
 const waitingMembers: Migration = {
   id: "core.025",
   sql: `CREATE TABLE waiting_members (
@@ -346,11 +342,6 @@ const waitingMembers: Migration = {
   ALTER TABLE generation ADD COLUMN experiment_keys_generation_id TEXT;`,
 };
 
-// The rows of the sessions that wait to be added, as the refresh that found them read them, so a
-// later refresh reads such a session again only when the store wrote it since; and the experiment
-// source definition the generation's experiment rows were read with. The same checkpoint writes
-// both and the stamp; a writer from before them publishes without the stamp, so the next refresh
-// reads every member.
 const waitingRows: Migration = {
   id: "core.026",
   sql: `CREATE TABLE waiting_memberships (${tablesAtCore001.memberships}) STRICT;
@@ -360,10 +351,6 @@ const waitingRows: Migration = {
   ALTER TABLE generation ADD COLUMN experiment_definition TEXT;`,
 };
 
-// The links of the window the membership read refused, and the transcript ends of the sessions a
-// read of named sessions gave, so a later refresh reads a link again only when the store wrote it
-// since or the window's advance may move it. The same checkpoint writes both and the stamp; a
-// writer from before them publishes without the stamp, so the next refresh reads every link.
 const linkRows: Migration = {
   id: "core.027",
   sql: `CREATE TABLE rejected_links (${rejectedLinkColumns}) STRICT;
@@ -376,9 +363,6 @@ const visibleProjects: Migration = {
   sql: `CREATE TABLE visible_projects (project TEXT PRIMARY KEY, issue_key TEXT NOT NULL) WITHOUT ROWID, STRICT;`,
 };
 
-// The sessions whose points a refresh kept from the previous generation because the store changed
-// them after its cut, with the time of the data kept (null when a first refresh had none), so the
-// next refresh reads them again and a refresh that refuses them again keeps that time.
 const cutHeldSessions: Migration = {
   id: "core.029",
   sql: `CREATE TABLE cut_held_sessions (

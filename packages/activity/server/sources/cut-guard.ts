@@ -10,26 +10,6 @@ import {
 } from "./store";
 import type { SessionKey } from "./types";
 
-/**
- * The cut guard: whether a read of the transcript store at one observation (its cut) gives the
- * answer the store had at that cut, for the read's session keys. It depends on the store reader
- * alone, so any read of `transcripts.messages`, `transcripts.tool_calls` (or `transcripts.calls`)
- * or `transcripts.sessions_latest` at a cut can use it:
- *
- * ```ts
- * const guard = cutGuard(read, { observedAt, depends: { messages: true, toolCalls: true } });
- * for (const part of parts) {
- *   refuseCut(await guard.before(part.keys, signal)); // before the first statement on its hosts
- *   // ... the part's statements, with this `observedAt` ...
- * }
- * refuseCut(await guard.after(signal)); // after the last statement
- * ```
- *
- * A host refusal makes the whole read unproven: keep nothing of it. A session refusal makes that
- * session's part of it unproven; `refuseCut` throws `SessionCoverageError`, and the caller decides
- * whether it discards those sessions' rows or fails.
- */
-
 /** The raw tables whose rows a read takes at its cut. */
 export interface CutDependencies {
   /** `transcripts.messages`. */
@@ -89,18 +69,11 @@ export const cutHostsSql = `SELECT host, state, loads, top_batch AS batch, at, b
     GROUP BY host
   ) ORDER BY host, state`;
 
-// A reset deletes the earlier rows of its files from every table; its row is read directly, so an
-// index that has not named the reset's batch yet does not hide it. A reset that left a file empty
-// has its row too.
 const resetPart = `SELECT toString(host) AS host, session_id AS sessionId, 'reset' AS reason
     FROM transcripts.resets FINAL
     WHERE (host, session_id) IN ${pairs} AND ifNull(scope, '') != 'usage'
       AND (host, batch) NOT IN ${committed}`;
 
-// A call row of a batch the cut did not commit, for a call that started before the cut, either
-// replaced a row the call had at the cut (also one a merge has since removed) or is the call's first
-// row, written after the cut; the store's rows do not tell which, so both refuse the session. A row
-// of a call that started at or after the cut replaces nothing the cut had.
 const callPart = `SELECT toString(host), session_id, 'unproven_call'
     FROM transcripts.tool_calls
     WHERE (host, session_id) IN ${pairs} AND (host, batch) NOT IN ${committed}
@@ -222,6 +195,25 @@ export interface CutGuard {
   after(signal: AbortSignal): Promise<CutVerdict>;
 }
 
+/**
+ * The cut guard: whether a read of the transcript store at one observation (its cut) gives the
+ * answer the store had at that cut, for the read's session keys. It depends on the store reader
+ * alone, so any read of `transcripts.messages`, `transcripts.tool_calls` (or `transcripts.calls`)
+ * or `transcripts.sessions_latest` at a cut can use it:
+ *
+ * ```ts
+ * const guard = cutGuard(read, { observedAt, depends: { messages: true, toolCalls: true } });
+ * for (const part of parts) {
+ *   refuseCut(await guard.before(part.keys, signal)); // before the first statement on its hosts
+ *   // ... the part's statements, with this `observedAt` ...
+ * }
+ * refuseCut(await guard.after(signal)); // after the last statement
+ * ```
+ *
+ * A host refusal makes the whole read unproven: keep nothing of it. A session refusal makes that
+ * session's part of it unproven; `refuseCut` throws `SessionCoverageError`, and the caller decides
+ * whether it discards those sessions' rows or fails.
+ */
 export function cutGuard(
   read: StoreReader,
   cut: { observedAt: number; depends: CutDependencies }

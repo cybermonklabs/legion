@@ -11,7 +11,6 @@ type Store = {
   members: string[];
   answers: Record<string, Omit<IntervalRevision, "host" | "sessionId">>;
   changed: string[];
-  // The sessions the classifier change read names; null: a new classifier epoch.
   moved: string[] | null;
 };
 
@@ -80,21 +79,15 @@ const before: Store = {
 const after: Store = {
   members: ["stable", "loaded", "classified", "new"],
   answers: {
-    // A full read would give `stable` this answer too: nothing the store wrote moved it.
     stable: { revision: "7", certified: true, refused: false },
     loaded: { revision: "8", certified: false, refused: false },
     classified: { revision: "9", certified: true, refused: false },
     new: { revision: "9", certified: true, refused: false },
   },
-  // A batch of `loaded` committed; the store wrote the link of `new`; the classifier wrote a
-  // result for `classified`.
   changed: ["loaded", "new"],
   moved: ["classified"],
 };
 
-// After a generation whose writer kept its answers, a refresh reads the classifier revisions of the
-// sessions a store write moved since: those with a new batch, load, reset or invalidation, those
-// the classifier change read names, and new members. Every other member keeps its answer.
 test("a refresh after a full one reads the revisions of the sessions the store moved", async () => {
   const model = openModel(":memory:");
   let store = before;
@@ -128,7 +121,6 @@ test("a new classifier epoch, or a generation without kept answers, reads every 
     try {
       await model.refresh(data, first, signal());
       store = { ...after, moved: change === "epoch" ? null : after.moved };
-      // A writer from before the kept answers publishes without them.
       if (change === "rolled back")
         model.db.run("UPDATE generation SET revision_answers_generation_id = NULL");
       await model.refresh(data, second, signal());

@@ -123,12 +123,7 @@ test("omits the legacy branch and parameters when no legacy source is configured
   expect(query.params).toEqual({ from: cut.from, to: cut.to, observedAt: cut.observedAt });
 });
 
-// The store refuses a request whose form field passes its limit, so a read of given sessions goes
-// in parts that each fit, and together name every session once, in order. Fails if the parts are
-// cut by a fixed number of sessions, which long keys push past the limit, or if a key is lost or
-// repeated between parts.
 test("a read of given sessions sends parts whose form fields fit the store's limit", async () => {
-  // 2,048 of these keys pass the limit as one field.
   const sessions = Array.from({ length: 4_000 }, (_, i) => ({
     host: `legion-${i % 3}`,
     sessionId: `${String(i).padStart(6, "0")}-${"0".repeat(60)}`,
@@ -161,10 +156,6 @@ test("a read of given sessions sends parts whose form fields fit the store's lim
   expect(sent("param_hosts")).toEqual(sessions.map(({ host }) => host));
 });
 
-// A writer keeps experiment rows only from a read of the same definition, so the definition
-// differs whenever the read's answer can for the same store rows: another legacy host, another
-// legacy root, or other SQL. Fails if the definition leaves out the root (the old directory's
-// members would stay).
 test("the source definition names the legacy host and the legacy root", () => {
   const trials = { host: "trials-host", root: "/trials/old" };
   const old = experimentSourceDefinition(trials);
@@ -221,14 +212,6 @@ export const latestVisibleSessions = (...args: Parameters<typeof current.latestV
   }
 });
 
-// The store fixture: transcript rows of sessions on the modern host, on two Legion hosts, on the
-// legacy host and on a host no branch reads, each with the experiment its newest row loaded before
-// the observation names (`member`), as the fixture states it. `dup` is one session ID on three
-// hosts: named on `legion-b`, and unnamed on the modern host and on `legion-a`, which one branch
-// reads with `legion-b`.
-// Its answers are ClickHouse's, recorded over these inline rows (`testdata/experiment-sql.json`);
-// `ACTIVITY_RECORD_SYNTHETIC_SQL=1 bun test server/sources/experiments.test.ts` with a signed-in
-// `tq` records them again.
 const fixtureCut = { from: at, to: at + 100_000, observedAt: at + 200_000, previous: null };
 const modernRoot = "/linux-experiments/linux-experiments";
 type FixtureRow = { batch: number; path?: string; cwd?: string };
@@ -253,7 +236,6 @@ const fixtureSessions: {
     member: "exp-b",
     named: false,
   },
-  // A batch loaded before the observation moves it to another experiment.
   {
     host: experimentHost,
     sessionId: "m-moved",
@@ -264,7 +246,6 @@ const fixtureSessions: {
     member: "exp-c",
     named: true,
   },
-  // A batch loaded after the observation does not.
   {
     host: experimentHost,
     sessionId: "m-pending",
@@ -364,7 +345,6 @@ const fixtureRelations = {
       .join(", ")})`,
 };
 
-/** The fixture's store: recorded ClickHouse answers, or with the record setting ClickHouse's own. */
 async function fixtureStore() {
   const file = new URL("./testdata/experiment-sql.json", import.meta.url);
   if (process.env.ACTIVITY_RECORD_SYNTHETIC_SQL !== "1") {
@@ -391,7 +371,6 @@ async function fixtureStore() {
     read: recording.read,
     done: async () => {
       await Bun.write(file, `${JSON.stringify(recording.recordings(), null, 2)}\n`);
-      // The repository's pinned formatter, as the Overview recorder runs it.
       const formatted = Bun.spawnSync(
         ["bunx", "@biomejs/biome@2.5.15", "format", "--write", file.pathname],
         { stdout: "pipe", stderr: "pipe" }
@@ -403,10 +382,6 @@ async function fixtureStore() {
   };
 }
 
-// A read of given sessions takes, in every branch, the newest row of exactly the sessions it
-// names, on their own hosts, the row a read of every session takes. Fails if a branch drops its
-// session filter (an unnamed member comes back), filters by session ID alone (an unnamed `dup`
-// comes back), or takes a row other than the newest one loaded before the observation.
 test("a read of given sessions answers for exactly those sessions, as a whole read does", async () => {
   const fixture = await fixtureStore();
   const server = Bun.serve({

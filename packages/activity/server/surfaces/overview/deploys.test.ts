@@ -80,10 +80,6 @@ async function build(root: string, repository: string, folders: readonly string[
 }
 
 type Deploy = { repo: string; program: string; commit: string; deployedAt: number };
-/**
- * A merge commit as the delivery that closed its pull request gave it, written at `written` (by
- * default its receipt) and seen by a read observed from `visible` (by default its write).
- */
 type Merge = {
   repo: string;
   number: number;
@@ -94,11 +90,6 @@ type Merge = {
 };
 type Read = { sql: string; params: Params; merges?: number[] };
 
-/**
- * The store: the deploy view's rows, the merge deliveries written from each read's `lower` that a
- * read observed at its `observedAt` sees, with their numbers kept in its `merges`, and every
- * repository asked about as one the views show.
- */
 function storeOf(
   deploys: readonly Deploy[],
   merges: readonly Merge[],
@@ -169,11 +160,8 @@ async function refresh(
     pathReads?: number;
     /** Merges the Pull requests surface credits to no issue, so no check-in shows them. */
     uncredited?: readonly number[];
-    /** The refresh's cut, by default `cut`. */
     at?: ReadCut;
-    /** The observation of the step's kept preparation, if it has one. */
     last?: number;
-    /** Each store read the refresh makes. */
     reads?: Read[];
   }
 ) {
@@ -749,10 +737,8 @@ test("a merge set that is not complete with nothing placed is unknown, and a com
 });
 
 const minute = 60_000;
-/** A refresh fifteen minutes after `cut`. */
 const laterObserved = at("23:45:00");
 const later: ReadCut = { ...cut, to: at("23:40:00"), observedAt: laterObserved };
-/** The observation of the first refresh, which the later ones keep. */
 const kept = cut.observedAt ?? cut.to;
 const mergesRead = (reads: readonly Read[]) =>
   reads
@@ -794,7 +780,6 @@ test("a refresh after a kept one reads the running builds whole and only the mer
   ];
   const db = model();
   await refresh(db, { mirrors, deploys, merges, repository });
-  // After the kept read alpha runs a newer build, and the store writes one more merge.
   deploys[0] = {
     repo: widgets,
     program: "alpha",
@@ -820,13 +805,11 @@ test("a refresh after a kept one reads the running builds whole and only the mer
   await refresh(full, { mirrors, deploys, merges, repository, at: later });
   const keys = [1, 2, 3, 4].map((number) => ({ repository: widgets, number }));
   expect(readProduction(db, keys)).toEqual(readProduction(full, keys));
-  // Alpha runs the new build, which holds merge 3; beta still runs its kept build, which holds it too.
   expect(readProduction(db, keys)?.rows.get(`${widgets}#3`)).toEqual({
     deployed: 2,
     affected: 2,
     reason: null,
   });
-  // Merge 2 was read only by the first refresh, and is placed from the kept merges.
   expect(readProduction(db, keys)?.rows.get(`${widgets}#2`)).toEqual({
     deployed: 1,
     affected: 1,
@@ -837,7 +820,6 @@ test("a refresh after a kept one reads the running builds whole and only the mer
     affected: 2,
     reason: null,
   });
-  // A third refresh, with nothing written since the second, places every merge as before.
   const placed = (model: Database) => {
     const production = readProduction(model, keys);
     return production && { ...production, readThrough: null };
@@ -929,7 +911,6 @@ test("a repository the kept merges do not cover has its merges read whole, and a
     },
   ];
   const db = model();
-  // A kept preparation of the surface with no read of the step's own: every repository is read whole.
   const first: Read[] = [];
   await refresh(db, {
     mirrors: byFolder.mirrors,
@@ -944,7 +925,6 @@ test("a repository the kept merges do not cover has its merges read whole, and a
       .filter(({ sql }) => sql === mergeCommitsSql)
       .map(({ params }) => [params.repositories, params.lower])
   ).toEqual([[[widgets], 0]]);
-  // oneApp gets its first deploy after the kept read; its merge 11 was received long before.
   const deploys = [
     ...widgetsBuilds,
     { repo: oneApp, program: "blue", commit: whole.commits.both ?? "", deployedAt: at("23:35:00") },

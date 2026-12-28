@@ -7,9 +7,6 @@ const second = { from: 20, to: 120, observedAt: 300 };
 const third = { from: 20, to: 140, observedAt: 400 };
 const signal = () => new AbortController().signal;
 
-// A link gets the word `claim` when a claim of its issue by its session falls in its span. The
-// writer keeps the claims it read; a refresh after a full one reads only the claims written or
-// issued since, so a claim the last refresh read still counts.
 test("a claim an earlier refresh read, and one written since, both mark the links they fall in, also when a later refresh reads the link again", async () => {
   const model = openModel(":memory:");
   const cuts: ReadCut[] = [];
@@ -111,7 +108,6 @@ test("a generation whose writer kept no claims makes the next refresh read every
   };
   try {
     await model.refresh(data, first, signal());
-    // A writer from before the kept claims publishes without them.
     model.db.run("UPDATE generation SET issue_claims_generation_id = NULL");
     await model.refresh(data, second, signal());
     expect(cuts.map(({ previous }) => previous)).toEqual([null, null]);

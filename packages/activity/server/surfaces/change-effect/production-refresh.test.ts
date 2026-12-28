@@ -56,8 +56,6 @@ function store(answers: Answers): StoreReader {
   };
 }
 
-/** The store received each head and merged revision at the read's cutoff, or, `leaving`, at the
- * start of the read's slice, so that the next refresh's slice no longer holds it. */
 const refreshAnswers = (heads: string[], targets: string[] = [], leaving = false): Answers => {
   const rows = (revisions: string[]) => (params: Params) =>
     revisions.map((revision) => ({
@@ -171,7 +169,6 @@ test(
     useRowGuard(gitRowGuardMs);
     const repo = await origin(await temp());
     const database = join(await temp(), "activity.sqlite");
-    // The old head leaves the slice by the next refresh, so that refresh does not ask about it.
     (await productionRefresh(repo, database, refreshAnswers([repo.merged], [], true))).close();
     // main is rewritten to a history that shares no commit with the old one.
     await repo.run("switch", "-q", "--orphan", "rewritten");

@@ -44,6 +44,10 @@ They get no read model, sources or store, because a read on the main event loop 
 A main route starts its surface's child process with `spawnSurface` to read or to work longer than a request, and the service kills its children when it stops.
 One writer publishes the core generation and the surface writes it keeps in one transaction.
 The writer runs in a child process because a synchronous SQLite publish can block the HTTP event loop.
+Before it publishes, the writer stages the rows of its reads in TEMP tables, in transactions of up to `stageBatchRows` (10,000) writes, because each commit of a TEMP write writes a TEMP journal file of about 10 KB and discards it, so a commit for each row makes a read of millions of rows wait on the disk.
+No transaction is open while a read waits for its next row: the writes left at the end of a read run when the read ends or fails.
+When a read fails, the rows it gave before the failure are staged, so a refresh that handles that failure keeps them; a failure to stage them is thrown in its place, with the read's failure as its cause.
+When the code that handles a read's rows throws, the refresh fails, and the writes left do not run.
 The service starts the writer, its read workers and surface children by running its own entry again with a mode (`--refresh`, `--read <lane>`, `--surface <name>`), through `selfCommand` in `server/self-command.ts`: in an executable from `bun build --compile` the entry is inside Bun's embedded file system and Bun passes it to the child itself, so the command leaves it out.
 Each read worker holds a read-only connection and reads the last committed generation while the writer publishes.
 Every read-model connection waits up to 5 s for a lock.
@@ -73,6 +77,11 @@ That read goes in parts whose form fields fit the store's limit; past `memberKey
 The writer gives the coverage read the window's rejected-link counts and link hosts from the links it read and kept.
 The change read takes the store's writes from `storeVisibilityMarginMs` (15 minutes) before the last window's end, not from its observation, and has no upper bound: it names a session that started after that end and loaded before that observation (a session loads after it starts), a write the store's replica showed late, and a batch that committed after this refresh's observation and before the change read ran.
 It also names a session whose newest batch is loading, so such a member is read, missed and held as above.
+The activity read goes through the cut guard (`server/sources/cut-guard.ts`), which proves for each host and session of the read that the store's answer is the one it had at the cut.
+When the guard refuses a host, the refresh fails as any failed read does, and its recorded failure names each refused host and why ("The transcript store did not prove <host> at the cut (a load has not committed), so the activity data refresh failed."); the receipt shows those words, and fixed words for any other recorded failure.
+When it refuses sessions, the refresh discards their points of this read and keeps their points of the last generation in the window, with the time of that data: an earlier refusal's, or the last generation's observation (`cut_held_sessions`); a first refresh has none of them to keep.
+The coverage says for each host how many sessions changed in the store after the cut, and of when the activity the page shows of them is, or that it is unknown when the writer has none of it.
+The next refresh reads such a session again, whatever the change read names.
 A surface's refresh step never stops the generation: when its preparation or its write fails, or both together take longer than the budget (`surfaceStepBudgetMs`, 60 s, counted from the start of the surface phase), the generation publishes without that surface's write, the surface's tables keep their last good preparation, and the next refresh tries again.
 Foreground steps prepare at the same time and read staged core data through `context.generation`.
 Each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
@@ -104,6 +113,7 @@ Issues are all of Dispatch's public history, which the window does not bound, so
 A refresh after a generation whose writer kept them reads only the events that generation did not: those the store wrote since its observation and those issued since its window's end.
 Each issue it reads keeps the newer of its kept and new answers, for its project and for its snapshot apart, and every other issue keeps its rows; a writer from before that table publishes without it, so the next refresh reads every issue's events.
 A link gets the word `claim` when a claim event of its issue by its session falls in its span, so the writer also keeps every such claim (`issue_claims`): reading a claim's session reads the event's payload, which the store's view reads for every event, so a refresh after a generation whose writer kept the claims reads only those written or issued since, the same way.
+The marks of Dispatch events go the same way: a refresh after a generation reads the marks of the events written or issued since, each with all its rows in the window, and keeps the generation's other Dispatch marks in the window; pull request marks are read whole on every refresh.
 Every Dispatch view of the store keeps a row by its project's visibility at the time of the read, and a visibility change writes no row, so a read of what was written since cannot see one.
 So the writer reads each refresh which projects the store shows (`visible_projects`: one read of `events.issue_lives_public` that names each kept project by one of its issues and finds every other one), and keeps its issues, claims and Dispatch marks and reads only what changed only while the store shows the same projects as at the last generation; otherwise it reads them all again, so a project made private loses its rows at the next refresh and one made public gains its older ones.
 The service reports the selected window, generation, and source coverage together.

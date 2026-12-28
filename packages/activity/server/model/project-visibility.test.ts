@@ -93,11 +93,6 @@ const signal = () => new AbortController().signal;
 const order = (e: Event) =>
   `${String(e.issuedAt).padStart(15, "0")}${String(e.id).padStart(20, "0")}${String(e.writtenAt).padStart(15, "0")}`;
 
-/**
- * A store whose Dispatch views show the events of `shown` projects only, as the store's
- * `_public` views do, and whose reads after a previous refresh take only the events written since
- * its observation or issued since its window's end.
- */
 function store(shown: { projects: ReadonlySet<string> }) {
   const issueCuts: ReadCut[] = [];
   const kepts: VisibleProject[][] = [];

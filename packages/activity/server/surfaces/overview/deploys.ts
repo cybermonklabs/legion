@@ -52,8 +52,6 @@ export const deploysMigrations: readonly Migration[] = [
     sql: "ALTER TABLE overview_deploy_change ADD COLUMN reader INTEGER NOT NULL DEFAULT 0;",
     presentWhen: "SELECT 1 FROM pragma_table_info('overview_deploy_change') WHERE name = 'reader'",
   },
-  // The merge commit of each merged pull request of the repositories with deploys, which the step
-  // reads once, and the read it was last brought up to date by.
   {
     id: "overview.deploys.003",
     sql: `
@@ -297,7 +295,8 @@ export const pathReadMarginMs = 20_000;
  * (`visibleRepositories`), and reads whole every other repository: the store's views hide the
  * deliveries of a repository that a project not marked public names, and write no row when that
  * changes, so a repository made private loses its kept merges and one made public gains its older
- * ones. A read covers only the repositories the store showed at it.
+ * ones. A read covers only the repositories the store showed at it. A repository read whole
+ * replaces its kept merges, and one with no deploy any more drops them.
  */
 export function deploysStep({
   store,
@@ -487,7 +486,6 @@ export function deploysStep({
           Math.min(observedAt, preparedAt),
           coversFrom,
         ]);
-        // A repository read whole replaces its merges; one no longer deployed drops them.
         db.query(
           "DELETE FROM overview_deploy_merged WHERE repo NOT IN (SELECT value FROM json_each(?))"
         ).run(JSON.stringify(covered));
@@ -607,7 +605,6 @@ function keptPaths(db: Database, repositories: readonly string[]) {
   return kept;
 }
 
-/** The merge commit the step keeps of each merged pull request of these repositories, by key. */
 function keptMerges(db: Database, repositories: readonly string[]) {
   const kept = new Map<string, MergeCommit>();
   if (repositories.length === 0) return kept;

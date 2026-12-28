@@ -166,8 +166,6 @@ test("replaces changed session rows, retains unchanged pairs, and prunes expired
     }
   };
   input.changedSessions = async function* (cut) {
-    // The change read starts at the previous window's end, which is before its observation, and
-    // names the writes through the time it reads (`now`), which is after the observation.
     expect(cut).toMatchObject({ previous: 100, previousTo: 100, observedAt: 450 });
     yield { host: "a", sessionId: "same" };
     yield { host: "c", sessionId: "unlinked" };

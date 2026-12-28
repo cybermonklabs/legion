@@ -43,9 +43,12 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
 - Interval reads preserve the original states and classifier labels.
   The current read returns whole-clock intervals from the latest result when it is successful.
   A read for an earlier certified revision selects that exact successful result where the store still has it.
+  It reads the chosen version's intervals by its key, so the store reads no other stored version's array.
   They count stored interval tuples from the size subcolumn before loading full arrays.
   Each batch groups at most 64 session keys and 1,000,000 estimated tuples. A session larger than that budget is read alone.
   The reader returns each session's intervals together, because the store can interleave rows from the sessions in one batch.
+  `events.session_batches` is ordered by host and batch, so a read of a session's batches scans its host's batches, and ClickHouse evaluates a CTE again at each reference.
+  The certification and recovery reads therefore name the session batches in one CTE that they read once, and join it to the hosts' loads, a small table.
   If the store refuses a batch for memory before returning any rows, the reader splits the session keys and tries each half.
   The writer's reader repeats a read the store's door refused (502, 503 or 504) or whose connection closed, if no row came back, after 5, 15, 30 and 60 seconds.
   When the last try fails that way, the reader throws `StoreUnavailableError`, which a request answers with 503 `unavailable` and `Retry-After: 2`; the error's `cause` keeps the store's own failure.
@@ -57,6 +60,7 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
 - Markers use Dispatch receipts, recorded stage visits, pull request milestones and native compactions.
   If Dispatch repeats an event identity, the marker uses the latest receipt within the observation cut.
   Only transcript compactions carry a host and session; issue-level markers make no session attribution.
+  The reader marks each compaction on every issue whose membership links its session.
 
 The event window is `[from,to)`.
 Each incremental read whose lower bound is a store stamp (a load time, a Dispatch write time, a link version, an invalidation or epoch time) starts `storeVisibilityMarginMs` (15 minutes) before the previous cut.
@@ -111,6 +115,17 @@ The caller signal cancels the HTTP read and row iteration.
 The reader caps each live query at the whole seconds left in its request deadline.
 The store may continue an aborted query until its execution limit if the deployed profile does not cancel on disconnect.
 
+The cut guard (`cut-guard.ts`) proves that a read of the transcript store at its observation, its cut, gives the answer the store had at that cut.
+Before the read's first statement on a host, and again after the read's last statement, it reads each required host's loads committed before the cut.
+A host with no such load, with a load that started and has not committed, or whose committed loads differ between the two checks makes the whole read unproven.
+A session is unproven when a batch the cut did not commit holds a non-usage reset of its files or, for a read that depends on those rows, a newer row of the session or a row of one of its calls that started before the cut or has no start.
+A reset deletes the earlier rows of its files from every table.
+The guard reads the reset's own row, so a session batch index that has not named the reset's batch yet does not hide it, and a reset that left a file empty has its row too.
+Such a call row either replaced a row the call had at the cut, also one a merge has since removed, or is the call's first row, written after the cut.
+The store's rows do not tell which, so both refuse the session.
+A row of a call that started at or after the cut replaces nothing the cut had.
+A host that is only an issue link host has no session in the activity read, so the read publishes, and that host's coverage is unknown, never zero.
+
 Run the focused transport controls from the repository root:
 
 ```sh
@@ -125,6 +140,8 @@ bun packages/activity/server/sources/sql-controls.ts
 
 The SQL controls replace the input relations with synthetic rows.
 They execute the emitted queries without creating tables or returning production records.
+The loopback HTTP controls run the writer's own reader against a local HTTP server, so the parameters the reader binds are the ones a real store receives.
+The reads are of inline rows, so a read that the store's door refuses (502, 503 or 504) or holds past its timeout is tried again, at most three times in all.
 
 Run the production links control with the same read-only login:
 

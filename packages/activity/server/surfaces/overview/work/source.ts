@@ -95,10 +95,6 @@ const commentColumns = `JSONExtractString(payload, 'id') AS id,
       OR artifact_id != '' OR JSONExtractString(payload, 'reply_to') != ''
       OR JSONExtractString(payload, 'ask_id') != '', NULL, nullIf(trimBoth(JSONExtractString(payload, 'body')), '')) AS body`;
 const estimate = "author IS NOT NULL AND match(body, '^(ETA|Owner estimate): ')";
-/**
- * A record the store wrote from `lower`, or one issued after `previousTo`, the window end of the
- * read the step kept: what a read at this cut holds and that read did not.
- */
 const changed = `(written_at >= fromUnixTimestamp64Milli({lower:Int64}, 'UTC')
     OR issued_at > fromUnixTimestamp64Milli({previousTo:Int64}, 'UTC'))`;
 
@@ -109,8 +105,9 @@ WHERE ${snapshotTypes} AND ${bounds}
 ORDER BY key, at, event_id, observedAt`;
 
 /**
- * The snapshots of `workSnapshotsSql` that a read kept at an earlier cut does not hold. A row is one
- * record, so these rows and the kept ones are the rows of `workSnapshotsSql`.
+ * The snapshots of `workSnapshotsSql` that a read kept at an earlier cut does not hold: those the
+ * store wrote from `{lower}`, or issued after `{previousTo}`, the window end of the read the step
+ * kept. A row is one record, so these rows and the kept ones are the rows of `workSnapshotsSql`.
  */
 export const workSnapshotChangesSql = `SELECT ${snapshotColumns}
 FROM events.dispatch_events_public
@@ -156,7 +153,6 @@ export const workCommentChangesSql = `SELECT * FROM (
 )
 ORDER BY key, id, at, toUInt64(event), observedAt`;
 
-/** The issue lives, as of the cut, of the issues filed by the cut whose key is not in `exclusion`. */
 const livesExcept = (exclusion: string) => `WITH fromUnixTimestamp64Milli({to:Int64}, 'UTC') AS cut
 SELECT issue_key AS key, toString(project) AS project, nullIf(title, '') AS title, labels,
   toUnixTimestamp64Milli(filed_at) AS filedAt,

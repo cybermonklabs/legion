@@ -177,7 +177,6 @@ test(
       [repo.lost, "200000", 0, at(hour), []],
     ];
     const rows: Record<string, unknown[]> = {
-      // Each head was received just now, so it is in the slice that the refresh reads.
       heads: comparisonRuns.map(([head]) => ({
         repository: "example/project",
         fact: `push-${head}`,
@@ -320,7 +319,6 @@ test(
   gitRowGuardMs
 );
 
-// A store that shows example/project and received each of these heads just now.
 function headsStore(heads: () => string[]): StoreReader {
   return async function* (sql, params, decode) {
     if (sql === visibleRepositoriesSql) {
@@ -513,18 +511,12 @@ const minute = 60_000;
 const day = 24 * 60 * minute;
 const sha = (n: number) => n.toString(16).padStart(40, "a");
 
-/** One row of the store: a run or push that names a head, or a merge that names a revision. */
 type StoreRow = {
   kind: "heads" | "targets";
   revision: string;
   received: number;
   written: number;
-  /** When a read first sees the row: after its write when the row reaches a replica late. */
   visible?: number;
-  /**
-   * A run's attempt. The store keeps one row of each attempt, the one of its highest action rank,
-   * and answers with it; a `dropped` row, which that one outranks, only marks its attempt written.
-   */
   attempt?: string;
   dropped?: boolean;
 };
@@ -600,8 +592,6 @@ function sliceStore(rows: readonly StoreRow[], reads: Record<string, unknown>[])
   };
 }
 
-// Git as a mirror that holds every commit it is asked about. For each mirror refresh it records
-// the heads it walks and every revision it is asked about, heads and changes together.
 function askingGit() {
   const asked: { heads: string[]; revisions: string[] }[] = [];
   const answer = (stdout: string) => ({ code: 0, stdout, stderr: "" });
@@ -626,8 +616,6 @@ function askingGit() {
   return { git, asked };
 }
 
-// A read model whose Change effect step reads `rows` at the time each refresh names, and the heads
-// and changes each refresh asks the mirror about, or null when it asked none.
 async function sliceModel(rows: readonly StoreRow[], windows: Window[] = []) {
   const model = openModel(":memory:", migrations);
   const { git, asked } = askingGit();
@@ -713,16 +701,11 @@ test("the heads and merged revisions each refresh asks about equal a full read's
   const t0 = Date.parse("2026-02-01T00:00:00Z");
   const window = { from: t0 - 30 * day, to: t0 - 23 * day };
   const rows: StoreRow[] = [
-    // Received before every slice and outside the window: never asked.
     { kind: "heads", revision: sha(1), received: t0 - 20 * day, written: t0 - 20 * day },
-    // Received inside the window: asked however old it is.
     { kind: "heads", revision: sha(2), received: t0 - 25 * day, written: t0 - 25 * day },
-    // Leaves the slice a day after the first refresh.
     { kind: "heads", revision: sha(3), received: t0 - 15 * day, written: t0 - 15 * day },
-    // Received again after the first refresh, which moves its latest receipt.
     { kind: "heads", revision: sha(4), received: t0 - 60 * minute, written: t0 - 60 * minute },
     { kind: "heads", revision: sha(4), received: t0 + 10 * minute, written: t0 + 10 * minute },
-    // Written before the second refresh, which cannot see it yet.
     {
       kind: "heads",
       revision: sha(5),
@@ -730,7 +713,6 @@ test("the heads and merged revisions each refresh asks about equal a full read's
       written: t0 + 10 * minute,
       visible: t0 + 20 * minute,
     },
-    // Received before the second refresh and written after it.
     { kind: "heads", revision: sha(6), received: t0 + 14 * minute, written: t0 + 16 * minute },
     { kind: "targets", revision: sha(7), received: t0 - 2 * day, written: t0 - 2 * day },
     { kind: "targets", revision: sha(8), received: t0 + minute, written: t0 + 2 * minute },
@@ -846,7 +828,6 @@ test("a run attempt's head counts by the receipt of the row the store keeps for 
   ];
   const kept = await sliceModel(rows);
   try {
-    // The completed row of 93 is in the slice at the first cutoff, and out of it at the second.
     expect(await kept.refreshAt(start)).toEqual({ heads: [sha(93), sha(94)], targets: [] });
     const cutoff = start + 15 * minute;
     const fresh = await sliceModel(rows);

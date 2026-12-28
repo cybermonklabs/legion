@@ -29,10 +29,6 @@ const sha = (n: number) => n.toString(16).padStart(40, "a");
 
 type Merge = { repo: string; number: number; commit: string; receivedAt: number };
 
-/**
- * The store at one moment: every repository's deploys, workflow runs and merge deliveries, and the
- * repositories a project not marked public names, whose runs and deliveries no view shows.
- */
 type World = { runs: string[]; merges: Merge[]; hidden: Set<string> };
 
 const deploys = [widgets, hidden].map((repo) => ({
@@ -130,7 +126,6 @@ const tables = (db: Database) => ({
   ])?.rows,
 });
 
-/** The tables a refresh at `second` writes after one at `first`, and those a lone refresh at `second` writes. */
 async function twoRefreshes(before: World, after: World) {
   const kept = model();
   const full = model();

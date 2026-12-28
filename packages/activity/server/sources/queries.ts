@@ -20,7 +20,6 @@ const canonicalIssue = "match(issue_key, '^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0
 const liveMembers = `FROM events.issue_sessions FINAL WHERE is_deleted = 0 AND ${memberBounds} AND ${issueFilter}`;
 const memberRows = `${liveMembers} AND ${canonicalIssue} AND host != ''`;
 const memberPairs = `(SELECT host, session_id ${memberRows})`;
-// The member rows of the given sessions (`pairs`).
 const namedMemberRows = `FROM events.issue_sessions FINAL WHERE is_deleted = 0 AND (host, session_id) IN ${pairs}
     AND ((started_at < ${upper} AND (ended_at IS NULL OR ended_at > ${lower}))
       OR (host, session_id) IN ${activeSessionsOf(`(host, session_id) IN ${pairs} AND `)})
@@ -72,8 +71,6 @@ function transcriptSpans(selected: string) {
   ORDER BY host, sessionId`;
 }
 
-// The compactions of the sessions `sessions` names, marked on each issue that `members` links them
-// to; each of the two is read once.
 function compactions(members: string, sessions: string) {
   return `WITH members AS (
     SELECT issue_key, host, session_id ${members}
@@ -93,9 +90,6 @@ function compactions(members: string, sessions: string) {
 
 // The classifier's cuts select candidates, not the live input rows it reads. A
 // later or unproven write means the retained result cannot certify this observation.
-// `events.session_batches` is ordered by host and batch, so a read of a session's batches scans
-// its host's batches, and ClickHouse evaluates a CTE again at each reference: the loads join
-// takes the hosts' loads (a small table) so that `member_batches` is read once.
 function intervalRevisions(selected: string, scanned = "") {
   return `WITH
     (SELECT maxOrNull(epoch) FROM events.session_intervals_epochs) AS active_epoch,
@@ -238,8 +232,6 @@ function members(claimPeriods: boolean, named = false) {
   ORDER BY issueKey, host, sessionId`;
 }
 
-// The batches are read once for the reason given at `intervalRevisions`. The chosen version's
-// intervals are read by its key, so the store reads no other stored version's array.
 function recoverableWork(withIntervals: boolean) {
   const candidates = `WITH
     (SELECT maxOrNull(epoch) FROM events.session_intervals_epochs) AS active_epoch,
@@ -343,11 +335,6 @@ function recoverableWork(withIntervals: boolean) {
 /** The start of the ID of a Dispatch event's mark. */
 export const dispatchMarkerId = "dispatch-";
 
-// A mark is the newest stored version of one event. With `changedOnly`, the Dispatch marks are
-// those of the events that the store wrote since the previous observation or that were issued since
-// the previous window's end, each from every version of that event in the window, so a version
-// already read can still win; the writer keeps the window's other Dispatch marks. Pull request
-// marks have no write time, so every read takes the window's.
 function markers(changedOnly: boolean) {
   return `WITH markers AS (
     SELECT issue_key AS issueKey, concat('${dispatchMarkerId}', toString(event_id)) AS id, issued_at AS ts,
@@ -402,13 +389,15 @@ export const queries = {
   WHERE project NOT IN {keptProjects:Array(String)}
     OR (project, issue_key) IN (SELECT arrayJoin(arrayZip({keptProjects:Array(String)}, {keptIssues:Array(String)})))
   GROUP BY project ORDER BY project`,
-  // Each issue with public events, with the project of its newest event and its newest snapshot,
-  // each with its event's place in the order of the issue's events as text that sorts in that
-  // order. A read after a previous refresh takes only the events that refresh did not: those the
-  // store wrote since its observation, and those issued since its window's end. Its answer for an
-  // issue is then that of the new events, which the writer sets against the one it keeps. A read
-  // with `previous` and `previousTo` 0 takes every event. An issue known only through a link or a
-  // mark is the writer's to add.
+  /**
+   * Each issue with public events, with the project of its newest event and its newest snapshot,
+   * each with its event's place in the order of the issue's events as text that sorts in that
+   * order. A read after a previous refresh takes only the events that refresh did not: those the
+   * store wrote since its observation, and those issued since its window's end. Its answer for an
+   * issue is then that of the new events, which the writer sets against the one it keeps. A read
+   * with `previous` and `previousTo` 0 takes every event. An issue known only through a link or a
+   * mark is the writer's to add.
+   */
   issues: `WITH public_issues AS (
     SELECT issue_key, argMax(toString(project), event_order) AS event_project, max(event_order) AS newest_event,
       argMaxIf(payload, event_order, ${snapshotType}) AS snapshot,
@@ -440,10 +429,12 @@ export const queries = {
   membersWithClaimPeriods: members(true),
   namedMembers: members(false, true),
   namedMembersWithClaimPeriods: members(true, true),
-  // Every claim of an issue by a session, or with `previous` and `previousTo` those the store wrote
-  // since the previous observation or that were issued since its window's end. Reading a claim's
-  // session reads the event's payload, which the view reads for every event, so only a write-time
-  // bound keeps the read small.
+  /**
+   * Every claim of an issue by a session, or with `previous` and `previousTo` those the store wrote
+   * since the previous observation or that were issued since its window's end. Reading a claim's
+   * session reads the event's payload, which the view reads for every event, so only a write-time
+   * bound keeps the read small.
+   */
   claims: `SELECT DISTINCT issue_key AS issueKey,
     coalesce(nullIf(JSONExtractString(payload, 'claim', 'actor', 'act', 'session'), ''),
       nullIf(JSONExtractString(payload, 'claim', 'actor', 'id'), ''), actor_id) AS sessionId,
@@ -458,14 +449,16 @@ export const queries = {
 
   sessionKeys: `SELECT DISTINCT toString(host) AS host, session_id AS sessionId ${memberRows} ORDER BY host, sessionId`,
 
-  // The sessions a store write since `previous` may have moved: a batch loaded, a non-usage reset
-  // in such a batch, an invalidation, a link written in any state (deleted, out of the window, with
-  // an invalid key or no host), and a session whose newest batch is loading or loaded after the
-  // cut, because the store keeps only the newest batch's row of a session and a read of the cut
-  // takes no row of a batch loaded after it. A read of the cut still sees what the store wrote
-  // after the cut (a later batch or invalidation uncertifies a classifier answer; the link read
-  // takes each link's newest row), so no bound stops at the cut. Each changed link's newest row is
-  // one written since, so its versions are read without FINAL.
+  /**
+   * The sessions a store write since `previous` may have moved: a batch loaded, a non-usage reset
+   * in such a batch, an invalidation, a link written in any state (deleted, out of the window, with
+   * an invalid key or no host), and a session whose newest batch is loading or loaded after the
+   * cut, because the store keeps only the newest batch's row of a session and a read of the cut
+   * takes no row of a batch loaded after it. A read of the cut still sees what the store wrote
+   * after the cut (a later batch or invalidation uncertifies a classifier answer; the link read
+   * takes each link's newest row), so no bound stops at the cut. Each changed link's newest row is
+   * one written since, so its versions are read without FINAL.
+   */
   changes: `WITH loaded AS (
     ${loadedBatches}
   ), changed AS (
@@ -546,14 +539,16 @@ export const queries = {
     `(SELECT host, session_id ${memberRows} AND ${memberRange})`,
     `${memberRange} AND `
   ),
-  // A state set's version is the classifier run that wrote it, and a run's cut (the load and
-  // invalidation blocks it covers) never moves back as the version grows. `revisionRunFloor` is the
-  // newest run from `lowest` to `since` whose cut is older than the cut the classifier had taken by
-  // `previous`: that run started before then, and the classifier runs one at a time, so each
-  // earlier run ended before it. `revisionChanges` names each session whose classifier answer a
-  // store write since `previous` may have moved: a batch loaded or still loading, an invalidation,
-  // or a result of a run from `run` on; when only runs name it, with the newest of them as
-  // `revision`.
+  /**
+   * A state set's version is the classifier run that wrote it, and a run's cut (the load and
+   * invalidation blocks it covers) never moves back as the version grows. `revisionRunFloor` is the
+   * newest run from `lowest` to `since` whose cut is older than the cut the classifier had taken by
+   * `previous`: that run started before then, and the classifier runs one at a time, so each
+   * earlier run ended before it. `revisionChanges` names each session whose classifier answer a
+   * store write since `previous` may have moved: a batch loaded or still loading, an invalidation,
+   * or a result of a run from `run` on; when only runs name it, with the newest of them as
+   * `revision`.
+   */
   revisionRunFloor: `WITH
     (SELECT argMaxOrNull(cut_loads, taken_at) FROM events.session_intervals_cuts
       WHERE taken_at <= ${previous}) AS bound_loads,
@@ -580,8 +575,10 @@ export const queries = {
   GROUP BY host, session_id
   ORDER BY host, sessionId`,
   epochChanges: `SELECT count() AS n FROM events.session_intervals_epochs WHERE at >= ${previous}`,
-  // A read takes one stored version of each session, so the read of the largest stored version
-  // bounds its size. The array size is a subcolumn: this reads no interval.
+  /**
+   * A read takes one stored version of each session, so the read of the largest stored version
+   * bounds its size. The array size is a subcolumn: this reads no interval.
+   */
   intervalSizes: `SELECT toString(host) AS host, session_id AS sessionId, max(intervals.size0) AS intervals
   FROM events.session_state_sets
   PREWHERE (host, session_id) IN ${pairs}
@@ -646,6 +643,13 @@ export const queries = {
   allCompactions: compactions(memberRows, "(SELECT host, session_id FROM members)"),
 
   markers: markers(false),
+  /**
+   * A mark is the newest stored version of one event. These Dispatch marks are those of the events
+   * that the store wrote since the previous observation or that were issued since the previous
+   * window's end, each from every version of that event in the window, so a version already read
+   * can still win; the writer keeps the window's other Dispatch marks. Pull request marks have no
+   * write time, so every read takes the window's.
+   */
   changedMarkers: markers(true),
   // Stage visits, read one project at a time, in parts of the project's issue keys. The view
   // keeps its rows under FINAL in a table keyed by project and issue, so both predicates inside

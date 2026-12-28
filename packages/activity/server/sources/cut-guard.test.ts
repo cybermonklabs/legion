@@ -25,10 +25,6 @@ type HostRow = {
 };
 type SessionRow = { host: string; sessionId: string; reason: string };
 
-/**
- * A store that answers the guard's two statements: each host statement takes the next state of
- * `hosts` (the last one repeats), and each session statement the rows of `sessions` for its keys.
- */
 function fakeStore(hosts: HostRow[][], sessions: SessionRow[] = []) {
   const calls: { sql: string; params: Params }[] = [];
   let hostReads = 0;
@@ -84,8 +80,6 @@ test("a load that commits before the cut but shows during the read refuses it at
 });
 
 test("a restore with the same count, highest batch and load time still refuses the read", async () => {
-  // The host's loads were deleted and inserted again between the checks: the same rows by
-  // count, batch and load time, in new blocks.
   const { read } = fakeStore([[committed("a", 3, 30, "before")], [committed("a", 3, 41, "after")]]);
   const guard = cutGuard(read, { observedAt, depends: { messages: true } });
   expect(await guard.before([key("a", "s1")], signal)).toEqual({ proven: true });
@@ -94,7 +88,6 @@ test("a restore with the same count, highest batch and load time still refuses t
     hosts: [{ host: "a", status: "generation_changed" }],
     sessions: [],
   });
-  // Control: the same generation at both checks proves the hosts.
   const same = fakeStore([[committed("a", 3, 30, "before")]]);
   const control = cutGuard(same.read, { observedAt, depends: { messages: true } });
   await control.before([key("a", "s1")], signal);
@@ -141,7 +134,6 @@ test("the after-check names the sessions a later batch can have changed, with th
     ],
   });
   expect(() => refuseCut(verdict)).toThrow(SessionCoverageError);
-  // One observation for every statement of the guard.
   expect(new Set(calls.map(({ params }) => params.observedAt))).toEqual(new Set([observedAt]));
   expect(calls.map(({ sql }) => sql)).toEqual([
     cutHostsSql,
@@ -210,10 +202,6 @@ test("the refusal errors name their hosts and sessions without query text", () =
   expect(operatorCause(sessions)).toBe("SessionCoverageError (2 sessions)");
 });
 
-/**
- * The points read through `createSources` on a store that answers its statements: the guard's as
- * `fakeStore` does, and each activity statement with one point per key.
- */
 function pointsStore(hosts: HostRow[][], sessions: SessionRow[] = []) {
   const guard = fakeStore(hosts, sessions);
   const order: string[] = [];
@@ -280,7 +268,6 @@ test("the points read fails whole for a host of its keys with no load before the
   expect((error as HostCoverageError).hosts).toEqual([
     { host: "never-captured", status: "no_baseline" },
   ]);
-  // Refused before its first statement: no point read at all.
   expect(rows).toEqual([]);
   expect(store.order).toEqual(["hosts"]);
 });

@@ -25,7 +25,6 @@ const withoutChange = "d".repeat(40);
 const holder = "c".repeat(40);
 // Revisions pushed by deliveries the branch-pushes query must not read.
 const notRead = ["1".repeat(40), "2".repeat(40), "3".repeat(40)] as const;
-// Revisions of `example/slice`, which only the refresh's slice reads read.
 const sliced = (n: number) => `e${n}`.padEnd(40, "e");
 const late = ".github/workflows/late.yaml";
 const afterCutoff = ".github/workflows/after-cutoff.yaml";
@@ -325,9 +324,6 @@ const nativeRows = [
       })
     )
   ),
-  // The refresh's slice reads of `example/slice`: one revision's receipts by runs and a push, a run
-  // in a case window, one before the slice, one written after a read's cutoff, one written at the
-  // next read's cutoff, and a run that names no head.
   ...(
     [
       [900, "2026-01-05 10:00:00", "2026-01-05 10:00:01", sliced(1)],
@@ -429,8 +425,6 @@ function pushed(
   );
 }
 
-// A pull request of `example/slice` closed at `received`, merged into the revision unless `merged`
-// is false.
 function closed(
   number: number,
   revision: string,
@@ -553,38 +547,32 @@ const fixtureTables: Record<string, string> = {
         }),
       ].join(",\n    ")
     },
-    ${
-      // The slice reads of `example/slice`: a push to the revision its runs name, later than them,
-      // a push that names no revision, merges, one in a case window, one closed unmerged and one
-      // written after a read's cutoff, and a push and a merge each stored twice under one delivery
-      // with a different revision in each copy.
-      [
-        pushed(90, "main", sliced(0), sliced(5), "2026-01-05 10:30:00", {
-          repository: "example/slice",
-          written: "2026-01-05 10:30:01",
-        }),
-        pushed(91, "gone", sliced(5), "0".repeat(40), "2026-01-05 10:40:00", {
-          repository: "example/slice",
-        }),
-        pushed(92, "main", sliced(5), sliced(1), "2026-01-05 11:30:00", {
-          repository: "example/slice",
-        }),
-        closed(60, sliced(7), "2026-01-05 09:00:00"),
-        closed(61, sliced(8), "2026-01-04 06:00:00"),
-        closed(62, sliced(9), "2026-01-05 10:50:00", { merged: false }),
-        closed(63, sliced(10), "2026-01-05 11:55:00", { written: "2026-01-05 12:10:00" }),
-        pushed(93, "main", sliced(1), sliced(14), "2026-01-05 11:40:00", {
-          repository: "example/slice",
-          written: "2026-01-05 11:40:01",
-        }),
-        pushed(93, "main", sliced(1), sliced(15), "2026-01-05 11:40:00", {
-          repository: "example/slice",
-          written: "2026-01-05 11:40:02",
-        }),
-        closed(64, sliced(16), "2026-01-05 11:45:00"),
-        closed(64, sliced(17), "2026-01-05 11:45:00", { written: "2026-01-05 11:45:01" }),
-      ].join(",\n    ")
-    })`,
+    ${[
+      pushed(90, "main", sliced(0), sliced(5), "2026-01-05 10:30:00", {
+        repository: "example/slice",
+        written: "2026-01-05 10:30:01",
+      }),
+      pushed(91, "gone", sliced(5), "0".repeat(40), "2026-01-05 10:40:00", {
+        repository: "example/slice",
+      }),
+      pushed(92, "main", sliced(5), sliced(1), "2026-01-05 11:30:00", {
+        repository: "example/slice",
+      }),
+      closed(60, sliced(7), "2026-01-05 09:00:00"),
+      closed(61, sliced(8), "2026-01-04 06:00:00"),
+      closed(62, sliced(9), "2026-01-05 10:50:00", { merged: false }),
+      closed(63, sliced(10), "2026-01-05 11:55:00", { written: "2026-01-05 12:10:00" }),
+      pushed(93, "main", sliced(1), sliced(14), "2026-01-05 11:40:00", {
+        repository: "example/slice",
+        written: "2026-01-05 11:40:01",
+      }),
+      pushed(93, "main", sliced(1), sliced(15), "2026-01-05 11:40:00", {
+        repository: "example/slice",
+        written: "2026-01-05 11:40:02",
+      }),
+      closed(64, sliced(16), "2026-01-05 11:45:00"),
+      closed(64, sliced(17), "2026-01-05 11:45:00", { written: "2026-01-05 11:45:01" }),
+    ].join(",\n    ")})`,
   ci_markers_public: `values('repository String, event String, delivery_id String, received_at DateTime64(3), written_at DateTime64(3)',
     ('example/other','workflow_run','marker','2026-01-02 00:00:00','2026-01-02 00:00:00'))`,
   project_deploys_public: `values('repo String, program String, commit_sha String, deploy_id UInt64, deployed_at DateTime64(6), source String, url String, recorded_at DateTime64(6), written_at DateTime64(3)',
@@ -855,8 +843,6 @@ sqlTest(
   }
 );
 
-// A refresh's first read of the slice of `example/slice`, and a later one of what the store wrote
-// from 12:10 until 12:30.
 const sliceRead: SliceRead = {
   since: 0,
   to: Date.parse("2026-01-05T12:00:00Z"),
@@ -1117,8 +1103,6 @@ sqlTest(
   "the refresh reads the newest stored copy of each closed pull request written within its read, with its merge revision",
   async () => {
     const signal = new AbortController().signal;
-    // #60 merged at 09:00 and #61 in the case window; #62 closed unmerged and names no revision;
-    // #63 was written after the cutoff; the newer copy of #64 names its revision.
     expect(
       (await readTargets(store, ["example/slice"], sliceRead, signal)).toSorted((a, b) =>
         a.fact.localeCompare(b.fact)
@@ -1129,11 +1113,9 @@ sqlTest(
       receipt("slice-62", "", "2026-01-05T10:50:00Z"),
       receipt("slice-64", sliced(17), "2026-01-05T11:45:00Z"),
     ]);
-    // The later read takes #63, written at its start.
     expect(await readTargets(store, ["example/slice"], laterRead, signal)).toEqual([
       receipt("slice-63", sliced(10), "2026-01-05T11:55:00Z"),
     ]);
-    // #24 merged at 00:00:01; #26's merge was written after the cutoff.
     const merges = await readTargets(
       store,
       ["example/project", "example/other"],

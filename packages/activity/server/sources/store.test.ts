@@ -25,8 +25,6 @@ test("a key list splits into parts whose form field each stays within the store'
     (_, i) => [`host-${i % 7}`, `session-${"x".repeat(60)}-${i}`] as const
   );
   const parts = [...partsWithinFieldLimit(keys, (key) => [...key])];
-  // The field as the request carries it: each part fits, one more key would not, and no key is
-  // lost or repeated.
   const field = (part: readonly (readonly string[])[]) =>
     `[${part.map(([host, session]) => `['${host}','${session}']`).join(",")}]`;
   expect(Buffer.byteLength(field(keys))).toBeGreaterThan(formFieldLimitBytes);

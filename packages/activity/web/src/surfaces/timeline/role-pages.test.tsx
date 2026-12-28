@@ -8,7 +8,6 @@ const window = { from: "2025-01-01T00:00:00.000Z", to: "2025-01-02T00:00:00.000Z
 const { fireEvent, render, waitFor, within } = await registerDom(
   `http://activity.test/timeline?experiment=big&from=${window.from}&to=${window.to}`
 );
-// React DOM and the page must load after the DOM registration.
 const { default: timeline, minimapChunk } = await import("./index");
 
 const selection: Selection = { scope: { kind: "experiments", ids: ["big"] }, window };
@@ -57,8 +56,6 @@ const timelinePage: Timeline = {
   },
 };
 
-// Fails if the Timeline reads an experiment's roles in one answer: it then shows neither how many
-// roles there are nor a way to load the roles after the first page.
 test("an opened row shows its first page of roles, how many there are, and loads the next page", async () => {
   const roleReads: URLSearchParams[] = [];
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (

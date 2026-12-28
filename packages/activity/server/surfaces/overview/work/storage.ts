@@ -57,7 +57,6 @@ export const workMigrations: readonly Migration[] = [
     ALTER TABLE overview_work_snapshot ADD COLUMN claimed INTEGER CHECK (claimed IN (0, 1));
   `,
   },
-  // The cut of the read the work tables hold, so the next refresh reads only what changed since.
   {
     id: "overview.work.004",
     sql: `
@@ -130,8 +129,11 @@ function lifeSnapshots(life: Life) {
  * After a read the work tables hold (`overview_work_publication`, written with the step's kept
  * preparation, `context.last`), a refresh reads only the snapshots and comment versions that read
  * does not hold (`workSnapshotChangesSql`, `workCommentChangesSql`, which names the kept estimate
- * comments in parts under the store's form-field limit) and adds them to the kept rows. It reads
- * everything again when it has no such read, when its window end is before that read's, or when
+ * comments in parts under the store's form-field limit) and adds them to the kept rows. A part's
+ * read also takes every version of a changed estimate comment that another part names, which the
+ * kept rows already hold, so the parts together hold every row of the read in one request; nothing
+ * is kept until every part answered. It reads everything again when it has no such read, when its
+ * window end is before that read's, or when
  * the projects whose Dispatch rows the store shows are not those it showed to that read
  * (`keepsRecordedVisibility`): a visibility change writes no row, so a read of what changed would
  * keep a hidden project's rows and miss the older rows of one shown since.
@@ -178,7 +180,6 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
             ? store(workSnapshotsSql, params, decodeSnapshot, signal)
             : store(workSnapshotChangesSql, changes, decodeSnapshot, signal)
         );
-        // The keys of the issues with a Dispatch snapshot at this cut: those kept and those read now.
         const keptSnapshotKeys =
           changes === null
             ? []
@@ -206,10 +207,6 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
           (async () => {
             if (changes === null)
               return Array.fromAsync(store(workCommentsSql, params, decodeEstimateComment, signal));
-            // The kept comments go in parts under the store's form-field limit, one read each. A
-            // part's read also takes every version of a changed estimate comment that another part
-            // names, which the kept rows already hold, so the parts together hold every row of the
-            // read in one request. Nothing is kept until every part answered.
             const parts =
               estimates.length === 0
                 ? [estimates]

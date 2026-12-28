@@ -8,7 +8,6 @@ const host = "linux-experiments";
 const c0 = { from: 0, to: 100, observedAt: 200 };
 const c1 = { from: 20, to: 150, observedAt: 300 };
 
-// One stored row of a session, as each transcript batch writes it, with the time its batch loaded.
 type Row = {
   sessionId: string;
   experimentId: string;
@@ -17,29 +16,16 @@ type Row = {
   loadedAt: number;
 };
 const rows: Row[] = [
-  // Unchanged, and still in the second window: kept, not read again.
   { sessionId: "kept", experimentId: "exp-1", startedAt: 30, endedAt: 90, loadedAt: 50 },
-  // Unchanged, and ends before the second window starts: leaves without a read.
   { sessionId: "leaves", experimentId: "exp-1", startedAt: 5, endedAt: 15, loadedAt: 20 },
-  // A batch loaded since the first refresh moves its end.
   { sessionId: "grows", experimentId: "exp-1", startedAt: 40, endedAt: 60, loadedAt: 60 },
   { sessionId: "grows", experimentId: "exp-1", startedAt: 40, endedAt: 140, loadedAt: 250 },
-  // A batch loaded since the first refresh moves it to another experiment.
   { sessionId: "moved", experimentId: "exp-1", startedAt: 30, endedAt: 80, loadedAt: 40 },
   { sessionId: "moved", experimentId: "exp-2", startedAt: 30, endedAt: 80, loadedAt: 270 },
-  // A session first loaded since the first refresh.
   { sessionId: "fresh", experimentId: "exp-1", startedAt: 120, endedAt: 130, loadedAt: 260 },
-  // Started after the first window's end and loaded before its observation: no member of the first
-  // window, a member of the second, with no batch loaded since the first observation.
   { sessionId: "between", experimentId: "exp-1", startedAt: 110, endedAt: 115, loadedAt: 150 },
 ];
 
-/**
- * The store: an experiment read gives each session's newest row whose batch loaded before the
- * observation, when it overlaps the window, for every session or only for `cut.sessions`; the
- * change read names the sessions with a batch loaded since `cut.previous`. `config` names the
- * legacy host and root the source reads, and the source states them as its definition.
- */
 function store(
   config: { legacy: string | null; root?: string } = { legacy: null },
   stored: readonly Row[] = rows
@@ -99,7 +85,6 @@ function store(
       return [];
     },
   };
-  // A whole read at a cut, the reference each refresh's published rows must equal.
   const whole = async (cut: ReadCut) =>
     (await Array.fromAsync(experiments(cut)))
       .map(({ experimentId, sessionId, startedAt, endedAt }) => ({
@@ -120,11 +105,6 @@ const published = (model: Model) =>
     )
     .all();
 
-// A refresh after a full one reads only the experiment members a batch loaded since the previous
-// window's end names, and keeps every other member that still overlaps the window, so its rows
-// equal a whole read at its cut. Fails if the writer reads every member again, reads a session it
-// keeps, keeps one past the window, or reads the changes only from the previous observation, which
-// misses a session that started after the previous window and loaded before its observation.
 test("a refresh after a full one reads only the experiment members that changed and keeps the others in the window", async () => {
   const model = openModel(":memory:");
   const { sources, asked, whole } = store();
@@ -146,10 +126,6 @@ test("a refresh after a full one reads only the experiment members that changed 
   }
 });
 
-// The keys of members that wait to be added and of held members, and the rows of the waiting
-// ones, are kept with the generation; a writer from before them publishes without them, so the
-// next refresh reads every member. Fails if the writer keys its read on a generation whose writer
-// kept no keys or no waiting rows.
 test.each(["experiment_keys_generation_id", "waiting_rows_generation_id"])(
   "a generation without %s makes the next refresh read every member",
   async (stamp) => {
@@ -167,9 +143,6 @@ test.each(["experiment_keys_generation_id", "waiting_rows_generation_id"])(
   }
 );
 
-// A source that reads another legacy host, or another legacy root on the same host, reads members
-// the last generation never asked for, so the refresh after the change reads every member. Fails
-// if the writer keeps the last members across a change of the source's legacy host or root.
 test.each([
   [{ legacy: "legacy-host", root: "/trials/old" }, { legacy: null }],
   [
@@ -195,10 +168,6 @@ test.each([
   }
 );
 
-// A service that restarts with another legacy root serves the saved generation until its first
-// refresh, so it refreshes at once when the saved experiment rows came from another definition.
-// Fails if the check compares the hosts alone, or answers true for a generation written without
-// the definition.
 test("the saved generation's experiment source is the source's only for the same definition", async () => {
   const model = openModel(":memory:");
   const first = store({ legacy: "legacy-host", root: "/trials/old" }).sources;
@@ -216,9 +185,6 @@ test("the saved generation's experiment source is the source's only for the same
   }
 });
 
-// A source that does not state its definition may read other members after a restart with the
-// same hosts, so the writer reads every member on each refresh. Fails if the writer keys its read
-// on the hosts alone.
 test("a source that states no definition is read whole on every refresh", async () => {
   const model = openModel(":memory:");
   const { sources, asked, whole } = store();
@@ -232,18 +198,12 @@ test("a source that states no definition is read whole on every refresh", async 
   }
 });
 
-// A session that waits to be added keeps the rows the refresh that found it read, so a later
-// refresh reads it again only when a batch of it loaded since. Fails if the writer reads a waiting
-// session again with no batch of it loaded (as it did, past the keyed limit for every member), or
-// adds it later without the row it kept.
 test("a session that waits to be added is read again only when a batch of it loaded", async () => {
   const waitingRows: Row[] = [
     { sessionId: "old", experimentId: "exp-1", startedAt: 30, endedAt: 90, loadedAt: 50 },
-    // Started after the first window, each loaded before the second's change read starts.
     { sessionId: "w-a", experimentId: "exp-1", startedAt: 105, endedAt: 120, loadedAt: 120 },
     { sessionId: "w-b", experimentId: "exp-1", startedAt: 105, endedAt: 125, loadedAt: 110 },
     { sessionId: "w-c", experimentId: "exp-1", startedAt: 105, endedAt: 115, loadedAt: 105 },
-    // A batch loaded since the second refresh moves w-a to another experiment.
     { sessionId: "w-a", experimentId: "exp-2", startedAt: 105, endedAt: 120, loadedAt: 350 },
   ];
   const c2 = { from: 40, to: 200, observedAt: 400 };
@@ -264,10 +224,6 @@ test("a session that waits to be added is read again only when a batch of it loa
   }
 });
 
-// A keyed read costs a fixed amount for each part of sessions, so past a number of sessions it costs
-// more than a read of every member. A refresh whose changed and held members pass that number
-// reads every member; one at the number reads by key. Fails if the writer reads by key however
-// many sessions it must read again, or reads every member at the number.
 test.each([
   [experimentKeyedSessions, "by key"],
   [experimentKeyedSessions + 1, "every member"],

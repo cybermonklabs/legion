@@ -28,7 +28,6 @@ const cut = {
   to: at("21:00:24.364"),
   observedAt: at("21:05:00.000"),
 };
-/** The cut of the refresh after `cut`, which reads only what changed since it. */
 const nextCut = {
   from: at("21:15:24.364", "2026-12-22"),
   to: at("21:15:24.364"),
@@ -354,8 +353,6 @@ const dispatch = {
     actor: session,
     payload: comment(comments.estimate, "ETA: 2026-12-30"),
   },
-  // Issued after the first cut's window end and written before its read, so only the next
-  // refresh's window end takes it.
   retitledAfterCut: {
     id: 1021,
     type: "issue.updated",
@@ -376,7 +373,6 @@ const dispatch = {
     actor: session,
     payload: comment(comments.becomesEstimate, "Example note that becomes an estimate."),
   },
-  // Written after the first cut's read: the next refresh reads these alone.
   estimateRevised: {
     id: 1023,
     type: "comment.edited",
@@ -829,7 +825,6 @@ export function checkWork({ db, reads }: OverviewFixture) {
     }))
   );
   const livesRead = reads.filter(({ name }) => name === "work-lives");
-  // The lives read leaves out the issues the snapshot read returned, by their keys.
   const snapshotKeys = [
     ...new Set(
       reads
@@ -1140,7 +1135,6 @@ if (import.meta.main) {
   const rows = recording.recordings();
   const file = new URL("./recorded-sql.json", import.meta.url);
   await Bun.write(file, `${JSON.stringify(rows, null, 2)}\n`);
-  // The repository's pinned formatter: `bunx biome` outside an installed tree runs an unrelated package.
   const formatter = ["bunx", "@biomejs/biome@2.5.15", "format", "--write", file.pathname];
   const formatted = Bun.spawnSync(formatter, {
     stdout: "pipe",

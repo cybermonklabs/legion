@@ -15,9 +15,6 @@ import * as timeline from "./surfaces/timeline";
 const temp = temporaryDirectories("activity-store-retry");
 const entries = temporaryDirectories("activity-store-retry-entry", { root: bunModuleRoot() });
 
-// The environment of a child process. A deployment's `TRANSCRIPT_STORE_URL` takes precedence over
-// `ACTIVITY_TRANSCRIPT_STORE_URL`, so a run inside a deployment must not hand it to the child,
-// which would then read the deployment's store instead of this test's.
 const {
   TRANSCRIPT_STORE_URL: _deploymentStore,
   TRANSCRIPT_STORE_TOKEN_FILE: _deploymentToken,

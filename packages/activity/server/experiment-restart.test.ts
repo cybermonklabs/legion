@@ -12,15 +12,12 @@ import * as timeline from "./surfaces/timeline";
 
 const temp = temporaryDirectories("activity-experiment-restart");
 
-// The environment of a child process, without a deployment's store, which takes precedence over
-// `ACTIVITY_TRANSCRIPT_STORE_URL`.
 const {
   TRANSCRIPT_STORE_URL: _deploymentStore,
   TRANSCRIPT_STORE_TOKEN_FILE: _deploymentToken,
   ...inherited
 } = process.env;
 
-// The published generation of the model at `path`, read as a read worker does, beside its writer.
 const generationOf = (path: string) => {
   const db = new Database(path, { readonly: true });
   try {
@@ -47,11 +44,6 @@ async function firstRefreshAt(stream: ReadableStream<Uint8Array>) {
   }
 }
 
-// A writer that restarts with the legacy trial host it ran with and another legacy root would
-// serve the old root's experiment members until its next refresh, an hour later here; so it
-// refreshes at once. The control restarts a copy of the same model with the same root, which keeps
-// the saved generation's schedule. Fails if the writer's restart check compares the legacy host
-// alone, if every restart refreshes at once, or if a writer exits before it decides.
 processRow(
   "a writer that restarts with another legacy trial root refreshes at once, and one with the same root waits",
   async () => {

@@ -52,10 +52,6 @@ export const migrations: readonly Migration[] = [
     `,
   },
   {
-    // The revisions the slice reads found: each head and each merged change with its latest
-    // receipt in the slice (`received_at`) and whether a receipt is in a case window (`windowed`).
-    // `change_effect_received_read` holds the cutoff of the read that wrote them (`read_to`) and
-    // what it read (`scope`: the repositories, the case windows and the span).
     id: "change_effect.004",
     sql: `
       CREATE TABLE IF NOT EXISTS change_effect_received (
@@ -191,7 +187,6 @@ type RunHead = z.output<typeof runHeadRow>;
 type Kind = "head" | "target";
 type Kept = Received & { kind: Kind };
 const visibleSet = z.array(z.string());
-/** The heads and changes of each repository in the slice, and the merged rows of a read. */
 type Slice = {
   heads: Map<string, Set<string>>;
   targets: Map<string, Set<string>>;
@@ -239,7 +234,6 @@ export function mirrorStep({
   deadlineMs?: number;
 }): RefreshStep {
   const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
-  // Keep the cutoff with the receipts so a failed read or write leaves both available for retry.
   const scope = JSON.stringify({
     repositories: repositories.toSorted(),
     windows: windows.toSorted((a, b) => a.from - b.from || a.to - b.to),
@@ -272,7 +266,6 @@ export function mirrorStep({
         const keptVisible =
           last?.visible == null ? null : visibleSet.parse(JSON.parse(last.visible));
         whole = last === null || !keepsVisibleRows(keptVisible, visible, named);
-        // Overlap the write window so a delivery that becomes visible late can still be found.
         if (last !== null && !whole) read = { ...read, since: visibleSince(last.read_to) };
         const kept = (
           whole
@@ -345,11 +338,6 @@ export function mirrorStep({
   };
 }
 
-/**
- * A push or merge receipt replaces the contribution of its delivery (`fact`, the store's key, of
- * which the store keeps one copy), and a run receipt replaces its attempt's. Keep a head or target
- * if any contribution names a revision and qualifies at `recentFrom`.
- */
 function mergeSlice(
   kept: readonly Kept[],
   found: Record<Kind, readonly Received[]>,
@@ -383,7 +371,6 @@ function mergeSlice(
   return { heads: held.head, targets: held.target, changed, runHeads };
 }
 
-// The rows and their checkpoint publish together so a declined write repeats the same window.
 function writeSlice(
   db: Database,
   scope: string,

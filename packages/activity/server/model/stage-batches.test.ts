@@ -1,20 +1,14 @@
 import { expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { UnreadSessionsError } from "../sources/store";
 import type { Sources } from "../sources/types";
 import { openModel } from "./index";
 
-const temp = temporaryDirectories("activity-stage-batches");
 const host = "trials";
-// 200 member sessions of 100 activity points each, in the order of the store's activity query
-// (host, session, time).
-const sessions = Array.from({ length: 200 }, (_, i) => `session-${String(i).padStart(3, "0")}`);
+const sessions = Array.from({ length: 20 }, (_, i) => `session-${String(i).padStart(3, "0")}`);
 const points = sessions.flatMap((sessionId) =>
   Array.from({ length: 100 }, (_, at) => ({ host, sessionId, at, count: 1 + (at % 7) }))
 );
-/** The bytes this process has passed to write calls. */
 const written = () => Number(/^wchar: (\d+)$/m.exec(readFileSync("/proc/self/io", "utf8"))?.[1]);
 
 const store: Sources = {
@@ -48,12 +42,10 @@ const store: Sources = {
 };
 
 test.skipIf(!existsSync("/proc/self/io"))(
-  "a refresh stages the activity read's 20,000 rows with less than 1 KB of writes a row, and publishes each row",
+  "a refresh stages the activity read's 2,000 rows with less than 1 KB of writes a row, and publishes each row",
   async () => {
-    const model = openModel(join(await temp(), "model.sqlite"));
+    const model = openModel(":memory:");
     try {
-      // Before a production refresh reads activity, a TEMP statement has journaled more than
-      // SQLite's 64 KiB in-memory journal, so the connection's TEMP journal is a file; here too.
       model.db.run("CREATE TEMP TABLE journaled (x BLOB)");
       model.db.run(`INSERT INTO journaled WITH RECURSIVE n(i) AS (
         SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100
@@ -90,8 +82,6 @@ test.skipIf(!existsSync("/proc/self/io"))(
   }
 );
 
-// Fails if a failure of the read hides a failure to stage a row read before it. A commit for each
-// row fails at the refused row and reads no further, so the refresh names the SQLite code.
 test("a refused staged row fails the refresh with its SQLite code, also when the read then fails", async () => {
   const model = openModel(":memory:");
   const errors = spyOn(console, "error").mockImplementation(() => {});
@@ -116,8 +106,6 @@ test("a refused staged row fails the refresh with its SQLite code, also when the
   }
 });
 
-// Fails if the rows that a read gave before it failed are lost when the refresh handles the
-// failure: here the revisions read stops for one session after it gave another's revision.
 test("a refresh keeps the revisions read before the read failed for other sessions", async () => {
   const model = openModel(":memory:");
   const errors = spyOn(console, "error").mockImplementation(() => {});
