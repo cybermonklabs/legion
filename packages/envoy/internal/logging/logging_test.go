@@ -171,3 +171,38 @@ func TestTheCloudHandlerWritesMessageTimeAndDurationsAsCloudLoggingReadsThem(t *
 		t.Errorf("wait = %v, want a group whose budget is 1.5s: %v", entry["wait"], entry)
 	}
 }
+
+// TestNewWithHandlerWritesThroughTheGivenHandler: a Logger built over a handler writes both its
+// own calls and the records of its Slog through that handler, so over NewCloudHandler each line is
+// that handler's form, with the machine id and the instance beside the message and the attribute,
+// and with neither msg nor level.
+func TestNewWithHandlerWritesThroughTheGivenHandler(t *testing.T) {
+	var buf byteLog
+	logger := NewWithHandler("ci-reconcile", NewCloudHandler(&buf), WithInstance("pod-1"))
+	logger.Warn("from the wrapper", slog.String("key", "value"))
+	logger.Slog().Info("from slog", slog.String("key", "value"))
+
+	lines := bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n"))
+	if len(lines) != 2 {
+		t.Fatalf("want 2 lines, got %d:\n%s", len(lines), buf.String())
+	}
+	for i, want := range []struct{ severity, message string }{{"WARNING", "from the wrapper"}, {"INFO", "from slog"}} {
+		var entry map[string]any
+		if err := json.Unmarshal(lines[i], &entry); err != nil {
+			t.Fatalf("line %d is not one JSON object: %v\n%s", i, err, lines[i])
+		}
+		if entry["severity"] != want.severity || entry["message"] != want.message || entry["machine_id"] != "ci-reconcile" ||
+			entry["instance"] != "pod-1" || entry["key"] != "value" {
+			t.Errorf("line %d: want severity=%s message=%q machine_id=ci-reconcile instance=pod-1 key=value, got %s",
+				i, want.severity, want.message, lines[i])
+		}
+		if _, ok := entry["time"].(string); !ok {
+			t.Errorf("line %d carries no time: %s", i, lines[i])
+		}
+		for _, key := range []string{slog.MessageKey, slog.LevelKey} {
+			if value, ok := entry[key]; ok {
+				t.Errorf("line %d carries %s=%v beside the handler's own keys: %s", i, key, value, lines[i])
+			}
+		}
+	}
+}
