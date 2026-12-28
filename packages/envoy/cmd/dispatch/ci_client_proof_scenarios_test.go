@@ -35,6 +35,7 @@ type outageReply struct {
 	remaining  string
 	retryAfter string
 	cut        bool
+	unfinished bool
 	graphql    bool
 	publish    bool
 	holdScope  string
@@ -56,10 +57,11 @@ func TestCIReceiptRepairGitHubRefusals(t *testing.T) {
 		{"whole_429_no_retry_after", outageReply{httpStatus: 429, body: `{"message":"Try again"}`, holdScope: "installation:101", logText: "rate_limited"}},
 		{"cut_403", outageReply{httpStatus: 403, body: `{"detail":"` + outagePartialMarker, remaining: "0", cut: true, holdScope: "installation:101", logText: "rate_limited"}},
 		{"cut_429", outageReply{httpStatus: 429, body: `{"detail":"` + outagePartialMarker, retryAfter: "93", cut: true, holdScope: "installation:101", logText: "rate_limited"}},
+		{"rest_429_json_ends_early", outageReply{httpStatus: 429, body: `{"detail":"` + outagePartialMarker, retryAfter: "93", unfinished: true, holdScope: "installation:101", logText: "rate_limited"}},
 		{"graphql_200_whole_error", outageReply{httpStatus: 200, graphql: true, body: `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`, holdScope: "graphql:installation:101", logText: "rate_limited"}},
 		{"graphql_200_cut_error", outageReply{httpStatus: 200, graphql: true, body: `{"data":null,"errors":[{"type":"OTHER","message":"Earlier error"},{"type":"RATE_LIMITED","detail":"` + outagePartialMarker, cut: true, holdScope: "graphql:installation:101", logText: "rate_limited"}},
 		{"graphql_200_cut_data_contains_limit_text", outageReply{httpStatus: 200, graphql: true, body: `{"data":{"name":"RATE_LIMITED","detail":"` + outagePartialMarker, cut: true, logText: "unexpected EOF"}},
-		{"graphql_200_escaped_error_type_observation", outageReply{httpStatus: 200, graphql: true, body: `{"data":null,"errors":[{"type":"RATE\u005fLIMITED"}]}`, logText: "unreadable"}},
+		{"graphql_200_escaped_error_type", outageReply{httpStatus: 200, graphql: true, body: `{"data":null,"errors":[{"type":"RATE\u005fLIMITED"}]}`, holdScope: "graphql:installation:101", logText: "rate_limited"}},
 		{"graphql_200_cut_remaining_header_only", outageReply{httpStatus: 200, graphql: true, body: `{"data":{"detail":"` + outagePartialMarker, remaining: "0", cut: true, logText: "unexpected EOF"}},
 		{"graphql_200_cut_retry_after_header_only", outageReply{httpStatus: 200, graphql: true, body: `{"data":{"detail":"` + outagePartialMarker, retryAfter: "93", cut: true, logText: "unexpected EOF"}},
 		{"graphql_403_cut_top_level_message", outageReply{httpStatus: 403, graphql: true, body: `{"message":"You have exceeded a secondary rate limit.","errors":[{"type":"RATE_LIMITED"}],"detail":"` + outagePartialMarker, cut: true, holdScope: "installation:101", logText: "rate_limited"}},
@@ -164,7 +166,7 @@ func driveCIReceiptAnswer(t *testing.T, reply outageReply) {
 		if !strings.Contains(line, reply.logText) || (reply.holdScope == "" && strings.Contains(line, "rate_limited")) {
 			t.Errorf("repair returned %q, want %q", line, reply.logText)
 		}
-		if reply.cut && reply.httpStatus != http.StatusOK && reply.holdScope != "" {
+		if (reply.cut || reply.unfinished) && reply.httpStatus != http.StatusOK && reply.holdScope != "" {
 			want := fmt.Sprintf("GitHub cut its body off after %d bytes", len(reply.body))
 			if !strings.Contains(line, want) {
 				t.Errorf("incomplete refusal log %q lacks %q", line, want)
@@ -180,7 +182,7 @@ func driveCIReceiptAnswer(t *testing.T, reply outageReply) {
 	if n := reads.Load(); n != 1 {
 		t.Errorf("fake GitHub got %d repair reads of %s, want 1", n, missed.name())
 	} else {
-		t.Logf("fake GitHub got one ci_repair request for %s and sent HTTP %d (cut=%t)", missed.name(), reply.httpStatus, reply.cut)
+		t.Logf("fake GitHub got one ci_repair request for %s and sent HTTP %d (cut=%t, unfinished=%t)", missed.name(), reply.httpStatus, reply.cut, reply.unfinished)
 	}
 	if !reply.publish {
 		if row, err := r.row(missed); err != nil || row.found {
@@ -193,7 +195,7 @@ func driveCIReceiptAnswer(t *testing.T, reply outageReply) {
 			t.Logf("%s held no publication for %s", subject, missed.name())
 		}
 	}
-	if reply.cut {
+	if reply.cut || reply.unfinished {
 		if strings.Contains(second.Output.String(), outagePartialMarker) {
 			t.Error("Dispatch logged the incomplete body marker")
 		} else {
