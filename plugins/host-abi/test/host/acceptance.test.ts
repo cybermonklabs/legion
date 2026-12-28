@@ -569,10 +569,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     );
     proc.stdin.flush();
     const resultPath = join(noSibDataDir, "dispatch-result.json");
-    const deadline = Date.now() + 10_000;
-    while (!existsSync(resultPath) && Date.now() < deadline) {
-      await Bun.sleep(100);
-    }
+    await readFirstLine(proc.stderr as ReadableStream<Uint8Array>);
 
     proc.kill();
     await proc.exited;
