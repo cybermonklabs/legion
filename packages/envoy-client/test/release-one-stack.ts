@@ -212,6 +212,7 @@ export interface ProxyHolds {
   /** Holds a request before it is forwarded until the promise settles: `drop` then answers 503
    *  and forwards nothing. */
   readonly before?: (request: ProxiedRequest) => Promise<"forward" | "drop"> | undefined;
+  readonly answer?: (request: ProxiedRequest, headers: Headers) => Response | undefined;
 }
 
 /**
@@ -254,6 +255,11 @@ export function startRecordingProxy(
       if ((await holds.before?.(taken)) === "drop") {
         record(503);
         return new Response("dropped by the test's proxy", { status: 503 });
+      }
+      const own = holds.answer?.(taken, request.headers);
+      if (own !== undefined) {
+        record(own.status);
+        return own;
       }
       const headers = new Headers(request.headers);
       headers.delete("host");

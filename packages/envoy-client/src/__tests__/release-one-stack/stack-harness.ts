@@ -192,6 +192,8 @@ const LANES = {
   "base-first": { baseFirst: true, claudeRows: true },
   "base-first-rollout": { baseFirst: true, ompRows: true, frames: true },
   "base-first-rollout-moved": { baseFirst: true, ompRows: true, frames: true },
+  "old-form-older": { ompRows: true, baseProcess: true, olderPlugins: true },
+  "old-form-newest": { ompRows: true, baseProcess: true },
   "older-plugins": { omp: ["O"], claude: ["K"], olderPlugins: true },
   "delivery-id": { omp: ["F"], listenerProxy: true, issue: true },
 } satisfies Record<string, LaneSetup>;

@@ -130,9 +130,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 """,
-    integrity = "sha512-2akOBUSP7JPc4xeQCOKmOPSPRt+SLpc0y8WiT8ZzcvvnzkPNjudQai6pQosOm+BLhPofG1kEo3uxQQLB6yHsPg==",
+    integrity = "sha512-WJczOn6JnLW3N5o+W0ZfmC71CkUkgAIk4rlEsLpTAJsj/XOXYQbBu/Sv8u55B1HvQMxqiJoQSS8ZJlb4R3n3Jw==",
     strip_prefix = "package",
-    urls = ["https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-33.5.5.tgz"],
+    urls = ["https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-16.12.1.tgz"],
 )
 
 http_archive(

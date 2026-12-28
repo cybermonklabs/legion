@@ -366,13 +366,18 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		ID: frame.id, DirectSessionID: &frame.writer, Author: reviewerActor, Body: frame.body, CreatedAt: time.Now().UTC(),
 		Mentions: []model.Mention{{Target: target, Delivery: frame.mode, SessionID: &frame.writer}},
 	}
+	event := model.Event{Type: "comment.created", Actor: reviewerActor, Payload: directPostPayloadOf(question)}
+	delivery := map[string]any{"attempt": 1, "mode": frame.mode, "comment_id": frame.id, "target": target}
+	if directPostsGoAsMessages() {
+		var err error
+		if event, delivery, err = messageFrameOf(ctx, s.deps.Store.Pool, question, target, 1, frame.mode); err != nil {
+			return err
+		}
+	}
 	encoded, err := json.Marshal(struct {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
-	}{
-		Event:    model.Event{Type: "comment.created", Actor: reviewerActor, Payload: directPostPayloadOf(question)},
-		Delivery: map[string]any{"attempt": 1, "mode": frame.mode, "comment_id": frame.id, "target": target},
-	})
+	}{Event: event, Delivery: delivery})
 	if err != nil {
 		return fmt.Errorf("encode the frame: %w", err)
 	}
