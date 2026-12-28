@@ -98,7 +98,10 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var named bool
-	if err := pool.QueryRow(r.Context(), projectsNameRepositoryQuery, viewer.Sees, repository).Scan(&named); err != nil {
+	stop := authTimeOf(r.Context()).span()
+	err = pool.QueryRow(r.Context(), projectsNameRepositoryQuery, viewer.Sees, repository).Scan(&named)
+	stop()
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -118,7 +121,7 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		reader, as = githubauthority.Reader{}, githubapp.Credential{}
 	}
 	backing := store.GitHubSnippets{Pool: pool}
-	authority, err := backing.Authority(r.Context(), repository, reader)
+	authority, err := snippetAuthority(r.Context(), backing, repository, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -146,7 +149,7 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 			WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
-		authority, err = backing.Authority(r.Context(), repository, reader)
+		authority, err = snippetAuthority(r.Context(), backing, repository, reader)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

@@ -49,6 +49,7 @@ type snippetGitHub struct {
 	oversize map[string]bool
 	gone     map[string]bool
 	failing  bool
+	private  bool
 	requests []string
 	hold     chan struct{}
 }
@@ -119,7 +120,10 @@ func (g *snippetGitHub) serve(t *testing.T) http.Handler {
 		}
 		repository := request.Variables["owner"] + "/" + request.Variables["name"]
 		g.mu.Lock()
-		failing, gone := g.failing, g.gone[repository]
+		failing, gone, visibility := g.failing, g.gone[repository], "PUBLIC"
+		if g.private {
+			visibility = "PRIVATE"
+		}
 		g.mu.Unlock()
 		switch {
 		case failing:
@@ -132,7 +136,7 @@ func (g *snippetGitHub) serve(t *testing.T) http.Handler {
 			}}})
 			return
 		}
-		found := map[string]any{"databaseId": int64(3130), "visibility": "PUBLIC"}
+		found := map[string]any{"databaseId": int64(3130), "visibility": visibility}
 		var notFound []any
 		g.mu.Lock()
 		for index := 0; ; index++ {

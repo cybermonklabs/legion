@@ -282,6 +282,7 @@ type testServerOptions struct {
 	relatedBound                 time.Duration
 	metrics                      *metrics.Registry
 	documentRoomIdle             time.Duration
+	serve                        func(*server) http.Handler
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
@@ -640,6 +641,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 			publisher = &recordingOutboxPublisher{}
 		}
 		runRelayBesideUntil(served, publisher, atEnd)
+	}
+	if options.serve != nil {
+		return options.serve(served), database, deps, served
 	}
 	return mux, database, deps, served
 }

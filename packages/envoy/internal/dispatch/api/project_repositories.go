@@ -74,7 +74,7 @@ func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 			handler(w, r)
 			return
 		}
-		if presented, _ := s.credentialOf(r); presented != credentialServiceToken {
+		if presented, _ := presentedCredential(&s.deps, r); presented != credentialServiceToken {
 			handler(w, r)
 			return
 		}
