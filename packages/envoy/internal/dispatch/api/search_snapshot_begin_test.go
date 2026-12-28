@@ -369,6 +369,11 @@ func TestTheBeginTraceFindsAStatementThatEndsOrSetsItsTransaction(t *testing.T) 
 		{`set local /* c */ "Transaction_Isolation" to 'read committed'`, true},
 		{"set local statement_timeout = 1000; set transaction_isolation = 'read committed'", true},
 		{"set transaction_deferrable = on", true},
+		{"set local transaction_deferrable to on", true},
+		{`set session "TRANSACTION_DEFERRABLE" = on`, true},
+		{"select 1; commit", true},
+		{"select 1; prepare transaction 'p'", true},
+		{"select 1; set local transaction_deferrable to on", true},
 	} {
 		if got := endsOrSetsATransaction(row.sql); got != row.ends {
 			t.Errorf("endsOrSetsATransaction(%q) = %t, want %t", row.sql, got, row.ends)
