@@ -517,11 +517,6 @@ function binariesProvider(
     const templateDir = join(dir, "template");
     const data = join(templateDir, "pgdata");
     mkdirSync(templateDir, { recursive: true });
-    if (templateArchive !== undefined) {
-      mkdirSync(data);
-      await execFileAsync("tar", ["-xf", templateArchive, "-C", data], { signal });
-      return data;
-    }
     await execFileAsync(
       join(bin, "initdb"),
       ["-D", data, "-U", "postgres", "--auth=trust", "--no-sync", "-E", "UTF8"],
@@ -572,12 +567,14 @@ function binariesProvider(
           await restorePreviousPostgres(bin, data, previousArchive, signal);
           return startRestoredCluster(bin, data, stackDir, env, server, signal);
         }
-        template ??= makeTemplate(signal).then((made) => {
-          console.error(`startup phase ${Date.now() / 1000} Postgres template ready`);
-          return made;
-        });
-        const prepared = await template;
-        await execFileAsync("cp", ["-a", prepared, data]);
+        if (templateArchive !== undefined) {
+          mkdirSync(data);
+          await execFileAsync("tar", ["-xf", templateArchive, "-C", data], { signal });
+        } else {
+          template ??= makeTemplate(signal);
+          await execFileAsync("cp", ["-a", await template, data]);
+        }
+        console.error(`startup phase ${Date.now() / 1000} stack ${index}'s Postgres files ready`);
         const what = `stack ${index}'s Postgres`;
         await startCluster(bin, data, stackDir, what, env, server, signal);
         const stop = async (): Promise<void> => {
