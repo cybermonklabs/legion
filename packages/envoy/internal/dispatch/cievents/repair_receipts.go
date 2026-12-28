@@ -446,7 +446,7 @@ func (s *RepairStep) searchStoredAnswer(ctx context.Context, o lanerepair.Object
 	subject := contracts.GithubCIRepairSubject(owner, repo)
 	key := answerSearchKey{o, epoch, boundary}
 	s.mu.Lock()
-	search, started := s.searches[key]
+	search, started := answerSearch{}, false
 	s.mu.Unlock()
 	if !started {
 		end, err := s.Publisher.Bus.LastStoredSequence(ctx, subject)
