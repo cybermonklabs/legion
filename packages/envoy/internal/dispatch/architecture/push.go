@@ -98,12 +98,12 @@ func (i *Importer) authorityChanged(ctx context.Context, installationID int64, a
 	defer cancel()
 	rows, err := i.store.Pool.Query(ctx, `
 		update architecture_sources set succeeded_at = null
-		where enabled and case
+		where enabled and ($4::text <> 'grant' or (failed_tree_kind = 'authority' and failed_tree_at = last_sync_at)) and case
 			when $3::text <> '' then lower(repo) = lower($3::text)
 			else installation_id = $1 or ($2::text <> '' and lower(split_part(repo, '/', 1)) = lower($2::text))
 		end
 		returning project_key, repo, branch
-	`, installationID, account, repo)
+	`, installationID, account, repo, event)
 	var reached []struct{ Project, Repo, Branch string }
 	if err == nil {
 		reached, err = pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Project, Repo, Branch string }])
