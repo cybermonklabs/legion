@@ -3948,11 +3948,21 @@ runner_stop() {
     return 3
 }
 
+# The runner restarts nothing, so a pod that ended (its memory, its node) records no exit status.
+runner_ended() {
+  local said
+  said=$(kube get pod "$RUNNER_POD" -o 'jsonpath={.status.phase} {.status.containerStatuses[*].state.terminated.reason}' 2>&1) || true
+  case $said in
+  Failed* | Succeeded* | *NotFound*) printf '%s\n' "${said//$'\n'/ }" ;;
+  *) return 1 ;;
+  esac
+}
+
 runner_wait() {
   local name=$1 deadline log_dir=${3:-$RUN_DIR/logs} pid=${4:-} start=${5:-} rc guard NOW
   timer_now "wait $name start"
   deadline=$((NOW + $2))
-  local signal=TERM due=$deadline sent=0
+  local signal=TERM due=$deadline sent=0 ended
   while :; do
     if [ -n "$pid" ] && step_gone "$pid" "$start"; then
       note "job $name: the step that started this wait is gone; the wait ends, stopping no job"
@@ -3961,6 +3971,10 @@ runner_wait() {
     if rc=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$name.rc" 2>/dev/null) && [[ $rc =~ ^[0-9]+$ ]]; then
       ((sent == 0)) || rc=timeout
       break
+    fi
+    if ended=$(runner_ended); then
+      note "job $name: the runner pod $RUNNER_POD has ended ($ended), so the wait ends now and gives no exit status"
+      return 1
     fi
     timer_now "wait $name poll signal=${signal:-none} due=$due"
     if [ -n "$signal" ] && ((NOW >= due)); then

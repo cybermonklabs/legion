@@ -507,6 +507,8 @@ case $verb in
       # sign_in_issuer_place's read of Service stub-identity's cluster IP: FAKE_STUB_IDENTITY_IP, or
       # 10.96.0.77.
       *"get service stub-identity -o jsonpath={.spec.clusterIP}") printf '%s' "${FAKE_STUB_IDENTITY_IP-10.96.0.77}" ;;
+      # runner_ended's read of the runner pod: FAKE_RUNNER_ENDED, or a pod that runs.
+      *"get pod "*"-o jsonpath={.status.phase} {.status.containerStatuses[*].state.terminated.reason}") printf '%s' "${FAKE_RUNNER_ENDED-Running }" ;;
       # stub_embed_place's read of Service stub-embed's cluster IP: 10.96.0.79.
       *"get service stub-embed -o jsonpath={.spec.clusterIP}") printf '10.96.0.79' ;;
       # copy_load_state's read of Service postgres's run label: FAKE_PG_SERVICE_RUN, or the lock's
@@ -3717,6 +3719,10 @@ kill_tries() { grep -c -- 'kill -KILL' "$fake/kubectl.log" || true; }
   export FAKE_RUNNER_EXEC_FAIL=$unreach_fail
   rm -f -- "$fake/runner-stops" "$fake/runner-kills"
   : >"$unreach_fail"
+  rc=0
+  (FAKE_RUNNER_ENDED="Failed OOMKilled" runner_wait step-dead 7200 "$RUN_DIR/logs" >"$unreach_print" 2>"$unreach_out") || rc=$?
+  { ((rc != 0)) && [ ! -s "$unreach_print" ] && grep -qF 'has ended (Failed OOMKilled)' "$unreach_out" && [ "$(grep -c '^wait step-dead poll' "$tmp/timer-unreach")" = 0 ]; } ||
+    fail "a wait of 2 hours on a runner pod killed for its memory did not end at its first poll, naming why (exit $rc): $(cat "$unreach_out")"
   (
     rc=0
     runner_wait step-unreach 0 "$RUN_DIR/logs" "$self" "$self_start" >"$unreach_print" 2>"$unreach_out" || rc=$?
@@ -3917,7 +3923,7 @@ unreach_patches_after=$(grep -c "patch configmap dispatch-loadtest-lock" "$fake/
 rm -f -- "$unreach_fail"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
-pass "a runner pod that stops answering exec bounds the wait past its deadline, after its TERM, after the SIGKILL it could not send and after the SIGKILL the pod took before it went, each end naming the runner pod and giving no exit status, so the step command ends and its heartbeat stops renewing the lock, while a TERM between the disk watcher's failed act and its next nap leaves it without a second act, and one inside its read of the volume leaves it without acting at all"
+pass "a runner pod that ended by itself ends a wait at its first poll, naming why, and a runner pod that stops answering exec bounds the wait past its deadline, after its TERM, after the SIGKILL it could not send and after the SIGKILL the pod took before it went, each end naming the runner pod and giving no exit status, so the step command ends and its heartbeat stops renewing the lock, while a TERM between the disk watcher's failed act and its next nap leaves it without a second act, and one inside its read of the volume leaves it without acting at all"
 
 ln -s -- ../jq-stand-in "$bin/jq"
 hash -r
