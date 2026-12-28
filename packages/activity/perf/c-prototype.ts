@@ -77,10 +77,13 @@ async function withoutDispatchImport() {
       build: { outDir: out, emptyOutDir: true },
       plugins: [
         {
+          // A load hook, because Tailwind's own pre-transform resolves the import before any
+          // other transform sees the file.
           name: "drop-dispatch-stylesheet",
           enforce: "pre",
-          transform(code, id) {
+          async load(id) {
             if (!id.endsWith("/web/src/styles.css")) return undefined;
+            const code = await Bun.file(id).text();
             const dropped = code.replace(/^@import "[^"]*dispatch\/web\/src\/styles\.css";$/m, "");
             if (dropped === code) throw new Error("The control found no Dispatch import to drop.");
             return dropped;
