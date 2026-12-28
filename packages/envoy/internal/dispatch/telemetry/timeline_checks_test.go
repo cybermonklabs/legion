@@ -615,9 +615,6 @@ func checkResultsKeepTheRowIssueFactsKeeps(t *testing.T, store *telemetrytest.St
 	}
 }
 
-// checkAttemptFixture is TL-61's records for checkAttemptCarriesItsRequestAttemptAndRan: a
-// tester's step run, the tester's failed and passed results of one check, and the merger's run of
-// it. It answers the merger's result id.
 func checkAttemptFixture(t *testing.T) (*timelineFixture, string) {
 	t.Helper()
 	f := newTimelineFixture(t)
@@ -646,9 +643,6 @@ func checkAttemptFixture(t *testing.T) (*timelineFixture, string) {
 	return f, merger
 }
 
-// TL-61's check results carry their request, attempt and whether the check ran, and the tester's
-// visit links the merger's run of the same check by its attempt. Controls: the view that reads none
-// of the three fields, and one that links by result id alone.
 func checkAttemptCarriesItsRequestAttemptAndRan(t *testing.T, store *telemetrytest.Store, merger string) {
 	const query = "SELECT stage, vid LIKE 'check/%', next_check.state, next_check.id, " +
 		"arrayMap(c -> (formatDateTime(c.at, '%H:%i'), c.verdict, c.request_id, c.attempt_id, c.ran), checks) " +
@@ -787,8 +781,6 @@ func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store, 
 		exec("GRANT SELECT ON " + controlView + " TO " + login.User)
 		return store.Query(t, login, strings.Replace(query, "%s", controlView, 1))
 	}
-	// Without the ambiguity rule B links one of its two tied successors; which one is the order the
-	// view sorts equal times in, so either passes.
 	for _, control := range []struct {
 		name, what, from, to string
 		want                 []string
