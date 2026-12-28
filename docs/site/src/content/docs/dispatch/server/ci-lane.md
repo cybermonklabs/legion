@@ -274,11 +274,11 @@ The checks below on an applied copy, a repair and a whole head do not count a `m
 
    - restart: both counts hold after a restart of Dispatch and its next repair pass.
 
-   Where the gap's receipt coverage cannot be proved, each commit status stored before it keeps reading `status_before_lane_gap` until `ci-backfill --statuses-only` covers it, so its head reads whole again only then, and an unanswered receipt keeps its window incomplete.
+   Where the gap's receipt coverage cannot be proved, each commit status stored before it keeps reading `status_before_lane_gap` until a full `ci-backfill` reads it or a later message of its context arrives, and an unanswered receipt keeps its window incomplete.
    For a gap with proved receipt coverage, check that the release under proof lifts the hold by its own receipt rules.
    The backfill's reads count under `ci_backfill`, not `ci_repair`; take both counts before it runs.
 
-`ci-backfill --statuses-only` reads only open pull requests' heads: a merge group's head that `status_before_lane_gap` holds stays held until each of those statuses is delivered again, or for 30 days.
+No backfill reads a merge group's head: one that `status_before_lane_gap` holds stays held until each of those statuses is delivered again, or until 30 days after its `merge_group` run was first stored.
 
 Proof 2's run includes four controls, each a run that first checks its fault was set up, then must fail its named check, whatever other checks fail with it, and not on a setup error:
 a second read of a missed object must fail read once;
