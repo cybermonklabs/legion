@@ -8,7 +8,7 @@ body: |-
   other than a server error, the claim's lease ends and the claim stays, so an object GitHub
   answers with 404 is not read again. A read whose answer proves neither its boundary nor its
   object, or that GitHub answered with a server error, keeps its lease, so its object is read again
-  once the lease lapses. The first pass that starts 30 minutes or more after a claim whose lease
+  once the lease lapses. A pass that starts 30 minutes or more after a claim whose lease
   did not end looks for the read's answer on the notification stream: where the broker holds it,
   the claim stays and the repair logs
   `dispatch ci loss recovery: a lapsed claim's answer is stored, so the claim stays`; where it does
@@ -16,9 +16,10 @@ body: |-
   `dispatch ci loss recovery: released a lapsed claim`, its receipt is owed again and its object can
   be read again in that pass. A loss range no longer finishes while one of its receipts holds a claim
   whose lease has not ended, so a claim whose answer was lost late in the range's coverage window
-  is still read again once its lease lapses. Each pass also settles a claimed receipt that an
-  answer of its object missed, as when another intake inserted the receipt while the answer
-  applied; unsettled, it kept its commit's CI evidence incomplete. A read whose object request never went out still releases its claim
+  is still read again once its lease lapses. Each pass also settles a receipt, claimed or checked by the loss
+  scan, that a repair answer of its object missed, as when another intake inserted the receipt
+  while the claim was taken or the answer applied; unsettled, it kept its commit's CI evidence
+  incomplete. A receipt's own applied delivery settles no other receipt. A read whose object request never went out still releases its claim
   at once, now under the object's lock, so a receipt that arrives during the release no longer
   keeps the released claim. A stored answer that applies after its claim was released, or under a
   later read's claim, still settles the receipt. Each pass gives a claim with no time, one an older
