@@ -1208,11 +1208,14 @@ type logCapture struct {
 	fatal                      bool
 	failed                     chan struct{}
 	jetStreamFrom, jetStreamTo time.Time
+	outOfRoom                  error
 }
 
 const (
-	jetStreamStarting = "Starting JetStream"
-	clientsListening  = "Listening for client connections"
+	jetStreamStarting  = "Starting JetStream"
+	jetStreamOutOfRoom = "JetStream out of "
+	noRoomForAWrite    = "no space left"
+	clientsListening   = "Listening for client connections"
 )
 
 func (c *logCapture) write(level, format string, args ...any) {
@@ -1225,7 +1228,15 @@ func (c *logCapture) write(level, format string, args ...any) {
 		c.jetStreamFrom = observeBegin()
 	case !c.jetStreamFrom.IsZero() && c.jetStreamTo.IsZero() && strings.HasPrefix(line, clientsListening):
 		c.jetStreamTo = observeBegin()
+	case c.outOfRoom == nil && (strings.HasPrefix(line, jetStreamOutOfRoom) || strings.Contains(line, noRoomForAWrite)):
+		c.outOfRoom = memoryRoom(memoryRoot, math.MaxUint64)
 	}
+}
+
+func (c *logCapture) memoryWhenOutOfRoom() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.outOfRoom
 }
 
 func (c *logCapture) Noticef(format string, args ...any) { c.write("INF", format, args...) }
