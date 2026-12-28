@@ -11,13 +11,9 @@ import (
 func TestTheRetirementOfAnAbandonedLaunchWaitsForAConsumerSaveThatHadBegun(t *testing.T) {
 	server := newServerIn(t, "", "", []string{"-js"}, nil)
 	launch := server.begin(t, boundOf(t))
-	if err := awaitStart(t, launch.end, launch.returned, launch.failed); err != nil {
-		t.Fatal(err)
-	}
-	if err := awaitReady(t, launch.end, launch.srv, server.log); err != nil {
-		t.Fatal(err)
-	}
-	release := holdConsumerSaves(t, server, Connect(t, launch.srv.ClientURL()), 1)
+	server.finish(t, launch)
+	release := holdConsumerSaves(t, server, Connect(t, server.URL()), 1)
+	launch.transferred = false
 	launch.abandon()
 	server.mu.Lock()
 	retiring := server.retiring
