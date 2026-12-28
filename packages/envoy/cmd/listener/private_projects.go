@@ -679,8 +679,12 @@ func (s soughtSession) refusal(sessions *session.SessionRegistry, sessionID stri
 }
 
 func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, sessionID string, bound time.Duration, accept func(session.State) bool) (session.SessionEntry, session.State, error) {
+	scope, hold := edgeScopeOf(r, nil), d.privateProjects.holdOf(r)
+	if scope == nil && !hold.mayHide() {
+		return liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)
+	}
 	entry, state := d.sessions.Lookup(sessionID)
-	if accept(state) && edgeScopeOf(r, nil).shows(entry) && d.privateProjects.holdOf(r).unseen(entryScope(entry)) == nil {
+	if accept(state) && scope.shows(entry) && hold.unseen(entryScope(entry)) == nil {
 		return entry, state, nil
 	}
 	read, readState, err := readSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)

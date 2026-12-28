@@ -704,3 +704,47 @@ func TestAStaleCopyOfTheBucketShowsNoHiddenSession(t *testing.T) {
 		})
 	}
 }
+
+// TestACallerWhomNoRuleHoldsReadsARemadeBucketAsItStands: the revisions of a bucket that is made again start
+// at 1, and until the listener has seen that, its own copy keeps a deletion of a higher one. A session that
+// registers again is shown to a service credential, and to a token that names each private project. For a
+// caller whom the rule may hide sessions from, the copy decides until then.
+func TestACallerWhomNoRuleHoldsReadsARemadeBucketAsItStands(t *testing.T) {
+	t.Parallel()
+	const back = "ses_back_in_a_remade_bucket"
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, "PRIV")
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(rig.harness.client.Conn), session.WithSessionReplicas(1), session.WithSessionClock(rig.harness.sessionClock.Now))
+	if err != nil {
+		t.Fatalf("open a session registry of its own: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	rig.deps.sessions = sessions
+	rig.placeElsewhere(t, back, "INFRA")
+	if err := sessions.Delete(t.Context(), back); err != nil {
+		t.Fatalf("stop %s: %v", back, err)
+	}
+	sessions.StopWatch()
+	rig.harness.sessions.StopWatch()
+	js := rig.harness.client.JS()
+	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
+		t.Fatalf("delete the session bucket: %v", err)
+	}
+	remade := testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.SessionBucket})
+	now := rig.harness.sessionClock.Now().UnixMilli()
+	rawPut(t, rig, bus.SessionBucket, back, map[string]any{"session_id": back, "machine_id": "shared-listener",
+		"projects": []string{"INFRA"}, "broker_token": true, "updated_at": now, "credential_at": now})
+	registered, err := remade.Get(back)
+	if err != nil {
+		t.Fatalf("read %s from the bucket made again: %v", back, err)
+	}
+	if _, revision, err := sessions.GetRevision(back); err == nil || revision <= registered.Revision() {
+		t.Fatalf("the listener's copy holds %s at revision %d (%v), want its deletion past the new registration's revision %d", back, revision, err, registered.Revision())
+	}
+	for _, include := range []string{"", "?include=unresponsive,stopped"} {
+		path := "/v1/registry/" + back + include
+		requireStatus(t, rig.callShared(t, http.MethodGet, path, ""), http.StatusOK, path+" by a service credential")
+		requireStatus(t, rig.call(t, http.MethodGet, rig.personToken(privIntruder, "INFRA", "PRIV"), path, ""), http.StatusOK, path+" by a token naming PRIV")
+		requireStatus(t, rig.call(t, http.MethodGet, rig.namedToken(privIntruder, "INFRA"), path, ""), http.StatusNotFound, path+" by a token that does not name PRIV")
+	}
+}
