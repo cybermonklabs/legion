@@ -8,16 +8,17 @@ import (
 
 // IssuePriorityReadTerms is IssuePriorityTermsOver for a reader who may not see every issue. A
 // climb that ends below a parent the reader cannot see keeps the priority it inherits from above
-// that parent, and names its source only where the reader sees it.
+// that parent, and names its source only where the reader sees it. The term is materialized, so a
+// statement that joins it to each of its rows asks for the values above hidden parents once.
 func IssuePriorityReadTerms(subjects, resolved string) string {
 	walk := resolved + "_read"
-	return IssuePriorityTermsOver(subjects, walk) + `, ` + retainedPriorityTerms(walk, resolved)
+	return IssuePriorityTermsOver(subjects, walk) + `, ` + retainedPriorityTerms(walk, resolved, resolved+" as materialized")
 }
 
 // IssuePriorityReadTermsOfRows is IssuePriorityReadTerms over the rows of IssuePriorityTermsOfRows.
 func IssuePriorityReadTermsOfRows(rows, resolved string) string {
 	walk := resolved + "_read"
-	return IssuePriorityTermsOfRows(rows, walk) + `, ` + retainedPriorityTerms(walk, resolved)
+	return IssuePriorityTermsOfRows(rows, walk) + `, ` + retainedPriorityTerms(walk, resolved, resolved+" as")
 }
 
 // ReadPastHiddenParents gives a statement that resolves priorities with IssuePriorityTerms the form
@@ -37,12 +38,12 @@ var issueReaderPriorityTerms = IssuePriorityReadTerms("subjects", "priority_reso
 // walks.
 func IssuePriorityReadTermsOn(chain, resolved string) string {
 	walk := resolved + "_read"
-	return IssuePriorityTermsNamed(walk, chain) + `, ` + retainedPriorityTerms(walk, resolved)
+	return IssuePriorityTermsNamed(walk, chain) + `, ` + retainedPriorityTerms(walk, resolved, resolved+" as")
 }
 
-func retainedPriorityTerms(walk, resolved string) string {
+func retainedPriorityTerms(walk, resolved, term string) string {
 	cut := resolved + "_truncated"
-	return belowHiddenParentTerm(cut, walk+"_chain", "c.priority is null and ") + `, ` + resolved + ` as (
+	return belowHiddenParentTerm(cut, walk+"_chain", "c.priority is null and ") + `, ` + term + ` (
 		select w.key, w.priority, w.source from ` + walk + ` w
 		union all
 		select ` + InheritedPriority(cut) + `

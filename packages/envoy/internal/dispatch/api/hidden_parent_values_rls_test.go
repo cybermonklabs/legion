@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -62,7 +64,7 @@ func compareReadsBelowAHiddenParent(t *testing.T, v2 bool, part int) {
 		}
 	}
 	slices.Sort(names)
-	half := len(names) / 2
+	half, driven := len(names)/2, names
 	names = [][]string{names[:half], names[half:]}[part]
 	compare := func(report func(route, path string, got, want any)) (answered int, inherited map[string]bool) {
 		inherited = map[string]bool{}
@@ -120,6 +122,9 @@ func compareReadsBelowAHiddenParent(t *testing.T, v2 bool, part int) {
 		"GET /api/v1/projects/{key}/architecture", "GET /api/v2/issues", "GET /api/v2/me/inbox", "GET /api/v2/me/threads",
 		"GET /api/v2/projects/{key}/issues", "GET /api/v2/projects/{key}/legion/board",
 	} {
+		if strings.Contains(route, " /api/v2/") == v2 && !slices.Contains(driven, route) {
+			t.Errorf("no request drives %s, so nothing compares its inherited priority", route)
+		}
 		if slices.Contains(names, route) && !inherited[route] {
 			t.Errorf("%s answers no inherited priority as the owner, so it compared none", route)
 		}
@@ -233,6 +238,53 @@ func TestInboxMarksFollowAPriorityFromAHiddenParent(t *testing.T) {
 		dismissed := dismissThrough(t, mounted.handler, "alice", time.Now(), narrowed)
 		if got := taken(); !maps.Equal(got, step.want) || marked != 1 || dismissed != 1 {
 			t.Errorf("filter %s marked %d and dismissed %d threads and left %v, want one of each and %v", step.filter, marked, dismissed, got, step.want)
+		}
+	}
+}
+
+func TestTheInboxAsksOnceForTheValuesAboveHiddenParents(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssueWriteProjects(t, database)
+	trace := &speedTrace{}
+	mounted := newRLSServer(t, database, true, testServerOptions{tracer: trace})
+	seedIssueWriteRow(t, database, "PRIV-1", "", "triage", "A", new(1))
+	const questions = 12
+	for number := range questions {
+		key := fmt.Sprintf("PUB-%d", number+1)
+		seedIssueWriteRow(t, database, key, "PRIV-1", "triage", fmt.Sprintf("B%02d", number), nil)
+		createSessionAsk(t, mounted.handler, key, "Which way?")
+	}
+	seedExec(t, database, "refresh the statistics", `analyze`)
+	makeProjectPrivateTo(t, database, mounted.served.deps.Events, "PRIV", "bob")
+
+	reader := store.WithViewer(context.Background(), store.Viewer{Sees: []string{"PUB"}, Person: "alice"})
+	for _, path := range []string{"/api/v1/inbox", "/api/v2/me/inbox"} {
+		trace.take()
+		inbox := issueWriteRequest(t, mounted, "alice", http.MethodGet, path, nil)
+		requireTaken(t, "read "+path, inbox, http.StatusOK)
+		if held := strings.Count(inbox.Body.String(), `"resolved_priority":1`); held < questions {
+			t.Errorf("%s answers %d priorities from above the hidden parent, want one for each of the %d questions: %s", path, held, questions, cutBody(inbox.Body.String()))
+		}
+		sent, _ := trace.take()
+		reads := 0
+		for _, statement := range sent {
+			if !strings.Contains(statement.sql, inheritedValuesFunction) {
+				continue
+			}
+			plan, text := analyzePlanOn(t, reader, mounted.served.deps.Store.Pool, statement.sql, statement.arguments...)
+			for _, node := range plan.everyNode() {
+				if node.FunctionName != inheritedValuesFunction || node.Loops == 0 {
+					continue
+				}
+				reads++
+				if node.Loops != 1 {
+					t.Errorf("%s asks %.0f times for the values above hidden parents, want once:\n%s", path, node.Loops, text)
+				}
+			}
+		}
+		if reads == 0 {
+			t.Errorf("no statement of %s asks for the values above a hidden parent", path)
 		}
 	}
 }
