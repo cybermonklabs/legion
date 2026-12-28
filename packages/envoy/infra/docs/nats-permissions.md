@@ -411,7 +411,8 @@ of its delete marker to `$KV.envoy_presence.*.*`, whose two tokens are the sessi
 session's process. They hold no create or update of the bucket's stream, so no listener makes or
 changes the bucket, and they hold no direct get and no consumer's call.
 `EdgePermissions` holds all three, since an edge listener writes its own sessions' records.
-`HostPermissions` and `DispatchPermissions` hold none of them. The role service reads the records to
+`HostPermissions` holds none of them, and `DispatchPermissions` holds the two reads and no write
+([Dispatch grant](#dispatch-grant)). The role service reads the records to
 decide whether a role's holder is alive, and a host's sessions share its user, so with the write any
 of them could make a dead holder read as alive, or a live one as gone. A listener under either set
 has no record to write: it refuses every registration `no_grant`.
@@ -766,7 +767,8 @@ of these CI durables; the info, both create forms, pull
 and acknowledgements of `merge-bot-runner-events`, but no delete of that durable; the key-value
 calls for `envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
 subscription to every session's agent-stream frames; publication and subscription on
-`dispatch.rooms.>` for document-room messages and their replies under the same prefix; the
+`dispatch.rooms.>` for document-room messages and their replies under the same prefix; the three
+reads of the sessions' presence records, described below; the
 control store's two reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
 `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; and subscription to every subject
 under Dispatch's reply prefix, `_INBOX_envoy.dispatch.<machine id>` with the machine id spelled as
@@ -776,6 +778,14 @@ allow entry reaches. A `gcp:NatsHub` user with
 holds it, and the hub's duplicate-durable check reserves for that user the durables
 `core.DispatchReservedDurables()` lists: the three above, `dispatch-ci`, `dispatch-ci-notifications`
 and `merge-bot-runner-events`.
+The three reads of `envoy_presence`, the bucket of the records that say which sessions are alive, are
+the ones that `presence.ReadSession`, `ReadSessions` and `ListSessions` make:
+`$JS.API.STREAM.INFO.KV_envoy_presence` for the keys and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`
+for a key's last message, which only the stream's leader answers, and
+`$JS.API.DIRECT.GET.KV_envoy_presence` for the last messages of many keys in one request, which any
+copy of the stream answers. The set holds no write of a record, and no call on a consumer of the
+bucket: the create of a consumer under a free name would also cover fan-out's reader there, and
+could change it.
 No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's lane,

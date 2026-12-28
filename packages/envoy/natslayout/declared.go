@@ -78,10 +78,10 @@ type store struct {
 // them. The intake receiver's two stores are no ordinary principal's: only INTAKE's crossings reach
 // them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor are the two mark stores or
 // the control store, from which CLIENTS takes Dispatch's two reads alone. Nor is the presence
-// bucket, though the listeners write it: a row that today's clients reach crosses every consumer
-// create too, one of which could change a reader of fan-out's there, so CLIENTS takes the bucket's
-// key writes and the listeners' two reads alone. The control and mark
-// stores' rows come before topology's table, so that a table row of the same stream adds no row
+// bucket, though the listeners write it and Dispatch reads it: a row that today's clients reach
+// crosses every consumer create too, one of which could change a reader of fan-out's there, so
+// CLIENTS takes only its key writes, two leader reads and a batched direct get. The control and
+// mark stores' rows come before topology's table, so a table row of the same stream adds no row
 // that today's clients reach; the table's intake rows are left to the intake stores' own rows.
 func stores() []store {
 	rows := []store{
@@ -273,8 +273,9 @@ func declare(step Step, in Inputs) (Layout, error) {
 
 	// CLIENTS: at the first hold every JetStream call through JETSTREAM's whole API; at the
 	// containment cut each store's calls from the account that holds it, the readiness get, which
-	// the first hold's API import already carries, Dispatch's two reads of the control store, and
-	// the listeners' two reads of the presence bucket.
+	// the first hold's API import already carries, Dispatch's two reads of the control store, the two
+	// leader reads of the presence bucket, which the listeners and Dispatch make, and Dispatch's
+	// batched direct get of it.
 	if step == StepFirstHold {
 		b.service(JetStreamAccount, ClientsAccount, jsAPI+">", streamedResponse)
 		b.service(JetStreamAccount, ClientsAccount, jsAck+">", Response{})
@@ -302,6 +303,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 		for _, read := range natsgrant.KVRead(native.PresenceBucket) {
 			b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, read, Response{})
 		}
+		b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket, streamedResponse)
 	}
 	for _, family := range clientsFamilies() {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
