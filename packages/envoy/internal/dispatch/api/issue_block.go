@@ -4,13 +4,17 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
+
+const issueRunPart = 4000
 
 type issueFact int
 
@@ -30,18 +34,19 @@ const (
 )
 
 type issueFactRead struct {
-	places, first, second, optional, number, holds, also string
-	from                                                 string
+	places, first, second, optional, id, number, holds, also string
+	from                                                     string
+	repeats                                                  bool
 }
 
 var issueFactReads = [issueFactCount]issueFactRead{
 	issueFactResolved: {
 		places: `k.place`, first: `coalesce(k.priority_source, '')`, second: `coalesce(k.component_owner, '')`, optional: `k.repo`,
 		number: `coalesce(k.priority, -1)::bigint`, holds: `k.repo_too_deep`,
-		from: `listed k`,
+		from: `listed k`, repeats: true,
 	},
 	issueFactSpec: {
-		places: `k.place`, first: `a.id::text`,
+		places: `k.place`, id: `a.id`,
 		from: `listed k join artifacts a on a.is_primary and a.issue_key = k.key`,
 	},
 	issueFactBlocker: {
@@ -58,7 +63,7 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	},
 	issueFactAdvance: {
 		places: `k.place`, first: `m.priority_id`, holds: `m.own`, also: `m.inherited`,
-		from: `listed k join priority_members m on m.issue_key = k.key ` + priorityMembersLive,
+		from: `listed k join priority_members m on m.issue_key = k.key ` + priorityMembersLive, repeats: true,
 	},
 	issueFactAdvanceRevision: {
 		places: `k.place`, number: `t.seq`,
@@ -100,7 +105,7 @@ var issueFactsQuery = func() string {
 	select ` + strconv.Itoa(fact)
 		for _, column := range []struct{ kind, value string }{
 			{"integer", read.places}, {"text", read.first}, {"text", read.second}, {"text", read.optional},
-			{"bigint", read.number}, {"boolean", read.holds}, {"boolean", read.also},
+			{"uuid", read.id}, {"bigint", read.number}, {"boolean", read.holds}, {"boolean", read.also},
 		} {
 			if column.value == "" {
 				query += `, null::` + column.kind + `[]`
@@ -110,6 +115,10 @@ var issueFactsQuery = func() string {
 		}
 		query += `
 	from ` + read.from
+		if read.places != "" {
+			query += `
+	group by k.place / ` + strconv.Itoa(issueRunPart)
+		}
 	}
 	return query
 }()
@@ -118,35 +127,57 @@ type issueFactRows struct {
 	places        []int32
 	first, second []string
 	optional      []*string
+	ids           []pgtype.UUID
 	number        []int64
 	holds, also   []bool
 
 	starts, rows []int32
 }
 
-func (facts *issueFactRows) sort(count int) error {
-	facts.starts = make([]int32, count+2)
+func (facts *issueFactRows) index(places int) {
+	facts.starts = make([]int32, places+1)
 	for _, place := range facts.places {
-		if place < 1 || int(place) > count {
-			return fmt.Errorf("a value of an issue listing stands at place %d of %d", place, count)
-		}
-		facts.starts[place]++
+		facts.starts[place%issueRunPart]++
 	}
-	for place := range count + 1 {
+	for place := range places {
 		facts.starts[place+1] += facts.starts[place]
 	}
 	facts.rows = make([]int32, len(facts.places))
 	for row := len(facts.places) - 1; row >= 0; row-- {
-		place := facts.places[row]
+		place := facts.places[row] % issueRunPart
 		facts.starts[place]--
 		facts.rows[facts.starts[place]] = int32(row)
 	}
 	facts.places = nil
-	return nil
 }
 
 func (facts *issueFactRows) at(place int) []int32 {
+	if facts.starts == nil {
+		return nil
+	}
+	place %= issueRunPart
 	return facts.rows[facts.starts[place]:facts.starts[place+1]]
+}
+
+func (facts *issueFactRows) share() {
+	held := map[string]*string{}
+	one := func(text string) *string {
+		if held[text] == nil {
+			kept := text
+			held[text] = &kept
+		}
+		return held[text]
+	}
+	for _, texts := range [][]string{facts.first, facts.second} {
+		for row, text := range texts {
+			texts[row] = *one(text)
+		}
+	}
+	for row, text := range facts.optional {
+		if text != nil {
+			facts.optional[row] = one(*text)
+		}
+	}
 }
 
 type issueOwnerComponents struct {
@@ -157,43 +188,56 @@ type issueOwnerComponents struct {
 
 type issueRun struct {
 	keys       []string
-	facts      [issueFactCount]issueFactRows
+	parts      [][issueFactCount]issueFactRows
 	components map[string]*issueOwnerComponents
 	repos      map[string]*string
 }
 
 func readIssueRun(ctx context.Context, tx pgx.Tx, keys []string) (issueRun, error) {
-	run := issueRun{keys: keys}
+	run := issueRun{keys: keys, parts: make([][issueFactCount]issueFactRows, len(keys)/issueRunPart+1), components: map[string]*issueOwnerComponents{}, repos: map[string]*string{}}
 	rows, err := tx.Query(ctx, issueFactsQuery, keys)
 	if err != nil {
 		return issueRun{}, err
 	}
 	defer rows.Close()
+	resolved := 0
+	var members issueFactRows
 	for rows.Next() {
 		var fact issueFact
 		var read issueFactRows
-		if err := rows.Scan(&fact, &read.places, &read.first, &read.second, &read.optional, &read.number, &read.holds, &read.also); err != nil {
+		if err := rows.Scan(&fact, &read.places, &read.first, &read.second, &read.optional, &read.ids, &read.number, &read.holds, &read.also); err != nil {
 			return issueRun{}, err
 		}
-		if issueFactReads[fact].places != "" {
-			if err := read.sort(len(keys)); err != nil {
-				return issueRun{}, err
+		switch fact {
+		case issueFactOwner:
+			for row, owner := range read.first {
+				run.components[owner] = &issueOwnerComponents{mode: read.second[row], reason: read.optional[row]}
 			}
+			continue
+		case issueFactOwnerComponent:
+			members = read
+			continue
+		case issueFactProjectRepo:
+			for row, project := range read.first {
+				run.repos[project] = &read.second[row]
+			}
+			continue
+		case issueFactResolved:
+			resolved += len(read.places)
 		}
-		run.facts[fact] = read
+		part := int(read.places[0]) / issueRunPart
+		read.index(min(issueRunPart, len(keys)+1))
+		if issueFactReads[fact].repeats {
+			read.share()
+		}
+		run.parts[part][fact] = read
 	}
 	if err := rows.Err(); err != nil {
 		return issueRun{}, err
 	}
-	if resolved := len(run.facts[issueFactResolved].rows); resolved != len(keys) {
+	if resolved != len(keys) {
 		return issueRun{}, fmt.Errorf("an issue listing read the resolved values of %d issues for %d keys", resolved, len(keys))
 	}
-	owners := run.facts[issueFactOwner]
-	run.components = make(map[string]*issueOwnerComponents, len(owners.first))
-	for row, owner := range owners.first {
-		run.components[owner] = &issueOwnerComponents{mode: owners.second[row], reason: owners.optional[row]}
-	}
-	members := run.facts[issueFactOwnerComponent]
 	for row, owner := range members.first {
 		components := run.components[owner]
 		if components == nil {
@@ -205,16 +249,16 @@ func readIssueRun(ctx context.Context, tx pgx.Tx, keys []string) (issueRun, erro
 			components.unknown = append(components.unknown, members.second[row])
 		}
 	}
-	projects := run.facts[issueFactProjectRepo]
-	run.repos = make(map[string]*string, len(projects.first))
-	for row, project := range projects.first {
-		run.repos[project] = &projects.second[row]
-	}
 	return run, nil
 }
 
+func (run *issueRun) drop(read int) {
+	clear(run.parts[:(read+1)/issueRunPart])
+}
+
 func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
-	resolved := &run.facts[issueFactResolved]
+	facts := &run.parts[place/issueRunPart]
+	resolved := &facts[issueFactResolved]
 	at := resolved.at(place)[0]
 	if priority := int(resolved.number[at]); priority >= 0 {
 		row.issue.ResolvedPriority = &priority
@@ -229,25 +273,25 @@ func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
 			row.components = componentsScan{ownerKey: owner, mode: &components.mode, reason: components.reason, ids: components.ids, unknown: components.unknown}
 		}
 	}
-	specs := &run.facts[issueFactSpec]
+	specs := &facts[issueFactSpec]
 	for _, at := range specs.at(place) {
-		row.issue.PrimaryArtifactID = specs.first[at]
+		row.issue.PrimaryArtifactID = specs.ids[at].String()
 	}
-	blockers := &run.facts[issueFactBlocker]
+	blockers := &facts[issueFactBlocker]
 	for _, at := range blockers.at(place) {
 		row.issue.BlockedBy = append(row.issue.BlockedBy, blockers.first[at])
 	}
 	if row.issue.ClosedAt == nil {
-		row.issue.OpenAsks = len(run.facts[issueFactOpenAsk].at(place))
+		row.issue.OpenAsks = len(facts[issueFactOpenAsk].at(place))
 	}
-	children := &run.facts[issueFactChild]
+	children := &facts[issueFactChild]
 	for _, at := range children.at(place) {
 		row.progress.childrenTotal++
 		if children.holds[at] {
 			row.progress.childrenDone++
 		}
 	}
-	advances := &run.facts[issueFactAdvance]
+	advances := &facts[issueFactAdvance]
 	for _, at := range advances.at(place) {
 		if advances.holds[at] {
 			row.advances.ids = append(row.advances.ids, advances.first[at])
@@ -256,12 +300,12 @@ func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
 			row.advances.inherited = append(row.advances.inherited, advances.first[at])
 		}
 	}
-	revisions := &run.facts[issueFactAdvanceRevision]
+	revisions := &facts[issueFactAdvanceRevision]
 	for _, at := range revisions.at(place) {
 		row.advances.revision = max(row.advances.revision, revisions.number[at])
 	}
 	var rankRevision int64
-	ranks := &run.facts[issueFactRankRevision]
+	ranks := &facts[issueFactRankRevision]
 	for _, at := range ranks.at(place) {
 		rankRevision = ranks.number[at]
 	}
@@ -272,26 +316,26 @@ var issueRowsQuery = `select i.key, i.project_key, i.title, i.status, i.priority
 	       ` + issueMovedColumns + `,
 	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at, ` + issueClaimColumns + `,
 	       i.tasks_done, i.tasks_total, i.repo, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at
-	from unnest($1::text[]) with ordinality as k(key, place)
+	from (select $1::text[] as keys offset 0) block
 	cross join lateral (
 		select ` + issueListRowColumns + `
 		from issues i
-		where i.key = k.key
+		where i.key = any(block.keys)
 		offset 0
 	) i
-	` + issueMovedJoinWhere("$2") + `
-	order by k.place`
+	` + issueMovedJoinWhere("$2")
 
 type issueBlock struct {
 	row     issueSummaryRow
 	project string
 	targets []any
 	actors  actorDecodeCache
+	places  map[string]int
 	moved   bool
 }
 
 func newIssueBlock(moved bool) *issueBlock {
-	block := &issueBlock{actors: make(actorDecodeCache), moved: moved}
+	block := &issueBlock{actors: make(actorDecodeCache), places: map[string]int{}, moved: moved}
 	row := &block.row
 	block.targets = []any{
 		&row.issue.Key, &block.project, &row.issue.Title, &row.issue.Status, &row.issue.Priority, &row.issue.Rank, &row.issue.Labels, &row.issue.Parent,
@@ -304,34 +348,36 @@ func newIssueBlock(moved bool) *issueBlock {
 
 func (block *issueBlock) read(ctx context.Context, tx pgx.Tx, run *issueRun, from, to int, into []displaymodel.IssueSummary) ([]displaymodel.IssueSummary, error) {
 	clear(block.actors)
+	clear(block.places)
 	keys := run.keys[from:to]
+	for place, key := range keys {
+		block.places[key] = place
+	}
 	rows, err := tx.Query(ctx, issueRowsQuery, keys, block.moved)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	issues := into[:0]
-	for rows.Next() {
+	issues := slices.Grow(into[:0], len(keys))[:len(keys)]
+	read := 0
+	for ; rows.Next(); read++ {
 		block.row = issueSummaryRow{}
 		if err := rows.Scan(block.targets...); err != nil {
 			return nil, err
 		}
-		if read := len(issues); read == len(keys) || block.row.issue.Key != keys[read] {
-			return nil, fmt.Errorf("a block of an issue listing read %s at place %d of %d", block.row.issue.Key, read+1, len(keys))
-		}
-		run.fill(from+len(issues)+1, block.project, &block.row)
-		issue, err := block.row.resolveWith(block.actors)
-		if err != nil {
+		place := block.places[block.row.issue.Key]
+		run.fill(from+place+1, block.project, &block.row)
+		if issues[place], err = block.row.resolveWith(block.actors); err != nil {
 			return nil, err
 		}
-		issues = append(issues, issue)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(issues) != len(keys) {
-		return nil, fmt.Errorf("a block of an issue listing read %d issues for %d keys", len(issues), len(keys))
+	if read != len(keys) {
+		return nil, fmt.Errorf("a block of an issue listing read %d issues for %d keys", read, len(keys))
 	}
+	run.drop(to)
 	return issues, nil
 }
 
@@ -351,5 +397,5 @@ func readIssuesByKey(ctx context.Context, tx pgx.Tx, keys []string, moved bool) 
 	if err != nil {
 		return nil, err
 	}
-	return newIssueBlock(moved).read(ctx, tx, &run, 0, len(keys), make([]displaymodel.IssueSummary, 0, len(keys)))
+	return newIssueBlock(moved).read(ctx, tx, &run, 0, len(keys), nil)
 }

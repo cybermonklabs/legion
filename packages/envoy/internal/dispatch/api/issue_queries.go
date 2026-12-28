@@ -1327,6 +1327,7 @@ func (s *server) queryListing(ctx context.Context, listQuery string, arguments [
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		batch := &pgx.Batch{}
 		queueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
+		queueLocalSetting(batch, "enable_material", "off")
 		batch.Queue(listQuery, arguments...).Query(scan)
 		return s.deps.Store.Pool.SendBatch(ctx, batch).Close()
 	}

@@ -171,7 +171,7 @@ func (stream *issueStream) next(ctx context.Context, tx pgx.Tx) (issues []displa
 }
 
 func (stream *issueStream) nextRun(ctx context.Context, tx pgx.Tx) error {
-	clear(stream.issues)
+	clear(stream.issues[:cap(stream.issues)])
 	stream.keyed, stream.read = issueRun{}, 0
 	keys, err := readIssueKeys(ctx, tx, fmt.Sprintf("fetch forward %d from %s", stream.fetch, issueStreamCursor), pgx.QueryExecModeDescribeExec)
 	if err != nil {

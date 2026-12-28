@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
   The description of `GET /api/v1/issues` says that every read of the present without `limit` streams,
-  the list of one priority and each `route_status` among them, up to 4,000 issues at a time, where it
-  said 1,000.
+  the list of one priority and each `route_status` among them, with 50 issues in its first write and up
+  to 4,000 in each next one, where it named 500 and 1,000.
 time: 2026-12-28T03:15:00Z
 custom:
   Issue: INFRA-7548

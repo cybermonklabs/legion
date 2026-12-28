@@ -1,15 +1,16 @@
 kind: Changed
 body: |-
-  `GET /api/v1/issues` of the present first reads its issues' keys in their order, then each block of
-  issues by its keys, all in one snapshot. A page is one block, with its count beside it. An answer
-  without `limit` reads 500 issues at first, then up to 4,000 at a time; the list of one priority
-  (`advances=<id>`) reads up to 4,000 from the start.
-  Its first byte no longer waits for the values of the whole list, and a list of 120,000 issues or more
-  no longer answers `500` after its 30-second statement limit. Every answer without `limit` now streams,
-  the list of one priority and each `route_status` among them.
-  Each issue's resolved priority, repository and components, and the `priority=` filter in both orders,
-  read `issue_resolved` in place of a walk of the parents, and `route_status=` is judged in the
-  statement, so only the issues it keeps are read. The answers keep their bytes. A read at a past time
+  `GET /api/v1/issues` of the present reads its issues' keys in their order first, then the issues by
+  their keys, all in one snapshot. An answer without `limit` writes its first 50 issues at once and up
+  to 4,000 at a time after them, and every such answer now streams, the list of one priority
+  (`advances=<id>`) and each `route_status` among them. What stands beside an issue's own row (its
+  resolved priority, repository and components, blockers, children, priorities and document) is read
+  once for up to 40,000 issues.
+  A list of 120,000 issues or more no longer answers `500` after its 30-second statement limit, and a
+  page no longer gathers the whole list.
+  The `priority=` filter reads `issue_resolved` in place of a walk of the parents, and `route_status=`
+  is judged in the statement, so only the issues it keeps are read. An issue with no row in
+  `issue_resolved` ends its answer as an error. The answers keep their bytes, and a read at a past time
   is unchanged.
 time: 2026-12-28T02:52:00Z
 custom:
