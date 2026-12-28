@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -793,7 +794,7 @@ func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition
 	return "", &ErrPreconditionFailed{CurrentDocument: currentDocument, Mismatches: mismatches}
 }
 
-func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) (unguarded []model.EditBlockPrecondition, err error) {
+func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string, working stillWorking) (unguarded []model.EditBlockPrecondition, err error) {
 	if precondition.Document != "" {
 		return nil, nil
 	}
@@ -823,7 +824,7 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 			rewritten[id] = struct{}{}
 		}
 		return nil
-	}, before, nil); err != nil {
+	}, before, nil, working); err != nil {
 		return nil, err
 	}
 	if missing := unnamedBlocks(required, covered); len(missing) > 0 {
@@ -1034,6 +1035,38 @@ type batchRemoval struct {
 }
 
 type operationValidator func(*batchTree, model.EditOp) error
+
+// stillWorking is called between two steps of work that computes inside a write's transaction. It sends a small statement
+// once stillWorkingEvery has passed since the last one: Postgres ends a session that sits idle in a transaction
+// (store.IdleTransactionTimeout), and cannot tell a server that computes from a frozen one. Once a statement failed, every
+// call answers its error, so no caller goes on without the transaction.
+type stillWorking func() error
+
+const stillWorkingEvery = time.Second
+
+func notInTransaction() error { return nil }
+
+func (s *Service) stillWorkingIn(ctx context.Context) stillWorking {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return notInTransaction
+	}
+	said := time.Now()
+	var lost error
+	return func() error {
+		if s.whileComputing != nil {
+			s.whileComputing()
+		}
+		if lost != nil || time.Since(said) < stillWorkingEvery {
+			return lost
+		}
+		if _, err := tx.Exec(ctx, `select 1`); err != nil {
+			lost = fmt.Errorf("keep the session of a write that computes: %w", err)
+		}
+		said = time.Now()
+		return lost
+	}
+}
 
 func removedBlockError(blockID string, removal batchRemoval) error {
 	reason := fmt.Sprintf(`block %q was removed by operation %d with delete {block:%q}`, blockID, removal.operation, removal.parent)
@@ -1531,14 +1564,17 @@ func (t *batchTree) finder() (*pmdoc.QuoteFinder, error) {
 	return t.quotes, nil
 }
 
-func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string) (editBatch, error) {
-	batch, err := runBatch(start, ops, validate, before, blockReadBacks{})
+func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string, working stillWorking) (editBatch, error) {
+	batch, err := runBatch(start, ops, validate, before, blockReadBacks{}, working)
 	if err == nil {
 		return batch, nil
 	}
 	var refusal *ErrInsertDoesNotFit
 	if errors.As(err, &refusal) && refusal.operation != nil {
-		refusal.tryPlacementRetries(start, ops, *refusal.operation, before)
+		refusal.tryPlacementRetries(start, ops, *refusal.operation, before, working)
+		if lost := working(); lost != nil {
+			return editBatch{}, lost
+		}
 	}
 	return batch, err
 }
@@ -1549,7 +1585,7 @@ type placementRetry struct {
 	valid pmdoc.ValidDocument
 }
 
-func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.EditOp, index int, before string) {
+func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.EditOp, index int, before string, working stillWorking) {
 	e.tried = true
 	try := func(field, id string) (*placementRetry, error) {
 		retry := slices.Clone(ops)
@@ -1559,7 +1595,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		} else {
 			retry[index].After = "block:" + id
 		}
-		batch, err := runBatch(newBatchTree(start.node), retry, nil, before, blockReadBacks{})
+		batch, err := runBatch(newBatchTree(start.node), retry, nil, before, blockReadBacks{}, working)
 		if err != nil {
 			return nil, err
 		}
@@ -1589,7 +1625,7 @@ func settleBatchTree(batch editBatch) (editBatch, error) {
 	return batch, nil
 }
 
-func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks) (editBatch, error) {
+func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks, working stillWorking) (editBatch, error) {
 	tree := start
 	beforeTree := start.node
 	budget := pmdoc.NewWriteBudget()
@@ -1611,6 +1647,9 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		blockText = pmdoc.BlockText(tree.node)
 	}
 	for index, op := range ops {
+		if err := working(); err != nil {
+			return editBatch{}, err
+		}
 		op = withLineFeeds(op)
 		if removal, alreadyRemoved := removed[op.Block]; op.Block != "" && alreadyRemoved {
 			return editBatch{}, stampOperation(index, removedBlockError(op.Block, removal))
@@ -1768,7 +1807,7 @@ func tableAnchorCheck(tree *batchTree, op model.EditOp) (tableAnchorSnapshot, []
 	}, marks, true, nil
 }
 
-func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp) ([]tableAnchorSnapshot, error) {
+func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp, working stillWorking) ([]tableAnchorSnapshot, error) {
 	snapshots := make([]tableAnchorSnapshot, 0)
 	_, err := applyBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
 		snapshot, table, err := s.prevalidateTableEditAnchor(ctx, artifactID, current, op)
@@ -1777,7 +1816,7 @@ func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, 
 		}
 		snapshots = append(snapshots, snapshot)
 		return nil
-	}, "")
+	}, "", working)
 	if err != nil {
 		return nil, err
 	}
@@ -1848,7 +1887,7 @@ func (s *Service) rejectUnindexedTableMarks(ctx context.Context, artifactID, axi
 	return &ErrInvalidOp{Field: "index", Reason: fmt.Sprintf("%s index %d has unindexed anchor marks: %s", axis, index, strings.Join(missing, ", "))}
 }
 
-func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots []tableAnchorSnapshot, before string) error {
+func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots []tableAnchorSnapshot, before string, working stillWorking) error {
 	index := 0
 	_, err := runBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
 		snapshot, _, table, err := tableAnchorCheck(current, op)
@@ -1860,7 +1899,7 @@ func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots 
 		}
 		index++
 		return nil
-	}, before, blockReadBacks{})
+	}, before, blockReadBacks{}, working)
 	if err != nil {
 		return err
 	}
@@ -1870,10 +1909,10 @@ func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots 
 	return nil
 }
 
-func (s *Service) applyOperations(ctx context.Context, artifactID string, tree *batchTree, ops []model.EditOp) (editBatch, error) {
+func (s *Service) applyOperations(ctx context.Context, artifactID string, tree *batchTree, ops []model.EditOp, working stillWorking) (editBatch, error) {
 	return applyBatch(tree, ops, func(tree *batchTree, op model.EditOp) error {
 		return s.validateTableEditAnchors(ctx, artifactID, tree, op)
-	}, "")
+	}, "", working)
 }
 
 func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID string, tree *batchTree, op model.EditOp) error {

@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -317,6 +319,118 @@ func TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom(t *testing.T) {
 	if reported := linesHolding(logs.String(), "reached its own limit"); !strings.Contains(reported, "docs.(*PgVersioned).loadStored (persistence.go:") {
 		t.Errorf("the loads that passed their limit logged %q, want a line with the place", reported)
 	}
+}
+
+func TestAWriteThatComputesPastTheIdleLimitKeepsItsSession(t *testing.T) {
+	t.Parallel()
+	const bound, step = 3 * time.Second, 900 * time.Millisecond
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, guard := range []struct {
+		name string
+		by   func(t *testing.T, service *Service, artifactID string) *model.EditPrecondition
+	}{
+		{"with no precondition", func(*testing.T, *Service, string) *model.EditPrecondition { return nil }},
+		{"with block preconditions, which run the edits a second time", func(t *testing.T, service *Service, artifactID string) *model.EditPrecondition {
+			blocks, err := service.Blocks(context.Background(), artifactID)
+			if err != nil {
+				t.Fatalf("read the blocks' tokens: %v", err)
+			}
+			named := &model.EditPrecondition{}
+			for _, block := range blocks {
+				named.Blocks = append(named.Blocks, model.EditBlockPrecondition{ID: block.ID, Token: block.Token})
+			}
+			return named
+		}},
+	} {
+		t.Run(guard.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newImpatientDocument(t, bound, "Alpha paragraph.\n\nBravo paragraph.\n\nCharlie paragraph.\n")
+			precondition := guard.by(t, service, artifactID)
+			service.whileComputing = func() {
+				testwait.Span(t, step, "the span is the computing between two edits")
+			}
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{
+					{Op: "replace", Find: "Alpha", With: "Delta"},
+					{Op: "replace", Find: "Bravo", With: "Echo"},
+					{Op: "replace", Find: "Charlie", With: "Foxtrot"},
+				}, alice, precondition)
+				return errors.Join(err, requireIdleBound(ctx, "3s"))
+			}); err != nil {
+				t.Fatalf("an edit that computed for longer than %s: %v, want it stored", bound, err)
+			}
+			waitForDocumentText(t, service, artifactID, "Delta paragraph.\n\nEcho paragraph.\n\nFoxtrot paragraph.\n")
+		})
+	}
+}
+
+func TestAWriteThatFreezesBetweenTwoEditsLosesItsSession(t *testing.T) {
+	t.Parallel()
+	const bound = 400 * time.Millisecond
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	const text = "Alpha paragraph.\n\n::::decision{#d1}\nBravo paragraph.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n"
+	for _, frozen := range []struct {
+		name string
+		ops  []model.EditOp
+	}{
+		{"in the edits themselves", []model.EditOp{
+			{Op: "replace", Find: "Alpha", With: "Delta"},
+			{Op: "replace", Find: "Bravo", With: "Echo"},
+		}},
+		{"in the retry of an insert that does not fit", []model.EditOp{
+			{Op: "insert", After: "block:r1", Markdown: "Echo paragraph."},
+		}},
+	} {
+		t.Run(frozen.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newImpatientDocument(t, bound, text)
+			before, err := service.Text(context.Background(), artifactID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = joinedWrite(service, func(ctx context.Context) error {
+				tx, _ := txFromContext(ctx)
+				var backend int
+				if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend); err != nil {
+					return err
+				}
+				steps := 0
+				service.whileComputing = func() {
+					if steps++; steps != 2 {
+						return
+					}
+					testwait.Until(t, "Postgres to end the frozen write's session", func() (bool, bool) {
+						var open bool
+						err := service.store.Pool.QueryRow(context.Background(), `select exists (select from pg_stat_activity where pid = $1)`, backend).Scan(&open)
+						return open, err == nil && !open
+					})
+					testwait.Span(t, stillWorkingEvery, "the write says that it still computes only once this time has passed")
+				}
+				_, err := service.ApplyOps(ctx, artifactID, frozen.ops, alice, nil)
+				return err
+			})
+			if !store.ReadSQLState(err).Is(pgerrcode.IdleInTransactionSessionTimeout) {
+				t.Fatalf("a write that froze for longer than %s: %v, want the error of its lost session", bound, err)
+			}
+			var refusal *ErrInsertDoesNotFit
+			if errors.As(err, &refusal) {
+				t.Errorf("the write that lost its session answers %v, want no refusal of its edits", refusal)
+			}
+			waitForDocumentText(t, service, artifactID, before)
+		})
+	}
+}
+
+func newImpatientDocument(t *testing.T, idle time.Duration, markdown string) (*Service, string) {
+	t.Helper()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, markdown)
+	impatient := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(idle.Milliseconds(), 10)
+	})
+	service := newReadCacheService(t, impatient, NewPgVersioned(impatient))
+	seedServiceText(t, service, artifactID, markdown)
+	return service, artifactID
 }
 
 func TestACompactionOutwaitsItsFoldSlot(t *testing.T) {

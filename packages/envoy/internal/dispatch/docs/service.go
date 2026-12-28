@@ -205,6 +205,7 @@ type Service struct {
 	beforeParkedAppend          func(room string)
 	awaitingParkedAppends       func()
 	betweenCloseSnapshotReads   func(room string)
+	whileComputing              func()
 	settlementWoke              func(room string)
 	admissionRendered           func(room string)
 	afterSocketIssueRead        func(room string)
