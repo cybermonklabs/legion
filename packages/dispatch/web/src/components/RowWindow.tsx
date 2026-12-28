@@ -361,7 +361,10 @@ export function useWindowFocus(
     if (noted.element.isConnected || list === null) return;
     held.current = null;
     if (!focusLost() || mountedRow(noted.key) !== null) return;
-    if (handOff?.(noted.key, noted.element, list)) return;
+    if (handOff?.(noted.key, noted.element, list)) {
+      if (keys.includes(noted.key)) held.current = { key: noted.key, list };
+      return;
+    }
     focusOwnStop(list);
     if (document.activeElement === list) held.current = { key: noted.key, list };
   });
