@@ -51,7 +51,16 @@ export function coverageStatements(
   };
 }
 
+function couldNotRead({ ci_unread, pass_stands }: CheckStateReads): boolean {
+  return (
+    pass_stands?.answer === "unknown" &&
+    pass_stands.reason !== "pass_and_fail" &&
+    (ci_unread === true || pass_stands.reason === "read_failed")
+  );
+}
+
 function checkState(check: CheckStateReads, standing: readonly CheckResult[]): CheckState {
+  if (couldNotRead(check)) return "unreadable";
   if (!(check.results ?? []).some(countsForSomething)) return "no-result";
   if (check.pass_stands === undefined) return "unreadable";
   if (check.pass_stands.answer === "yes") return "passed";
@@ -62,7 +71,7 @@ function checkState(check: CheckStateReads, standing: readonly CheckResult[]): C
   return newest.commit_stands?.answer === "other_commit" ? "older" : "failed";
 }
 
-export type CheckStateReads = Pick<CheckBlock, "results" | "when"> & {
+export type CheckStateReads = Pick<CheckBlock, "ci_unread" | "results" | "when"> & {
   readonly pass_stands?: CheckBlock["pass_stands"];
   readonly subject?: CheckBlock["subject"];
 };
@@ -77,7 +86,10 @@ export function checkStanding(check: CheckStateReads): CheckStanding {
     return liveStanding(check);
   }
   const standing = newestFirst(standingResults(check));
-  const here = check.pass_stands === undefined ? undefined : standing.find(standsAtBasis);
+  const here =
+    check.pass_stands === undefined || couldNotRead(check)
+      ? undefined
+      : standing.find(standsAtBasis);
   if (here !== undefined) {
     return { stands: here, state: here.verdict === "pass" ? "passed" : "failed" };
   }
@@ -95,7 +107,7 @@ function readsTheLiveDeploy(check: CheckStateReads): boolean {
 
 function liveStanding(check: CheckStateReads): CheckStanding {
   const answer = check.pass_stands;
-  if (answer === undefined) return { state: "unreadable" };
+  if (answer === undefined || couldNotRead(check)) return { state: "unreadable" };
   if (answer.answer === "unknown") return { state: "unmarked" };
   const named = answer.results?.[0];
   const stands = (check.results ?? []).find((result) => result.id === named);

@@ -90,8 +90,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
 			"the head it was read at. ci_unread is true on a check while its ci, or the read at any of its subjects, " +
-			"has state unread, whatever pass_stands answers; with at, only the CI at that commit counts. Otherwise the " +
-			"check carries no ci_unread. One selection decides each check at each head, as the check-state settler " +
+			"has state unread, whatever pass_stands answers; with at, the CI of another commit does not count. Any " +
+			"other check carries no ci_unread. One selection decides each check at each head, as the check-state settler " +
 			"and the merge bot gate decide it: in legacy mode from the listener's CI record, and in event mode from " +
 			"Dispatch's CI record, which only the CI lane's events write " +
 			"(GitHub's check_run, check_suite, workflow_run and workflow_job deliveries, Dispatch's repairs of " +

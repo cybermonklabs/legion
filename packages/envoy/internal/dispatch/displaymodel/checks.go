@@ -110,9 +110,9 @@ type CheckResult struct {
 // written: the repository, owner/repo, whose heads and branches the check applies to, and ""
 // where the block names none. CI describes the selected run of `ci_check`, if any; an agent result
 // for a verified absent job is a recorded result, not a derived CI result. CIUnread is true while
-// the CI of at least one head of the check could not be read. It says so whatever PassStands
+// CI, or the CI of any of the check's heads, has state unread. It says so whatever PassStands
 // answers, since a fail at another head, or an answer that leaves Subjects out, hides that head. In
-// a read at a named commit, only the CI of that commit counts. It is absent where no CI read
+// a read at a named commit, the CI of another commit does not count. It is absent where no CI read
 // failed, on a check that CI does not prove, and in a read at a cut. Text is the block's
 // words with each link's text and no link target: every word that writes a URL with a scheme
 // is dropped, and each dispatch:// address stays as written; TextTree is the block's own
@@ -146,7 +146,7 @@ type CheckBlock struct {
 	Subject         string             `json:"subject,omitempty" enum:"code,production,graph"`
 	Program         string             `json:"program,omitempty"`
 	CI              *model.CheckCI     `json:"ci,omitempty"`
-	CIUnread        bool               `json:"ci_unread,omitempty" description:"True while the CI of at least one head of the check could not be read. Left out otherwise."`
+	CIUnread        bool               `json:"ci_unread,omitempty" description:"True while the check's ci, or the CI of any of its heads, is unread. Left out otherwise."`
 	Version         int                `json:"version"`
 	SHA256          string             `json:"sha256"`
 	Results         []CheckResult      `json:"results"`

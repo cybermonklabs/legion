@@ -152,6 +152,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A check state is published from an answer, never from a failure to get one.
   When a read of CI returns an error, the settler keeps the last published state and tries again, since publishing `unknown` and then the same state again floods every reader of the event log.
   A CI record that is missing or overflowed is an answer, and its `unknown` is published.
+  So no event tells a page that shows unread CI that it can be read again, and the web app reads such an answer again on a timer.
 
 - The check states settler commits a settle in transactions of at most 50 events, since every live reader of the event log waits for the oldest open event write.
   Each transaction begins under the fence of the settler's lease and then takes the issue's owner lock, so a settler that takes the lease later waits at the lease's row for that commit before it reads what is published.
