@@ -667,34 +667,9 @@ func currentValues(ctx context.Context, q store.Queryer, key nodeKey) (map[strin
 	return values, nil
 }
 
-// SiblingRankSQL reads the greatest rank of the requirements and checks of issue $1 that stand
-// under the node $2/$3, "" where none does. It finds them through of_issue, a read into the issue
-// that the in-direction indexes of the tuple log cover, and reads each one's place and rank
-// through the out-direction indexes, never by what points at the parent.
-const SiblingRankSQL = `
-	select coalesce(max(placed.rank collate "C"), '')
-	from graph_tuples o
-	cross join lateral (
-		select v.to_id as rank, v.asserted
-		from graph_tuples v
-		where v.from_kind = o.from_kind and v.from_id = o.from_id and v.kind = '` + graphstore.AttributeRank + `'
-		  and v.to_kind = '` + graphstore.KindValue + `'
-		order by v.seq desc
-		limit 1
-	) placed
-	where o.to_kind = '` + graphstore.KindIssue + `' and o.to_id = $1 and o.kind = '` + graphstore.TupleOfIssue + `'
-	  and o.from_kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `') and o.asserted
-	  and placed.asserted
-	  and coalesce((
-		select p.asserted from graph_tuples p
-		where p.from_kind = o.from_kind and p.from_id = o.from_id and p.kind = '` + graphstore.TuplePartOf + `'
-		  and p.to_kind = $2 and p.to_kind <> '` + graphstore.KindValue + `' and p.to_id = $3
-		order by p.seq desc
-		limit 1), false)`
-
 func (b *batch) nextRank(ctx context.Context, parent nodeKey) (string, error) {
 	var last string
-	if err := b.tx.QueryRow(ctx, SiblingRankSQL, b.issue, parent.kind, parent.id).Scan(&last); err != nil {
+	if err := b.tx.QueryRow(ctx, graphstore.SiblingRankSQL, b.issue, parent.kind, parent.id).Scan(&last); err != nil {
 		return "", fmt.Errorf("read the ranks under %s/%s: %w", parent.kind, parent.id, err)
 	}
 	return rank.Between(last, ""), nil
