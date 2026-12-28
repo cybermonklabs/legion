@@ -173,7 +173,7 @@ theorem T4 {rules : Rules} (hv : validate rules = true) :
   | none =>
     have hdecl := hnames b hm
     simp only [hin, List.contains_iff_mem, List.mem_map] at hdecl
-    obtain ⟨k0, hk0, hname⟩ := hdecl
+    obtain ⟨k0, hk0, hname⟩ := hdecl.2
     have hsome : (rules.kinds.find? (·.name == b.kind)).isSome := by
       rw [List.find?_isSome]
       exact ⟨k0, hk0, by simp [hname]⟩
