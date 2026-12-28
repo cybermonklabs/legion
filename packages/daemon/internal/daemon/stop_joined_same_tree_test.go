@@ -251,8 +251,7 @@ func (r *gcRig) openRetro(key string) {
 		if err := r.records.MarkRetroStarted(ctx, tx, key, 1, opened); err != nil {
 			return err
 		}
-		return r.records.OpenRetroAfterClose(ctx, tx, key, 1, gcParent, opened, opened.Add(workflow.RetroAfterCloseBound),
-			mustClaimToken(r.t, key, claim.RoleImplementer), 0)
+		return r.records.OpenRetroAfterClose(ctx, tx, key, 1, gcParent, opened, mustClaimToken(r.t, key, claim.RoleImplementer), 0)
 	}); err != nil {
 		r.t.Fatalf("open the retro of %s: %v", key, err)
 	}
