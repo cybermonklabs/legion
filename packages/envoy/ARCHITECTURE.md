@@ -375,7 +375,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A hand-over of Dispatch does not overtake an older message that is kept for the same role without a keep time of its own.
   The listener asks the kept lane itself before each forward, because the end of a drain does not say that nothing waits: a drain also ends where the holder has gone, and waits where another listener walks the lane.
-  Where NATS lists a message of the lane, or its cursor, and cannot read it, the hand-over goes on all the same.
+  Where NATS lists a message of the lane, or its cursor, and cannot read it, the hand-over goes on all the same, where every other caller treats the read as unfinished.
   A drain needs the same reads, so nothing kept can reach the holder meanwhile, and one damaged message would stop Dispatch's messages to the role until the stream drops it.
 
 - A lease keeps a singleton loop to one holder but does not stop a late write of a holder that lost it.
