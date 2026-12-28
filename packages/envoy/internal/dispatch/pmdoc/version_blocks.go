@@ -240,8 +240,8 @@ func (b VersionBlocks) unheldSpread(ordinal int) bool {
 // the cause a room's splice of the same rendering declines or keeps no totals for, where a block's
 // bytes do not stand for it alone - in the version (versionFlags) or here - where the change adds
 // or removes a footnote label, where a rule is or becomes the first block, where the first block
-// changes and holds front matter its bytes leave open or a byte order mark moves, and where a
-// block does not read, validate or render.
+// changes and holds front matter its bytes leave open, and where a block does not read, validate or
+// render.
 func (l *Layout) WithTotalsSince(markdown string, read func(index int) (*Node, error), version VersionBlocks, totals DocumentTotals, runs []BlockRun, old func(ordinal int) (string, bool)) (withTotals *Layout, cause string) {
 	var err error
 	defer func() {
@@ -394,7 +394,9 @@ func (s *totalsSince) added(index int) string {
 // kept is block ordinal of the version, unchanged as block index of l. Its record stands in the
 // totals unless the change moved its other-list-marker flag, which a change of the marker class
 // before it flips, or its place as the first block: then its record at its version place, its bytes
-// there being its node written with the version's marker, is taken away and its record here put in.
+// there being its node written with the version's marker at that place, is taken away and its
+// record here put in. A leading U+FEFF writes as a character reference at the first place and as
+// itself at any other, so a block that opens with one is written again at its version place.
 func (s *totalsSince) kept(ordinal, index int) string {
 	class := s.l.flags[index] & blockMarkerClass
 	other := s.before.next(class)
@@ -412,7 +414,8 @@ func (s *totalsSince) kept(ordinal, index int) string {
 	}
 	own := s.own(index)
 	before := own
-	if flipped {
+	markMoved := moved && (strings.HasPrefix(own, leadingMarkReference) || strings.HasPrefix(own, text.ByteOrderMark))
+	if flipped || markMoved {
 		var ok bool
 		if before, ok = s.writtenWith(ordinal, index, written, source, other); !ok {
 			return causeBlockRefused
@@ -424,9 +427,6 @@ func (s *totalsSince) kept(ordinal, index int) string {
 		}
 		if index == 0 && written.Type == "frontmatter" && !closedFrontMatter(written) {
 			return verbatimTextCause
-		}
-		if (index == 0 && strings.HasPrefix(own, leadingMarkReference)) || (ordinal == 0 && strings.HasPrefix(own, text.ByteOrderMark)) {
-			return causeLeadingMarkMoved
 		}
 		s.sources[0] = append(s.sources[0], s.l.schemaContext().manifest.sourceLabelsAt(before, ordinal == 0)...)
 		s.sources[1] = append(s.sources[1], s.l.schemaContext().manifest.sourceLabelsAt(own, index == 0)...)

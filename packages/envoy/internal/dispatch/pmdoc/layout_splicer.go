@@ -387,6 +387,11 @@ func (s *splicer) rerender(old int) bool {
 			s.partial.rerendered = append(s.partial.rerendered, oldBlock.stored)
 		}
 	}
+	// The budget reserved this kept block's charge (keptSpanCells), which its rendering here
+	// charges again (G6).
+	charge := s.charge(old)
+	s.r.spanBudget += charge
+	s.next.spanCells -= charge
 	return s.render(touchedBlock{node: node, written: written, labels: labels}, old)
 }
 
@@ -419,13 +424,6 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 		}
 	}
 	r.otherListMarker = other
-	// The budget the block's own spans held in the old rendering is the budget's again, so that
-	// it writes here what a whole render of the new document writes there (G6).
-	charge := 0
-	if old >= 0 {
-		charge = s.charge(old)
-		r.spanBudget += charge
-	}
 	spans := r.spanBudget
 	start := r.b.Len()
 	r.breakLineHTML = htmlOnBreakLines(node, written)
@@ -457,7 +455,6 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	if len(block.labels) > 0 && !s.keptLabels {
 		s.next.labels = append(s.next.labels, blockLabels{block: int32(index), labels: block.labels})
 	}
-	s.next.spanCells -= charge
 	cells := spans - r.spanBudget
 	if cells > 0 {
 		s.next.spanCells += cells

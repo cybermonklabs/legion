@@ -193,17 +193,12 @@ func (l *Layout) RefuseMisreadWrite(before, after *SparseDocument, runs []BlockR
 // is the whole check's nil (Layout.RefuseMisreadWrite). It runs no whole check and reads only the
 // blocks runs touched: false is where Layout.RefuseMisreadWrite runs the whole check, which a
 // caller holding only those blocks runs on a whole read of its own. before and after need hold
-// only the blocks runs touched; their other entries are counted, never read. A layout whose blocks
-// do not each read as their own bytes alone (measuredBlocks) decides nothing from them.
+// only the blocks runs touched; their other entries are counted, never read. It decides nothing
+// where the blocks cannot answer for the write (blocksDecide), nor where the change gives the
+// document another first block that a rule or front matter stands in or leaves (firstPlaceReads).
 func (l *Layout) WriteReadsBackFromBlocks(beforeDoc, afterDoc *SparseDocument, runs []BlockRun) bool {
 	before, after := beforeDoc.node(), afterDoc.node()
-	if l == nil || !l.measuredBlocks || len(l.ends) != len(before.Children) {
-		return false
-	}
-	if len(runs) == 0 || runs[0].Edit != BlockKept && runs[0].Edit != BlockChanged {
-		// The change gives the document another first block, where front matter is read and a
-		// rule is written, so the blocks after it may read otherwise than they did: the whole
-		// check answers for it.
+	if len(runs) == 0 || !l.blocksDecide(before, after, runs) || !l.firstPlaceReads(before, after, runs) {
 		return false
 	}
 	touched, ok := l.touchedBlocks(runs)
@@ -281,10 +276,10 @@ func (l *Layout) ReadsBack(before, after *Node, runs []BlockRun) bool {
 
 // ReadsBackFromBlocks is Layout.ReadsBack from the blocks, and whether they decide it. It runs no
 // whole read-back: where decided is false, Layout.ReadsBack reads after back whole, which a caller
-// holding only the blocks runs touched does on a whole read of its own. A layout whose blocks do
-// not each read as their own bytes alone (measuredBlocks) decides nothing.
+// holding only the blocks runs touched does on a whole read of its own. It decides nothing where
+// the blocks cannot answer for the change (blocksDecide).
 func (l *Layout) ReadsBackFromBlocks(before, after *Node, runs []BlockRun) (readsBack, decided bool) {
-	if l == nil || !l.measuredBlocks || len(l.ends) != len(before.Children) {
+	if !l.blocksDecide(before, after, runs) {
 		return false, false
 	}
 	touched, ok := l.touchedBlocks(runs)
@@ -346,6 +341,148 @@ func (l *Layout) touchedReadBack(after *Node, touched []int, padding int) (reads
 	return padding <= maxSpanCells, true
 }
 
+// blocksDecide reports whether the blocks runs touched answer for a change from before, the
+// document l records, to after: every block of before reads as its own bytes alone
+// (measuredBlocks), and a change that replaces, deletes or writes a block defining a footnote label
+// leaves the labels every kept block is read against as they stand (labelsStand). A kept block
+// calling a label the change removes or adds reads otherwise, and only a whole read sees it.
+func (l *Layout) blocksDecide(before, after *Node, runs []BlockRun) bool {
+	if l == nil || !l.measuredBlocks || len(l.ends) != len(before.Children) {
+		return false
+	}
+	touchesLabels := false
+	old, index := 0, 0
+	for _, run := range runs {
+		if run.Edit != BlockInserted {
+			if old+run.Blocks > len(l.ends) {
+				return false
+			}
+			if run.Edit != BlockKept && (l.definesLabels(old, old+run.Blocks) || l.definesSources(old, old+run.Blocks)) {
+				touchesLabels = true
+			}
+			old += run.Blocks
+		}
+		if run.Edit == BlockDeleted {
+			continue
+		}
+		if run.Edit != BlockKept {
+			if index+run.Blocks > len(after.Children) {
+				return false
+			}
+			for _, block := range after.Children[index : index+run.Blocks] {
+				touchesLabels = touchesLabels || holdsFootnoteDefinition(block)
+			}
+		}
+		index += run.Blocks
+	}
+	return !touchesLabels || l.labelsStand(after, runs)
+}
+
+// labelsStand reports whether the change runs makes from l's document to after leaves its
+// footnote labels as sets as they stand (sameLabels): the labels its nodes name (FootnoteLabels),
+// which every block's render escapes against, and the labels its blocks' parses spell
+// (SourceLabels), whose keys every block's parse reads its calls against - the sets a splice holds
+// (causeLabelChanged). A kept block's labels are the ones l keeps for it, so no kept block is read.
+// A written block's are read off its node and, spelled, off its own rendering's parse at its place
+// (sourceLabelsAt), as a splice reads them; a block holding no definition defines none.
+func (l *Layout) labelsStand(after *Node, runs []BlockRun) bool {
+	labels, sources := keptLabels(l.labels, runs), keptLabels(l.sources, runs)
+	m := l.schemaContext().manifest
+	index := 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockKept:
+			index += run.Blocks
+		case BlockChanged, BlockInserted:
+			for _, block := range after.Children[index : index+run.Blocks] {
+				if holdsFootnoteDefinition(block) {
+					labels = append(labels, FootnoteDefinitionLabels(block)...)
+					r, err := m.renderTree(&Node{Type: "doc", Children: []*Node{block}}, maxSpanCells, true, false)
+					if err != nil {
+						return false
+					}
+					sources = append(sources, m.sourceLabelsAt(r.b.String(), index == 0)...)
+				}
+				index++
+			}
+		}
+	}
+	return sameLabels(l.FootnoteLabels(), labels) && sameLabels(l.SourceLabels(), sources)
+}
+
+// keptLabels is the labels of records, a layout's per-block labels in block order (Layout.labels,
+// Layout.sources), of the blocks runs keeps.
+func keptLabels(records []blockLabels, runs []BlockRun) []string {
+	var labels []string
+	at, old := 0, 0
+	for _, run := range runs {
+		if run.Edit == BlockInserted {
+			continue
+		}
+		old += run.Blocks
+		for ; at < len(records) && int(records[at].block) < old; at++ {
+			if run.Edit == BlockKept {
+				labels = append(labels, records[at].labels...)
+			}
+		}
+	}
+	return labels
+}
+
+// firstPlaceReads reports whether the blocks answer for the document's first place after runs:
+// where the change gives the document another first block, neither that block nor a kept block it
+// moves off the first place is a rule or front matter, whose bytes and reading depend on that place
+// (a rule first is written from the whole document, and front matter reads as such only first).
+// Every other block reads back as its own bytes alone at any place - a leading U+FEFF is written
+// as a reference first and as itself elsewhere, and reads as the same text - so the verdict reads
+// a written block at its place and a kept one from its record. A kept block's type is its node's
+// where the edit read it, or its measured record's, and the blocks answer nothing where neither
+// names it.
+func (l *Layout) firstPlaceReads(before, after *Node, runs []BlockRun) bool {
+	stands := func(typ string) bool { return typ != "" && typ != "hr" && typ != "frontmatter" }
+	written := func() bool {
+		return len(after.Children) > 0 && !after.Children[0].unfilled() && stands(after.Children[0].Type)
+	}
+	switch runs[0].Edit {
+	case BlockKept, BlockChanged:
+		return true
+	case BlockInserted:
+		if !written() {
+			return false
+		}
+		return len(runs) == 1 || runs[1].Edit != BlockKept || stands(l.recordedType(before, 0))
+	case BlockDeleted:
+		if len(runs) == 1 {
+			return false
+		}
+		if runs[1].Edit == BlockKept {
+			return stands(l.recordedType(before, runs[0].Blocks))
+		}
+		return written()
+	}
+	return false
+}
+
+// recordedType is the type of top-level block index of before: its node's where an edit read it,
+// else the one l's measured record of it names, and "" where neither does.
+func (l *Layout) recordedType(before *Node, index int) string {
+	if index >= len(before.Children) {
+		return ""
+	}
+	if block := before.Children[index]; !block.unfilled() {
+		return block.Type
+	}
+	if records := l.recorded(); len(records.blocks) == len(l.ends) {
+		return records.blocks[index].typ
+	}
+	if l.HoldsDocumentTotals() {
+		if block, measured := l.measuredAt(index); measured {
+			return block.record.typ
+		}
+	}
+	return ""
+}
+
 // AgreeWithReadBack is AgreeWithReadBack(before, doc, first, last, halves) read from the blocks:
 // the blocks first to last, which a write changed, read back by themselves (readBackBlock)
 // rather than with the whole document, and the spreads before already read back otherwise taken
@@ -358,10 +495,9 @@ func (l *Layout) AgreeWithReadBack(before, doc *Node, first, last int, halves bo
 }
 
 // AgreeWithReadBackFromBlocks is Layout.AgreeWithReadBack where the blocks decide it, and whether
-// they do. It runs no whole read-back: decided is false only for a document holding text the
-// renderer writes as it stands, where no block reads as its own bytes alone (measuredBlocks)
-// and Layout.AgreeWithReadBack answers from the whole document, which a caller holding only the
-// blocks first to last does on a whole read of its own.
+// they do. It runs no whole read-back: decided is false where the blocks cannot answer for the
+// write (blocksDecide) and Layout.AgreeWithReadBack answers from the whole document, which a
+// caller holding only the blocks first to last does on a whole read of its own.
 //
 // first and last are the window in doc, the document the write made; l records before, the
 // document it was made from, whose blocks outside that window are doc's own blocks unchanged. So
@@ -382,10 +518,22 @@ func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *SparseDocument, first,
 }
 
 func (l *Layout) agreeWithReadBackFromBlocks(before, doc *Node, first, last int, halves bool) (*Node, bool) {
-	if l == nil || !l.measuredBlocks || len(l.ends) != len(before.Children) || len(l.recorded().blocks) != len(l.ends) {
+	if first < 0 || last >= len(doc.Children) || last < first {
 		return nil, false
 	}
-	if first < 0 || last >= len(doc.Children) || last < first {
+	// A half dropped from the window leaves its last index and the document's block count less
+	// by the same, so the window's last index in before is the same before the halves as after.
+	beforeLast := last - (len(doc.Children) - len(before.Children))
+	if beforeLast < first-1 || beforeLast >= len(before.Children) {
+		return nil, false
+	}
+	var runs []BlockRun
+	for _, run := range []BlockRun{{Edit: BlockKept, Blocks: first}, {Edit: BlockDeleted, Blocks: beforeLast - first + 1}, {Edit: BlockInserted, Blocks: last - first + 1}, {Edit: BlockKept, Blocks: len(before.Children) - 1 - beforeLast}} {
+		if run.Blocks > 0 {
+			runs = append(runs, run)
+		}
+	}
+	if !l.blocksDecide(before, doc, runs) || len(l.recorded().blocks) != len(l.ends) {
 		return nil, false
 	}
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
@@ -412,10 +560,6 @@ func (l *Layout) agreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 		}
 		out.Children = kept
 		last -= dropped
-	}
-	beforeLast := last - (len(out.Children) - len(before.Children))
-	if beforeLast < first-1 || beforeLast >= len(before.Children) {
-		return nil, false
 	}
 	backs, ok := l.readBackWindow(out, first, last, beforeLast)
 	if !ok {
@@ -449,10 +593,10 @@ func (l *Layout) agreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 // padding of every other block taken from l's records and the spreads before already read back
 // otherwise from the same blocks of before. l records before, the document the move was made from.
 //
-// decided is false where these blocks cannot answer for the whole document: l does not read
-// every block as its own bytes alone (measuredBlocks), the move changed the document's block
-// count, or a touched block is one no edit read, in doc or in before. Where the document would not
-// read back, the answer is doc as it stands, as agreeAtTops answers it.
+// decided is false where these blocks cannot answer for the whole document: they cannot answer
+// for the move (blocksDecide), the move changed the document's block count, or a touched block is
+// one no edit read, in doc or in before. Where the document would not read back, the answer is doc
+// as it stands, as agreeAtTops answers it.
 func (l *Layout) agreeWithReadBackAt(before, doc *Node, tops [2]*Node) (*Node, bool) {
 	var at [2]int
 	count := 0
@@ -471,7 +615,7 @@ func (l *Layout) agreeWithReadBackAt(before, doc *Node, tops [2]*Node) (*Node, b
 	if len(touched) == 0 {
 		return doc, true
 	}
-	if l == nil || !l.measuredBlocks || len(doc.Children) != len(before.Children) || len(l.ends) != len(before.Children) || len(l.recorded().blocks) != len(l.ends) {
+	if len(doc.Children) != len(before.Children) || !l.blocksDecide(before, doc, inPlaceRuns(len(before.Children), touched)) || len(l.recorded().blocks) != len(l.ends) {
 		return nil, false
 	}
 	for _, index := range touched {
@@ -536,6 +680,24 @@ func (l *Layout) agreeWithReadBackAt(before, doc *Node, tops [2]*Node) (*Node, b
 	return out, true
 }
 
+// inPlaceRuns is the runs of a change to a document of blocks top-level blocks that changes the
+// blocks at changed in their places and keeps every other.
+func inPlaceRuns(blocks int, changed []int) []BlockRun {
+	var runs []BlockRun
+	at := 0
+	for _, index := range slices.Sorted(slices.Values(changed)) {
+		if index > at {
+			runs = append(runs, BlockRun{Edit: BlockKept, Blocks: index - at})
+		}
+		runs = AppendBlockRun(runs, BlockChanged, 1)
+		at = index + 1
+	}
+	if blocks > at {
+		runs = append(runs, BlockRun{Edit: BlockKept, Blocks: blocks - at})
+	}
+	return runs
+}
+
 // readBackWindow is the nodes each of doc's blocks first to last reads back as, and false when
 // any block or the whole document would fail read-back. AgreeWithReadBack leaves the tree
 // unchanged when the whole read-back fails.
@@ -583,7 +745,7 @@ func (l *Layout) readBackWindow(doc *Node, first, last, beforeLast int) ([][]*No
 // markdown's and these are top-level blocks. known is whether before reads back at all, as
 // ReadBack of the whole document answers it.
 func (l *Layout) StaleSpreads(before *Node) (map[string]bool, bool) {
-	if l == nil || !l.measuredBlocks || !l.BlocksMeasured() {
+	if !l.blocksDecide(before, before, nil) || !l.BlocksMeasured() {
 		return l.schemaContext().manifest.staleSpreads(before, nil)
 	}
 	return l.staleSpreadsIn(before, 0, len(before.Children)-1)
