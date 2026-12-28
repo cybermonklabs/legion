@@ -374,7 +374,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
         self.assertEqual([(row["phase"], row["label"], row["status"]) for row in record["failed_targets"]], [("test", "//:small", "FAILED")])
 
     def test_reports_come_from_the_folder_of_the_test_in_any_configuration(self):
-        machine = self.machine("reports")
+        machine = self.machine("reports", CACHE_TRACE_PART="rest")
         root = Path(machine["RUNNER_TEMP"]).resolve()
         out = root / "bazel-out"
         events = []
