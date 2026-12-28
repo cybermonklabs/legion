@@ -6,7 +6,7 @@ import {
   useMutation,
 } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
-import { type ReactNode, Suspense, startTransition, useState } from "react";
+import { type ReactNode, Suspense, startTransition, useLayoutEffect, useState } from "react";
 
 import { holdNotifications } from "../../__tests__/commits";
 import { settle } from "../../__tests__/fake-clock";
@@ -159,4 +159,37 @@ test("a pending write completes with the callbacks of its original mutation key"
     await completed.promise;
   });
   expect(calls).toEqual(["original: success", "original: settled"]);
+});
+
+test("a write pressed in a layout effect of the first mount runs", async () => {
+  const client = new QueryClient();
+  const ran: string[] = [];
+
+  function Write() {
+    const [redrawn, setRedrawn] = useState(false);
+    const { mutate } = useMutation(
+      useStableMutationOptions({
+        mutationFn: async () => {
+          ran.push("write");
+        },
+        mutationKey: ["first mount"],
+        onMutate: () => {
+          ran.push("onMutate");
+        },
+      })
+    );
+    if (!redrawn) setRedrawn(true);
+    useLayoutEffect(() => mutate(), [mutate]);
+    return null;
+  }
+
+  await act(async () => {
+    render(
+      <QueryClientProvider client={client}>
+        <Write />
+      </QueryClientProvider>
+    );
+    await settle();
+  });
+  expect(ran).toEqual(["onMutate", "write"]);
 });

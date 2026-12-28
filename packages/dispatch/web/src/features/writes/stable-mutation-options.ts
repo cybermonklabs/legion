@@ -36,7 +36,16 @@ export function useStableMutationOptions<
     hashKey(previousKey) !== hashKey(key);
   const kept: Kept =
     committed === null || detached
-      ? { newest: new Map(), options: undefined, trampolines: new Map() }
+      ? {
+          newest: new Map(
+            Object.entries(options).filter(([, value]) => typeof value === "function") as [
+              string,
+              Callback,
+            ][]
+          ),
+          options: undefined,
+          trampolines: new Map(),
+        }
       : committed;
   const given = options as unknown as Options;
   const previous = kept.options;
