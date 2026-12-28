@@ -513,7 +513,7 @@ and does not register.
   `PostToolUse` hook (`hooks/codex-tool-hook.ts`) hands it to the model in the turn's next
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
   The notice that Dispatch did not store an answer comes the same way, so it starts a turn in an idle
-  Codex session, while Claude Code and Oh My Pi show it without one.
+  Codex session.
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
   Whether a turn runs is what the session's rollout last said. The plugin reads the rollout
@@ -1057,7 +1057,8 @@ session is idle it is the prompt of a new turn, in the person's own words. A `/`
 the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
 name; a BTW is answered off to the side and adds nothing to the conversation. When no try of such an
 answer or outcome is stored in Dispatch, the session gets a row with its text and the command that
-sends it again, and the row starts no turn. Every other frame
+sends it again, and the row starts no turn. A pane with no link to the mod gets it as a queued card
+instead, which starts a turn in an idle session. Every other frame
 arrives as the rendered card that names its sender. A person's Send that arrives as a card, its
 Dispatch attempt already spent (the copy Envoy sends again after the session's relay closed), names
 its Dispatch message from the card's delivery, never from its words: the mod stamps that id on the

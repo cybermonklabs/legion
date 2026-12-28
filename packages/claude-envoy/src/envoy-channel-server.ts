@@ -308,6 +308,16 @@ export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotif
   }
 }
 
+export function claudeNotifier(
+  claude: Pick<ModSession, "connected" | "note" | "show">,
+  pane?: ChannelNotifier,
+): ChannelNotifier {
+  return {
+    ...(pane ?? terminalNotifier(claude)),
+    note: (content) => (claude.connected() ? claude.note(content) : undefined),
+  }
+}
+
 export interface ChannelWithdrawal {
   readonly outcome: "withdrawn"
   readonly reason: string
@@ -321,7 +331,7 @@ interface ChannelNotifierOf<Notification> {
     relayDeliveryKey?: string,
   ): Promise<ChannelNotificationOutcome> | Promise<void>
   card?(notification: Notification): Promise<ChannelNotificationOutcome | undefined>
-  note?(content: string): Promise<void>
+  note?(content: string): Promise<void> | undefined
 }
 
 export type ChannelNotifier = ChannelNotifierOf<ChannelNotification>
@@ -3505,10 +3515,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     },
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
   })
-  const notifier: ChannelNotifier = {
-    ...(paneCards ?? terminalNotifier(claude)),
-    note: claude.note,
-  }
+  const notifier = claudeNotifier(claude, paneCards)
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
   const booting = new AbortController()

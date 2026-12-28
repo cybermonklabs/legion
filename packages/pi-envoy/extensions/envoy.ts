@@ -1934,7 +1934,7 @@ function installDispatchReply(
   const postAnswer: typeof postDispatchReply = (delivery, result, session) =>
     lost.watch(delivery, result, session, postDispatchReply(delivery, result, session));
 
-  return { postDispatchReply, postAnswer, typedPictures };
+  return { postDispatchReply, postAnswer, tellLost: lost.tell, typedPictures };
 }
 
 type DispatchReplyPart = ReturnType<typeof installDispatchReply>;
@@ -2243,6 +2243,7 @@ function installPersonTurns(
     underWay,
     postDispatchReply,
     postAnswer,
+    tellLost,
     typedPictures,
     recordTake,
     unwritten,
@@ -2280,10 +2281,11 @@ function installPersonTurns(
   const postTypedInputReply = async (
     delivery: DispatchDelivery,
     replySessionID: string,
-    result: DeliveryReplyArgs
+    result: DeliveryReplyArgs,
+    frameComesAgain = false
   ): Promise<void> => {
     try {
-      await postAnswer(delivery, result, replySessionID);
+      await (frameComesAgain ? postDispatchReply : postAnswer)(delivery, result, replySessionID);
     } catch (error) {
       if (
         !(error instanceof DispatchServiceError) ||
@@ -2298,6 +2300,7 @@ function installPersonTurns(
         { ...result, body: `Dispatch refused the command report: ${error.message}` },
         replySessionID
       );
+      if (frameComesAgain) tellLost(delivery, result, replySessionID, error);
     }
   };
 
@@ -2356,7 +2359,8 @@ function installPersonTurns(
           await postTypedInputReply(
             delivery,
             address.session_id,
-            commandReply(SHELL_COMMAND_LATE_REPLY, confirmed.command_outcome)
+            commandReply(SHELL_COMMAND_LATE_REPLY, confirmed.command_outcome),
+            true
           );
         } else {
           await postDispatchReply(
