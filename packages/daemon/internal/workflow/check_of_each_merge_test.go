@@ -250,7 +250,7 @@ func TestTheCloseWaitsForEachCheckOfTheGeneration(t *testing.T) {
 	}
 	rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, Verdict: "pass"})
 	rig.read(waitRoot, answer)
-	closedOnChecks(t, rig, waitRoot)
+	rig.stands(waitRoot, phase.Done, "done")
 }
 
 func TestAResultOpensNoLookOnACheckOfAnEarlierGeneration(t *testing.T) {

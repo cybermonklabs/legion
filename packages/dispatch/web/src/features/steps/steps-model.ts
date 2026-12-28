@@ -30,6 +30,7 @@ export type StepRow = StepEnd & {
   role: string;
   type: string;
   agent: string;
+  session: string;
   model: string;
   setModel: string;
   answered: string;
@@ -88,6 +89,7 @@ function stepRow(record: StepRecord): StepRow {
     label: record.kind === "step" ? String(record.step) : (KIND_LABELS[record.kind] ?? record.kind),
     model: record.model,
     role: record.role,
+    session: record.session,
     setModel: setModelText(record) ?? "",
     started: record.started_at,
     type: record.type,

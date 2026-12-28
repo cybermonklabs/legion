@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -78,9 +77,6 @@ type createIssueInput struct {
 }
 
 func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input createIssueInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -102,22 +98,21 @@ type outageCreate struct {
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
-	r = s.withDocumentWriter(r)
+	r, ok := s.withDocumentWriter(w, r)
+	if !ok {
+		return
+	}
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
 	caller, err := s.requestWriter(r, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	if outage != nil && !caller.provesProjectDaemon(input.Project) {
-		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
-		return
-	}
 	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
-		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -155,7 +150,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		parentKey = strings.TrimSpace(*input.Parent)
 	}
 
-	var external issueCreationExternal
+	var externalRepo, externalNumber string
 	if input.External != "" {
 		// An import names its project in the body, as every other create does: Dispatch finds
 		// no project from a repository. The refusal comes before the scope check and before the
@@ -164,7 +159,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			writeError(w, r, apicode.InvalidIssue, "project is required when external is set")
 			return
 		}
-		external, err = parseIssueCreationExternal(input.External)
+		var err error
+		externalRepo, externalNumber, err = externalRef(input.External)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -214,7 +210,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				return
 			}
 		}
-		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
+		if !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
 			s.writeHandlerError(w, r, pgx.ErrNoRows)
 			return
 		}
@@ -232,9 +228,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	if input.External != "" {
-		existingKey, err := s.resolveIssueRef(r.Context(), external.reference)
+		existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, externalRepo, externalNumber)
 		if err == nil {
-			s.answerExistingExternalCreate(w, r, input, external, existingKey, actor)
+			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
 			return
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -376,31 +372,28 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 
-	externalRepo, externalNumber := external.shorthand()
-	opening, err := s.prepareOpeningImport(r.Context(), input.Project, parentKey, repo, externalRepo, externalNumber)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if external.reference != "" {
-		if err := lockExternalIssueCreation(r.Context(), tx, external.reference); err != nil {
+	if input.External != "" {
+		if err := lockGitHubIssueLinks(r.Context(), tx, []string{githubIssueLockKey(externalRepo, externalNumber)}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		keys, err := issueRefKeysOn(r.Context(), tx, external.reference)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
+		existingKey, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, externalRepo, externalNumber)
+		switch {
+		case err == nil:
+			if err := tx.Rollback(r.Context()); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
 			return
-		}
-		if len(keys) > 0 {
-			s.answerExternalCreateRace(w, r, tx, input, external, actor)
+		case !errors.Is(err, pgx.ErrNoRows):
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
@@ -647,13 +640,22 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	if input.External != "" {
 		if _, err := tx.Exec(r.Context(), `
-			insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)
-		`, key, external.link.URL, external.link.Kind); err != nil {
+			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')
+		`, key, externalURL(externalRepo, externalNumber)); err != nil {
 			if !isUniqueViolation(err) {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			s.answerExternalCreateRace(w, r, tx, input, external, actor)
+			if err := tx.Rollback(r.Context()); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, externalRepo, externalNumber)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
 			return
 		}
 	}
@@ -685,10 +687,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	payload.Forced = outcome.Forced
 	payload.P0Role = p0Role
-	if opening != nil && (issue.ResolvedRepo == nil || !strings.EqualFold(*issue.ResolvedRepo, opening.Repository)) {
-		opening.Kind = ""
-	}
-	payload.OpeningGitHubReference = opening
 	// The issue.created event and its stamp of the spec's new edges follow the spec's queued
 	// writes: the stamp needs the index's edges written, and the document's pending-settlement row
 	// comes before the event.
@@ -916,6 +914,37 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 	return nearCopyOutcome{NearCopyCheck: nearCopyCheckUnrecorded(outcome.Refuse[0]), Check: &check}
 }
 
+// externalIssueForImport finds an existing import and checks that it belongs to the destination
+// project before its key can be returned to the caller.
+func externalIssueForImport(ctx context.Context, q queryer, ref, project, repo, number string) (string, error) {
+	rows, err := q.Query(ctx, `
+		select distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key
+	`, externalURLs(repo, number))
+	if err != nil {
+		return "", err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", err
+	}
+	key, err := oneIssueRefKey(ref, keys)
+	if err != nil {
+		return "", err
+	}
+	var ownerProject string
+	if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&ownerProject); err != nil {
+		return "", err
+	}
+	if ownerProject == project {
+		return key, nil
+	}
+	linked := fmt.Sprintf("%s of project %s", key, ownerProject)
+	if viewer, held := viewerFrom(ctx); held && !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, ownerProject) {
+		linked = "an issue of another project"
+	}
+	return "", errorf(apicode.ExternalProjectMismatch, "%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
+}
+
 // respondWithExistingExternalIssue answers a create naming a GitHub issue Dispatch already holds
 // with that issue. Nothing was created, so no related-item check is made, and the result says so
 // (and the check is recorded as not made, reason already_exists).
@@ -925,7 +954,6 @@ func (s *server) respondWithExistingExternalIssue(
 	existingKey string,
 	project string,
 	actor model.Actor,
-	opening *model.OpeningGitHubReference,
 ) {
 	adviceReadTx, err := s.begin(r.Context())
 	if err != nil {
@@ -946,37 +974,12 @@ func (s *server) respondWithExistingExternalIssue(
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var verified model.Event
-	if opening != nil && existing.ResolvedRepo != nil && strings.EqualFold(*existing.ResolvedRepo, opening.Repository) {
-		current, err := workflowstore.ReadOpeningGitHubReference(r.Context(), adviceReadTx, existingKey, existing.ResolvedRepo)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if current != nil && current.Kind == "" && current.Number == opening.Number && strings.EqualFold(current.Repository, opening.Repository) {
-			payload, err := newIssueEventPayload(r.Context(), adviceReadTx, existing, model.ReferenceChanges{}, []string{"opening_github_reference"})
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			payload.OpeningGitHubReference = opening
-			verified, err = s.appendEvent(r.Context(), adviceReadTx, issueOwner(existingKey).event("issue.updated", actor, payload))
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-		}
-	}
 	advice := s.writeAdvice(
 		r.Context(), adviceReadTx, routeName(r.Context()), existingKey, actor, adviceAsks{}, existingStatus, "", false,
 	)
 	if err := adviceReadTx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	if verified.ID != 0 {
-		existing.LastSeq = verified.Seq
-		s.publish(r.Context(), verified)
 	}
 	suggestions := s.relatedCheckNotRun(r.Context(), relatedInput{
 		project: project,

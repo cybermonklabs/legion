@@ -316,29 +316,6 @@ func issuesTourSteps() []tourStep {
 			},
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ResultNotFound}},
 		},
-		{
-			Method: http.MethodPut, Pattern: "/results/{id}/supersession", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				issue := tour.issue(t)
-				repo := tour.architectureRepo(t)
-				project, _, _ := strings.Cut(issue.Key, "-")
-				setDefaultRepository(t, tour.handler, project, repo)
-				tour.github.answer(http.MethodGet, "/repos/"+repo+"/commits/"+shaOne, func(w http.ResponseWriter, _ *http.Request) {
-					WriteJSON(w, http.StatusOK, map[string]string{"sha": shaOne})
-				})
-				tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
-				earlier := recordBranchResultAsPerson(t, tour.handler, issue.Key, "bob",
-					resultBody("k1", "pass", shaOne, map[string]any{"run_branch": "main"}))
-				later := recordBranchResultAsPerson(t, tour.handler, issue.Key, "bob",
-					resultBody("k1", "pass", shaOne, map[string]any{"run_branch": "main", "observed": "The replay also passed."}))
-				return tourRequest{
-					Path: map[string]string{"id": later.ID},
-					Body: supersessionBody(earlier.ID, "A clean environment confirmed the outcome."),
-					As:   alice,
-				}
-			},
-			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ResultNotFound}},
-		},
 	}
 }
 
@@ -465,7 +442,10 @@ func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 				t.Fatalf("the project's list answered %s, and the list filtered by project %s", ofProject, byFilter)
 			}
 			listed := map[string]bool{}
-			for _, issue := range decodeAnswer[page[displaymodel.IssueSummary]](t, ofProject).Items {
+			for _, issue := range decodeAnswer[issueListPageV2](t, ofProject).Items {
+				if issue.LastEventID == nil {
+					t.Errorf("the project's list item %s has null last_event_id, want its newest event id", issue.Key)
+				}
 				listed[issue.Key] = true
 			}
 			if listed[elsewhere.Key] {

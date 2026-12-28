@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/yuin/goldmark"
 
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -140,7 +142,7 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 	}
 }
 
-func TestANoticeAStatusReasonAndAFenceAreCommentsAgainstScratchDispatch(t *testing.T) {
+func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	pool := isolatedOutboxPool(t)
@@ -179,17 +181,24 @@ func TestANoticeAStatusReasonAndAFenceAreCommentsAgainstScratchDispatch(t *testi
 	reason := newestRowID(t, pool)
 	run(records)
 
+	reading := read()
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.ReassertStatusWrite(reading.Status, "testing", reading.LastSeq), now))
+	setBack := newestRowID(t, pool)
+	run(records)
+	fenced := read()
+	if fenced.LastSeq != reading.LastSeq+1 {
+		t.Fatalf("the set-back's fence moved %s from sequence %d to %d, want one event past its reading", issue, reading.LastSeq, fenced.LastSeq)
+	}
 	if remaining := outboxRows(t, pool); remaining != 0 {
-		t.Fatalf("outbox rows after the runs = %d, want the notice and the status write finished", remaining)
+		t.Fatalf("outbox rows after the runs = %d, want the notice, the status write and the set-back finished", remaining)
 	}
 
-	reading := read()
-	held := record.OwnWriteAsker{Issue: issue, ReadingSeq: reading.LastSeq, Status: "todo", Requester: claim.RoleController}
+	held := record.OwnWriteAsker{Issue: issue, ReadingSeq: fenced.LastSeq, Status: "todo", Requester: claim.RoleController}
 	if err := intake.FenceOwnWrite(context.Background(), client, held); err != nil {
 		t.Fatalf("fence the unsettled write: %v", err)
 	}
-	if after := read(); after.LastSeq != reading.LastSeq+1 {
-		t.Fatalf("the unsettled write's fence moved %s from sequence %d to %d, want one event past its reading", issue, reading.LastSeq, after.LastSeq)
+	if after := read(); after.LastSeq != fenced.LastSeq+1 {
+		t.Fatalf("the unsettled write's fence moved %s from sequence %d to %d, want one event past its reading", issue, fenced.LastSeq, after.LastSeq)
 	}
 
 	var posts []postEvent
@@ -206,6 +215,9 @@ func TestANoticeAStatusReasonAndAFenceAreCommentsAgainstScratchDispatch(t *testi
 		{"the reason", func(body string) bool {
 			return strings.HasPrefix(body, "The reason of the daemon's write.") && strings.HasSuffix(body, record.MessageMarker(reason))
 		}},
+		{"the set-back's fence", func(body string) bool {
+			return strings.Contains(body, "may not have landed") && strings.HasSuffix(body, record.MessageMarker(setBack))
+		}},
 		{"the unsettled write's fence", func(body string) bool { return body == held.Fence() }},
 	}
 	if len(posts) != len(wants) {
@@ -218,8 +230,8 @@ func TestANoticeAStatusReasonAndAFenceAreCommentsAgainstScratchDispatch(t *testi
 		}
 	}
 	comments := http.MethodPost + " /api/v1/issues/" + issue + "/comments"
-	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{comments, comments, comments}) {
-		t.Errorf("the daemon's client posted %q, want one comment post for each of the three, none after the restart", posts)
+	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{comments, comments, comments, comments}) {
+		t.Errorf("the daemon's client posted %q, want one comment post for each of the four, none after the restart", posts)
 	}
 }
 
@@ -719,12 +731,13 @@ func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string)
 }
 
 type scratchDispatchOptions struct {
-	natsURL string
-	root    string
-	binary  string
-	log     io.Writer
-	env     []string
-	github  string
+	natsURL      string
+	natsSetupURL string
+	root         string
+	binary       string
+	log          io.Writer
+	env          []string
+	github       string
 }
 
 type scratchDispatch struct {
@@ -792,19 +805,30 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		if _, err := testnatsstream.Provision([]string{d.natsURL}, testnatsstream.Settings{Environment: environLookup(d.env)}); err != nil {
 			t.Fatalf("provision scratch Dispatch's bus: %v", err)
 		}
+		readRateLaneAt(t, cmp.Or(options.natsSetupURL, d.natsURL))
 	}
 	t.Cleanup(func() { d.stop() })
 	d.start()
 	return d
 }
 
+func readRateLaneAt(t *testing.T, natsURL string) {
+	t.Helper()
+	conn, err := nats.Connect(natsURL)
+	if err != nil {
+		t.Fatalf("connect to scratch Dispatch's bus: %v", err)
+	}
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open scratch Dispatch's JetStream: %v", err)
+	}
+	readRateLane(t, js)
+}
+
 func (d *scratchDispatch) start() {
 	t := d.t
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	if testDeadline, ok := t.Deadline(); ok && testDeadline.Add(-10*time.Second).Before(deadline) {
-		deadline = testDeadline.Add(-10 * time.Second)
-	}
 	if d.socket == nil {
 		d.socket, d.port = ownPort(t)
 		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
@@ -856,7 +880,7 @@ func (d *scratchDispatch) start() {
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
 	d.command, d.exited, d.output = command, exited, output
-	if !testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), 50*time.Millisecond, func() bool {
 		select {
 		case err := <-exited:
 			d.command = nil

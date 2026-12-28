@@ -119,7 +119,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if cfg.DispatchURL == "" || o.workflowTokens != nil {
 			return errors.New(gitHubQuotaListenAddrVariable + " needs the workflow's own GitHub counting transport")
 		}
-		quota, err = listenGitHubQuota(address)
+		quota, err = listenGitHubQuota(o.quotaListen, address)
 		if err != nil {
 			return err
 		}
@@ -282,6 +282,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
 	planRole := planRoleOf(st)
+	claimApps := roleApps(planRole)
 	workflow, err := openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, quota)
 	if err != nil {
 		st.Close()
@@ -292,7 +293,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	if workflow != nil {
-		planRole = planRole.withRepositoryRoles(cfg.Project, cfg.Deployment(), workflow.repositoryRoleDefinitions())
 		hold.nameBoot(ctx, workflow.bootRecord)
 		var cancelAfterMint context.CancelFunc
 		boot, cancelAfterMint = bootBudget(ctx)
@@ -332,9 +332,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.waitsOnChildren = workflow.waitsOnChildren
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
-		plan.retireBoundReports = workflow.retireBoundReports
-		plan.readReportRetryStart = workflow.readReportRetryStart
-		plan.reportTaskText = workflow.reportTaskText
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.recordStartFailure = workflow.startFailures.record
 		plan.launchStarted = workflow.launchStarted
@@ -405,7 +402,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 
 	var apps appauth.Source
-	claimApps := roleApps(planRole)
 	var pauses *projectPause
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
@@ -456,10 +452,20 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		plan.nats.log(log)
 		probing := pg.Track(ctx, pg.ClassBoot)
-		err := bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
-			readinessAttempt(func(attempt context.Context) error {
-				return workflow.connect(attempt, cfg, plan.nats)
-			}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
+		opening, cancelOpening := context.WithTimeout(probing, bootTimeoutOf(probing))
+		err := workflow.openUncountedRuns(opening)
+		cancelOpening()
+		if err == nil {
+			repairing, cancelRepairing := context.WithTimeout(probing, bootTimeoutOf(probing))
+			err = workflow.repairOpenChecks(repairing)
+			cancelRepairing()
+		}
+		if err == nil {
+			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
+				readinessAttempt(func(attempt context.Context) error {
+					return workflow.connect(attempt, cfg, plan.nats)
+				}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
+		}
 		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
 		if writesMarks && err == nil {
 			lane, endLane := context.WithCancel(ctx)
@@ -473,13 +479,32 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				bound = admissionReconcileBound
 			}
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
-				readinessAttempt(workflow.reconcileTaskAdmissionAtBoot, bound, dispatch.Unreachable))
+				readinessAttempt(workflow.reconcile, bound, dispatch.Unreachable))
 		}
 		if writesMarks && err == nil {
 			err = bootprobe.Run(probing, "queue the gateway-class writes of the boot", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.queueGatewayClassBoot(attempt, marks)
 				}, bootTimeoutOf(probing), func(error) bool { return true }))
+		}
+		if err == nil && o.holdCatchUp != nil {
+			o.holdCatchUp(probing)
+		}
+		if err == nil {
+			bound := o.catchUpAttemptBound
+			if bound == 0 {
+				bound = catchUpAttemptBound
+			}
+			err = bootprobe.Run(probing, "catch up the roots that run or wait on a person", readinessRetry, log,
+				readinessAttempt(workflow.catchUpAttempt(probing), bound, dispatch.Unreachable))
+		}
+		if err == nil {
+			bound := o.catchUpAttemptBound
+			if bound == 0 {
+				bound = catchUpAttemptBound
+			}
+			err = bootprobe.Run(probing, "catch up the check states the daemon missed", readinessRetry, log,
+				readinessAttempt(workflow.checkStatesAttempt(probing), bound, dispatch.Unreachable))
 		}
 		if err != nil {
 			workflow.stopGatewayClassMarks()
@@ -528,8 +553,27 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	defer halting()
 	failed := make(chan error, 1)
 	lived := make(chan error, 1)
+	var settle func() error
+	if workflow != nil {
+		settle = func() error {
+			settling := pg.Track(ctx, pg.ClassBoot)
+			restoring, cancelRestoring := plan.heldCatchUpsRestore(settling)
+			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
+			cancelRestoring()
+			if err != nil {
+				return err
+			}
+			if err := workflow.replayLaunches(settling, bootTimeoutOf(settling)); err != nil {
+				return err
+			}
+			if err := workflow.replayTerminal(settling, s.claims, bootTimeoutOf(settling)); err != nil {
+				return err
+			}
+			return workflow.recoverLateCounts(settling, bootTimeoutOf(settling))
+		}
+	}
 	go func() {
-		err := s.start(starting, nil)
+		err := s.start(starting, settle)
 		switch {
 		case ctx.Err() != nil:
 			log.Info("legion daemon stopped its boot short", "project", cfg.Project, "boot", bootID, "error", err)

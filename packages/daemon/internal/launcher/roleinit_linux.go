@@ -18,11 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/programfile"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -76,7 +72,9 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 			return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
 		}
 	}
-	if err := runRoleShim(stop, cfg, exits); err != nil {
+	if err := runRoleShim(stop, cfg, exits); errors.Is(err, ErrRoleLeft) {
+		return err
+	} else if err != nil {
 		return endFailedSetup(cfg, err)
 	}
 	return nil
@@ -86,11 +84,6 @@ func roleWorkspace(ctx context.Context) error {
 	dir := os.Getenv("LEGION_WORKSPACE")
 	if dir == "" {
 		return nil
-	}
-	if repo := os.Getenv(workspace.TaskRepositoryVariable); repo != "" {
-		if err := provisionOutsideRepository(ctx, dir, repo); err != nil {
-			return fmt.Errorf("prepare the task's original repository: %w", err)
-		}
 	}
 	if root, err := workspace.ReviewRootOf(dir); err == nil {
 		if err := coverReviews(root); err != nil {
@@ -104,41 +97,6 @@ func roleWorkspace(ctx context.Context) error {
 		return fmt.Errorf("start the role in %s: %w", dir, err)
 	}
 	return nil
-}
-
-func provisionOutsideRepository(ctx context.Context, dir, name string) error {
-	repo, err := ghrepo.Parse("the outside task repository", name)
-	if err != nil {
-		return err
-	}
-	const root = workspace.VirtualStateDir
-	issue := os.Getenv("LEGION_ISSUE")
-	where, err := workspace.Location(root, repo, issue)
-	if err != nil {
-		return err
-	}
-	if where.Dir != dir {
-		return fmt.Errorf("the task names workspace %s and repository %s, whose workspace is %s", dir, repo, where.Dir)
-	}
-	git, jj := CompiledOnPath("git"), CompiledOnPath("jj")
-	if git == "" || jj == "" {
-		return errors.New("the task's repository needs the pod's Git and Jujutsu executables")
-	}
-	origin, err := workspace.GitOriginFrom(os.LookupEnv)
-	if err != nil {
-		return err
-	}
-	log := func(line string) { fmt.Fprintln(os.Stderr, "role-init: "+line) }
-	token := func() (string, error) { return ghconfig.DirToken(os.Getenv("GH_CONFIG_DIR")) }
-	run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout,
-		map[string]string{"git": git, "jj": jj}, enterRoleUserNamespace(0))
-	_, err = workspace.ProvisionOutsideRepository(ctx, run, workspace.Request{
-		StateDir: root, Repo: repo, Issue: issue, DefaultBranch: os.Getenv(workspace.TaskDefaultBranchVariable),
-		CredentialHelper: workspace.GitHubCredentialHelper,
-		Source: workspace.ForIssuePod(token, os.TempDir(), "", "", clock.Real(), 0, procgroup.NoReaper, log),
-		Log: log, Origin: origin,
-	})
-	return err
 }
 
 func prepareReviewObjects(ctx context.Context, dir string) error {
@@ -559,8 +517,7 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 		}
 	}
 	reportStatus(cfg, cmd.ProcessState)
-	endRoleProcesses(cfg, stopArrived)
-	return nil
+	return endRoleProcesses(cfg, stopArrived)
 }
 
 func terminateRole(cfg RoleInitConfig) error {
@@ -570,7 +527,7 @@ func terminateRole(cfg RoleInitConfig) error {
 	return signalGeneration(os.Getpid(), syscall.SIGTERM)
 }
 
-func endRoleProcesses(cfg RoleInitConfig, terminated bool) {
+func endRoleProcesses(cfg RoleInitConfig, terminated bool) error {
 	self := os.Getpid()
 	drain := func() (bool, error) { return reapNamespace() }
 	if cfg.MicroVM {
@@ -602,18 +559,20 @@ func endRoleProcesses(cfg RoleInitConfig, terminated bool) {
 		ticks.Stop()
 	}
 	if cfg.MicroVM {
-		killDescendants(cfg, self)
-		return
+		if err := killDescendants(self); err != nil {
+			return fmt.Errorf("%w: %w", ErrRoleLeft, err)
+		}
+		return nil
 	}
 	for {
 		_ = syscall.Kill(-1, syscall.SIGKILL)
 		remaining, err := reapNamespace()
 		if err != nil {
 			roleLogf(cfg, "role-init: %v", err)
-			return
+			return nil
 		}
 		if !remaining {
-			return
+			return nil
 		}
 		time.Sleep(namespaceReapPoll)
 	}
@@ -621,8 +580,10 @@ func endRoleProcesses(cfg RoleInitConfig, terminated bool) {
 
 func endFailedSetup(cfg RoleInitConfig, err error) error {
 	running, uncounted := runningRoleProcesses(cfg)
-	endRoleProcesses(cfg, false)
-	if uncounted != nil {
+	left := endRoleProcesses(cfg, false)
+	if left != nil {
+		roleLogf(cfg, "role-init: its setup failed, and it may leave processes of the role: %v", left)
+	} else if uncounted != nil {
 		roleLogf(cfg, "role-init: its setup failed; it ended every process of the role before reporting the failure, but could not count them: %v", uncounted)
 	} else {
 		roleLogf(cfg, "role-init: its setup failed; it ended every process of the role that still ran, %d in all, before reporting the failure", running)
@@ -867,7 +828,7 @@ func hideAdminSocket(dir string) error {
 	return verifyAdminSocketCover(dir)
 }
 
-func mountAdminDir(dir string) error {
+func mountEmptyReadOnlyDir(dir string) error {
 	return unix.Mount("tmpfs", dir, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=4k,mode=0555")
 }
 

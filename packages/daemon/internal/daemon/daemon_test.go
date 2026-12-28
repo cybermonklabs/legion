@@ -1446,6 +1446,9 @@ func (d *daemon) requestWithBearer(ctx context.Context, method, path string, bod
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
+	if strings.HasPrefix(path, "/legion/v1/operator/") {
+		req.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
+	}
 	response, err := d.client.Do(req)
 	if err != nil {
 		d.t.Fatalf("%s %s: %v", method, path, err)
@@ -2124,29 +2127,22 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	})
 
 	awaitHealthz(t, cfg, done)
-	var active []string
-	deadline := time.Now().Add(60 * time.Second)
-	for {
+	testwait.Until(t, "admission to hold "+key+", moved to todo while boot listed Dispatch", func() ([]string, bool) {
 		var state struct {
 			Admission struct {
 				Active []string `json:"active"`
 			} `json:"admission"`
 		}
-		if response, err := operatorGet(context.Background(), pollClient, "http://127.0.0.1:"+strconv.Itoa(cfg.Port)+"/legion/v1/state"); err == nil {
-			err = json.NewDecoder(response.Body).Decode(&state)
-			response.Body.Close()
-			if err == nil && response.StatusCode == http.StatusOK {
-				active = state.Admission.Active
-				if slices.Contains(active, key) {
-					break
-				}
-			}
+		response, err := operatorGet(context.Background(), pollClient, "http://127.0.0.1:"+strconv.Itoa(cfg.Port)+"/legion/v1/state")
+		if err != nil {
+			return nil, false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("admission is %v, want %s, moved to todo while boot listed Dispatch", active, key)
+		defer response.Body.Close()
+		if err := json.NewDecoder(response.Body).Decode(&state); err != nil || response.StatusCode != http.StatusOK {
+			return nil, false
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return state.Admission.Active, slices.Contains(state.Admission.Active, key)
+	})
 	readsMu.Lock()
 	read := slices.Clone(reads)
 	readsMu.Unlock()
@@ -2312,16 +2308,6 @@ func workflowDispatch(t *testing.T, project string) string {
 			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
-			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(map[string]any{"grants": []any{}}); err != nil {
-				t.Errorf("write the empty outside-task roster: %v", err)
-			}
-		case r.Method == http.MethodGet && ofIssue && strings.HasSuffix(key, "/workflow"):
-			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(map[string]any{"issue": strings.TrimSuffix(key, "/workflow"), "open": false}); err != nil {
-				t.Errorf("write the inactive workflow snapshot: %v", err)
-			}
 		case r.Method == http.MethodGet && ofIssue && key != "" && !strings.Contains(key, "/"):
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "external_links": []any{}}); err != nil {
@@ -2424,8 +2410,6 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		body = []any{}
 	case r.URL.Path == "/api/v1/projects":
 		body = []map[string]string{{"key": project}}
-	case r.URL.Path == "/api/v2/projects/" + project + "/outside-task-grants":
-		body = map[string]any{"grants": []any{}}
 	default:
 		return false
 	}

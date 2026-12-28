@@ -663,7 +663,7 @@ func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 }
 
 // TestAPersonsPodTokenHasNoPersonsStatusRights: a person's pod token holds the person scope but is
-// never the person (personPodRequest), so its move of a Legion child to backlog and its removal of
+// never the person (model.Credential.IsPerson), so its move of a Legion child to backlog and its removal of
 // the legion label are refused as any agent's are and change nothing; the same person's own token
 // takes the move.
 func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
@@ -685,38 +685,4 @@ func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
 	requireChildStatusUnchanged(t, rig, before, root, child)
 	requireTaken(t, "the person's own token parks the child", rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "person-token",
 		map[string]any{"status": "backlog"})), http.StatusOK)
-}
-
-func TestIssueLabelWriteRecordsOnlyAnActualLegionTransition(t *testing.T) {
-	t.Parallel()
-	rig := childStatusRig(t)
-	issue := rig.issue(t, []string{"legion"}, "", "in_progress")
-	caller := newBrokerCaller(t)
-	person := personScopedTokenAnswer(caller.jkt)
-	rig.broker.Says("person-token", person)
-
-	for _, tc := range []struct {
-		labels []string
-		change string
-	}{
-		{labels: []string{"legion", "docs"}},
-		{labels: []string{"docs"}, change: "removed"},
-		{labels: []string{"docs", "testing"}},
-		{labels: []string{"docs", "Legion"}, change: "added"},
-		{labels: []string{"legion"}},
-	} {
-		request := caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+issue, "person-token",
-			map[string]any{"labels": tc.labels})
-		requireTaken(t, "the person changes labels", rig.serve(request), http.StatusOK)
-		var change, actor string
-		if err := rig.database.Pool.QueryRow(t.Context(), `
-			select coalesce(payload->>'legion_label_change', ''), actor->>'id'
-			from events where issue_key = $1 and type = 'issue.updated' and payload->'changed' ? 'labels'
-			order by seq desc limit 1`, issue).Scan(&change, &actor); err != nil {
-			t.Fatal(err)
-		}
-		if change != tc.change || actor != person.Session {
-			t.Errorf("labels %v produced %q by actor %q, want %q by %s", tc.labels, change, actor, tc.change, person.Session)
-		}
-	}
 }

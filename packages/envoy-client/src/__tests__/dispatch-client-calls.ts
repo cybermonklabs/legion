@@ -100,14 +100,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
   carryResult: (client) => client.carryResult("DSP-1", carry),
   dryRunCarryResult: (client) => client.dryRunCarryResult("DSP-1", carry),
-  reportWorkflowRun: (client) =>
-    client.reportWorkflowRun("DSP-1", "00000000-0000-4000-8000-000000000001", {
-      launch: 1,
-      binding_id: "00000000-0000-4000-8000-000000000002",
-      summary: "Tests pass.",
-      verdict: "pass",
-      body: "{}",
-    }),
   issueResults: (client) => client.issueResults("DSP-1", undefined, AT),
   retractResult: (client) =>
     client.retractResult("result-1", { reason: "The run read a stale build.", actor }),
@@ -130,6 +122,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   message: (client) => client.message("DSP-1", { body: "Shipped.", actor }),
   agentMessage: (client) =>
     client.agentMessage("session-1", { body: "DSP-1: please take this.", delivery: "aside" }),
+  directReply: (client) =>
+    client.directReply("comment-1", { body: "Done.", attempt: 1, actor }, { followUp: true }),
   messageReply: (client) => client.messageReply("message-1", { body: "Done.", actor } as never),
   deliveryReply: (client) => client.deliveryReply("message", "message-1", { body: "Done." }),
   getMessage: (client) => client.getMessage("DSP-1", "message-1", AT),
@@ -140,6 +134,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   issueMessages: (client) => client.issueMessages("DSP-1", AT),
   messageBlocks: (client) => client.messageBlocks("message-1", "session-1"),
   acceptMessageDelivery: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
+  acceptCommentDelivery: (client) => client.acceptCommentDelivery("comment-1", 1, { actor }),
   artifact: (client) => client.artifact("DSP-1", file),
   getArtifact: (client) => client.getArtifact("artifact-1", AT),
   deleteArtifact: (client) => client.deleteArtifact("artifact-1", actor),
@@ -214,7 +209,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
       actor,
     }),
   listSteps: (client) => client.listSteps("DSP-1"),
-  getVerifiedClose: (client) => client.getVerifiedClose("DSP-1"),
   listIssueSubscribers: (client) => client.listIssueSubscribers("DSP-1"),
   listProjectPlans: (client) =>
     client.listProjectPlans("DSP", {

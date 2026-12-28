@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestAFirstKeptMessageRecordsTheWakeWithoutStartingAnAbsentFutureRole(t *testing.T) {
+func TestAFirstKeptMessageStartsTheAbsentFutureRoleWithoutWork(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		t.Run(string(role), func(t *testing.T) {
@@ -25,27 +25,25 @@ func TestAFirstKeptMessageRecordsTheWakeWithoutStartingAnAbsentFutureRole(t *tes
 			fact := intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), Report: "first-message", Kept: true, At: wakeAt}
 			rig.apply("first-message", fact)
 			rig.apply("first-message-replayed", fact)
-			receipts, err := intake.Applied(t.Context(), rig.pool, "api", []string{"first-message", "first-message-replayed"})
-			if err != nil || !receipts["first-message"] || !receipts["first-message-replayed"] {
-				t.Fatalf("first-message receipt and replay = %v, %v", receipts, err)
-			}
-			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
-				t.Fatalf("the kept message directly queued %+v for %s before the task could start", starts, role)
+			starts := wakeStarts(t, rig.pool)
+			if len(starts) != 1 || starts[0].Role != role || starts[0].Task != "" {
+				t.Fatalf("start rows = %+v, want one taskless start of %s", starts, role)
 			}
 		})
 	}
 }
 
-func TestFirstMessageSourceDoesNotStartAProcessFromTheLegacyPlan(t *testing.T) {
+func TestAFirstMessageWakeStartsOnlyAKeptAssignedLiveRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		steps  []string
-		agents []claim.Agent
-		kept   bool
-		state  record.TaskState
+		name       string
+		steps      []string
+		agents     []claim.Agent
+		kept       bool
+		state      record.TaskState
+		wantStarts int
 	}{
-		{name: "kept and assigned", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, kept: true, state: record.TaskRunning},
+		{name: "kept and assigned", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, kept: true, state: record.TaskRunning, wantStarts: 1},
 		{name: "unkept", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning},
 		{name: "role not in task", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, kept: true, state: record.TaskRunning},
 		{name: "task stopped", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, kept: true, state: record.TaskStopped},
@@ -59,20 +57,21 @@ func TestFirstMessageSourceDoesNotStartAProcessFromTheLegacyPlan(t *testing.T) {
 			token := wakeToken(t, claim.RoleTester)
 			fact := intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), Report: "first-message", Kept: tc.kept, At: wakeAt}
 			rig.apply("first-message", fact)
-			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
-				t.Fatalf("first-message source processing queued %+v", starts)
+			if starts := wakeStarts(t, rig.pool); len(starts) != tc.wantStarts {
+				t.Fatalf("start rows = %+v, want %d", starts, tc.wantStarts)
 			}
 		})
 	}
 }
 
-func TestFirstMessageSourceDoesNotChooseTheAgentForTwoTasks(t *testing.T) {
+func TestAFirstMessageToATokenTwoRunningTasksNameStartsOnlyOneAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		tester string
+		name      string
+		tester    string
+		wantAgent string
 	}{
-		{name: "one agent of a key", tester: "tester:qa"},
+		{name: "one agent of a key", tester: "tester:qa", wantAgent: "key:qa"},
 		{name: "two agents of steps with no key", tester: "tester"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -86,8 +85,30 @@ func TestFirstMessageSourceDoesNotChooseTheAgentForTwoTasks(t *testing.T) {
 			})
 			token := wakeToken(t, claim.RoleTester)
 			rig.apply("first-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), Report: "first-message", Kept: true, At: wakeAt})
-			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
-				t.Fatalf("first-message source processing chose an agent and queued %+v", starts)
+			rows, err := rig.pool.Query(t.Context(), `select payload->>'role', coalesce(payload->>'agent', '') from outbox
+				where kind = 'supervise' and payload->>'op' = 'start' order by id`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var agents []string
+			for rows.Next() {
+				var role, agent string
+				if err := rows.Scan(&role, &agent); err != nil {
+					t.Fatal(err)
+				}
+				if role != string(claim.RoleTester) {
+					t.Fatalf("a start of %s, want none but the tester's", role)
+				}
+				agents = append(agents, agent)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case tc.wantAgent == "" && len(agents) != 0:
+				t.Fatalf("tester starts naming agents %q, want none: two agents hold the claim's name", agents)
+			case tc.wantAgent != "" && (len(agents) != 1 || agents[0] != tc.wantAgent):
+				t.Fatalf("tester starts naming agents %q, want one naming %s", agents, tc.wantAgent)
 			}
 		})
 	}

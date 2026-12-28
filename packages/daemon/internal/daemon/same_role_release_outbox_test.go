@@ -200,6 +200,7 @@ func TestARetainedRetroStartStandsOnlyForTheTaskOfItsClaimsRun(t *testing.T) {
 
 func TestPendingDeliveryCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 	t.Parallel()
+	guidance := stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
 	for _, tc := range []struct {
 		name, stale, live string
 		reenter           bool
@@ -244,6 +245,10 @@ func TestPendingDeliveryCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 					t.Fatalf("%s lost its queued task before the send fence", token)
 				}
 				pending := *m.Claim().Pending
+				task := "Build task " + start.request.PlanTask + "."
+				if start.request.Task != task || pending.Task != task {
+					t.Fatalf("%s queued %q and holds %q before ready, want the raw task %q in both", token, start.request.Task, pending.Task, task)
+				}
 				conn := fake.NewConn()
 				rig.sup.deps.Conns.(*fake.Conns).Register(token, conn)
 				generation := m.Claim().Generation
@@ -267,8 +272,9 @@ func TestPendingDeliveryCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 					continue
 				}
 				testwait.Eventually(t, "live sibling's own delivery to be sent", func() bool { return len(conn.Prompts()) != 0 })
-				if sent := conn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != pending.ID || sent[0].Message != start.request.Task {
-					t.Errorf("%s received %+v; want only its delivery %s with %q", token, sent, pending.ID, start.request.Task)
+				want := task + guidance
+				if sent := conn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != pending.ID || sent[0].Message != want {
+					t.Errorf("%s received %+v; want only its delivery %s with %q", token, sent, pending.ID, want)
 				}
 			}
 		})
@@ -317,7 +323,7 @@ func TestOnlyTheRecordedWorkerCanTakeAnOldPhaseRetroDelivery(t *testing.T) {
 	}
 }
 
-func TestAMergeQueueNoticeGoesOnlyToThePullRequestsActiveMerger(t *testing.T) {
+func TestAMergeQueueNoticeGoesOnlyWhileTheIssueStandsInMerging(t *testing.T) {
 	t.Parallel()
 	rig := newOneStartRig(t)
 	seedStartFenceTasks(t, rig, 1, claim.RoleImplementer)
@@ -329,7 +335,6 @@ func TestAMergeQueueNoticeGoesOnlyToThePullRequestsActiveMerger(t *testing.T) {
 	pr := record.PullRequest{Issue: key, Repo: rig.issue.GitHubRepo, Number: 45, HeadSHA: "head-b", Base: "main",
 		State: record.PullRequestOpen, Failing: []string{}}
 	now := time.Now()
-	var mergeRun record.Run
 	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {
@@ -342,11 +347,21 @@ func TestAMergeQueueNoticeGoesOnlyToThePullRequestsActiveMerger(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		task, ok := plan.TaskOf("b")
-		if !ok {
-			t.Fatal("the plan does not hold B")
+		version := plan.Version
+		version.Version++
+		var steps []record.PlanStep
+		for i := range plan.Tasks {
+			task := &plan.Tasks[i]
+			task.PlanVersion = version.Version
+			steps = append(steps, plan.Steps[task.Task]...)
+			if task.Task == "b" {
+				task.Needs = []string{"a"}
+				pr.Branch = task.BranchOf(key)
+			}
 		}
-		pr.Branch = task.BranchOf(key)
+		if err := records.PutPlan(ctx, tx, version, plan.Tasks, steps); err != nil {
+			return err
+		}
 		for _, id := range []string{"a", "b"} {
 			run, found, err := records.LatestRun(ctx, tx, key, record.StepPlace{Task: id, Kind: record.PlaceStep, Place: 1})
 			if err != nil || !found {
@@ -367,13 +382,12 @@ func TestAMergeQueueNoticeGoesOnlyToThePullRequestsActiveMerger(t *testing.T) {
 		if err := records.PutPullRequest(ctx, tx, pr); err != nil {
 			return err
 		}
-		mergeRun, err = records.StartRun(ctx, tx, b, place, record.RunStart{Claim: worker, StartedAt: now,
+		if _, err := records.StartRun(ctx, tx, b, place, record.RunStart{Claim: worker, StartedAt: now,
 			PullRequestRead: true, PullRequest: &pr, Entry: record.RunEntry{Entry: 7, Task: "Merge b."},
 			Record: func(ref record.StepRef) record.StepRecord {
 				return record.StepRecord{ID: workflow.StepID(key, 1, ref.Place(), ref.Starts()), Task: "b", Kind: record.PlaceMerge,
 					Role: string(claim.RoleMerger), Agent: string(worker), Generation: 1, StartedAt: &now}
-			}})
-		if err != nil {
+			}}); err != nil {
 			return err
 		}
 		return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Merging})
@@ -399,7 +413,7 @@ func TestAMergeQueueNoticeGoesOnlyToThePullRequestsActiveMerger(t *testing.T) {
 			attempts, delivered := publisher.snapshot()
 			if !want {
 				if attempts != 0 || len(delivered) != 0 {
-					t.Fatalf("B's queued merge-queue removal made %d publishes %+v; want none", attempts, delivered)
+					t.Fatalf("B's queued merge-queue removal made %d publishes %+v while the issue stands in implementing; want none", attempts, delivered)
 				}
 				return
 			}
@@ -408,7 +422,7 @@ func TestAMergeQueueNoticeGoesOnlyToThePullRequestsActiveMerger(t *testing.T) {
 			}
 		}
 	}
-	t.Run("B is the only running task", publish(true))
+	t.Run("the issue stands in merging", publish(true))
 	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {
@@ -431,26 +445,5 @@ func TestAMergeQueueNoticeGoesOnlyToThePullRequestsActiveMerger(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Run("A starts implementing while B is still merging", publish(true))
-	t.Run("B's pull request has moved to another head", func(t *testing.T) {
-		moved := pr
-		moved.HeadSHA = "new-head-b"
-		writeRecords(t, rig.pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-			return records.PutPullRequest(ctx, tx, moved)
-		})
-		publish(false)(t)
-	})
-	t.Run("B's merge run has ended", func(t *testing.T) {
-		writeRecords(t, rig.pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
-				return err
-			}
-			_, ended, err := records.EndRun(ctx, tx, mergeRun.Ref, "")
-			if err == nil && !ended {
-				t.Fatal("the fixture did not end B's merge run")
-			}
-			return err
-		})
-		publish(false)(t)
-	})
+	t.Run("the issue stands in implementing", publish(false))
 }

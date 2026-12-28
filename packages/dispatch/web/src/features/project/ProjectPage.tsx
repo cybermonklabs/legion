@@ -76,7 +76,6 @@ export function ProjectPage(): ReactNode {
 function FinishedProjectPage({ project }: { project: string }): ReactNode {
   const [request, setRequest] = useState(() => ({ id: crypto.randomUUID(), offset: 0 }));
   const options = projectPlansQuery(project, request.offset);
-  // A page visit must not use a response that was authorized for an earlier request.
   const query = useQuery({ ...options, queryKey: [...options.queryKey, request.id], gcTime: 0 });
   const denied =
     query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);

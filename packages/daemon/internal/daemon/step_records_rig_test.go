@@ -62,6 +62,7 @@ type stepRecordsRig struct {
 	logs             *syncBuffer
 	readClock        *switchClock
 	readHook         atomic.Pointer[func(agents []claim.Token, reads workflow.FactReads)]
+	signOffHook      atomic.Pointer[func(ctx context.Context, issue string)]
 	spawnHold        atomic.Pointer[func(ctx context.Context) error]
 	heldOutbox       outboxHold
 	apply            func(context.Context, string, string, intake.Fact) (intake.Result, error)
@@ -311,6 +312,11 @@ func (r *stepRecordsRig) boot() {
 			(*hook)(agents, reads)
 		}
 	}
+	o.afterSignOffStatusWrite = func(ctx context.Context, issue string) {
+		if hook := r.signOffHook.Load(); hook != nil {
+			(*hook)(ctx, issue)
+		}
+	}
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
 	if r.clock != nil {
@@ -333,6 +339,14 @@ func (r *stepRecordsRig) onRead(f func(agents []claim.Token, reads workflow.Fact
 		return
 	}
 	r.readHook.Store(&f)
+}
+
+func (r *stepRecordsRig) onSignOffStatusWrite(f func(ctx context.Context, issue string)) {
+	if f == nil {
+		r.signOffHook.Store(nil)
+		return
+	}
+	r.signOffHook.Store(&f)
 }
 
 func (r *stepRecordsRig) holdSpawns() (release func()) {
@@ -1106,6 +1120,8 @@ type stepClaimant struct {
 	mu             sync.Mutex
 	model          string
 	sh             *shim
+	dedupe         *shimwire.Dedupe
+	order          sync.Mutex
 	open           []string
 	inTurn         bool
 	busyTurn       bool
@@ -1203,7 +1219,7 @@ func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	sh := dialCountingShim(t, address, launch.BootToken)
 	secret := c.register(launch.BootToken)
 	c.mu.Lock()
-	c.sh, c.bootToken, c.secret, c.open, c.inTurn = sh, launch.BootToken, secret, nil, false
+	c.sh, c.dedupe, c.bootToken, c.secret, c.open, c.inTurn = sh, nil, launch.BootToken, secret, nil, false
 	c.counts, c.outsideForm, c.overflowed, c.read = nil, 0, false, 0
 	c.mu.Unlock()
 	c.exited.Store(false)
@@ -1230,11 +1246,15 @@ func (c *stepClaimant) refusedHello(last error) string {
 }
 
 func (c *stepClaimant) serve(sh *shim, d *daemon) {
-	reply := func(frame shimwire.Frame) {
-		if err := sh.writer.WriteFrame(frame); err != nil && !d.stopped.Load() && c.cut.Load() != sh {
+	c.mu.Lock()
+	dedupe := c.dedupeLocked()
+	c.mu.Unlock()
+	written := func(frame shimwire.Frame, err error) {
+		if err != nil && !d.stopped.Load() && c.cut.Load() != sh {
 			c.r.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
 		}
 	}
+	reply := func(frame shimwire.Frame) { written(frame, c.write(sh, dedupe, frame)) }
 	reader := sh.lines
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -1279,6 +1299,15 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 				reply(c.readTotals(f.ID))
 			}
 		case shimwire.Prompt:
+			c.order.Lock()
+			forward, replies := dedupe.DaemonFrame(f)
+			for _, replay := range replies {
+				written(replay, sh.writer.WriteFrame(replay))
+			}
+			c.order.Unlock()
+			if !forward {
+				continue
+			}
 			c.mu.Lock()
 			busy := c.busyTurn
 			if busy {
@@ -1425,9 +1454,9 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 		}
 	}
 	c.inTurn = c.inTurn || starts
-	sh := c.sh
+	sh, dedupe := c.sh, c.dedupeLocked()
 	c.mu.Unlock()
-	if err := sh.writer.WriteFrame(frame); err != nil {
+	if err := c.write(sh, dedupe, frame); err != nil {
 		c.r.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
 	}
 	if ends {
@@ -1435,6 +1464,28 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 		c.inTurn = false
 		c.mu.Unlock()
 	}
+}
+
+func (c *stepClaimant) dedupeLocked() *shimwire.Dedupe {
+	if c.dedupe == nil {
+		c.dedupe = &shimwire.Dedupe{}
+	}
+	return c.dedupe
+}
+
+func (c *stepClaimant) write(sh *shim, dedupe *shimwire.Dedupe, frame shimwire.Frame) error {
+	c.order.Lock()
+	defer c.order.Unlock()
+	owed := dedupe.AgentFrame(frame)
+	if err := sh.writer.WriteFrame(frame); err != nil {
+		return err
+	}
+	for _, f := range owed {
+		if err := sh.writer.WriteFrame(f); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *stepClaimant) take() shimwire.Prompt {

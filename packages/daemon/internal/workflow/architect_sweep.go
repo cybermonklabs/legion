@@ -112,7 +112,7 @@ func (e *Engine) StartPromotedArchitect(ctx context.Context, tx pgx.Tx, root rec
 }
 
 func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, promoted bool) error {
-	if record.OnNextChange(root) && root.Readmitted() == nil {
+	if record.OnNextChange(root) {
 		stands, err := e.architectWorkStands(ctx, tx, root)
 		if err != nil {
 			return err

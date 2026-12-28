@@ -131,7 +131,6 @@ export function startLegionClaim(deps: {
   readonly log: (line: string) => void
   readonly stop: () => void
   readonly onFirstTurn: (claim: () => void) => void
-  readonly replayTaskReports?: (sessionID: string, signal: AbortSignal) => void
   readonly roleWaitMs?: number
   readonly roleRetryMs?: number
   readonly env?: NodeJS.ProcessEnv
@@ -205,15 +204,7 @@ export function startLegionClaim(deps: {
       },
       onFirstTurn: deps.onFirstTurn,
       firstTurnBoundMs: claimFirstTurnBoundMs(deps.env ?? process.env, paneReminderLog(deps.log)),
-      onRoleRegained: (listener) => {
-        deps.session.onRoleRegained(async (role, reason) => {
-          await listener(role, reason)
-          if (!deps.signal.aborted && role === capability?.claimToken) {
-            deps.replayTaskReports?.(sessionID, deps.signal)
-          }
-        })
-        if (!deps.signal.aborted) deps.replayTaskReports?.(sessionID, deps.signal)
-      },
+      onRoleRegained: (listener) => deps.session.onRoleRegained(listener),
       log: deps.log,
       signal: deps.signal,
       stopping: "stopping the pane so the daemon launches it again",

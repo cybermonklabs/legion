@@ -21,7 +21,6 @@ import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
 
 const TOKEN = fixtureSecret("dsp");
-const emptyTaskBrief = { guidance: { skills: "", docs: "" }, role_prompt: null };
 
 function defaultPlan(issue: string, id: string): PlanRecord {
   return {
@@ -33,7 +32,6 @@ function defaultPlan(issue: string, id: string): PlanRecord {
     version: null,
     tasks: [
       {
-        ...emptyTaskBrief,
         id: "default",
         needs: null,
         attesters: null,
@@ -75,14 +73,13 @@ const ownerPlan: PlanRecord = {
   version: 3,
   tasks: [
     {
-      ...emptyTaskBrief,
       id: "server",
       steps: ["implementer", "reviewer"],
       needs: [],
       attesters: [{ task: "web", place: 2 }],
     },
-    { ...emptyTaskBrief, id: "api", steps: ["implementer:api"], needs: ["server"], attesters: [] },
-    { ...emptyTaskBrief, id: "web", steps: ["implementer:web", "tester"], needs: ["api"], attesters: [] },
+    { id: "api", steps: ["implementer:api"], needs: ["server"], attesters: [] },
+    { id: "web", steps: ["implementer:web", "tester"], needs: ["api"], attesters: [] },
   ],
 };
 
@@ -181,7 +178,7 @@ const otherProject: FinishedIssue = {
     source: "owner",
     artifact_id: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
     version: 1,
-    tasks: [{ ...emptyTaskBrief, id: "keys", needs: [], attesters: [], steps: ["implementer", "tester"] }],
+    tasks: [{ id: "keys", needs: [], attesters: [], steps: ["implementer", "tester"] }],
   },
   ratings: [
     {
@@ -250,63 +247,6 @@ function finishedRun(issue: FinishedIssue, first: number, count: number): Finish
 }
 
 describe("dispatch plans", () => {
-  test("prints chosen task and step plans with combined attempt, failure and fix counts", async () => {
-    const taskPlan: PlanRecord = {
-      ...ownerPlan,
-      id: "f7d7cacc-bc44-487f-8e47-3b31f535cf9c",
-      issue: ratedOnce.issue,
-      version: 3,
-      tasks: [
-        { ...emptyTaskBrief, id: "join", role: "joiner", needs: [], attesters: [] },
-        { ...emptyTaskBrief, id: "review", role: "reviewer", needs: ["join"], attesters: [] },
-      ],
-    };
-    const issue = {
-      ...ratedOnce,
-      plan: taskPlan,
-      plans: [
-        taskPlan,
-        { ...taskPlan, version: 2 },
-        defaultPlan(ratedOnce.issue, "previous-default-plan"),
-      ],
-      attempts: 6,
-      failed_steps: 1,
-      failures: 2,
-      fixes: 1,
-    };
-    const { result } = await readPlans({ project: "INFRA" }, { project: "INFRA", issues: [issue] });
-    expect(result.text).toContain(
-      "run 2 plan owner (2 tasks: join:joiner review:reviewer) version 3 | run 2 plan owner (2 tasks: join:joiner review:reviewer) version 2"
-    );
-    expect(result.text).toContain("run 1 plan default");
-    expect(result.text).toContain("time 1h30m attempts 6 failures 2");
-    expect(result.text).toContain("fixes 1");
-    expect(result.text).toContain(
-      'ratings 4/5 "The plan fit the work; the review sent it back once."'
-    );
-  });
-
-  test("keeps the legacy plans text when a step-only issue has combined counts and plan history", async () => {
-    const earlier = defaultPlan(ratedOnce.issue, "older-step-plan");
-    const plan = { ...defaultPlan(ratedOnce.issue, "latest-step-plan"), generation: 2 };
-    const issue = {
-      ...ratedOnce,
-      plan,
-      plans: [plan, earlier],
-      attempts: 7,
-      failures: 1,
-    };
-    const { result } = await readPlans(
-      { project: "INFRA", since: "1970-01-01T00:00:00Z" },
-      { project: "INFRA", issues: [issue] }
-    );
-    expect(result.text.split("\n")).toEqual([
-      "INFRA: 1 finished issues",
-      'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1 on set model 0 off 0 unknown 0 fixes 2',
-    ]);
-    expect(result.details).toEqual({ project: "INFRA", issues: [issue] });
-  });
-
   // If this test fails because it is brittle, delete it.
   test("with no since, it asks for the 20 newest finished issues with a plan or a rating, and prints Dispatch's counts", async () => {
     const planned = finishedRun(ratedOnce, 125, 20);

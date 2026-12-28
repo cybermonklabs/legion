@@ -1,10 +1,10 @@
-import { LEGION_PLAN_RATING_MOST } from "@legion/contracts";
 import type {
   FinishedIssue,
   PageOfFinishedIssue,
   PlanRecord,
 } from "@legion/contracts/dispatch-api-v2";
 import { durationText } from "@legion/contracts/elapsed-text";
+import { LEGION_PLAN_RATING_MOST } from "@legion/contracts/legion-roles";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
@@ -18,13 +18,13 @@ import {
   TableRow,
   TableShell,
 } from "../../components/TableShell";
-import { linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
+import { linkText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 
 function PlanSelection({ plan }: { plan: PlanRecord }): ReactNode {
   const tasks = (plan.tasks ?? []).map((task) => {
-    const work = task.role ?? task.steps?.join(", ");
-    return work ? `${task.id} (${work})` : task.id;
+    const steps = task.steps?.join(", ");
+    return steps ? `${task.id} (${steps})` : task.id;
   });
   return (
     <li>
@@ -94,8 +94,7 @@ export function ProjectFinishedIssues({ page, setOffset }: FinishedIssuePage): R
   const issues = page.items ?? [];
   const nextOffset = page.offset + page.limit;
   return (
-    <section aria-label="Finished issues" className="flex flex-col gap-1">
-      <h2 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>Finished issues</h2>
+    <div className="flex flex-col gap-1">
       <TableShell holdsControls label="Finished issues" size="compact">
         <TableHead>
           <TableHeadCell>Issue</TableHeadCell>
@@ -132,6 +131,6 @@ export function ProjectFinishedIssues({ page, setOffset }: FinishedIssuePage): R
           </StepButton>
         </div>
       ) : null}
-    </section>
+    </div>
   );
 }

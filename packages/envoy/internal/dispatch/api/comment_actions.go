@@ -42,9 +42,8 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 }
 
 func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
 	}
 	if !credentialProvesSession(caller) && !actorNamesWriter(supplied) && caller.Credential.Holds(model.ScopePerson) {
@@ -479,7 +478,10 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 
 func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
 	if action == "accept" {
-		r = s.withDocumentWriter(r)
+		var ok bool
+		if r, ok = s.withDocumentWriter(w, r); !ok {
+			return
+		}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -573,10 +575,8 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			writeError(w, r, apicode.InvalidSuggestion, "accept and reject require a suggestion")
 			return
 		}
-		var artifact model.Artifact
 		if comment.Anchor != nil {
-			artifact, err = loadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID)
-			if err != nil {
+			if _, err := loadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -598,12 +598,6 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			projectionKind = kind
 		}
 		if comment.Anchor != nil {
-			if action == "accept" || projectionKind == "insert" {
-				if err := s.requirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-			}
 			var markErr error
 			if action == "accept" {
 				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)

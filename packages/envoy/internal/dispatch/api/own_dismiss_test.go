@@ -313,12 +313,6 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				}
 				return ownWrite{person: "alice", rootID: id}
 			}},
-		{name: "plan dependency notice", site: "api/plan_dependencies.go#queuePlanTaskNotice queueCommentRow",
-			route:  "PUT /api/v1/issues/{key}/plans/{id} and PUT /api/v2/issues/{key}/plans/{id}",
-			reason: "Dispatch starts a comment thread as a system actor when a selected plan removes a task an issue awaits"},
-		{name: "task workflow notice", site: "api/task_dependent_notices.go#appendTaskNoticeMessages insert messages",
-			route:  "PUT /api/v1/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/runs/{run}/report, or check-state settlement",
-			reason: "Dispatch starts a message thread addressed to the affected session as a system actor"},
 		{name: "system message", site: systemMessageSite, route: "no HTTP route",
 			reason: "the internal system-message publisher starts a thread as a system actor"},
 		{name: "rewrite's side question", site: "api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",
@@ -328,7 +322,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			reason: "the boot step replays another build's settled ask rather than accepting an answer"},
 		{name: "ask backfill", site: "graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts", route: "no HTTP route",
 			reason: "the backfill states the facts an older ask row already holds; it writes no answer to that row"},
-		{name: "previous release's Send", site: "store/storetest/send_request_key_column.go#(package level) insert messages", route: "no HTTP route (storetest)",
+		{name: "previous release's Send", site: "store/storetest/send_request_key_column.go#SendRequestKeyColumnInsert insert messages", route: "no HTTP route (storetest)",
 			reason: "a test writes a message as the release before message_send_request_keys stored it, to migrate that row; it is no person's write"},
 	}
 	for _, seed := range []struct{ name, site string }{
@@ -343,6 +337,22 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		rows = append(rows, ownDismissRow{name: seed.name, site: seed.site, route: "no HTTP route (dispatch-seed)",
 			reason: "the seed inserts generated history, not a person's own write"})
 	}
+	for _, seed := range []struct{ name, site string }{
+		{"list seed's asks", "store/storetest/listseed/listseed.go#asksStatement insert asks"},
+		{"list seed's thread asks", "store/storetest/listseed/listseed.go#threadAsksStatement insert asks"},
+		{"list seed's issue comments", "store/storetest/listseed/listseed.go#issueCommentsStatement insert comments"},
+		{"list seed's document comments", "store/storetest/listseed/listseed.go#documentCommentsStatement insert comments"},
+		{"list seed's direct messages", "store/storetest/listseed/listseed.go#rootsStatement insert messages"},
+		{"list seed's sessions' answers", "store/storetest/listseed/listseed.go#answersStatement insert messages"},
+		{"list seed's answers to answers", "store/storetest/listseed/listseed.go#answersAgainStatement insert messages"},
+		{"list seed's own replies", "store/storetest/listseed/listseed.go#ownRepliesStatement insert messages"},
+	} {
+		rows = append(rows, ownDismissRow{name: seed.name, site: seed.site, route: "no HTTP route (storetest)",
+			reason: "the list seed inserts generated history into a list-page test's or the load stack's database before the reads they measure, not a person's own write"})
+	}
+	rows = append(rows, ownDismissRow{name: "issue list seed's board asks", site: "store/storetest/issuelistseed/issuelistseed.go#writeBoard insert asks",
+		route:  "no HTTP route (storetest)",
+		reason: "the issue list seed inserts generated open asks into an issue-list test's or the load stack's database before the reads they measure, not a person's own write"})
 	return rows
 }
 

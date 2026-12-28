@@ -19,20 +19,6 @@ type Refusal struct {
 	Code      Code
 }
 
-var (
-	CloseInputInvalid         = Condition{"verified close body names no request_id UUID or expected_revision"}
-	CloseCallerNotPermitted   = Condition{"verified close by a caller that is neither the issue's proven daemon nor a person"}
-	CloseRevisionMoved        = Condition{"verified close of an issue whose revision moved since its caller read it"}
-	CloseChildNotDone         = Condition{"verified close of an issue with a child that is not done"}
-	ClosePullRequestStillOpen = Condition{"verified close of an issue with an attributed pull request still open"}
-	CloseDeliveryAbsent       = Condition{"verified close of an issue with a planned merge not delivered, or with no protected merge and no approved check"}
-	CloseCheckStandsFailed    = Condition{"verified close of an issue with a current check whose fail stands"}
-	CloseCheckNotPassed       = Condition{"verified close of an issue with a current check that has no standing pass"}
-	CloseDefectRecorded       = Condition{"verified close of an issue with an open defect"}
-	CloseAskNotSettled        = Condition{"verified close of an issue with an ask neither answered nor resolved"}
-	CloseRequestChanged       = Condition{"verified close whose request_id names another expected_revision or actor"}
-)
-
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
 // {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
 // version a Define body names (POST /api/v2/definitions's version) that its document does not
@@ -49,10 +35,6 @@ var (
 	RunReportCallerWrong     = Condition{"caller is not the issue daemon or the launch's worker as required"}
 	RunReportAbsent          = Condition{"run, launch binding, or report receipt missing"}
 	RunReportDoesNotStand    = Condition{"launch is stale or the receipt state does not permit this write"}
-	WorkflowWaitAbsent       = Condition{"this issue does not hold the wait"}
-	WorkflowWaitCallerWrong  = Condition{"caller is not the issue's current proven architect"}
-	WorkflowWaitChanged      = Condition{"request does not match the recorded wait or its answer"}
-	WorkflowWaitNotOnPerson  = Condition{"declared ask is not with a person and holds no matching person answer"}
 	BroadcastMissing         = Condition{"broadcast missing"}
 	PriorityMissing          = Condition{"priority missing"}
 	ResultMissing            = Condition{"result missing"}
@@ -624,16 +606,13 @@ var (
 	CarrySourceWithoutStandingPass   = Condition{"no standing pass at the earlier commit"}
 	CarryCommitsNotOnSamePullRequest = Condition{"commits not on the same open or merged pull request"}
 	CarryOfLiveCheck                 = Condition{"carry of a check that reads a live system"}
-	// ResultPassWithoutNegativeControl is a before_merge pass whose negative_control
+	// ResultPassWithoutNegativeControl is a pass, of a check of any when, whose negative_control
 	// is absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}
 	CheckReworded                    = Condition{"check reworded while its result was written"}
 	ResultRetractedBefore            = Condition{"result retracted before"}
 	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
 	RetractionReasonBlank            = Condition{"retraction reason blank"}
-	ResultSupersessionInvalid        = Condition{"supersession input or pair invalid"}
-	ResultSupersessionReviewer       = Condition{"supersession without independent reviewer identity"}
-	ResultSupersessionAlreadySet     = Condition{"supersession already recorded with different details"}
 	StepInputInvalid                 = Condition{"step input invalid"}
 	StepOfAnotherIssue               = Condition{"step of another issue"}
 	StepWriterNotTheDaemon           = Condition{"step or plan written by another than the project's daemon"}
@@ -672,9 +651,6 @@ var (
 	NumberProjectMalformed = Condition{"number project malformed"}
 	// SearchCoverageTimedOut is a search coverage whose one statement ran past its bound.
 	SearchCoverageTimedOut = Condition{"search coverage timed out"}
-	// SearchCoverageCountsUnfilled is a search coverage asked before the server's first fill of
-	// the counts it reads has ended.
-	SearchCoverageCountsUnfilled = Condition{"search coverage counts unfilled"}
 	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
 	// into the counts it reads than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
@@ -685,10 +661,6 @@ var (
 	// SearchAtCapacity is a search that waited for a meaning slot, found none free, and whose
 	// keyword search alone found nothing, so its result is unknown.
 	SearchAtCapacity = Condition{"meaning search at capacity"}
-	// SearchItemsUnfilled is a search of the present asked while search_items, the table it
-	// reads, is not ready to read: its fill has not finished, or the fill's record is missing. A
-	// search index still being built is no refusal: the search reads around it.
-	SearchItemsUnfilled = Condition{"search items unfilled"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}
 	// CredentialNamesNobody is a going request from a credential that names nobody, whose run
@@ -944,12 +916,13 @@ var (
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
 	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
 	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
-	// repositories of private projects. The handler decides it from the caller it resolves, by
-	// the api package's provesServiceAlone, before it reads anything.
+	// repositories of private projects. The route's caller rule (callerServiceAlone) decides it
+	// in front of every layer that reads the request.
 	CallerProvesNoService = Condition{"caller proves no service"}
 	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
-	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
-	// checks the resolved caller with listsServiceAccount before reading anything.
+	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The
+	// route's caller rule (callerProjectRepositoryReader) decides it in front of every layer that
+	// reads the request.
 	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
 	// CallerConsumesNoSessionMoves is a move assignment or consume by an authenticated caller
 	// that is not a listed session watch.

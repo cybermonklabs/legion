@@ -12,41 +12,28 @@ import (
 )
 
 const (
-	Accepted         = "accepted"
-	Applied          = "applied"
-	Returned         = "returned"
-	Historical       = "historical"
-	Event            = "workflow.report.accepted"
-	TaskChangedEvent = "workflow.task.changed"
+	Accepted = "accepted"
+	Applied  = "applied"
+	Returned = "returned"
+	Event    = "workflow.report.accepted"
 )
 
-const TaskDependencyChangedEvent = "workflow.task.dependency_changed"
-
-const CheckoutMismatch = "checkout_mismatch"
-
 type Facts struct {
-	Summary      string             `json:"summary" required:"true"`
-	Verdict      string             `json:"verdict,omitempty"`
-	Commit       string             `json:"commit,omitempty"`
-	Body         string             `json:"body"`
-	ReturnTo     *int               `json:"return_to,omitempty"`
-	FailedTasks  []string           `json:"failed_tasks,omitempty"`
-	PullRequest  *ResultPullRequest `json:"pull_request,omitempty"`
-	Rating       *int               `json:"rating,omitempty" nullable:"true" minimum:"1" maximum:"5"`
-	RatingReason *string            `json:"rating_reason,omitempty" nullable:"true" minLength:"1" maxLength:"2000"`
-}
-
-type ResultPullRequest struct {
-	Repository  string `json:"repository" required:"true"`
-	Number      int    `json:"number" required:"true" minimum:"1"`
-	MergeCommit string `json:"merge_commit,omitempty"`
+	Summary      string   `json:"summary" required:"true"`
+	Verdict      string   `json:"verdict,omitempty"`
+	Commit       string   `json:"commit,omitempty"`
+	Body         string   `json:"body"`
+	Rating       *int     `json:"rating,omitempty" nullable:"true" minimum:"1" maximum:"5"`
+	RatingReason *string  `json:"rating_reason,omitempty" nullable:"true" minLength:"1" maxLength:"2000"`
+	ReturnTo     *int     `json:"return_to,omitempty"`
+	FailedTasks  []string `json:"failed_tasks,omitempty"`
 }
 
 func (f Facts) SameAs(other Facts) bool {
 	return f.Summary == other.Summary && f.Verdict == other.Verdict && f.Commit == other.Commit &&
 		f.Body == other.Body && slices.Equal(f.FailedTasks, other.FailedTasks) &&
 		sameOptional(f.ReturnTo, other.ReturnTo) && sameOptional(f.Rating, other.Rating) &&
-		sameOptional(f.RatingReason, other.RatingReason) && sameOptional(f.PullRequest, other.PullRequest)
+		sameOptional(f.RatingReason, other.RatingReason)
 }
 
 func sameOptional[T comparable](left, right *T) bool {
@@ -54,28 +41,9 @@ func sameOptional[T comparable](left, right *T) bool {
 }
 
 type Binding struct {
-	Session           string `json:"session,omitempty"`
-	Start             int64  `json:"start,omitempty" minimum:"1"`
-	BindingID         string `json:"binding_id" required:"true"`
-	TeamRun           string `json:"team_run,omitempty"`
-	AgentKey          string `json:"agent_key,omitempty"`
-	Repository        string `json:"repository,omitempty"`
-	Revision          string `json:"revision,omitempty"`
-	PullRequest       int    `json:"pull_request,omitempty"`
-	ReadinessRevision int64  `json:"readiness_revision,omitempty" minimum:"1"`
-	RoleType          string `json:"role_type,omitempty"`
-}
-
-type Placement struct {
-	Workspace   string `json:"workspace" enum:"issue,worktree,pod"`
-	PlaceKey    string `json:"place_key"`
-	Repository  string `json:"repository,omitempty"`
-	Revision    string `json:"revision,omitempty"`
-	PullRequest int    `json:"pull_request,omitempty"`
-}
-
-type Confirmation struct {
-	Placement *Placement `json:"placement,omitempty"`
+	Session   string `json:"session" required:"true"`
+	Start     int64  `json:"start" required:"true" minimum:"1"`
+	BindingID string `json:"binding_id" required:"true"`
 }
 
 type LaunchExecution struct {
@@ -101,7 +69,7 @@ type Receipt struct {
 	Session        string `json:"session"`
 	HandoffID      string `json:"handoff_id,omitempty"`
 	HandoffVersion int    `json:"handoff_version,omitempty"`
-	Status         string `json:"status" enum:"accepted,returned,applied,historical"`
+	Status         string `json:"status" enum:"accepted,returned,applied"`
 	Reason         string `json:"reason,omitempty"`
 	Facts
 }
@@ -112,7 +80,6 @@ func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) boo
 
 type Retirement struct {
 	Receipt *Receipt `json:"receipt,omitempty"`
-	Result  string   `json:"result,omitempty" enum:"checkout_mismatch"`
 	Retired bool     `json:"retired,omitempty"`
 }
 
@@ -121,31 +88,12 @@ type Wake struct {
 	Receipt string `json:"receipt"`
 }
 
-type TaskChanged struct {
-	Task string `json:"task"`
-}
-
-// TaskDependencyWake identifies a source receipt and the issue that must read its current facts.
-type TaskDependencyWake struct {
-	ID       int64  `json:"id"`
-	IssueKey string `json:"issue_key"`
-	Project  string `json:"project"`
-	Type     string `json:"type"`
-}
-
 type Refusal struct {
 	Code    string
 	Message string
 }
 
 func HandoffPhase(role string) string {
-	if role == "joiner" {
-		role = "implementer"
-	}
-	return legacyHandoffPhase(role)
-}
-
-func legacyHandoffPhase(role string) string {
 	switch role {
 	case "planner":
 		return "plan"
@@ -167,7 +115,7 @@ func Validate(role string, planRole bool, facts Facts) *Refusal {
 	if refusal := ValidateReturnTo(facts.ReturnTo, facts.Verdict == "fail", "this report"); refusal != nil {
 		return refusal
 	}
-	word := legacyHandoffPhase(role)
+	word := HandoffPhase(role)
 	if facts.Body == "" && word != "" {
 		return &Refusal{"HANDOFF_REPORT_REQUIRED", fmt.Sprintf("the %s's completion requires its %s report as one JSON object", role, word)}
 	}

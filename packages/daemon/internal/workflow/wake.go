@@ -50,6 +50,9 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, err
 	}
 	if !found {
+		if fact.Kind == intake.ListenerWakeRole && fact.Kept {
+			return intake.Result{}, e.firstMessageWake(ctx, tx, claim.Token(fact.Role))
+		}
 		return intake.Result{Unspent: fact.Kind == intake.ListenerWakeFollowed}, nil
 	}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
@@ -144,14 +147,12 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 }
 
 func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
-	open, err := records.OpenRetrosOfIssue(ctx, tx, issue.Key)
+	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return 0, false, err
 	}
-	for _, retro := range open {
-		if retro.Agent == token {
-			return retro.Generation, false, nil
-		}
+	if open != nil && open.Agent == token {
+		return open.Generation, false, nil
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return 0, false, nil

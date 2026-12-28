@@ -134,6 +134,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		p.fleetAlerts(alerts)
 	}
 
+	p.codexIssues, err = readCodexIssuePolicy(boot, cfg, st.Pool())
+	if err != nil {
+		return nil, err
+	}
+
 	background := context.Background()
 	supervising, cancel := context.WithCancel(background)
 	draining, endDrain := context.WithCancel(background)
@@ -142,10 +147,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup.beforeDecision = p.beforeDecision
 	sup.claimCall = p.claimCall
 	listener, err := stream.Listen(draining, p.stream,
-		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{
-			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes,
-			RecordTaskScopeEnd: sup.recordTaskScopeEnd,
-		})
+		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes})
 	if err != nil {
 		cancel()
 		endDrain()
@@ -172,10 +174,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	conns, specs := stagedSupervision(listener,
 		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		sup, log)
+	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
+	gated.codexIssues = p.codexIssues
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
 		Conns:                   conns,
-		Store:                   pruning(gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
+		Store:                   pruning(gated, runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                   specs,
 		WorkerEvent:             p.workerEvent,
 		WorkerEventsWith:        p.workerEventsWith,
@@ -183,6 +187,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		WorkerRelease:           p.workerRelease,
 		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
 		ReviewHead:              p.reviewHead,
+		CommentReviews:          cfg.Projects[cfg.Project].CommentReviews,
 		FirstMessageKeepEnds:    p.firstMessageKeepEnds,
 		Secrets:                 p.secretsEnroller,
 		Registrar:               p.secretsRegistrar,
@@ -199,16 +204,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		RootTask:                p.rootTask,
 		DesignNews:              p.designNews,
 		TaskText:                p.taskText,
-		ReportTaskText:          p.reportTaskText,
-		TaskClaim:               st.HasTaskClaim,
-		TaskProcessHeld:         st.TaskProcessHeld,
-		HeldRefreshPending: func(ctx context.Context, issue string) (bool, error) {
-			return store.ReadOnly(ctx, st.Pool(), "read the root's pending held refresh", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-				return record.NewStore().HeldRefreshPending(ctx, tx, issue)
-			})
-		},
-		RetireBoundReports:      p.retireBoundReports,
-		ReadReportRetryStart:    p.readReportRetryStart,
 		WorkingCopy:             p.workingCopy,
 		TreeClosable:            p.treeClosable,
 		ClaimActivity:           st.ClaimActivity,
@@ -247,7 +242,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PodStarts:           podStarts(cfg, p.podStartClock, p.podLoadSettle),
 		PluginContract:      api.DaemonAPIVersion(),
 		PluginRelaunchable:  p.pluginRelaunchable,
-		NoPluginInstall:     noPluginInstall(cfg),
+		NoPluginInstall:     noPluginInstallWithAdmission(cfg, p.codexIssues),
 		ProjectReleaseHolds: p.release.held,
 		PaneDataDirs:        paneDataDirs(rt, cfg),
 	}
@@ -407,15 +402,6 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		return err
 	}
 	pruneAllBut(runtime.SecretsDir(s.cfg.StateDir), s.claims, s.log)
-	for _, token := range unfinished {
-		m, ok := s.supervisor.Machine(token)
-		if !ok {
-			continue
-		}
-		if _, err := s.recoverUnfinishedTaskProcess(starting, m); err != nil {
-			s.log.Warn("recover the task process before orphan reconciliation", "claim", token, "error", err)
-		}
-	}
 	reconciling, endReconciling := context.WithTimeout(starting, bootOrphanReconcileBound(starting))
 	reconciled := s.reconcileBootOrphans(reconciling)
 	endReconciling()

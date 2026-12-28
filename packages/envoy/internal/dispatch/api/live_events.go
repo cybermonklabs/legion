@@ -194,7 +194,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 				resolved, resolvedEpoch = true, d.epoch
 			}
 			if seesUnknownReplySource != nil {
-				changed, err := d.server.projectEventRelationships(d.ctx, &event.Event, viewer, seesUnknownReplySource)
+				changed, err := projectEventRelationships(&event.Event, viewer, seesUnknownReplySource)
 				if err == nil && changed {
 					event.Encoded, err = encodeLiveEvent(event.Event)
 				}
@@ -266,7 +266,7 @@ func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, erro
 			return model.Viewer{}, nil, err
 		}
 	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return viewer, nil, nil
 	}
 	return viewer, d.server.eventSeesUnknownReplySource(d.ctx, viewer), nil
@@ -359,7 +359,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 			resolved = true
 		}
 		if seesUnknownReplySource != nil {
-			if _, err := d.server.projectEventRelationships(d.ctx, &event, viewer, seesUnknownReplySource); err != nil {
+			if _, err := projectEventRelationships(&event, viewer, seesUnknownReplySource); err != nil {
 				return err
 			}
 		}

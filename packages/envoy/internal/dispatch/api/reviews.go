@@ -273,9 +273,6 @@ func reviewFromAnswer(selected []string, text *string) (string, *string, error) 
 }
 
 func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -466,9 +463,6 @@ func (s *server) queueApprovalReviews(
 			}
 			review = new(model.ArtifactReview)
 		}
-		if err := taskApprovalReviewChanged(ctx, tx, reviewed.ID, document.Version, state, askID != nil && document.RequestedVersion == document.Version); err != nil {
-			return nil, nil, err
-		}
 		reviewEvent := new(model.Event)
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			return ledger.QueueReview(b, s.deps.Events, reviewed, document.Version, state, docs.ReviewKindPerson,
@@ -655,12 +649,10 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 	ask := open
-	var previous []model.AskApprovalDocument
 	var appended []*model.Event
 	var opened *model.Event
 	approvalScope := refs.AskScopeOf(model.Ask{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, deref(issueSpec))
 	if open != nil {
-		previous = slices.Clone(open.Approval.Documents)
 		if appended, err = s.renewApprovalAsk(documentCtx, tx, ledger, open, actor, documents, summary, now, approvalScope); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -671,10 +663,6 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 			return
 		}
 		appended = []*model.Event{opened}
-	}
-	if err := taskApprovalRequestChanged(r.Context(), tx, previous, ask.Approval.Documents); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	ask.WaitingOnPerson = waitingOnPerson
 	approval := approvalAfterRequest(*artifact.Approval, *ask)

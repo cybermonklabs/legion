@@ -176,7 +176,7 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 	for _, tc := range []struct {
 		name, kind, status   string
 		session, standsAfter string
-		claimed              bool
+		claimed, reasserts   bool
 		parks                func(rig *waitRig)
 	}{
 		{name: "its last look ended, then a person's done", kind: "issue.closed", status: "done", parks: lastLookEnded},
@@ -189,7 +189,7 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 		{name: "its last look ended, then a person's testing", kind: "issue.updated", status: "testing", parks: lastLookEnded},
 		{name: "its last look ended, then a person's needs_review", kind: "issue.updated", status: "needs_review", parks: lastLookEnded},
 		{name: "its last look ended, then a person's retro", kind: "issue.updated", status: "retro", parks: lastLookEnded},
-		{name: "its last look ended, then a person's todo", kind: "issue.updated", status: "todo", standsAfter: PhaseStatus(phase.Verifying),
+		{name: "its last look ended, then a person's todo", kind: "issue.updated", status: "todo", standsAfter: PhaseStatus(phase.Verifying), reasserts: true,
 			parks: lastLookEnded},
 		{name: "a result opened it after a not-run close, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: reopenedByAResult},
 		{name: "look 1's wake and its bound came due, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: wakeAndBoundCameDue},
@@ -198,7 +198,7 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 		{name: "its last look ended, then a retro of a session that claims no tree", kind: "issue.updated", status: "retro", session: "ses-outside",
 			parks: lastLookEnded},
 		{name: "its last look ended, then a todo of a session that claims no tree", kind: "issue.updated", status: "todo", session: "ses-outside",
-			standsAfter: PhaseStatus(phase.Verifying), parks: lastLookEnded},
+			standsAfter: PhaseStatus(phase.Verifying), reasserts: true, parks: lastLookEnded},
 		{name: "control: its last look ended, then an in_progress of a session that claims the tree", kind: "issue.updated", status: "in_progress",
 			session: "ses-claimed", claimed: true, parks: lastLookEnded},
 	} {
@@ -217,16 +217,13 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 			if got := rig.check(waitChild); !got.Open() || got.LookOpen {
 				t.Fatalf("the parked check of %s = %+v, want it open with no look", waitChild, got)
 			}
-			looks := len(rig.lookStarts(waitChild))
+			looks, reasserted := len(rig.lookStarts(waitChild)), rig.statusWrites(waitChild, PhaseStatus(phase.Verifying))
 			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: tc.kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V",
 				ActorSession: tc.session})
 			left := rig.issue(waitChild)
-			if got := rig.statusWrites(waitChild, PhaseStatus(phase.Verifying)); got != 0 {
-				t.Fatalf("status writes for %s after %s = %d, want no reassertion", waitChild, tc.name, got)
-			}
 			if tc.claimed {
 				if !record.VerificationParked(left) || left.Status != parked.Status || len(rig.lookStarts(waitChild)) != looks {
-					t.Fatalf("%s after %s stands at %s with status %s and %d look starts, want it still parked in %s with %d",
+					t.Fatalf("%s after %s stands at %s with status %s and %d look starts, want it still parked in %s with %d: the daemon sets that write back",
 						waitChild, tc.name, left.Phase, left.Status, len(rig.lookStarts(waitChild)), parked.Status, looks)
 				}
 				return
@@ -238,6 +235,12 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 			if got := len(rig.lookStarts(waitChild)); got != looks+1 {
 				t.Fatalf("look starts of %s once it left its park without a resume = %d, want %d: the checker starts again; the check is %+v",
 					waitChild, got, looks+1, rig.check(waitChild))
+			}
+			if tc.reasserts {
+				reasserted++
+			}
+			if got := rig.statusWrites(waitChild, PhaseStatus(phase.Verifying)); got != reasserted {
+				t.Fatalf("%s writes of %s after %s = %d, want %d", PhaseStatus(phase.Verifying), waitChild, tc.name, got, reasserted)
 			}
 		})
 	}
@@ -266,7 +269,7 @@ func TestAParkedRootsCheckStartsAgainWhenASessionThatClaimsNoTreeMovesItIntoTheW
 	}
 }
 
-func TestAStatusAPersonGaveAVerifyingIssueOutOfItsParkStands(t *testing.T) {
+func TestAStatusAPersonGaveAVerifyingIssueOutOfItsParkStandsThroughTheStatusRepair(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -288,8 +291,11 @@ func TestAStatusAPersonGaveAVerifyingIssueOutOfItsParkStands(t *testing.T) {
 			}
 			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: "needs_review", Title: waitChild, Parent: waitRoot, Rank: "V"})
 			rig.stands(waitChild, phase.Verifying, "needs_review")
-			if got := rig.statusWrites(waitChild, PhaseStatus(phase.Verifying)); got != 0 {
-				t.Fatalf("status writes for %s after %s = %d, want no reassertion", waitChild, tc.name, got)
+			rig.ranOut(waitChild, "dispatch_status")
+			rig.fact(intake.ControllerTick{})
+			if got := rig.statusWrites(waitChild, PhaseStatus(phase.Verifying)); got != 0 || rig.issue(waitChild).Status != "needs_review" {
+				t.Fatalf("after the status repair %s stands with status %s and %d writes of %s, want the person's needs_review standing and none",
+					waitChild, rig.issue(waitChild).Status, got, PhaseStatus(phase.Verifying))
 			}
 		})
 	}

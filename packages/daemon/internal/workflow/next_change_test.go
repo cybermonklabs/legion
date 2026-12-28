@@ -324,8 +324,8 @@ func TestAComputedFailStartsTheNextChangeOfAChild(t *testing.T) {
 	rig.read(waitChild, answerOf(waitChild, nil, failing("c-after", waitChildMerge)))
 
 	rig.started(waitChild, changeGeneration, 1)
-	if got := rig.statusWrites(waitChild, "todo"); got != 0 {
-		t.Fatalf("%s's todo status writes = %d, want none: the daemon writes no todo for a next change", waitChild, got)
+	if got := rig.statusWrites(waitChild, "todo"); got != 1 {
+		t.Fatalf("%s's todo status writes = %d, want one", waitChild, got)
 	}
 	if got := gatesOf(t, rig.pool, waitChild); !reflect.DeepEqual(got, gates) {
 		t.Fatalf("%s's gates after the start = %+v, want them kept, %+v", waitChild, got, gates)
@@ -2346,6 +2346,13 @@ func TestAProductionReassessmentRequiresItsCarriedFailureAtEveryFence(t *testing
 			look := supervise.CheckLook{Look: 1, OpenedAt: now}
 			if got := record.LookHolds(&current, &check, check.Role, look, check.LookID); got != tc.want {
 				t.Fatalf("shared look fence = %t, want %t", got, tc.want)
+			}
+			wantGeneration := uint64(changeGeneration - 1)
+			if tc.want {
+				wantGeneration = changeGeneration
+			}
+			if got := bootGeneration(current, check); got != wantGeneration {
+				t.Fatalf("boot generation = %d, want %d", got, wantGeneration)
 			}
 		})
 	}

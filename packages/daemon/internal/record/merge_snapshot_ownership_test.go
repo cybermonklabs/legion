@@ -101,12 +101,10 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 						}
 						putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
 							Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
-							{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.",
-								DoesNotMerge: tc.noMergeTask, State: TaskWaiting},
+							{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskWaiting},
 							{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Ship the widget.", Needs: needs,
-								Merges: !tc.noMergeTask, DoesNotMerge: tc.noMergeTask, State: TaskWaiting},
-							{Issue: issue.Key, Generation: issue.Generation, Task: "c", PlanVersion: 1, BlockText: "Test the widget.",
-								DoesNotMerge: tc.noMergeTask, State: TaskWaiting},
+								Merges: true, State: TaskWaiting},
+							{Issue: issue.Key, Generation: issue.Generation, Task: "c", PlanVersion: 1, BlockText: "Test the widget.", State: TaskWaiting},
 						}, nil)
 						for _, task := range []string{"a", "b", "c"} {
 							_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, task).ID)

@@ -157,6 +157,12 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 		if digest != build.Digests["legion"] {
 			t.Fatalf("tree-identities: %s binary digest %s, declared %s", build.Ref, digest, build.Digests["legion"])
 		}
+		legiond := filepath.Join(filepath.Dir(build.Legion), "legiond")
+		if _, err := os.Stat(legiond); err == nil || build.Digests["legiond"] != "" {
+			if digest := twoTreeDigest(t, legiond); digest != build.Digests["legiond"] {
+				t.Fatalf("tree-identities: %s legiond digest %s, declared %s", build.Ref, digest, build.Digests["legiond"])
+			}
+		}
 		if got := twoTreeDigest(t, build.SourceEvidence); got != build.Digests["source-contracts"] {
 			t.Fatalf("tree-identities: %s source evidence digest %s, declared %s", build.Ref, got, build.Digests["source-contracts"])
 		}
@@ -334,17 +340,12 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if err := os.Rename(path+".server-next", path); err != nil {
 		h.t.Fatal(err)
 	}
-	daemonPath, daemonDigest := path, server.Digests["legion"]
 	legiond := filepath.Join(bin, "legiond")
-	sourceDaemon := filepath.Join(filepath.Dir(server.Legion), "legiond")
-	if _, err := os.Stat(sourceDaemon); err == nil {
-		daemonPath, daemonDigest = legiond, twoTreeDigest(h.t, sourceDaemon)
-		h.copyExecutable(sourceDaemon, legiond+".server-next")
+	if _, err := os.Stat(filepath.Join(filepath.Dir(server.Legion), "legiond")); err == nil {
+		h.copyExecutable(filepath.Join(filepath.Dir(server.Legion), "legiond"), legiond+".server-next")
 		if err := os.Rename(legiond+".server-next", legiond); err != nil {
 			h.t.Fatal(err)
 		}
-	} else if !os.IsNotExist(err) {
-		h.t.Fatal(err)
 	} else if err := os.Remove(legiond); err != nil && !os.IsNotExist(err) {
 		h.t.Fatal(err)
 	}
@@ -415,7 +416,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		h.t.Fatalf("config-check: %s refused the harness's legion.yaml: %v\n%s", server.Commit, err, checked)
 	}
 	h.observe("config-check", map[string]any{"commit": server.Commit, "output": string(checked)})
-	cmd := exec.Command(daemonPath, "start", "--config", cfg)
+	cmd := exec.Command(path, "start", "--config", cfg)
 	cmd.Dir, cmd.Env = h.home, env
 	cmd.ExtraFiles = []*os.File{h.socket}
 	h.logs = &syncBuffer{}
@@ -431,6 +432,10 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	exited := h.exited
 	go func() { _ = cmd.Wait(); close(exited) }()
 	proc := fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)
+	daemonPath, daemonDigest := path, server.Digests["legion"]
+	if digest := server.Digests["legiond"]; digest != "" {
+		daemonPath, daemonDigest = legiond, digest
+	}
 	h.await("the selected daemon executable", func() bool {
 		got, err := os.Readlink(proc)
 		return err == nil && strings.TrimSuffix(got, " (deleted)") == daemonPath
@@ -439,7 +444,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if actual != daemonDigest {
 		h.t.Fatalf("tree-identities: daemon PID %d digest %s, want server %s", cmd.Process.Pid, actual, daemonDigest)
 	}
-	fmt.Printf("   daemon pid=%d path=%s commit=%s tree=%s contract=%d /proc/exe-sha256=%s\n", cmd.Process.Pid, daemonPath, server.Commit, server.Tree, server.Contract, actual)
+	fmt.Printf("   daemon pid=%d commit=%s tree=%s contract=%d /proc/exe-sha256=%s\n", cmd.Process.Pid, server.Commit, server.Tree, server.Contract, actual)
 	h.copyExecutable(helpers.Legion, path+".next")
 	if err := os.Rename(path+".next", path); err != nil {
 		h.t.Fatal(err)
@@ -496,19 +501,19 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 
 func (h *twoTreeHarness) await(what string, ready func() bool) {
 	h.t.Helper()
-	until := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(until) {
+	if !testwait.Holds(2*time.Minute, testwait.Poll, func() bool {
 		if ready() {
-			return
+			return true
 		}
 		select {
 		case <-h.exited:
 			h.t.Fatalf("two-tree %s: daemon exited\n%s", what, h.logs.String())
 		default:
 		}
-		time.Sleep(10 * time.Millisecond)
+		return false
+	}) {
+		h.t.Fatalf("two-tree %s: wait expired\n%s", what, h.logs.String())
 	}
-	h.t.Fatalf("two-tree %s: wait expired\n%s", what, h.logs.String())
 }
 
 func (h *twoTreeHarness) copyExecutable(from, to string) {

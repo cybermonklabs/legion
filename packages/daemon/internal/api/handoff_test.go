@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -266,6 +265,16 @@ func (h *harness) completeRaw(grant, members string) *httptest.ResponseRecorder 
 	return h.request(http.MethodPost, "/legion/v1/handoff/complete", fmt.Sprintf(`{"grantId":%s,"verdict":""%s}`, encoded, members), nil)
 }
 
+func TestHandoffCompleteRejectsReadyAsAnUnknownField(t *testing.T) {
+	t.Parallel()
+	server := NewServer("127.0.0.1", 0, Options{})
+	request := httptest.NewRequest(http.MethodPost, "/legion/v1/handoff/complete",
+		strings.NewReader(`{"summary":"complete","ready":false}`))
+	reply := httptest.NewRecorder()
+	server.Handler.ServeHTTP(reply, request)
+	wantRefusal(t, reply, http.StatusBadRequest, `invalid request body: json: unknown field "ready"`)
+}
+
 func refused(t *testing.T, recorder *httptest.ResponseRecorder, status int, code string) string {
 	t.Helper()
 	if recorder.Code != status {
@@ -383,139 +392,6 @@ func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubS
 	}
 }
 
-func TestUnboundHandoffRequiresAnImportedClaim(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	github := newHandoffGitHub(t)
-	h := newWorkflowHandoffHarness(t, github, io.Discard)
-	seedIssueAt(t, h, key, phase.Implementing)
-	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
-
-	answer := h.complete(HandoffCompleteRequest{
-		GrantID: implementer.grant(t),
-		Summary: "implemented",
-		Commit:  headSHA,
-		Report:  implementer.report("implement", 2),
-	})
-	if answer.Code != http.StatusConflict {
-		t.Errorf("handoff for an unimported claim = %d %s, want conflict", answer.Code, answer.Body)
-	}
-	assertIssuePhase(t, h, phase.Implementing)
-	if writes := h.handoffs.written; len(writes) != 0 {
-		t.Errorf("handoff for an unimported claim wrote %+v, want no report", writes)
-	}
-	if served := github.serves(); len(served) != 0 {
-		t.Errorf("handoff for an unimported claim read GitHub endpoints %v", served)
-	}
-}
-
-func TestAPlanRatingDoesNotLetAnUnimportedClaimComplete(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	github := newHandoffGitHub(t)
-	h := newWorkflowHandoffHarness(t, github, io.Discard)
-	seedIssueAt(t, h, key, phase.Implementing)
-	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
-
-	answer := h.complete(HandoffCompleteRequest{
-		GrantID:    implementer.grant(t),
-		Summary:    "implemented",
-		Commit:     headSHA,
-		Report:     implementer.report("implement", 2),
-		PlanRating: new(3),
-		PlanReason: new("The plan fit the work."),
-	})
-	if answer.Code != http.StatusConflict {
-		t.Errorf("rated handoff for an unimported claim = %d %s, want conflict", answer.Code, answer.Body)
-	}
-	assertIssuePhase(t, h, phase.Implementing)
-	if writes := h.handoffs.written; len(writes) != 0 {
-		t.Errorf("rated handoff for an unimported claim wrote %+v, want no report", writes)
-	}
-	if served := github.serves(); len(served) != 0 {
-		t.Errorf("rated handoff for an unimported claim read GitHub endpoints %v", served)
-	}
-}
-
-func TestARatedImportedCompletionStagesTheOriginalAttemptOnlyOnce(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	const originalAttempt = "4ba073b6-6dda-4e4e-aec2-04aee6742c24"
-	github := newHandoffGitHub(t)
-	var records handoffRecordsWithoutPlan
-	h := newWorkflowHandoffHarness(t, github, io.Discard, func(opts *Options) {
-		records.Store = opts.Record
-		opts.Record = &records
-	})
-	seedIssueAt(t, h, key, phase.Implementing)
-	worker := newLiveClaim(t, h, key, claim.RoleImplementer)
-	generation := seedImportedHandoffClaim(t, h, worker, claim.RoleImplementer, originalAttempt)
-
-	body := worker.report("implement", 2)
-	request := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "implemented", Commit: headSHA, Report: body,
-		PlanRating: new(3), PlanReason: new("The plan fit the work.")}
-	retryGrant := worker.grant(t)
-	records.planUnavailable.Store(true)
-	completion(t, h.complete(request))
-	assertStaged := func() {
-		t.Helper()
-		reports, err := store.ReadTaskWorkflowReports(t.Context(), h.store.Pool(), key)
-		if err != nil || len(reports) != 1 {
-			t.Fatalf("staged reports = %+v, error %v, want one", reports, err)
-		}
-		got := reports[0]
-		if got.Attempt != originalAttempt || got.Session != worker.session || got.Launch != generation ||
-			got.Facts.Summary != "implemented" || got.Facts.Commit != headSHA || got.Facts.Body != body {
-			t.Fatalf("staged report %+v does not identify the original launch and completion", got)
-		}
-	}
-	assertStaged()
-	request.GrantID, request.PlanRating, request.PlanReason = retryGrant, nil, nil
-	completion(t, h.complete(request))
-	assertStaged()
-	assertIssuePhase(t, h, phase.Implementing)
-	if len(h.handoffs.written) != 0 || len(github.serves()) != 0 {
-		t.Fatal("the authenticated imported completion also reached the old workflow")
-	}
-}
-
-type handoffRecordsWithoutPlan struct {
-	record.Store
-	planUnavailable atomic.Bool
-}
-
-func (s *handoffRecordsWithoutPlan) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.StoredPlan, error) {
-	if s.planUnavailable.Load() {
-		return nil, errors.New("the positional plan reader is unavailable")
-	}
-	return s.Store.Plan(ctx, tx, issue, generation)
-}
-
-func seedImportedHandoffClaim(t *testing.T, h *harness, worker liveClaim, role claim.Role, attempt string) uint64 {
-	t.Helper()
-	held, ok := h.supervisor.Machine(worker.token)
-	if !ok || held.Claim().Generation == 0 {
-		t.Fatalf("the test %s has no process generation", role)
-	}
-	generation := held.Claim().Generation
-	run := store.LegacyTaskRun{Generation: 1, Task: "default", Kind: "step", Place: 1, Starts: 2,
-		Claim: string(worker.token), Role: string(role), State: "open"}
-	run.Record.ID = attempt
-	legacy, err := json.Marshal(store.LegacyTaskSource{
-		Runs:   []store.LegacyTaskRun{run},
-		Claims: []store.LegacyTaskClaim{{Token: string(worker.token), Session: worker.session, Generation: generation}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.store.Pool().Exec(t.Context(), `
-		insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
-		values ($1, 'LEGION', '9d774929-dd26-4dee-b6ea-32ea949b3da7', 1, '[]'::jsonb, $2::jsonb)`, worker.issue, legacy); err != nil {
-		t.Fatalf("retain the imported %s: %v", role, err)
-	}
-	return generation
-}
-
 func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
@@ -560,58 +436,6 @@ func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
 		t.Fatalf("the completion sent again wrote %d records, want the first alone", len(h.handoffs.written))
 	}
 	assertIssuePhase(t, h, phase.Testing)
-}
-
-func TestHandoffCompleteAsAPluginAt85SendsItWithReadyFalseIsApplied(t *testing.T) {
-	t.Parallel()
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	written := implementer.report("implement", 2)
-
-	completion(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
-		"grantId": implementer.grant(t), "summary": "implemented", "verdict": "", "ready": false,
-		"commit": headSHA, "report": written,
-	}, nil))
-	if fact := lastCompletion(t, facts); fact.Commit != headSHA || fact.HandoffRecord != h.writtenRecord(written).ID || fact.Role != claim.RoleImplementer || fact.Summary != "implemented" {
-		t.Fatalf("completion = %+v, want the implementer's naming the record of %s at the commit it reported, %s", fact, written, headSHA)
-	}
-}
-
-func TestHandoffCompleteWithReadyTrueIsRefused(t *testing.T) {
-	t.Parallel()
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Merging)
-	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
-
-	message := refused(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
-		"grantId": merger.grant(t), "summary": "READY", "verdict": "", "ready": true, "commit": headSHA,
-	}, nil), http.StatusBadRequest, "READY_RETIRED")
-	if message != readyRetired {
-		t.Fatalf("the refusal is %q, want %q", message, readyRetired)
-	}
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("facts after the refused READY = %#v, want none", got)
-	}
-}
-
-func TestHandoffCompleteWithReadyNotABooleanIsRefused(t *testing.T) {
-	t.Parallel()
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Merging)
-	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
-
-	message := refused(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
-		"grantId": merger.grant(t), "summary": "READY", "verdict": "", "ready": "true", "commit": headSHA,
-	}, nil), http.StatusBadRequest, "")
-	for _, want := range []string{"invalid request body", "HandoffCompleteRequest.ready", "of type bool"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the refusal is %q, want it to say %q", message, want)
-		}
-	}
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("facts after the refused ready of a string = %#v, want none", got)
-	}
 }
 
 func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {

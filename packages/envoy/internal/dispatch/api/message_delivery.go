@@ -33,9 +33,8 @@ type createDeliveryInput struct {
 }
 
 func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input createDeliveryInput
@@ -44,6 +43,7 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !human {
+		var err error
 		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -110,7 +110,7 @@ func (s *server) commitMessageRetryIntent(
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
-	dedupeID, eventID, eventSeq, err := messageRetryProvenance(ctx, tx, message, attempt.Delivery)
+	eventID, eventSeq, err := loadMessageFirstEvent(ctx, tx, message.ID)
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
@@ -124,28 +124,12 @@ func (s *server) commitMessageRetryIntent(
 		reason:        reason,
 		delivery:      attempt.Delivery,
 		connectedOnly: pending.connectedOnly,
-		dedupeID:      dedupeID,
+		dedupeID:      model.MessageIdempotencyKey(message.ID, attempt.Delivery),
 	}, eventID, eventSeq, pending.claimedAt)
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
 	return attempt, committed, nil
-}
-
-func messageRetryProvenance(ctx context.Context, tx pgx.Tx, message model.Message, delivery string) (string, *int64, int64, error) {
-	if message.Author.Kind == "system" && message.Author.ID == "dispatch-task-workflow" {
-		var key string
-		var event *int64
-		var seq int64
-		err := tx.QueryRow(ctx, `select dedupe_id, event_id, coalesce(event_seq, 0)
-			from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1 and dedupe_id like $2 || '%'`,
-			message.ID, taskFixFindingIntentPrefix).Scan(&key, &event, &seq)
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return key, event, seq, err
-		}
-	}
-	event, seq, err := loadMessageFirstEvent(ctx, tx, message.ID)
-	return model.MessageIdempotencyKey(message.ID, delivery), event, seq, err
 }
 
 const acceptedAsUserTurn = "user_turn"
@@ -205,10 +189,6 @@ func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
 }
 
 func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token")
-		return
-	}
 	var input acceptDeliveryInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -683,10 +663,6 @@ func (s *server) planMessageReply(
 }
 
 func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token")
-		return
-	}
 	var input messageReplyInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)

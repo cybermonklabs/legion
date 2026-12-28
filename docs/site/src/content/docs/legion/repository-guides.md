@@ -100,7 +100,7 @@ A change to a guide governs pull requests after it merges into their base branch
 applies the same repository rules to each pull request it reviews. You don't need a separate CI
 reviewer to apply those rules to Legion's work.
 
-Read the [part every Legion role gets](https://github.com/cybermonklabs/legion/blob/main/packages/daemon/internal/prompts/roles/core/common.md), whose workflow says how a role finds and reads your guides.
+Read the [part every Legion role gets](https://github.com/cybermonklabs/legion/blob/main/packages/daemon/internal/prompts/roles/common.md), whose workflow says how a role finds and reads your guides.
 
 ## A file for each of Legion's roles
 
@@ -110,7 +110,8 @@ at `.legion/roles/<role>.md`: `architect.md`, `planner.md`,
 launches the role it gives it the file as the default branch's newest commit holds it, and puts it in
 the role's instructions after Legion's own role text. For that repository's work the file applies
 over Legion's text, except where it would change the role's task, its handoff or its `legion`
-commands. No setting names the file.
+commands. A direction in the file to use a merge queue applies only while the base branch has that
+queue. No setting names the file.
 
 - The architect, planner, implementer, tester, reviewer and merger read the file of their issue's
   repository, from the default branch that the issue records. They never read it from the issue's
@@ -144,10 +145,7 @@ mode: replace
 
 - `mode: overlay`, which a file with no front matter or no `mode` also gets, puts the file after
   Legion's role text, as above.
-- `mode: replace` puts the file in place of Legion's role text. Legion keeps only the part of its
-  text that tells the role how it works with Legion: its task, its handoff and its `legion`
-  commands, the role's `Working with Legion` section. The file follows that part, and it applies
-  except where it would change them.
+- `mode: replace` puts the repository file in place of the role's own text. Issue roles keep the pod and common parts, and architects also keep the operations part with the root goal-check instructions. The controller keeps the common part and its headless or terminal launch part. The file follows the parts Legion keeps. The daemon still sends each step's task instructions.
 - Any other `mode`, or front matter that no line of `---` closes, counts as a read that fails: the
   launch uses the copy the daemon last read, or fails when there is none. The model never sees the
   front matter.
@@ -169,9 +167,10 @@ it takes a changed role file only at its next fresh session.
 
 ## A file that defines a role of its own
 
-A file at `.legion/roles/<role>.md` such as `fuzzer.md` defines a role for a task in that repository.
-Its front matter gives the role's `type` and may give a `model` that the deployment lists.
-The text after the front matter is the role's prompt.
+A file at `.legion/roles/<role>.md` whose name is none of Legion's roles, such as `fuzzer.md`,
+defines a role that a step of an issue's plan in that repository may name. Its front matter names
+the role's `type`, one of Legion's five or another label that follows the role grammar.
+If it names a `model`, the deployment must list that model. The text after the front matter is the role's prompt.
 Such a file has no `mode`:
 
 ```markdown
@@ -183,6 +182,9 @@ model: <a model the deployment lists>
 Fuzz each parser the change touches for ten minutes, and fail with the inputs that break it.
 ```
 
-To assign the role, give the task `role="fuzzer"` in the issue's `plan.md`.
-Use `needs` for its inputs and, for a checking role, `attests` for the tasks whose work it judges.
-See [The plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) for a complete plan.
+When the issue's plan names the role without defining it in a `plan_role` block, `register_plan`
+reads the file and records its definition with that version of the plan. It reads all files for
+one registration at the same commit of the default branch. Later versions reuse a role the
+current plan got from a file rather than reading it again. A file may be at most 64 KiB.
+An invalid file refuses the plan, naming the file and what is wrong
+([Concepts](/legion/legion/concepts/#the-plan-of-an-issue)).

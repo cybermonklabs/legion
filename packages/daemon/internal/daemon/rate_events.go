@@ -28,11 +28,11 @@ import (
 
 var rateCallers = []string{
 	callerPullRequestReads, callerMergeStateReads, callerOutbox, callerReviewPermission,
-	callerDefaultBranch, callerRoleFile, callerWatchedRun, callerBootLinks, callerProjectVisibility,
+	callerDefaultBranch, callerRoleFile, callerBootLinks, callerProjectVisibility,
 	callerRepositoryRefresh, callerAppLogins, callerAppKeyProof, callerIntakePrepare, callerBootRename,
 	callerRateReading, callerPodUpdate,
 	api.HandoffPullRequestCaller, api.ReviewAssignCaller, api.ReviewSubmitCaller, api.AttestationCaller,
-	api.ControllerCredentialCaller, appauth.TokenIdentityCaller, appauth.TokenMintCaller,
+	api.ControllerCredentialCaller, api.CloseRootReadCaller, appauth.TokenIdentityCaller, appauth.TokenMintCaller,
 	leakguard.CheckCaller, supervise.LaunchCaller, runtime.CredentialRefreshCaller, runtime.OrphanSweepCaller,
 	githubrate.Other,
 }

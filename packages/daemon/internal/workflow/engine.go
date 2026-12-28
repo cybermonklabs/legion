@@ -78,7 +78,6 @@ type Engine struct {
 	bootSource, bootEvent string
 	bootTaken             atomic.Bool
 	unprovedStarts        atomic.Int64
-	taskSynchronize       bool
 	coreEvents            CoreEvents
 }
 
@@ -114,17 +113,11 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 	return e
 }
 
-func (e *Engine) UseTaskSynchronize() {
-	e.taskSynchronize = true
-}
-
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
 
 func (e *Engine) Now() time.Time { return e.now() }
 
 func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
-
-func (e *Engine) ProductionCheckRole() claim.Role { return e.cfg.ProductionCheckRole }
 
 func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.ExperimentSource }
 
@@ -198,7 +191,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.PullRequestMergeability:
 		return e.mergeability(ctx, tx, fact)
 	case intake.PullRequestReview:
-		return intake.Result{}, e.recordGitHubReview(ctx, tx, fact)
+		return e.review(ctx, tx, fact)
 	case intake.PullRequestMerged:
 		return e.merged(ctx, tx, fact)
 	case intake.PullRequestLinkReadDone:
@@ -271,6 +264,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.taskStopped(ctx, tx, fact)
 	case intake.TaskJoined:
 		return e.taskJoined(ctx, tx, fact)
+	case intake.PlanGiven:
+		return e.planGiven(ctx, tx, fact)
 	case intake.LingerExpired:
 		return e.lingerExpired(ctx, tx, fact)
 	case intake.DaemonBooted:
@@ -306,7 +301,10 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.OlderPluginTask:
 		return e.olderPluginTask(ctx, tx, fact)
 	case intake.ControllerTick:
-		return e.controllerTick(ctx, tx)
+		if err := e.keepStaleTodo(ctx, tx, fact.Observed); err != nil {
+			return intake.Result{}, err
+		}
+		return e.statusRepairTick(ctx, tx)
 	default:
 		return intake.Result{}, nil
 	}

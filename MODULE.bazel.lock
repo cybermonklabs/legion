@@ -212,7 +212,7 @@
   "moduleExtensions": {
     "//bazel/postgres:extensions.bzl%postgres": {
       "general": {
-        "bzlTransitiveDigest": "KWMBKlzzSv/HZodKsoxGsTVYNMADM1FnRrUF3YFwWD0=",
+        "bzlTransitiveDigest": "IG8tJzirA3KnCspx9dYTcxjD2GPn0Y0VViuhDCu9R2c=",
         "usagesDigest": "CpoC6sjywUv+9/Fjtw7uCmu39tDaiAk48ngcz/XJD9g=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
@@ -238,9 +238,35 @@
               "postgresql_url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/16.16.0/postgresql-16.16.0-aarch64-unknown-linux-gnu.tar.gz",
               "postgresql_sha256": "05f13472e1da9df11e801fc7b1ad92408ba02fb6af7f7cbaffd346934a5e5b0a",
               "postgresql_strip_prefix": "postgresql-16.16.0-aarch64-unknown-linux-gnu",
-              "pgvector_major": 16,
+              "major": 16,
               "pgvector_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-16-pgvector_0.8.7-2.pgdg24.04%2B1_arm64.deb",
-              "pgvector_sha256": "a5197b43696c8e4473c669761b5aea8227011d3b5d555e906192d54f088a46bb"
+              "pgvector_sha256": "a5197b43696c8e4473c669761b5aea8227011d3b5d555e906192d54f088a46bb",
+              "trusted": true
+            }
+          },
+          "postgresql17_aarch64": {
+            "repoRuleId": "@@//bazel/postgres:extensions.bzl%_postgresql",
+            "attributes": {
+              "postgresql_url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/17.12.0/postgresql-17.12.0-aarch64-unknown-linux-gnu.tar.gz",
+              "postgresql_sha256": "9b3ca376cbdecb297711f9b09bfe834ae0f7c231042de58b7cb4bb2c0a526301",
+              "postgresql_strip_prefix": "postgresql-17.12.0-aarch64-unknown-linux-gnu",
+              "major": 17,
+              "pgvector_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-17-pgvector_0.8.7-2.pgdg24.04%2B1_arm64.deb",
+              "pgvector_sha256": "1a5cb28aec1e81bffb0bd226c363a3aa7cc2ed29b937eab8d653fa90a8a89b83"
+            }
+          },
+          "postgresql17_textsearch_aarch64": {
+            "repoRuleId": "@@//bazel/postgres:extensions.bzl%_postgresql",
+            "attributes": {
+              "pg_textsearch_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pg-textsearch/postgresql-17-pg-textsearch_1.5.1-3.pgdg24.04%2B2_arm64.deb",
+              "pg_textsearch_sha256": "3e46cd7c76072cea4bc3acd85746ed45c6c719e86e6f42b6e4fe19a4a6308668",
+              "trusted": true,
+              "postgresql_url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/17.12.0/postgresql-17.12.0-aarch64-unknown-linux-gnu.tar.gz",
+              "postgresql_sha256": "9b3ca376cbdecb297711f9b09bfe834ae0f7c231042de58b7cb4bb2c0a526301",
+              "postgresql_strip_prefix": "postgresql-17.12.0-aarch64-unknown-linux-gnu",
+              "major": 17,
+              "pgvector_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-17-pgvector_0.8.7-2.pgdg24.04%2B1_arm64.deb",
+              "pgvector_sha256": "1a5cb28aec1e81bffb0bd226c363a3aa7cc2ed29b937eab8d653fa90a8a89b83"
             }
           },
           "pgbouncer_aarch64": {
@@ -277,9 +303,35 @@
               "postgresql_url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/16.16.0/postgresql-16.16.0-x86_64-unknown-linux-gnu.tar.gz",
               "postgresql_sha256": "f668fbc685cdcb71d6a82f57035bed7d97b059e2d8a1d3adf317ec36c5e861d2",
               "postgresql_strip_prefix": "postgresql-16.16.0-x86_64-unknown-linux-gnu",
-              "pgvector_major": 16,
+              "major": 16,
               "pgvector_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-16-pgvector_0.8.7-2.pgdg24.04%2B1_amd64.deb",
-              "pgvector_sha256": "8db618ce0d3505fbe81edcbcb6518be0e113bb9ce4f569f934b0101bcba4bfc2"
+              "pgvector_sha256": "8db618ce0d3505fbe81edcbcb6518be0e113bb9ce4f569f934b0101bcba4bfc2",
+              "trusted": true
+            }
+          },
+          "postgresql17_x86_64": {
+            "repoRuleId": "@@//bazel/postgres:extensions.bzl%_postgresql",
+            "attributes": {
+              "postgresql_url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/17.12.0/postgresql-17.12.0-x86_64-unknown-linux-gnu.tar.gz",
+              "postgresql_sha256": "af316b6e42266ec0a153bdc9194e0b1b5f12c9ce4f0b13d9a96dfca77d9aaecc",
+              "postgresql_strip_prefix": "postgresql-17.12.0-x86_64-unknown-linux-gnu",
+              "major": 17,
+              "pgvector_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-17-pgvector_0.8.7-2.pgdg24.04%2B1_amd64.deb",
+              "pgvector_sha256": "990115df72e50ea8805d6279fbd5c8e530d944cd1eb8d2b190907ea8eec0b04c"
+            }
+          },
+          "postgresql17_textsearch_x86_64": {
+            "repoRuleId": "@@//bazel/postgres:extensions.bzl%_postgresql",
+            "attributes": {
+              "pg_textsearch_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pg-textsearch/postgresql-17-pg-textsearch_1.5.1-3.pgdg24.04%2B2_amd64.deb",
+              "pg_textsearch_sha256": "6f24dd365e5169d971e8a25931b5cc176c1ca91531871fa8590a53fbc4d40a7d",
+              "trusted": true,
+              "postgresql_url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/17.12.0/postgresql-17.12.0-x86_64-unknown-linux-gnu.tar.gz",
+              "postgresql_sha256": "af316b6e42266ec0a153bdc9194e0b1b5f12c9ce4f0b13d9a96dfca77d9aaecc",
+              "postgresql_strip_prefix": "postgresql-17.12.0-x86_64-unknown-linux-gnu",
+              "major": 17,
+              "pgvector_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-17-pgvector_0.8.7-2.pgdg24.04%2B1_amd64.deb",
+              "pgvector_sha256": "990115df72e50ea8805d6279fbd5c8e530d944cd1eb8d2b190907ea8eec0b04c"
             }
           },
           "pgbouncer_x86_64": {

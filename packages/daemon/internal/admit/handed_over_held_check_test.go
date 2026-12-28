@@ -82,7 +82,6 @@ func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", "close-read", read, engine, admission); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the read of %s's checks = %+v, %v", child, result.Refusal, err)
 	}
-	applyDispatchClose(t, pool, admission, engine, child)
 	done = issue(t, pool, child)
 	check := readCheck()
 	if check == nil || !check.Open() || check.Number != 42 || check.MergeSHA != "merge-42" {

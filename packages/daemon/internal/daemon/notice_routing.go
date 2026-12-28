@@ -307,8 +307,7 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 		}
 		return notice.Claim, nil
 	}
-	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice ||
-		notice.Kind == record.RefreshHeldNotice {
+	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
@@ -355,6 +354,10 @@ func (r *outbox) heldClaim(ctx context.Context, tx pgx.Tx, token claim.Token) (s
 
 func (r *outbox) claimState(token claim.Token) supervise.ClaimState {
 	return r.supervisedClaim(token).State
+}
+
+func (r *outbox) commentReviews() bool {
+	return r.supervisor != nil && r.supervisor.deps.CommentReviews
 }
 
 func (r *outbox) architectsComing(ctx context.Context, tx pgx.Tx, project string, tree map[string]record.Issue) (map[claim.Token]bool, error) {

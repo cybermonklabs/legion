@@ -12,9 +12,8 @@ import (
 )
 
 type Send struct {
-	Delivery   string
-	ID         string
-	TaskLaunch *claim.TaskLaunch
+	Delivery string
+	ID       string
 }
 
 const SendSeparator = "."
@@ -66,11 +65,6 @@ type Conn interface {
 	AgentSecretsToken(ctx context.Context) (string, error)
 	ModelTotals(ctx context.Context) (LaunchTotals, error)
 	Sequence() uint64
-}
-
-type TaskScopeConn interface {
-	TaskScopePeer() (pid int, generation uint64, err error)
-	TaskScopeEnded(context.Context) bool
 }
 
 type Conns interface {

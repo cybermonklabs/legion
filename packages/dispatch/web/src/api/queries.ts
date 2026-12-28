@@ -130,7 +130,10 @@ export const issueQuery = (key: string | undefined, full = false) =>
     queryKey: full ? ["issue", key, "full"] : ["issue", key],
     queryFn: (): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
-      return api.getIssue(key, full ? undefined : { artifacts: "documents", versions: "latest" });
+      return api.getIssue(key, {
+        ...(full ? {} : { artifacts: "documents", versions: "latest" }),
+        referenced_by_count: "none",
+      });
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
@@ -187,14 +190,6 @@ export const issueStepsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "steps"],
     queryFn: () => api.listSteps(key),
-  });
-
-export const issueVerifiedCloseQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["issue", key, "verified-close"],
-    queryFn: ({ signal }) => api.getVerifiedClose(key, signal),
-    // A refused close can record a newer answer without moving the issue revision.
-    staleTime: 0,
   });
 
 export const issueCommentsKey = (key: string) => ["comments", key] as const;

@@ -61,9 +61,6 @@ type Store interface {
 
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 
-	MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error)
-	ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]string, error)
-
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 
 	MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root string, at time.Time) error
@@ -153,8 +150,6 @@ type Store interface {
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 
 	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
-	MergeRunPullRequestRowOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
-	MergeRunPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 
 	TaskPullRequestRowsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
@@ -224,16 +219,9 @@ type Store interface {
 		openedAt, boundAt time.Time, agent claim.Token, entry int64) error
 	EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64,
 		endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
+	DropRetroQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 
 	RunRetro(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*RunRetro, error)
-	OpenTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey, tree string, startedAt, openedAt, boundAt time.Time, agent claim.Token, entry int64) error
-	EndTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey, endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
-	DropTaskRetroQueued(ctx context.Context, tx pgx.Tx, key TaskRetroKey) error
-	RetroOfTask(ctx context.Context, tx pgx.Tx, key TaskRetroKey) (*RunRetro, error)
-	RetroOfAgent(ctx context.Context, tx pgx.Tx, issue string, generation uint64, agent claim.Token) (*RunRetro, error)
-	RetrosOfRun(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunRetro, error)
-	OpenRetrosOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]RunRetro, error)
-
 	NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
 	NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
 
@@ -360,8 +348,8 @@ type Store interface {
 	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)
 
 	OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
-	CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error)
-	ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error
+	LiveUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string) ([]UnmergedHead, error)
+	ProveUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, heads []string, at time.Time) error
 
 	OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error)
 
@@ -372,10 +360,9 @@ type Store interface {
 	ClearWaitShown(ctx context.Context, tx pgx.Tx, issue string, shown StoredWait) error
 
 	WithdrawDefect(ctx context.Context, tx pgx.Tx, issue string, id int64, reason string, at time.Time) (bool, error)
-	RetractCheckResultDefect(ctx context.Context, tx pgx.Tx, issue, check, result, head string, at time.Time) error
 
 	CarryDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, ids []int64) error
-	CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64) ([]Defect, error)
+	CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64, pending []string) ([]Defect, error)
 	MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
 
 	CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) ([]int64, []Defect, error)
@@ -387,16 +374,20 @@ type Store interface {
 	Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, error)
 	PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token claim.Token, wait RunWait) error
 	EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, cause, by string, at time.Time) (bool, error)
+	MarkDeclaredWaitRelease(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error
+	DeclaredWaitReleases(ctx context.Context, tx pgx.Tx, issues []string) (map[string]struct{}, error)
 	RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (Run, bool, error)
 
 	RunOfClaimWait(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, id string) (Run, bool, error)
 	WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error)
-	WaitEndCauses(ctx context.Context, tx pgx.Tx, project string, runs []Run) (map[StepRef]string, error)
+	WaitEndCauses(ctx context.Context, tx pgx.Tx, project string, runs []Run) (map[StepRef]string, map[string]*Issue, error)
 	RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error)
 
 	LatestRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (Run, bool, error)
 
 	EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
+
+	EntryRaisedAt(ctx context.Context, tx pgx.Tx, run Run) (time.Time, error)
 
 	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time) error
 
@@ -673,7 +664,6 @@ type Store interface {
 	ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error)
 
 	OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error)
-	PullRequestBranchReadPending(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
 
 	OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error)
 
@@ -694,7 +684,7 @@ type Store interface {
 
 	FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
 
-	KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish) (FirstPublish, error)
+	KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, withholding *Withholding) (FirstPublish, error)
 
 	StateRowsAfter(ctx context.Context, tx pgx.Tx, head OutboxRow) ([]OutboxRow, error)
 
@@ -707,6 +697,7 @@ type Store interface {
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 
+	NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
 	HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
 	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)
 	RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error)
@@ -722,6 +713,17 @@ type Store interface {
 
 	DeleteHandoverAt(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64) error
 
+	PutStatusWriteAttempt(ctx context.Context, tx pgx.Tx, id StatusWriteID, leaseToken string) (bool, error)
+	StatusWriteOfRow(ctx context.Context, tx pgx.Tx, row int64) (*StatusWriteID, error)
+	StatusWriteByID(ctx context.Context, tx pgx.Tx, writeID string) (*StatusWriteID, error)
+
+	MatchStatusWrite(ctx context.Context, tx pgx.Tx, writeID string, seq int64) error
+
+	BumpStatusWriteKey(ctx context.Context, tx pgx.Tx, row int64, leaseToken string) (bool, error)
+
+	OpenStatusWrites(ctx context.Context, tx pgx.Tx, issue string, seq int64) (bool, error)
+
+	SweepStatusWrites(ctx context.Context, tx pgx.Tx, project string) (int64, error)
 	ReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) (*ReleaseRetry, error)
 	PutReleaseRetry(ctx context.Context, tx pgx.Tx, retry ReleaseRetry) error
 	DeleteReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) error
@@ -735,6 +737,8 @@ type Store interface {
 	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error)
 
 	DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error
+
+	DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error
 
 	DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error)
 

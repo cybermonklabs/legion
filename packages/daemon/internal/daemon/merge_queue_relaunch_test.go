@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,7 +52,7 @@ func freshSessionTold(t *testing.T, runner *outbox, publisher *holderPublisher, 
 	_, delivered := publisher.snapshot()
 	told := 0
 	for _, published := range delivered {
-		if published.message == want && published.holder == fresh {
+		if strings.HasPrefix(published.message, want+"\n\n") && published.holder == fresh {
 			told++
 		}
 	}
@@ -63,7 +64,6 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 	publisher := &holderPublisher{}
 	runner, sup, pool, _ := pullRequestDeliveryRunnerAt(t, publisher, phase.Merging, workflow.PhaseStatus(phase.Merging))
 	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
-	seedEntryRun(t, pool, "LEGION-208", claim.RoleMerger, record.RunEntry{Entry: 1}, time.Time{})
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1, State: supervise.StateFailed,
 		Failure: "deaths with work outstanding ran out", Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"})
@@ -76,7 +76,8 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 	retriedIntoAFreshSession(t, runner, machine)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", removal, time.Now().Add(-time.Minute)))
 	drainAt(t, runner, 0, "the removal's attempt while launch 2 comes up")
-	if told := freshSessionTold(t, runner, publisher, machine, "ses-fresh-merger", removal.Message("LEGION-208", "acme/widgets")); told != 1 {
+	want := removal.Message("LEGION-208", "acme/widgets")
+	if told := freshSessionTold(t, runner, publisher, machine, "ses-fresh-merger", want); told != 1 {
 		_, delivered := publisher.snapshot()
 		t.Errorf("the fresh session of the merger's launch 2 was told the removal %d times (every delivery: %+v), want once", told, delivered)
 	}

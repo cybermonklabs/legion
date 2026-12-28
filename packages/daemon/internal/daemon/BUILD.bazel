@@ -38,18 +38,15 @@ go_library(
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/daemon",
-        "//packages/daemon/internal/core/taskgraph",
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
-        "//packages/daemon/internal/engine",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/fleetalert",
         "//packages/daemon/internal/ghbranch",
-        "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/intake",
@@ -76,7 +73,6 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/rolefile",
-        "//packages/daemon/internal/runreport",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
@@ -102,7 +98,6 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
-        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/githubrateevents",
@@ -161,8 +156,10 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     "//packages/contracts:fixtures/capability-redaction.json",  # keep
     "//packages/daemon/internal/api:state_golden_test.go",  # keep
+    "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
+    "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
     "//packages/daemon/internal/notify:testdata/publish/200-holder.json",  # keep
@@ -222,13 +219,11 @@ go_test(
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/daemon",
-        "//packages/daemon/internal/core/taskgraph",
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
-        "//packages/daemon/internal/engine",
         "//packages/daemon/internal/envlisting",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/experiment",
@@ -269,7 +264,6 @@ go_test(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/reviewround",
-        "//packages/daemon/internal/runreport",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
         "//packages/daemon/internal/runtime/sandbox",
@@ -321,7 +315,6 @@ go_test(
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/contractshape",
-        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/hosttool",
@@ -400,16 +393,15 @@ go_tagged_inner(
         "//packages/daemon:__pkg__",
         "//scripts:__pkg__",
     ],
+    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},
 )
 
 # keep
-go_tagged_inner(
-    name = "owner_client_binary",
-    of = "daemon_test",
-    data = [],
-    tag = "e2e",
-    visibility = ["//scripts:__pkg__"],
-    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},
+alias(
+    name = "rig_executable",
+    testonly = True,
+    actual = ":rig_binary",
+    visibility = ["//packages/daemon:__pkg__"],
 )
 
 daemon_test_parts(_DAEMON_TEST_ENV)
@@ -447,4 +439,15 @@ exports_files(
         "outbox.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "reads_pi_legion",
+    srcs = [
+        "rig_daemon_live_test.go",
+        "rig_daemon_test.go",
+        "rig_launch_test.go",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
 )

@@ -26,12 +26,11 @@ type TmuxLocator struct {
 }
 
 type SandboxLocator struct {
-	Namespace      string `json:"namespace"`
-	Name           string `json:"name"`
-	PodUID         string `json:"podUid"`
-	Container      string `json:"container"`
-	Generation     uint64 `json:"generation"`
-	TaskRepository string `json:"taskRepository,omitempty"`
+	Namespace  string `json:"namespace"`
+	Name       string `json:"name"`
+	PodUID     string `json:"podUid"`
+	Container  string `json:"container"`
+	Generation uint64 `json:"generation"`
 }
 
 const (

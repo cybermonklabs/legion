@@ -17,12 +17,15 @@ import (
 const MergerCompletionBound = time.Hour
 
 type ChangePlace struct {
-	Tree                 string
-	Parent               *string
-	WaitsSince           *time.Time
-	Request              *Request
-	Carry                *VersionCarry
-	RetainedClosedChecks bool
+	Tree       string
+	Parent     *string
+	WaitsSince *time.Time
+	Request    *Request
+	Carry      *VersionCarry
+	// Pending names the heads a counted read found an open pull request of the issue still holds.
+	// StartNextChange does not carry their live reasons unless its reasons name them. Only the
+	// change the engine starts on a read sets it; a requested change carries every live reason.
+	Pending []string
 }
 
 func ChangeInPlace(issue record.Issue) ChangePlace {
@@ -66,8 +69,11 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	for _, reason := range reasons {
 		ids = append(ids, reason.ID)
 	}
-	carried, err := e.store.CarryNextChangeDefects(ctx, tx, issue.Key, next, ids)
+	carried, err := e.store.CarryNextChangeDefects(ctx, tx, issue.Key, next, ids, place.Pending)
 	if err != nil {
+		return nil, err
+	}
+	if err := e.nextChangeStatus(ctx, tx, issue); err != nil {
 		return nil, err
 	}
 	start, err := e.branchStartOf(ctx, tx, issue)
@@ -78,9 +84,6 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	started.NextChangeStart = start
 	started.Generation, started.NextChange = next, next
 	started.NextChanges++
-	if place.RetainedClosedChecks {
-		started.ReadmittedGeneration, started.ReadmittedSeq = next, issue.LastDispatchSeq
-	}
 	started.SetChildrenWait(nil)
 	started.OwnState, started.Awaiting = record.IssueAdmitted, nil
 	started.Status = "todo"
@@ -136,11 +139,9 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	e.logOnCommit(ctx, "workflow: the next change of an issue starts", "issue", started.Key, "tree", started.Tree,
 		"generation", next, "changes", started.NextChanges, "reason_count", len(carried))
-	if !place.RetainedClosedChecks {
-		if err := e.notice(ctx, tx, started.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect,
-			Reason: nextChangeReason(started, carried)}); err != nil {
-			return nil, err
-		}
+	if err := e.notice(ctx, tx, started.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect,
+		Reason: nextChangeReason(started, carried)}); err != nil {
+		return nil, err
 	}
 	if err := e.carryVersion(ctx, tx, started.Key, carry, &started); err != nil {
 		return nil, err
@@ -165,6 +166,13 @@ func (e *Engine) followKeptMerge(ctx context.Context, tx pgx.Tx, key string) err
 	}
 	issue.NextChangeFollows, issue.NextChangeFollowsRepo = issue.Merge.Number, issue.Merge.Repo
 	return e.WriteIssue(ctx, tx, *issue)
+}
+
+func (e *Engine) nextChangeStatus(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if issue.Status == "todo" {
+		return nil
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.NextChangeStatusWrite("todo", issue.Status))
 }
 
 func nextChangeReason(issue record.Issue, reasons []record.Defect) string {
@@ -205,9 +213,19 @@ func changeReasons(issue record.Issue, view closeView) []record.Defect {
 		if defect.Kind == record.DefectKindCheck && !failedInRead(view, defect.Check) {
 			continue
 		}
+		// The counterpart for a head: a counted read that no longer reports the head as unmerged has
+		// answered the reason, so the next change does not take it. An unread or failed read reports
+		// no heads at all and leaves every one of them standing.
+		if defect.Kind == record.DefectKindUnmergedHead && !view.wait.Unread && !unmergedInRead(view, defect.Head) {
+			continue
+		}
 		reasons = append(reasons, defect)
 	}
 	return reasons
+}
+
+func unmergedInRead(view closeView, head string) bool {
+	return slices.ContainsFunc(view.wait.Unmerged, func(unmerged record.UnmergedHead) bool { return unmerged.Head == head })
 }
 
 func failedInRead(view closeView, check string) bool {
@@ -343,11 +361,11 @@ func (e *Engine) changeDue(issue record.Issue, view closeView) (time.Time, bool)
 }
 
 func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	pulls, err := e.store.MergeRunPullRequestRows(ctx, tx, issue.Key)
-	if err != nil {
-		return false, err
+	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+	if err != nil || pr == nil {
+		return true, err
 	}
-	return !slices.ContainsFunc(pulls, func(pr record.PullRequest) bool { return !e.followedMerge(issue, &pr) }), nil
+	return e.followedMerge(issue, pr), nil
 }
 
 func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {
@@ -524,7 +542,7 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 	if err != nil {
 		return nil, err
 	}
-	issue.MergerCompletionOwed = issue.MergerCompletionOwed || entry.Entry.Task != "" && !merger.Completed()
+	issue.MergerCompletionOwed = entry.Entry.Task != "" && !merger.Completed()
 	s.issue = issue
 	return ended, nil
 }
@@ -570,7 +588,13 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return false, err
 	}
-	started, err := e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
+	place := ChangeInPlace(*issue)
+	// A head an open pull request of the issue still holds is not this change's work, though the
+	// change opens for another reason.
+	for _, pending := range view.wait.InFlight {
+		place.Pending = append(place.Pending, pending.Head)
+	}
+	started, err := e.StartNextChange(ctx, tx, *issue, reasons, place)
 	return started != nil, err
 }
 

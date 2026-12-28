@@ -44,8 +44,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 
 	spec := intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
-		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
-		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
+		AckWait:  cfg.WorkerRPCTimeout,
 		NakDelay: time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow}, KeptSweepTicks: w.keptSweepTicks,
 		ReviewPermission:  w.reviewerCanWrite,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
@@ -72,9 +71,6 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		spec.ReadDispatchEvent = w.dispatch.IssueEvent
 		spec.ReadDispatchProjectEvent = w.dispatch.ProjectEvent
 	}
-	if w.taskIssues != nil {
-		w.taskIssues.configureIntake(&spec)
-	}
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {
 		conn.Close()
@@ -86,14 +82,6 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		conn.Close()
 		w.conn.Store(nil)
 		return err
-	}
-	if w.taskIssues != nil {
-		if err := w.consumers.StartDispatch(w.life, w.consumerHandlers()...); err != nil {
-			w.consumers.Close()
-			conn.Close()
-			w.conn.Store(nil)
-			return fmt.Errorf("start the Dispatch task receiver: %w", err)
-		}
 	}
 	if servesNone {
 		w.log.Info("workflow: no live record of the project names a repository, so the daemon serves no repository until an issue names one",
@@ -167,17 +155,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		defer w.endLife()
 	}
 	group, running := errgroup.WithContext(ctx)
-	if w.taskIssues != nil {
-		close(w.taskReady)
-		group.Go(func() error {
-			w.consumers.WatchTaskDispatchConnection(running)
-			return nil
-		})
-		group.Go(func() error {
-			w.taskIssues.runRoster(pg.Worker(running, pg.ClassSupervise))
-			return nil
-		})
-	}
 
 	group.Go(func() error {
 		if err := w.consumers.Run(pg.Worker(running, pg.ClassSupervise), w.consumerHandlers()...); err != nil {

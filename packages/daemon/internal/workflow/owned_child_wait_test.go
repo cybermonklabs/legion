@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -271,10 +272,11 @@ func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing
 		a             planTask
 		before, after phase.Phase
 		status        string
+		writes        []string
 	}{
-		{name: "no other task runs", before: phase.AwaitingChildren, after: phase.Reviewing, status: "in_progress",
+		{name: "no other task runs", before: phase.AwaitingChildren, after: phase.Reviewing, status: "in_progress", writes: []string{PhaseStatus(phase.Reviewing)},
 			a: planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskWaiting}},
-		{name: "a runs at its tester's step", before: phase.Testing, after: phase.Testing, status: "testing",
+		{name: "a runs at its tester's step", before: phase.Testing, after: phase.Testing, status: "testing", writes: []string{},
 			a: planTask{id: "a", steps: []string{"implementer:a", "tester"}, agents: []claim.Agent{"impl-a", "tester-a"}, state: record.TaskRunning, place: stepPlace(2)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -292,8 +294,9 @@ func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing
 
 			returnsFromChildren(t, pool, engine, root.Key)
 
-			if writes := queuedStatuses(t, pool)[len(before):]; len(writes) != 0 {
-				t.Fatalf("the status writes the return queued for %s = %q, want none: the daemon writes no display stage", root.Key, writes)
+			if writes := queuedStatuses(t, pool)[len(before):]; !slices.Equal(writes, tc.writes) {
+				t.Fatalf("the status writes the return queued for %s = %q, want %q: the status of %s, where its tasks put it, once and alone",
+					root.Key, writes, tc.writes, tc.after)
 			}
 			back := issueOf(t, pool, engine, root.Key)
 			if back.Phase != tc.after || back.ChildrenWait != nil {
@@ -431,8 +434,8 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 		if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Reviewing || back.Status != PhaseStatus(phase.Reviewing) || back.ChildrenWait != nil {
 			t.Fatalf("%s after the return stands in %s showing %s holding %+v, want reviewing showing needs_review holding nothing", root.Key, back.Phase, back.Status, back.ChildrenWait)
 		}
-		if got := queuedStatuses(t, pool)[statuses:]; len(got) != 0 {
-			t.Fatalf("the return queued the status writes %q, want none: the daemon writes no display stage", got)
+		if got := queuedStatuses(t, pool)[statuses:]; !slices.Equal(got, []string{PhaseStatus(phase.Reviewing)}) {
+			t.Fatalf("the return queued the status writes %q, want needs_review once: only b's reviewer runs", got)
 		}
 	})
 }

@@ -16,15 +16,8 @@ import (
 func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
-	markdown := r.planText(tasksPlan{order: []string{"x", "y"}, needs: map[string][]string{"y": {"x"}},
-		steps: map[string]string{"x": "implementer:k", "y": "implementer:k"}})
-	ref := "dispatch://" + r.key + "/artifact/plan-md#b-"
-	markdown += ":::plan_task{#e needs=\"" + ref + "x " + ref + "y\" merges=\"false\" steps=\"implementer:e-prep reviewer\"}\n" +
-		"Prepare the branch from its inputs and open its pull request without changing the tree. Review the resulting changes.\n:::\n"
-	artifact := r.document("plan.md", markdown)
-	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-		t.Fatalf("register_plan of %s's keyed plan = %d %s, want 200", r.key, status, body)
-	}
+	r.giveTasksPlan(tasksPlan{order: []string{"x", "y", "e"}, needs: map[string][]string{"x": nil, "y": {"x"}, "e": {"x", "y"}},
+		steps: map[string]string{"x": "implementer:k", "y": "implementer:k", "e": "implementer reviewer"}})
 	r.openGate(phase.Implementing)
 	starts := r.takeStarts("x")
 	agent := starts["x"].agent
@@ -44,9 +37,10 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 		t.Fatalf("after completing x, k's agent was given %q, want the step of y", prompt.Message)
 	}
 	var held api.OperatorClaim
+	stored := r.d.stored(agent.token)
 	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
 		held = r.d.claim(agent.token)
-		return (held.State == string(supervise.StateIdle) || held.State == string(supervise.StateReady)) &&
+		return (claimHeldIn(held, supervise.StateIdle, stored) || claimHeldIn(held, supervise.StateReady, stored)) &&
 			held.Pending != nil && held.Pending.ID == prompt.DeliveryID && held.Pending.ConfirmedAt == nil
 	}) {
 		view, _ := json.Marshal(held)

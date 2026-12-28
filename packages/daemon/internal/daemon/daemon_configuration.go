@@ -53,6 +53,7 @@ type overrides struct {
 	stopBudget              time.Duration
 	controllerFirstWake     time.Duration
 	controllerTicks         <-chan time.Time
+	keeperTicks             <-chan time.Time
 	keptSweepTicks          <-chan time.Time
 	idleTick                time.Duration
 	mergeStateRetry         time.Duration
@@ -90,6 +91,7 @@ type overrides struct {
 	paneLegion              string
 	paneUser                *paneUserHost
 	streamListen            func(network, address string) (net.Listener, error)
+	quotaListen             func(network, address string) (net.Listener, error)
 	fleetAlerts             func(*fleetalert.Writer)
 	beforeServingLatched    func(ctx context.Context)
 	pluginRelaunchable      *bool
@@ -98,6 +100,7 @@ type overrides struct {
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
+	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	statusWriteRead         func(ctx context.Context, route, issue string)
 	dropConsumedEvent       func(intake.Fact) bool
@@ -144,14 +147,11 @@ type plan struct {
 	waitTaskCurrent         func(context.Context, supervise.Claim, string) (bool, error)
 	lookHolds               func(ctx context.Context, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
 	retroWakeHolds          func(ctx context.Context, issue string) (bool, error)
-	retroAfterCloseHolds    func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	retroAfterCloseHolds    func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
 	rootHears               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
 	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	reportTaskText          func(context.Context, supervise.Claim, supervise.Delivery) string
-	retireBoundReports      func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)
-	readReportRetryStart    func(context.Context, supervise.Claim) (supervise.StartWork, error)
 	workingCopy             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable            func(ctx context.Context, c supervise.Claim) (bool, error)
 	phaseRole               func(ctx context.Context, issue string) (claim.Role, error)
@@ -202,6 +202,7 @@ type plan struct {
 	podLoadSettle           time.Duration
 	releaseTiming           projectReleaseTiming
 	controllerRetry         time.Duration
+	keeperTicks             <-chan time.Time
 	claimIndexRetry         func(attempt int) time.Duration
 	stopBudget              time.Duration
 	secretsEnroller         supervise.Enroller
@@ -212,6 +213,7 @@ type plan struct {
 	secretsLogin            *cipher.Client
 	beforeServingLatched    func(ctx context.Context)
 	checkLaunch             func(context.Context, supervise.Claim) error
+	codexIssues             *codexIssuePolicy
 	release                 *projectRelease
 	enqueue                 func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	holdOutbox              func(record.OutboxRow) bool
@@ -219,6 +221,7 @@ type plan struct {
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
 	statusWriteRead         func(ctx context.Context, route, issue string)
+	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
@@ -306,7 +309,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
+		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		bootCall: o.bootCall, bootClaimClock: o.bootClaimClock, bootCallBegan: o.bootCallBegan,
 		releaseTiming:   o.releaseTiming,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin,
@@ -315,7 +318,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		release:    &projectRelease{},
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
-		beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
+		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
 		totalsClock: totalsClock, beforeKeepFinal: o.beforeKeepFinal, paneModes: paneModes,

@@ -559,6 +559,7 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 		if !testwait.Holds(time.Until(end), testwait.Poll, free) {
 			t.Errorf("the read of %s was held to the test binary's deadline with %d reads in flight", repo, inFlight.Load())
 		}
+		testwait.Holds(50*time.Millisecond, testwait.Poll, func() bool { return inFlight.Load() > repositoryReads })
 		inFlight.Add(-1)
 		return false
 	})
@@ -581,8 +582,6 @@ func liveBootDispatch(t *testing.T, project string, listed []map[string]any) str
 		switch {
 		case servedBootCall(t, w, r, project):
 			return
-		case outsideTaskRosterRequest(r, project):
-			body = map[string]any{"grants": []dispatch.OutsideTaskGrant{}}
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			body = listed
 		default:

@@ -7,7 +7,7 @@ import type {
   BlockSchemaElement,
   BlockTypeSchema,
 } from "@legion/contracts";
-import { blockPointersProblem, PARENT_ATTRIBUTE } from "@legion/contracts/dispatch-block-ref";
+import { PARENT_ATTRIBUTE } from "@legion/contracts/dispatch-block-ref";
 import {
   type DOMOutputSpec,
   DOMParser,
@@ -83,16 +83,10 @@ function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | u
   }
   for (const [attributeName, attribute] of Object.entries(type?.attributes ?? {})) {
     const value: unknown = node.attrs[attributeName];
-    const stagedIssueNeed =
-      name === "plan_task" &&
-      attributeName === "needs" &&
-      schema.version < (attribute.issue_tree_creatable_since ?? 0) &&
-      Array.isArray(value) &&
-      blockPointersProblem(value) !== undefined;
     if (
       value !== undefined &&
       value !== null &&
-      (stagedIssueNeed || !creatableValue(schema.version, attribute, value))
+      !creatableValue(schema.version, attribute, value)
     ) {
       return `this editor cannot write ${JSON.stringify(value)} into typed block ${JSON.stringify(name)} attribute ${JSON.stringify(attributeName)} yet`;
     }
@@ -223,8 +217,7 @@ function parseAttribute(
   name: string,
   attribute: BlockAttributeSchema,
   value: string,
-  written = false,
-  attrs?: Readonly<Record<string, string>>
+  written = false
 ): string | boolean | number | string[] {
   switch (attribute.kind) {
     case "string":
@@ -269,15 +262,7 @@ function parseAttribute(
       return values;
     }
     case "block[]":
-      return parseBlockPointers(
-        {
-          type: typeName,
-          attribute: name,
-          attrs,
-          issueTreeCreatableSince: attribute.issue_tree_creatable_since,
-        },
-        value
-      );
+      return parseBlockPointers(typeName, name, value);
   }
 }
 
@@ -320,8 +305,7 @@ function directiveAttrs(
             name,
             attribute,
             value,
-            written && creatable(version, attribute),
-            !written || (attribute.issue_tree_creatable_since ?? 0) <= version ? attrs : undefined
+            written && creatable(version, attribute)
           );
   }
   for (const name of Object.keys(attrs ?? {})) {
@@ -386,25 +370,13 @@ function parsedDomAttrs(
   version: number,
   documentRef: string | undefined
 ): Record<string, unknown> | false {
-  const rawAttributes: Record<string, string> = Object.create(null);
+  const attributes: Record<string, unknown> = {};
   for (const [name, definition] of Object.entries(type.attributes)) {
     if (definition.server) continue;
     const value = dom.getAttribute(domAttributeName(name));
-    if (value !== null) rawAttributes[name] = value;
-  }
-  const attributes: Record<string, unknown> = {};
-  for (const [name, definition] of Object.entries(type.attributes)) {
-    const value = rawAttributes[name];
-    if (value === undefined) continue;
+    if (value === null) continue;
     try {
-      attributes[name] = parseAttribute(
-        type.name,
-        name,
-        definition,
-        value,
-        true,
-        (definition.issue_tree_creatable_since ?? 0) <= version ? rawAttributes : undefined
-      );
+      attributes[name] = parseAttribute(type.name, name, definition, value, true);
     } catch {
       return false;
     }

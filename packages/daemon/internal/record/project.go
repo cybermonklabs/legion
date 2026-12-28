@@ -64,7 +64,8 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"A restart is backlog, then rerun_child. " +
 	"Say why in a dispatch comment. " +
 	"Write no status on a child that is already done, because a move out of done ends an open production check. " +
-	"After each move, read the child back (dispatch read --issue <KEY>)."
+	"After each move, read the child back (dispatch read --issue <KEY>). " +
+	"When the daemon set the move back, write it again."
 
 const StatusNotTakenYet = "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it."
 
@@ -147,20 +148,65 @@ func CopyAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string
 	return "", false, nil
 }
 
-func SeedAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, error) {
+func SeedAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string, reasserted map[string]bool) (string, error) {
 	shown, held, err := CopyAcceptance(ctx, store, tx, ancestor)
 	if err != nil {
 		return "", err
 	}
-	if shown != "" {
+	if shown != "" && !reasserted[shown] {
 		return shownAccepted(ancestor, shown), nil
 	}
 	recorded, err := recordByKey(ctx, store, tx, ancestor)
 	if err != nil {
 		return "", err
 	}
-	dispatchStatus := !held && recorded != nil
+	dispatchStatus := !held && recorded != nil && !reasserted[recorded.DispatchStatus]
 	return recordAcceptance(ancestor, recorded, dispatchStatus), nil
+}
+
+func ReassertedStatuses(ctx context.Context, store Store, tx pgx.Tx, key string) (map[string]bool, error) {
+	over := map[string]bool{}
+	if err := eachSetBack(ctx, store, tx, key, func(_ int64, write StatusWrite) {
+		if write.ObservedStatus != "" {
+			over[write.ObservedStatus] = true
+		}
+	}); err != nil {
+		return nil, err
+	}
+	return over, nil
+}
+
+func SupersededSetBacks(ctx context.Context, store Store, tx pgx.Tx, key string, seq int64) ([]int64, error) {
+	var superseded []int64
+	if err := eachSetBack(ctx, store, tx, key, func(id int64, write StatusWrite) {
+		if write.ObservedSeq > 0 && write.ObservedSeq < seq {
+			superseded = append(superseded, id)
+		}
+	}); err != nil {
+		return nil, err
+	}
+	return superseded, nil
+}
+
+func eachSetBack(ctx context.Context, store Store, tx pgx.Tx, key string, each func(id int64, write StatusWrite)) error {
+	project := claim.ProjectOfKey(key)
+	rows, err := store.PendingStatusWrites(ctx, tx, project)
+	if err != nil {
+		return fmt.Errorf("read the pending status writes of %s: %w", project, err)
+	}
+	for _, row := range rows {
+		if row.Issue != key {
+			continue
+		}
+		payload, err := DecodeOutboxPayload(row)
+		if err != nil {
+			return err
+		}
+		if write, ok := payload.(StatusWrite); ok && write.Kind == ReassertStatusRow {
+			each(row.ID, write)
+		}
+	}
+	return nil
 }
 
 func shownAccepted(ancestor, status string) string {
@@ -338,26 +384,25 @@ type LineEntry struct {
 }
 
 type LineFacts struct {
-	Lifecycles   map[string]treelifecycle.Lifecycle
-	Gates        map[string]TreeGate
-	Owed         map[string]OwedStart
-	OwedRows     []OwedStart
-	Parents      map[string]Issue
-	Roots        map[string]Issue
-	Now          time.Time
-	RankState    RankState
-	RankCurrent  bool
-	RankRanked   int
-	RankRefresh  bool
-	RankReason   string
-	RankFallback bool
-	Held         map[string][]string
-	ChildWaits   map[string]ChildWait
-	Waits        map[string]StartedWait
-	// An empty entry supplies no reason to release a slot. An absent entry uses legacy issue links.
-	TaskIssueWaits      map[string][]string
+	Lifecycles          map[string]treelifecycle.Lifecycle
+	Gates               map[string]TreeGate
+	Owed                map[string]OwedStart
+	OwedRows            []OwedStart
+	Parents             map[string]Issue
+	Roots               map[string]Issue
+	Now                 time.Time
+	RankState           RankState
+	RankCurrent         bool
+	RankRanked          int
+	RankRefresh         bool
+	RankReason          string
+	RankFallback        bool
+	Held                map[string][]string
+	ChildWaits          map[string]ChildWait
+	Waits               map[string]StartedWait
 	DeclaredWaits       map[string]RunWait
 	DeclaredWaitReturns map[string]struct{}
+	BlockerWaiters      []string
 	Rule                SlotRule
 	StartedParentWaits  map[string]ChildWait
 	childrenFirst       map[string]ChildWait
@@ -524,7 +569,7 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 		}
 	}
 	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows}
-	if facts.DeclaredWaits, facts.DeclaredWaitReturns, err = readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
+	if err := facts.readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
 		return LineFacts{}, err
 	}
 	pass := &passChain{issues: issues, above: facts.Parents}

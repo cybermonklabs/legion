@@ -12,15 +12,14 @@ import (
 var ErrBlockPointer = errors.New("block pointer refused")
 
 type BlockPointer struct {
-	Block       string
-	BlockType   string
-	Attribute   string
-	Ref         string
-	Target      text.Ref
-	Targets     []string
-	Scope       BlockAttributeScope
-	outsideTree bool
-	issueTree   issueTreePolicy
+	Block     string
+	BlockType string
+	Attribute string
+	Ref       string
+	Target    text.Ref
+	Targets   []string
+	Scope     BlockAttributeScope
+	issueTree issueTreePolicy
 }
 
 type issueTreePolicy uint8
@@ -36,10 +35,6 @@ func (p BlockPointer) ChecksIssueTree(issue string) bool {
 }
 
 func BlockPointers(tree *Node) []BlockPointer {
-	return blockPointers(tree, false)
-}
-
-func blockPointers(tree *Node, includeIssueNeeds bool) []BlockPointer {
 	manifest := active.Load()
 	if len(manifest.linkKinds) == 0 {
 		return nil
@@ -71,36 +66,21 @@ func blockPointers(tree *Node, includeIssueNeeds bool) []BlockPointer {
 					policy = issueTreeWritable
 				}
 			}
-			outsideTree := planNeedAttribute(node.Type, name, declared) && rolePlanTask(node)
 			for _, ref := range refs {
 				target, canonical := text.CanonicalBlockRef(ref)
-				if !canonical && includeIssueNeeds && outsideTree {
-					target, canonical = issuePlanNeedTarget(ref)
-				}
 				if !canonical {
 					continue
 				}
 				pointers = append(pointers, BlockPointer{
 					Block: id, BlockType: node.Type, Attribute: name, Ref: ref, Target: target,
 					Targets: declared.Targets, Scope: declared.Scope,
-					outsideTree: outsideTree, issueTree: policy,
+					issueTree: policy,
 				})
 			}
 		}
 		return true
 	})
 	return pointers
-}
-
-func planNeedAttribute(blockType, name string, declared BlockAttributeSchema) bool {
-	return blockType == "plan_task" && name == "needs" && declared.IssueTreeCreatableSince > 0
-}
-
-func rolePlanTask(node *Node) bool {
-	role, _ := node.Attrs.Block["role"].(string)
-	steps, _ := node.Attrs.Block["steps"].(string)
-	owner, _ := node.Attrs.Block["owner"].(string)
-	return strings.TrimSpace(role) != "" && strings.TrimSpace(steps) == "" && owner == ""
 }
 
 type BlockTarget struct {
@@ -117,21 +97,20 @@ type BlockWriting struct {
 }
 
 func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error)) error {
-	pointers := blockPointers(tree, true)
+	pointers := BlockPointers(tree)
 	if len(pointers) == 0 {
 		return nil
 	}
-	held := make(map[[4]string]bool)
-	for _, pointer := range blockPointers(prior, true) {
-		held[[4]string{pointer.Block, pointer.BlockType, pointer.Attribute, pointer.Ref}] = pointer.outsideTree
+	held := make(map[[4]string]struct{})
+	for _, pointer := range BlockPointers(prior) {
+		held[[4]string{pointer.Block, pointer.BlockType, pointer.Attribute, pointer.Ref}] = struct{}{}
 	}
 	var introduced []BlockPointer
 	for _, pointer := range pointers {
 		if len(pointer.Targets) == 0 {
 			continue
 		}
-		key := [4]string{pointer.Block, pointer.BlockType, pointer.Attribute, pointer.Ref}
-		if outsideTree, unchanged := held[key]; unchanged && (!outsideTree || pointer.outsideTree) {
+		if _, unchanged := held[[4]string{pointer.Block, pointer.BlockType, pointer.Attribute, pointer.Ref}]; unchanged {
 			continue
 		}
 		introduced = append(introduced, pointer)
@@ -150,9 +129,6 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 		}
 		target, holds := found[text.TargetID(pointer.Target)]
 		if !holds {
-			if pointer.Target.Kind == "issue" {
-				return fmt.Errorf("%w: %s, which names no accessible issue", ErrBlockPointer, at())
-			}
 			return fmt.Errorf("%w: %s, which no document holds", ErrBlockPointer, at())
 		}
 		for _, typ := range target.Types {
@@ -167,8 +143,8 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 				return fmt.Errorf("%w: %s, a block of %s; a document a project holds, which no issue does, points only at a block of itself",
 					ErrBlockPointer, at(), target.Document)
 			}
-		case pointer.Target.Kind == "issue" || pointer.ChecksIssueTree(writing.Issue) && target.Issue != "":
-			if !pointer.outsideTree && !target.InIssueTree {
+		case pointer.ChecksIssueTree(writing.Issue) && target.Issue != "":
+			if !target.InIssueTree {
 				return fmt.Errorf("%w: %s; it points only at a block of this issue tree", ErrBlockPointer, at())
 			}
 			if pointer.issueTree == issueTreeStaged && !createStaged.Load() {

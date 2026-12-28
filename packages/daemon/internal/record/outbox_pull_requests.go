@@ -77,11 +77,3 @@ type PullRequestBranchRead struct {
 }
 
 func (PullRequestBranchRead) OutboxKind() OutboxKind { return OutboxKindPullRequestBranchRead }
-
-func PullRequestBranchReadEventID(issue string, row int64) string {
-	return fmt.Sprintf("%s%d", pullRequestBranchReadEventPrefix(issue), row)
-}
-
-func pullRequestBranchReadEventPrefix(issue string) string {
-	return "branch-read:" + issue + ":"
-}

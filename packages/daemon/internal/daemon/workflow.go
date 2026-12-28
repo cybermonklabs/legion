@@ -50,14 +50,10 @@ type workflowRuntime struct {
 	admission                                                          *admit.Admission
 	handlers                                                           []intake.Handler
 	dispatch                                                           dispatch.Client
-	taskIssues                                                         *taskIssueQueue
-	taskReady                                                          chan struct{}
-	completeReport                                                     api.ReportCompleter
 	runner                                                             *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	startFailures                                                      *startFailureQueue
 	alerts                                                             *alertline.Route
 	putProjectController                                               func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
-	requestClose                                                       func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
 	controllerP0                                                       bool
 	blockerEvidence                                                    func(context.Context, string) (dispatch.BlockerEvidence, error)
 	recordStore                                                        *record.Postgres
@@ -205,10 +201,6 @@ type workflowRuntime struct {
 	rateEvents                                                         *rateEvents
 	receipts                                                           *githubrate.ReceiptStream
 	ownsTransport                                                      bool
-
-	watchedRunClock interface {
-		Sleep(context.Context, time.Duration) error
-	}
 }
 
 func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {
@@ -261,7 +253,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	}
 	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
 	w := &workflowRuntime{
-		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, repositories: repos,
+		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
@@ -352,12 +344,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.owedPasses = newOwedPassTimer()
 	w.admission.UseOwedPassTimer(w.owedPasses)
 	w.useRankWake()
-	w.handlers, w.reviewAppLogin = append(handlers, workflowReportWake{w}), reviewAppLogin
+	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
-		return nil, err
-	}
-	if err := w.configureTaskWorkflow(cfg, client); err != nil {
 		return nil, err
 	}
 	defer func() {
@@ -515,6 +504,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 					}
 					if change.Actor.Kind == "session" && !change.DaemonActor {
 						fact.ActorSession = change.Actor.ID
+					}
+					if change.WriteID != "" {
+						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
 					}
 				}
 			}

@@ -96,7 +96,6 @@ go_library(
         "record_store.go",
         "release_retries.go",
         "rename.go",
-        "report_launch.go",
         "review_assignments.go",
         "run_entries.go",
         "run_retro.go",
@@ -106,6 +105,7 @@ go_library(
         "slot_rule.go",
         "slots_reading.go",
         "status_write.go",
+        "status_write_ids.go",
         "step_agent.go",
         "step_starts.go",
         "store.go",
@@ -234,6 +234,8 @@ go_test(
         "holder_lifetime_test.go",
         "holder_state_test.go",
         "hook_prompt_pairs_test.go",
+        "in_flight_display_test.go",
+        "in_flight_hold_test.go",
         "intake_failures_test.go",
         "intake_held_review_test.go",
         "intake_notice_test.go",
@@ -340,6 +342,7 @@ go_test(
         "started_parent_waits_test.go",
         "state_change_test.go",
         "state_sequence_test.go",
+        "status_write_ids_test.go",
         "step_agent_test.go",
         "step_role_test.go",
         "step_runs_claim_test.go",
@@ -375,6 +378,7 @@ go_test(
     ],
     embed = [":record"],
     services = ["postgres"],
+    shared_inner = True,  # keep
     tags = [
         "x86_64",
     ],  # keep
@@ -423,8 +427,8 @@ go_test_part(
         anchored(CHECK_STATES_TESTS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_check_states_test.tsv",
-    data = [],
-    package_test_files = False,
+    deadline = 300,
+    shared = True,
 )
 
 # keep
@@ -436,7 +440,7 @@ go_test_part(
         anchored(FENCE_READ_TESTS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_fence_reads_test.tsv",
-    data = [],
-    package_test_files = False,
+    deadline = 300,
     services = ["postgres"],
+    shared = True,
 )

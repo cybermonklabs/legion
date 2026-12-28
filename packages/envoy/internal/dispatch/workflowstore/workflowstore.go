@@ -157,21 +157,18 @@ const (
 // owner's document and version it was read from (both empty for the source default, whose version
 // 0 an owner's later version replaces), and its tasks, whose value tuple holds them as JSON text.
 const (
-	AttributeSource              = "source"
-	AttributeArtifactID          = "artifact_id"
-	AttributeVersion             = "version"
-	AttributeTasks               = "tasks"
-	AttributePlanGroup           = "plan_group"
-	AttributeProductionCheckRole = "production_check_role"
-	attributePlanTextEditReceipt = "text_edit_receipt"
+	AttributeSource     = "source"
+	AttributeArtifactID = "artifact_id"
+	AttributeVersion    = "version"
+	AttributeTasks      = "tasks"
 )
 
 // RecordFields are the names of set, the attributes PutStep or PutPlan answers it set, that its
 // record carries, each the JSON name of a field of model.StepRecord or model.PlanRecord: every one
-// but the project, start ordinal and internal plan text edit receipt.
+// but AttributeProject and AttributeStartOrdinal, which only the node holds.
 func RecordFields(set []string) []string {
 	return slices.DeleteFunc(slices.Clone(set), func(name string) bool {
-		return name == AttributeProject || name == AttributeStartOrdinal || name == attributePlanTextEditReceipt
+		return name == AttributeProject || name == AttributeStartOrdinal
 	})
 }
 
@@ -303,32 +300,25 @@ type StepRead struct {
 	Attempt int
 }
 
-// PlanTask stores the task's definition in the issue's selected plan.
+// PlanTask is one task of a plan: its id, a slug unique in the plan, and its steps in order, each
+// word a role or `role:key` (`acceptance:owner`), or such steps joined by StepJoin, which run
+// together (`tester+reviewer`), and which every reader reads as its steps (JoinedSteps). It has
+// the fields of model.PlanTask and of the plan write's body, which the route converts between, so
+// a field added to one alone fails the build.
 type PlanTask struct {
-	ID               string                 `json:"id"`
-	BlockID          string                 `json:"block_id,omitempty"`
-	Steps            []string               `json:"steps,omitempty"`
-	Needs            *[]string              `json:"needs,omitempty"`
-	Attesters        *[]PlanAttester        `json:"attesters,omitempty"`
-	Role             string                 `json:"role,omitempty"`
-	Type             string                 `json:"type,omitempty"`
-	Agent            string                 `json:"agent,omitempty"`
-	Model            string                 `json:"model,omitempty"`
-	Attests          []string               `json:"attests,omitempty"`
-	Workspace        *string                `json:"workspace,omitempty" enum:"issue,worktree,pod"`
-	Merges           *bool                  `json:"merges,omitempty"`
-	Repository       string                 `json:"repository,omitempty"`
-	PullRequest      int                    `json:"pull_request,omitempty"`
-	ChildIssue       string                 `json:"child_issue,omitempty"`
-	QualifiedNeeds   []TaskNeed             `json:"qualified_needs,omitempty"`
-	DependencyInputs []TaskDependencyResult `json:"dependency_inputs,omitempty"`
-	FixesDefect      string                 `json:"fixes_defect,omitempty"`
-
-	Text       string                 `json:"text,omitempty"`
-	Guidance   model.PlanTaskGuidance `json:"guidance"`
-	RolePrompt *string                `json:"role_prompt" nullable:"true"`
-
-	slotKey string
+	ID      string   `json:"id"`
+	BlockID string   `json:"block_id,omitempty"`
+	Steps   []string `json:"steps"`
+	// Needs are the tasks of the plan this task needs, each by its id, as the daemon resolved
+	// them when it took the plan; [] for a task that needs none, and nil where the write carried
+	// no needs (a daemon of the release before), which stores no member and reads as not recorded.
+	// A Dispatch of the release before ignores the member, so a node it stored reads the same.
+	Needs *[]string `json:"needs,omitempty"`
+	// Attesters are the steps of the plan whose attested inputs hold this task, each its task and
+	// its place in that task, as the daemon's engine computes them when it takes the plan; [] for a
+	// task the plan requires no attestation of, and nil where the daemon does not record
+	// attesters. A reader that needs attesters must not treat an omitted list as none required.
+	Attesters *[]PlanAttester `json:"attesters,omitempty"`
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
@@ -340,11 +330,8 @@ type PlanAttester = model.PlanAttester
 // document (nil for the source default) and its tasks.
 type Plan struct {
 	ID, Issue, Project, Source string
-	Group                      string
 	Generation                 int64
-	ProductionCheckRole        string
 	Document                   *PlanDocument
-	TextEditBaseVersion        *int
 	Tasks                      []PlanTask
 }
 
@@ -361,22 +348,21 @@ type PlanDocument struct {
 // plan write names its generation, its source and its tasks, and an owner's plan its document; a
 // Document left zero states none, as a default plan's does. The project is set once, never
 // required.
-// CancelAll permits an explicitly empty tasks list after the selector validates the cancellations.
 type PlanWrite struct {
-	ID, Issue           string
-	Group               string
-	Project, Source     *string
-	Generation          *int64
-	ProductionCheckRole *string
-	Document            PlanDocument
-	TextEditBaseVersion *int
-	Tasks               []PlanTask
-	CancelAll           bool
+	ID, Issue       string
+	Project, Source *string
+	Generation      *int64
+	Document        PlanDocument
+	Tasks           []PlanTask
 }
 
-// IssuePlan lists a finished issue's recorded plans, work and retro ratings. Plan is the newest
-// entry in Plans. Attempts, Failures, Fixes and the time range cover both step runs and task
-// attempts. FailedSteps, Experiment and SetModelSteps describe the legacy records alone.
+// IssuePlan is one finished issue of a project as the read of the project answers it: its plan
+// (the node of its newest run, nil where it has none), the rating of each retro of its runs (nil
+// where no retro rated it; the route answers that as []), the earliest start and the latest end its
+// runs hold (each nil where none holds one), its count of runs of kind step that failed, the
+// experiment and the variant the records of its newest run name (nil where they name none), and
+// its count of fixes, the runs that name a fix_check. SetModelSteps counts its runs that name an
+// agent against their set model.
 type IssuePlan struct {
 	Issue, Title       string
 	ClosedAt           time.Time
@@ -419,8 +405,9 @@ type Window struct {
 	Since, Until *time.Time
 }
 
-// PlansFilter narrows ProjectPlans past its window. PlannedOrRated keeps only issues with a plan
-// or a retro rating. Limit and Offset bound that list after it is ordered by close.
+// PlansFilter narrows ProjectPlans past its window. PlannedOrRated keeps only an issue that has a
+// plan or at least one rating, the issues an owner learns from; Limit, above 0, keeps the newest
+// Limit of those by close. The zero value keeps every finished issue of the window.
 type PlansFilter struct {
 	PlannedOrRated bool
 	Limit          int

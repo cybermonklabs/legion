@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -930,7 +931,7 @@ func roleHoldingStatesOf() []string {
 	return states
 }
 
-var joinRoles = []string{string(claim.RoleReviewer), string(claim.RoleTester)}
+var joinRoles = plan.RolesThatRunTogether()
 
 var owedStartsSQL = builtSQL(`select issue, created_at, id, coalesce(payload->>'role', ''),
 		coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,

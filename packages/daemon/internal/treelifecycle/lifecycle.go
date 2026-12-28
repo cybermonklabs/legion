@@ -119,17 +119,16 @@ func Open(ctx context.Context, tx pgx.Tx, project, tree string, authority Author
 	if authority != AuthorityWorkflow && authority != AuthorityOperator {
 		return Lifecycle{}, fmt.Errorf("open tree lifecycle %s: invalid authority %q", tree, authority)
 	}
+	if err := treelock.RequireTrees(ctx, tx, tree); err != nil {
+		return Lifecycle{}, fmt.Errorf("open tree lifecycle %s: %w", tree, err)
+	}
 	lifecycle, err := read(ctx, tx, project, tree)
 	if errors.Is(err, pgx.ErrNoRows) {
-		created, insertErr := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority)
-			values ($1, $2, 1, $3) on conflict (project, tree) do nothing`, project, tree, string(authority))
-		if insertErr != nil {
-			return Lifecycle{}, fmt.Errorf("create tree lifecycle %s: %w", tree, insertErr)
+		_, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, $3)`, project, tree, string(authority))
+		if err != nil {
+			return Lifecycle{}, fmt.Errorf("create tree lifecycle %s: %w", tree, err)
 		}
-		if created.RowsAffected() != 0 {
-			return Lifecycle{Project: project, Tree: tree, Epoch: 1, Authority: authority, Created: true}, nil
-		}
-		lifecycle, err = read(ctx, tx, project, tree)
+		return Lifecycle{Project: project, Tree: tree, Epoch: 1, Authority: authority, Created: true}, nil
 	}
 	if err != nil {
 		return Lifecycle{}, fmt.Errorf("read tree lifecycle %s: %w", tree, err)
@@ -157,7 +156,9 @@ func Open(ctx context.Context, tx pgx.Tx, project, tree string, authority Author
 }
 
 func BindWork(ctx context.Context, tx pgx.Tx, project, tree string) (uint64, error) {
-	// Binding and cleanup both lock this lifecycle row before changing custody.
+	if err := treelock.RequireTrees(ctx, tx, tree); err != nil {
+		return 0, fmt.Errorf("bind work of tree %s: %w", tree, err)
+	}
 	lifecycle, err := read(ctx, tx, project, tree)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("bind work of tree %s: %w", tree, ErrLifecycleAbsent)

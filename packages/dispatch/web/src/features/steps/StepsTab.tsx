@@ -26,6 +26,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { AgentName } from "../refs/AgentName";
 import { useStepsCatchUp } from "./steps-catch-up";
 import type { PlannedStep, ShownState, StepCommits, StepRow, StepTaskRows } from "./steps-model";
 
@@ -272,7 +273,11 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
                 {row.type === "" ? NONE : row.type}
               </TableCell>
               <TableCell mono tone="secondary" top wrap="words">
-                <Identifier value={row.agent} />
+                {row.session === "" ? (
+                  <Identifier value={row.agent} />
+                ) : (
+                  <AgentName sessionId={row.session} storedTitle={row.agent || undefined} />
+                )}
               </TableCell>
               <TableCell mono tone="secondary" top wrap="words">
                 <Identifier value={row.model} />

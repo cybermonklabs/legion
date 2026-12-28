@@ -248,9 +248,8 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 			sup.stop()
 		})
 		s.relaunchUnfinished([]claim.Token{mustClaimToken(t, "LEGION-208", claim.RoleTester)}, nil, false)
-		time.Sleep(100 * time.Millisecond)
-		if calls := rt.CallsOf("ReconcileOrphans"); len(calls) != 0 {
-			t.Fatalf("the relaunch reconciled the boot's orphans %d times while the release holds, want never", len(calls))
+		if testwait.Holds(100*time.Millisecond, testwait.Poll, func() bool { return len(rt.CallsOf("ReconcileOrphans")) != 0 }) {
+			t.Fatalf("the relaunch reconciled the boot's orphans %d times while the release holds, want never", len(rt.CallsOf("ReconcileOrphans")))
 		}
 		release.unmark()
 		testwait.Eventually(t, "the relaunch's tick with the mark clear", func() bool {
@@ -292,10 +291,6 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 	})
 }
 
-// issue's close wait onto its document (close_wait_publish), branch preparation for its automatic
-// pull requests (task_branch), and reads of task attestations (task_attestation_read) run during a
-// release. So do an outage update (core_outage) and a point of a workflow obligation (core_point).
-// None sends work directly to a role. The time of a
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
 	const ownRound = "release:7"
@@ -338,7 +333,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		},
 		record.OutboxKindRoleMessage:       {{"a role message", record.RoleMessage{}, true}},
 		record.OutboxKindAgentMessage:      {{"a message to an agent whose claim the daemon released", record.AgentMessage{}, true}},
-		record.OutboxKindReportReturn:      {{"a report return to the session that submitted it", record.ReturnedReport{}, true}},
 		record.OutboxKindPhaseEnded:        {{"the end of a parent's worker's phase", record.PhaseEnded{}, true}},
 		record.OutboxKindHookPrompt:        {{"a hook's prompt", record.HookPrompt{}, true}},
 		record.OutboxKindCapPrompt:         {{"the review round cap's prompt", record.CapPrompt{}, true}},
@@ -375,7 +369,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindCloseRead:                {{"a read of an issue's checks for its close", record.CloseRead{}, false}},
 		record.OutboxKindMergeRead:                {{"a read of whether a closed issue's work merged", record.MergeRead{}, false}},
 		record.OutboxKindForwardMergeRead:         {{"a read through Dispatch of whether a head seen in merging is a forward merge alone", record.ForwardMergeRead{}, false}},
-		record.OutboxKindReportRead:               {{"a read of an accepted report, which queues but does not deliver the next task", record.RunReportRead{Run: "fa74d521-e2c9-4def-bacc-1af433861ec9"}, false}},
 		record.OutboxKindPullRequestLinkRead:      {{"a read of a pull request the issue links, which applies what it read as a fact", record.PullRequestLinkRead{}, false}},
 		record.OutboxKindPullRequestBranchRead:    {{"a read of the open pull requests on a task's branch, which applies what it read as a fact", record.PullRequestBranchRead{}, false}},
 		record.OutboxKindStateChange:              {{"a state change's event", record.StateChange{}, false}},

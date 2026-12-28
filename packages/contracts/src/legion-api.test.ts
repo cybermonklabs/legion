@@ -89,7 +89,6 @@ import {
   LegionStallStoppedRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
-  LegionTaskTakeResponse,
   LegionTurnOutcomeResponse,
   LegionWaitNewsResponse,
   LegionWaitResponse,
@@ -252,7 +251,6 @@ const repositoriesAt152 = z.object({
 
 const stateWithRepositoriesAt152 = LegionStateResponse.extend({
   repositories: repositoriesAt152,
-  strandedClaims: z.tuple([]),
 });
 
 const CLAIM_SECRET = fixtureSecret("claim");
@@ -288,7 +286,6 @@ const schemas: Record<string, z.ZodType> = {
   "ready-for-update.json": LegionReadyForUpdateRequest,
   "turn-outcome.json": LegionTurnOutcomeResponse,
   "owed.json": LegionOwedResponse,
-  "owed-work-id.json": LegionOwedResponse,
   "claim-task.json": LegionClaimTaskResponse,
   "wait.json": LegionWaitResponse,
   "wait-news.json": LegionWaitNewsResponse,
@@ -298,6 +295,10 @@ const schemas: Record<string, z.ZodType> = {
   "controller-secret.json": LegionControllerSecretResponse,
   "controller-github-credential.json": LegionControllerCredentialResponse,
   "error.json": LegionErrorResponse,
+  "stale-plugin-refusals.json": z.strictObject({
+    stale: LegionErrorResponse,
+    unrecorded: LegionErrorResponse,
+  }),
   "operator-claim.json": LegionOperatorClaimResponse,
   "operator-failed-claim.json": LegionOperatorClaimResponse,
   "operator-claims.json": LegionOperatorClaimsResponse,
@@ -320,7 +321,6 @@ const schemas: Record<string, z.ZodType> = {
   "child-rerun.json": LegionEmptyResponse,
   "review-assign.json": LegionEmptyResponse,
   "plan-register.json": LegionPlanRegisterResponse,
-  "plan-register-cancellations-request.json": legionApi.LegionPlanRegisterRequest,
   "task-stop.json": LegionEmptyResponse,
   "project-pause.json": LegionProjectPauseResponse,
   "project-resume.json": LegionProjectResumeResponse,
@@ -597,7 +597,6 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "pod-release-records": [LegionPodReleaseRecordsResponse],
   owed: [LegionOwedResponse],
   "claim-task": [LegionClaimTaskResponse],
-  "task-take": [LegionTaskTakeResponse],
   wait: [LegionWaitResponse],
   "wait-news": [LegionWaitNewsResponse],
 };
@@ -998,13 +997,16 @@ function objectMark(node: z.ZodObject): ObjectMark {
 
 function objectCensus(roots: Record<string, z.ZodType>): Record<ObjectMark, string[]> {
   const found: Record<ObjectMark, string[]> = { strips: [], refuses: [], loose: [] };
-  const seen = new Set<z.core.$ZodType>();
+  // A node is known by its internals (`_zod`), which a lazy schema (`./lazy-schema`) and the
+  // schema it builds share: one root can reach the lazy schema and another the schema it built,
+  // and the two are one node.
+  const seen = new Set<z.core.$ZodTypeInternals>();
   for (const [name, schema] of Object.entries(roots)) {
     walkSchema(name, schema, (node, steps) => {
-      if (!(node instanceof z.ZodObject) || seen.has(node)) {
+      if (!(node instanceof z.ZodObject) || seen.has(node._zod)) {
         return;
       }
-      seen.add(node);
+      seen.add(node._zod);
       found[objectMark(node)].push(`${name}${censusPath(steps)}`);
     });
   }
@@ -1320,21 +1322,6 @@ test("a failed step's completion names the step its task returns to", () => {
   }
 });
 
-test("register_plan keeps exact cancellation names and reasons and permits legacy requests", () => {
-  const request = fixtureBody("plan-register-cancellations-request.json");
-  const { cancellations, ...legacy } = request;
-  const parsedCancellations: unknown =
-    legionApi.LegionPlanRegisterRequest.parse(request).cancellations;
-  expect(parsedCancellations).toEqual(cancellations);
-  const parsedLegacy: unknown = legionApi.LegionPlanRegisterRequest.parse(legacy);
-  expect(parsedLegacy).toEqual(legacy);
-  for (const invalid of [{ task: "drop" }, { reason: "duplicate" }, { task: "drop", reason: "" }]) {
-    expect(
-      legionApi.LegionPlanRegisterRequest.safeParse({ ...legacy, cancellations: [invalid] }).success
-    ).toBeFalse();
-  }
-});
-
 // If this test fails because it is brittle, delete it.
 test("register_plan answers what its version added and each task with its steps, its needs and the act it runs", () => {
   expect(LegionPlanRegisterResponse.parse(fixture("plan-register.json"))).toEqual({
@@ -1353,13 +1340,6 @@ test("register_plan answers what its version added and each task with its steps,
   });
   const none = { plan: { version: 1, tasks: [{ id: "a", steps: [] }] } };
   expect(LegionPlanRegisterResponse.parse(none)).toEqual(none);
-  const typedTask = {
-    plan: {
-      version: 1,
-      tasks: [{ id: "a", role: "implementer", agent: "deep", model: "opus", steps: [], needs: [] }],
-    },
-  };
-  expect(LegionPlanRegisterResponse.parse(typedTask)).toEqual(typedTask);
   const several = {
     plan: {
       version: 2,
@@ -1408,32 +1388,6 @@ test("register_plan answers what its version added and each task with its steps,
   }
   expect(
     LegionPlanRegisterResponse.safeParse({ plan: { version: 0, tasks: none.plan.tasks } }).success
-  ).toBeFalse();
-});
-
-test("claim task authorizes one exact launch with its boot and delivery proof", () => {
-  const proof = {
-    bootToken: "worker-boot",
-    generation: 2,
-    deliveryId: "exact-delivery",
-    taskLaunch: {
-      issue: "LEGION-208",
-      task: "work",
-      attempt: "a588558f-d05e-494c-8a94-4e2af0de0cf7",
-      launch: 3,
-    },
-  };
-  expect(LegionClaimTaskRequest.parse(proof)).toEqual(proof);
-  expect(LegionClaimTaskResponse.parse({ task: "", deliveryId: proof.deliveryId })).toEqual({
-    task: "",
-    deliveryId: proof.deliveryId,
-  });
-  expect(LegionClaimTaskRequest.safeParse({ ...proof, sessionId: "ses_208" }).success).toBeFalse();
-  expect(LegionClaimTaskRequest.safeParse({ ...proof, generation: 0 }).success).toBeFalse();
-  expect(LegionClaimTaskRequest.safeParse({ ...proof, taskLaunch: undefined }).success).toBeFalse();
-  expect(
-    LegionClaimTaskRequest.safeParse({ ...proof, taskLaunch: { ...proof.taskLaunch, launch: 0 } })
-      .success
   ).toBeFalse();
 });
 
@@ -1906,6 +1860,9 @@ const CLOSE_WAIT = {
     { repo: "acme/gadgets", number: 7, hold: "unread", since: "2026-12-05T09:00:00Z" },
     { repo: "acme/gadgets", number: 8, hold: "open", since: "2026-12-05T09:00:00Z" },
   ],
+  inFlight: [
+    { task: "default", head: "8f0ecfb8a1ee42b3e6378561532842befd2946a3", since: "2026-12-25T17:20:08Z" },
+  ],
   nextChanges: 1,
   unapproved: { checks: ["c-removed"], since: "2026-11-27T06:00:00Z" },
   unread: { cause: "no_read", since: "2026-11-27T06:00:00Z" },
@@ -1963,6 +1920,7 @@ test("an issue in verifying carries what its close waits on, every member option
     { beneath: [{ ...CLOSE_WAIT.beneath[0], key: "not an issue key" }] },
     { defects: [{ ...CLOSE_WAIT.defects[0], text: 7 }] },
     { pullRequests: [{ ...CLOSE_WAIT.pullRequests[0], number: "7" }] },
+    { inFlight: [{ ...CLOSE_WAIT.inFlight[0], since: "not a time" }] },
     { unapproved: { ...CLOSE_WAIT.unapproved, checks: "c-removed" } },
   ]) {
     waiting.closeWait = { ...CLOSE_WAIT, ...wrong };
@@ -2029,27 +1987,6 @@ test("what a claim owes names its work exactly when it owes some", () => {
   ).toBeFalse();
   expect(LegionOwedResponse.safeParse({ owes: false }).success).toBeFalse();
   expect(LegionOwedResponse.safeParse({ work: "" }).success).toBeFalse();
-});
-
-test("what a claim owes may name its work by a workId, and only owed work carries one", () => {
-  const older = { owes: true, work: "the testing phase of LEGION-208" };
-  const olderParsed = LegionOwedResponse.safeParse(older);
-  expect(olderParsed.error?.issues ?? []).toEqual([]);
-  expect(olderParsed.data).toEqual(older);
-  expect(olderParsed.data?.workId).toBeUndefined();
-  expect(LegionOwedResponse.safeParse({ owes: false, work: "" }).success).toBeTrue();
-
-  const identified = { ...older, workId: "work-7c2e" };
-  const parsed = LegionOwedResponse.safeParse(identified);
-  expect(parsed.error?.issues ?? []).toEqual([]);
-  expect(parsed.data).toEqual(identified);
-  expect(parsed.data?.workId).toBe("work-7c2e");
-
-  const unowed = LegionOwedResponse.safeParse({ owes: false, work: "", workId: "work-7c2e" });
-  expect(unowed.success).toBeFalse();
-  expect(unowed.error?.issues.map((issue) => issue.path.join("."))).toEqual(["workId"]);
-  expect(LegionOwedResponse.safeParse({ ...older, workId: "" }).success).toBeFalse();
-  expect(LegionOwedResponse.safeParse({ ...older, workId: 7 }).success).toBeFalse();
 });
 
 // If this test fails because it is brittle, delete it.

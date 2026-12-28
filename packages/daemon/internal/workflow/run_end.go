@@ -19,18 +19,17 @@ type runAt struct {
 }
 
 type factRuns struct {
-	ends                map[runAt]StepEnd
-	closed              map[string]bool
-	handOffs            []handOff
-	after               []afterStart
-	settled             bool
-	owesSlot            bool
-	parentChanged       bool
-	endedRuns           map[string]bool
-	carried             map[string][]record.Defect
-	slotStarts          []string
-	backward            map[string]string
-	taskPullObservation string
+	ends          map[runAt]StepEnd
+	closed        map[string]bool
+	handOffs      []handOff
+	after         []afterStart
+	settled       bool
+	owesSlot      bool
+	parentChanged bool
+	endedRuns     map[string]bool
+	carried       map[string][]record.Defect
+	slotStarts    []string
+	backward      map[string]string
 }
 
 type afterStart struct {
@@ -101,8 +100,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	for {
 		var own []string
 		for _, key := range slices.Concat(record.IssuesWritten(ctx), runs.named(), runs.handedOffIssues()) {
-			// The pull request source wrote the issue's mirror, and Dispatch owns its advancement.
-			if key != runs.taskPullObservation && !settled[key] && !slices.Contains(own, key) {
+			if !settled[key] && !slices.Contains(own, key) {
 				own = append(own, key)
 			}
 		}
@@ -487,7 +485,7 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run run
 	if err != nil || !over || run.place.Kind != record.PlaceRetro {
 		return over, err
 	}
-	retro, err := e.store.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: run.issue, Generation: run.generation, Task: run.place.Task})
+	retro, err := e.store.RunRetro(ctx, tx, run.issue, run.generation)
 	if err != nil {
 		return false, err
 	}

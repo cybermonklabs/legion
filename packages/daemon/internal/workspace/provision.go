@@ -78,6 +78,11 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err := ensureRepoClone(ctx, run, clock.Real(), workspace.Clone, request.Origin.URL(request.Repo), source); err != nil {
 		return Workspace{}, err
 	}
+	if source.issue != nil {
+		if err := migrateIssueAgentMaintenance(ctx, run, workspace); err != nil {
+			return Workspace{}, err
+		}
+	}
 	if err := configureOrigin(ctx, run, workspace.Clone, request.Repo, request.Origin); err != nil {
 		return Workspace{}, err
 	}
@@ -115,11 +120,6 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err := configureCloneReads(ctx, run, workspace.Clone); err != nil {
 		return Workspace{}, err
 	}
-	if source.issue != nil {
-		if err := configureIssueCloneMaintenance(ctx, run, workspace.Clone); err != nil {
-			return Workspace{}, err
-		}
-	}
 	if err := configurePackWindows(ctx, run, workspace.Clone); err != nil {
 		return Workspace{}, err
 	}
@@ -145,34 +145,6 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		}
 	}
 	return workspace, nil
-}
-
-const (
-	TaskRepositoryVariable    = "LEGION_TASK_REPOSITORY"
-	TaskDefaultBranchVariable = "LEGION_TASK_REPOSITORY_DEFAULT_BRANCH"
-)
-
-// A pod can start several roles for the same outside repository. Hold the existing working
-// copy lock even before its repository has a git directory of its own to lock.
-func ProvisionOutsideRepository(ctx context.Context, run Runner, request Request) (Workspace, error) {
-	place, err := Location(request.StateDir, request.Repo, request.Issue)
-	if err != nil {
-		return Workspace{}, err
-	}
-	if err := os.MkdirAll(filepath.Dir(place.Dir), 0o755); err != nil {
-		return Workspace{}, err
-	}
-	unlock, err := lockTaskCopy(ctx, place.Dir, request.Log)
-	if err != nil {
-		return Workspace{}, err
-	}
-	defer unlock()
-	unprovisioned, err := Unprovisioned(ctx, run, place)
-	if err != nil || unprovisioned == "" {
-		return place, err
-	}
-	request.StoreLock = CloneLock(place.Clone)
-	return Provision(ctx, run, request)
 }
 
 func CheckedOut(ctx context.Context, run Runner, workspace Workspace) (bool, error) {
@@ -583,7 +555,7 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 			return Workspace{}, err
 		}
 		if !checkedOut {
-			if _, present, err := Created(task.Dir); err != nil {
+			if present, err := creationRecorded(task.Dir); err != nil {
 				return Workspace{}, err
 			} else if !present {
 				if err := RecordCreated(task.Dir, time.Now()); err != nil {

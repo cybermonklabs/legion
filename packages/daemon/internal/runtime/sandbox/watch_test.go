@@ -84,7 +84,7 @@ func runningSandbox(t *testing.T, token claim.Token, role claim.Role) k8sruntime
 func TestStartupReportsAnInitialInformerFailureWithoutWaitingForAPoll(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		kube := kubefake.NewClientset()
+		kube := kubefake.NewSimpleClientset()
 		kube.PrependReactor("list", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
 			// An expired list avoids client-go's process-wide logging backoff in fake time.
 			return true, nil, apierrors.NewResourceExpired("the pod list was refused")
@@ -424,7 +424,7 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for loc, keeps := range map[runtime.Locator]string{
-		issue:      "the pod keeps it until it is next made, unless the floor rises above the pod's contract",
+		issue:      "the pod keeps it until it is next made",
 		controller: "its next launch that installs no plugin replaces the pod",
 	} {
 		want := "sandbox runtime: " + loc.Sandbox.Name + " runs image " + testImage + ", the configured image is " + nextImage +

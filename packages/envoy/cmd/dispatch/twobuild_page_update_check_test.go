@@ -55,10 +55,10 @@ func previousBuildChecksPages(t *testing.T, b *twoBuilds) bool {
 	return false
 }
 
-func skipBesideAChecker(t *testing.T, b *twoBuilds) {
+func requireNoPageCheck(t *testing.T, b *twoBuilds) {
 	t.Helper()
 	if previousBuildChecksPages(t, b) {
-		t.Skipf("the %s refuses a page's list in a requirement, so it is no build without the page update check, which this row runs beside: the multiprocess rows prove this tree's refusals", b.previousName())
+		t.Fatalf("the %s refuses a page's list in a requirement, and it is the rollback floor, so no supported build runs without the page update check: delete this row", b.previousName())
 	}
 }
 
@@ -76,11 +76,11 @@ func startTwoBuildPair(t *testing.T, b *twoBuilds, executable twoBuildExecutable
 
 func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T) {
 	t.Parallel()
-	b := newTwoBuilds(t)
+	b := newTwoBuildsOf(t, openRollbackFloorBuild(t))
 	dispatchSlots.reserve(t, 2)
 	b.startPrevious(t, checkedPageSettleEnv)
 	b.startCurrent(t, checkedPageSettleEnv)
-	skipBesideAChecker(t, b)
+	requireNoPageCheck(t, b)
 	t.Logf("the earlier build is commit %s", b.build.commit)
 	checkedPageLogBuild(t, b.previousName(), b.previous())
 	checkedPageLogBuild(t, b.currentName(), b.current())

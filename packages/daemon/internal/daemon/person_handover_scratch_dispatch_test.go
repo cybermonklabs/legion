@@ -220,7 +220,6 @@ type personHandoverRig struct {
 	logs             *syncBuffer
 	github           string
 	rt               *fake.Runtime
-	bootRuntime      *fake.Runtime
 	d                *daemon
 	owedPasses       *owedPassTimer
 	architects       map[string]rigArchitect
@@ -415,10 +414,7 @@ func (r *personHandoverRig) bootFor(fail *testing.T) {
 	fail.Helper()
 	t := r.t
 	t.Helper()
-	rt := r.bootRuntime
-	if rt == nil {
-		rt = fake.NewRuntime()
-	}
+	rt := fake.NewRuntime()
 	rt.InPod = true
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
@@ -925,6 +921,28 @@ func (r *personHandoverRig) applied(event scratchEvent) {
 	})
 }
 
+func (r *personHandoverRig) onTheBus(key string, event scratchEvent) {
+	r.t.Helper()
+	js, err := jetstream.New(testnats.Connect(r.t, r.cfg.NatsURLs[0]))
+	if err != nil {
+		r.t.Fatalf("open JetStream: %v", err)
+	}
+	ctx := testwait.Context(r.t)
+	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		r.t.Fatalf("open the notification stream: %v", err)
+	}
+	for _, subject := range []string{dispatchSubject(key, event.Type), dispatchSubject(r.cfg.Project+"."+key, event.Type)} {
+		testwait.Eventually(r.t, fmt.Sprintf("Dispatch event %s to be the newest on %s", event.factID(), subject), func() bool {
+			message, err := stream.GetLastMsgForSubject(ctx, subject)
+			var envelope struct {
+				EventID string `json:"event_id"`
+			}
+			return err == nil && json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == event.factID()
+		})
+	}
+}
+
 func (r *personHandoverRig) mirrored(key string, seq int64) string {
 	r.t.Helper()
 	var status string
@@ -1349,7 +1367,8 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 
 	booted := r.create(asPerson, "Nightly rotation configured offline", nil)
 	labelled := r.addLabel(booted.Key, asPerson, "legion")
-	t.Logf("the person labelled %s at Dispatch's sequence %d before the daemon's first boot", booted.Key, labelled.LastSeq)
+	r.onTheBus(booted.Key, r.newestEvent(booted.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == labelled.LastSeq }))
+	t.Logf("the person labelled %s at Dispatch's sequence %d, and its event was on the bus, before the daemon's first boot", booted.Key, labelled.LastSeq)
 
 	r.boot()
 	if lines := r.personHandoverLogLines(booted.Key, "listing"); lines != 1 {

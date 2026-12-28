@@ -187,12 +187,11 @@ func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Is
 	if fact.By == "" {
 		return false, nil
 	}
-	open, err := e.store.RetroOfAgent(ctx, tx, issue.Key, issue.Generation, fact.By)
-	if err != nil || open == nil || !open.Open() {
+	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
+	if err != nil || open == nil {
 		return false, err
 	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	return err == nil && record.TaskRetroHolds(issue, stored, *open), err
+	return open.Agent == fact.By && open.Generation == issue.Generation && record.RetroTaskHolds(issue, open.Generation), nil
 }
 
 func (e *Engine) ownsBySignOff(ctx context.Context, tx pgx.Tx, architect claim.Token, issue record.Issue) (bool, error) {

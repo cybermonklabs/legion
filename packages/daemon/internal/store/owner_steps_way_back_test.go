@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const (
@@ -45,13 +44,6 @@ func undoSharedReturnReports(t *testing.T, store *Store) {
 		pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("run the way back of the shared return reports: %v", err)
 	}
-}
-
-func undoPlanTableDependents(t *testing.T, store *Store) {
-	t.Helper()
-	execAll(t, store, taskRetrosWayBack(t), wayBackOf(t, migrations.ExplicitNonMergingTasks, "explicit merge opt-outs"))
-	undoSharedReturnReports(t, store)
-	undoTaskAttestations(t, store)
 }
 
 var (
@@ -202,7 +194,8 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				}
 			}
 
-			undoPlanTableDependents(t, store)
+			undoSharedReturnReports(t, store)
+			undoTaskAttestations(t, store)
 			runPlanRolesWayBack(t, store)
 			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatalf("run the way back %s's header carries: %v", ownerStepsMigration, err)
@@ -278,7 +271,8 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 					}
 				}
 			}
-			undoPlanTableDependents(t, store)
+			undoSharedReturnReports(t, store)
+			undoTaskAttestations(t, store)
 			runPlanRolesWayBack(t, store)
 			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatalf("run the way back %s's header carries: %v", ownerStepsMigration, err)

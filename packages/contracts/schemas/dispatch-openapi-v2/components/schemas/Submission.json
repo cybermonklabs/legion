@@ -22,9 +22,6 @@
       "minimum": 1,
       "type": "integer"
     },
-    "pull_request": {
-      "$ref": "#/components/schemas/ResultPullRequest"
-    },
     "rating": {
       "maximum": 5,
       "minimum": 1,

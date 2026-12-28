@@ -6,12 +6,6 @@
         "string"
       ]
     },
-    "attempts": {
-      "items": {
-        "$ref": "#/components/schemas/PlanAttemptSummary"
-      },
-      "type": "array"
-    },
     "generation": {
       "format": "int64",
       "type": "integer"
@@ -20,17 +14,6 @@
       "type": "string"
     },
     "issue": {
-      "type": "string"
-    },
-    "plan_group": {
-      "enum": [
-        "owner",
-        "default",
-        "owner-alone"
-      ],
-      "type": "string"
-    },
-    "production_check_role": {
       "type": "string"
     },
     "source": {
@@ -48,9 +31,6 @@
         "array",
         "null"
       ]
-    },
-    "text_edit_base_version": {
-      "type": "integer"
     },
     "version": {
       "type": [

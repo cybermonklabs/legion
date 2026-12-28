@@ -1,15 +1,13 @@
 import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
-import {
-  type AgentInterruptNoAnswerCause,
-  AgentInterruptNoAnswerResponseSchema,
-  type AskThreadPage,
-  type AskThreadRow,
-  type CommentThreadPage,
-  type GitHubSnippetRead,
-  type IdempotencyLandedCode,
-  type InboxThreadKind,
-  type IssueSteps,
-  type MessageThreadPage,
+import type {
+  AgentInterruptNoAnswerCause,
+  AskThreadPage,
+  AskThreadRow,
+  CommentThreadPage,
+  GitHubSnippetRead,
+  IdempotencyLandedCode,
+  InboxThreadKind,
+  MessageThreadPage,
 } from "@legion/contracts/dispatch-api";
 import {
   AUTH_NO_IDENTITY,
@@ -26,6 +24,7 @@ import {
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   REFERENCE_TARGETS_MAX,
+  readAgentInterruptNoAnswerCause,
   retryNoRoute,
   type Sleep,
   sleep,
@@ -45,12 +44,7 @@ import {
   WEB_CAPABILITY_DOCUMENT_DELETE,
   WEB_CAPABILITY_SEND_AT_COMMIT,
 } from "@legion/contracts/dispatch-api-limits";
-import {
-  type CommentBodyInput,
-  type CommentBodyV2,
-  type VerifiedCloseState,
-  VerifiedCloseStateSchema,
-} from "@legion/contracts/dispatch-api-v2";
+import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -198,8 +192,7 @@ export class ApiError extends Error {
     this.deletedAt = payload.deleted_at;
     this.deletedBy = payload.deleted_by;
     this.limit = payload.limit;
-    const noAnswer = AgentInterruptNoAnswerResponseSchema.safeParse(payload);
-    this.stopNoAnswerCause = noAnswer.success ? noAnswer.data.cause : undefined;
+    this.stopNoAnswerCause = readAgentInterruptNoAnswerCause(payload);
   }
 }
 
@@ -471,6 +464,21 @@ export function isAgentListRefilling(error: unknown): boolean {
 export function isAgentHistoryNoAnswer(error: unknown): boolean {
   return (
     error instanceof ApiError && error.status === 409 && error.code === "AGENT_HISTORY_NO_ANSWER"
+  );
+}
+
+/**
+ * Whether a read was refused: a 4xx, but for the 408 and the 429 of a server that is slow or busy.
+ * Every other error, such as a lost network, a body that breaks off or a page in place of JSON
+ * under a 200, says nothing about what was asked for.
+ */
+export function isReadRefusal(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 429
   );
 }
 
@@ -1972,24 +1980,8 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/handoffs", { key });
   }
 
-  listSteps(key: string): Promise<IssueSteps> {
+  listSteps(key: string) {
     return this.read("/api/v1/issues/{key}/steps", { key });
-  }
-
-  async getVerifiedClose(key: string, signal?: AbortSignal): Promise<VerifiedCloseState | null> {
-    try {
-      const answer = await this.json<unknown>(`/api/v2/issues/${encodeURIComponent(key)}/close`, {
-        signal,
-      });
-      const state = VerifiedCloseStateSchema.parse(answer);
-      if (state.issue !== key || (state.request !== null && state.request.issue !== key)) {
-        throw new Error("Dispatch returned close state for a different issue.");
-      }
-      return state;
-    } catch (error) {
-      if (isNoRoute(error) || isNotOfferedYet(error)) return null;
-      throw error;
-    }
   }
 
   getHandoff(id: string) {

@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -89,10 +88,9 @@ type Deps struct {
 	Publisher Publisher
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
-	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes
-	// store.Pool.Listener.
-	Listen             func(ctx context.Context) (*pgx.Conn, error)
-	TaskPlanDependents func(ctx context.Context, q store.Queryer, source string) ([]string, error)
+	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
+	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
+	Listen func(ctx context.Context) (*pgx.Conn, error)
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.
 	StoodBy func()
@@ -152,8 +150,8 @@ type Deps struct {
 	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
 	// arms to the earliest back-off of an unpublished event or of a held fallback copy
 	// (Outbox.nextRetry), the one the intent pass beside it arms to the moment it is next due -
-	// the earliest back-off of a delivery intent it can take, or the claim's lapse of an attempt
-	// an older build left (Outbox.nextIntentPass) - the NATS-loss grace (natsLossGrace), the
+	// the earliest back-off of a delivery intent it can take, or its next adoption
+	// (Outbox.intentPasses) - the NATS-loss grace (natsLossGrace), the
 	// standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
 	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
 	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
@@ -382,9 +380,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	for index := range pending {
 		// What the event sends nothing to again: each subject it reached, and each NATS refused
 		// for good, so a retry of an event that also has a failed destination sends neither.
-		delivered := publishedDestinationSet(pending[index].destinations)
+		delivered := recordedSetOf(pending[index].destinations)
 		for subject := range pending[index].refused {
-			delivered[subject] = struct{}{}
+			delivered.add(subject)
 		}
 		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
 		if pending[index].due {
@@ -608,11 +606,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// whose intents no chain of a batch sends, and one whose chains left its intents pending),
 	// and an event it published or whose owed keys it wrote may be the earlier event the copy
 	// rule held an intent of a later one behind (relayIntentLane). A batch that wakes it for
-	// neither costs it the pass's two reads and no more: the intents due now, through
-	// delivery_intents_pending, and the two moments it is next due for, each over the pending
-	// rows of a delivery table (loadDuePassIntents, nextIntentPass). The adoption is no part of
-	// that cost: it runs in the pass of the hold's first turn and in the pass its own timer
-	// starts, never in a pass a batch woke (intentPasses).
+	// neither costs it the pass's two reads: the intents due now and the moment it is next due
+	// for, both through delivery_intents_pending (loadDuePassIntents, nextIntentPass). The
+	// adoption adds its read to one pass in adoptEvery (intentPasses).
 	if deps.wakeIntents != nil {
 		deps.wakeIntents()
 	}
@@ -744,10 +740,11 @@ type outcome struct {
 // for the two roads a mention's copy takes outside the chains (model.MentionCopyHolderSQL): the key
 // of every destination of its list that neither an earlier batch (batchEvent.delivered) nor this
 // one (reached) reached, by destination.key, the owner's topic family spelled
-// model.OwedTopicFamily. A destination NATS refused for good is not owed either: one an earlier
-// batch recorded refused is in batchEvent.delivered, and one this batch refused is in refused. The
-// outbox never sends it again, and planChains lets the owner's later events go past it. A role
-// route is the exception: it is recorded as its role topic, not as
+// model.OwedTopicFamily and a session's copy on Dispatch's form spelled as the session's agent
+// subject, the key both roads ask by. A destination NATS refused for good is not owed either: one
+// an earlier batch recorded refused is in batchEvent.delivered, and one this batch refused is in
+// refused. The outbox never sends it again, and planChains lets the owner's later events go past
+// it. A role route is the exception: it is recorded as its role topic, not as
 // the key of the holder it resolved to, because the holder can change before the event's next
 // record - a claim taken over, or one that could not be read becoming readable - and planChains
 // keys the route on whoever holds it at each batch; the copy's road reads the holder when it asks
@@ -771,7 +768,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		owed = append(owed, model.OwedAnySession)
 	}
 	for _, dest := range event.destinationsOf {
-		if _, ok := event.delivered[dest.subject]; ok || slices.Contains(reached, dest.subject) {
+		if event.delivered.has(dest.subject) || slices.Contains(reached, dest.subject) {
 			continue
 		}
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
@@ -1238,8 +1235,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // names one role on both roads.
 func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (map[string]roleResolution, error) {
 	var resolvable []*batchEvent
-	dependencySources := make(map[string]struct{})
-	var taskChanges []int64
 	want := newWanted()
 	for _, event := range events {
 		if event.failure != nil || event.owner == "" {
@@ -1257,33 +1252,15 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		}
 		event.item = item
 		resolvable = append(resolvable, event)
-		if taskDependencySource(event.event) {
-			dependencySources[*event.event.IssueKey] = struct{}{}
-			if event.event.Type == report.TaskChangedEvent {
-				taskChanges = append(taskChanges, event.event.ID)
-			}
-		}
 		_, _ = eventDestinations(ctx, deps, event, want)
 	}
 	// The lookups' statements run one after another, and the gate is held from the first to the
 	// last (lanes.statement), so no other batch's statement is run between two of them.
 	var found *lookups
-	var dependentIssues map[string][]taskDependentIssue
-	var grantTargets map[int64]taskDependentIssue
-	var dependencyErr error
 	if err := deps.lanes.statement(func() error {
 		var err error
 		found, err = loadLookups(ctx, deps.Store.Pool, want)
-		if err != nil {
-			return err
-		}
-		if len(dependencySources) != 0 {
-			dependentIssues, dependencyErr = readTaskDependentIssues(ctx, deps.Store.Pool, slices.Sorted(maps.Keys(dependencySources)), deps.TaskPlanDependents)
-		}
-		if dependencyErr == nil && len(taskChanges) != 0 {
-			grantTargets, dependencyErr = readTaskGrantWakeTargets(ctx, deps.Store.Pool, taskChanges)
-		}
-		return nil
+		return err
 	}); err != nil {
 		return nil, err
 	}
@@ -1292,28 +1269,6 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
 	for _, event := range resolvable {
 		to, err := eventDestinations(ctx, deps, event, found)
-		if taskDependencySource(event.event) {
-			if dependencyErr != nil {
-				err = errors.Join(err, dependencyErr)
-			} else {
-				for _, target := range dependentIssues[*event.event.IssueKey] {
-					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
-					if buildErr != nil {
-						err = errors.Join(err, buildErr)
-						break
-					}
-					to.addDestination(dest)
-				}
-				if target, held := grantTargets[event.event.ID]; held {
-					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
-					if buildErr != nil {
-						err = errors.Join(err, buildErr)
-					} else {
-						to.addDestination(dest)
-					}
-				}
-			}
-		}
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
 		event.directRefusals = to.directRefusals
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
@@ -1323,145 +1278,6 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	return resolved, nil
 }
 
-func taskDependencySource(event model.Event) bool {
-	if event.IssueKey == nil || event.ArtifactID != nil {
-		return false
-	}
-	switch event.Type {
-	case report.TaskChangedEvent, report.Event, model.PlanRecordedEventType, "issue.closed", "issue.pull_request_attribution_changed", "pull_request.finalized":
-		return true
-	case "issue.updated":
-		changed := payloadStrings(event.Payload, "changed")
-		return slices.Contains(changed, "status") || slices.Contains(changed, "blocked_by")
-	default:
-		return false
-	}
-}
-
-type taskDependentIssue struct {
-	project string
-	issue   string
-}
-
-// A team can hold a task without depending on it. A delayed event asks the
-// currently executing issue to reread its grants.
-func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []int64) (map[int64]taskDependentIssue, error) {
-	rows, err := db.Query(ctx, `
-		select e.id, team.project_key, team.key
-		from events e
-		join issues source on source.key = e.issue_key
-		join projects project on project.key = source.project_key
-		cross join lateral (
-			select s.attempt, s.closed_at, s.cancelled from workflow_task_slots s
-			where s.issue_key = e.issue_key and (s.task_key = e.payload->>'task' or s.task_id = e.payload->>'task')
-			order by (s.task_key = e.payload->>'task') desc, s.task_key limit 1
-		) slot
-		join workflow_task_attempts a on a.issue_key = e.issue_key and a.id = slot.attempt
-		join issues team on team.key = a.task->>'team_issue' and team.project_key = a.team_project
-		where e.id = any($1::bigint[]) and slot.closed_at is null and not slot.cancelled
-		  and team.key <> source.key and (team.project_key = source.project_key or project.visibility <> 'private')
-	`, eventIDs)
-	if err != nil {
-		return nil, fmt.Errorf("read task grant wake destinations: %w", err)
-	}
-	defer rows.Close()
-	targets := make(map[int64]taskDependentIssue)
-	for rows.Next() {
-		var id int64
-		var target taskDependentIssue
-		if err := rows.Scan(&id, &target.project, &target.issue); err != nil {
-			return nil, err
-		}
-		targets[id] = target
-	}
-	return targets, rows.Err()
-}
-
-func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources []string,
-	selectedPlanDependents func(context.Context, store.Queryer, string) ([]string, error),
-) (map[string][]taskDependentIssue, error) {
-	var planSources, planIssues []string
-	if selectedPlanDependents != nil {
-		for _, source := range sources {
-			issues, err := selectedPlanDependents(ctx, db, source)
-			if err != nil {
-				return nil, fmt.Errorf("read selected task plan dependents of %s: %w", source, err)
-			}
-			for _, issue := range issues {
-				planSources = append(planSources, source)
-				planIssues = append(planIssues, issue)
-			}
-		}
-	}
-	rows, err := db.Query(ctx, `
-		with recursive ancestry(source, issue_key, parent_key) as (
-			select i.key, i.key, i.parent_key
-			from unnest($1::text[]) as source(key)
-			cross join lateral (
-				select key, parent_key from issues where key = source.key limit 1
-			) i
-			union
-			select a.source, parent.key, parent.parent_key
-			from ancestry a cross join lateral (
-				select key, parent_key from issues where key = a.parent_key limit 1
-			) parent
-		), affected(source, issue_key) as (
-			select source, issue_key from ancestry where issue_key <> source
-			union
-			select a.source, l.issue_key from ancestry a
-			cross join lateral (
-				select issue_key from issue_links where target_key = a.issue_key and kind = 'blocked_by'
-				offset 0
-			) l
-			union
-			select source, issue_key from unnest($2::text[], $3::text[]) as plan(source, issue_key)
-		)
-		select a.source, i.project_key, i.key
-		from affected a cross join lateral (
-			select key, project_key from issues where key = a.issue_key limit 1
-		) i
-		where a.source <> i.key
-		order by a.source, i.key
-	`, sources, planSources, planIssues)
-	if err != nil {
-		return nil, fmt.Errorf("read task dependency wake destinations: %w", err)
-	}
-	defer rows.Close()
-	targets := make(map[string][]taskDependentIssue)
-	for rows.Next() {
-		var source string
-		var target taskDependentIssue
-		if err := rows.Scan(&source, &target.project, &target.issue); err != nil {
-			return nil, fmt.Errorf("read task dependency wake destination: %w", err)
-		}
-		targets[source] = append(targets[source], target)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read task dependency wake destinations: %w", err)
-	}
-	return targets, nil
-}
-
-func taskDependentDestination(source contracts.Envelope, sourceID int64, target taskDependentIssue) (destination, error) {
-	typeName := report.TaskDependencyChangedEvent
-	payload, err := json.Marshal(report.TaskDependencyWake{ID: sourceID, IssueKey: target.issue, Project: target.project, Type: typeName})
-	if err != nil {
-		return destination{}, fmt.Errorf("encode task dependency wake for %s: %w", target.issue, err)
-	}
-	item := contracts.Envelope{
-		EventID:        source.EventID,
-		Source:         source.Source,
-		SourceEventID:  source.SourceEventID,
-		Topic:          contracts.DispatchIssueSubject(target.project, target.issue, typeName),
-		DedupeKey:      source.DedupeKey + ":dependency:" + target.issue,
-		IssuedAt:       source.IssuedAt,
-		Payload:        string(payload),
-		PayloadSummary: target.issue + " task dependency changed",
-		TraceID:        source.TraceID,
-	}
-	return destination{subject: item.Topic, label: "publish task dependency wake", id: target.issue, envelope: &item}, nil
-}
-
 // destinations separates selection from mention effects, so a write answer cannot settle an
 // attempt or keep a fallback copy. Each subject is selected once, excluding copies already
 // owned by the fallback pass.
@@ -1469,7 +1285,7 @@ type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
 	actions        []mentionAction
-	delivered      map[string]struct{}
+	delivered      recordedSet
 	mentions       mentionDeliveries
 	mentionPending bool
 	directRefusals map[string]struct{}
@@ -1483,6 +1299,9 @@ type destinations struct {
 	hasIntents    bool
 	intentTargets []string
 	commentID     string
+	// followers are the sessions the comment's thread reaches because they follow it, whose
+	// copies say so (destination.followsThread).
+	followers map[string]bool
 }
 
 // markPostIntentCopy marks dest, a copy of an event that has delivery intents, as one D4 decides
@@ -1503,7 +1322,7 @@ func (d *destinations) addDestination(dest destination) {
 	if _, ok := d.seen[dest.subject]; ok {
 		return
 	}
-	if _, ok := d.mentions.held[dest.subject]; ok {
+	if d.mentions.held.has(dest.subject) {
 		return
 	}
 	d.seen[dest.subject] = struct{}{}
@@ -1661,7 +1480,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 					failures, failed = append(failures, holdErr), append(failed, action)
 					continue
 				}
-				selected.mentions.held[action.destination] = struct{}{}
+				selected.mentions.held.add(action.destination)
 			}
 		}
 		if !performed {
@@ -1736,12 +1555,22 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			}
 		}
 		addClaimantRoute(event, routing.claimant, d)
+		// From here a copy to a follower of the comment's thread says so, whether the spec's
+		// credit or the thread added it: leaving the thread stops it either way, where it would
+		// stop neither the route's copy nor the claimant's, added above.
+		credited := len(d.list)
 		if err := addPrimaryDocumentAuthors(event, routing, look, d); err != nil {
 			return d, err
 		}
 		if err := addAuthorRoutes(event, routing, look, d); err != nil {
 			return d, err
 		}
+		for index := credited; index < len(d.list); index++ {
+			d.list[index].followsThread = d.followers[d.list[index].id]
+		}
+	}
+	if sessionID := payloadString(event.Payload, "session_id"); item.asksUnfollow && sessionID != "" {
+		d.addSession(sessionID, "publish unsubscribe request to", sessionID)
 	}
 	if err := addFollowerRoutes(event, look, d); err != nil {
 		return d, err
@@ -2214,6 +2043,14 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				switch {
 				case !leave.keeps(recipient.sessionID):
 				case recipient.fromThread:
+					// A session that left the thread is kept here only for a mention of it that
+					// failed or is still out, so its copy does not say it follows.
+					if !leave.left[recipient.sessionID] {
+						if d.followers == nil {
+							d.followers = map[string]bool{}
+						}
+						d.followers[recipient.sessionID] = true
+					}
 					consider(recipient.sessionID)
 				default:
 					considerCredit(recipient.sessionID)
@@ -2302,14 +2139,6 @@ func commentedDocument(event model.Event) string {
 	return document
 }
 
-func publishedDestinationSet(subjects []string) map[string]struct{} {
-	delivered := make(map[string]struct{}, len(subjects))
-	for _, subject := range subjects {
-		delivered[subject] = struct{}{}
-	}
-	return delivered
-}
-
 // Envelope is the envelope the outbox publishes event under and each subject it publishes it on
 // for whoever follows its owner (ownerSubjects), slug naming the document of a document's event.
 // A reader of the bus that must be handed what the outbox sends, the event store's tests
@@ -2318,7 +2147,10 @@ func publishedDestinationSet(subjects []string) map[string]struct{} {
 // payload names and that issue's project, which its row leaves null and readBatchSQL joins, so
 // Envelope takes them off as the row holds them. A record that names no issue has no envelope, as
 // a row whose issue the join cannot find has none.
+// An unsubscribe request, a subscription.remove_requested without pending: true, goes out as
+// subscription.removed, the form in which a session's program takes it.
 func Envelope(event model.Event, slug string) (contracts.Envelope, []string, error) {
+	event, _ = asPublished(event)
 	var record *recordIssue
 	if slices.Contains(model.RecordEventTypes, event.Type) {
 		if event.IssueKey == nil {
@@ -2332,6 +2164,14 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 		return contracts.Envelope{}, nil, err
 	}
 	return item, ownerSubjects(event, item), nil
+}
+
+func asPublished(event model.Event) (published model.Event, asksUnfollow bool) {
+	if event.Type != "subscription.remove_requested" || payloadBool(event.Payload, "pending") {
+		return event, false
+	}
+	event.Type = "subscription.removed"
+	return event, true
 }
 
 // ownerSubjects is each subject the outbox publishes event's envelope item on for whoever follows

@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -48,7 +47,6 @@ type specs struct {
 	variants                func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
 	designSteps             []record.DesignStep
 	productionCheck         claim.Role
-	slackChannels           []string
 	commitIssueTrailerRepos []ghrepo.Repository
 	same                    func(a, b string) bool
 	identity                func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
@@ -60,6 +58,7 @@ type specs struct {
 	runtimeName             string
 	plugins                 *runtime.PluginInstall
 	backendFor              func(claim.Role) runtime.Backend
+	codexIssues             *codexIssuePolicy
 	hostWorkspaces          bool
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
@@ -79,9 +78,18 @@ func (s specs) ownersOf(app appauth.AppRole) []string {
 }
 
 func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	kept, err := s.codexIssues.checkClaim(ctx, c)
+	if err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	if kept {
+		cfg := s.codexIssues.cfg
+		s.backendFor = func(role claim.Role) runtime.Backend {
+			return cfg.BackendForIssue(c.Issue, role)
+		}
+	}
 	s.copies.refresh(ctx)
 	var spec runtime.SpawnSpec
-	var err error
 	if c.Role == claim.RoleController {
 		spec, err = s.controllerSpawnSpec(ctx, c)
 	} else {
@@ -90,6 +98,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	if err != nil {
 		return runtime.SpawnSpec{}, appauth.LaunchFailure(err)
 	}
+	spec.KeepIssueVolume = kept
 	passthrough(spec.Env, stallLimitVariables...)
 	spec.Env[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
 	if s.gitBase != "" {
@@ -148,71 +157,28 @@ func OwnsPlan(c supervise.Claim) bool {
 }
 
 func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
-	task, exact := taskLaunchFrom(ctx)
-	spec := runtime.SpawnSpec{Env: map[string]string{}, Secrets: maps.Clone(s.secrets)}
-	var resolved claimRole
-	if !exact {
-		var err error
-		resolved, err = s.resolveRole(ctx, c)
-		if err != nil {
-			return runtime.SpawnSpec{}, err
-		}
+	resolved, err := s.resolveRole(ctx, c)
+	if err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	commits := resolved.commits
+	reviews := stepplan.ReviewWorker(c.Role, commits)
+	spec := runtime.SpawnSpec{
+		Env:          map[string]string{},
+		Secrets:      maps.Clone(s.secrets),
+		Model:        resolved.def.Model,
+		Backend:      runtime.Backend(resolved.def.Backend),
+		PlanRole:     resolved.source == stepplan.SourcePlan,
+		PhaseCommits: runtime.PhaseCommits{Known: true, Commits: commits},
 	}
 	var corrected *RepositoryCorrection
-	if s.repository != nil && (!exact || !task.Outside) {
+	if s.repository != nil {
 		read, err := s.repository(ctx, c.Issue)
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the repository of %s: %w", c.Token, err)
 		}
 		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
 	}
-	if exact {
-		if task.Placement.Repository != "" {
-			repo, err := ghrepo.Parse("task placement repository", task.Placement.Repository)
-			if err != nil {
-				return runtime.SpawnSpec{}, err
-			}
-			spec.Repository = repo
-		}
-		spec.TaskScope = task.Outside
-		spec.TaskPodUID = task.PodUID
-		if task.Outside {
-			spec.DefaultBranch = task.DefaultBranch
-		}
-		var err error
-		resolved, err = s.resolveTaskRole(ctx, c, task, spec.Repository, spec.DefaultBranch)
-		if err != nil {
-			return runtime.SpawnSpec{}, err
-		}
-		if !claim.IsBuiltin(c.Role) && task.Definition.RolePrompt == nil {
-			spec.RoleType = string(resolved.def.Type)
-		}
-		if task.PreparePod != nil {
-			roleType := spec.RoleType
-			spec.PrepareTaskPodStart = func(ctx context.Context, loc runtime.Locator) error {
-				return task.PreparePod(ctx, loc, roleType)
-			}
-		}
-	}
-	if exact && task.Outside {
-		scoped, err := s.scopesTaskRepository(ctx, c.Issue, spec.Repository)
-		if err != nil {
-			return runtime.SpawnSpec{}, err
-		}
-		if scoped {
-			planned := appauth.Planned{Defines: resolved.source == stepplan.SourcePlan, Type: resolved.def.Type}
-			profile, err := appauth.LeaseRoleFor(c.Role, planned)
-			if err != nil {
-				return runtime.SpawnSpec{}, err
-			}
-			spec.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: string(resolved.app), Profile: profile}
-		}
-	}
-	commits := resolved.commits
-	reviews := stepplan.ReviewWorker(c.Role, commits)
-	spec.Model, spec.Backend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
-	spec.PlanRole = resolved.source == stepplan.SourcePlan
-	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
 	repositoryRole, err := s.repositoryRole(ctx, c, spec.Repository, spec.DefaultBranch)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
@@ -221,26 +187,13 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	if !exact && s.mergedHeads != nil {
+	if s.mergedHeads != nil {
 		if spec.MergedHeads, err = s.mergedHeads(ctx, c.Issue); err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the merged heads of %s: %w", c.Token, err)
 		}
 	}
-	issue := c.Issue
-	if exact && task.Outside {
-		issue = task.Snapshot.Issue
-	}
-	spec.IssueTrailer = s.issueTrailer(spec.Repository, issue)
-	if exact {
-		spec.ReviewHead = task.Placement.Revision
-		for _, pull := range task.Snapshot.PullRequests {
-			if pull.Number == task.Placement.PullRequest && strings.EqualFold(pull.Repository, task.Placement.Repository) &&
-				commitid.Valid(pull.Base) {
-				spec.ReviewBase = pull.Base
-				break
-			}
-		}
-	} else if !exact && reviews && s.reviewCommits != nil && !spec.Repository.IsZero() {
+	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
+	if reviews && s.reviewCommits != nil && !spec.Repository.IsZero() {
 		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue, c.Role, c.Token, c.OwedStartSince())
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the commits %s reviews: %w", c.Token, err)
@@ -251,7 +204,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err := s.ensureWorkspace(ctx, c.Issue, spec.Repository, spec.DefaultBranch); err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the workspace of %s: %w", c.Token, err)
 		}
-		if reviews || exact && spec.ReviewHead != "" {
+		if reviews {
 			if reviewerEnv, err = s.reviewerEnvironment(ctx, c, spec); err != nil {
 				return runtime.SpawnSpec{}, err
 			}
@@ -305,21 +258,10 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Env[runtime.RoleIdentitiesVariable] = runtime.RoleIdentities(identities)
 	}
 	maps.Copy(spec.Env, reviewerEnv)
+	if resolved.source == stepplan.SourcePlan && resolved.def.Type != "" {
+		spec.Env[runtime.RoleTypeVariable] = string(resolved.def.Type)
+	}
 	return spec, nil
-}
-
-func (s specs) scopesTaskRepository(ctx context.Context, teamIssue string, repo ghrepo.Repository) (bool, error) {
-	if s.runtimeName != "kubernetes" || s.repository == nil {
-		return false, nil
-	}
-	team, err := s.repository(ctx, teamIssue)
-	if err != nil {
-		return false, fmt.Errorf("read the repository of the executing team %s: %w", teamIssue, err)
-	}
-	if s.same != nil {
-		return !s.same(team.Repo.String(), repo.String()), nil
-	}
-	return !strings.EqualFold(team.Repo.String(), repo.String()), nil
 }
 
 func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec runtime.SpawnSpec) (map[string]string, error) {
@@ -404,16 +346,6 @@ func (w *workflowRuntime) assignedReviewPR(ctx context.Context, tx pgx.Tx, issue
 	assignment, err := record.ActiveReviewAssignment(ctx, w.records, tx, issue)
 	if err != nil || assignment == nil {
 		return selected, false, err
-	}
-	if selected == nil || selected.Number != assignment.Number || !strings.EqualFold(selected.Repo, assignment.Repo) {
-		held, err := w.records.Issue(ctx, tx, issue)
-		if err != nil || held == nil {
-			return selected, false, err
-		}
-		planned, err := w.records.Plan(ctx, tx, issue, held.Generation)
-		if err != nil || len(planned.MergingTasks()) > 1 {
-			return selected, false, err
-		}
 	}
 	assignedPR := assignment.PullRequest()
 	return &assignedPR, true, nil
@@ -605,7 +537,7 @@ var stallLimitVariables = []string{
 }
 
 func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *runtime.PluginInstall {
-	if runtime.Of(backend) == runtime.BackendClaude || s.runtimeName != "kubernetes" || s.plugins == nil {
+	if runtime.Of(backend) != runtime.BackendOmp || s.runtimeName != "kubernetes" || s.plugins == nil {
 		return nil
 	}
 	if (c.Session == "" || c.PluginContract == api.DaemonAPIVersion()) && c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
@@ -632,9 +564,6 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 		return runtime.SpawnSpec{}, err
 	}
 	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app))
-	if len(s.slackChannels) > 0 {
-		addressing += " " + SlackChannelsFragment(s.slackChannels)
-	}
 	return runtime.SpawnSpec{
 		Env:     map[string]string{},
 		Secrets: maps.Clone(s.secrets),
@@ -650,7 +579,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 
 func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode prompts.RepositoryRoleMode) ([]string, error) {
 	if mode == prompts.Replace {
-		return composer.ControllerWorkingWithLegion(headless)
+		return composer.ControllerReplacedPromptPaths(headless)
 	}
 	return composer.ControllerPromptPaths(headless)
 }
@@ -661,11 +590,11 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode promp
 	}
 	switch resolved.source {
 	case stepplan.SourceLegion:
-		compose := s.prompts.Compose
 		if mode == prompts.Replace {
-			compose = s.prompts.WorkingWithLegion
+			parts, err := s.prompts.ComposeReplaced(c.Role)
+			return parts.RolePromptPaths, err
 		}
-		parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
+		parts, err := s.prompts.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 		return parts.RolePromptPaths, err
 	case stepplan.SourcePlan:
 		file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt, s.paneModes)
@@ -743,7 +672,7 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		return fragment
 	}
 	fragment += " " + fmt.Sprintf("The daemon changed your issue's repository from %s at %s. "+
-		"Your issue's branch and your issue's pull request are on %s. "+
+		"Your task's branch and your issue's pull request are on %s. "+
 		"Your work on this issue is on %s now.",
 		corrected.Before, corrected.At.UTC().Format(time.RFC3339), corrected.Before, repo.String())
 	switch len(corrected.PullRequests) {
@@ -851,14 +780,4 @@ func ModelsFragment(models []string) string {
 		return "This deployment lists no model, so a role of your plan names none and starts on the default model."
 	}
 	return "The models of this deployment, which a role of your plan can name: " + strings.Join(models, ", ") + "."
-}
-
-func SlackChannelsFragment(channels []string) string {
-	named := make([]string, 0, len(channels))
-	for _, channel := range channels {
-		named = append(named, "`"+channel+"`")
-	}
-	return "Slack channels: " + strings.Join(named, ", ") +
-		": your session hears each one's app mentions while it holds the controller role; answer each in its thread, " +
-		"and nothing from any other channel."
 }

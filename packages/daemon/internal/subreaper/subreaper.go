@@ -1,7 +1,6 @@
 package subreaper
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"sync"
@@ -13,7 +12,6 @@ import (
 type Guard struct {
 	mu     sync.Mutex
 	pids   map[int]int
-	sealed bool
 	proc   string
 	again  chan struct{}
 	passed func(reaped []int, woke string)
@@ -32,9 +30,6 @@ func NewGuard() *Guard {
 func (g *Guard) Start(cmd *exec.Cmd) (int, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.sealed {
-		return 0, errors.New("the task process scope has been sealed")
-	}
 	if err := cmd.Start(); err != nil {
 		return 0, err
 	}

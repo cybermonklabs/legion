@@ -997,11 +997,9 @@ export const QUESTION_MAP_RULES: Record<
   "project.controller_changed": "none",
   "project.created": "none",
   "project.updated": "none",
-  "pull_request.finalized": "none",
   "references.published": "none",
   "result.recorded": "none",
   "result.retracted": "none",
-  "result.superseded": "none",
   "role.undelivered": "none",
   "settings.architecture_source.updated": "none",
   "settings.project_default_assignee.updated": "none",
@@ -1018,9 +1016,6 @@ export const QUESTION_MAP_RULES: Record<
   "user_state.updated": "none",
   "user_thread_state.updated": "none",
   "workflow.report.accepted": "none",
-  "workflow.task.changed": "none",
-  "workflow.wait.acknowledged": "none",
-  "workflow.wait.declared": "none",
 };
 
 const QUESTION_MAPS = ["references", "questions"] as const;
@@ -1110,18 +1105,10 @@ function changesCollaborators(event: DispatchEvent): boolean {
 
 function changesSteps(event: DispatchEvent): boolean {
   switch (event.type) {
-    case "check.state_changed":
-    case "child.added":
-    case "child.removed":
-    case "child.status":
     case "handoff.recorded":
     case "issue.claimed":
     case "issue.closed":
-    case "issue.pull_request_attribution_changed":
     case "issue.released":
-    case "pull_request.finalized":
-    case "workflow.report.accepted":
-    case "workflow.task.changed":
       return true;
     case "issue.updated": {
       const changes = issueChanges(event);
@@ -1130,66 +1117,6 @@ function changesSteps(event: DispatchEvent): boolean {
     default:
       return false;
   }
-}
-
-function containsWorkflowIssue(workflow: unknown, issue: string): boolean {
-  return (
-    field(workflow, "issue") === issue ||
-    rowsOf<unknown>(field(workflow, "children")).some(
-      (child) =>
-        field(child, "issue") === issue || containsWorkflowIssue(field(child, "workflow"), issue)
-    )
-  );
-}
-
-function verifiedCloseTargets(event: DispatchEvent): RefreshTarget[] {
-  let key = event.issue_key;
-  switch (event.type) {
-    case "plan.recorded":
-      key = event.payload.issue;
-      break;
-    case "result.recorded":
-    case "result.retracted":
-      key = event.payload.check_issue ?? key;
-      break;
-    case "issue.updated": {
-      const changes = issueChanges(event);
-      if (changes !== undefined && !changes.has("status")) return [];
-      break;
-    }
-    case "ask.opened":
-    case "ask.answered":
-    case "ask.resolved":
-    case "check.state_changed":
-    case "child.added":
-    case "child.removed":
-    case "child.status":
-    case "deploy.recorded":
-    case "issue.closed":
-    case "issue.pull_request_attribution_changed":
-    case "pull_request.finalized":
-    case "result.superseded":
-    case "workflow.report.accepted":
-    case "workflow.task.changed":
-      break;
-    default:
-      return [];
-  }
-  return key === null ? [] : [{ exact: true, queryKey: ["issue", key, "verified-close"] }];
-}
-
-function workflowViewTargets(issue: string, project: string): RefreshTarget[] {
-  return [
-    { exact: true, queryKey: ["issue", issue, "steps"] },
-    {
-      queryKey: ["issue"],
-      when: (data, { queryKey }) =>
-        queryKey[1] !== issue &&
-        queryKey[2] === "steps" &&
-        containsWorkflowIssue(field(data, "task_workflow"), issue),
-    },
-    { queryKey: ["project-plans", project] },
-  ];
 }
 
 function documentTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
@@ -1358,7 +1285,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return [];
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
-    return workflowViewTargets(event.payload.issue, issueProject(event.payload.issue));
+    return [{ queryKey: ["project-plans", event.project ?? issueProject(event.payload.issue)] }];
   }
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
@@ -1451,15 +1378,17 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ exact: true, queryKey: ["issue", key, "collaborators"] });
   }
   if (changesSteps(event)) {
-    targets.push(...workflowViewTargets(key, project ?? issueProject(key)));
-  } else if (
-    event.type === "issue.updated" &&
-    (issueChanges(event) === undefined || issueChanges(event)?.has("title"))
+    targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
+  }
+  if (
+    event.type === "issue.closed" ||
+    event.type === "workflow.report.accepted" ||
+    (event.type === "issue.updated" &&
+      (issueChanges(event) === undefined ||
+        issueChanges(event)?.has("status") ||
+        issueChanges(event)?.has("title")))
   ) {
     targets.push({ queryKey: ["project-plans", project ?? issueProject(key)] });
-  }
-  if (event.type === "workflow.report.accepted" || event.type === "workflow.task.changed") {
-    return targets;
   }
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });
@@ -1572,15 +1501,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  if (event.type === "check.state_changed" || event.type === "result.superseded") {
+  if (event.type === "check.state_changed") {
     targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
-  if (
-    event.type === "issue.pull_request_attribution_changed" ||
-    event.type === "pull_request.finalized" ||
-    event.type === "deploy.recorded"
-  ) {
+  if (event.type === "issue.pull_request_attribution_changed" || event.type === "deploy.recorded") {
     targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
@@ -1669,7 +1594,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(referencePanel(issueReference));
     return targets;
   }
-  if (event.type === "child.status") {
+  if (event.type === "child.status" || event.type === "workflow.report.accepted") {
     return targets;
   }
   targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ...INBOX_AND_ASK_COUNTS);
@@ -1710,7 +1635,10 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
         node.kind === "artifact" || (node.kind === "block" && node.parent?.kind === "artifact")
     ),
   ],
-  issue: [{ queryKey: ["issue"] }, referencePanels(({ node }) => node.kind === "issue")],
+  issue: [
+    { queryKey: ["issue"], when: (_data, query) => query.queryKey[2] === "references" },
+    referencePanels(({ node }) => node.kind === "issue"),
+  ],
 };
 
 const UNLISTED_TRUNCATED_KINDS: readonly string[] = ["issue", "ask"];
@@ -1729,8 +1657,6 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
   for (const target of changedReferences(event)) {
     if (target.kind === "issue") {
       targets.push(
-        { exact: true, queryKey: ["issue", target.id] },
-        { exact: true, queryKey: ["issue", target.id, "full"] },
         { queryKey: ["issue", target.id, "references"] },
         referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );
@@ -1945,7 +1871,7 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
 
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
-  targets.push(...verifiedCloseTargets(event), ...pageReadRefreshTargets(event, signedInLogin));
+  targets.push(...pageReadRefreshTargets(event, signedInLogin));
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {

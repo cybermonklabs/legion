@@ -65,8 +65,6 @@ import {
   type LegionState,
   LegionStateResponse,
   LegionTaskStopRequest,
-  LegionTaskTakeRequest,
-  LegionTaskTakeResponse,
   LegionTurnOutcomeRequest,
   LegionTurnOutcomeResponse,
   LegionWaitNewsRequest,
@@ -138,7 +136,8 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionWaitNewsResponse>>;
   readonly exit: (input: ExitInput) => Promise<void>;
   readonly turnOutcome: (
-    input: z.input<typeof LegionTurnOutcomeRequest>
+    input: z.input<typeof LegionTurnOutcomeRequest>,
+    options?: { readonly signal?: AbortSignal }
   ) => Promise<z.output<typeof LegionTurnOutcomeResponse> | undefined>;
   readonly activity: (
     input: ActivityInput,
@@ -245,9 +244,6 @@ export interface LegionDaemonClient {
   readonly taskStop: (
     input: z.input<typeof LegionTaskStopRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  readonly taskTake: (
-    input: z.input<typeof LegionTaskTakeRequest>
-  ) => Promise<z.output<typeof LegionTaskTakeResponse>>;
 }
 
 export class LegionDaemonApiError extends Error {
@@ -729,13 +725,14 @@ export function createLegionDaemonClient(
     ready: (input, options) => acknowledge("/legion/v1/claims/ready", input, options?.signal),
     readyForUpdate: (input) => acknowledge("/legion/v1/claims/ready-for-update", input),
     exit: (input) => acknowledge("/legion/v1/claims/exit", input),
-    turnOutcome: async (input) => {
+    turnOutcome: async (input, options) => {
       try {
         return await post(
           "/legion/v1/claims/turn-outcome",
           LegionTurnOutcomeRequest,
           LegionTurnOutcomeResponse,
-          input
+          input,
+          options?.signal
         );
       } catch (error) {
         if (retiredClaimRefusal(error)) return undefined;
@@ -756,13 +753,7 @@ export function createLegionDaemonClient(
       post(
         "/legion/v1/claims/task",
         LegionClaimTaskRequest,
-        LegionClaimTaskResponse.refine(
-          (answer) =>
-            "bootToken" in input
-              ? answer.task === "" && answer.deliveryId === input.deliveryId
-              : answer.task !== "" || answer.deliveryId === undefined,
-          "the task answer must match the worker or launcher request"
-        ),
+        LegionClaimTaskResponse,
         input,
         options?.signal
       ),
@@ -907,7 +898,5 @@ export function createLegionDaemonClient(
       ),
     taskStop: (input) =>
       post("/legion/v1/tasks/stop", LegionTaskStopRequest, LegionEmptyResponse, input),
-    taskTake: (input) =>
-      post("/legion/v1/tasks/take", LegionTaskTakeRequest, LegionTaskTakeResponse, input),
   };
 }

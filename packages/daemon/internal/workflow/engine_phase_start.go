@@ -88,14 +88,18 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	}
 	closes := record.MergedInMerging(merge, move.into)
 	standing := closes
-	if closes && move.owedEffect != 0 && linkedMerge == nil {
-		standing = false
-	} else if closes {
-		held, err := e.CloseHeld(ctx, tx, issue)
+	if closes {
+		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
 		if err != nil {
 			return err
 		}
-		standing = !held
+		linkHolds := len(holds) > 0
+		if !linkHolds {
+			if linkHolds, err = e.awaitsBoot(ctx, tx); err != nil {
+				return err
+			}
+		}
+		standing = !linkHolds
 	}
 	if standing {
 		if linkedMerge == nil {
@@ -131,7 +135,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 			return err
 		}
 	}
-	if !closes || move.owedEffect != 0 && linkedMerge == nil {
+	if !closes {
 		return nil
 	}
 	_, err = e.closeMerged(ctx, tx, s, merge, nil)
@@ -224,7 +228,11 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		return err
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if err := e.StartAdmittedChildArchitect(ctx, tx, issue); err != nil {
+		start, err := e.childArchitectStart(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 			return err
 		}
 	}

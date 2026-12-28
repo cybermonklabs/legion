@@ -36,7 +36,6 @@ type Supervisor interface {
 	IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error)
 	TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error)
 	GrantClaim(ctx context.Context, issue, tree, session string) (supervise.Claim, bool, error)
-	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error)
 }
 
@@ -116,9 +115,6 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := m.Claim()
-	if s.claimRegistered != nil {
-		s.claimRegistered(c)
-	}
 	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
 		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
 	s.writeAnswer(w, r, AnswerRegister, http.StatusOK, claim.RegisterResponse{

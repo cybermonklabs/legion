@@ -369,7 +369,7 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 			if tc.oldInputs == legacyConflict {
 				opening = "Continue old title. Issue: LEGION-208. " + tc.opening + steps
 			}
-			w := walkOfTask(issue.Key, stored, stored.Tasks[1])
+			w := walkOfTask(issue.Key, stored, stored.Tasks[1], "b")
 			w.Place = tc.place
 			told, err := planToldOf(issue, stored, "b")
 			if err != nil {
@@ -925,6 +925,21 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 				t.Errorf("the fence holds %q, want the task's text %q whole", inside, text)
 			}
 		})
+	}
+}
+
+func TestOwnerAcceptanceInstructionsPreserveLaterPlanText(t *testing.T) {
+	t.Parallel()
+	const lead, old, current, merged = "Accept the tested change.", "Old task decision.", "Current task decision.", "Merged child #42."
+	task := lead + ownersText(old) + merged
+	withGuidance := WithOwnerAcceptanceGuidance(task)
+	want := lead + ownerAcceptanceGuidance + ownersText(current) + merged
+	got := WithOwnerAcceptanceGuidance(WithTaskText(withGuidance, current))
+	if got != want {
+		t.Fatalf("redelivered acceptance = %q; want %q", got, want)
+	}
+	if malformed := task + ownerAcceptanceGuidance; WithTaskText(malformed, current) != malformed {
+		t.Fatal("control: a task with guidance appended after the fence unexpectedly accepts new plan text")
 	}
 }
 

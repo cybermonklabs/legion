@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The OAuth scopes a credential can hold. ScopePerson is "this credential acts as its person",
@@ -163,7 +165,7 @@ func (c *Credential) Holds(scope string) bool {
 
 // IsPerson reports whether the credential is the person themselves: it holds the person scope
 // (ScopePerson) and is no person's pod's token (PersonPod), whose agent holds that scope but acts
-// for its person and is not that person, as the api's personPodRequest refuses it a person's own
+// for its person and is not that person, as the api's refusePersonPodDecision refuses it a person's own
 // decision. A browser's cookie, a personal token holding person and a person-scoped broker token
 // are; a pod's token, an agent's and a nil Credential are not. Every rule that asks whether a
 // write is a person's own, rather than one made for them, reads this.
@@ -211,12 +213,13 @@ type Actor struct {
 // the document rooms' lost-write notice (docs/lostedit.go), so an actor handed to the document
 // service must carry none. The store's writer compares recorded actors with == only to reuse one
 // encoding of a writer across the rows a write binds (graphstore.writerEncoder), and two equal
-// recorded actors encode alike. actorFrom drops it here, bearerSessionActor builds a session
-// actor without it, and actingPerson answers the person with its Act alone. The handlers that
-// record optionalActor's own actor for a browser caller (messages.go, message_delivery.go,
-// comment_delivery.go, issue_claim.go) keep the cookie's credential in memory and hand that actor
-// to no document write. A layer that needs the request's own credential reads it from
-// optionalActor (callerHoldsScope). Proven is a fact of the record and stays.
+// recorded actors encode alike. The api package's recordedActor drops it here, bearerSessionActor
+// builds a session actor without it, and actingPerson answers the person with its Act alone. The
+// handlers that record the caller gate's own actor for a browser caller (messages.go,
+// message_delivery.go, comment_delivery.go, issue_claim.go) keep the cookie's credential in memory
+// and hand that actor to no document write. A layer that needs the request's own credential reads
+// it from the caller the route's caller gate admitted (callerHoldsScope). Proven is a fact of the
+// record and stays.
 func (a Actor) Recorded() Actor {
 	a.Credential = nil
 	a.Viewer = nil
@@ -1696,15 +1699,14 @@ type PassStandsSubject struct {
 // place. A `before_merge` check read at one commit a reader named gives PassStandsReasonFail and
 // PassStandsReasonNoResult too, for that commit alone.
 const (
-	PassStandsReasonPassAndFail      = "pass_and_fail"
-	PassStandsReasonReadFailed       = "read_failed"
-	PassStandsReasonFail             = "fail"
-	PassStandsReasonNoResult         = "no_result"
-	PassStandsReasonNotPlaced        = "not_placed"
-	PassStandsReasonSameRecordedTime = "same_recorded_time"
-	PassSubjectReasonFail            = "fail"
-	PassSubjectReasonNoResult        = "no_result"
-	PassSubjectReasonReadFailed      = "read_failed"
+	PassStandsReasonPassAndFail = "pass_and_fail"
+	PassStandsReasonReadFailed  = "read_failed"
+	PassStandsReasonFail        = "fail"
+	PassStandsReasonNoResult    = "no_result"
+	PassStandsReasonNotPlaced   = "not_placed"
+	PassSubjectReasonFail       = "fail"
+	PassSubjectReasonNoResult   = "no_result"
+	PassSubjectReasonReadFailed = "read_failed"
 )
 
 // ResultCommitStands is where one result's commit stands against what its check compared with:
@@ -2518,38 +2520,17 @@ type AskAnsweredEventPayload struct {
 type IssueEventPayload struct {
 	Issue
 	ReferenceChangesPayload
-	Changed                  []string                `json:"changed,omitzero"`
-	Ancestors                []string                `json:"ancestors,omitzero"`
-	ThreadLogins             []string                `json:"thread_logins,omitzero"`
-	Forced                   *ForcedCreate           `json:"forced,omitempty"`
-	P0Role                   string                  `json:"p0_role,omitempty"`
-	StatusRights             bool                    `json:"status_rights,omitempty"`
-	StatusRole               string                  `json:"status_role,omitempty"`
-	LegionLabelChange        string                  `json:"legion_label_change,omitempty" enum:"added,removed"`
-	WriteID                  string                  `json:"write_id,omitempty"`
-	AcceptancePreviousStatus string                  `json:"acceptance_previous_status,omitempty"`
-	ClosedByPerson           bool                    `json:"closed_by_person,omitempty"`
-	Cause                    *IssueEventCause        `json:"cause,omitempty"`
-	OpeningGitHubReference   *OpeningGitHubReference `json:"opening_github_reference,omitempty"`
-	Close                    *IssueCloseMark         `json:"close,omitempty"`
-}
-
-// OpeningGitHubReference records the native import's original repository, number and verified kind.
-type OpeningGitHubReference struct {
-	Repository string `json:"repository"`
-	Number     int    `json:"number"`
-	Kind       string `json:"kind,omitempty"`
-}
-
-const (
-	IssueCloseVerified = "verified"
-	IssueCloseOrdinary = "ordinary"
-)
-
-type IssueCloseMark struct {
-	Disposition string  `json:"disposition"`
-	RequestID   *string `json:"request_id"`
-	Actor       Actor   `json:"actor"`
+	Changed                  []string         `json:"changed,omitzero"`
+	Ancestors                []string         `json:"ancestors,omitzero"`
+	ThreadLogins             []string         `json:"thread_logins,omitzero"`
+	Forced                   *ForcedCreate    `json:"forced,omitempty"`
+	P0Role                   string           `json:"p0_role,omitempty"`
+	StatusRights             bool             `json:"status_rights,omitempty"`
+	StatusRole               string           `json:"status_role,omitempty"`
+	WriteID                  string           `json:"write_id,omitempty"`
+	AcceptancePreviousStatus string           `json:"acceptance_previous_status,omitempty"`
+	ClosedByPerson           bool             `json:"closed_by_person,omitempty"`
+	Cause                    *IssueEventCause `json:"cause,omitempty"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
@@ -3159,6 +3140,30 @@ func DeliveryTaken(state string) bool {
 // events_person_words_destinations, 20261125131000): a change of this list is a new index too.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
 
+// DispatchFormSessionSQL is the SQL expression of the session that subject, a SQL expression of a
+// subject, names as Dispatch's form of a session's copy (native.DispatchAgentSubject): the session
+// of a subject native.ParseDispatchAgentSubject accepts, and null for every other subject. Each
+// query that reads a session from a recorded subject reads this one definition; deliveryaudit's
+// comments.sql, a script psql runs, holds its text for d.subject.
+func DispatchFormSessionSQL(subject string) string {
+	session := `substring(` + subject + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) +
+		`(?:` + regexp.QuoteMeta(contracts.NoProject) + `|` + unanchored(contracts.ProjectKeyPattern) + `)\.(` + native.SessionIDShape + `)$')`
+	return `(case when octet_length(` + session + `) <= ` + strconv.Itoa(native.NativeSessionIDMaxBytes) + ` then ` + session + ` end)`
+}
+
+// SessionOfTopicSQL is the SQL expression of the session that topic, a SQL expression of a
+// recorded topic, names on either form of a session's copy: what follows contracts.AgentTopicPrefix
+// on a session's own topic, the session of Dispatch's form (DispatchFormSessionSQL), and null for
+// every other topic.
+func SessionOfTopicSQL(topic string) string {
+	return `(case when ` + topic + ` like '` + contracts.AgentTopicPrefix + `%' then substr(` + topic + `, ` +
+		strconv.Itoa(len(contracts.AgentTopicPrefix)+1) + `) else ` + DispatchFormSessionSQL(topic) + ` end)`
+}
+
+func unanchored(pattern string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(pattern, "^"), "$")
+}
+
 // MentionSweepWindow is how far back the delivery sweep resumes an owed mention attempt
 // (OwedMentionAttemptSQL): the window in which a repeat of a send is still recognised as a
 // duplicate (contracts.DeliveryDuplicateWindow), so a resend of one that did land is dropped
@@ -3328,10 +3333,12 @@ func MentionLiveSQL(row string) string {
 // family, the notifications.dispatch. subjects of its issue, document or project, which reach
 // every session that follows them. OwedAnySession is the session an event whose recipient read
 // failed may still owe a copy, unnamed because the read that would name it did not answer. Every
-// other word is a subject: notifications.agent.<session>, a send to that session, or a role's own
-// topic (contracts.RoleTopicPrefix), a role route not reached yet, whatever session holds the role
-// - the holder is read when a copy asks (MentionCopyRolesSQL), as the outbox reads it again at
-// each batch, so a holder that changed between the record and the copy is the one asked about.
+// other word is a subject: notifications.agent.<session>, a send to that session, whichever form
+// the copy goes on - a copy on Dispatch's form, notifications.dispatch.agent.<project>.<session>,
+// is owed as notifications.agent.<session> - or a role's own topic (contracts.RoleTopicPrefix), a
+// role route not reached yet, whatever session holds the role - the holder is read when a copy
+// asks (MentionCopyRolesSQL), as the outbox reads it again at each batch, so a holder that changed
+// between the record and the copy is the one asked about.
 const (
 	OwedTopicFamily = "topic-family"
 	OwedAnySession  = "any-session"
@@ -4244,52 +4251,21 @@ type IssueSteps struct {
 	Tasks []StepTask `json:"tasks"`
 }
 
-// PlanTask describes either a role and its attested tasks or a list of positional steps.
+// PlanTask is one task of a plan: its id, a slug unique in the plan (`default` for the one task of
+// an issue whose owner gave no plan, or whose experiment's group takes none from its owner), its
+// steps in order, each a role or `role:key` or such steps joined by `+`, which run together
+// (`tester+reviewer`), and the tasks of the plan it needs, each by its id, []
+// for a task that needs none and null where the write that recorded the plan carried no needs.
+// Attesters are the steps of the plan that attest this task's work, each its task and its place in
+// that task: [] where the plan requires no attestation of it, and null where the write that recorded
+// the plan carried none, which no check reads as none required. It has the fields of
+// workflowstore.PlanTask, which the route converts it from.
 type PlanTask struct {
-	ID               string                 `json:"id"`
-	BlockID          string                 `json:"block_id,omitempty"`
-	Steps            []string               `json:"steps,omitempty"`
-	Needs            *[]string              `json:"needs"`
-	Attesters        *[]PlanAttester        `json:"attesters"`
-	Role             string                 `json:"role,omitempty"`
-	Type             string                 `json:"type,omitempty"`
-	Agent            string                 `json:"agent,omitempty"`
-	Model            string                 `json:"model,omitempty"`
-	Attests          []string               `json:"attests,omitempty"`
-	Workspace        *string                `json:"workspace,omitempty" enum:"issue,worktree,pod"`
-	Merges           *bool                  `json:"merges,omitempty"`
-	Repository       string                 `json:"repository,omitempty"`
-	PullRequest      int                    `json:"pull_request,omitempty"`
-	ChildIssue       string                 `json:"child_issue,omitempty"`
-	QualifiedNeeds   []TaskNeed             `json:"qualified_needs,omitempty"`
-	DependencyInputs []TaskDependencyResult `json:"dependency_inputs,omitempty"`
-	FixesDefect      string                 `json:"fixes_defect,omitempty" format:"uuid"`
-
-	Text       string           `json:"text,omitempty"`
-	Guidance   PlanTaskGuidance `json:"guidance"`
-	RolePrompt *string          `json:"role_prompt" nullable:"true"`
-}
-
-type PlanTaskGuidance struct {
-	Skills string `json:"skills"`
-	Docs   string `json:"docs"`
-}
-
-// TaskNeed names the original task occurrence, or the issue's delivery when TaskKey is empty.
-type TaskNeed struct {
-	Reference string `json:"reference"`
-	Issue     string `json:"issue"`
-	TaskKey   string `json:"task_key,omitempty"`
-}
-
-// TaskDependencyResult is the exact Dispatch evidence used to grant an attempt.
-type TaskDependencyResult struct {
-	Issue      string `json:"issue"`
-	TaskKey    string `json:"task_key,omitempty"`
-	Attempt    string `json:"attempt,omitempty"`
-	Repository string `json:"repository,omitempty"`
-	Revision   string `json:"revision,omitempty"`
-	Evidence   string `json:"evidence,omitempty"`
+	ID        string          `json:"id"`
+	BlockID   string          `json:"block_id,omitempty"`
+	Steps     []string        `json:"steps"`
+	Needs     *[]string       `json:"needs"`
+	Attesters *[]PlanAttester `json:"attesters"`
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,
@@ -4307,28 +4283,17 @@ type PlanAttester struct {
 // (both null for the source default, the default steps of an issue whose owner gave none, or
 // whose experiment's group takes none from its owner), and its tasks.
 type PlanRecord struct {
-	ID                  string               `json:"id"`
-	Issue               string               `json:"issue"`
-	Generation          int64                `json:"generation"`
-	Source              string               `json:"source" enum:"default,owner"`
-	PlanGroup           string               `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
-	ProductionCheckRole string               `json:"production_check_role,omitempty"`
-	ArtifactID          *string              `json:"artifact_id"`
-	Version             *int                 `json:"version"`
-	TextEditBaseVersion *int                 `json:"text_edit_base_version,omitempty"`
-	Tasks               []PlanTask           `json:"tasks"`
-	Attempts            []PlanAttemptSummary `json:"attempts,omitempty"`
-}
-
-type PlanAttemptSummary struct {
-	Task    string `json:"task"`
-	TaskKey string `json:"task_key"`
-	Attempt string `json:"attempt"`
-	State   string `json:"state" enum:"running,waiting"`
+	ID         string     `json:"id"`
+	Issue      string     `json:"issue"`
+	Generation int64      `json:"generation"`
+	Source     string     `json:"source" enum:"default,owner"`
+	ArtifactID *string    `json:"artifact_id"`
+	Version    *int       `json:"version"`
+	Tasks      []PlanTask `json:"tasks"`
 }
 
 // PlanRecordedEventPayload is `plan.recorded`: one write of the plan of one run of an issue. It
-// carries the recorded plan fields (PlanRecord), and Changed, each field of the
+// carries the plan as the write's route answers it (PlanRecord), and Changed, each field of the
 // plan that write set, named as the plan names it and in the order the store states them; the
 // first write of a plan names `issue` among them. A write that sets no field of the plan appends
 // no event, so a write sent again, or one of a version at or below the one the plan holds, is none.
@@ -4347,11 +4312,16 @@ type PlanRating struct {
 	EndedAt *time.Time `json:"ended_at"`
 }
 
-// FinishedIssue is a done and closed issue in the project plans read. Plan names the newest
-// recorded selection and Plans lists all recorded selections, newest first. The duration spans
-// the earliest recorded work start and latest recorded end. Attempts, Failures and Fixes count
-// work across both record forms. FailedSteps, Experiment, Variant and SetModelSteps describe
-// legacy step records. Ratings holds each retro's authored rating and reason, if given.
+// FinishedIssue is one issue of a project that is done and closed, as GET
+// /api/v1/projects/{key}/plans and GET /api/v2/projects/{key}/plans list it: its plan (that of its
+// newest run, null for an issue whose work started before Legion wrote plans or that Legion never
+// ran), the rating of each of its retros in the order they ran, the earliest start and the latest
+// end of its step records and the whole seconds between them (each null where no record holds one,
+// and the seconds null too where that end is before that start), its count of step records of kind
+// step that failed, the experiment a draw put it in and the variant it drew there, as the step
+// records of its newest run name them (each null where they name none), and its count of fixes,
+// the step records that name a fix_check. SetModelSteps counts its step records that name an agent
+// against their set model.
 type FinishedIssue struct {
 	Issue           string        `json:"issue"`
 	Title           string        `json:"title"`
@@ -4362,9 +4332,9 @@ type FinishedIssue struct {
 	StartedAt       *time.Time    `json:"started_at"`
 	EndedAt         *time.Time    `json:"ended_at"`
 	DurationSeconds *int64        `json:"duration_seconds"`
+	FailedSteps     int           `json:"failed_steps"`
 	Attempts        *int          `json:"attempts,omitempty"`
 	Failures        *int          `json:"failures,omitempty"`
-	FailedSteps     int           `json:"failed_steps"`
 	Experiment      *string       `json:"experiment"`
 	Variant         *string       `json:"variant"`
 	SetModelSteps   SetModelSteps `json:"set_model_steps"`

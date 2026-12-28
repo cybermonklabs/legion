@@ -83,9 +83,7 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 		if err := e.status(ctx, tx, issue, status, ""); err != nil {
 			return err
 		}
-		if status != record.DoneStatus {
-			s.issue.Status = status
-		}
+		s.issue.Status = status
 	}
 	if writeStatus {
 		_, err = e.putScopeAt(ctx, tx, &s, at, heldAt, stored, nil, false)
@@ -427,7 +425,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.status(ctx, tx, issue, status, ""); err != nil {
 		return err
 	}
-	if status != "" && status != record.DoneStatus {
+	if status != "" {
 		back.issue.Status = status
 	}
 	if _, err := e.putScopeAt(ctx, tx, back, at, hold, stored, nil, false); err != nil {

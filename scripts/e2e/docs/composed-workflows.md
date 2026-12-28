@@ -1,9 +1,8 @@
 # composed-workflows.sh
 
-This driver exercises composed workflows through real Dispatch, the full daemon, the real `dispatch` CLI and local Git.
+This proof checks the issue scalar's reader release through real Dispatch, the full daemon, the real `dispatch` CLI and local Git.
 The default selects the available `readers` case.
 The `obsolete-holds` case checks the upgrade of a database that earlier releases wrote, including their obsolete holds, and the way back.
-The `upgrade` case checks task import on databases written by `legion-v34.1.0` and `legion-v35.2.2`.
 
 `bazel test //scripts:composed_workflows_test` runs the `readers` case.
 The build takes the earlier server, CLI and daemon reader from one pinned archive and its frozen dependencies.
@@ -35,68 +34,13 @@ The reader case uses `githubtest.GitRepository` and real Git.
 The reader case uses public admission and seeds no issue, claim or progress rows.
 
 The stable case names are `readers,index,identity,needs,unplanned-takeover,handover,subset,upgrade,views,child-wait-defaults,disposition,obsolete-holds`.
-The outside-work driver runs `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover` and `subset`.
-It uses project-scoped credentials from the real test broker and distinct PostgreSQL databases for Dispatch and both project daemons.
-The controlled worker runs as a separate process and confirms the actual delivery through the daemon’s worker stream and task route before reporting to Dispatch as its own session.
-The proof retains each Dispatch answer and each observed process start and report in the evidence directory.
-An unread runtime population prints `UNKNOWN` and fails the case.
-`child-wait-defaults` reads `GET /api/v2/issues/{key}/close` and asks the issue's proven project daemon to use the same revision on `POST /api/v2/issues/{key}/close`.
-It requires Dispatch's verified `issue.closed` event to release the original child consumer and requires the separate aggregate close to name its open child.
-The `needs` case requires the whole-issue milestone run as well as the qualified dependency cases.
-The milestone run merges branches in the isolated Git repository, posts the observed GitHub delivery to a real Envoy listener, and waits for Dispatch's attributed `pull_request.finalized` events.
-The document-only arm records a pass at the observed default-branch revision and holds its dependent until Dispatch closes the source through the typed route.
-Without a readable typed writer or the attributed finalization, the case reports `UNKNOWN` and writes no completion record.
-The separate open-child probe checks the earlier transitions and records verified close as `UNKNOWN`.
-`obsolete-holds` and `upgrade` each run alone.
-A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails.
-All available cases except `upgrade` use `TestComposedWorkflowsLive` subtests.
+`readers` and `obsolete-holds` are available.
+`obsolete-holds` runs alone; it does not select the reader manifest or the separate `upgrade` case.
+A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails rather than reporting a partial pass.
+Each available case is one `TestComposedWorkflowsLive` subtest.
 The shared run reads the top-level test's line with [lib/go-tests-passed.sh](lib/go-tests-passed.md), and the script makes it in a subshell, as the subshell's last command.
 The script then reads each named case's line the same way, and its completion record, in its own `cases` check.
 The reader's last line is `composed workflows cases: PASS …`, or `FAIL at <check>` (for a writer capture, `composed workflow writer capture cases`).
-
-## Outside-work cases
-
-Run the selected cases on a build Job from the candidate checkout.
-
-```sh
-bash scripts/e2e/composed-workflows.sh \
-  --cases child-wait-defaults,needs,unplanned-takeover,handover,subset \
-  --evidence-dir DIR
-```
-
-The daemon Go Job can stage a test-only patch on the earlier writer or a candidate patch on the integration head.
-Use `LEGION_E2E_COMPOSED_JOB=red` for the earlier writer’s Dispatch probes.
-The test checks behavior through the routes even when the earlier shell rejects the names.
-Use `LEGION_E2E_COMPOSED_JOB=child-wait-open` on the candidate to run the open-child probe.
-Its `child-wait-defaults-open-child.json` has `complete: false` and records the original child report and the two observed parent starts.
-
-```sh
-scripts/e2e/daemon-go-job.sh --ref REF --patch PATCH \
-  --step 'packages/daemon:./internal/daemon:TestComposedWorkflowsOutsideJob' \
-  --env LEGION_E2E_COMPOSED_JOB=needs \
-  --env LEGION_E2E_COMPOSED_JOB_CONTROL=accept-dependency-cycle \
-  --out DIR
-```
-
-Run controls before the candidate.
-Give each invocation its own output directory.
-The control requires a case failure and the named behavioral observation.
-
-| Control | Case | Required failure |
-| --- | --- | --- |
-| `accept-dependency-cycle` | `needs` | Dispatch accepts the direct B–D dependency cycle. |
-| `drop-removal-notice` | `needs` | The committed wait remains, and its architect gets no removal notice. |
-| `live-manager` | `unplanned-takeover` | Dispatch grants a second team the live holder’s plan. |
-| `management-fence` | `handover` | Dispatch accepts plan selection from the former manager after custody changes. |
-| `parent-approval` | `subset` | Dispatch grants the foreign implementation while the source’s approval is pending. |
-| `access-bypass` | `subset` | Dispatch grants the take when the daemon can only attest to another repository. |
-
-For a candidate run, omit `LEGION_E2E_COMPOSED_JOB_CONTROL` and give `LEGION_E2E_COMPOSED_JOB` the comma-separated selectors.
-Keep the Job configuration, patch, verdict, and `artifacts/composed-workflows-*` together.
-These artifacts identify the single-node case evidence.
-The broader workflow verification also needs the protected delivery and real-agent runs assigned to it.
-
-## Reader release
 
 The previous Dispatch build creates and migrates the reader case's database.
 The server built with `testhooks` migrates it forward before the case's first step.
@@ -145,21 +89,6 @@ A build failure is not a successful control.
 Before it applies the patch, the control gives that copy node_modules of its own with `bun install --frozen-lockfile`.
 A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
 
-## Task workflow import
-
-Run from the committed candidate with `LEGION_OMP_PATH` for Oh My Pi and set `TWO_TREE_EXPECT_CLIENT_COMMIT` and `TWO_TREE_EXPECT_CLIENT_TREE` to the candidate's independently recorded identities.
-
-```sh
-bash scripts/e2e/composed-workflows.sh --cases upgrade --seed writers --evidence-dir DIR
-```
-
-Each release's writer populates its own databases and runs an implementer in Oh My Pi.
-The candidate retains the running pane and receives its legacy report during the import.
-The test stops the candidate daemon at the Dispatch import transaction's commit, at the committed import reply, and at the committed report reply.
-It reads the original worker's workspace path from the process and checks the same directory and report identity after recovery.
-The v35.2.2 case resumes the earlier daemon after the documented way backs and checks that testing begins from the accepted implementation without restarting it.
-The evidence contains a `task-import-complete.json` and process logs for each writer.
-
 ## Obsolete holds
 
 The historical writer at `b1ddce75e431fa459907f78c64122907951dd86b` writes the holds through the old workflow and supervisor.
@@ -206,7 +135,7 @@ Either way the driver holds it to the digest the release published, `ddaa889a342
 As an alternative, `--history-repo DIR` reads the same pins from an already provisioned Git repository with full history.
 Neither transport fetches Git history inside the capture job.
 
-The hosted route reads `scripts/e2e/composed-workflows-obsolete-holds-pins.json` from the branch under test.
+`scripts/e2e/composed-workflows-obsolete-holds.sh` reads `scripts/e2e/composed-workflows-obsolete-holds-pins.json` from the branch under test.
 Supply exactly `predecessor` and `migration`: the full lowercase commit hash of the predecessor and the 14-digit integer version of the obsolete-holds migration.
 The candidate must contain the predecessor, and the predecessor must not carry that migration.
 A run is provisional while its continuation with real agents does not run: it writes `"provisional": true` in `obsolete-holds-complete.json`, prints `PROVISIONAL`, and is not the recorded `v-in-flight` result.
@@ -220,12 +149,11 @@ This checks that the candidate descends from the predecessor; it does not make t
 ```sh
 bash scripts/e2e/composed-workflows.sh --cases obsolete-holds \
   --holds-pins "$PINS" --evidence-dir "$OUT/obsolete-holds"
-gh workflow run e2e.yaml --repo cybermonklabs/legion \
-  --ref <candidate branch> -f script=composed-workflows-obsolete-holds
+bash scripts/e2e/composed-workflows-obsolete-holds.sh --evidence-dir "$OUT/obsolete-holds-branch-pins"
 ```
 
-The hosted and explicit candidate routes run `TestComposedWorkflowsLive/obsolete-holds` and require `obsolete-holds-complete.json` for both cohorts.
-The writer stops before the candidate migrates the same isolated PostgreSQL databases; the hosted route transfers them in place and uploads no database dumps.
+Both commands run `TestComposedWorkflowsLive/obsolete-holds` and require `obsolete-holds-complete.json` for both cohorts.
+The writer stops before the candidate migrates the same isolated PostgreSQL databases.
 Before the candidate starts, each entered hold requires an ordinary open obligation for the exact saved claim, session, generation, task, place and entry.
 When the saved prompt can be sent without rejudging a review, the migration also queues one ordinary start.
 An unentered terminal place gets no wait on the children:
@@ -274,7 +202,7 @@ The receipt and archive records identify the loaded commits and executable diges
 ### The seed: `--seed writers|real-copy`
 
 `--seed` chooses the database the early cohort starts from.
-`writers`, the default and the public hosted run's, is the database the pinned earlier writers write, as above.
+`writers`, the default, is the database the pinned earlier writers write, as above.
 `real-copy` restores a copy of a real project's database off production, which a private Job names in `LEGION_E2E_COMPOSED_V87_COPY` (an absolute path or a `file://` URI) and which `pg_restore` restores with no owner, privilege or comment.
 It takes the gated documents of that project's issues from a dump of production's Dispatch database, which the Job names in `LEGION_E2E_COMPOSED_V87_COPY_DISPATCH` the same way.
 The names and the records of either never reach a tracked file, a commit, a pull request, a GitHub comment or a public run.

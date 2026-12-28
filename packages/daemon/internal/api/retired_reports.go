@@ -36,11 +36,10 @@ type bootOperation string
 const (
 	bootTurnOutcome          bootOperation = "turn outcome"
 	bootRepositoryVisibility bootOperation = "repository visibility"
-	bootTaskDelivery         bootOperation = "task delivery"
 )
 
 func (o bootOperation) endedRefusal() string {
-	if o == bootRepositoryVisibility || o == bootTaskDelivery {
+	if o == bootRepositoryVisibility {
 		return "the claim's session has ended; the read was refused"
 	}
 	return "the claim's session has ended; the report was not recorded"

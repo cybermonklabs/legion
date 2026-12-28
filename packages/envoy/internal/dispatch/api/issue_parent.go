@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func parseIssueParent(raw json.RawMessage) (parent *string, provided bool, err error) {
@@ -213,6 +212,18 @@ func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]depend
 
 func parentNotFound(parent string) error {
 	return errorf(apicode.ParentInput, "parent issue %s not found", parent)
+}
+
+func readPatchIssues(ctx context.Context, q queryer, key, parent string) (bool, error) {
+	var issueFound, parentFound bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1), $2 = '' or exists (select 1 from issues where key = $2)`,
+		key, parent).Scan(&issueFound, &parentFound); err != nil {
+		return false, fmt.Errorf("read whether %s and its named parent exist: %w", key, err)
+	}
+	if !issueFound {
+		return false, pgx.ErrNoRows
+	}
+	return !parentFound, nil
 }
 
 func lockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...string) (*string, error) {
@@ -449,15 +460,16 @@ func seenForeignChildren(ctx context.Context, children []foreignChildOpen, calle
 	return seenByViewer(ctx, seenBy(ctx, caller, children, projectOf), projectOf)
 }
 
+type waitNode struct {
+	key  string
+	done bool
+}
+
 func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, parent string) error {
-	if err := assertNoWaitPath(ctx, tx, []workflowstore.DependencyNode{
-		{Issue: child, Milestone: workflowstore.IssueClose},
-	}, workflowstore.DependencyNode{Issue: parent, Milestone: workflowstore.IssueClose}); err != nil {
+	if err := assertNoWaitPath(ctx, tx, []waitNode{{key: child, done: true}}, waitNode{key: parent, done: true}); err != nil {
 		return err
 	}
-	return assertNoWaitPath(ctx, tx, []workflowstore.DependencyNode{
-		{Issue: parent, Milestone: workflowstore.IssueStart},
-	}, workflowstore.DependencyNode{Issue: child, Milestone: workflowstore.IssueStart})
+	return assertNoWaitPath(ctx, tx, []waitNode{{key: parent}}, waitNode{key: child})
 }
 
 func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, waits issueWaitsInput) error {
@@ -509,11 +521,11 @@ func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, call
 }
 
 func assertBlockersLeaveNoWaitPath(ctx context.Context, tx pgx.Tx, issue string, targets []string) error {
-	from := make([]workflowstore.DependencyNode, len(targets))
+	from := make([]waitNode, len(targets))
 	for index, target := range targets {
-		from[index] = workflowstore.DependencyNode{Issue: target, Milestone: workflowstore.IssueDelivery}
+		from[index] = waitNode{key: target, done: true}
 	}
-	return assertNoWaitPath(ctx, tx, from, workflowstore.DependencyNode{Issue: issue, Milestone: workflowstore.IssueStart})
+	return assertNoWaitPath(ctx, tx, from, waitNode{key: issue})
 }
 
 type issueNeedsChange struct {
@@ -566,6 +578,55 @@ func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller str
 		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
 	`, issue, change.Added)
 	return err
+}
+
+func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal waitNode) error {
+	seen := map[waitNode]bool{}
+	frontier := from
+	for depth := 0; len(frontier) > 0; depth++ {
+		if depth > parentDepthCap {
+			return errorf(apicode.DependencyCycle, "the dependency graph is deeper than %d links", parentDepthCap)
+		}
+		var starts, dones []string
+		for _, node := range frontier {
+			halves := []waitNode{node, {key: node.key}}
+			if !node.done {
+				halves = halves[:1]
+			}
+			for _, half := range halves {
+				if half == goal {
+					return errorf(apicode.DependencyCycle, "%s would wait on itself through blocked_by and parent links", goal.key)
+				}
+				if seen[half] {
+					continue
+				}
+				seen[half] = true
+				if half.done {
+					dones = append(dones, half.key)
+				} else {
+					starts = append(starts, half.key)
+				}
+			}
+		}
+		rows, err := tx.Query(ctx, `
+			select parent_key, false from issues where key = any($1) and parent_key is not null
+			union
+			select target_key, true from issue_links where issue_key = any($1) and kind = 'blocked_by'
+			union
+			select key, true from issues where parent_key = any($2)
+		`, starts, dones)
+		if err != nil {
+			return err
+		}
+		frontier, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (waitNode, error) {
+			var node waitNode
+			return node, row.Scan(&node.key, &node.done)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func stringPointersEqual(left, right *string) bool {

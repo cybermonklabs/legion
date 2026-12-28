@@ -1,6 +1,6 @@
 # Legion architecture
 
-Legion runs coding agents on issues tracked in Dispatch and delivers the tasks' changes in one or more pull requests.
+Legion runs coding agents on issues tracked in Dispatch and brings each one back as a pull request.
 This file holds what the code cannot show for the repository as a whole: the design principles, the parts and why the work is split between them, what crosses between them, and how they are built and run.
 Each package under `packages/` has an `ARCHITECTURE.md` of its own, which answers the same questions inside that package.
 `AGENTS.md` says how to work in the code, and `README.md` describes each part for the people who use it.
@@ -40,25 +40,28 @@ A measurement outranks any line here.
 ## Components
 
 Legion has three parts, and each one writes its own kind of fact.
-The daemon admits issues, reconciles ready tasks and supervises its agents.
+The daemon decides: admission, the workflow, the issue record, process supervision and credentials.
 Envoy carries events and messages between sessions and holds no workflow policy.
-Dispatch records issues, selected plans, task custody, attempts, results, delivery and approvals.
+Dispatch records the issues, the specs, the asks and each decision a person makes.
 
 Each package below belongs to one part or is shared by several; its line names the package's own `ARCHITECTURE.md`.
 
 - `packages/daemon/ARCHITECTURE.md`: the Go daemon and the `legion` CLI.
-  Each issue has its architect, and the daemon starts workers for ready tasks in the selected plan.
+  Each issue tree has a root architect and each child issue its own, and the daemon starts the phase workers.
   They run in tmux panes or in Agent Sandbox pods: one pod per issue, and the project's controller has its own.
   Pure cores (`internal/core`) hold the rules they decide; they import only `internal/core`, read no clock or database and start no goroutine.
   One runner (`internal/corerun`) applies each event of a core once and commits its state and effects in one transaction; it holds no core's rules.
-  Reconciliation reads the issue's current facts from Dispatch and starts work under confirmed task custody.
-  Different issues reconcile independently. The daemon recovers its own launches from runtime records.
+  The workflow core reaches the engine through its adapter's own `Engine` interface (`internal/corerun/workflowcore`), and the engine takes its door to the core as a constructor argument, so the engine imports no adapter.
+  The composed step (`internal/core/daemon`) holds the one obligation table every core opens, closes and withdraws through, and times every obligation's points and notices.
+  Those points run as `core_point` outbox rows on a lane of their own, on the core's clock, so no start or notice delays them.
 
 - `packages/envoy/ARCHITECTURE.md`: the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image, with the Pulumi components that deploy them in its separate `infra/` module and its pinned AWS provider build.
 
 - `packages/dispatch/ARCHITECTURE.md`: Dispatch's web app, in React, which the Dispatch server serves.
 
 - `packages/proof-editor/ARCHITECTURE.md`: Dispatch's document editor, on Milkdown and ProseMirror, partly copied from a fork and kept apart from legion's own modules.
+
+- `packages/design/ARCHITECTURE.md`: the theme, controls and checks of Dispatch's web app.
 
 - `packages/contracts/ARCHITECTURE.md`: the shapes the TypeScript and the Go code share, each with one source, and the Go generated from them; that file names the copies written by hand.
 
@@ -111,6 +114,13 @@ Each package below belongs to one part or is shared by several; its line names t
   `.github/workflows/release.yaml` releases the `legion` binary, which embeds the role prompts, the Oh My Pi and Claude Code plugins on npm, and the worker image with the pair of Oh My Pi plugins that `legion` links.
   `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the Dispatch server with the web app's build, the broker and `agent-secrets`.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra`.
+  `.github/workflows/release-plan-reserve.yaml` holds `release-production` with `queue: max` while a read-only job freezes the six automatic-version plans and a dependency-free job reserves their exact source tags.
+  Builds run concurrently outside that shared lock; each versioned publisher reacquires it and revalidates its exact tag and public-release coverage before its first public write.
+  A skipped plugin supplies its previous public version; a superseded or deferred plugin cannot be embedded in a Legion release or worker image.
+  Bare tags, drafts and prereleases reserve names but never establish that changes shipped.
+  Proven workflow drift defers an automatic family; other reservation refusals fail.
+  The fixed-version AWS provider reserves before preparing its source and treats every refusal as fatal.
+  Only the Listener's comparison-pin writer receives the deploy key.
 
 - Each project runs one daemon: on a shared box, with its tmux server (`docs/deployment.md`), or on Kubernetes, with one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
   A host runs one Envoy listener for its sessions (`packages/envoy/docs/architecture.md`); a pod reaches the listener at the deployment's `envoy_url`.
@@ -128,6 +138,8 @@ The root notes are:
 - `.dispatch/architecture/skills.md`: the skill catalogs and their distribution.
 
 - `.dispatch/architecture/release-engineering.md`: the cross-package CI and release automation.
+
+- `.dispatch/architecture/session-scripts.md`: the scripts under `scripts/sessions` that read agent sessions and their archive, which no package holds.
 
 When a component's code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note in the same pull request.
 Write `depends_on` on one line, giving each edge its kind, as in `{a: build, b: runtime}` or `{}`.

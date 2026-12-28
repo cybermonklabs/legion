@@ -33,13 +33,19 @@ type Runtime interface {
 	CleanupTree(ctx context.Context, tree string) error
 }
 
-type TaskProcessFinder interface {
-	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
+// SessionAdopter can verify a session before the claim records it and return an action to run after the record is durable.
+type SessionAdopter interface {
+	PrepareSessionAdoption(context.Context, SessionAdoption) (func(context.Context) error, error)
 }
 
-type MissingCheckout interface {
-	error
-	CheckoutMismatchRevision() string
+// SessionAdoption names the recorded launch and the session it asks the claim to adopt.
+type SessionAdoption struct {
+	Locator             Locator
+	Backend             Backend
+	Generation          uint64
+	Session             string
+	SessionFile         string
+	PreviousSessionFile string
 }
 
 type RepositoryCacheSweeper interface {
@@ -56,6 +62,8 @@ var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 var ErrSessionStore = errors.New("the session store could not be asked")
 
 var ErrProjectReleased = errors.New("the project release holds every pod of the project until the daemon's next boot")
+
+var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse its existing claim")
 
 var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
 
@@ -154,14 +162,18 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+// IssuePodProcessState describes the Pod with a requested UID.
+type IssuePodProcessState uint8
+
+const (
+	IssuePodProcessUnread IssuePodProcessState = iota
+	IssuePodProcessAvailable
+	IssuePodProcessUnavailable
+	IssuePodProcessAbsent
+)
+
 type MemoryKillReportWaiter interface {
 	WaitMemoryKillReports()
-}
-
-type CallerPod struct {
-	UID        string
-	Issue      string
-	Controller bool
 }
 
 var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, and only its update round or its release replaces it")
@@ -287,6 +299,17 @@ type IssueSuspender interface {
 
 type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
+}
+
+// IssueVolumeRecoveryReader reads whether the old volume is kept and whether the current configuration can reuse it.
+type IssueVolumeRecoveryReader interface {
+	IssueVolumeRecovery(issue string, since time.Time) IssueVolumeRecovery
+}
+
+// IssueVolumeRecovery describes the volume that predates the update round.
+type IssueVolumeRecovery struct {
+	Kept      bool
+	BlockedBy string // Why recovery cannot reuse the kept volume. Empty when recovery is not blocked by its shape.
 }
 
 type GatewayClassWriter interface {
@@ -488,8 +511,10 @@ func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration
 }
 
 type Known struct {
-	Claim   claim.Token
-	Locator *Locator
+	Claim      claim.Token
+	Locator    *Locator
+	Backend    Backend
+	Generation uint64
 }
 
 func (k Known) Validate() error {
@@ -508,43 +533,13 @@ func (k Known) Validate() error {
 	return nil
 }
 
-type TaskScopeTracker interface {
-	TrackTaskScope(context.Context, Locator, uint64) error
-}
-
-type TaskScopeEndReader interface {
-	TaskScopeEnd(context.Context, Locator, uint64) (bool, error)
-}
-
-type TaskScopeStopper interface {
-	StopTaskScope(context.Context, Locator, uint64) error
-}
-
-var ErrTaskPodHeld = errors.New("the task's selected team pod or role slot is unavailable")
-
-var ErrTaskPreparation = errors.New("the task process was held before starting")
-
-type TaskPodPlacement interface {
-	TaskPodPlacement(context.Context, string, claim.Agent, claim.Role) (string, PodLack, error)
-}
-
-type TaskGitHubRole struct {
-	App     string
-	Profile string
-}
-
 type SpawnSpec struct {
-	TaskRepositoryCredential *TaskGitHubRole
-	TaskPodUID               string
-	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
-
-	TaskScope         bool
 	Claim             claim.Token
 	Project           string
 	Tree              string
 	Issue             string
+	KeepIssueVolume   bool
 	Role              claim.Role
-	RoleType          string
 	Generation        uint64
 	BootToken         string
 	Env               map[string]string
@@ -567,6 +562,9 @@ type SpawnSpec struct {
 	MergedHeads       []string
 	PlanRole          bool
 	PhaseCommits      PhaseCommits
+
+	CodexFreshGeneration uint64
+	CodexHomeGeneration  uint64
 }
 
 type PhaseCommits struct {
@@ -584,7 +582,7 @@ func (s SpawnSpec) OhMyPiModel() string {
 }
 
 func (s SpawnSpec) OwnConfigFiles(byRole map[claim.Role][]string) []string {
-	if s.PlanRole {
+	if s.PlanRole || s.Backend == BackendCodex {
 		return nil
 	}
 	return byRole[s.Role]
@@ -602,6 +600,8 @@ func (s SpawnSpec) RoleProfile() string {
 	}
 	return LegacyRoleProfile
 }
+
+const RoleTypeVariable = "LEGION_ROLE_TYPE"
 
 type Variant struct {
 	Experiment       string
@@ -702,11 +702,10 @@ const (
 type DeathCauseKind string
 
 const (
-	DeathMemoryLimit     DeathCauseKind = "memory_limit"
-	DeathMemoryRequest   DeathCauseKind = "memory_request"
-	DeathDiskLimit       DeathCauseKind = "disk_limit"
-	DeathDiskRequest     DeathCauseKind = "disk_request"
-	DeathMissingCheckout DeathCauseKind = "checkout_mismatch"
+	DeathMemoryLimit   DeathCauseKind = "memory_limit"
+	DeathMemoryRequest DeathCauseKind = "memory_request"
+	DeathDiskLimit     DeathCauseKind = "disk_limit"
+	DeathDiskRequest   DeathCauseKind = "disk_request"
 )
 
 type DeathCause struct {

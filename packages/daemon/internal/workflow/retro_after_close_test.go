@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -118,7 +117,6 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 			var run record.Run
 			var pr *record.PullRequest
 			var reviewPulls []record.PullRequest
-			var priorDecision *record.ReviewDecision
 			onTask(t, r.pool, r.engine, key, w.Task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 				var found bool
 				var err error
@@ -133,11 +131,6 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				if err != nil || from != phase.Reviewing {
 					return err
 				}
-				reviewer, err := r.engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-				if err != nil {
-					return err
-				}
-				priorDecision = reviewer.Decision
 				pulls, err := r.engine.roundPullsOn(ctx, tx, s, pr)
 				if err != nil {
 					return err
@@ -177,7 +170,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 								Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded,
 								ReadAt: r.engine.now()}))
 					}
-					mustTake(t, "the reviewer's GitHub observation", r.apply("retro-walk-review:"+id,
+					mustTake(t, "the reviewer's own approval", r.apply("retro-walk-review:"+id,
 						intake.PullRequestReview{Repo: pull.Repo, Number: pull.Number, ID: run.Ref.Starts(), State: "approved",
 							CommitID: pull.HeadSHA, HeadSHA: pull.HeadSHA, Author: r.engine.cfg.ReviewAppLogin, SubmittedAt: r.engine.now(),
 							Body: "approved", Submitted: submittedAt(run.Claim, pull.HeadSHA, run.Entry.Entry)}))
@@ -185,73 +178,12 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
 			}
 			mustTake(t, "the worker's passing completion", complete(t, r.pool, r.engine, "retro-walk-complete:"+run.Kept.ID, report))
-			if from == phase.Reviewing {
-				if got := issueAt(t, r.pool, key); got != phase.Reviewing {
-					t.Fatalf("the GitHub observation and positional handoff moved %s to %s without a task decision", key, got)
-				}
-				r.continueAfterRetainedApproval(t, key, w.Task, report, reviewPulls, run.Ref.Starts(), priorDecision)
-			}
 		}
 		finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
 		if got := issueAt(t, r.pool, key); got != line[next] {
 			t.Fatalf("the %s of %s left it in %s, want %s", trigger, key, got, line[next])
 		}
 	}
-}
-
-// Dispatch decides whether review evidence stands. The downstream lifecycle
-// fixture supplies that decision after the handoff and repository observations.
-func (r *retroRig) continueAfterRetainedApproval(t *testing.T, key, task string, report intake.HandoffComplete, pulls []record.PullRequest, reviewID int64, priorDecision *record.ReviewDecision) {
-	t.Helper()
-	onTask(t, r.pool, r.engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		row, err := r.engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(row.Decision, priorDecision) {
-			return fmt.Errorf("repository observations and the handoff changed the review decision from %+v to %+v", priorDecision, row.Decision)
-		}
-		if row.HandoffRecord != report.HandoffRecord || row.HandoffVersion != report.HandoffVersion || row.HandoffCommit != report.Commit {
-			return fmt.Errorf("review handoff = %q version %d at %q, want %q version %d at %q",
-				row.HandoffRecord, row.HandoffVersion, row.HandoffCommit, report.HandoffRecord, report.HandoffVersion, report.Commit)
-		}
-		pr, err := r.engine.scopePullRequestRow(ctx, tx, s)
-		if err != nil {
-			return err
-		}
-		for _, pull := range pulls {
-			observed, err := r.engine.pullRequestRow(ctx, tx, pull.Repo, pull.Number)
-			if err != nil {
-				return err
-			}
-			if observed == nil || observed.HeadSHA != pull.HeadSHA || observed.ReviewSeen.ID != reviewID {
-				return fmt.Errorf("pull %s did not retain review %d at %s", prName(pull.Repo, pull.Number), reviewID, pull.HeadSHA)
-			}
-			if !reflect.DeepEqual(observed.ReviewDecision, pull.ReviewDecision) {
-				return fmt.Errorf("repository observations changed the review decision of %s", prName(pull.Repo, pull.Number))
-			}
-			decision := &record.ReviewDecision{State: "approved", Head: pull.HeadSHA, ReviewID: reviewID}
-			if r.engine.roundsOwn(pr, pull) {
-				row.Decision = decision
-			} else if err := r.engine.PutLinkedDecision(ctx, tx, pull.Repo, pull.Number, decision); err != nil {
-				return err
-			}
-		}
-		if row.Decision == nil {
-			return fmt.Errorf("the review handoff has no approval of its own pull request")
-		}
-		if err := r.engine.store.PutPhase(ctx, tx, row); err != nil {
-			return err
-		}
-		ready, err := r.engine.approveAttestation(ctx, tx, s, row)
-		if err != nil {
-			return err
-		}
-		if !ready {
-			return fmt.Errorf("the reviewer could not attest its pull request at %s", report.Commit)
-		}
-		return r.engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pr, "")
-	})
 }
 
 func finishRetroWalkAncestry(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string) {
@@ -565,10 +497,8 @@ func (row runRetroRow) open() bool { return row.openedAt != nil && row.ended == 
 
 func runRetrosOf(t *testing.T, pool *pgxpool.Pool, issue string) []runRetroRow {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select r.generation, r.tree, r.started_at, coalesce(l.retro_started_at, r.retro_started_at),
-		l.opened_at, l.bound_at, coalesce(l.agent, ''), coalesce(l.entry, 0), l.ended_at, coalesce(l.outcome, ''), coalesce(l.ended_by, '')
-		from run_retros r left join retro_lifecycles l using (issue, generation)
-		where r.issue = $1 order by r.generation desc, l.task`, issue)
+	rows, err := pool.Query(t.Context(), `select generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, entry, ended_at, outcome, ended_by
+		from run_retros where issue = $1 order by generation desc`, issue)
 	if err != nil {
 		t.Fatalf("read the run_retros rows of %s: %v", issue, err)
 	}
@@ -908,7 +838,6 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			if result := r.apply("close-root", intake.CloseRoot{Issue: "LEGION-208", Reason: "the person decided the tree is done"}); result.Refusal != nil {
 				t.Fatalf("close_root was refused: %+v", result.Refusal)
 			}
-			closeAskedThenClosed(t, r.pool, r.apply, "LEGION-208")
 			lingering(t, r.pool, "LEGION-208")
 			assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
 		}},
@@ -959,7 +888,6 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			mark := lastOutboxID(t, r.pool)
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			r.closeOnChecks(t, "LEGION-209", 3)
-			closeAskedThenClosed(t, r.pool, r.apply, "LEGION-209")
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)
 			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 1, 1)
 			assertRetroHad(t, r.pool, "LEGION-209", 3)
@@ -975,7 +903,6 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-210", "done")
 			r.closeOnChecks(t, "LEGION-209", 3)
-			closeAskedThenClosed(t, r.pool, r.apply, "LEGION-209")
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)
 			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 1, 1)
 			assertRetroHad(t, r.pool, "LEGION-209", 3)
@@ -1011,7 +938,6 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			if result := r.apply("close-root", intake.CloseRoot{Issue: "LEGION-208", Reason: "the person decided no change is needed"}); result.Refusal != nil {
 				t.Fatalf("close_root was refused: %+v", result.Refusal)
 			}
-			closeAskedThenClosed(t, r.pool, r.apply, "LEGION-208")
 			lingering(t, r.pool, "LEGION-208")
 			assertNoRetroQueued(t, r.pool, "LEGION-208", mark)
 			assertClosedAsToday(t, r.pool, "LEGION-208", mark, 1, 1)
@@ -1165,7 +1091,6 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.at(bound + 4*time.Minute)
 			mark := r.mark(t)
 			r.closeOnChecks(t, "LEGION-208", 2, passing("c-after", "merge-42"))
-			closeAskedThenClosed(t, r.pool, r.apply, "LEGION-208")
 			lingering(t, r.pool, "LEGION-208")
 			assertRetroOwed(t, r.pool, "LEGION-208", 2, mark)
 			if got := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindIssueSuspend), mark); len(got) != 0 {

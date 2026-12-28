@@ -18,7 +18,6 @@ const (
 	kindBase
 	kindGroup
 	kindForeign
-	kindIssue
 )
 
 type kindSpec struct {
@@ -36,7 +35,6 @@ var keyKinds = [...]kindSpec{
 	{kindBase, "base", 2},
 	{kindGroup, "group", 2},
 	{kindForeign, "foreign", 1},
-	{kindIssue, "issue", 1},
 }
 
 type Key struct {
@@ -47,8 +45,6 @@ type Key struct {
 func Global() Key { return Key{kind: kindGlobal} }
 
 func Tree(root string) Key { return Key{kind: kindTree, a: root} }
-
-func Issue(issue string) Key { return Key{kind: kindIssue, a: issue} }
 
 func Admission(project string) Key { return Key{kind: kindAdmission, a: project} }
 
