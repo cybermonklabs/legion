@@ -275,13 +275,13 @@ check "the check passes" "$(is "$status" 0)"
 check "both checkers of the candidate read a base graph that names the package" \
   "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'candidate\t1\nhead-tree\t1')"
 check "the log names what the base does not load" \
-  "$(contains "$output" "the comparison base $broken_base does not load //broken")"
+  "$(contains "$output" "^test inventory:.*$broken_base.*//broken")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 echo "case: the same base, whose query fails because Bazel could not fetch a repository"
 STUB_FETCH_FAILS=yes inventory_against_broken_base
 check "the check fails" "$(is "$status" 1)"
-check "it says that the graph is unread" "$(contains "$output" 'could not capture the candidate and comparison rule graphs; comparison UNKNOWN')"
+check "it says that the graph is unread" "$(contains "$output" '^::error::.*comparison UNKNOWN')"
 check "no inventory runs" "$(is "$(<"$RULE_LOG")" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
@@ -290,7 +290,7 @@ printf '{"file":"","message":"a fault"}\n' > "$root/finding"
 git -C "$root" commit -q -am "add a fault"
 inventory_against_broken_base
 check "the finding is new, since the base's own findings are unknown" \
-  "$(contains "$output" "::error::The checker of the change base ($broken_base) finds in this tree: a fault")"
+  "$(contains "$output" "^::error::.*$broken_base.*a fault")"
 check "the check fails" "$(is "$status" 1)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 

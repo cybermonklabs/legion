@@ -452,9 +452,7 @@ def touched_packages(changes):
 
 
 def fail_to_load(package, startup_flags):
-    """Whether Bazel, asked for this package (//package) alone, answers that it does not load by
-    what the checkout holds. A repository that Bazel could not fetch ends a query with the same exit
-    status, so the build events decide: they name each such repository as //external:<name>."""
+    """Return whether this package fails to load, and raise if Bazel gives no conclusive answer."""
     with tempfile.TemporaryDirectory() as scratch:
         events = Path(scratch, "events.json")
         try:
@@ -463,18 +461,27 @@ def fail_to_load(package, startup_flags):
                 pass
         except QueryFailed as error:
             if error.status != LOADING_FAILED or not events.is_file():
-                return False
+                raise
             records = list(map(json.loads, events.read_text().splitlines()))
-            return any("buildFinished" in event["id"] for event in records) and not any(
+            finished = any(
+                "buildFinished" in event["id"]
+                and event.get("finished", {}).get("exitCode", {}).get("code") == LOADING_FAILED
+                for event in records
+            )
+            external_failure = any(
                 "aborted" in event and event["id"].get("unconfiguredLabel", {}).get("label", "").startswith("//external:")
-                for event in records)
+                for event in records
+            )
+            if not finished or external_failure:
+                raise
+            return True
     return False
 
 
 def empty_unloaded(tested, startup_flags=()):
     """Empty the BUILD files of the packages that keep the checkout in the working directory from
-    loading, and return those packages (//package); empty nothing and return none where the checkout
-    fails for another reason.
+    loading, and return those packages (//package). Leave every package intact if a probe is
+    inconclusive.
 
     The checkout is a scratch copy of a change base, and `tested` is the tree of the change, which
     loads. So whatever keeps the base from loading is something the change repairs: the packages in
@@ -485,11 +492,19 @@ def empty_unloaded(tested, startup_flags=()):
     words = subprocess.check_output(
         ["git", "-C", str(tested), "diff", "--name-status", "--no-renames", "-z", base, "--"], text=True).split("\0")
     touched = touched_packages(dict(zip(words[1::2], words[::2])))
+    server_flags = ()
+    if len(touched) > 1 and "--batch" in startup_flags:
+        server_flags = tuple(flag for flag in startup_flags if flag != "--batch") + ("--nobatch", "--max_idle_secs=60")
     unloaded = {}
-    for package in touched:
-        label = f"//{'' if package == Path() else package}"
-        if fail_to_load(label, startup_flags):
-            unloaded[label] = package
+    try:
+        for package in touched:
+            label = f"//{'' if package == Path() else package}"
+            if fail_to_load(label, server_flags or startup_flags):
+                unloaded[label] = package
+    finally:
+        if server_flags:
+            subprocess.run([os.environ.get("BAZEL", "bazel"), *server_flags, "shutdown"],
+                           stdout=subprocess.DEVNULL, check=True)
     for package in unloaded.values():
         for name in BUILD_FILES:
             if (package / name).is_file():
@@ -500,7 +515,10 @@ def empty_unloaded(tested, startup_flags=()):
 if __name__ == "__main__":
     if len(sys.argv) < 3 or sys.argv[1] != "empty-unloaded":
         sys.exit("usage: bazel_patterns.py empty-unloaded TESTED_TREE [STARTUP_FLAG...]")
-    emptied = empty_unloaded(sys.argv[2], sys.argv[3:])
+    try:
+        emptied = empty_unloaded(sys.argv[2], sys.argv[3:])
+    except QueryFailed as error:
+        sys.exit(str(error))
     if not emptied:
         sys.exit("The change repairs no package that keeps its base from loading, so the base stays unread.")
     print("\n".join(emptied))

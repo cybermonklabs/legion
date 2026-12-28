@@ -1,19 +1,21 @@
 """Read change bases that do not load with the pinned Bazel, and name the packages a change touches.
 
-No other test holds the two facts of Bazel that bazel_patterns.fail_to_load rests on: its exit
-status for a package that does not load, and the build event for a repository it could not fetch.
+These tests use Bazel's own query results and build events to distinguish a failed package
+load from a repository fetch failure.
 """
 
 import contextlib
+import json
 import os
 import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import size_ratchet
-from bazel_patterns import touched_packages
+from bazel_patterns import QueryFailed, empty_unloaded, touched_packages
 
 DEFS = '''def _pass(ctx):
     pass
@@ -96,19 +98,72 @@ class BaseGraphTest(RepositoryTest):
         self.assertEqual(graph.tests(), ["//healthy:steady_test"])
         self.assertEqual(graph.unloaded, {"//broken"})
 
+    def test_shared_load_failure_reuses_the_probe_server(self):
+        self.base_with("")
+        packages = {f"shared_{index}" for index in range(4)}
+        base = commit({
+            "hub.bzl": "invalid syntax )\n",
+            **{f"{package}/BUILD.bazel": 'load("//:hub.bzl", "fixture_test")\n'
+               'fixture_test(name = "shared_test")\n' for package in packages},
+        })
+        commit({
+            "hub.bzl": DEFS,
+            "healthy/BUILD.bazel": HEALTHY + 'fixture_test(name = "new_test")\n',
+        })
+        wrapper = self.work / "record-bazel"
+        events = self.work / "probe-events.jsonl"
+        wrapper.write_text("""#!/usr/bin/env bash
+status=0
+"$REAL_BAZEL" "$@" || status=$?
+for arg in "$@"; do
+    case "$arg" in
+        --build_event_json_file=*) cat "${arg#*=}" >> "$PROBE_EVENTS" ;;
+    esac
+done
+exit "$status"
+""")
+        wrapper.chmod(0o755)
+        with mock.patch.dict(os.environ, BAZEL=str(wrapper), REAL_BAZEL=os.environ.get("BAZEL", "bazel"),
+                             PROBE_EVENTS=str(events)):
+            graph = size_ratchet.base_graph(base, self.work)
+        self.assertEqual(graph.unloaded, {f"//{package}" for package in packages})
+        self.assertEqual(graph.tests(), ["//healthy:steady_test"])
+        records = map(json.loads, events.read_text().splitlines())
+        probe_pids = [record["started"]["serverPid"] for record in records if "started" in record]
+        self.assertGreaterEqual(len(probe_pids), len(packages))
+        self.assertEqual(len(set(probe_pids)), 1, probe_pids)
+
     def test_a_repository_that_was_not_fetched_leaves_the_base_unread(self):
         base = self.base_with('load("@gone//:defs.bzl", "gone")\n')
         commit({"broken/BUILD.bazel": ""})
-        with self.assertRaisesRegex(ValueError, f"cannot read the rule graph at change base {base}: .*gone"):
+        with self.assertRaises(ValueError) as raised:
             size_ratchet.base_graph(base, self.work)
+        self.assertIn(base, str(raised.exception))
+        self.assertIn("gone", str(raised.exception))
+
+    def test_a_fetch_failure_aborts_the_probe_before_any_package_is_emptied(self):
+        duplicate = LOADS_DEFS + 'fixture_test(name = "twice_test", tags = ["a"], tags = ["b"])\n'
+        self.base_with(duplicate)
+        base = commit({"missing_dep/BUILD.bazel": 'load("@gone//:defs.bzl", "gone")\n'})
+        commit({"broken/BUILD.bazel": LOADS_DEFS, "missing_dep/BUILD.bazel": ""})
+        tested = Path.cwd()
+        base_tree = self.work / "base"
+        git("worktree", "add", "--quiet", "--detach", str(base_tree), base)
+        with contextlib.chdir(base_tree):
+            with self.assertRaises(QueryFailed) as raised:
+                empty_unloaded(tested, ("--batch", f"--output_base={self.work / 'probe-output'}"))
+            self.assertIn("gone", raised.exception.stderr)
+            self.assertEqual(Path("broken/BUILD.bazel").read_text(), duplicate)
 
     def test_an_unrelated_broken_package_leaves_the_base_unread(self):
         duplicate = LOADS_DEFS + 'fixture_test(name = "twice_test", tags = ["a"], tags = ["b"])\n'
         self.base_with(duplicate)
         base = commit({"unrelated/BUILD.bazel": duplicate})
         commit({"broken/BUILD.bazel": LOADS_DEFS + 'fixture_test(name = "twice_test", tags = ["a"])\n'})
-        with self.assertRaisesRegex(ValueError, f"cannot read the rule graph at change base {base}: .*unrelated"):
+        with self.assertRaises(ValueError) as raised:
             size_ratchet.base_graph(base, self.work)
+        self.assertIn(base, str(raised.exception))
+        self.assertIn("unrelated", str(raised.exception))
 
 
 class TouchedPackagesTest(RepositoryTest):

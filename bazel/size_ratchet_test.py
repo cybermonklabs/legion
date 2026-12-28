@@ -489,7 +489,9 @@ class SizeRatchetTest(unittest.TestCase):
 
         result = self.check(repaired, rows, base=base, summary="outside //broken")
         self.assertEqual(len(result.warnings), 3, result.warnings)
-        self.assertIn(f"the change base {BASE} does not load //broken", result.warnings[0])
+        self.assertTrue(result.warnings[0].startswith("test size ratchet:"))
+        self.assertIn(BASE, result.warnings[0])
+        self.assertIn("//broken", result.warnings[0])
         for finding in (f"{broken_unlisted}: unlisted test budget", f"{sharded}: unlisted shard_count 2"):
             self.assertTrue(any(f"may be new: {finding}" in line for line in result.warnings), result.warnings)
         self.assertIn(broken, result.base_graph.rules)

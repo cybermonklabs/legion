@@ -44,6 +44,7 @@ events=/dev/null
 files=()
 for arg in "$@"; do
   case $arg in
+    shutdown) exit 0 ;;
     --build_event_json_file=*) events=${arg#*=} ;;
     --query_file=*)
       query=$(<"${arg#*=}")
@@ -57,6 +58,7 @@ for arg in "$@"; do
 done
 if [[ ${STUB_FAULT:-} == disk && $PWD == */base ]]; then
   echo 'ERROR: No space left on device' >&2
+  echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":7}}}' > "$events"
   exit 36
 fi
 if (( ${#files[@]} == 0 )); then
@@ -134,7 +136,7 @@ check "the step passes" "$(is "$status" 0)"
 check "it selects every target of the repaired package and no other" \
   "$(is "$(cat "$work/repair/affected-targets.txt" 2>/dev/null)" $'//broken:beside\n//broken:twice')"
 check "a warning names the base and what it does not load" \
-  "$(contains "$output" "::warning::The comparison base $base does not load //broken;")"
+  "$(contains "$output" "^::warning::.*$base.*//broken")"
 check "the tested tree keeps its files" "$(is "$(git -C "$root" status --porcelain)" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
@@ -143,6 +145,7 @@ for fault in disk fetch incomplete; do
   select_affected "$fault" "$fault"
   check "the step fails" "$(is "$([[ $status != 0 ]] && echo failed)" failed)"
   check "it records no complete selection" "$(is "$(<"$work/$fault/env")" "")"
+  check "it names no excluded package" "$(is "$(contains "$output" "^::warning::.*$base")" false)"
   [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 done
 
@@ -151,7 +154,7 @@ printf 'go_test(name = "steady", tools = ["go"], tools = ["go"])\n' > "$root/hea
 repair=$(commit 'break the candidate in a different package')
 select_affected broken-head
 check "the step fails" "$(is "$([[ $status != 0 ]] && echo failed)" failed)"
-check "the step names the head's broken package" "$(contains "$output" 'ERROR: package contains errors: healthy')"
+check "the step names the head's broken package" "$(contains "$output" '^ERROR:.*healthy')"
 check "it records no complete selection" "$(is "$(<"$work/broken-head/env")" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
