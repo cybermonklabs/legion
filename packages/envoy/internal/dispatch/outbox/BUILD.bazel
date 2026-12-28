@@ -190,6 +190,7 @@ go_test(
         "unpinned_role_unresolved_test.go",
         "unsubscribe_request_test.go",
         "window_test.go",
+        "zz_plan_test.go",
         "write_recipients_test.go",
     ],
     # Every test but the rows that run alone (ALONE), which outbox_alone_test runs, and the reader
