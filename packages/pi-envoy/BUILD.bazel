@@ -205,6 +205,31 @@ bun_test(
     ],
 )] if src in _OMP_PARTS else [("", [])])]
 
+[bun_test(
+    name = "pair_%s_%d" % (side, turn),
+    size = "small",
+    srcs = [_LONG_SESSION_TEST],
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA + [":omp_test_cache"],
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
+        "LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
+    } if side == "built" else {},
+    overlay = API_GENERATED,
+    script = None,
+    services = ["nats"],
+    tags = [
+        "cpu:2",
+        "exclusive",
+        "x86_64",
+        "resources:memory:1300",
+    ],
+    tools = ["omp"],
+) for side in [
+    "cold",
+    "built",
+] for turn in range(3)]
+
 bun_test(
     name = "bun_test_pack",
     size = "small",
