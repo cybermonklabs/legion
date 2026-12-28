@@ -150,14 +150,23 @@ func dispatchFormCopy(t *testing.T, project, session string) formsCopy {
 	return newFormsCopy(t, formSubject(t, project, session), byDispatch, fixedIDs(item, "forms-dispatch-"+project), nil)
 }
 
+func mergeStateFormCopy(t *testing.T, session string) formsCopy {
+	t.Helper()
+	conflict := mergestate.Copy(mergestate.PullRequest{Owner: formsOwner, Repo: formsRepo, Number: formsPull},
+		mergestate.Event{Head: "4f1c2a3b4d5e4f608a1b2c3d4e5f6a7b8c9d0e1f", Base: "main", ConfirmedAt: payloadCreated.UnixMilli()}, session)
+	subject, err := native.MergeStateSubject(formsOwner, formsRepo, formsPull, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newFormsCopy(t, subject, byWebhook, fixedIDs(conflict, "forms-merge-state"), nil)
+}
+
 func ownFormCopies(t *testing.T, session string) []formsCopy {
 	t.Helper()
 	direct := formsEnvelope(t, withTopic(t, edgeDispatchPayloadTo(t, session,
 		apiEvent("", "message.created", message("", "Look at the build.", "session:"+session)),
 		map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), contracts.AgentSubject(contracts.NoProject, session)))
 	direct.SourceEventID = "forms-direct-message"
-	conflict := mergestate.Copy(mergestate.PullRequest{Owner: formsOwner, Repo: formsRepo, Number: formsPull},
-		mergestate.Event{Head: "4f1c2a3b4d5e4f608a1b2c3d4e5f6a7b8c9d0e1f", Base: "main", ConfirmedAt: payloadCreated.UnixMilli()}, session)
 	secret := `{"type":"secret-request","request_id":"req-forms-1","state":"approved"}`
 	wake := contracts.AgentSendEnvelope(session, "secret-request-req-forms-1", contracts.Message{Source: "envoy", Text: "secret request approved", Payload: &secret})
 	wake.SourceEventID = "forms-broker-wake"
@@ -166,10 +175,6 @@ func ownFormCopies(t *testing.T, session string) []formsCopy {
 		DedupeKey:      deadLetterKeyPrefix + payloadPrivRole + ".4",
 		PayloadSummary: "Envoy dropped your message to role " + payloadPrivRole + ": no session took it.",
 		Payload:        "Envoy dropped a message that you published to role " + payloadPrivRole + ".\nThe event ID of the message is forms-dropped-role-copy.",
-	}
-	mergeState, err := native.MergeStateSubject(formsOwner, formsRepo, formsPull, session)
-	if err != nil {
-		t.Fatal(err)
 	}
 	brokerWake, err := native.BrokerWakeSubject(session)
 	if err != nil {
@@ -182,7 +187,7 @@ func ownFormCopies(t *testing.T, session string) []formsCopy {
 	return []formsCopy{
 		dispatchFormCopy(t, formsProject, session),
 		newFormsCopy(t, formSubject(t, contracts.NoProject, session), byDispatch, fixedIDs(direct, "forms-dispatch-none"), nil),
-		newFormsCopy(t, mergeState, byWebhook, fixedIDs(conflict, "forms-merge-state"), nil),
+		mergeStateFormCopy(t, session),
 		newFormsCopy(t, brokerWake, byListener, fixedIDs(wake, "forms-broker-wake"), native.BrokerWakeMessageID),
 		newFormsCopy(t, noticeLane, byListener, fixedIDs(notice, "forms-notice"), native.NoticeKeptMessageID),
 	}
@@ -463,7 +468,7 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 
 		forward := formsEnvelope(t, routed(t, issueEvent(formsProject, "comment.created", comment(formsProject+"-1", "Kept for the role.")),
 			contracts.RoleSubject(formsProject, "forms-role"), "dispatch-forward"))
-		mergeState := ownFormCopies(t, formsA)[2]
+		mergeState := mergeStateFormCopy(t, formsA)
 		misnamed := formsEnvelope(t, mergeState.data)
 		misnamed.Topic = contracts.LegacyAgentSubject(formsB)
 		misnamed.DedupeKey += ".misnamed"

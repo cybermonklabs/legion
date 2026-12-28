@@ -147,7 +147,7 @@ Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no ru
 **A SQL function runs wherever a trigger calls it, not only for the table in its name.**
 Before you say what a migration that replaces a function costs, search the migrations for the function's callers, up to the triggers and their tables.
 Then count its calls with `set track_functions = 'pl'`, as `internal/dispatch/api/issue_components_test.go` does.
-`comment_list_mark_scope`, for one, runs for the writes of asks, messages, documents and graph nodes too, and twice for each document inserted (the trigger `artifacts_scope_marks`).
+`comment_list_mark_scope`, for one, runs for the writes of asks, messages and documents and for some writes of graph nodes (`graph_nodes_scope_marks_*`) too, and twice for each document inserted (the trigger `artifacts_scope_marks`).
 
 **A rollback run by hand is one transaction.**
 Run each `.down.sql` file with `psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`.
@@ -155,6 +155,7 @@ A rollback that a migration's comment prints runs the same way, copied into a fi
 Without `--single-transaction`, `psql` commits each statement on its own, so a statement that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
 With it, a failure rolls the whole file back.
 A file that does not delete its version row from `schema_migrations` leaves the migration recorded, so no boot applies it again.
+Running its `.up.sql` by hand is no general way back: for some files it undoes a later migration's change.
 The exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with `psql -v ON_ERROR_STOP=1 -f <file>`.
 Each such file is that one `drop index concurrently if exists` statement, and, run in `packages/envoy`, `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` lists them.
 Such a file keeps its version row, so no boot builds the index again; its `.up.sql` statement, run by hand with `psql -v ON_ERROR_STOP=1 -f <file>` outside a transaction, does.

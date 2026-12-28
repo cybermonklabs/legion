@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"errors"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,13 +101,14 @@ func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) 
 					t.Errorf("%s logged %v, want %v WARN lines naming %s", path, lines, want, subject)
 				}
 			}
-			told := map[string]int{}
+			told, sentOn := map[string]int{}, map[string]string{originCopyTakeover: "role " + role, originCopyHandover: "session " + previous}
 			for _, letter := range sentTo(t, harness.client, sender) {
 				path := tooLargeOn[letter.SourceEventID]
 				told[path]++
-				if mayHaveIt, dropped := saidOfTheMessage(letter); !mayHaveIt || dropped {
-					t.Errorf("the dead letter of the message that the %s ends says %q and %q, want that %s may have received it, and not that Envoy dropped it", path, letter.PayloadSummary, letter.Payload, previous)
+				if mayHaveIt, dropped := saidOfTheMessage(letter); mayHaveIt != "Session "+previous || dropped {
+					t.Errorf("the dead letter of the message that the %s ends says %q and %q, want that session %s may have received it, and not that Envoy dropped it", path, letter.PayloadSummary, letter.Payload, previous)
 				}
+				requireOriginLetterKey(t, letter, sentOn[path])
 			}
 			if told[originCopyTakeover] != int(want) || told[originCopyHandover] != int(want) || len(told) != 2*int(want) {
 				t.Errorf("the sender has the dead letters %v, want %v for each of the two messages too large to copy", told, want)
@@ -121,9 +120,19 @@ func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) 
 	}
 }
 
-func saidOfTheMessage(letter contracts.Envelope) (mayHaveIt, dropped bool) {
+func saidOfTheMessage(letter contracts.Envelope) (mayHaveIt string, dropped bool) {
 	said := letter.PayloadSummary + "\n" + letter.Payload
-	return strings.Contains(said, "may have received the message"), strings.Contains(said, "dropped")
+	if before, _, found := strings.Cut(said, " may have received the message"); found {
+		mayHaveIt = before[strings.LastIndexByte(before, '\n')+1:]
+	}
+	return mayHaveIt, strings.Contains(said, "dropped")
+}
+
+func requireOriginLetterKey(t *testing.T, letter contracts.Envelope, sentTo string) {
+	t.Helper()
+	if want := deadLetterKeyPrefix + "origin." + keyedEventID(sentTo+"\x00"+letter.SourceEventID); letter.DedupeKey != want {
+		t.Errorf("the dead letter of %s, sent to %s, has the key %q, want %q, which its words do not change: a listener of another build sends the same letter under it", letter.SourceEventID, sentTo, letter.DedupeKey, want)
+	}
 }
 
 // TestTheKeptWalkEndsAFormsCopyItCannotForwardAndTellsItsSender holds the kept walk over a form's copy
@@ -251,7 +260,8 @@ func TestTheKeptWalkEndsAFormsCopyItCannotForwardAndTellsItsSender(t *testing.T)
 				t.Fatalf("the sender has %d dead letters, want %d", len(letters), row.letters)
 			}
 			for _, letter := range letters {
-				if letter.item.SourceEventID != refused || !strings.HasSuffix(letter.item.PayloadSummary, ": it is too large for the message bus.") ||
+				if letter.item.SourceEventID != refused || !strings.Contains(letter.item.PayloadSummary, ": it is too large for the message bus") ||
+					strings.Contains(letter.item.PayloadSummary, "may have reached a holder") != row.late ||
 					strings.Contains(letter.item.Payload, "may have reached a holder") != row.late {
 					t.Errorf("the dead letter says %q and %q, want the size as the reason of %s, and an earlier forward named: %t",
 						letter.item.PayloadSummary, letter.item.Payload, refused, row.late)
@@ -281,51 +291,39 @@ func requireOriginCopiesEnded(t *testing.T, harness listenerDeliveryHarness, lev
 // TestTheRelayEndsAFormsRoleMessageItCannotCopy holds the relay of a session that no longer holds a
 // role over a role message on that session's form whose copy to the kept lane does not fit: the relay
 // acknowledges it, logs and counts its end, and sends the session its next message. Its dead letter
-// says that Envoy dropped the message where the server delivered it once, and from the second delivery on
-// that the session may have received it, since the first can have come while the session held the role.
+// says that the session may have received the message, at this first delivery too: the delivery count
+// starts at 1 again when the session registers again, so it cannot show that the session received nothing.
 func TestTheRelayEndsAFormsRoleMessageItCannotCopy(t *testing.T) {
 	t.Parallel()
 	const role, reader, holder, sender = "form-relay", "ses_form_relay_old", "ses_form_relay_new", "ses_form_relay_sender"
-	for _, row := range []struct {
-		name  string
-		again bool
-	}{{"at its first delivery", false}, {"at its second delivery", true}} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newRelayRig(t)
-			rig.relays.nakDelay = 20 * time.Millisecond
-			var copies atomic.Int32
-			setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: func(string, uint64) error {
-				if copies.Add(1) == 1 && row.again {
-					return errors.New("the kept lane did not answer")
-				}
-				return &bus.OriginTooLargeError{MessageTooLargeError: bus.MessageTooLargeError{Size: 2, MaxPayload: 1}, Origin: formSubject(t, "INFRA", reader)}
-			}})
-			standIn := startSessionStandIn(t, rig.url, reader, func(relayedFrame) []string { return []string{bus.RelayReplyDone} })
-			claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, role, nil)
-			rig.subscribe(t, consumerRegistration(reader, "epoch-1"))
-			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "form-relay-"+id.New())
-			item.SourceSession = sender
-			ack, err := rig.harness.client.JS().Publish(formSubject(t, "INFRA", reader), marshalListenerEnvelope(t, item))
-			if err != nil {
-				t.Fatalf("store a role message on the session's form: %v", err)
-			}
-			marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(reader))
-			if got := standIn.receive(t, 1)[0]; got.item.EventID != marker.EventID {
-				t.Errorf("the session's first message is %s, want the one behind the message the relay ends, %s", got.item.EventID, marker.EventID)
-			}
-			awaitAcked(t, rig.consumers, reader, ack.Sequence)
-			if kept := storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)); len(kept) != 0 {
-				t.Errorf("the role's kept lane holds %+v, want nothing", kept)
-			}
-			requireOriginCopiesEnded(t, rig.harness, "WARN", originCopyRelay, item.EventID, 1)
-			letters := sentTo(t, rig.harness.client, sender)
-			if len(letters) != 1 || letters[0].SourceEventID != item.EventID {
-				t.Fatalf("the sender has the dead letters %+v, want one of %s", letters, item.EventID)
-			}
-			if mayHaveIt, dropped := saidOfTheMessage(letters[0]); mayHaveIt != row.again || dropped == row.again {
-				t.Errorf("the dead letter says %q and %q; want that a session may have received the message: %t, and else that Envoy dropped it", letters[0].PayloadSummary, letters[0].Payload, row.again)
-			}
-		})
+	rig := newRelayRig(t)
+	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: func(string, uint64) error {
+		return &bus.OriginTooLargeError{MessageTooLargeError: bus.MessageTooLargeError{Size: 2, MaxPayload: 1}, Origin: formSubject(t, "INFRA", reader)}
+	}})
+	standIn := startSessionStandIn(t, rig.url, reader, func(relayedFrame) []string { return []string{bus.RelayReplyDone} })
+	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, role, nil)
+	rig.subscribe(t, consumerRegistration(reader, "epoch-1"))
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "form-relay-"+id.New())
+	item.SourceSession = sender
+	ack, err := rig.harness.client.JS().Publish(formSubject(t, "INFRA", reader), marshalListenerEnvelope(t, item))
+	if err != nil {
+		t.Fatalf("store a role message on the session's form: %v", err)
 	}
+	marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(reader))
+	if got := standIn.receive(t, 1)[0]; got.item.EventID != marker.EventID {
+		t.Errorf("the session's first message is %s, want the one behind the message the relay ends, %s", got.item.EventID, marker.EventID)
+	}
+	awaitAcked(t, rig.consumers, reader, ack.Sequence)
+	if kept := storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)); len(kept) != 0 {
+		t.Errorf("the role's kept lane holds %+v, want nothing", kept)
+	}
+	requireOriginCopiesEnded(t, rig.harness, "WARN", originCopyRelay, item.EventID, 1)
+	letters := sentTo(t, rig.harness.client, sender)
+	if len(letters) != 1 || letters[0].SourceEventID != item.EventID {
+		t.Fatalf("the sender has the dead letters %+v, want one of %s", letters, item.EventID)
+	}
+	if mayHaveIt, dropped := saidOfTheMessage(letters[0]); mayHaveIt != "Session "+reader || dropped {
+		t.Errorf("the dead letter says %q and %q, want that session %s may have received the message, and not that Envoy dropped it", letters[0].PayloadSummary, letters[0].Payload, reader)
+	}
+	requireOriginLetterKey(t, letters[0], "role "+role)
 }

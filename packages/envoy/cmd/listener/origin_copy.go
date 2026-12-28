@@ -35,7 +35,7 @@ const (
 
 func newOriginCopiesTooLargeCounter(met *metrics.Registry) *metrics.FixedCounter {
 	return met.NewFixedCounter("envoy_origin_copies_too_large_total",
-		"Messages the listener ended because their copy fits the server's max payload only without the Envoy-Origin-Subject header, which a reader needs to tell who may see the message, by path: lane, takeover, handover, relay or drain. A message that two listeners try to copy counts once at each. Each count has a log line: at WARN where the listener sent the sender a dead letter, else at ERROR; the drain's is always at ERROR, and its dead letter has a count and a line of its own",
+		"Messages the listener ended because their copy fits the server's max payload only without the Envoy-Origin-Subject header, which a reader needs to tell who may see the message, by path: lane, takeover, handover, relay or drain. One message can count more than once, at one listener too, since each takeover of the role and each listener that tries the copy counts it. Each count has a log line: at WARN where the listener sent the sender a dead letter, else at ERROR; the drain's is always at ERROR, and its dead letter has a count and a line of its own",
 		metrics.Label{Name: "path", Values: []string{originCopyLane, originCopyTakeover, originCopyHandover, originCopyRelay, originCopyDrain}})
 }
 
@@ -120,7 +120,7 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 	key := deadLetterKeyPrefix + "origin." + keyedEventID(e.sentTo+"\x00"+eventID)
 	ended, remedy := "dropped", "Send a shorter message."
 	if e.mayHaveIt != "" {
-		ended, remedy = "did not hand on", e.mayHaveIt+" may have received the message. Look there before you send it again. If it is not there, send a shorter message."
+		ended, remedy = "did not hand on", "Session "+e.mayHaveIt+" may have received the message. Look there before you send it again. If it is not there, send a shorter message."
 	}
 	return contracts.Envelope{
 		EventID:        keyedEventID(key),

@@ -106,8 +106,9 @@ Bun enforces any lower native timeout while the case runs; the checker applies t
 These are safety bounds, not speed targets.
 
 The check names the public target, case, measured seconds, cap and its source.
-A target that fails by a cap alone has no `--- FAIL` line: look for `took <seconds> s; cap <cap> s` in the last lines of its log.
+A target that fails by a cap alone has no `--- FAIL` line: look for `; cap <cap> s` in the last lines of its log.
 Before you call the case the change's or `main`'s, run its whole shard at both commits on the same kind of machine.
+The case can be in another shard at the other commit: "A case can be in another shard at another commit" below says how to find it.
 A case of a `medium` or larger target can be over its cap on `main` while the `ci` and `main-cache` jobs pass, since both run `small` tests alone.
 A missing or incomplete runner report fails instead of appearing as a fast test.
 If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
