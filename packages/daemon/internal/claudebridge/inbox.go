@@ -120,6 +120,8 @@ type inboxWatch struct {
 	updates  chan any
 	dropped  chan struct{}
 	peerGone chan struct{}
+	session  string
+	peer     approvalPeer
 }
 
 func newInboxWatch(id string, queue int) *inboxWatch {
@@ -147,6 +149,10 @@ func (s watchSet) offer(w *inboxWatch, line any) bool {
 }
 
 func (b *bridge) closeWatch(w *inboxWatch) {
+	if w == b.approvals.watch {
+		b.approvals.watch = nil
+		b.revokeSurface()
+	}
 	if _, open := b.turnWatches[w]; open {
 		delete(b.turnWatches, w)
 		b.log.Printf("turn watch %s closed", w.id)
@@ -212,8 +218,9 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			}
 			var d struct {
 				InboxDelivery
-				Kind string `json:"kind"`
-				Turn string `json:"turn"`
+				Kind    string `json:"kind"`
+				Turn    string `json:"turn"`
+				Session string `json:"session"`
 			}
 			answer := make(chan InboxAnswer, 1)
 			var request event
@@ -235,6 +242,10 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "inputs":
 				watch = newInboxWatch(d.ID, inputWatchQueue)
 				open = event{inputWatch: watch}
+			case d.Kind == "approvals" && d.ID != "" && d.Session != "":
+				watch = newInboxWatch(d.ID, inboxPending)
+				watch.session, watch.peer = d.Session, identifyApprovalPeer(conn)
+				open = event{approvalWatch: watch}
 			case d.Kind == "stop" && d.ID == "":
 				refusal = "an inbox stop line has no id"
 			case d.Kind == "stop" && d.Turn == "":
@@ -256,7 +267,18 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				return
 			}
 			if watch != nil {
-				_, _ = reader.ReadByte()
+				if open.approvalWatch != nil {
+					for {
+						line, err := reader.ReadBytes('\n')
+						var command approvalCommand
+						if err != nil || json.Unmarshal(line, &command) != nil ||
+							!hand(event{approval: &approvalEvent{watch: watch, command: command}}) {
+							break
+						}
+					}
+				} else {
+					_, _ = reader.ReadByte()
+				}
 				close(watch.peerGone)
 				_ = conn.Close()
 				return

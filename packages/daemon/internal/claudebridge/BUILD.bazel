@@ -3,6 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "claudebridge",
     srcs = [
+        "approval_peer_darwin.go",
+        "approval_peer_linux.go",
+        "approvals.go",
         "bridge.go",
         "claudeout.go",
         "config.go",
@@ -34,6 +37,7 @@ go_test(
     name = "claudebridge_test",
     size = "medium",  # keep
     srcs = [
+        "approvals_test.go",
         "background_result_test.go",
         "bounds_test.go",
         "bridge_stop_test.go",
