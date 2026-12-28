@@ -19662,12 +19662,40 @@ describe("executeDispatchTool", () => {
       expect(graphIn).toEqual(["child_of,blocked_by", ""]);
     });
 
-    const partOfIn = edgeIn("part_of", nodes.other, { text: "Other work" }, "2026-09-13T10:00:00Z");
-    const partOfInLine =
-      "- part_of from issue dispatch://DSP-50 (Other work · 2026-09-13T10:00:00Z)";
+    const lens = "eeeeeeee-0000-4000-8000-000000000060";
+    const partOfIn = edgeIn(
+      "part_of",
+      { kind: "lens", id: lens, ref: `dispatch://lens/${lens}`, project: "DSP" },
+      { text: "Trade-off lens" },
+      "2026-09-13T10:00:00Z"
+    );
+    const partOfInLine = `- part_of from lens dispatch://lens/${lens} (Trade-off lens · 2026-09-13T10:00:00Z)`;
+    const mentionsOfOthers = Array.from({ length: 200 }, (_, index) =>
+      edgeIn(
+        "mentions",
+        {
+          ...nodes.theirs,
+          id: `mention-${index}`,
+          ref: `dispatch://DSP-50/comment/mention-${index}`,
+        },
+        { text: "See dispatch://DSP-42." },
+        new Date(Date.UTC(2026, 8, 11, 10, 0, 200 - index)).toISOString()
+      )
+    );
+    const olderBlock = edgeIn(
+      "blocked_by",
+      nodes.waiting,
+      { text: "Waiting work" },
+      "2026-08-01T10:00:00Z"
+    );
     const refusedCases: [string, readonly EdgeIn[], readonly string[]][] = [
       ["edges into the issue", [...edgesIn, partOfIn], [...structuralInLines, partOfInLine]],
       ["no edge set on purpose into the issue", [...mentionsIn, ...ownContentIn], []],
+      [
+        "200 mentions and one blocked_by link older than all of them",
+        [...mentionsOfOthers, olderBlock],
+        ["- blocks issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)"],
+      ],
     ];
     // If this test fails because it is brittle, delete it.
     test.each(refusedCases)(
@@ -19698,43 +19726,6 @@ describe("executeDispatchTool", () => {
         ]);
       }
     );
-
-    // If this test fails because it is brittle, delete it.
-    test("after a refused references read prints a blocked_by link older than the issue's 200 mentions", async () => {
-      const mentions = Array.from({ length: 200 }, (_, index) =>
-        edgeIn(
-          "mentions",
-          {
-            ...nodes.theirs,
-            id: `mention-${index}`,
-            ref: `dispatch://DSP-50/comment/mention-${index}`,
-          },
-          { text: "See dispatch://DSP-42." },
-          new Date(Date.UTC(2026, 8, 11, 10, 0, 200 - index)).toISOString()
-        )
-      );
-      const oldBlock = edgeIn(
-        "blocked_by",
-        nodes.waiting,
-        { text: "Waiting work" },
-        "2026-08-01T10:00:00Z"
-      );
-
-      const { graphIn, sections } = await readIssue(
-        () => response({ code: "REFERENCES_TIMEOUT", error: refusal }, 503),
-        [...mentions, oldBlock]
-      );
-
-      expect(sections.slice(sections.indexOf("\nReferenced by:\n") + 1)).toBe(
-        [
-          "Referenced by:",
-          "- blocks issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)",
-          `- links from text, and links to this issue's documents: not read (unavailable: REFERENCES_TIMEOUT: ${refusal}). The links set on purpose to the issue itself are all listed here.`,
-          ...linksSection,
-        ].join("\n")
-      );
-      expect(graphIn).not.toContain("");
-    });
   });
 
   test.each([
