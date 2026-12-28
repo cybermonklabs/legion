@@ -708,7 +708,7 @@ func confirmCommitAbsent(ctx context.Context, client *githubapp.Client, token, o
 // the commit, the repository's refusal; any other failure proves nothing, so the answer wraps
 // probeErr alone.
 func probeFailure(err, probeErr error, owner, repo string) error {
-	if RepositoryUnreadable(probeErr) {
+	if RepositoryUnreadable(probeErr) || probeErr != nil {
 		return err
 	}
 	return fmt.Errorf("GitHub answered 404 (%s), and the read of %s/%s that tells a commit it does not have from a repository the App cannot see failed: %w",
