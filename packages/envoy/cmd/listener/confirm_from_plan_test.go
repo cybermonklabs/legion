@@ -103,10 +103,9 @@ func TestConfirmFromPlanFallsToFullPathWhenAnotherListenerMovesTheRow(t *testing
 // entry and consumer are both deleted (simulating a complete reaper-style delete) while its
 // interest row remains. The beforeRepairPlan hook deletes the session entry and the consumer.
 // confirmRegisteredFromPlan's first pass calls Ensure from its plan data, which creates the
-// consumer again (Created=true). The write closure returns filterWriteLanded. The fence reads
-// storedTopics (the row is still there, revision matches), so the fence returns nil. The key
-// assertion: after the registration returns, verify whether the confirmation left an orphan
-// consumer for a session whose entry was deleted under it.
+// consumer again (Created=true). The plan-based pass falls through to the full path, which reads
+// the entry from the bucket and finds it gone. The leader guard confirms the entry is still gone,
+// so the orphan consumer is deleted. After the registration returns both objects must be absent.
 func TestConfirmFromPlanHandlesSessionDeletionWithRemainingInterestRow(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -116,36 +115,86 @@ func TestConfirmFromPlanHandlesSessionDeletionWithRemainingInterestRow(t *testin
 	freezeRegistrationBudgets(rig.deps)
 
 	ctx := testwait.Context(t)
-	var onceBefore sync.Once
+	var hookRan atomic.Int32
 	rig.deps.consumers.beforeRepairPlan = func() {
-		onceBefore.Do(func() {
+		if hookRan.Add(1) == 1 {
 			// Simulate a complete writer delete: remove the session entry and its consumer.
 			if err := rig.harness.sessions.Delete(ctx, sessionID); err != nil {
 				t.Errorf("delete the session entry of %s under the confirmation: %v", sessionID, err)
 			}
 			rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil)
-		})
+		}
 	}
 
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
 	rig.deps.consumers.beforeRepairPlan = nil
 
-	// After the registration, the session entry was re-written by registerPass (before the
-	// confirmation) but deleted again inside the confirmation's hook. The interest row is still
-	// present. Read the authoritative store (Refresh, not the cache-only Get) to verify the
-	// session entry is gone, then read the consumer to verify no orphan was left.
-	_, refreshErr := rig.harness.sessions.Refresh(ctx, sessionID)
-	if refreshErr != nil && !errors.Is(refreshErr, natsgo.ErrKeyNotFound) {
-		t.Fatalf("authoritative read of %s's session entry: %v; want nats.ErrKeyNotFound or the entry", sessionID, refreshErr)
+	// The hook must have run: without it both objects are present and the test proves nothing.
+	if n := hookRan.Load(); n == 0 {
+		t.Fatalf("the beforeRepairPlan hook was never called; the deletion was not exercised")
 	}
-	_, infoErr := rig.consumers.Info(ctx, sessionID)
-	if infoErr != nil && !errors.Is(infoErr, bus.ErrSessionConsumerNotFound) {
-		t.Fatalf("read the consumer of %s: %v; want bus.ErrSessionConsumerNotFound or the consumer", sessionID, infoErr)
+
+	// The session entry must be gone from the authoritative store. Refresh reads the bucket
+	// directly (not the cache). A transport error or a returned entry both fail here.
+	if _, err := rig.harness.sessions.Refresh(ctx, sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("authoritative read of %s's session entry after the deletion hook: %v; want precisely nats.ErrKeyNotFound", sessionID, err)
 	}
-	entryGone := errors.Is(refreshErr, natsgo.ErrKeyNotFound)
-	consumerExists := infoErr == nil
-	if consumerExists && entryGone {
-		t.Fatalf("the confirmation left an orphan consumer for %s: the authoritative session read returned nats.ErrKeyNotFound but the consumer exists; want no consumer when the entry is gone", sessionID)
+
+	// The consumer must be gone. The orphan cleanup in confirmRegisteredFromPlan's leader guard
+	// must have deleted it. A transport error or a returned consumer both fail here.
+	if _, err := rig.consumers.Info(ctx, sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+		t.Fatalf("consumer of %s after the deletion hook: %v; want precisely bus.ErrSessionConsumerNotFound", sessionID, err)
+	}
+}
+
+// TestConfirmFromPlanKeepsReplacementConsumerWhenEntryRecreated exercises the leader guard in
+// confirmRegisteredFromPlan. Listener A registers a session, then registers it again. The
+// beforeRepairPlan hook deletes the entry and consumer (simulating a reaper), and then listener B
+// re-registers the same session (which recreates the entry and consumer). A's confirmation
+// discovers Created=true, falls through to the full path, finds the entry gone (the full path
+// reads before B's registration is applied to its own cache, so it sees gone), and reaches the
+// leader guard. The leader guard's RefreshFromLeader sees B's new entry and must NOT delete the
+// consumer. After A's registration returns, the consumer must exist (B owns it).
+func TestConfirmFromPlanKeepsReplacementConsumerWhenEntryRecreated(t *testing.T) {
+	t.Parallel()
+	a := newSessionConsumerRig(t)
+	b := newSessionConsumerRig(t)
+	const sessionID = "ses_plan_replaced"
+	const topic = "notifications.dispatch.issue.PLANREPLACED.>"
+	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	freezeRegistrationBudgets(a.deps, b.deps)
+
+	ctx := testwait.Context(t)
+	var hookRan atomic.Int32
+	a.deps.consumers.beforeRepairPlan = func() {
+		if hookRan.Add(1) == 1 {
+			// Step 1: delete both objects (reaper-style).
+			if err := a.harness.sessions.Delete(ctx, sessionID); err != nil {
+				t.Errorf("delete the session entry of %s under A's confirmation: %v", sessionID, err)
+			}
+			a.deps.consumers.deleteConsumer(ctx, a.deps, sessionID, nil)
+			// Step 2: B re-registers the session, which writes a new entry and creates a
+			// new consumer. The leader guard in confirmRegisteredFromPlan must see this
+			// entry and keep the consumer.
+			b.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+		}
+	}
+
+	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	a.deps.consumers.beforeRepairPlan = nil
+
+	if n := hookRan.Load(); n == 0 {
+		t.Fatalf("the beforeRepairPlan hook was never called; the replacement race was not exercised")
+	}
+
+	// B's registration recreated the entry. The leader guard must have seen it and kept the
+	// consumer. The consumer must exist: a transport error or missing consumer fail here.
+	if _, err := a.consumers.Info(ctx, sessionID); err != nil {
+		t.Fatalf("consumer of %s after the replacement race: %v; want the consumer B created", sessionID, err)
+	}
+	// B's entry must be present. Refresh reads the authoritative store.
+	if _, err := a.harness.sessions.Refresh(ctx, sessionID); err != nil {
+		t.Fatalf("session entry of %s after the replacement race: %v; want the entry B wrote", sessionID, err)
 	}
 }
 

@@ -313,9 +313,12 @@ func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps
 // When the plan-based Ensure created the consumer from scratch (Created), something deleted it
 // between the registration and the confirmation. The plan-based pass cannot read the session
 // entry, so it falls through to the full path whose registeredTarget reads it. If that read finds
-// the entry gone, the consumer the plan-based pass created is an orphan: no session owns it, no
-// heartbeat will register it again, and no delete is pending. This method deletes it, so the
-// consumer does not outlive its session entry.
+// the entry gone, the consumer the plan-based pass created may be an orphan. Before deleting it,
+// this method reads the entry from the leader (RefreshFromLeader): a replacement registration on
+// another listener may have recreated the session between the full path's read and this point.
+// The delete proceeds only when the leader confirms the entry is still gone, following
+// deleteConsumer's own leader guard (session_consumer_delete.go) without its lock, which this
+// caller already holds through the registration.
 //
 // A lost connection is handled as confirmRegistered does (relockAfterReconnect), and after a
 // reconnect the full registeredTarget path is used: the reconnect invalidates the known data.
@@ -350,10 +353,28 @@ func (m *sessionDelivery) confirmRegisteredFromPlan(
 		} else {
 			repair = m.repairRegistered(ctx, d, sessionID, ackFloor, repairAfterRegistration)
 			// The full path found the session entry gone. If the plan-based pass created
-			// a consumer for it, that consumer is now orphaned. Delete it so no consumer
-			// outlives its session entry.
+			// a consumer for it, that consumer is now orphaned. Guard: a replacement
+			// registration on another listener may have recreated the session between
+			// repair.gone and this point. Read the entry from the leader; delete only
+			// when it is still gone. This follows deleteConsumer's own leader guard
+			// (session_consumer_delete.go) without its lock, which this caller already
+			// holds through the registration.
 			if repair.gone && planCreated {
-				m.consumers.DeleteAnswered(ctx, sessionID, nil)
+				switch _, err := d.sessions.RefreshFromLeader(ctx, sessionID); {
+				case errors.Is(err, nats.ErrKeyNotFound):
+					if _, _, deleteErr := m.consumers.DeleteAnswered(ctx, sessionID, nil); deleteErr != nil {
+						m.logger.Warn("listener could not delete the orphan consumer of a session whose entry the plan-based confirmation found gone",
+							slog.String("session_id", sessionID), slog.String("error", deleteErr.Error()))
+					}
+					m.registrations.mark(sessionID)
+				case err != nil:
+					m.logger.Warn("listener could not read the session entry to decide whether the plan-based consumer is an orphan",
+						slog.String("session_id", sessionID), slog.String("error", err.Error()))
+				default:
+					// The entry was recreated by another registration. The consumer
+					// the plan-based pass created is not an orphan: that registration
+					// owns it, and nothing here deletes it.
+				}
 				planCreated = false
 			}
 		}
