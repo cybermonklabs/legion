@@ -60,7 +60,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 
 	h := buildFactsHistory(t)
 	seq := 0
-	deliver := func(t *testing.T, kind, action string, number uint64, received, written time.Time, payload map[string]string) {
+	deliver := func(t *testing.T, repository, kind, action string, number uint64, received, written time.Time, payload map[string]string) {
 		t.Helper()
 		seq++
 		text, err := json.Marshal(payload)
@@ -68,7 +68,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 			t.Fatal(err)
 		}
 		var body bytes.Buffer
-		if err := json.NewEncoder(&body).Encode(map[string]any{"fact_key": strconv.Itoa(seq), "repository": survivalRepo,
+		if err := json.NewEncoder(&body).Encode(map[string]any{"fact_key": strconv.Itoa(seq), "repository": repository,
 			"kind": kind, "action": action, "number": number, "received_at": received.Format(millisLayout),
 			"written_at": written.Format(millisLayout), "payload": string(text)}); err != nil {
 			t.Fatal(err)
@@ -79,7 +79,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 	}
 	review := func(t *testing.T, number, id uint64, action, state, commit string, submitted time.Time) {
 		t.Helper()
-		deliver(t, "review", action, number, submitted.Add(time.Minute), submitted.Add(time.Minute), map[string]string{"review_id": strconv.FormatUint(id, 10),
+		deliver(t, survivalRepo, "review", action, number, submitted.Add(time.Minute), submitted.Add(time.Minute), map[string]string{"review_id": strconv.FormatUint(id, 10),
 			"state": state, "commit_id": commit, "author": "a-person", "submitted_at": submitted.Format(time.RFC3339)})
 	}
 	review(t, 1, 11, "submitted", "APPROVED", h.m1, factsAt(1.6))
@@ -91,7 +91,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 		t.Fatal(err)
 	}
 	jobAt := func(days float64) *gitFactsJob {
-		return &gitFactsJob{store: store, github: h.github.client(), gitBase: h.remote.base, git: "git", gitEnv: gitTestEnvironment(t),
+		return &gitFactsJob{store: store, github: h.github.client(), gitBase: h.remote.base, git: "git", gitEnv: gitTestEnvironment(t), leanAudit: linuxExperimentAudit(),
 			workDir: h.workDir, backfillPRs: map[string][]uint64{}, now: func() time.Time { return factsAt(days) }}
 	}
 	count := func(t *testing.T, sql string) string {
@@ -146,7 +146,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 	if !t.Run("AForcePushDropsAMergeFromTheCurrentView", func(t *testing.T) {
 		rebased := h.remote.commitOn(h.b1, factsAt(3.2), "first, rebased", map[string]string{"f1.txt": lines("f1", 1, 3)})
 		h.remote.pull(1, rebased)
-		deliver(t, "pr", "synchronize", 1, factsAt(3.2), factsAt(4.5), map[string]string{"state": "open", "merged": "false", "head_sha": rebased})
+		deliver(t, survivalRepo, "pr", "synchronize", 1, factsAt(3.2), factsAt(4.5), map[string]string{"state": "open", "merged": "false", "head_sha": rebased})
 		asked := h.github.count()
 		if err := jobAt(4).run(ctx); err != nil {
 			t.Fatal(err)
@@ -171,7 +171,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 	}) {
 		return
 	}
-	t.Run("ARunThroughTheCommand", func(t *testing.T) {
+	if !t.Run("ARunThroughTheCommand", func(t *testing.T) {
 		before := count(t, "SELECT count() FROM events.git_runs FINAL WHERE ok = 1")
 		cmd := testCommand(t, "git-facts")
 		cmd.Env = append(cmd.Env,
@@ -182,6 +182,91 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 		}
 		if after := count(t, "SELECT count() FROM events.git_runs FINAL WHERE ok = 1"); after == before {
 			t.Fatalf("ok runs = %s after the command, as before it", after)
+		}
+	}) {
+		return
+	}
+	t.Run("AnExperimentsMergesJoinTheirStoredCloses", func(t *testing.T) {
+		exec(t, `INSERT INTO events.code_repositories (version, project, repository, former_names, start_at)
+VALUES (2, 'EXAMPLE', '`+proofRepo+`', [], '2026-01-01 00:00:00.000')`)
+		const a, b = "Linux/lib/a/A/Proof.lean", "Linux/lib/b/B/Proof.lean"
+		p := newProofHistory(t, proofRepo, map[string]string{a: proofText("A", 1), b: proofText("B", 1)})
+		first := p.remote.commitOn(p.base, factsAt(1), "Prove A", map[string]string{a: proofText("A", 0)})
+		second := p.remote.commitOn(first, factsAt(2), "Drop B (#99)", map[string]string{b: ""})
+		third := p.remote.commitOn(second, factsAt(2.5), "Notes (#99)", map[string]string{"NOTES.md": "notes\n"})
+		p.remote.push(third)
+		p.remote.pull(5, first)
+		p.remote.pull(6, second)
+		event := func(action string, number uint64, received time.Time, payload map[string]string) {
+			t.Helper()
+			deliver(t, proofRepo, "pr", action, number, received, received, payload)
+		}
+		id := strconv.FormatUint(proofRepoID, 10)
+		stale := strings.Repeat("a", 40)
+		closed := map[string]string{"state": "closed", "merged": "true", "merge_commit_sha": first, "merged_at": "2026-11-11T00:00:07Z", "repository_id": id}
+		event("closed", 5, factsAt(0.8), map[string]string{"state": "closed", "merged": "false", "merge_commit_sha": stale, "repository_id": id})
+		event("reopened", 5, factsAt(0.9), map[string]string{"state": "open", "merged": "false", "merge_commit_sha": stale, "repository_id": id})
+		event("closed", 5, factsAt(1.1), closed)
+		event("closed", 5, factsAt(1.2), closed)
+		event("edited", 5, factsAt(1.3), map[string]string{"state": "closed", "merged": "true", "merge_commit_sha": stale, "merged_at": "2026-11-12T00:00:00Z", "repository_id": id})
+		event("closed", 6, factsAt(2.1), map[string]string{"state": "closed", "merged": "true", "merge_commit_sha": second, "merged_at": "2026-11-12T00:00:09Z"})
+		run := func(days float64) {
+			t.Helper()
+			job := jobAt(days)
+			job.github, job.gitBase, job.workDir = p.github.client(), p.remote.base, p.workDir
+			if err := job.run(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read := func(sha string) string {
+			t.Helper()
+			return count(t, "SELECT first_parent, repository_id, pr_state, ifNull(toString(pr), 'unknown'), ifNull(toString(merged_at), 'unknown'), evidence, "+
+				"arrayMap(f -> (f.old_path, f.new_path, f.status, f.before_count, f.after_count, f.complete), files) "+
+				"FROM events.git_merge_proofs FINAL WHERE repo = "+quote(proofRepo)+" AND sha = "+quote(sha))
+		}
+		run(3)
+		deleted := "[('" + b + "','','deleted',1,NULL,1)]"
+		for sha, want := range map[string]string{
+			first:  p.base + "\t" + id + "\tmatched\t5\t2026-11-11 00:00:07.000\tcomplete\t[('" + a + "','" + a + "','modified',1,0,1)]",
+			second: first + "\t" + id + "\tnone\tunknown\tunknown\tcomplete\t" + deleted,
+			third:  second + "\t" + id + "\tnone\tunknown\tunknown\tno_proof_path\t[]",
+		} {
+			if got := read(sha); got != want {
+				t.Errorf("the merge proof of %s = %q, want %q", sha, got, want)
+			}
+		}
+		event("closed", 6, factsAt(3.1), map[string]string{"state": "closed", "merged": "true", "merge_commit_sha": second,
+			"merged_at": "2026-11-12T00:00:09Z", "repository_id": id})
+		run(4)
+		if got, want := read(second), first+"\t"+id+"\tmatched\t6\t2026-11-12 00:00:09.000\tcomplete\t"+deleted; got != want {
+			t.Errorf("the merge proof of %s after its close came with the repository's ID = %q, want %q", second, got, want)
+		}
+		event("closed", 5, factsAt(4.1), map[string]string{"state": "closed", "merged": "true", "merge_commit_sha": third, "repository_id": id})
+		conflicts := map[string]string{
+			first: p.base + "\t" + id + "\tconflict\tunknown\tunknown\tcomplete\t[('" + a + "','" + a + "','modified',1,0,1)]",
+			third: second + "\t" + id + "\tconflict\tunknown\tunknown\tno_proof_path\t[]",
+		}
+		run(5)
+		for sha, want := range conflicts {
+			if got := read(sha); got != want {
+				t.Errorf("the merge proof of %s after #5 closed on a second commit = %q, want %q", sha, got, want)
+			}
+		}
+		exec(t, "ALTER TABLE events.github_deliveries DELETE WHERE number = 5 AND position(payload, "+quote(first)+") > 0 SETTINGS mutations_sync = 2")
+		if got := count(t, "SELECT count() FROM events.github_pull_items WHERE number = 5 AND merge_commit_sha = "+quote(first)); got != "0" {
+			t.Fatalf("control: %s closes of #5 on %s are left after their delete, want none", got, first)
+		}
+		run(6)
+		for sha, want := range conflicts {
+			if got := read(sha); got != want {
+				t.Errorf("the merge proof of %s after the store lost #5's first close = %q, want %q", sha, got, want)
+			}
+		}
+		if got := count(t, "SELECT toString(run_at) FROM events.git_merge_proofs FINAL WHERE sha = "+quote(second)); got != factsStamp(4) {
+			t.Errorf("the merge proof of %s, whose close did not change, is of the run at %s, want the run at %s that last changed it", second, got, factsStamp(4))
+		}
+		if got := count(t, "SELECT count() FROM events.git_merge_proofs FINAL"); got != "3" {
+			t.Errorf("events.git_merge_proofs holds %s commits, want the experiment's 3", got)
 		}
 	})
 }

@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostProjects = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/projects", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightOpenOnly,

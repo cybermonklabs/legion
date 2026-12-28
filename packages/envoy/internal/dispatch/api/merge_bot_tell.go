@@ -62,7 +62,7 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 		return false, err
 	}
 	writes := writequeue.New(tx, writequeue.Hooks{})
-	created, stored, err := s.queueIssueComment(ctx, tx, writes, left.IssueKey, model.Actor{Kind: "system", ID: "merge-bot"}, body)
+	created, stored, err := s.queueIssueComment(ctx, tx, writes, issueOwner(left.IssueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
 	if err != nil {
 		return false, err
 	}

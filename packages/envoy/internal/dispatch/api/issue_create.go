@@ -210,7 +210,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				return
 			}
 		}
-		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
+		if !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
 			s.writeHandlerError(w, r, pgx.ErrNoRows)
 			return
 		}
@@ -712,7 +712,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, key, actor, outage.Comment)
+		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, issueOwner(key), actor, outage.Comment)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -939,7 +939,7 @@ func externalIssueForImport(ctx context.Context, q queryer, ref, project, repo, 
 		return key, nil
 	}
 	linked := fmt.Sprintf("%s of project %s", key, ownerProject)
-	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, ownerProject) {
+	if viewer, held := viewerFrom(ctx); held && !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, ownerProject) {
 		linked = "an issue of another project"
 	}
 	return "", errorf(apicode.ExternalProjectMismatch, "%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)

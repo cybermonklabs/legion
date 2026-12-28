@@ -28,9 +28,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func declaredReads() map[string]readEntry {
+func declaredReads(declared []routeDecl) map[string]readEntry {
 	reads := map[string]readEntry{}
-	for _, route := range routeRegistry {
+	for _, route := range declared {
 		if route.Method == http.MethodGet {
 			reads[route.Method+" "+route.Pattern] = route.Read
 		}
@@ -53,7 +53,9 @@ func v2AnswersRows() map[string]routeDecl {
 	for _, row := range (&server{}).routeRows() {
 		if row.Method == http.MethodGet && row.Versions == onlyV2 && row.Read.AsOf == asOfAnswers {
 			pattern := versionPrefix(apiV2) + row.Pattern
-			rows[row.Method+" "+pattern] = routeDecl{Method: row.Method, Pattern: pattern, Caller: row.Caller, Read: row.Read}
+			rows[row.Method+" "+pattern] = routeDecl{
+				Method: row.Method, Pattern: pattern, Caller: row.Caller, Read: row.Read, AbsentFields: row.AbsentFields,
+			}
 		}
 	}
 	return rows
@@ -116,11 +118,9 @@ func (c *cutRecorder) handler(w http.ResponseWriter, r *http.Request) {
 // two mounts of the read of several records, which would otherwise answer a token's cut with the
 // present; it refuses a route of kind answers whose class says nothing of what it answers at a
 // cut (AtACut), and a route of another kind whose class says it, naming the route each time.
-// The refusals replace the package's declarations for their length
-// (withRouteRegistry).
-//
-//nolint:paralleltest // it writes the package variable routeRegistry, the declarations every server of the package reads at Register (plantedRefusal, withRouteRegistry).
+// Each refused table is installed through fresh registries (withRouteRegistry).
 func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
+	t.Parallel()
 	t.Run("register refuses a GET row whose AsOf is unset, naming the row", func(t *testing.T) {
 		if refusal := registerRefusal(t); refusal != "" {
 			t.Fatalf("api.Register refused the read class as it stands: %s", refusal)
@@ -196,7 +196,7 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // every key it does not declare, and a query that does not decode 400 INVALID_QUERY, and its
 // handler never runs. Every row of kind answers runs its handler once, with the cut on its context, rounded down
 // to the microsecond; sent again with no as_of, it runs its handler with no cut. The test identity
-// records the person it resolves, a write, and the store refuses every write under a cut, so a row
+// records the person it resolves, a write, and the cut decorator refuses every write under a cut, so a row
 // whose caller rule implies a scope (GET /api/v1/inbox) runs its handler only when the caller gate
 // resolved the caller before the as_of gate put the cut on the context. Each row is counted once
 // its assertions have run, and the count is held to the rows the registered server mounts at both
