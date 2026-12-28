@@ -352,6 +352,10 @@ function describe(
     }
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "closed");
+    case "pull_request.dequeued": {
+      const { repository, number, head, reason } = event.payload;
+      return `recorded that pull request ${repository}#${number} left the merge queue at ${head}${reason ? ` (${reason})` : ""}`;
+    }
     case "pull_request.finalized": {
       const { repository, number, state, base } = event.payload;
       return `recorded that pull request ${repository}#${number} ${state === "merged" ? `merged into ${base}` : "closed without merging"}`;

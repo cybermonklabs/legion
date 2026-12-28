@@ -195,6 +195,8 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			}
 		}
 		switch {
+		case hint.Kind == intake.PullRequestDequeuedEvent:
+			err = q.work.queueMergeQueueRemoval(ctx, snapshot.Issue, hint)
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
 			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint)
 		case snapshot.Parent == nil && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&

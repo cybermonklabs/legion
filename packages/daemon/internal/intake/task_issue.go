@@ -110,6 +110,46 @@ func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint Issu
 	return taskCloseFactOf(event)
 }
 
+// PullRequestDequeuedEvent is the Dispatch event of a merge-queue removal of a pull request
+// attributed to an issue: GitHub removed it for a reason other than its merge.
+const PullRequestDequeuedEvent = "pull_request.dequeued"
+
+// DispatchPullRequestDequeued is a pull_request.dequeued event, read by its stored identity: the
+// pull request that left the merge queue, the head it left at, and GitHub's reason.
+type DispatchPullRequestDequeued struct {
+	Event      int64
+	Repository string
+	Number     int
+	Head       string
+	Reason     string
+}
+
+// ReadPullRequestDequeued reads the merge-queue removal hint names from Dispatch, checks that the
+// stored event is the one the notification named, and answers its pull request.
+func ReadPullRequestDequeued(ctx context.Context, read taskIssueEventReader, hint IssueHint) (DispatchPullRequestDequeued, error) {
+	event, found, err := readTaskIssueEvent(ctx, read, hint)
+	if err != nil {
+		return DispatchPullRequestDequeued{}, err
+	}
+	if !found {
+		return DispatchPullRequestDequeued{}, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
+	}
+	var payload struct {
+		Repository string `json:"repository"`
+		Number     int    `json:"number"`
+		Head       string `json:"head"`
+		Reason     string `json:"reason"`
+	}
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		return DispatchPullRequestDequeued{}, fmt.Errorf("decode the merge-queue removal of Dispatch event %d: %w", hint.Event, err)
+	}
+	if event.Type != PullRequestDequeuedEvent || payload.Repository == "" || payload.Number < 1 || payload.Head == "" {
+		return DispatchPullRequestDequeued{}, fmt.Errorf("Dispatch event %d of %s names no merge-queue removal: %s", hint.Event, hint.Issue, event.Payload)
+	}
+	return DispatchPullRequestDequeued{Event: event.ID, Repository: payload.Repository, Number: payload.Number,
+		Head: payload.Head, Reason: payload.Reason}, nil
+}
+
 func taskCloseFactOf(event dispatchEvent) (Fact, error) {
 	var unread []string
 	fact, err := decodeDispatchEvent(event, &unread)

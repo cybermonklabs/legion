@@ -2429,6 +2429,12 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     comment_id: 123,
     comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
   }),
+  "pull_request.dequeued": event("pull_request.dequeued", {
+    repository: "acme/widgets",
+    number: 42,
+    head: "1111111111111111111111111111111111111111",
+    reason: "CI_FAILURE",
+  }),
   "pull_request.finalized": event("pull_request.finalized", {
     repository: "acme/widgets",
     number: 42,

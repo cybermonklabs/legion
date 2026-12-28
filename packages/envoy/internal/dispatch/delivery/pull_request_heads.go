@@ -59,6 +59,7 @@ type PullRequestHead struct {
 	commitKeys               *headCommitKeys
 	readInputs               *string
 	keep                     *keptRead
+	dequeue                  *headDequeue
 }
 
 type headAttributionCheck struct {
@@ -583,6 +584,13 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
+	}
+	if removal := head.dequeue; removal != nil && broker != nil {
+		dequeued, err := appendDequeued(ctx, tx, broker, head.Repo, head.Number, *removal)
+		if err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+		written.moved = append(written.moved, dequeued...)
 	}
 	written.moved = append(moved, written.moved...)
 	return written, nil
@@ -3048,7 +3056,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check,
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
 		commitKeys: readCommitKeys(at, attributed.messages),
-		readInputs: readInputsOf(attributed, checkedAt, at.baseRead), keep: attributed.kept,
+		readInputs: readInputsOf(attributed, checkedAt, at.baseRead), keep: attributed.kept, dequeue: envelopeDequeue(payload),
 	})
 }
 

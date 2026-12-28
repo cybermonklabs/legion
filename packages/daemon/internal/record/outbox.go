@@ -62,6 +62,7 @@ const (
 	OutboxKindCapPrompt                OutboxKind = "cap_prompt"
 	OutboxKindGatewayClass             OutboxKind = "gateway_class"
 	OutboxKindGoalCheckDue             OutboxKind = "goal_check_due"
+	OutboxKindMergeQueueRemoval        OutboxKind = "merge_queue_removal"
 )
 
 type OutboxLane string
@@ -82,7 +83,7 @@ const (
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCoreOutage},
-	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn},
+	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn, OutboxKindMergeQueueRemoval},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindGoalCheckDue, OutboxKindReportRead},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution},
@@ -121,6 +122,7 @@ func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
 	}
 	switch payload.OutboxKind() {
 	case OutboxKindNotice, OutboxKindRoleMessage, OutboxKindAgentMessage, OutboxKindReportReturn, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt,
+		OutboxKindMergeQueueRemoval,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindIssueBundle:
 		return true
 	}
@@ -128,7 +130,7 @@ func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
 }
 
 var roleWaitKinds = []OutboxKind{
-	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindHookPrompt, OutboxKindPhaseEnded,
+	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval, OutboxKindHookPrompt, OutboxKindPhaseEnded,
 	OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
 }
 
@@ -172,6 +174,7 @@ var pauseHolds = []pauseHold{
 	{kind: OutboxKindCheckBound},
 	{kind: OutboxKindWaitDue},
 	{kind: OutboxKindGoalCheckDue},
+	{kind: OutboxKindMergeQueueRemoval},
 }
 
 type PauseHeldRow struct {
@@ -592,6 +595,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindCorePoint:
 		value := CorePoint{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindMergeQueueRemoval:
+		value := MergeQueueRemoval{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

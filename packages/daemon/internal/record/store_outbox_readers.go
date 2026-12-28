@@ -366,6 +366,12 @@ func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Toke
 			return ""
 		}
 		return token
+	case OutboxKindMergeQueueRemoval:
+		token, err := claim.NewToken(project, row.Issue, claim.RoleMerger)
+		if err != nil {
+			return ""
+		}
+		return token
 	case OutboxKindRoleMessage:
 		if _, ok := claim.Token(role).Slot(); ok {
 			return claim.Token(role)

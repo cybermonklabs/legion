@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+  The `DispatchEvent` union and `DISPATCH_EVENT_TYPES` hold `pull_request.dequeued`, whose payload is `PullRequestDequeuedPayload`: `repository`, `number`, `head` and `reason`.
+time: 2026-12-27T23:40:08Z
+custom:
+  Issue: INFRA-3570

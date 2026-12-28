@@ -82,6 +82,22 @@ export const HandoffRecordedPayloadSchema = z.strictObject({
 
 export type HandoffRecordedPayload = z.output<typeof HandoffRecordedPayloadSchema>;
 
+/**
+ * The payload of `pull_request.dequeued`, on the stream of the issue an open pull request is
+ * completely attributed to, once for each GitHub delivery that removed it from its merge queue for
+ * a reason other than its merge. `head` is the head GitHub's removal names; `reason` is GitHub's
+ * reason for the removal, empty where GitHub gave none. Legion's daemon wakes the issue's current
+ * merger from it.
+ */
+export const PullRequestDequeuedPayloadSchema = z.strictObject({
+  repository: z.string().min(1),
+  number: z.number().int().positive(),
+  head: z.string().min(1),
+  reason: z.string(),
+});
+
+export type PullRequestDequeuedPayload = z.output<typeof PullRequestDequeuedPayloadSchema>;
+
 const STEP_RECORD_RESULTS = ["", ...STEP_RESULTS] as const;
 
 export const StepRecordSchema = z.object({
@@ -511,6 +527,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "pull_request.finalized";
       readonly payload: PullRequestFinalizedPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "pull_request.dequeued";
+      readonly payload: PullRequestDequeuedPayload;
     })
   | (DispatchEventBase & {
       readonly type: "comment.created";

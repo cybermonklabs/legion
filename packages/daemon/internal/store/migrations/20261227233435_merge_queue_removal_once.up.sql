@@ -1,0 +1,29 @@
+-- 20261227233435_merge_queue_removal_once.up.sql — one merge-queue removal per Dispatch event.
+--
+-- The outbox kind merge_queue_removal comes back. Dispatch now appends pull_request.dequeued on the
+-- issue an open pull request is attributed to when GitHub removes it from its merge queue for a
+-- reason other than its merge. The daemon's task issue reconcile reads that event and queues one
+-- merge_queue_removal row, whose payload names the event (payload->>'event'), in the transaction
+-- that marks the event processed (processed_events, source 'merge-queue-removal'). The executor
+-- tells the issue's current merger, and the daemon reads no GitHub for it. This index makes the one
+-- row per event a rule of the table too: two rows of one issue that name one event cannot both stand.
+-- outbox_pause_due already lists the kind, so a pause holds the row.
+--
+-- The release before decodes no merge_queue_removal row (20261225235820 deleted every one), so the
+-- way back deletes each queued row and the marks that queued them; a removal not yet delivered is
+-- not delivered. A redelivery of the same Dispatch event after a later roll forward queues it again.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
+-- database stopped, in a rollback to a release that does not hold this migration, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md).
+-- Each statement runs again with no error.
+--
+-- begin;
+-- delete from outbox where kind = 'merge_queue_removal';
+-- delete from processed_events where source = 'merge-queue-removal';
+-- drop index if exists outbox_merge_queue_removal_once;
+-- delete from schema_version where version = 20261227233435;
+-- commit;
+create unique index outbox_merge_queue_removal_once on outbox (issue, (payload->>'event')) where kind = 'merge_queue_removal';

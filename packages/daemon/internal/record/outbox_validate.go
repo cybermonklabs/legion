@@ -46,6 +46,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case GateSeed, LingerClose, CheckBound, ClaimRelease, DesignNewsReconcile:
 	case CoreOutage:
 		return value.validate()
+	case MergeQueueRemoval:
+		if value.Event < 1 || value.Repo == "" || value.Number < 1 || value.Head == "" {
+			return fmt.Errorf("a merge-queue removal names its Dispatch event, the pull request that left the queue and the head it left at; it names event %d, %s#%d at %q",
+				value.Event, value.Repo, value.Number, value.Head)
+		}
 	case CorePoint:
 		return value.validate()
 	case RunReportRead:
