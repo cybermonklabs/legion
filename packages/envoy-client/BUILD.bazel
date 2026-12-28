@@ -314,6 +314,7 @@ bun_script_test(
         "test/session-stall.ts",
         "//packages/contracts:api_documents",
     ],
+    tags = ["cpu:4"],
     tools = ["node"],
 )
 

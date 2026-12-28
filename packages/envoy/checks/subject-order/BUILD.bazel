@@ -44,6 +44,7 @@ with_tools_test(
         "//packages/envoy:go.mod",
         "//packages/envoy:go_tree",
     ],
+    tags = ["cpu:3"],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
