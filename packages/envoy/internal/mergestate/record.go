@@ -62,13 +62,13 @@ type Delivery struct {
 // Record is the merge-state record of a pull request, or of a subscription topic (TopicOnly). The
 // listener and every Dispatch process write it, each release with the fields it knows.
 //
-// InstallSeq counts the installation events that covered the record while its read was owed, and
-// the resolutions of a topic that wrote the record, since a token minted before a repository was
-// added to an installation may not see it. TokenSeq is the highest InstallSeq for which a call for
-// the record held a token minted after that event: while TokenSeq < InstallSeq the record's next call
-// reads with a token minted after the event (FreshToken). Neither falls: an event sets InstallSeq one
-// past both, and a reply raises TokenSeq only to the InstallSeq its claim saw, so a reply never
-// spends a newer event.
+// InstallSeq counts the installation events that covered the record while its read was owed, the
+// wakes that ended its wait, and the resolutions of a topic that wrote the record, since a token
+// minted before a repository was added to an installation may not see it. TokenSeq is the highest
+// InstallSeq for which a call for the record held a token minted after that event: while
+// TokenSeq < InstallSeq the record's next call reads with a token minted after the event
+// (FreshToken). Neither falls: an event sets InstallSeq one past both, and a reply raises TokenSeq
+// only to the InstallSeq its claim saw, so a reply never spends a newer event.
 //
 // AwaitsEvent names the event a read waits for instead of the 30-second ladder:
 // AwaitsInstallation after ErrNoInstalledRepository, AwaitsPullRequest after ErrNoPullRequest.
@@ -81,8 +81,9 @@ type Delivery struct {
 //
 // InstallationRetries and PullRequestRetries are how many more ErrNoInstalledRepository and
 // ErrNoPullRequest answers retry at LadderWait before the record waits: an installation event
-// grants eventRetries of the first, and a webhook that owes the record a read, a new session or a
-// listener's first scan grant eventRetries of the second. GitHub answers each delivery once, and
+// grants eventRetries of the first, a webhook that owes the record a read, a new session or a
+// listener's first scan grant eventRetries of the second, and each path that ends a wait grants
+// those of the answer the record waited on (wake). GitHub answers each delivery once, and
 // it has answered App server-to-server tokens with false 404s during replication lag
 // (https://www.githubstatus.com/incidents/dnslv7xdl4fj), so the read after one can still find no
 // installation or no pull request.
