@@ -1054,6 +1054,17 @@ func TestPGDiskUnixSocketIgnoresCompetingLoopbackServer(t *testing.T) {
 	t.Run("after the rig's reset", apart)
 }
 
+func TestPGDiskTheFirstEnsureOverTCPServesItsLogin(t *testing.T) {
+	t.Parallel()
+	r := newStoppedPGDiskRig(t)
+	_, r.dsn = pgDiskCompetitor(t, pgDiskScript(t), r.cfg.testPG.env, t.TempDir())
+	const servesSQL = "select format('%s|%s|%s|%s', current_user, current_database(), inet_server_addr(), pg_has_role('pg_monitor', 'member') and pg_has_role('pg_signal_backend', 'member'))"
+	if got, err := r.psql(servesSQL, r.dsn); err != nil || got != "legion_test|legion_test|127.0.0.1|t" {
+		t.Errorf("the first ensure over TCP serves %q (login, database, address, both grants; %v), want \"legion_test|legion_test|127.0.0.1|t\"", got, err)
+	}
+	r.answers(t)
+}
+
 func pgDiskCompetitor(t *testing.T, script string, env []string, cluster string) (int, string) {
 	t.Helper()
 	const tries = 5
