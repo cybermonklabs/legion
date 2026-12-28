@@ -228,7 +228,7 @@ func (s *RepairStep) publishOutbox(ctx context.Context) (int64, error) {
 		if ctx.Err() != nil {
 			break
 		}
-		if failed[r.subject] {
+		if false && failed[r.subject] {
 			continue
 		}
 		var in contracts.RepairInput
