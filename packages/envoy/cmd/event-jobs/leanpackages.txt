@@ -7,9 +7,6 @@
 # What it found, for the 10,794 proof files of the repository it was made for, at its commit c94eed79:
 #   No module that a proof file reaches declares a grammar that reads a rawIdent or raw text.
 #   Batteries.Tactic.HelpCmd takes a rawIdent in its #help commands. No proof file reaches it.
-#   Batteries.CodeAction.Misc, Batteries.Tactic.Case, Batteries.Tactic.Congr and Iris.BI.Lib.Atomic name
-#   parsers of Lean's in their code, which may make another. No proof file reaches them.
-#   Batteries.CodeAction.Misc also names the syntax kinds that Lean gives sorry and admit.
 #   Iris.ProofMode.ProofModeM declares throwIPMError and throwIPMErrorAt, which interpolate a string.
 #   Iris.Std.DelabRule defines a parser, leading_parser matchAlts. It was read by hand: it takes
 #   Lean's own match arms and nothing else.
@@ -18,13 +15,11 @@
 # or of a raw-text parser that leanprover/lean4 at ba40183e5ad35439ab699f42b4c3842c95080985 lacks.
 #
 # Each line below is a module, the words that start an interpolating form it reaches, and raw where it
-# reaches a grammar that may read raw text or code that can rewrite a placeholder. Run
-# vendor/fetch-packages.sh in a checkout, then
+# reaches a grammar that may read raw text or rewrite a placeholder. Run vendor/fetch-packages.sh in a checkout, then
 #   event-jobs audit-lean-packages <checkout>
 # and put all it prints below this header. The first line of it is a digest of the job's Lean scan
-# (lean*.go, leanparsers.txt and leantoolchain.txt) and of the lines that follow. A test fails when
-# either has changed.
-# audit d7e9043f58e4f45ae689763284610d28aea1c7a207b703c7cc13caa4b5809d32
+# (lean*.go and leantoolchain.txt) and of the lines that follow. A test fails when either has changed.
+# audit 9dd4b401fee02b5b4277ac653db881481a291ca54040127ba20248d25c180b7c
 Batteries raw
 Batteries.Classes.Cast
 Batteries.Classes.Order raw
@@ -225,7 +220,7 @@ BatteriesTest.Char raw
 BatteriesTest.GeneralizeProofs
 BatteriesTest.ImportLean raw
 BatteriesTest.ImportLeanExplicit raw
-BatteriesTest.Internal.DummyLabelAttr raw
+BatteriesTest.Internal.DummyLabelAttr
 BatteriesTest.Internal.DummyLibraryNote
 BatteriesTest.Internal.DummyLibraryNote2
 BatteriesTest.MLList
@@ -281,14 +276,14 @@ BatteriesTest.on_goal
 BatteriesTest.openPrivate raw
 BatteriesTest.print_opaques
 BatteriesTest.print_prefix raw
-BatteriesTest.register_label_attr raw
+BatteriesTest.register_label_attr
 BatteriesTest.rfl
 BatteriesTest.seq_focus raw
 BatteriesTest.show_term
 BatteriesTest.show_unused
 BatteriesTest.simp_trace
 BatteriesTest.simpa
-BatteriesTest.solve_by_elim raw
+BatteriesTest.solve_by_elim
 BatteriesTest.theorem_wanted raw
 BatteriesTest.trans
 BatteriesTest.tryThis
@@ -391,47 +386,47 @@ Iris.BI.SbiUnfold
 Iris.BI.Telescopes
 Iris.BI.Updates
 Iris.BI.WeakestPre
-Iris.Examples throwIPMError throwIPMErrorAt raw
+Iris.Examples throwIPMError throwIPMErrorAt
 Iris.Examples.ClosedProofs throwIPMError throwIPMErrorAt
 Iris.Examples.Fix
-Iris.Examples.HeapLang throwIPMError throwIPMErrorAt raw
+Iris.Examples.HeapLang throwIPMError throwIPMErrorAt
 Iris.Examples.IProp throwIPMError throwIPMErrorAt
 Iris.Examples.Namesets throwIPMError throwIPMErrorAt
 Iris.Examples.Proofs throwIPMError throwIPMErrorAt
 Iris.Examples.Resources throwIPMError throwIPMErrorAt
-Iris.HeapLang throwIPMError throwIPMErrorAt raw
+Iris.HeapLang throwIPMError throwIPMErrorAt
 Iris.HeapLang.Completeness throwIPMError throwIPMErrorAt
 Iris.HeapLang.DerivedLaws throwIPMError throwIPMErrorAt
 Iris.HeapLang.Instances throwIPMError throwIPMErrorAt
-Iris.HeapLang.Lib throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Arith throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Array throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Assert throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.ClairvoyantCoin throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Counter throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Diverge throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.LandinsKnot throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.LazyCoin throwIPMError throwIPMErrorAt raw
+Iris.HeapLang.Lib throwIPMError throwIPMErrorAt
+Iris.HeapLang.Lib.Arith throwIPMError throwIPMErrorAt
+Iris.HeapLang.Lib.Array throwIPMError throwIPMErrorAt
+Iris.HeapLang.Lib.Assert throwIPMError throwIPMErrorAt
+Iris.HeapLang.Lib.ClairvoyantCoin throwIPMError throwIPMErrorAt
+Iris.HeapLang.Lib.Counter throwIPMError throwIPMErrorAt
+Iris.HeapLang.Lib.Diverge throwIPMError throwIPMErrorAt
+Iris.HeapLang.Lib.LandinsKnot throwIPMError throwIPMErrorAt
+Iris.HeapLang.Lib.LazyCoin throwIPMError throwIPMErrorAt
 Iris.HeapLang.Lib.Lock throwIPMError throwIPMErrorAt
-Iris.HeapLang.Lib.NondetBool throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Par throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Quicksort throwIPMError throwIPMErrorAt raw
+Iris.HeapLang.Lib.NondetBool throwIPMError throwIPMErrorAt
+Iris.HeapLang.Lib.Par throwIPMError throwIPMErrorAt
+Iris.HeapLang.Lib.Quicksort throwIPMError throwIPMErrorAt
 Iris.HeapLang.Lib.RwLock throwIPMError throwIPMErrorAt
-Iris.HeapLang.Lib.RwSpinLock throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Spawn throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.SpinLock throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.TicketLock throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Unwrap throwIPMError throwIPMErrorAt raw
+Iris.HeapLang.Lib.RwSpinLock throwIPMError throwIPMErrorAt
+Iris.HeapLang.Lib.Spawn throwIPMError throwIPMErrorAt
+Iris.HeapLang.Lib.SpinLock throwIPMError throwIPMErrorAt
+Iris.HeapLang.Lib.TicketLock throwIPMError throwIPMErrorAt
+Iris.HeapLang.Lib.Unwrap throwIPMError throwIPMErrorAt
 Iris.HeapLang.Linter throwIPMError throwIPMErrorAt
 Iris.HeapLang.Metatheory throwIPMError throwIPMErrorAt
 Iris.HeapLang.Notation throwIPMError throwIPMErrorAt
 Iris.HeapLang.Porting
 Iris.HeapLang.PrimitiveLaws throwIPMError throwIPMErrorAt
-Iris.HeapLang.ProofMode throwIPMError throwIPMErrorAt raw
+Iris.HeapLang.ProofMode throwIPMError throwIPMErrorAt
 Iris.HeapLang.ProphErasure throwIPMError throwIPMErrorAt
 Iris.HeapLang.Semantics throwIPMError throwIPMErrorAt
 Iris.HeapLang.Syntax throwIPMError throwIPMErrorAt
-Iris.HeapLang.Tactic throwIPMError throwIPMErrorAt raw
+Iris.HeapLang.Tactic throwIPMError throwIPMErrorAt
 Iris.Init
 Iris.Instances throwIPMError throwIPMErrorAt
 Iris.Instances.Classical
@@ -581,15 +576,15 @@ IrisTest.Atomic throwIPMError throwIPMErrorAt raw
 IrisTest.BigOp throwIPMError throwIPMErrorAt
 IrisTest.Display throwIPMError throwIPMErrorAt
 IrisTest.Embedding throwIPMError throwIPMErrorAt
-IrisTest.HeapLang throwIPMError throwIPMErrorAt raw
-IrisTest.HeapLang.Apply throwIPMError throwIPMErrorAt raw
-IrisTest.HeapLang.HeapTactics throwIPMError throwIPMErrorAt raw
-IrisTest.HeapLang.Linter throwIPMError throwIPMErrorAt raw
-IrisTest.HeapLang.Notation throwIPMError throwIPMErrorAt raw
-IrisTest.HeapLang.Par throwIPMError throwIPMErrorAt raw
+IrisTest.HeapLang throwIPMError throwIPMErrorAt
+IrisTest.HeapLang.Apply throwIPMError throwIPMErrorAt
+IrisTest.HeapLang.HeapTactics throwIPMError throwIPMErrorAt
+IrisTest.HeapLang.Linter throwIPMError throwIPMErrorAt
+IrisTest.HeapLang.Notation throwIPMError throwIPMErrorAt
+IrisTest.HeapLang.Par throwIPMError throwIPMErrorAt
 IrisTest.HeapLang.Semantics throwIPMError throwIPMErrorAt
-IrisTest.HeapLang.Tactics throwIPMError throwIPMErrorAt raw
-IrisTest.HeapLang.WeakestPre throwIPMError throwIPMErrorAt raw
+IrisTest.HeapLang.Tactics throwIPMError throwIPMErrorAt
+IrisTest.HeapLang.WeakestPre throwIPMError throwIPMErrorAt
 IrisTest.HypMetadata throwIPMError throwIPMErrorAt
 IrisTest.Instances throwIPMError throwIPMErrorAt
 IrisTest.InstancesImport throwIPMError throwIPMErrorAt
@@ -603,7 +598,7 @@ IrisTest.Tactics throwIPMError throwIPMErrorAt
 IrisTest.Telescopes throwIPMError throwIPMErrorAt
 IrisTest.UPred throwIPMError throwIPMErrorAt
 IrisTest.Updates
-IrisTest.WeakestPre throwIPMError throwIPMErrorAt raw
+IrisTest.WeakestPre throwIPMError throwIPMErrorAt
 Qq
 Qq.AssertInstancesCommute
 Qq.Commands

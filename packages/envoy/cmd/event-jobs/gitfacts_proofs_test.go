@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha1"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -72,6 +73,368 @@ func (h *proofHistory) only(days float64, sha string) gitMergeProofRow {
 	return h.store.proofs[0]
 }
 
+func TestLeanRecordsDeclarationCountsAndNames(t *testing.T) {
+	t.Parallel()
+	source := readLean([]byte(`import Lean
+namespace A.B
+section Proofs
+/-- sorry -/
+@[simp] private theorem «first» : True := by sorry
+set_option linter.unusedVariables false in
+open Nat in noncomputable def model : Nat := sorry
+theorem _root_.outside : True := by sorry
+mutual
+  protected lemma one : True := by sorry
+  lemma two : True := by sorry
+end
+def withHelper : Nat := helper where
+  helper : Nat := sorry
+#check sorry
+  #check sorry
+instance (priority := high) named : Inhabited Nat := sorry
+instance (α : Type) : Inhabited (Option α) := sorry
+example : True := by admit
+end Proofs
+end A.B
+`), nil)
+	var got []string
+	for _, d := range source.declarations {
+		got = append(got, fmt.Sprintf("%s %s %d", d.Kind, describeDeclarationName(d.Name), d.Count))
+	}
+	want := []string{
+		"theorem A.B.first 1", "def A.B.model 1", "theorem outside 1",
+		"lemma A.B.one 1", "lemma A.B.two 1", "def A.B.withHelper 1",
+		"instance A.B.named 1", "instance <unnamed> 1", "example <unnamed> 1",
+	}
+	if !source.certain || source.count != 11 || !slices.Equal(got, want) {
+		t.Errorf("Lean declarations = %v, count = %d, certain = %t; want %v, count 11 and certainty", got, source.count, source.certain, want)
+	}
+}
+
+func TestLeanRecognizesCommandBoundaries(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{
+		"variable (x : Nat)", "omit x", "include x", "attribute [local simp] Nat.add_zero",
+		"open Nat", "set_option pp.universes true", "#guard_msgs", "#guard_msgs (drop warning)",
+		"namespace N\n  theorem first : True := True.intro\n  open Nat",
+		"open Nat in set_option pp.universes true",
+	} {
+		t.Run(command, func(t *testing.T) {
+			source := readLean([]byte(command+" in theorem second : True := sorry\n"), nil)
+			want := "second"
+			if strings.HasPrefix(command, "namespace") {
+				want = "N.second"
+			}
+			if n := len(source.declarations); !source.certain || source.count != 1 || n == 0 ||
+				describeDeclarationName(source.declarations[n-1].Name) != want || source.declarations[n-1].Count != 1 {
+				t.Fatalf("want a certain placeholder in %s, got %+v", want, source)
+			}
+		})
+	}
+	for _, row := range []struct{ text, kind, name string }{
+		{"def x := 1 theorem second : True := sorry", "theorem", "second"},
+		{"theorem first : True := True.intro\n  namespace N\n  theorem second : True := sorry", "theorem", "N.second"},
+		{"namespace N section theorem second : True := sorry end end N", "theorem", "N.second"},
+		{"unlock_limits in theorem second : True := sorry", "theorem", "second"},
+		{"theorem first : True := True.intro section theorem second : True := sorry end", "theorem", "second"},
+	} {
+		t.Run(row.text, func(t *testing.T) {
+			source := readLean([]byte(row.text+"\n"), nil)
+			if n := len(source.declarations); !source.certain || source.count != 1 || n == 0 ||
+				describeDeclarationName(source.declarations[n-1].Name) != row.name ||
+				source.declarations[n-1].Kind != row.kind || source.declarations[n-1].Count != 1 {
+				t.Fatalf("want a certain %s %s with one placeholder, got %+v", row.kind, row.name, source)
+			}
+		})
+	}
+}
+
+func TestLeanRecognizesALemmaAfterAGenericCommandWrapper(t *testing.T) {
+	t.Parallel()
+	source := readLean([]byte("import Batteries\nvariable (x : Nat) in lemma second : True := sorry\n"), nil)
+	if !source.certain || source.count != 1 || len(source.declarations) != 1 ||
+		source.declarations[0].Kind != "lemma" || describeDeclarationName(source.declarations[0].Name) != "second" ||
+		source.declarations[0].Count != 1 {
+		t.Fatalf("want one certain placeholder in lemma second, got %+v", source)
+	}
+}
+
+func TestLeanKeepsOrdinaryWordsInsideProofs(t *testing.T) {
+	t.Parallel()
+	for _, word := range []string{"constant", "local", "scoped", "lemma", "universes"} {
+		t.Run(word, func(t *testing.T) {
+			text := fmt.Sprintf("theorem t (%[1]s : Nat) : %[1]s = %[1]s := by\n  show\n    %[1]s = %[1]s\n  sorry\n", word)
+			source := readLean([]byte(text), nil)
+			if !source.certain || source.count != 1 || len(source.declarations) != 1 || source.declarations[0].Count != 1 {
+				t.Fatalf("want one certain placeholder in theorem t, got %+v", source)
+			}
+		})
+	}
+}
+
+func TestLeanRefusesAPlaceholderInAnUnrecognizedCommand(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{
+		"custom_command sorry\n",
+		"theorem t : True := True.intro\ncustom_command sorry\n",
+		"theorem t : True := trivial\nalias u := sorry\n",
+		"with_weak_namespace N theorem t : True := sorry\n",
+	} {
+		t.Run(text, func(t *testing.T) {
+			source := readLean([]byte(text), nil)
+			if source.certain || source.count != 1 {
+				t.Fatalf("want uncertain attribution of one placeholder, got %+v", source)
+			}
+		})
+	}
+}
+
+func TestLeanKeepsAPlaceholderOutsideKnownDeclarations(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{
+		"#check let x := 0 in (sorry : x = 0)\n",
+		"theorem t : True := trivial\nregister_error_explanation FixtureErr.missingWitness sorry\n",
+	} {
+		t.Run(text, func(t *testing.T) {
+			source := readLean([]byte(text), nil)
+			if !source.certain || source.count != 1 {
+				t.Fatalf("want one certain placeholder outside a declaration, got %+v", source)
+			}
+			for _, declaration := range source.declarations {
+				if declaration.Count != 0 {
+					t.Fatalf("the placeholder was assigned to %s", describeDeclarationName(declaration.Name))
+				}
+			}
+		})
+	}
+}
+
+func TestLeanTreatsAHashCommandAsASafeGrammarAtom(t *testing.T) {
+	t.Parallel()
+	source := scanLean([]byte("elab \"#verify_fixture \" key:ident : command => pure ()\n"), nil, nil)
+	if source.raw || !source.certain {
+		t.Fatalf("a hash command with an identifier argument left the grammar uncertain: %+v", source)
+	}
+}
+
+func TestLeanKeepsATermScopedOpenInsideADeclaration(t *testing.T) {
+	t.Parallel()
+	source := readLean([]byte("theorem t : True :=\n  open Nat in\n  sorry\n"), nil)
+	if !source.certain || source.count != 1 || len(source.declarations) != 1 || source.declarations[0].Count != 1 {
+		t.Fatalf("want one certain placeholder in theorem t, got %+v", source)
+	}
+}
+
+func TestLeanUsesACommandWrapperAfterAnIndentedDeclaration(t *testing.T) {
+	t.Parallel()
+	source := readLean([]byte("namespace N\n  theorem t : True := True.intro\n  local notation \"foo\" => True\n  set_option pp.universes true in theorem u : foo := sorry\nend N\n"), nil)
+	if !source.certain || source.count != 1 || len(source.declarations) != 2 || source.declarations[1].Count != 1 ||
+		describeDeclarationName(source.declarations[1].Name) != "N.u" {
+		t.Fatalf("want one certain placeholder in theorem N.u, got %+v", source)
+	}
+}
+
+func TestLeanRejectsUnreadableProofNamesAndScopes(t *testing.T) {
+	t.Parallel()
+	for name, text := range map[string]string{
+		"theorem needs a name": "theorem : True := sorry\n",
+		"lemma needs a name":   "lemma\nexample : True := sorry\n",
+		"wrong end":            "namespace A\nlemma x : True := sorry\nend B\n",
+		"missing mutual end":   "mutual\n  theorem x : True := sorry\n",
+		"extra end":            "lemma x : True := sorry\nend A\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := readLean([]byte(text), nil); got.certain || got.count != 1 {
+				t.Errorf("count = %d, certain = %t; want the file total 1 with uncertain declarations", got.count, got.certain)
+			}
+		})
+	}
+}
+
+func TestLeanKeepsTheNamespaceAcrossUnnamedSections(t *testing.T) {
+	t.Parallel()
+	source := readLean([]byte(`noncomputable section
+namespace A.B
+theorem first : True := sorry
+  theorem second : True := True.intro
+namespace C
+theorem third : True := sorry
+end C
+end A.B
+end
+namespace D
+theorem fourth : True := True.intro
+end D
+`), nil)
+	var got []string
+	for _, d := range source.declarations {
+		got = append(got, fmt.Sprintf("%s %d", describeDeclarationName(d.Name), d.Count))
+	}
+	if want := []string{"A.B.first 1", "A.B.second 0", "A.B.C.third 1", "D.fourth 0"}; !source.certain || source.count != 2 || !slices.Equal(got, want) {
+		t.Errorf("declarations = %v, count = %d, certain = %t; want %v and a certain count of 2", got, source.count, source.certain, want)
+	}
+}
+
+func TestLeanAllowsASectionToRunToEndOfFile(t *testing.T) {
+	t.Parallel()
+	text := "import Lean\nnoncomputable section\nnamespace A.B\nnamespace C\ntheorem done : True := True.intro\nend C\nend A.B\n"
+	source := readLean([]byte(text), nil)
+	if !source.certain || source.count != 0 || len(source.declarations) != 1 ||
+		describeDeclarationName(source.declarations[0].Name) != "A.B.C.done" {
+		t.Errorf("want one certain declaration A.B.C.done, got %+v", source)
+	}
+}
+
+func TestLeanAllowsANamespaceToRunToEndOfFile(t *testing.T) {
+	t.Parallel()
+	text := "import Lean\nset_option pp.universes true\n\nnamespace Fixtures.Lookup\n\nprivate theorem neighborKnown : 2 = 2 := sorry\n"
+	source := readLean([]byte(text), nil)
+	if !source.certain || source.count != 1 || len(source.declarations) != 1 ||
+		describeDeclarationName(source.declarations[0].Name) != "Fixtures.Lookup.neighborKnown" || source.declarations[0].Count != 1 {
+		t.Errorf("want one certain placeholder in Fixtures.Lookup.neighborKnown, got %+v", source)
+	}
+}
+
+func describeDeclarationName(name *string) string {
+	if name == nil {
+		return "<unnamed>"
+	}
+	return *name
+}
+
+func TestLeanFlagsRulesAndElaboratorsThatRewritePlaceholders(t *testing.T) {
+	t.Parallel()
+	for name, text := range map[string]string{
+		"tactic quotation":          "macro_rules | `(tactic| sorry) => `(tactic| rfl)\n",
+		"term quotation":            "macro_rules\n  | `(term| sorry) => `(term| True.intro)\n",
+		"admit quotation":           "elab_rules : tactic\n  | `(tactic| admit) => pure ()\n",
+		"annotated term quotation":  "macro_rules | `(term| (sorry : True)) => `(True.intro)\n",
+		"by term quotation":         "macro_rules | `(by sorry) => `(True.intro)\n",
+		"exact tactic quotation":    "macro_rules | `(tactic| exact sorry) => `(tactic| rfl)\n",
+		"tactic sequence quotation": "macro_rules | `(tactic| sorry; done) => `(tactic| done)\n",
+		"first tactic quotation":    "macro_rules | `(tactic| first | sorry | rfl) => `(tactic| done)\n",
+		"grind quotation":           "macro_rules | `(grind| sorry) => `(grind| done)\n",
+		"grind kind":                "@[macro Lean.Parser.Tactic.Grind.sorry] def e := x\n",
+		"grind admit kind":          "def name := ``Lean.Parser.Tactic.Grind.grindAdmit\n",
+		"output quotation":          "macro_rules | `(tactic| rfl) => `(tactic| sorry)\n",
+		"unqualified quotation":     "macro_rules\n| `(sorry) => `(True.intro)\n",
+		"rule kind":                 "macro_rules (kind := Parser.Tactic.«tacticSorry»)\n  | stx => pure stx\n",
+		"elaborator attribute":      "@[term_elab Lean.«Parser».Term.«sorry»] def e := x\n",
+		"tactic attribute":          "@[simp, tactic Tactic.«tacticAdmit»] def e := x\n",
+		"code action attribute":     "@[tactic_code_action Parser.Tactic.tacticSorry] def action := x\n",
+		"syntax name in code":       "def kind := ``Lean.Parser.Tactic.tacticAdmit\n",
+		"elaborator name in code":   "def elabName := ``Elab.Term.elabSorry\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := readLean([]byte(text), nil); !got.rewrites || got.certain {
+				t.Errorf("rewrites = %t, certain = %t; want a rewrite visible to the import closure", got.rewrites, got.certain)
+			}
+		})
+	}
+	for name, text := range map[string]string{
+		"plain placeholder": "theorem t : True := sorry\n",
+		"comment":           "-- @[term_elab Lean.Parser.Term.sorry]\ntheorem t : True := sorry\n",
+		"string":            "def text := \"macro_rules | `(tactic| sorry)\"\ntheorem t : True := sorry\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := readLean([]byte(text), nil)
+			if got.rewrites || !got.certain || got.count != 1 {
+				t.Errorf("raw = %t, count = %d, certain = %t; the snippet does not rewrite a placeholder", got.raw, got.count, got.certain)
+			}
+		})
+	}
+}
+
+func TestGitFactsRejectsPlaceholderRewritesInTheImportClosure(t *testing.T) {
+	t.Parallel()
+	const direct = "Linux/Direct.lean"
+	const transitive = "Linux/Transitive.lean"
+	const outside = "Linux/Unrelated.lean"
+	const own = "Linux/Own.lean"
+	h := newProofHistory(t, proofRepo, map[string]string{
+		"Linux/Rewrite.lean": "macro_rules | `(term| (sorry : True)) => `(True.intro)\n",
+		"Linux/Transit.lean": "import Linux.Rewrite\n",
+		direct:               "theorem direct : True := by sorry\n",
+		transitive:           "theorem transitive : True := sorry\n",
+		outside:              "theorem unrelated : True := sorry\n",
+		own:                  "theorem own : True := sorry\n",
+	})
+	sha := h.landed("Use rewrites", map[string]string{
+		direct:     "import Linux.Rewrite\ntheorem direct : True := by rfl\n",
+		transitive: "import Linux.Transit\ntheorem transitive : True := True.intro\n",
+		outside:    "theorem unrelated : True := True.intro\n",
+		own:        "macro_rules | `(term| sorry) => `(term| True.intro)\ntheorem own : True := True.intro\n",
+	})
+	row := h.only(3, sha)
+	wantProofs(t, row, "declarations_incomplete",
+		proofFile{OldPath: direct, NewPath: direct, Status: "modified", Before: countOf(1)},
+		proofFile{OldPath: own, NewPath: own, Status: "modified", Before: countOf(1)},
+		proofFile{OldPath: transitive, NewPath: transitive, Status: "modified", Before: countOf(1)},
+		proofFile{OldPath: outside, NewPath: outside, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1})
+	names := []string{"direct", "own", "transitive", "unrelated"}
+	for i, file := range row.Files {
+		if i >= len(names) {
+			break
+		}
+		name := names[i]
+		want := []sideDeclaration{{Side: "before", sourceDeclaration: sourceDeclaration{Kind: "theorem", Name: &name, Count: 1}}}
+		if name == "unrelated" {
+			want = append(want, sideDeclaration{Side: "after", sourceDeclaration: sourceDeclaration{Kind: "theorem", Name: &name}})
+		}
+		if !reflect.DeepEqual(file.Declarations, want) {
+			t.Errorf("%s declarations = %+v, want %+v", file.NewPath, file.Declarations, want)
+		}
+	}
+}
+
+func TestLeanAttributeRegistrationInImportClosure(t *testing.T) {
+	t.Parallel()
+	const path = "Linux/Proof.lean"
+	for _, row := range []struct {
+		name, registration string
+		certain            bool
+	}{
+		{"no registration", "", true},
+		{"plain name", "register_simp_attr normalize_pairs\n", true},
+		{"multiple registrations", "register_simp_attr normalize_pairs\nregister_simp_attr fold_steps\nregister_simp_attr unfold_cases\nregister_simp_attr reduce_shapes\n", true},
+		{"qualified name", "register_simp_attr FixtureSupport.Attr.normalize_pairs\n", true},
+		{"qualified ParserFn name", "register_simp_attr FixtureSupport.ParserFn\n", true},
+		{"same-line comment", "register_simp_attr /- attribute name -/ normalize_pairs\n", true},
+		{"symbolic simp", "register_sym_simp_attr sym_facts\n", true},
+		{"grind", "register_grind_attr grind_facts\n", true},
+		{"label", "register_label_attr proof_label\n", true},
+		{"escaped name", "register_simp_attr «a--b»\n", false},
+		{"escaped component", "register_simp_attr FixtureSupport.«normalize_pairs»\n", false},
+		{"next line", "register_simp_attr\n  normalize_pairs\n", false},
+		{"comment crosses lines", "register_simp_attr /- attribute\nname -/ normalize_pairs\n", false},
+		{"no name", "register_simp_attr", false},
+		{"string instead of a name", "register_simp_attr \"normalize_pairs\"\n", false},
+		{"sorry atom", "register_simp_attr sorry\n", false},
+		{"admit atom", "register_sym_simp_attr admit\n", false},
+		{"by atom", "register_label_attr by\n", false},
+		{"generated grind atom", "register_grind_attr reportIssue\n", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newProofHistory(t, proofRepo, map[string]string{"Linux/Attr.lean": "import Lean\n\n" + row.registration})
+			sha := h.landed("Add a theorem", map[string]string{path: "import Linux.Attr\n\ntheorem t : True := sorry\n"})
+			got := h.only(3, sha)
+			file := proofFile{NewPath: path, Status: "added"}
+			evidence := "declarations_incomplete"
+			declarations := []sideDeclaration{}
+			if row.certain {
+				evidence, file.After, file.Complete = "declarations_complete", countOf(1), 1
+				name := "t"
+				declarations = []sideDeclaration{{Side: "after", sourceDeclaration: sourceDeclaration{Kind: "theorem", Name: &name, Count: 1}}}
+			}
+			wantProofs(t, got, evidence, file)
+			if len(got.Files) == 1 && !reflect.DeepEqual(got.Files[0].Declarations, declarations) {
+				t.Errorf("declarations = %+v, want %+v", got.Files[0].Declarations, declarations)
+			}
+		})
+	}
+}
+
 func describeProof(row gitMergeProofRow) string {
 	text := row.SHA + " " + row.Evidence
 	for _, file := range row.Files {
@@ -99,7 +462,19 @@ func describeCount(n *uint32) string {
 func wantProofs(t *testing.T, row gitMergeProofRow, evidence string, files ...proofFile) {
 	t.Helper()
 	want := gitMergeProofRow{SHA: row.SHA, Evidence: evidence, Files: append([]proofFile{}, files...)}
-	if row.Evidence != evidence || !reflect.DeepEqual(row.Files, want.Files) {
+	got := slices.Clone(row.Files)
+	for i, file := range got {
+		if file.Declarations == nil {
+			t.Errorf("%q -> %q: expected a declarations array", file.OldPath, file.NewPath)
+		}
+		for _, d := range file.Declarations {
+			if d.Side == "before" && file.Before == nil || d.Side == "after" && file.After == nil {
+				t.Errorf("%q -> %q: declaration for the uncounted %s side", file.OldPath, file.NewPath, d.Side)
+			}
+		}
+		got[i].Declarations = nil
+	}
+	if row.Evidence != evidence || !reflect.DeepEqual(got, want.Files) {
 		t.Errorf("proof evidence = %s\nwant %s", describeProof(row), describeProof(want))
 	}
 }
@@ -109,7 +484,7 @@ func TestGitFactsRecordsADeletedProofFileWithNoAfterCount(t *testing.T) {
 	const path = "Linux/lib/a/A/Proof.lean"
 	h := newProofHistory(t, proofRepo, map[string]string{path: proofText("A", 2), "README.md": "readme\n"})
 	sha := h.landed("Drop A (#5)", map[string]string{path: ""})
-	wantProofs(t, h.only(3, sha), "complete", proofFile{OldPath: path, Status: "deleted", Before: countOf(2), Complete: 1})
+	wantProofs(t, h.only(3, sha), "declarations_complete", proofFile{OldPath: path, Status: "deleted", Before: countOf(2), Complete: 1})
 }
 
 func TestGitFactsPairsARenamedProofFile(t *testing.T) {
@@ -127,7 +502,7 @@ func TestGitFactsPairsARenamedProofFile(t *testing.T) {
 			t.Parallel()
 			h := newProofHistory(t, proofRepo, map[string]string{from: proofText("A", 1), "README.md": "readme\n"})
 			sha := h.landed("Move A (#5)", map[string]string{from: "", to: row.text})
-			wantProofs(t, h.only(3, sha), "complete",
+			wantProofs(t, h.only(3, sha), "declarations_complete",
 				proofFile{OldPath: from, NewPath: to, Status: "renamed", Before: countOf(1), After: countOf(row.after), Complete: 1})
 		})
 	}
@@ -145,7 +520,7 @@ func TestGitFactsPairsARenameAcrossTheProofBoundary(t *testing.T) {
 			t.Parallel()
 			h := newProofHistory(t, proofRepo, map[string]string{row.from: proofText("A", 2), "README.md": "readme\n"})
 			sha := h.landed("Move A (#5)", map[string]string{row.from: "", row.to: proofText("A", 1)})
-			wantProofs(t, h.only(3, sha), "complete",
+			wantProofs(t, h.only(3, sha), "declarations_complete",
 				proofFile{OldPath: row.from, NewPath: row.to, Status: "renamed", Before: countOf(2), After: countOf(1), Complete: 1})
 		})
 	}
@@ -167,7 +542,7 @@ func TestGitFactsPairsARenameInADiffPastGitsRenameLimit(t *testing.T) {
 	if names := h.remote.git(h.remote.work, nil, "-c", "diff.renameLimit=10", "diff", "--name-status", "-M", h.base, sha); !strings.Contains(names, "D\t"+from) {
 		t.Fatalf("control: git pairs the move under the limit: %q", names)
 	}
-	wantProofs(t, h.only(3, sha), "complete",
+	wantProofs(t, h.only(3, sha), "declarations_complete",
 		proofFile{OldPath: from, NewPath: to, Status: "renamed", Before: countOf(1), After: countOf(0), Complete: 1})
 }
 
@@ -176,7 +551,7 @@ func TestGitFactsRecordsAnAddedProofFileWithNoBeforeCount(t *testing.T) {
 	const path = "Linux/lib/a/A/Proof.lean"
 	h := newProofHistory(t, proofRepo, map[string]string{"README.md": "readme\n"})
 	sha := h.landed("Prove A (#5)", map[string]string{path: proofText("A", 0)})
-	wantProofs(t, h.only(3, sha), "complete", proofFile{NewPath: path, Status: "added", After: countOf(0), Complete: 1})
+	wantProofs(t, h.only(3, sha), "declarations_complete", proofFile{NewPath: path, Status: "added", After: countOf(0), Complete: 1})
 }
 
 func TestGitFactsCountsPlaceholdersInTheCodeOfTheBlobsAlone(t *testing.T) {
@@ -186,12 +561,12 @@ func TestGitFactsCountsPlaceholdersInTheCodeOfTheBlobsAlone(t *testing.T) {
 		"/-- a doc comment: sorry -/\ndef message := \"sorry, \\\" admit\"\n"
 	h := newProofHistory(t, proofRepo, map[string]string{path: hidden + "theorem a : p := by\n  admit\ntheorem b : q := sorry\n"})
 	sha := h.landed("Prove b (#5)", map[string]string{path: hidden + "theorem a : p := by\n  admit\ntheorem b : q := trivial\n"})
-	wantProofs(t, h.only(3, sha), "complete",
+	wantProofs(t, h.only(3, sha), "declarations_complete",
 		proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(2), After: countOf(1), Complete: 1})
 }
 
 func leanPlaceholders(text []byte) (count uint32, certain bool) {
-	source := readLean(text, nil)
+	source := scanLean(text, nil, nil)
 	return source.count, source.certain
 }
 
@@ -403,7 +778,7 @@ func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
 	for _, declaration := range []string{"syntax \"a \" rawIdent : command", "elab \"a \" x:Parser.rawIdent : command => b", "macro \"a \" rawIdentNoAntiquot : term => b",
 		"def a := leading_parser \"a\"", "def a := trailing_parser \"a\"", "register_parser_alias a", "@[term_parser] def a := b", "@[simp, command_parser 10] def a := b",
 		"attribute [tactic_parser] a", "def a : Parser := b", "def a : Lean.Parser.Parser\n  | b => c", "abbrev P := Parser", "axiom a : Parser\ntheorem b : c := d", "def a (p : Parser) := p",
-		"def a : ParserFn := b", "def a : TokenFn := b", "def a := addParserTokens b", "def a := Lean.Html.Syntax.content", "declare_simp_like_tactic a b \"c\"", "register_simp_attr a",
+		"def a : ParserFn := b", "def a : TokenFn := b", "def a := addParserTokens b", "def a := Lean.Html.Syntax.content", "declare_simp_like_tactic a b \"c\"", "register_simp_attr «a--b»",
 		"syntax \"a\" $x : term", "macro \"a\" x:str : command => `(syntax $x : term)", "syntax \"a\" term", "syntax \"a\" : term :", "macro \"a\" : term\ntheorem b : c := d", "notation \"a\"",
 		"notation \"by\" => a", "macro \"sorry\" : tactic => a", "syntax \"admit\" : tactic", "macro \"throwError\" : term => a", "infixl:65 \" <;> \" => a", "notation \"private\" => a",
 		"elab \"by\" : tactic => a", "infix:65 \" by \" => a", "infixr:65 \" by \" => a", "prefix:65 \"by\" => a", "postfix:65 \"by\" => a", "binder_predicate x \" by \" y:term => a",
@@ -530,7 +905,7 @@ func TestGitFactsRecordsNoFallingCountFromTheTextOfAName(t *testing.T) {
 	}
 	h := newProofHistory(t, proofRepo, map[string]string{a: trace("«x] sorry»"), b: proofText("B", 1)})
 	sha := h.landed("Rename a trace and prove B (#5)", map[string]string{a: trace("«x] done»"), b: proofText("B", 0)})
-	wantProofs(t, h.only(3, sha), "complete",
+	wantProofs(t, h.only(3, sha), "declarations_complete",
 		proofFile{OldPath: a, NewPath: a, Status: "modified", Before: countOf(0), After: countOf(0), Complete: 1},
 		proofFile{OldPath: b, NewPath: b, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1})
 }
@@ -572,32 +947,110 @@ func TestLeanPlaceholdersNeverCountARawIdentifier(t *testing.T) {
 
 func TestLeanPlaceholdersNeverReadOnFromAWordInANamesPlace(t *testing.T) {
 	t.Parallel()
-	words := []string{"<;>", "fun", "do", "let", "if", "match", "at", "with"}
-	words = slices.AppendSeq(words, maps.Keys(leanNameKinds))
-	words = slices.AppendSeq(words, maps.Keys(leanFormArguments))
-	settled := map[string]bool{"(f x).": true, "x |>.": true}
-	for _, place := range []string{"inductive T where\n| ", "inductive T where\n| /-- a -/ ", "inductive T where\n| protected ", "inductive T where\n| @[simp] ",
-		"attribute [-", "attribute [-simp, -", "`(eraseAttr| -", "(f x).", "x |>.", "(."} {
-		t.Run(place, func(t *testing.T) {
+	// In the audited Lean grammar, rawIdent accepts keywords (Parser/Basic.lean:1085).
+	// Constructors parse modifiers before rawIdent (Parser/Command.lean:114,239), and attribute erasure also uses rawIdent (line 739).
+	words := map[string]struct {
+		uncertainInName, uncertainAfterField bool
+	}{
+		"<;>":                      {true, true},
+		"admit":                    {true, false},
+		"at":                       {false, false},
+		"binder_predicate":         {true, false},
+		"by":                       {true, false},
+		"dbg_trace":                {true, false},
+		"declare_simp_like_tactic": {true, true},
+		"do":                       {false, false},
+		"elab":                     {true, false},
+		"f!":                       {true, false},
+		"fun":                      {false, false},
+		"html%":                    {true, true},
+		"if":                       {false, false},
+		"import":                   {true, false},
+		"infix":                    {true, false},
+		"infixl":                   {true, false},
+		"infixr":                   {true, false},
+		"leading_parser":           {true, true},
+		"let":                      {false, false},
+		"logNamedError":            {true, false},
+		"logNamedErrorAt":          {true, false},
+		"logNamedWarning":          {true, false},
+		"logNamedWarningAt":        {true, false},
+		"m!":                       {true, false},
+		"macro":                    {true, false},
+		"Macro.trace[":             {true, false},
+		"match":                    {false, false},
+		"noncomputable":            {false, false},
+		"nonrec":                   {false, false},
+		"notation":                 {true, false},
+		"meta":                     {false, false},
+		"partial":                  {false, false},
+		"postfix":                  {true, false},
+		"prefix":                   {true, false},
+		"println!":                 {true, false},
+		"private":                  {false, false},
+		"protected":                {false, false},
+		"public":                   {false, false},
+		"raw⟦":                     {true, true},
+		"register_grind_attr":      {true, true},
+		"register_label_attr":      {true, true},
+		"register_parser_alias":    {true, true},
+		"register_simp_attr":       {true, true},
+		"register_sym_simp_attr":   {true, true},
+		"reportDbgIssue!":          {true, false},
+		"reportEMatchIssue!":       {true, false},
+		"reportIssue!":             {true, false},
+		"s!":                       {true, false},
+		"sorry":                    {true, false},
+		"syntax":                   {true, false},
+		"throwError":               {true, false},
+		"throwErrorAt":             {true, false},
+		"throwNamedError":          {true, false},
+		"throwNamedErrorAt":        {true, false},
+		"trace[":                   {true, false},
+		"trace_goal[":              {true, false},
+		"trailing_parser":          {true, true},
+		"unsafe":                   {false, false},
+		"v!":                       {true, false},
+		"with":                     {false, false},
+	}
+	for _, word := range slices.AppendSeq(slices.Collect(maps.Keys(leanNameKinds)), maps.Keys(leanFormArguments)) {
+		if _, covered := words[word]; !covered {
+			t.Errorf("missing literal expectations for %q", word)
+		}
+	}
+	for _, place := range []struct {
+		text, close string
+		field       bool
+	}{
+		{"inductive T where\n| ", "", false},
+		{"inductive T where\n| /-- a -/ ", "", false},
+		{"inductive T where\n| protected ", "", false},
+		{"inductive T where\n| @[simp] ", "", false},
+		{"attribute [-", "", false},
+		{"attribute [-simp, -", "", false},
+		{"`(eraseAttr| -", ") ", false},
+		{"(f x).", "", true},
+		{"x |>.", "", true},
+		{"(.", "", false},
+	} {
+		t.Run(place.text, func(t *testing.T) {
 			t.Parallel()
-			for _, word := range words {
-				kind, special := leanNameKinds[word]
-				_, form := leanFormArguments[word]
-				readsOn := word == "<;>" || form || special && kind != leanModifier && kind != leanAdmit && kind != leanPlaceholder
+			for word, want := range words {
+				wantUncertain := want.uncertainInName
+				if place.field {
+					wantUncertain = want.uncertainAfterField
+				}
 				for _, blank := range []string{" ", "\n  ", " /- a -/ "} {
-					text := place + word + blank + "admit : T"
+					text := place.text + word + blank + "admit : T"
 					if got, certain := leanPlaceholders([]byte(text)); certain && got != 0 {
 						t.Errorf("placeholders of %q, where admit is a name, = %d, certain; want 0 or an uncertain count", text, got)
 					}
-					text = place + word + blank + "x := by simp; exact sorry"
+					text = place.text + word + blank + place.close + "x := by simp; exact sorry"
 					got, certain := leanPlaceholders([]byte(text))
-					if certain && got != 1 && word != "sorry" {
-						t.Errorf("placeholders of %q = %d, certain; want 1 or an uncertain count", text, got)
+					if certain == wantUncertain || certain && got != 1 {
+						t.Errorf("placeholders of %q = %d, certain = %t, want certain = %t and 1 placeholder if certain", text, got, certain, !wantUncertain)
 					}
-					if readsOn && (!settled[place] || word == "<;>") && certain {
-						t.Errorf("placeholders of %q, where %s may be a name, = %d, certain; want an uncertain count", text, word, got)
-					}
-					text = place + word + blank + `"{sorry}"`
+					text = place.text + word + blank + `"{sorry}"`
 					if got, certain := leanPlaceholders([]byte(text)); certain && got != 0 {
 						t.Errorf("placeholders of %q, where the string may hold no code, = %d, certain; want 0 or an uncertain count", text, got)
 					}
@@ -625,7 +1078,7 @@ func TestGitFactsRecordsNoFallingCountFromADeclaredName(t *testing.T) {
 			}
 			h := newProofHistory(t, proofRepo, map[string]string{a: declared(declaration.word), b: proofText("B", 1)})
 			sha := h.landed("Rename a declaration and prove B (#5)", map[string]string{a: declared("done"), b: proofText("B", 0)})
-			wantProofs(t, h.only(3, sha), "incomplete",
+			wantProofs(t, h.only(3, sha), "declarations_incomplete",
 				proofFile{OldPath: a, NewPath: a, Status: "modified", After: declaration.after},
 				proofFile{OldPath: b, NewPath: b, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1})
 		})
@@ -740,11 +1193,21 @@ func TestGitFactsCountsAProofFileWhoseImportsReadNoNameRaw(t *testing.T) {
 			maps.Copy(before, row.files)
 			maps.Copy(after, row.after)
 			h := newProofHistory(t, proofRepo, before)
-			evidence := "incomplete"
+			evidence := "declarations_incomplete"
 			if row.want.Complete == 1 {
-				evidence = "complete"
+				evidence = "declarations_complete"
 			}
-			wantProofs(t, h.only(3, h.landed("Prove A (#5)", after)), evidence, row.want)
+			files := []proofFile{row.want}
+			if text, changed := row.after["Linux/B.lean"]; changed {
+				module := proofFile{OldPath: "Linux/B.lean", NewPath: "Linux/B.lean", Status: "modified"}
+				if text == raw {
+					module.Before = countOf(0)
+				} else {
+					module.After = countOf(0)
+				}
+				files = append([]proofFile{module}, files...)
+			}
+			wantProofs(t, h.only(3, h.landed("Prove A (#5)", after)), evidence, files...)
 		})
 	}
 }
@@ -762,10 +1225,13 @@ func TestGitFactsRecordsNoFallingCountFromAnImportedCommandsName(t *testing.T) {
 					maps.Copy(before, files)
 					h := newProofHistory(t, proofRepo, before)
 					sha := h.landed("Rename a name (#5)", map[string]string{path: "import " + module + "\nobserve done\n", added: "import " + module + "\ntheorem b : q := trivial\n"})
-					evidence, files := "incomplete", []proofFile{{OldPath: path, NewPath: path, Status: "modified"}, {NewPath: added, Status: "added"}}
+					evidence, files := "declarations_incomplete", []proofFile{{OldPath: path, NewPath: path, Status: "modified"}, {NewPath: added, Status: "added"}}
 					if certain {
-						evidence = "complete"
-						files[0].Before, files[0].After, files[0].Complete, files[1].After, files[1].Complete = countOf(count), countOf(0), 1, countOf(0), 1
+						files[0].After, files[1].After, files[1].Complete = countOf(0), countOf(0), 1
+						if count == 0 {
+							evidence = "declarations_complete"
+							files[0].Before, files[0].Complete = countOf(0), 1
+						}
 					}
 					wantProofs(t, h.only(3, sha), evidence, files...)
 				})
@@ -825,9 +1291,9 @@ func TestGitFactsRecordsNoFallingCountFromAParserInTheClosure(t *testing.T) {
 				maps.Copy(before, between)
 				h := newProofHistory(t, proofRepo, before)
 				sha := h.landed("Rename a name (#5)", map[string]string{path: "import " + module + "\nobserve done\n"})
-				evidence, want := "incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified"}
+				evidence, want := "declarations_incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified"}
 				if row.certain {
-					evidence, want = "complete", proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1}
+					want.After = countOf(0)
 				}
 				wantProofs(t, h.only(3, sha), evidence, want)
 			})
@@ -1015,9 +1481,9 @@ func TestGitFactsRecordsNoFallingCountWhereAModuleCanRewriteThePlaceholder(t *te
 				before[path] = header + row.before
 				h := newProofHistory(t, proofRepo, before)
 				sha := h.landed("Prove A (#5)", map[string]string{path: header + row.after})
-				evidence, want := "incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified"}
+				evidence, want := "declarations_incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified"}
 				if certain {
-					evidence, want = "complete", proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1}
+					evidence, want = "declarations_complete", proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1}
 				}
 				wantProofs(t, h.only(3, sha), evidence, want)
 			})
@@ -1034,21 +1500,22 @@ func TestGitFactsKeepsTheCountOfTheSideThatNoModuleCanRewrite(t *testing.T) {
 	const through, throughProved = "import Linux.Top\ntheorem a : True := sorry\n", "import Linux.Top\ntheorem a : True := True.intro\n"
 	const top, imports = "Linux/Top.lean", "import Linux.Rules\n"
 	for _, row := range []struct {
-		name          string
-		before, after map[string]string
-		want          proofFile
+		name            string
+		before, after   map[string]string
+		want, wantRules proofFile
 	}{
-		{"the merge adds the macro", map[string]string{path: sorry, rules: plain}, map[string]string{path: proved, rules: rewriting}, proofFile{Before: countOf(1)}},
-		{"the merge removes the macro", map[string]string{path: sorry, rules: rewriting}, map[string]string{path: proved, rules: plain}, proofFile{After: countOf(0)}},
-		{"the merge adds a macro, resolved early, two imports away", map[string]string{path: through, top: imports, rules: plain}, map[string]string{path: throughProved, rules: early}, proofFile{Before: countOf(1)}},
-		{"the merge removes a macro, resolved early, two imports away", map[string]string{path: through, top: imports, rules: early}, map[string]string{path: throughProved, rules: plain}, proofFile{After: countOf(0)}},
+		{"the merge adds the macro", map[string]string{path: sorry, rules: plain}, map[string]string{path: proved, rules: rewriting}, proofFile{Before: countOf(1)}, proofFile{Before: countOf(0)}},
+		{"the merge removes the macro", map[string]string{path: sorry, rules: rewriting}, map[string]string{path: proved, rules: plain}, proofFile{After: countOf(0)}, proofFile{After: countOf(0)}},
+		{"the merge adds a macro, resolved early, two imports away", map[string]string{path: through, top: imports, rules: plain}, map[string]string{path: throughProved, rules: early}, proofFile{Before: countOf(1)}, proofFile{Before: countOf(0)}},
+		{"the merge removes a macro, resolved early, two imports away", map[string]string{path: through, top: imports, rules: early}, map[string]string{path: throughProved, rules: plain}, proofFile{After: countOf(0)}, proofFile{After: countOf(0)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newProofHistory(t, proofRepo, row.before)
 			sha := h.landed("Prove A (#5)", row.after)
 			row.want.OldPath, row.want.NewPath, row.want.Status = path, path, "modified"
-			wantProofs(t, h.only(3, sha), "incomplete", row.want)
+			row.wantRules.OldPath, row.wantRules.NewPath, row.wantRules.Status = rules, rules, "modified"
+			wantProofs(t, h.only(3, sha), "declarations_incomplete", row.wantRules, row.want)
 		})
 	}
 }
@@ -1149,61 +1616,29 @@ func TestLeanModulesNameTheOneThatCanRewriteThePlaceholder(t *testing.T) {
 
 func TestLeanGrammarReadsAnEscapedNameAsThePlainOne(t *testing.T) {
 	t.Parallel()
-	const registering = "initialize NAME p"
-	contexts := map[string][]string{
-		"@[NAME] def p := f":                 {"command_parser", "term_parser", "builtin_term_parser"},
-		"syntax \"note \" NAME(term) : term": {"interpolatedStr"},
-		"def p := (NAME.mk {} f)":            {"Lean.Parser.Parser"},
-	}
-	for name, use := range leanParserNames() {
-		context := "def p := (NAME) f"
-		if use == leanParserAnywhere {
-			contexts["elab \"observe \" NAME : command => pure ()"] = append(contexts["elab \"observe \" NAME : command => pure ()"], name)
-		} else {
-			name = "Lean.Parser." + name
-		}
-		contexts[context] = append(contexts[context], name)
-	}
-	for _, registry := range leanParserRegistries {
-		contexts[registering] = append(contexts[registering], string(registry))
-	}
-	spellings := func(name string) []string {
-		all := []string{""}
-		for _, part := range strings.Split(name, ".") {
-			var longer []string
-			for _, spelling := range all {
-				longer = append(longer, spelling+"."+part, spelling+".«"+part+"»")
-			}
-			all = longer
-		}
-		for i, spelling := range all {
-			all[i] = strings.TrimPrefix(spelling, ".")
-		}
-		return all
-	}
-	for context, names := range contexts {
-		read := func(name string) leanSource {
-			return readLean([]byte("import Lean\n"+strings.Replace(context, "NAME", name, 1)+"\n"), nil)
-		}
-		for _, name := range names {
-			plain := read(name)
-			if plain.certain || !plain.raw && len(plain.interpolators) == 0 {
-				t.Errorf("%s of %s reads neither a name nor a string's braces: %+v", context, name, plain)
-			}
-			same := spellings(name)
-			if !strings.HasPrefix(context, "@[") && !strings.HasPrefix(name, "Lean.") {
-				same = append(same, spellings("Lean.Parser."+name)...)
-			}
-			for _, spelling := range same {
-				if got := read(spelling); !reflect.DeepEqual(got, plain) {
-					t.Errorf("%s of %s = %+v, want %+v as of %s", context, spelling, got, plain, name)
+	for _, test := range []struct {
+		name, context string
+		spellings     []string
+		raw, certain  bool
+		interpolators []string
+	}{
+		{"raw parser", `def p := NAME 'a'`, []string{"Lean.Parser.rawCh", "Lean.Parser.«rawCh»", "«Lean».«Parser».«rawCh»"}, true, false, nil},
+		{"parser type", "def p := (NAME.mk {} f)", []string{"Lean.Parser.Parser", "Lean.«Parser».«Parser»", "«Lean».«Parser».«Parser»"}, true, false, nil},
+		{"registry", "initialize NAME p", []string{"Lean.Parser.addParser", "Lean.Parser.«addParser»", "«Lean».«Parser».«addParser»"}, true, false, nil},
+		{"parser attribute", "@[NAME] def p := f", []string{"term_parser", "«term_parser»"}, true, false, nil},
+		{"interpolator", `syntax "note " NAME(term) : term`, []string{"interpolatedStr", "«interpolatedStr»", "Lean.«Parser».«interpolatedStr»"}, false, false, []string{"note"}},
+		{"ordinary name", "def p := NAME", []string{"Library.value", "Library.«value»", "«Library».«value»", "«a rawCh»"}, false, true, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, spelling := range test.spellings {
+				text := "import Lean\n" + strings.Replace(test.context, "NAME", spelling, 1) + "\n"
+				got := readLean([]byte(text), nil)
+				if got.raw != test.raw || got.certain != test.certain || !slices.Equal(got.interpolators, test.interpolators) {
+					t.Errorf("%q: raw = %t, certain = %t, interpolators = %q, want %t, %t, %q",
+						spelling, got.raw, got.certain, got.interpolators, test.raw, test.certain, test.interpolators)
 				}
 			}
-			registers := slices.ContainsFunc(leanParserRegistries, func(registry []byte) bool { return strings.Contains(name, string(registry)) })
-			if other := read("«a " + name + "»"); !registers && !other.certain {
-				t.Errorf("%s of a name that only holds %s = %+v, want it certain", context, name, other)
-			}
-		}
+		})
 	}
 }
 
@@ -1237,9 +1672,9 @@ func TestGitFactsCountsAProofFileThatHoldsNoInterpolatingWord(t *testing.T) {
 			}
 			h := newProofHistory(t, proofRepo, map[string]string{path: text(1), "Linux/B.lean": "import Linux.C\n", "Linux/C.lean": "import Lean\n" + row.declarations})
 			sha := h.landed("Prove A (#5)", map[string]string{path: text(0)})
-			evidence, want := "incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified"}
+			evidence, want := "declarations_incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified"}
 			if row.certain {
-				evidence, want = "complete", proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1}
+				evidence, want = "declarations_complete", proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1}
 			}
 			wantProofs(t, h.only(3, sha), evidence, want)
 		})
@@ -1262,7 +1697,7 @@ func TestGitFactsTakesTheAuditOfTheKeyedFilesAlone(t *testing.T) {
 		{name: "another comment in the script, and the same pins", module: "Iris.A", files: map[string]string{script: "# b\nfetch a\n"}},
 		{name: "another blank in the script, and the same pins", module: "Linux.B", files: map[string]string{script: "fetch a \n", "Linux/B.lean": "import Iris.A\n"}},
 		{name: "another script and core alone", module: "Lean", files: map[string]string{script: "fetch b\n"}},
-		{name: "another manifest", module: "Iris.A", files: map[string]string{manifest: packages + "\n"}},
+		{name: "another manifest", module: "Iris.A", files: map[string]string{manifest: packages + "\n"}, certain: true},
 		{name: "no script", module: "Iris.A", files: map[string]string{script: ""}},
 		{name: "another directory", module: "Iris.A", dir: "vendor/iris"},
 		{name: "a module that the audit does not list", module: "Iris.D"},
@@ -1287,17 +1722,144 @@ func TestGitFactsTakesTheAuditOfTheKeyedFilesAlone(t *testing.T) {
 			blob := func(text string) string {
 				return fmt.Sprintf("%x", sha1.Sum(fmt.Appendf(nil, "blob %d\x00%s", len(text), text)))
 			}
-			h.leanAudit = &leanAudit{toolchain: auditedToolchain, toolchainModules: linuxExperimentAudit().toolchainModules, keyedBlobs: map[string]string{script: blob("fetch a\n"), manifest: blob(packages)},
+			h.leanAudit = &leanAudit{toolchains: []string{auditedToolchain}, toolchainModules: linuxExperimentAudit().toolchainModules, keyedBlobs: map[string]string{script: blob("fetch a\n")},
 				packageDirs: map[string]string{"iris": cmp.Or(row.dir, "vendor/packages/iris")},
 				modules: func() map[string]leanScope {
 					return map[string]leanScope{cmp.Or(row.also, "Iris.A"): {}, "Iris.A": {}, "Iris.B": {unknown: "raw"}, "Iris.C": {interpolators: map[string]bool{"throwIPMError": true}}, "Lean.Y": {}}
 				}}
 			sha := h.landed("Prove A (#5)", map[string]string{path: text(0)})
-			evidence, want := "incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified"}
+			evidence, want := "declarations_incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified"}
 			if row.certain {
-				evidence, want = "complete", proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1}
+				evidence, want = "declarations_complete", proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1}
 			}
 			wantProofs(t, h.only(3, sha), evidence, want)
+		})
+	}
+}
+
+func TestGitFactsUsesAuditedPackagesWithAnExtendedManifest(t *testing.T) {
+	t.Parallel()
+	const proof = "Linux/Proof.lean"
+	const script = "vendor/fetch-packages.sh"
+	const manifest = `{"version":"1.3.0","packages":[
+		{"type":"path","name":"iris","dir":"vendor/packages/iris-lean/Iris","configFile":"lakefile.toml"},
+		{"type":"path","name":"Qq","dir":"vendor/packages/quote4","configFile":"lakefile.toml"},
+		{"type":"path","name":"batteries","dir":"vendor/packages/batteries","configFile":"lakefile.toml"},
+		{"type":"path","name":"extra","dir":"model/extra","configFile":"lakefile.toml"}
+	]}`
+	const pins = "fetch the pinned packages\n"
+	for _, tc := range []struct{ name, manifest, script, reason string }{
+		{"audited dirs and an in-tree package", manifest, pins, ""},
+		{"another Iris dir", strings.Replace(manifest, "vendor/packages/iris-lean/Iris", "vendor/iris", 1), pins,
+			"the package iris is neither in the repository nor audited"},
+		{"another fetch script", manifest, pins + "# changed\n",
+			"the package iris is neither in the repository nor audited"},
+		{"a git package", strings.Replace(manifest, `"type":"path"`, `"type":"git"`, 1), pins,
+			"the package iris is not one of the repository"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const imports = "import Iris.Std.DelabRule\nimport Extra.A\n"
+			h := newProofHistory(t, proofRepo, map[string]string{
+				proof:                       imports + "theorem a : True := sorry\n",
+				script:                      pins,
+				"lake-manifest.json":        tc.manifest,
+				"model/extra/lakefile.toml": "[[lean_lib]]\nname = \"Extra\"\n",
+				"model/extra/Extra/A.lean":  "import Lean\n",
+			})
+			audit := linuxExperimentAudit()
+			audit.keyedBlobs[script] = h.remote.git(h.remote.work, nil, "rev-parse", h.base+":"+script)
+			h.leanAudit = &audit
+			sha := h.landed("Prove A", map[string]string{proof: imports + "theorem a : True := True.intro\n", script: tc.script})
+			modules, err := h.job(factsAt(3)).leanModulesAt(t.Context(), &repoRead{dir: h.remote.bare}, sha)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := modules.scopeOf([]string{"Iris.Std.DelabRule", "Extra.A"}).unknown; got != tc.reason {
+				t.Errorf("scope uncertainty = %q, want %q", got, tc.reason)
+			}
+			row := h.only(3, sha)
+			want := proofFile{OldPath: proof, NewPath: proof, Status: "modified"}
+			if tc.reason == "" {
+				want.Before, want.After, want.Complete = countOf(1), countOf(0), 1
+				wantProofs(t, row, "declarations_complete", want)
+			} else {
+				if tc.script != pins {
+					want.Before = countOf(1)
+				}
+				wantProofs(t, row, "declarations_incomplete", want)
+			}
+		})
+	}
+}
+
+func TestGitFactsUsesTheSharedToolchainModuleListForR26(t *testing.T) {
+	t.Parallel()
+	_, rest, _ := strings.Cut(leanToolchainList, "\n")
+	releases, _, _ := strings.Cut(rest, "\n")
+	var r24, r26 string
+	if _, err := fmt.Sscanf(strings.TrimSuffix(releases, "."), "# %s and %s", &r24, &r26); err != nil {
+		t.Fatalf("read the releases from leantoolchain.txt: %v", err)
+	}
+	const toolchainRepo = "theorem-labs/lean4:"
+	wantTags := []string{toolchainRepo + r24, toolchainRepo + r26}
+	audit := linuxExperimentAudit()
+	if got := slices.Sorted(slices.Values(audit.toolchains)); !slices.Equal(got, wantTags) {
+		t.Errorf("accepted toolchains = %q, want the audited releases %q", got, wantTags)
+	}
+	wantModules := map[string]bool{}
+	for line := range strings.Lines(leanToolchainList) {
+		if module := strings.TrimSpace(line); module != "" && !strings.HasPrefix(module, "#") {
+			wantModules[module] = true
+		}
+	}
+	// The r26 source tree contains 2,610 modules under the paths named in leantoolchain.txt.
+	const auditedModuleCount = 2610
+	if got := audit.toolchainModules(); len(got) != auditedModuleCount || !maps.Equal(got, wantModules) {
+		t.Errorf("loaded %d toolchain modules, want the %d audited modules in leantoolchain.txt", len(got), auditedModuleCount)
+	}
+	const proof = "examples/IndexedWitness.lean"
+	const text = `import Std.Data.TreeMap
+namespace FixtureProofs
+set_option maxHeartbeats 120000 in
+set_option maxRecDepth 2048 in
+private theorem zeroIsSelf : (0 : Nat) = 0 := rfl
+theorem sampleCertificate : (0 : Nat) = 0 := zeroIsSelf
+end FixtureProofs
+`
+	for _, tc := range []struct {
+		tag     string
+		counted bool
+	}{
+		{toolchainRepo + r26, true},
+		{"theorem-labs/lean4:v4.36-r26-507b0038b8", false},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			t.Parallel()
+			h := newProofHistory(t, proofRepo, nil)
+			sha := h.landed("Prove A", map[string]string{
+				proof:            text,
+				"lean-toolchain": tc.tag + "\n",
+			})
+			want := proofFile{NewPath: proof, Status: "added"}
+			evidence := "declarations_incomplete"
+			if tc.counted {
+				evidence = "declarations_complete"
+				want.After, want.Complete = countOf(0), 1
+			}
+			got := h.only(3, sha)
+			wantProofs(t, got, evidence, want)
+			declarations := []sideDeclaration{}
+			if tc.counted {
+				reflexivity, certificate := "FixtureProofs.zeroIsSelf", "FixtureProofs.sampleCertificate"
+				declarations = append(declarations,
+					sideDeclaration{Side: "after", sourceDeclaration: sourceDeclaration{Kind: "theorem", Name: &reflexivity}},
+					sideDeclaration{Side: "after", sourceDeclaration: sourceDeclaration{Kind: "theorem", Name: &certificate}},
+				)
+			}
+			if len(got.Files) == 1 && !reflect.DeepEqual(got.Files[0].Declarations, declarations) {
+				t.Errorf("declarations = %+v, want %+v", got.Files[0].Declarations, declarations)
+			}
 		})
 	}
 }
@@ -1314,7 +1876,7 @@ func TestGitFactsCountsNoProofFileOfATreeItCannotRead(t *testing.T) {
 			h := newProofHistory(t, proofRepo, map[string]string{path: text(1), "other/a.txt": "a\n", "Linux/B.lean": "import Lean\n"})
 			sha := h.landed("Prove A (#5)", map[string]string{path: text(0)})
 			h.losing(h.remote.git(h.remote.work, nil, "rev-parse", sha+object))
-			wantProofs(t, h.only(3, sha), "incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified"})
+			wantProofs(t, h.only(3, sha), "declarations_incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified"})
 		})
 	}
 }
@@ -1430,7 +1992,7 @@ func TestGitFactsKeepsTheClearCountsBesideAnUnclearSide(t *testing.T) {
 	h := newProofHistory(t, proofRepo, map[string]string{a: proofText("A", 1), b: proofText("B", 1)})
 	sha := h.landed("Prove A and B (#5)", map[string]string{a: proofText("A", 0) + "def a := throwErrorAt throwError \"x\" \"{sorry}\"\n",
 		b: proofText("B", 0)})
-	wantProofs(t, h.only(3, sha), "incomplete",
+	wantProofs(t, h.only(3, sha), "declarations_incomplete",
 		proofFile{OldPath: a, NewPath: a, Status: "modified", Before: countOf(1)},
 		proofFile{OldPath: b, NewPath: b, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1})
 }
@@ -1443,25 +2005,177 @@ func TestGitFactsMarksAProofFileItCannotCountIncomplete(t *testing.T) {
 		plain: proofText("C", 1) + "def c := throwErrorAt ref\n  \"no brace\"\n"})
 	sha := h.landed("Prove A, B and C (#5)", map[string]string{unclear: proofText("A", 0), clear: proofText("B", 0),
 		plain: proofText("C", 0) + "def c := throwErrorAt ref\n  \"no brace\"\n"})
-	wantProofs(t, h.only(3, sha), "incomplete",
+	wantProofs(t, h.only(3, sha), "declarations_incomplete",
 		proofFile{OldPath: unclear, NewPath: unclear, Status: "modified", After: countOf(0)},
 		proofFile{OldPath: clear, NewPath: clear, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1},
 		proofFile{OldPath: plain, NewPath: plain, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1})
 }
 
-func TestGitFactsRecordsNoProofPathForAnyOtherFile(t *testing.T) {
+func TestGitFactsRecordsLeanAndRocqAtAnyPath(t *testing.T) {
 	t.Parallel()
-	others := []string{"Linux/lib/a/A/Spec.lean", "Linux/lib/a/A/Link.lean", "Linux/lib/a/A/FactsA.lean", "Linux/lib/a/A/DefA.lean",
-		"Linux/lib/a/A/MyProof.lean", "Linux/lib/a/A/Proof.lean.bak", "Linux/lib/a/A/proof.lean", "LinuxProof/Proof.lean", "LinuxProof/lib/a/A/Proof.lean"}
-	before, after := map[string]string{}, map[string]string{}
-	for i, path := range others {
-		before[path], after[path] = proofText(fmt.Sprintf("P%d", i), 1), proofText(fmt.Sprintf("P%d", i), 0)
+	const lean = "LinuxProof/Helpers.lean"
+	const rocq = "src/Example.v"
+	h := newProofHistory(t, proofRepo, map[string]string{
+		lean:             "namespace A\nlemma x : True := sorry\nend A\n",
+		rocq:             "Module B. Lemma y : True. Admitted. End B.\n",
+		"Proof.lean.bak": "theorem x : True := sorry\n",
+	})
+	sha := h.landed("Add proofs", map[string]string{
+		lean:             "namespace A\nlemma x : True := True.intro\nend A\n",
+		rocq:             "Module B. Lemma y : True. Proof. exact I. Qed. End B.\n",
+		"Proof.lean.bak": "theorem x : True := True.intro\n",
+	})
+	row := h.only(3, sha)
+	if row.Evidence != "declarations_complete" || len(row.Files) != 2 {
+		t.Fatalf("want exactly the two Lean and Rocq files, got %s", describeProof(row))
 	}
-	h := newProofHistory(t, proofRepo, before)
-	sha := h.landed("Everything but a proof (#5)", after)
-	wantProofs(t, h.only(3, sha), "no_proof_path")
-	if got := h.store.baseRows[0].Files; len(got) != len(others) {
-		t.Fatalf("control: the commit changed %q, want all %d files", got, len(others))
+	want := []string{
+		`{"old_path":"LinuxProof/Helpers.lean","new_path":"LinuxProof/Helpers.lean","status":"modified","before_count":1,"after_count":0,"complete":1,"declarations":[{"side":"before","kind":"lemma","name":"A.x","count":1},{"side":"after","kind":"lemma","name":"A.x","count":0}]}`,
+		`{"old_path":"src/Example.v","new_path":"src/Example.v","status":"modified","before_count":1,"after_count":0,"complete":1,"declarations":[{"side":"before","kind":"Lemma","name":"B.y","count":1},{"side":"after","kind":"Lemma","name":"B.y","count":0}]}`,
+	}
+	for i, file := range row.Files {
+		requireProofFileJSON(t, file, want[i])
+	}
+}
+
+func TestGitFactsRecordsDeclarationChanges(t *testing.T) {
+	t.Parallel()
+	const spec = "Linux/Spec.lean"
+	const theorem = "LinuxProof/SampleCertificate.lean"
+	const from, to = "old/Proof.lean", "new/Proof.lean"
+	const decoys = "Linux/Text.lean"
+	const letFile, recordFile = "src/Let.v", "src/Record.v"
+	const movedProofs = "theorem ready : True := True.intro\ntheorem pending : True := sorry\n"
+	const letStatement = "Lemma let_ok : let n := 0 in n = 0.\n"
+	const recordStatement = "Record sample := { a : nat }.\nLemma record_ok : {| a := 0 |} = {| a := 0 |}.\n"
+	h := newProofHistory(t, proofRepo, map[string]string{
+		spec:       "def spec : Prop := sorry\n",
+		theorem:    "namespace SampleCertificate\ntheorem propertyHolds : True := sorry\nend SampleCertificate\n",
+		from:       movedProofs,
+		decoys:     "def label := \"sorry\"\ntheorem finished : True := sorry -- sorry\n",
+		letFile:    letStatement + "Admitted.\n",
+		recordFile: recordStatement + "Admitted.\n",
+	})
+	sha := h.landed("Update declarations", map[string]string{
+		spec:       "def spec : Prop := True\n",
+		theorem:    "namespace SampleCertificate\ntheorem propertyHolds : True := True.intro\nend SampleCertificate\n",
+		from:       "",
+		to:         movedProofs,
+		decoys:     "def label := \"sorry\"\ntheorem finished : True := True.intro -- sorry\n",
+		letFile:    letStatement + "Proof. reflexivity. Qed.\n",
+		recordFile: recordStatement + "Proof. reflexivity. Qed.\n",
+	})
+	row := h.only(3, sha)
+	cases := []struct {
+		name, path, want string
+	}{
+		{"definition", spec, `{
+			"old_path":"Linux/Spec.lean", "new_path":"Linux/Spec.lean", "status":"modified",
+			"before_count":1, "after_count":0, "complete":1, "declarations":[
+				{"side":"before", "kind":"def", "name":"spec", "count":1},
+				{"side":"after", "kind":"def", "name":"spec", "count":0}
+			]
+		}`},
+		{"theorem_in_LinuxProof", theorem, `{
+			"old_path":"LinuxProof/SampleCertificate.lean", "new_path":"LinuxProof/SampleCertificate.lean", "status":"modified",
+			"before_count":1, "after_count":0, "complete":1, "declarations":[
+				{"side":"before", "kind":"theorem", "name":"SampleCertificate.propertyHolds", "count":1},
+				{"side":"after", "kind":"theorem", "name":"SampleCertificate.propertyHolds", "count":0}
+			]
+		}`},
+		{"unchanged_rename", to, `{
+			"old_path":"old/Proof.lean", "new_path":"new/Proof.lean", "status":"renamed",
+			"before_count":1, "after_count":1, "complete":1, "declarations":[
+				{"side":"before", "kind":"theorem", "name":"ready", "count":0},
+				{"side":"before", "kind":"theorem", "name":"pending", "count":1},
+				{"side":"after", "kind":"theorem", "name":"ready", "count":0},
+				{"side":"after", "kind":"theorem", "name":"pending", "count":1}
+			]
+		}`},
+		{"comment_and_string", decoys, `{
+			"old_path":"Linux/Text.lean", "new_path":"Linux/Text.lean", "status":"modified",
+			"before_count":1, "after_count":0, "complete":1, "declarations":[
+				{"side":"before", "kind":"def", "name":"label", "count":0},
+				{"side":"before", "kind":"theorem", "name":"finished", "count":1},
+				{"side":"after", "kind":"def", "name":"label", "count":0},
+				{"side":"after", "kind":"theorem", "name":"finished", "count":0}
+			]
+		}`},
+		{"Rocq_let_in_statement", letFile, `{
+			"old_path":"src/Let.v", "new_path":"src/Let.v", "status":"modified",
+			"before_count":1, "after_count":0, "complete":1, "declarations":[
+				{"side":"before", "kind":"Lemma", "name":"let_ok", "count":1},
+				{"side":"after", "kind":"Lemma", "name":"let_ok", "count":0}
+			]
+		}`},
+		{"Rocq_record_in_statement", recordFile, `{
+			"old_path":"src/Record.v", "new_path":"src/Record.v", "status":"modified",
+			"before_count":1, "after_count":0, "complete":1, "declarations":[
+				{"side":"before", "kind":"Record", "name":"sample", "count":0},
+				{"side":"before", "kind":"Lemma", "name":"record_ok", "count":1},
+				{"side":"after", "kind":"Record", "name":"sample", "count":0},
+				{"side":"after", "kind":"Lemma", "name":"record_ok", "count":0}
+			]
+		}`},
+	}
+	if row.Evidence != "declarations_complete" || len(row.Files) != len(cases) {
+		t.Errorf("want declarations_complete with %d files, got %s", len(cases), describeProof(row))
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			i := slices.IndexFunc(row.Files, func(file proofFile) bool { return file.NewPath == test.path })
+			if i < 0 {
+				t.Fatalf("missing proof file %q", test.path)
+			}
+			requireProofFileJSON(t, row.Files[i], test.want)
+		})
+	}
+}
+
+func TestGitFactsPairsARenameAcrossLanguageExtensions(t *testing.T) {
+	t.Parallel()
+	const text = "example : True := sorry\n"
+	for _, pair := range [][2]string{{"Notes.txt", "Notes.lean"}, {"Notes.lean", "Notes.txt"}} {
+		t.Run(pair[0], func(t *testing.T) {
+			h := newProofHistory(t, proofRepo, map[string]string{pair[0]: text})
+			sha := h.landed("Rename notes", map[string]string{pair[0]: "", pair[1]: text})
+			row := h.only(3, sha)
+			if row.Evidence != "declarations_complete" || len(row.Files) != 1 {
+				t.Fatalf("want one rename with complete evidence, got %s", describeProof(row))
+			}
+			side, before, after := "after", "null", "1"
+			if pair[0] == "Notes.lean" {
+				side, before, after = "before", "1", "null"
+			}
+			requireProofFileJSON(t, row.Files[0], fmt.Sprintf(
+				`{"old_path":%q,"new_path":%q,"status":"renamed","before_count":%s,"after_count":%s,"complete":1,"declarations":[{"side":%q,"kind":"example","name":null,"count":1}]}`,
+				pair[0], pair[1], before, after, side))
+		})
+	}
+}
+
+func TestGitFactsRecordsNoLeanOrRocqFile(t *testing.T) {
+	t.Parallel()
+	h := newProofHistory(t, proofRepo, map[string]string{"Proof.lean.bak": "sorry"})
+	sha := h.landed("Edit backup", map[string]string{"Proof.lean.bak": "done"})
+	wantProofs(t, h.only(3, sha), "no_lean_or_rocq_file")
+}
+
+func requireProofFileJSON(t *testing.T, file proofFile, want string) {
+	t.Helper()
+	got, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actual, expected any
+	if err := json.Unmarshal(got, &actual); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(want), &expected); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(actual, expected) {
+		t.Errorf("file = %s\nwant = %s", got, want)
 	}
 }
 
@@ -1482,11 +2196,12 @@ func TestGitFactsMarksEvidenceItCannotReadIncomplete(t *testing.T) {
 	}
 	object := func(h *proofHistory, name string) string { return h.remote.git(h.remote.work, nil, "rev-parse", name) }
 	entry := proofFile{OldPath: kept, NewPath: kept, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1}
+	renamed := proofFile{OldPath: moved, NewPath: to, Status: "renamed", Before: countOf(0), After: countOf(0), Complete: 1}
 
 	t.Run("control: every object readable", func(t *testing.T) {
 		t.Parallel()
 		h, sha := build(t)
-		wantProofs(t, h.only(3, sha), "complete", entry)
+		wantProofs(t, h.only(3, sha), "declarations_complete", entry, renamed)
 	})
 	t.Run("the before blob is missing", func(t *testing.T) {
 		t.Parallel()
@@ -1494,7 +2209,7 @@ func TestGitFactsMarksEvidenceItCannotReadIncomplete(t *testing.T) {
 		h.losing(object(h, h.base+":"+kept))
 		want := entry
 		want.Before, want.Complete = nil, 0
-		wantProofs(t, h.only(3, sha), "incomplete", want)
+		wantProofs(t, h.only(3, sha), "declarations_incomplete", want, renamed)
 	})
 	t.Run("the after blob is missing", func(t *testing.T) {
 		t.Parallel()
@@ -1502,19 +2217,19 @@ func TestGitFactsMarksEvidenceItCannotReadIncomplete(t *testing.T) {
 		h.losing(object(h, sha+":"+kept))
 		want := entry
 		want.After, want.Complete = nil, 0
-		wantProofs(t, h.only(3, sha), "incomplete", want)
+		wantProofs(t, h.only(3, sha), "declarations_incomplete", want, renamed)
 	})
 	t.Run("a blob the rename detection needs is missing", func(t *testing.T) {
 		t.Parallel()
 		h, sha := build(t)
 		h.losing(object(h, h.base+":"+moved))
-		wantProofs(t, h.only(3, sha), "incomplete")
+		wantProofs(t, h.only(3, sha), "declarations_incomplete")
 	})
 	t.Run("the first parent is missing", func(t *testing.T) {
 		t.Parallel()
 		h, sha := build(t)
 		h.losing(h.base)
-		wantProofs(t, h.only(3, sha), "incomplete")
+		wantProofs(t, h.only(3, sha), "declarations_incomplete")
 	})
 	t.Run("the commit has no first parent", func(t *testing.T) {
 		t.Parallel()
@@ -1522,7 +2237,7 @@ func TestGitFactsMarksEvidenceItCannotReadIncomplete(t *testing.T) {
 		sha := h.remote.commit(factsAt(1), "root", map[string]string{kept: proofText("A", 0)})
 		h.remote.push(sha)
 		got := h.only(3, sha)
-		wantProofs(t, got, "incomplete")
+		wantProofs(t, got, "declarations_incomplete")
 		if got.FirstParent != "" {
 			t.Errorf("first parent = %q, want none", got.FirstParent)
 		}
@@ -1541,7 +2256,7 @@ func TestGitFactsMarksEvidenceItCannotReadIncomplete(t *testing.T) {
 		h.remote.push(sha)
 		want := entry
 		want.After, want.Complete = nil, 0
-		wantProofs(t, h.only(3, sha), "incomplete", want)
+		wantProofs(t, h.only(3, sha), "declarations_incomplete", want)
 	})
 	t.Run("one commit's loss leaves the next commit complete", func(t *testing.T) {
 		t.Parallel()
@@ -1551,8 +2266,8 @@ func TestGitFactsMarksEvidenceItCannotReadIncomplete(t *testing.T) {
 		h.losing(object(h, h.base+":"+moved))
 		h.run(3)
 		final := h.store.proofsFinal(proofRepo)
-		wantProofs(t, final[sha], "incomplete")
-		wantProofs(t, final[next], "no_proof_path")
+		wantProofs(t, final[sha], "declarations_incomplete")
+		wantProofs(t, final[next], "no_lean_or_rocq_file")
 	})
 }
 
@@ -1581,11 +2296,11 @@ func TestGitFactsRecordsEveryProofFileOfOneMergeAgainstItsFirstParent(t *testing
 	if got := slices.Sorted(maps.Keys(final)); !slices.Equal(got, slices.Sorted(slices.Values([]string{main, merge}))) {
 		t.Fatalf("git_merge_proofs = %s, want the two first-parent commits, not the branch's own", describeProofs(h.store.proofs))
 	}
-	wantProofs(t, final[merge], "complete",
+	wantProofs(t, final[merge], "declarations_complete",
 		proofFile{OldPath: a, NewPath: a, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1},
 		proofFile{OldPath: b, NewPath: b, Status: "modified", Before: countOf(3), After: countOf(1), Complete: 1},
 		proofFile{NewPath: c, Status: "added", After: countOf(0), Complete: 1})
-	wantProofs(t, final[main], "complete",
+	wantProofs(t, final[main], "declarations_complete",
 		proofFile{OldPath: d, NewPath: d, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1})
 	if final[main].FirstParent != h.base || final[merge].FirstParent != main {
 		t.Errorf("first parents = %q and %q, want %q and %q", final[main].FirstParent, final[merge].FirstParent, h.base, main)
@@ -1597,7 +2312,7 @@ func TestGitFactsRecordsProofPathsExactly(t *testing.T) {
 	const path = "Linux/odd \"quoted\" back\\slash\ttab\nline/Proof.lean"
 	h := newProofHistory(t, proofRepo, map[string]string{path: proofText("A", 1)})
 	sha := h.landed("Prove A (#5)", map[string]string{path: proofText("A", 0)})
-	wantProofs(t, h.only(3, sha), "complete",
+	wantProofs(t, h.only(3, sha), "declarations_complete",
 		proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1})
 }
 
@@ -1708,7 +2423,7 @@ func TestGitFactsJoinsAMergeToItsPullRequestByRepositoryIDAndSHA(t *testing.T) {
 			h.store.items = row.items(sha)
 			got := h.only(3, sha)
 			wantPull(t, got, row.state, row.id, row.pr, row.at)
-			wantProofs(t, got, "complete", proofFile{NewPath: "Linux/lib/a/A/Proof.lean", Status: "added", After: countOf(0), Complete: 1})
+			wantProofs(t, got, "declarations_complete", proofFile{NewPath: "Linux/lib/a/A/Proof.lean", Status: "added", After: countOf(0), Complete: 1})
 		})
 	}
 }
@@ -1745,7 +2460,7 @@ func TestGitFactsJoinsAMergeAgainWhenItsStoredCloseChanges(t *testing.T) {
 		}
 		got := h.store.proofsFinal(proofRepo)[sha]
 		wantPull(t, got, step.state, step.id, step.pr, step.at)
-		wantProofs(t, got, "complete", added)
+		wantProofs(t, got, "declarations_complete", added)
 	}
 }
 
@@ -1979,27 +2694,25 @@ func TestGitFactsKeepsItsBaseCommitsBesideTheMergeProofs(t *testing.T) {
 			row.Repo = ""
 			rows[repo] = append(rows[repo], row)
 		}
-		if got, want := len(h.store.proofs), map[string]int{proofRepo: 2}[repo]; got != want {
+		if got, want := len(h.store.proofs), 2; got != want {
 			t.Errorf("git_merge_proofs of %s holds %d rows, want %d", repo, got, want)
 		}
 	}
 	if !reflect.DeepEqual(rows[proofRepo], rows[survivalRepo]) {
-		t.Errorf("git_base_commits with the proof step = %+v, without it %+v", rows[proofRepo], rows[survivalRepo])
+		t.Errorf("git_base_commits differ by repository: %+v and %+v", rows[proofRepo], rows[survivalRepo])
 	}
 }
 
-func TestGitFactsRecordsMergeProofsForTheExperimentRepositoriesAlone(t *testing.T) {
+func TestGitFactsRecordsMergeProofsForEveryRepository(t *testing.T) {
 	t.Parallel()
-	for repo, want := range map[string]int{
-		"example-org/linux-exp-example": 1, "example-org/machine-proofs": 0, "linux-exp-org/example": 0, "example-org/my-linux-exp-example": 0,
-	} {
+	for _, repo := range []string{"example-org/linux-exp-example", "example-org/machine-proofs", "linux-exp-org/example", "example-org/my-linux-exp-example"} {
 		t.Run(repo, func(t *testing.T) {
 			t.Parallel()
 			h := newProofHistory(t, repo, map[string]string{"README.md": "readme\n"})
-			h.landed("Prove A (#5)", map[string]string{"Linux/lib/a/A/Proof.lean": proofText("A", 0)})
-			h.run(3)
-			if len(h.store.proofs) != want || len(h.store.baseRows) != 1 {
-				t.Fatalf("%s: %d proof rows and %d base commits, want %d and 1", repo, len(h.store.proofs), len(h.store.baseRows), want)
+			sha := h.landed("Prove A (#5)", map[string]string{"Linux/lib/a/A/Proof.lean": proofText("A", 0)})
+			row := h.only(3, sha)
+			if row.Repo != repo || row.Evidence != "declarations_complete" || len(row.Files) != 1 || len(h.store.baseRows) != 1 {
+				t.Fatalf("%s: want one base commit and complete proof evidence for one file, got %s", repo, describeProof(row))
 			}
 		})
 	}
@@ -2014,7 +2727,7 @@ func TestGitFactsReadsTheMergeProofsWithoutGitHub(t *testing.T) {
 	next := h.remote.commitOn(sha, factsAt(3.5), "Prove A (#6)", map[string]string{"Linux/lib/a/A/Proof.lean": proofText("A", 0)})
 	h.remote.push(next)
 	h.run(4)
-	if got := h.store.proofsFinal(proofRepo)[next]; got.Evidence != "complete" || len(h.store.proofs) != 2 {
+	if got := h.store.proofsFinal(proofRepo)[next]; got.Evidence != "declarations_complete" || len(h.store.proofs) != 2 {
 		t.Fatalf("git_merge_proofs = %s, want the second run to add the new commit alone", describeProofs(h.store.proofs))
 	}
 	if h.github.count() != asked || asked != 2 {

@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"bytes"
+	"strings"
+)
 
 var (
 	leanTypeStarts     = map[string]bool{":": true, "→": true, ">": true, ":=": true}
@@ -24,6 +27,15 @@ type leanGrammar struct {
 }
 
 func (g *leanGrammar) read(token leanToken) {
+	if g.last.kind == leanAttributeRegistration {
+		if !token.beginsLine && token.isName() && !bytes.Contains(token.text, []byte("«")) {
+			g.rewrites = g.rewrites || g.rewritesPlaceholder(token)
+			g.raw = g.raw || !leanAttributeAtomsAreSafe(string(g.last.text), string(token.text))
+			g.last = token
+			return
+		}
+		g.raw = true
+	}
 	if g.maybeParser {
 		takesArgument := !token.opensLine && (token.isName() || strings.Contains("(_⟨", string(token.text)) && token.kind == leanOther)
 		g.maybeParser, g.raw = false, g.raw || !takesArgument
@@ -32,15 +44,19 @@ func (g *leanGrammar) read(token leanToken) {
 		g.declare(g.command == "syntax")
 	}
 	switch {
-	case token.kind == leanRaw || g.parsers.refers(token, g.last, g.command != ""):
+	case g.parsers.refers(token, g.last, g.command != "") || token.kind == leanRaw:
 		g.raw = true
-	case token.kind == leanGrammarCommand && !token.inAttribute:
+	case (token.kind == leanGrammarCommand || token.kind == leanAttributeRegistration) && !token.inAttribute:
 		starts := token.beginsLine && g.last.kind != leanBar || leanCommandAttach[string(g.last.text)]
 		if g.last.kind == leanModifier {
 			starts = g.modifies
 		}
 		g.raw = g.raw || !starts || g.command != ""
-		g.command, g.declaration = string(token.text), nil
+		if token.kind == leanGrammarCommand {
+			g.command, g.declaration = string(token.text), nil
+		}
+	case token.kind == leanAttributeRegistration:
+		g.raw = true
 	case g.command != "" && g.command != "syntax" && token.kind == leanArrow:
 		g.declare(true)
 	case g.command != "":
@@ -111,6 +127,26 @@ func leanLeadingWord(tokens []leanToken) (word string, exact bool) {
 	atom, plain := leanAtom(tokens[i])
 	width, closed := leanNameWidth([]byte(atom))
 	return atom, plain && closed && width > 0 && width == len(atom)
+}
+
+func leanAttributeAtomsAreSafe(command, name string) bool {
+	if !leanLexesAlone(name) {
+		return false
+	}
+	switch command {
+	case "register_simp_attr":
+		switch name {
+		case "simp":
+			return leanLexesAlone("simprocAttr")
+		case "seval":
+			return leanLexesAlone("sevalprocAttr")
+		default:
+			return leanLexesAlone(name + "_proc")
+		}
+	case "register_grind_attr":
+		return leanLexesAlone(name+"!") && leanLexesAlone(name+"?") && leanLexesAlone(name+"!?")
+	}
+	return true
 }
 
 func leanAtom(token leanToken) (atom string, plain bool) {

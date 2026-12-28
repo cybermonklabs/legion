@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -44,6 +45,79 @@ func TestCommandRequiresExactlyOneKnownSubcommand(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMergeProofsCommandReadsJSONLinesFromABareRepository(t *testing.T) {
+	t.Parallel()
+	const file = "Somewhere/Lemmas.lean"
+	h := newProofHistory(t, survivalRepo, map[string]string{file: "namespace N\nlemma x : True := sorry\nend N\n"})
+	sha := h.landed("Add proof", map[string]string{file: "namespace N\nlemma x : True := True.intro\nend N\n"})
+	docs := h.remote.commitOn(sha, factsAt(2), "Edit docs", map[string]string{"Notes.md": "done\n"})
+	h.remote.push(docs)
+	cmd := testCommand(t, "merge-proofs", h.remote.bare)
+	cmd.Env = append(gitTestEnvironment(t), "EVENT_JOBS_TEST_PROCESS=1")
+	cmd.Stdin = strings.NewReader(fmt.Sprintf("%s %s\n%s %s\n", h.base, sha, sha, docs))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("merge-proofs: %v, %s", err, err.(*exec.ExitError).Stderr)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want one JSON line per commit, got %q", out)
+	}
+	for i, want := range []string{
+		fmt.Sprintf(`{"sha":%q,"first_parent":%q,"evidence":"declarations_complete","files":[{"old_path":%q,"new_path":%q,"status":"modified","before_count":1,"after_count":0,"complete":1,"declarations":[{"side":"before","kind":"lemma","name":"N.x","count":1},{"side":"after","kind":"lemma","name":"N.x","count":0}]}]}`, sha, h.base, file, file),
+		fmt.Sprintf(`{"sha":%q,"first_parent":%q,"evidence":"no_lean_or_rocq_file","files":[]}`, docs, sha),
+	} {
+		if lines[i] != want {
+			t.Errorf("line %d = %s\nwant %s", i+1, lines[i], want)
+		}
+	}
+}
+
+func TestMergeProofsCommandRejectsMalformedInput(t *testing.T) {
+	t.Parallel()
+	cmd := testCommand(t, "merge-proofs", t.TempDir())
+	cmd.Stdin = strings.NewReader("not-a-parent\n")
+	out, err := cmd.CombinedOutput()
+	if err == nil || cmd.ProcessState.ExitCode() != 1 || !strings.Contains(string(out), "line 1") {
+		t.Fatalf("merge-proofs with invalid input = %v, %q; want an error naming line 1", err, out)
+	}
+}
+
+func TestMergeProofsCommandKeepsTheReadableSideOfAMissingPromisedBlob(t *testing.T) {
+	t.Parallel()
+	const file = "Witness.v"
+	h := newProofHistory(t, survivalRepo, map[string]string{file: "Lemma x : True. Admitted.\n"})
+	sha := h.landed("Add proof", map[string]string{file: "Lemma x : True. Proof. exact I. Qed.\n"})
+	dir := filepath.Join(h.remote.work, ".git")
+	blob := h.remote.git(dir, nil, "rev-parse", h.base+":"+file)
+	h.remote.git(dir, nil, "cat-file", "blob", blob)
+	h.remote.git(dir, nil, "config", "remote.gone.promisor", "true")
+	h.remote.git(dir, nil, "config", "remote.gone.url", filepath.Join(t.TempDir(), "unavailable.git"))
+	if err := os.Remove(filepath.Join(dir, "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	probe := exec.CommandContext(t.Context(), "git", "cat-file", "blob", blob)
+	probe.Dir, probe.Env = dir, gitTestEnvironment(t)
+	if out, err := probe.CombinedOutput(); err == nil || probe.ProcessState.ExitCode() != 128 || !strings.Contains(string(out), "unavailable.git") {
+		t.Fatalf("fixture must trigger a lazy-fetch failure, got %v: %s", err, out)
+	}
+	cmd := testCommand(t, "merge-proofs", dir)
+	cmd.Env = append(gitTestEnvironment(t), "EVENT_JOBS_TEST_PROCESS=1")
+	cmd.Stdin = strings.NewReader(fmt.Sprintf("%s %s\n", h.base, sha))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("merge-proofs: %v, %s", err, err.(*exec.ExitError).Stderr)
+	}
+	var row gitMergeProofRow
+	if err := json.Unmarshal(out, &row); err != nil {
+		t.Fatalf("merge-proofs did not emit a row: %s, %v", out, err)
+	}
+	if row.Evidence != "declarations_incomplete" || len(row.Files) != 1 {
+		t.Fatalf("want one incomplete file, got %s", out)
+	}
+	requireProofFileJSON(t, row.Files[0], `{"old_path":"Witness.v","new_path":"Witness.v","status":"modified","before_count":null,"after_count":0,"complete":0,"declarations":[{"side":"after","kind":"Lemma","name":"x","count":0}]}`)
 }
 
 func TestEachJobRefusesEachMissingSettingBeforeStarting(t *testing.T) {

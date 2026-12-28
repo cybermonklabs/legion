@@ -95,8 +95,8 @@ func TestGitFactsBackfillReadsEachPullRequestsMergesAndConflicts(t *testing.T) {
 	if !reflect.DeepEqual(s.baseRows, wantBase) {
 		t.Errorf("git_base_commits = %+v, want %+v", s.baseRows, wantBase)
 	}
-	if !slices.Equal(s.sent, []string{"git_base_commits", "git_merges", "git_conflicts", "git_pr_runs", "git_runs"}) {
-		t.Errorf("inserts = %v, want base commits, merges, conflicts, then pull request runs, and the run last", s.sent)
+	if want := []string{"git_base_commits", "git_merge_proofs", "git_merges", "git_conflicts", "git_pr_runs", "git_runs"}; !slices.Equal(s.sent, want) {
+		t.Errorf("inserts = %v, want %v", s.sent, want)
 	}
 }
 
@@ -910,12 +910,13 @@ func TestGitFactsWritesNoPullRequestRunWhenItsMergesAreRefused(t *testing.T) {
 	if err := h.job(factsAt(3)).run(context.Background()); !errors.As(err, &unconfirmed) || unconfirmed.table != "git_merges" {
 		t.Fatalf("run = %v, want it stopped at the unconfirmed merges insert", err)
 	}
-	if !slices.Equal(h.store.sent, []string{"git_base_commits", "git_merges"}) || len(h.store.runRows) != 0 || len(h.store.runs) != 0 {
+	beforeRefusal := []string{"git_base_commits", "git_merge_proofs", "git_merges"}
+	if !slices.Equal(h.store.sent, beforeRefusal) || len(h.store.runRows) != 0 || len(h.store.runs) != 0 {
 		t.Fatalf("inserts = %v, pull request runs %+v, runs %+v; want none after the refused merges", h.store.sent, h.store.runRows, h.store.runs)
 	}
 	h.store.refuse = ""
 	h.run(3)
-	if got := h.store.sent[2:]; !slices.Equal(got, []string{"git_base_commits", "git_merges", "git_conflicts", "git_pr_runs", "git_runs"}) {
+	if got := h.store.sent[len(beforeRefusal):]; !slices.Equal(got, []string{"git_base_commits", "git_merge_proofs", "git_merges", "git_conflicts", "git_pr_runs", "git_runs"}) {
 		t.Fatalf("control: inserts = %v, want git_pr_runs after git_merges and the other facts", got)
 	}
 }

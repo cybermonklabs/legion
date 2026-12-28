@@ -11,8 +11,10 @@ import (
 
 const usage = `usage: event-jobs code-survival|git-facts
        event-jobs audit-lean-packages <checkout>
+       event-jobs merge-proofs <git dir>
 
 audit-lean-packages prints what leanpackages.txt holds under its header, for the Lake packages under a checkout.
+merge-proofs reads first-parent and commit object IDs on each input line and prints one JSON line of evidence per pair.
 
 Each job reads its settings from the environment:
   EVENT_JOBS_CLICKHOUSE_URL       the store's HTTP or HTTPS endpoint
@@ -41,13 +43,20 @@ func main() {
 		}
 		return
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if len(args) == 2 && args[0] == "merge-proofs" {
+		if err := runMergeProofs(ctx, args[1], os.Stdin, os.Stdout); err != nil {
+			slog.Error("merge-proofs failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(args) != 1 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	var err error
 	switch args[0] {
 	case "code-survival":

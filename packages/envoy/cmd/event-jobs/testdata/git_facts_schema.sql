@@ -28,7 +28,12 @@ CREATE TABLE IF NOT EXISTS events.git_merge_proofs (
         status LowCardinality(String),
         before_count Nullable(UInt32),
         after_count Nullable(UInt32),
-        complete UInt8)),
+        complete UInt8,
+        declarations Array(Tuple(
+            side LowCardinality(String),
+            kind LowCardinality(String),
+            name Nullable(String),
+            count UInt32)))),
     run_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree(run_at)
 ORDER BY (repo, sha);
