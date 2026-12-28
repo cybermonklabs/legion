@@ -134,12 +134,13 @@ Build tags select suites that `go test ./...` does not build, including `natsliv
 The `natsgrant` live suite uses an in-process broker.
 The legacy consumer-cap test uses the NATS 2.10.29 executable that Bazel supplies.
 For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
+A direct run of a test that starts a container through testcontainers-go, such as `go test -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
 The release workflow still runs its Docker smoke tests against the image it builds for publication.
 GitHub CI runs affected small Bazel tests. The merge bot runs the full Bazel suite, including the tests that need Docker.
 
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.
 `bazel test //packages/envoy/internal/smoke:smoke_test` runs the packaged listener and infrastructure tool against a declared JetStream service on loopback without Docker.
-The intake receiver checks its image archive on both Linux architectures. On amd64 the test also starts the packaged receiver and checks help, readiness and a signed delivery.
+An amd64 Linux host checks the intake receiver's image archives for amd64 and arm64. The amd64 test also starts the packaged receiver and checks help, readiness and a signed delivery.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
 Without `bun` they skip, except where `CI` is set, where they fail.
@@ -400,6 +401,71 @@ The deployment constraints and address-limit caveat below remain outside those c
 A third holder is refused with status 409 and, where the caller may see it, the holder's session ID, with the `holder_epoch` of that holder's claim where the claim carries one.
 `POST /v1/roles/set` refuses `if_holder_session_id`, so the separate route lets a client identify an older listener that cannot enforce the condition.
 
+## Recovering a session whose registration key is lost
+
+A registration that presents a key the known-session record does not hold is refused `403 changing the registration principal requires its current key, its current proof, or a token of the person it names`.
+A session restored on another machine of the person whose own principal recorded the key registers again with no proof, and needs none of this.
+
+A record whose key a `named:` principal recorded is the case that needs an operator.
+That principal is what a project entry's token writes, and a machine configured to act for a project and a person writes the same string, so the listener cannot tell the two apart and keeps the key against both.
+The person's own token is therefore refused, and a session restored from a build that stored no proof has none to present.
+
+Recovery is an operator action, not a step the refused caller takes: the refusal establishes that a caller presented no key and no proof, and nothing in it establishes who owns the session.
+So the owner asks an operator, and the operator decides.
+
+Before deleting anything, establish two things: that the person asking owns the name, and that you can keep every other eligible registration out for the whole window below.
+The broker holds the session name against a principal of its own, with an expiry, and this delete touches neither: read both with `select principal, expires_at from oauth_session_bindings where session = '<session-id>'` against the broker's database.
+Go on only where that row is still live, `expires_at` in the future, **and** its principal is the person asking (`person:<login>`, or a `named:` or `consented:` principal of that login).
+An expired row names its last holder and holds nothing: `bindSession` lets any principal take a row whose `expires_at` has passed (`internal/cipher/oauthstore/session_bindings.go`), so a matching principal on an expired row is no evidence of ownership.
+Then stop every process that registers that id except the one being restored, the old machine's session among them: a client that is still retrying is eligible to register, and the delete gives it the same opening it gives the owner.
+
+The recovery is one command, run by an operator whose NATS user reaches the hub's `envoy_known_sessions` bucket:
+
+```sh
+nats kv del envoy_known_sessions <session-id>
+```
+
+The session's next registration then records its new key and returns a fresh proof, and rebuilds the record's topics and scope from that registration.
+Delete the record; never write one by hand, since nothing verifies that a written copy is the session's last registration.
+
+The delete removes the listener's key binding alone.
+The broker's own hold on the name stays, and the listener does not read it, so from the delete until the readback below agrees **any** caller whose broker token names that session id may take the key: the owner's restored process, the old machine still retrying, and a pod or box of another principal whose token names the id.
+A member's promotion leaves the session's old token and its new one both live, so either can register.
+Nothing in the code fences that window, and the first registration to land does not close it: a later registration of the same person takes the key again with no proof, and a different eligible caller that lands first leaves the owner refused `403`.
+So this reset belongs to an operator who can establish exclusive registration of that session id and hold it from the delete until the readback agrees.
+An operator who cannot establish that deletes nothing: the session waits for a recovery that fences the window.
+
+Then check what the bucket's **leader** holds, which is the only authority on what landed.
+`nats req` answers with the JetStream envelope rather than the record, and the record is base64 in `.message.data`, so decode it:
+
+```sh
+nats req --raw '$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions' \
+  '{"last_by_subj":"$KV.envoy_known_sessions.<session-id>"}' |
+  jq 'if .error.err_code == 10037 then {state:"no_record"}
+      elif .error then error(.error.description // "leader read failed")
+      elif .message.data then .message.data | @base64d | fromjson | {principal, key_thumbprint}
+      elif ((.message.hdrs // "") | @base64d | contains("KV-Operation: DEL\r\n")) then {state:"deleted_wait_for_registration"}
+      else error("leader reply has no registration record") end'
+```
+
+Judge nothing by the exit status: the CLI exits 0 on a leader reply that carries an error, `no message found` (`err_code` 10037) among them, so a shell that tests `$?` reads "this session has no record" as success.
+The branches above are the check.
+
+Read the leader, not `nats kv get`: that sends a direct get, which a copy that is behind answers, so it can still show the key from before the recovery after the recovery has landed.
+`internal/bus/kv_leader_read_test.go` holds the two apart, `Get` to the direct get and `GetFromLeader` to this stream message get, and says why: "a copy that is behind answers one".
+Where `nats kv get` is used for anything here it needs `--raw`, since without it the CLI prints `Showing first 120 bytes of <size>, use --raw for full data` and stops before both fields; it is still a direct get, so it decides nothing.
+
+`{"principal": ..., "key_thumbprint": ...}` is the answer to judge: `principal` must be the owner's and `key_thumbprint` the key the restored process now holds, and that process has the `registration_proof` its registration answered.
+`no_record` and `deleted_wait_for_registration` are neither success nor a taken window: the delete landed and the restored process has not registered yet.
+Hold the isolation, let it register, and read again; send no further delete for either.
+A recovery writes no `listener re-keyed a session's registration` line: that line records a key **replaced** on a record that held one, and this path leaves no record to replace.
+
+A record that names another principal or another key ends the procedure: stop, and delete nothing more.
+Never answer such a reading with another delete.
+Exclusivity was established before the first one, so this means either that assumption broke or this read came before the restored registration, and a delete on the second case throws away the key the owner has just restored.
+Wait for the restored process's next registration and read the leader again.
+Only where the leader then still names another principal is the window taken: find that process, stop it, and start this procedure again from the holder check.
+
 ## Private projects on a shared listener
 
 Every listener that is not an edge listener holds a request made with a broker token to the private projects that token names (`cmd/listener/private_projects.go`).
@@ -457,7 +523,11 @@ A token sees no private project unless it names it, whatever its project scope.
 - **Frames**: the relay acknowledges undelivered each frame of a private project to a session whose registration entry says a broker token registered it that does not name the project, counted in `envoy_private_frames_withheld_total{reason="private_project_not_named"}`, so a topic stored before the project became private, a wildcard among them, and a role claimed then, stop at once (`cmd/listener/private_frames.go`).
   The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, and which a registration refused for a private project's topic narrows, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
   The relay and the send judge a session by the replica's session cache, which the bucket's watcher feeds: a credential another replica writes takes effect on this replica once its cache receives it, and a frame or send judged a moment before that is judged by the credential the cache held.
-  A frame on the session's own agent subject is judged by what its envelope carries: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
+  A frame on the session's own agent subject or on one of its per-session forms is judged by what its envelope carries too: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
+  Both rules read one scope of a copy (`cmd/listener/copy_scope.go`): its session from the subject it is stored on, and its projects from the subject it was first read on, the stored subject or the `Envoy-Origin-Subject` of a listener's forward or keep where the listener trusts it; the private rule names no project of the session's own agent subject, and does name that of its own Dispatch form and of a trusted origin, so a successor's or a role holder's copy keeps its origin's rule.
+  An edge listener's relay socket reads the form a copy is stored on, or a trusted origin that is a per-session form, an agent subject, or a role subject or kept role lane that names a project, from the `Envoy-Scope-Subject` header the relay writes, judges the copy by the socket's own token, and strips every case of that header before its host.
+  A frame whose `Envoy-Scope-Subject` is named twice or in another case, is empty, names no such subject, equals its `Envoy-Subject` or is one no relay writes beside that subject (`bus.RelayFrameCopy`) is answered `done` and counted in `envoy_edge_github_withheld_total{reason="scope_subject"}`, and a gap it marked is owed to the session's next frame.
+  A frame whose `Envoy-Subject` is itself a per-session form is answered the same way, under `reason="shown_form_subject"`.
   For `child.added`, `child.removed`, and `child.status` events, the listener also checks the project named by `child_key`.
   The edge requires the token to list that project. The shared listener applies its private-project rule to it.
   Both listeners remove issue relationships the session cannot read from delivered `issue.*` events.
@@ -472,6 +542,9 @@ A token sees no private project unless it names it, whatever its project scope.
   Any other such payload is one no read can place.
   A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.
   While the list cannot be read, a frame of any project the token does not name, and one the readers cannot place, is given back to the consumer unacknowledged and uncounted, and judged again at its redelivery.
+  A message stored on the broker's lane or the notice lane reaches its session only under its writer's id, judged by its raw header block as stored and before the private rule, on every listener: the relay and the durable path acknowledge every other undelivered, the takeover pass copies none, and an edge relay socket answers a notice of one done, each counted in `envoy_lane_messages_refused_total{reason, path}`, `reason` one of `lane_header_block`, `lane_direct_get` and `lane_message_id`, and `path` one of `relay`, `durable`, `handover` and `socket_notice` (`internal/bus/lane_rule.go`, `cmd/listener/lane_rule.go`).
+  The relay and the durable path read a lane message again by its sequence for that block, and give back one whose read fails to be judged at its redelivery.
+  That failure counts no lane refusal; the durable path counts its NAK as a delivery retry.
 
 - **Unknown scope**: a session entry an earlier build wrote naming no project carries no record of its credential, so it may be a broker token's of no project or a service's, and a known-session record an earlier build wrote names no scope at all.
   The rule holds such a session as one of a private project the token does not name while any such project exists: it is hidden from reads, sends to it are answered `404`, and a frame of a private project, or one the readers cannot place, is given back to its consumer until its next registration rewrites the entry; with no such project it is served as every session was before the rule.

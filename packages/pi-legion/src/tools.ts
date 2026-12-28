@@ -23,12 +23,14 @@ import {
   OPEN_BLOCK_ASK_THE_HUMAN,
   OPEN_BLOCK_SETTLES,
   OPEN_BLOCK_WAIVED,
-  parseDispatchRef,
   refuseOpenDecisionBlocks,
+} from "@legion/envoy-client/dispatch-commands/decision-blocks";
+import {
   resolveIssueDocument,
   resolveIssueDocumentId,
-} from "@legion/envoy-client/dispatch-execute";
+} from "@legion/envoy-client/dispatch-commands/document-targets";
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { parseDispatchRef } from "@legion/envoy-client/dispatch-owner";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type DaemonRestartRetry,
@@ -542,7 +544,7 @@ function toolSchema(pi: PiApi): unknown {
     sequence: zodSchemaApi(z)
       .number({ int: true, min: 1 })
       .describe(
-        "For set_status, copy last_seq after your last write on the issue, including a label, comment or message. Read it immediately before the call with dispatch api --path /api/v1/issues/<KEY>. If that read fails, find the issue's last_seq with dispatch api --path '/api/v1/issues?project=<PROJECT>'."
+        "For set_status, copy last_seq after your last write on the issue, including a label, comment or message. Read it immediately before the call with dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none'. If that read fails, find the issue's last_seq with dispatch api --path '/api/v1/issues?project=<PROJECT>'."
       )
       .optional(),
     phase: z.enum([...LEGION_PHASES]).optional(),
@@ -729,18 +731,17 @@ async function lookUpDocument<T>(
   }
 }
 
-const DOCUMENT_ID = {
-  register_gate: LegionGateRegisterRequest.shape.artifactId,
-  register_plan: LegionPlanRegisterRequest.shape.artifactId,
-} as const;
-
 async function documentIdOf(
-  operation: keyof typeof DOCUMENT_ID,
+  operation: "register_gate" | "register_plan",
   dispatch: () => Promise<DispatchClient | undefined>,
   issue: string,
   reference: string
 ): Promise<string> {
-  if (DOCUMENT_ID[operation].safeParse(reference).success) return reference;
+  // The document id as the operation's own request to the daemon takes it. Only that request is
+  // read, so a call builds its own operation's lazy schema and never the other's.
+  const request =
+    operation === "register_gate" ? LegionGateRegisterRequest : LegionPlanRegisterRequest;
+  if (request.shape.artifactId.safeParse(reference).success) return reference;
   const board = await dispatch();
   if (board === undefined) {
     throw new Error(
@@ -1009,6 +1010,10 @@ export function createLegionTool(deps: {
         "A failed read or a record with no current pod UID does not show whether Legion kept the pod.\n" +
         "  - Wait for resume on `PROJECT_PAUSED` or `POD_HELD_BY_PAUSE`. The latter means the project paused after Legion read it as running. " +
         "No update round opens while paused. If no reader can read the pod, the `workspace-no-reader` notice tells the issue's architect what to do.\n" +
+        "  - On `POD_UPDATE_ADMISSION_CONFLICT`, the `codex_issues` selection differs from the issue's recorded admission. " +
+        "On `POD_UPDATE_DISK_INCOMPATIBLE`, the storage settings cannot reuse the retained disk. " +
+        "Ask the operator to apply the selection the refusal names, or to restore compatible storage settings, and retry after that configuration is active. " +
+        "This request opens no new round, replaces no pod and deletes no disk.\n" +
         "  - Retry after the reported change, limit or delay clears (`POD_CHANGING`, `POD_UPDATE_LIMITED`, `POD_UPDATE_BUSY`). " +
         "On `NO_CLAIM`, check the issue's project. For your project, wait for a live claim. " +
         "For another project, leave the pod to that project's controller. For `NO_POD`, check the message. " +

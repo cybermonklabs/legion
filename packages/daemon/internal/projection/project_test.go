@@ -95,7 +95,7 @@ func (projectionStore) WaitingRuns(context.Context, pgx.Tx, string) ([]record.Ru
 	return nil, nil
 }
 
-func (projectionStore) Runs(context.Context, pgx.Tx, []string) ([]record.Run, error) {
+func (projectionStore) DeclaredWaitReleases(context.Context, pgx.Tx, []string) (map[string]struct{}, error) {
 	return nil, nil
 }
 

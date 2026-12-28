@@ -142,9 +142,6 @@ type queuedMessage struct {
 }
 
 func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	recorder, ok := s.deps.AgentPublisher.(*AgentPublishRecorder)
 	if !ok {
 		writeError(w, r, apicode.QueuedOnBus,

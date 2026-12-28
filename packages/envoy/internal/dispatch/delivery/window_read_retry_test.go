@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -218,6 +219,64 @@ func TestWindowLegacyCIReadRetriesTimeouts(t *testing.T) {
 				t.Fatalf("#7's checks did not stay unread: %+v", facts)
 			}
 		})
+	}
+}
+
+func TestALegacyCIObservationStaysWhereItsReasonsCannotBeCleared(t *testing.T) {
+	t.Parallel()
+	const heldReason = "checks@other-head"
+	r, _ := newWindowTestReconcile(t, nil)
+	if err := cievents.SetServing(t.Context(), r.pool, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	known := false
+	r.WithLegacyCI(windowLegacyRead(func() (cistore.State, bool, error) { return cistore.State{}, known, nil }))
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	observed := func() bool {
+		t.Helper()
+		var stored bool
+		if err := r.pool.QueryRow(t.Context(), `select exists (select from pull_request_window_checks
+			where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7' and not unread)`).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	if observed() {
+		t.Fatal("control: a pass whose CI read found no record stored an observation of #7's checks")
+	}
+	for _, statement := range []string{
+		`update pull_request_window_facts set unread_causes = coalesce(unread_causes, '{}') || jsonb_build_object('` + heldReason + `', 'an earlier read failed')
+			where repo = 'acme/widgets' and number = 7`,
+		`create function refuse_clearing() returns trigger language plpgsql as $$ begin raise exception 'the reason is held'; end; $$`,
+		`create trigger refuse_clearing before update on pull_request_window_facts
+			for each row when (old.unread_causes ? '` + heldReason + `' and not coalesce(new.unread_causes ? '` + heldReason + `', false))
+			execute function refuse_clearing()`,
+	} {
+		if _, err := r.pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fence, err := duty.AdvanceGeneration(t.Context(), r.pool, windowReconcileLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, end := duty.WithFence(t.Context(), fence)
+	t.Cleanup(end)
+	known = true
+	if err := r.readChecks(ctx, repo, 7, "head-7", &windowPassCost{}); err == nil || !strings.Contains(err.Error(), "the reason is held") {
+		t.Fatalf("the read whose clearing is refused answered %v, want the refusal", err)
+	}
+	if storedUnreadCause(t, r, 7, heldReason) == nil {
+		t.Fatal("control: the refused clearing cleared the reason")
+	}
+	if !observed() {
+		t.Fatal("the observation of #7's checks went with the reasons that could not be cleared")
 	}
 }
 
