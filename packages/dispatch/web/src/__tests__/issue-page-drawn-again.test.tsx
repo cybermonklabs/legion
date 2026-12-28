@@ -6,9 +6,10 @@ import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-d
 
 import { api } from "../api/client";
 import type { Comment, IssueDetails } from "../api/types";
-import { AuthGate } from "../app";
+import { AuthGate, DASHBOARD_ROUTES } from "../app";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
-import { ROUTE_LOADERS } from "../route-table";
+import { ROUTES } from "../route-data";
+import { preloadableLazy, ROUTE_LOADERS } from "../route-table";
 import { nextFrame } from "./frames";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
@@ -105,6 +106,11 @@ function focusedRow(): string | null {
 }
 
 function drawnAgainStubs(holds: "agents" | "inbox"): () => Promise<void> {
+  const entry = ROUTES.find(({ id }) => id === holds);
+  const destination = DASHBOARD_ROUTES.find(({ path }) => path === entry?.paths[0]);
+  if (entry === undefined || destination === undefined) {
+    throw new Error(`The shell has no route to hold for ${holds}`);
+  }
   window.matchMedia = ((query: string) =>
     ({
       addEventListener: () => {},
@@ -118,6 +124,8 @@ function drawnAgainStubs(holds: "agents" | "inbox"): () => Promise<void> {
     }) as MediaQueryList) as typeof window.matchMedia;
   const code = Promise.withResolvers<void>();
   const route = code.promise.then(ROUTE_LOADERS[holds]);
+  const originalElement = destination.element;
+  const { component: HeldPage } = preloadableLazy(() => route);
   stubs = [
     ...stubReads(),
     spyOn(api, "listMyReplies").mockResolvedValue({
@@ -134,7 +142,11 @@ function drawnAgainStubs(holds: "agents" | "inbox"): () => Promise<void> {
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listIssues").mockResolvedValue([]),
-    spyOn(ROUTE_LOADERS, holds).mockReturnValue(route),
+    {
+      mockRestore: () => {
+        destination.element = originalElement;
+      },
+    },
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "listComments").mockResolvedValue([comment, second]),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
@@ -149,6 +161,7 @@ function drawnAgainStubs(holds: "agents" | "inbox"): () => Promise<void> {
       people: [],
     }),
   ];
+  destination.element = <HeldPage route={entry} />;
   return async () => {
     code.resolve();
     await route;
@@ -174,9 +187,7 @@ test("the issue page drawn again after the shell's fallback opens on a row again
     const tree = column.querySelector('[role="tree"]');
     expect(tree, "the page drew no outline").not.toBeNull();
     await act(nextFrame);
-    await waitFor(() => expect(focusedRow(), "the page opened on no row").toBe(comment.id), {
-      timeout: 5_000,
-    });
+    await waitFor(() => expect(focusedRow(), "the page opened on no row").toBe(comment.id));
 
     await userEvent.setup({ document }).keyboard("{Shift>}S{/Shift}");
 
@@ -202,9 +213,8 @@ test("the issue page drawn again after the shell's fallback opens on a row again
     ).toBe(tree);
     await act(nextFrame);
     await act(nextFrame);
-    await waitFor(
-      () => expect(focusedRow(), "the page drawn again opened on no row").toBe(comment.id),
-      { timeout: 5_000 }
+    await waitFor(() =>
+      expect(focusedRow(), "the page drawn again opened on no row").toBe(comment.id)
     );
   } finally {
     await act(releaseInbox);
@@ -232,9 +242,7 @@ test("the page drawn again at an address lands that row again, not the first", a
     const tree = column.querySelector('[role="tree"]');
     expect(tree, "the page drew no outline").not.toBeNull();
     await act(nextFrame);
-    await waitFor(() => expect(focusedRow(), "the address took no row").toBe(second.id), {
-      timeout: 5_000,
-    });
+    await waitFor(() => expect(focusedRow(), "the address took no row").toBe(second.id));
 
     await userEvent.setup({ document }).keyboard("{Shift>}S{/Shift}");
     await act(async () => steer.navigate?.("/agents"));
@@ -255,9 +263,8 @@ test("the page drawn again at an address lands that row again, not the first", a
     ).toBe(tree);
     await act(nextFrame);
     await act(nextFrame);
-    await waitFor(
-      () => expect(focusedRow(), "the page drawn again left the address's row").toBe(second.id),
-      { timeout: 5_000 }
+    await waitFor(() =>
+      expect(focusedRow(), "the page drawn again left the address's row").toBe(second.id)
     );
   } finally {
     await act(releaseAgents);
