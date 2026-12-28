@@ -1,0 +1,10 @@
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -635,7 +635,6 @@
+ 		publish = append(publish, subject)
+ 		subscribe = append(subscribe, subject+" "+bus.DispatchEndpointsQueue)
+ 	}
+-	publish = append(publish, DispatchEndpointsReplyPrefix(machineID)+".>")
+ 	publish = append(publish, DispatchControlReads()...)
+ 	return built(Permissions{
+ 		Publish:     publish,

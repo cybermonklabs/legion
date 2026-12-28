@@ -1,0 +1,15 @@
+--- a/packages/envoy/cmd/listener/dispatch_endpoints.go
++++ b/packages/envoy/cmd/listener/dispatch_endpoints.go
+@@ -200,6 +200,12 @@
+ 
+ func (e *dispatchEndpoints) answer(msg *nats.Msg, received time.Time, call endpointCall) {
+ 	err := respond(msg, call.body)
++	if list, ok := call.body.(listenerwire.InterestsListAnswer); ok {
++		for errors.Is(err, nats.ErrMaxPayload) {
++			list.Interests = list.Interests[:len(list.Interests)-1]
++			err = respond(msg, list)
++		}
++	}
+ 	if errors.Is(err, nats.ErrMaxPayload) {
+ 		call = call.unavailable(listenerwire.DispatchUnavailableTooLarge, errAnswerTooLarge)
+ 		err = respond(msg, call.body)

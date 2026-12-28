@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
++++ b/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
+@@ -233,6 +233,9 @@
+ 
+ func sessionRoles(d *listenerDeps, request listenerwire.SessionsRolesRequest) (string, any, error) {
+ 	held, err := d.registry.RolesBySession()
++	if err != nil {
++		held, err = nil, nil
++	}
+ 	sessions := make([]listenerwire.SessionRoles, 0, len(held))
+ 	for sessionID, roles := range held {
+ 		sessions = append(sessions, listenerwire.SessionRoles{SessionID: sessionID, Roles: roles})

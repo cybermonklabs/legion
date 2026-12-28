@@ -1,0 +1,11 @@
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -631,7 +631,7 @@
+ 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
+ 	subscribe := append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", DispatchReplyPrefix(machineID)+".>")
+ 	for _, endpoint := range native.DispatchEndpoints() {
+-		subject := native.DispatchEndpointPrefix(endpoint) + bus.ListenerSpelling(machineID)
++		subject := native.DispatchEndpointPrefix(endpoint) + "*"
+ 		publish = append(publish, subject)
+ 		subscribe = append(subscribe, subject+" "+bus.DispatchEndpointsQueue)
+ 	}

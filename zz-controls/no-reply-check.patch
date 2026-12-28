@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/dispatch_endpoints.go
++++ b/packages/envoy/cmd/listener/dispatch_endpoints.go
+@@ -172,7 +172,7 @@
+ // take runs on the subscription's own goroutine, which nats.go gives one request at a time.
+ func (e *dispatchEndpoints) take(msg *nats.Msg) {
+ 	received, endpoint := time.Now(), e.subjects[msg.Subject]
+-	if !strings.HasPrefix(msg.Reply, e.replies) {
++	if msg.Reply == "" && !strings.HasPrefix(msg.Reply, e.replies) {
+ 		e.series.requests.Inc(endpointLabels(endpoint, dispatchEndpointDropped)...)
+ 		e.logger.Warn("listener dropped a request to an endpoint for Dispatch, whose reply subject is not Dispatch's",
+ 			slog.String("endpoint", endpoint), slog.String("request_id", listenerwire.DispatchRequestID(msg.Data)), slog.String("reply", msg.Reply))

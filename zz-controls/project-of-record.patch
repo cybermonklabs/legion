@@ -1,0 +1,22 @@
+--- a/packages/envoy/cmd/listener/send_target.go
++++ b/packages/envoy/cmd/listener/send_target.go
+@@ -32,7 +32,7 @@
+ func readSendTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, accept func(session.State) bool) (sendTarget, error) {
+ 	entry, state, err := liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)
+ 	target := sendTarget{sessionID: sessionID, entry: entry, state: state, hasEntry: err == nil}
+-	if errors.Is(err, nats.ErrKeyNotFound) {
++	if err == nil || errors.Is(err, nats.ErrKeyNotFound) {
+ 		target.known, target.recorded = d.known.Get(sessionID)
+ 	}
+ 	return target, err
+--- a/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
++++ b/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
+@@ -108,7 +108,7 @@
+ // holdsProject reads the entry alone. The known-session record's projects are those of an earlier
+ // token, which the session may hold no longer.
+ func (t sendTarget) holdsProject(project *string) bool {
+-	return project == nil || slices.Contains(t.entry.Projects, *project)
++	return project == nil || slices.Contains(t.known.ScopeProjects(), *project)
+ }
+ 
+ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, request listenerwire.SendsResolveRequest) (string, any, error) {

@@ -748,9 +748,18 @@ control store's two reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
 `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; and subscription to every subject
 under Dispatch's reply prefix, `_INBOX_envoy.dispatch.<machine id>` with the machine id spelled as
 the listener spells it (`natsgrant.DispatchReplyPrefix`), whose `outbox` token no other grant's
-allow entry reaches. A `gcp:NatsHub` user with
+allow entry reaches.
+It also holds the five request subjects of the listener's endpoints for Dispatch,
+`envoy.interests.v1.list`, `envoy.interests.v1.unfollow`, `envoy.sends.v1.resolve`,
+`envoy.sessions.v1.successors` and `envoy.sessions.v1.roles`, each under
+`.dispatch.<machine id>` for its own machine id alone: publication for `envoy-dispatch`, and
+subscription in the queue group `envoy-dispatch-endpoints` alone for the listener beside it, since a
+plain subscription would take a second copy of each request. The listener answers on
+`_INBOX_envoy.dispatch.<machine id>.endpoints.>`, which the grant publishes. No other grant reaches
+those subjects, and no listener subscribes to them before `ENVOY_DISPATCH_ENDPOINTS=on`.
+A `gcp:NatsHub` user with
 `dispatchMachineId`
-holds it, and the hub's duplicate-durable check reserves for that user the durables
+holds the grant, and the hub's duplicate-durable check reserves for that user the durables
 `core.DispatchReservedDurables()` lists: the three above, `dispatch-ci`, `dispatch-ci-notifications`
 and `merge-bot-runner-events`.
 No session shares the user, so it holds none of `SessionPermissions`: it is a direct
