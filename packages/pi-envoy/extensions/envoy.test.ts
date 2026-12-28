@@ -23876,6 +23876,138 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test.each([false, true])(
+    "a copy of a direct reply a parked task subagent took is dropped without reviving it (a sibling follows a topic: %j)",
+    async (siblingFollows) => {
+      const fixture = transcriptFixture();
+      const standIn = rowFetch();
+      const alias = "subagent~c2VzX3BhcmVudA~ses_child";
+      const topic = `notifications.agent.${alias}`;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const result = await standIn(input, init);
+        if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+        return response({ ...(await result.json()), subagent_direct: true });
+      });
+      const childFile = fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl");
+      const scout: {
+        readonly id: string;
+        readonly kind: "sub";
+        readonly sessionFile: string;
+        status: "running" | "parked";
+        session: { readonly sessionManager: { getSessionId(): string } } | null;
+      } = {
+        id: "Scout",
+        kind: "sub",
+        sessionFile: childFile,
+        status: "running",
+        session: liveSession("ses_child"),
+      };
+      testAgentRoster().push(scout);
+      const written: string[] = [];
+      const revived: string[] = [];
+      try {
+        const host = await subagentProcess(
+          `parked-direct-copy-${siblingFollows}`,
+          "ses_parent",
+          fixture.transcript
+        );
+        const bootChild = () =>
+          host.boot("ses_child", childFile, (content) => {
+            written.push(content);
+          });
+        const first = await bootChild();
+        const live = [first];
+        Object.assign(host.parent.pi, {
+          agents: {
+            ensureLive: async (id: string) => {
+              revived.push(id);
+              scout.status = "running";
+              scout.session = liveSession("ses_child");
+              live.push(await bootChild());
+            },
+          },
+        });
+        const sibling = siblingFollows
+          ? await host.boot(
+              "ses_sibling",
+              fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Sibling.jsonl")
+            )
+          : undefined;
+        try {
+          if (sibling !== undefined) {
+            const subscribe = sibling.tools.find((tool) => tool.name === "envoy_subscribe");
+            const followed = await subscribe?.execute(
+              "follow",
+              { topics: ["notifications.team.sibling"] },
+              undefined,
+              undefined,
+              sibling.context
+            );
+            expect(followed?.isError).toBeFalsy();
+          }
+          const whoami = first.tools.find((tool) => tool.name === "envoy_whoami");
+          const identity = await whoami?.execute("whoami", {}, undefined, undefined, first.context);
+          expect(identity?.details.sessionID).toBe(alias);
+          const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
+          if (relay === undefined) throw new Error("no parent relay");
+          const send = (label: string, delivered: string) => {
+            const inbox = `_INBOX.parked-copy.${label}`;
+            relay.push(
+              JSON.stringify({
+                event_id: "evt-parked-reply",
+                source: "agent",
+                source_session: "ses_peer",
+                topic,
+                payload: "the reply the subagent waited for",
+                issued_at: 1,
+              }),
+              inbox,
+              {
+                [RelayHeader.subject]: topic,
+                [RelayHeader.streamSeq]: "11",
+                [RelayHeader.streamID]: TEST_STREAM_ID,
+                [RelayHeader.delivered]: delivered,
+                [RelayHeader.storedAt]: new Date().toISOString(),
+              }
+            );
+            return inbox;
+          };
+          const settledAs = (inbox: string) =>
+            until(`${inbox} settles`, () =>
+              natsState.published
+                .filter(({ subject }) => subject === inbox)
+                .map(({ data }) => new TextDecoder().decode(data))
+                .find((value) => value === "done" || value.startsWith("nak"))
+            );
+
+          expect(await settledAs(send("first", "1"))).toBe("done");
+          expect(written).toHaveLength(1);
+
+          scout.status = "parked";
+          scout.session = null;
+          await first.handlers.get("session_shutdown")?.({}, first.context);
+
+          expect(await settledAs(send("copy", "2"))).toBe("done");
+          expect(revived).toEqual([]);
+          expect(written).toHaveLength(1);
+          expect(host.parent.entries).toContainEqual(
+            expect.objectContaining({
+              customType: REPLAY_DELIVERED_ENTRY,
+              data: expect.objectContaining({ event_id: "evt-parked-reply" }),
+            })
+          );
+        } finally {
+          for (const child of [...live, sibling]) {
+            await child?.handlers.get("session_shutdown")?.({}, child.context);
+          }
+          await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+        }
+      } finally {
+        fixture.remove();
+      }
+    }
+  );
+
   test("a late legacy registration answer cannot address a stopped parent", async () => {
     const fixture = transcriptFixture();
     const posted = recordingMessages();
