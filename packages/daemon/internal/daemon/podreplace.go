@@ -208,8 +208,12 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 			}
 			held[r.Issue] = held[r.Issue] || holds
 			decide(decided, keys, targetDecided{})
-		case state == runtime.ActUncertain || state == runtime.ActSuspended:
+		case state == runtime.ActUncertain:
 			s.log.Info("supervise: the runtime cannot say whether a recorded replacement took the issue's pod; its record stands", attrs...)
+			held[r.Issue] = held[r.Issue] || holds
+			decide(decided, keys, targetDecided{})
+		case state == runtime.ActSuspended:
+			s.log.Info("supervise: a recorded replacement of the issue's pod is over a suspended Sandbox, which only a launch on the issue settles; its record stands", attrs...)
 			held[r.Issue] = held[r.Issue] || holds
 			decide(decided, keys, targetDecided{})
 		case state == runtime.ActNotMade:

@@ -68,6 +68,7 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 	tokens := releaseStopTokens(pod.stop)
 	pending := r.stopClaims(ctx, run, tokens, "the project release stops it to delete its pod")
 	if ctx.Err() != nil {
+		r.leave(ctx, run, pod, "the daemon stopped as the release stopped its claims, before it deleted the pod")
 		return
 	}
 	if len(pending) > 0 {
@@ -117,8 +118,11 @@ func (r *projectReleaser) settleReplacements(ctx context.Context, issue string, 
 		case err != nil:
 			return fmt.Sprintf("whether the recorded replacement %s of its pod was made could not be read, and the release does not delete the pod over a record it cannot settle: %v",
 				recorded.Operation, err)
-		case state == runtime.ActUncertain || state == runtime.ActSuspended:
+		case state == runtime.ActUncertain:
 			return fmt.Sprintf("the runtime cannot say whether the recorded replacement %s of its pod was made, and the release does not delete the pod over a record it cannot settle",
+				recorded.Operation)
+		case state == runtime.ActSuspended:
+			return fmt.Sprintf("the recorded replacement %s of its pod is over a suspended Sandbox, which only a launch on the issue settles, and the release does not delete the pod over a record it cannot settle",
 				recorded.Operation)
 		case state == runtime.ActNotMade:
 			notMade = append(notMade, recorded)
@@ -152,11 +156,15 @@ func (r *projectReleaser) leave(ctx context.Context, run *releaseRun, pod *relea
 	line.Outcome, line.Reason = api.ReleaseLeft, reason
 	run.mu.Unlock()
 	r.log.Warn("project release: left an issue pod and its disk", "release", run.id, "sandbox", pod.sandbox.Name, "reason", reason)
-	r.record(ctx, run)
+	recording, cancel := context.WithTimeout(context.WithoutCancel(ctx), detachedWriteBound)
+	defer cancel()
+	r.record(recording, run)
 }
 
 func (r *projectReleaser) standingOver(ctx context.Context, run *releaseRun, issue string) []string {
-	standing, err := r.store.PodReplacements(ctx, r.project)
+	reading, cancel := context.WithTimeout(context.WithoutCancel(ctx), detachedWriteBound)
+	defer cancel()
+	standing, err := r.store.PodReplacements(reading, r.project)
 	if err != nil {
 		r.log.Warn("project release: read the records of the acts on a Sandbox it leaves; it keeps every act standing at its end as one no start owns",
 			"release", run.id, "issue", issue, "error", err)

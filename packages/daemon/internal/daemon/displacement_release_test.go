@@ -286,15 +286,14 @@ func TestANewerReleaseKeepsTheActsAnOlderReleaseLeftThatStillStand(t *testing.T)
 	}
 }
 
-func TestATrysOwnTakeUnderAReleaseThatKeptEveryActIsReadAndTheStartGoesOnOnceTheActSettles(t *testing.T) {
+func TestATrysOwnTakeUnderAReleaseThatKeptEveryActIsNotReadAndTheStartGoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		state runtime.ActState
-		goes  bool
 	}{
-		{name: "the try's own act reads not made", state: runtime.ActNotMade, goes: true},
-		{name: "the try's own act reads made", state: runtime.ActMade, goes: true},
+		{name: "the try's own act reads not made", state: runtime.ActNotMade},
+		{name: "the try's own act reads made", state: runtime.ActMade},
 		{name: "the try's own act cannot be settled", state: runtime.ActUncertain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -311,14 +310,11 @@ func TestATrysOwnTakeUnderAReleaseThatKeptEveryActIsReadAndTheStartGoesOnOnceThe
 			launch.mu.Lock()
 			read := slices.Clone(launch.read)
 			launch.mu.Unlock()
-			if len(read) != 1 {
-				t.Fatalf("the daemon read the acts %v, want the try's own act read once: a release that kept every act leaves no record a start's own, this try's take among them", read)
+			if len(read) != 0 {
+				t.Fatalf("the daemon read the acts %v, want none: the try's own take is an operation the try wrote, which no release left", read)
 			}
-			if tc.goes && err != nil {
-				t.Fatalf("the daemon answered %v over the try's own settled act, want the start let go: the release's flag costs a read, not the start", err)
-			}
-			if !tc.goes && !displacementWaits(err) {
-				t.Fatalf("the daemon answered %v over the try's own act that cannot be settled, want a wait", err)
+			if err != nil {
+				t.Fatalf("the daemon answered %v over the try's own take, want the start let go whatever its act reads", err)
 			}
 		})
 	}

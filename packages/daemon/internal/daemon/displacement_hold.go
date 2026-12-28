@@ -132,11 +132,11 @@ func (s *supervision) releaseLeftOver(ctx context.Context) (releaseLeft, error) 
 }
 
 func ownAct(d runtime.Displacement, recorded store.PodReplacement, launched uint64, round string, left releaseLeft) bool {
-	if left.all {
-		return false
-	}
 	if d.Taken != nil && recorded.Operation == d.Taken.Operation {
 		return true
+	}
+	if left.all {
+		return false
 	}
 	if slices.Contains(left.ops, recorded.Operation) {
 		return false
