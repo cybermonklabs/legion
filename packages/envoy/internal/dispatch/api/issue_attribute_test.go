@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -15,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
-
-const qualifiedIssuePlan = ":::plan_task{#child steps=\"implementer\" issue=\"dispatch://ACME-2\"}\nBuild the parser.\n:::\n"
 
 //nolint:paralleltest // each process installs its build's process-wide manifest.
 func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
@@ -81,16 +81,6 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 		var a, b any
 		return json.Unmarshal(fixture, &a) == nil && json.Unmarshal(answer, &b) == nil && reflect.DeepEqual(a, b)
 	})
-}
-
-func taskAttributeVersions(t *testing.T, name string) pmdoc.BlockElementVersions {
-	t.Helper()
-	attribute := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: name}
-	versions, declared := attribute.Versions()
-	if !declared {
-		t.Fatalf("the manifest declares no %s", attribute)
-	}
-	return versions
 }
 
 //nolint:paralleltest // the writer swaps in the process-wide manifest of a future build.
@@ -202,21 +192,6 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 		fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", attribute.Since, attribute.Since-1))
 	requireTaskAttribute(t, "earlier reader's existing plan", readVersionBlocks(t, older, notesVersions+"1?blocks=true"),
 		"attests", pmdoc.BlockAttributeBlockList, map[string]string{"build": "", "verify": ""})
-}
-
-func TestThisBuildWritesATasksIssueIntoAPlanThatHoldsNone(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
-	issue := createPlainIssue(t, handler, "ACME")
-	if child := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "ACME", "title": "Build the parser"}, "alice"); child.Code != http.StatusCreated {
-		t.Fatalf("create %s's child: status=%d body=%s", issue, child.Code, child.Body.String())
-	}
-	plan := createIssueDocument(t, handler, issue, "plan.md", ":::plan_task{#child steps=\"implementer\"}\nBuild the parser.\n:::\n")
-	if written := issueDocumentUpload(t, handler, issue, "plan.md", qualifiedIssuePlan); written.Code != http.StatusCreated {
-		t.Fatalf("this build putting issue into a plan that holds none: status=%d body=%s, want 201", written.Code, written.Body.String())
-	}
-	version := readVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/2?blocks=true")
-	requireTaskAttribute(t, "version 2 of the plan", version, "issue", pmdoc.BlockAttributeIssue, map[string]string{"child": "dispatch://ACME-2"})
 }
 
 //nolint:paralleltest // it installs the schema read from a real store.

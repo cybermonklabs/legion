@@ -82,7 +82,9 @@ type CodeRecorder interface {
 	RecordRefusalCode(code apicode.Code, callStatus int)
 }
 
-func recordCode(w http.ResponseWriter, code apicode.Code, callStatus int) {
+// RecordCode hands code and callStatus to the first CodeRecorder among w and the writers it
+// wraps, as the writers do for each refusal they write, for a CodeRecorder that wraps another.
+func RecordCode(w http.ResponseWriter, code apicode.Code, callStatus int) {
 	for {
 		switch layer := w.(type) {
 		case CodeRecorder:
@@ -172,7 +174,7 @@ func respond(w http.ResponseWriter, r *http.Request, form Form, code apicode.Cod
 	}
 	checkDeclared(r, rendered)
 	accesslog.NoteRefusal(w, name)
-	recordCode(w, rendered, renderedCallStatus)
+	RecordCode(w, rendered, renderedCallStatus)
 	w.Header().Set("Content-Type", form.ContentType())
 	w.WriteHeader(status)
 	if _, err := w.Write(sent); err != nil {

@@ -187,6 +187,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
+	var fileBase *fileBaseMismatch
+	if errors.As(err, &fileBase) {
+		writeEditPrecondition(w, r, fileUploadPreconditionBody(fileBase.kind, fileBase.name, fileBase.named, fileBase.standing))
+		return
+	}
 	var deleted *artifactDeletedRefusal
 	if errors.As(err, &deleted) {
 		w.Header().Set("Cache-Control", "no-store")

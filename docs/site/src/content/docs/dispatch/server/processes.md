@@ -159,6 +159,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Routes.**
   Remove a route only in the release after the one that stops calling it, so callers still serving during a roll can use the previous build.
+  A no-route answer closes its connection, because kube-proxy picks a process for each connection, not for each request: a retry on the same connection would reach the same build.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it, so an older server does not have to guess what the new value means.
@@ -190,6 +191,12 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   `/api/v1` and intentionally legacy or raw replay bodies keep their applicable behavior.
   This representation needs no separate reader-first deployment, database migration or fleet gate.
   [Keyed writes](/legion/dispatch/server/keyed-writes/) describes the stored and served forms.
+
+- **Comments with no issue and no document.**
+  This build writes none, but a later build writes a post to one session as such a comment, and copies each message into a comment under the message's id, one with no issue where the message has none, so this build can meet them beside that build or after a rollback from it.
+  This build holds no rule of who may read one, so a route whose id names one answers `403 THREAD_FORBIDDEN`, and the reference reads and a short id find nothing of it.
+  The event log and the live socket still carry up to its first 32,000 characters, as they do for a direct message.
+  A repeat of a message or broadcast that the later build recorded only as a comment answers `503 RECOVERY_UNREADABLE`: send it again under the same key until a process of that build answers, because a new key would send the post a second time.
 
 - **Stored documents.**
 

@@ -1128,6 +1128,7 @@ func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	if form.Names() == apirefusal.V2 {
 		code, hint = apicode.NoRoute, "GET /api/v2 lists every route"
 	}
+	w.Header().Set("Connection", "close")
 	apirefusal.WriteBody(w, req, form, code, 0, func(name string) any {
 		return hintedBody{Code: name, Error: "no route for " + req.Method + " " + req.URL.Path, Hint: hint}
 	})
