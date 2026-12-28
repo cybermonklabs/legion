@@ -2676,7 +2676,7 @@ func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T)
 
 // TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent: while the fill (20261222194310) runs in its
 // transaction, after its schema migration (20261222194300) committed in a transaction of its own,
-// a read of legion_current under a 100 ms statement_timeout answers, the rows as they stood before
+// a read of legion_current under a 100 ms lock_timeout answers, the rows as they stood before
 // the fill; and once the fill commits, each row holds its observed_at as its changed_at, the field
 // that moved and the field seen once alike. Control: the two files' statements in one transaction,
 // as the one migration they replace ran them, hold the read past its timeout, behind the schema
@@ -2736,19 +2736,19 @@ func TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent(t *testing.T) {
 				t.Fatalf("begin the read: %v", err)
 			}
 			defer read.Rollback(ctx)
-			if _, err := read.Exec(ctx, `set local statement_timeout = 100`); err != nil {
-				t.Fatalf("bound the read: %v", err)
+			if _, err := read.Exec(ctx, `set local lock_timeout = 100`); err != nil {
+				t.Fatalf("bound the read's lock waits: %v", err)
 			}
 			var rows int
 			err = read.QueryRow(ctx, `select count(*) from legion_current where project = 'INFRA'`).Scan(&rows)
 			var pgErr *pgconn.PgError
 			switch {
-			case row.blocked && (!errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled):
-				t.Fatalf("the read beside the open transaction answered %d rows, %v, want it held past its 100 ms timeout", rows, err)
+			case row.blocked && (!errors.As(err, &pgErr) || pgErr.Code != pgerrcode.LockNotAvailable):
+				t.Fatalf("the read beside the open transaction answered %d rows, %v, want it held past its 100 ms lock timeout", rows, err)
 			case row.blocked:
 				return
 			case err != nil || rows != 2:
-				t.Fatalf("the read beside the open fill answered %d rows, %v, want both rows within 100 ms", rows, err)
+				t.Fatalf("the read beside the open fill answered %d rows, %v, want both rows, held by no lock", rows, err)
 			}
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit the fill: %v", err)
