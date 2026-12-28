@@ -75,8 +75,9 @@ Its message is `the airlock proxy refused the connection (<status> <reason>); no
 Only a keyed write asks again on its schedule.
 For a keyed POST or PATCH, an outage, such as a 503, is a connection that never opened, so the write asks again, and ends with that error when the schedule runs out.
 Every other status ends a keyed POST or PATCH at once, a 407 for a grant that ended among them.
-An unkeyed write sends once, so it ends at the first refusal, whatever the status.
-A PUT or a DELETE may have reached Dispatch before the refusal: Bun 1.4.4 keeps tunnels open for reuse, and it sends such a request again, through a new tunnel, when a reused one closes before the answer.
+A review, whose `via` names Cipher's proxy, ends with a `DispatchProxyRefusalError` in place of the tunnel error, whatever the status (`#proxyRefusal`): it names the proxy by its origin, with the status and the proxy's code, and once an attempt may have reached Dispatch, it is the `last` of a `DispatchWriteUnsettledError`.
+The client makes one attempt of an unkeyed write, so the write ends at the first refusal, whatever the status; inside that one attempt, Bun can still send a PUT or a DELETE twice.
+A PUT or a DELETE may have reached Dispatch before the refusal: Bun 1.4.4 keeps tunnels open for reuse, and when a reused one resets before the answer, it sends such a request again through a new tunnel; after an orderly close of a reused tunnel, it sends nothing again.
 So an unkeyed PUT or DELETE that meets a refused tunnel ends as `DispatchWriteUnsettledError`, which says to check whether the write took effect, and a keyed one counts the refusal as `proxy-unsettled`: it is asked again under its key, and at the end it is unsettled.
 The unsettled error's message names the refusal as `the airlock proxy refused the connection for it (<status> <reason>)`, without the tunnel error's "nothing was sent to Dispatch", which its `last` and `cause` still carry.
 

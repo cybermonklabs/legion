@@ -1471,9 +1471,9 @@ gateway's 5xx to it stays a `DispatchGatewayError`, whose advice already says th
 not have reached Dispatch, and its caller's cancellation in flight is thrown as it is. A transport
 failure that reached no server, such as a refused connection or a CONNECT the airlock proxy refused
 (`AirlockTunnelRefusedError`), is thrown as it is for a POST or a PATCH; for a PUT or a DELETE it
-is unsettled too, since Bun 1.4.4 sends such a request again on a new connection, or through a new
-tunnel, when a reused one closes before the answer, so the refusal can follow a request Dispatch
-read.
+is unsettled too, since Bun 1.4.4 sends such a request again on a new connection when a reused one
+closes before the answer, or through a new tunnel when a reused one resets before the answer, so
+the refusal can follow a request Dispatch read.
 A GET and the read-only `deliveryRank` and `deliveryRankAcross` POSTs are never unsettled.
 Those POSTs return Dispatch's 5xx and 408 as read refusals, without GET's extra 503 retries.
 The keyed POSTs whose routes store nothing (`rowStores`), the markdown round trip, the related search and a result's
