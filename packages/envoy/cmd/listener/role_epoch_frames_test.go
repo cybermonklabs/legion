@@ -86,7 +86,7 @@ func requireForwardedWithEpoch(t *testing.T, rig *crashRig, frames []relayedFram
 		if got := frame.msg.Header.Values(bus.RelayHeaderSubject); !slices.Equal(got, []string{subject}) {
 			t.Fatalf("%s carries %s %q, want the holder's own agent subject %s", what, bus.RelayHeaderSubject, got, subject)
 		}
-		stored, err := readStoredAt(testwait.Context(t), rig.harness.client, subject, frame.seq)
+		stored, err := storedMessageOn(testwait.Context(t), rig.harness.client, subject, frame.seq)
 		if err != nil {
 			t.Fatalf("read the message %s was relayed from: %v", what, err)
 		}
@@ -319,14 +319,14 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		frames := crashAwaitEvents(t, back, []string{withdrawn.eventID}, nil, a+", from the walk's forward past its withdrawn frame")
 		frame := requireForwardedWithEpoch(t, rig, frames, a, withdrawn.eventID, want)
 		subject := contracts.LegacyAgentSubject(a)
-		past, err := readStoredAt(testwait.Context(t), rig.harness.client, subject, frame.seq)
+		past, err := storedMessageOn(testwait.Context(t), rig.harness.client, subject, frame.seq)
 		if err != nil {
 			t.Fatalf("read the frame %s was handed: %v", a, err)
 		}
 		if frame.seq == withdrawn.seq || !strings.Contains(past.MsgID, withdrawnFrameMark) {
 			t.Fatalf("%s was handed the message at %d under message id %q, want the walk's forward past the withdrawn frame at %d", a, frame.seq, past.MsgID, withdrawn.seq)
 		}
-		first, err := readStoredAt(testwait.Context(t), rig.harness.client, subject, withdrawn.seq)
+		first, err := storedMessageOn(testwait.Context(t), rig.harness.client, subject, withdrawn.seq)
 		if err != nil {
 			t.Fatalf("read the withdrawn frame: %v", err)
 		}
@@ -424,7 +424,7 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		}
 		frames := crashAwaitEvents(t, toB, []string{withdrawn.eventID}, nil, b+", from the retry's forward past the withdrawn frame")
 		requireForwardedWithEpoch(t, rig, frames, b, withdrawn.eventID, want)
-		first, err := readStoredAt(testwait.Context(t), rig.harness.client, contracts.LegacyAgentSubject(a), withdrawn.seq)
+		first, err := storedMessageOn(testwait.Context(t), rig.harness.client, contracts.LegacyAgentSubject(a), withdrawn.seq)
 		if err != nil {
 			t.Fatalf("read the withdrawn frame: %v", err)
 		}

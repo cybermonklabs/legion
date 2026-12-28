@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  Dispatch settles the delivery of a post that asked for a keep time of its own when that time ends
+  with no session taking it. The outbox looked for the copy that the listener's expiry notice names
+  on the role's default lane alone, while such a copy stands on the lane of its keep time. It found
+  nothing, passed the notice over and left the delivery unsettled. It now reads the copy by its
+  stream sequence, accepts it on each of the role's kept lanes, and knows a takeover's copy of such
+  a post by the key the post was first kept under. The lookup also no longer searches the stream by
+  subject. Where nothing of the role stood at the sequence, nats-server went on to the lane's next
+  copy with the stream locked, and every publish waited. A copy that the server holds and cannot
+  read is still tried again, now also where the lane holds a later one.
+
+  The listener reads a repeated send's stored copy by its sequence too, so a repeat whose copy left
+  the stream no longer searches it. A repeat whose kept copy the server holds and cannot read is no
+  longer kept a second time where a later message is kept, and such a message no longer counts as one
+  `stream_removed`.
+time: 2026-12-27T23:30:00Z
+custom:
+  Issue: INFRA-7052

@@ -51,6 +51,7 @@ type UnreadableReads struct {
 type unreadableRead struct {
 	kind    ReadKind
 	subject string
+	seq     uint64
 }
 
 const (
@@ -73,7 +74,14 @@ func (u *UnreadableReads) URL() string { return u.relay.URL() }
 func (u *UnreadableReads) Fail(kind ReadKind, subject string, reads int) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.faults[unreadableRead{kind, subject}] = reads
+	u.faults[unreadableRead{kind: kind, subject: subject}] = reads
+}
+
+// FailAt is Fail for the reads by stream sequence seq alone.
+func (u *UnreadableReads) FailAt(seq uint64, reads int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.faults[unreadableRead{kind: SequenceRead, seq: seq}] = reads
 }
 
 func (u *UnreadableReads) Heal() {
@@ -115,11 +123,12 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 		read.Kind, read.Subject = NextRead, request.NextFor
 	}
 	u.mu.Lock()
-	key := unreadableRead{read.Kind, read.Subject}
-	if left, ok := u.faults[key]; ok && left != 0 {
-		read.Unread = true
-		if left > 0 {
-			u.faults[key] = left - 1
+	for _, key := range []unreadableRead{{kind: read.Kind, subject: read.Subject}, {kind: read.Kind, subject: read.Subject, seq: read.Seq}} {
+		if left := u.faults[key]; left != 0 && !read.Unread {
+			read.Unread = true
+			if left > 0 {
+				u.faults[key] = left - 1
+			}
 		}
 	}
 	u.reads = append(u.reads, read)

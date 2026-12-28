@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -240,12 +241,17 @@ func requireAnswered(t *testing.T, what string, recorder *httptest.ResponseRecor
 
 type sendCost struct {
 	frameReads, laneReads, lanePublishes atomic.Int64
+
+	agent string
+	reads *natsgo.Subscription
+	mu    sync.Mutex
+	at    []uint64
 }
 
 func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 	t.Helper()
-	cost := &sendCost{}
-	agent := strconv.Quote(contracts.LegacyAgentSubject(holder))
+	cost := &sendCost{agent: contracts.LegacyAgentSubject(holder)}
+	agent := strconv.Quote(cost.agent)
 	lane := bus.KeptRoleSubject(role)
 	quotedLane := strconv.Quote(lane)
 	quotedPrefix, _ := json.Marshal(bus.KeptTopicPrefix + ">")
@@ -255,11 +261,22 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 			cost.laneReads.Add(1)
 		case strings.Contains(string(msg.Data), agent):
 			cost.frameReads.Add(1)
+		case !strings.Contains(string(msg.Data), "_by_subj"):
+			var read struct {
+				Seq uint64 `json:"seq"`
+			}
+			if err := json.Unmarshal(msg.Data, &read); err != nil {
+				t.Errorf("decode the stored-message read %q: %v", msg.Data, err)
+			}
+			cost.mu.Lock()
+			cost.at = append(cost.at, read.Seq)
+			cost.mu.Unlock()
 		}
 	})
 	if err != nil {
 		t.Fatalf("watch the stored-message reads: %v", err)
 	}
+	cost.reads = reads
 	t.Cleanup(func() { _ = reads.Unsubscribe() })
 	publishes, err := rig.lane.Subscribe(lane, func(*natsgo.Msg) { cost.lanePublishes.Add(1) })
 	if err != nil {
@@ -282,6 +299,23 @@ func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, l
 		t.Fatalf("set a barrier behind the watch's messages: %v", err)
 	}
 	testwait.Receive(t, "the watch's handlers to count every message the flush brought", handled)
+	if err := c.reads.Unsubscribe(); err != nil {
+		t.Fatalf("end the watch of the stored-message reads: %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, seq := range c.at {
+		stored, err := rig.harness.client.JS().GetMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t)))
+		if err != nil {
+			t.Fatalf("read which subject holds sequence %d: %v", seq, err)
+		}
+		switch {
+		case stored.Subject == c.agent:
+			c.frameReads.Add(1)
+		case strings.HasPrefix(stored.Subject, bus.KeptTopicPrefix):
+			c.laneReads.Add(1)
+		}
+	}
 	return c.frameReads.Load(), c.laneReads.Load(), c.lanePublishes.Load()
 }
 

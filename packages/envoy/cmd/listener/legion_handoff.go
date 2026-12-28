@@ -210,17 +210,17 @@ func answerHandedOff(ctx context.Context, reader storedReader, record *requestRe
 
 type handoffCopies struct{ storedReader }
 
-func (r handoffCopies) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
-	stored, err := r.storedReader.NextStoredMessage(ctx, subject, seq)
+func (r handoffCopies) StoredMessageAt(ctx context.Context, subject string, seq uint64) (stored bus.StoredMessage, first uint64, err error) {
+	stored, first, err = r.storedReader.StoredMessageAt(ctx, subject, seq)
 	if err != nil {
-		return stored, err
+		return stored, first, err
 	}
 	var handoff struct {
 		Envelope json.RawMessage `json:"envelope"`
 	}
 	_ = json.Unmarshal(stored.Data, &handoff)
 	stored.Data = handoff.Envelope
-	return stored, nil
+	return stored, first, nil
 }
 
 func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoffTarget) (entry *legionagents.Entry, answers bool, err error) {
