@@ -12,12 +12,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
+func entryRunsSQL(columns builtSQL) string {
+	return `select distinct on (issue, ` + string(runRole) + `, task, kind, place) ` + string(columns) + `
+		from step_starts where issue = any($1) and entry > 0 order by issue, ` + string(runRole) + `, task, kind, place, entry desc, starts desc`
+}
+
 func (s *Postgres) EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	runs, err := queryRuns(ctx, tx, `select distinct on (issue, `+string(runRole)+`, task, kind, place) `+string(runColumns)+`
-		from step_starts where issue = any($1) and entry > 0 order by issue, `+string(runRole)+`, task, kind, place, entry desc, starts desc`, issues)
+	runs, err := queryRuns(ctx, tx, entryRunsSQL(runColumns), issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the entry runs of %v: %w", issues, err)
 	}
@@ -37,9 +41,7 @@ func (s *Postgres) ProjectionEntryRuns(ctx context.Context, tx pgx.Tx, issues []
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `select distinct on (issue, `+string(runRole)+`, task, kind, place)
-		issue, generation, task, kind, place, starts, claim, entry, `+string(runRole)+`
-		from step_starts where issue = any($1) and entry > 0 order by issue, `+string(runRole)+`, task, kind, place, entry desc, starts desc`, issues)
+	rows, err := tx.Query(ctx, entryRunsSQL(`issue, generation, task, kind, place, starts, claim, entry, `+runRole), issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the entry runs for the projection of %v: %w", issues, err)
 	}
