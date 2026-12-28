@@ -145,7 +145,7 @@ func CopyAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string
 }
 
 func SeedAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, error) {
-	shown, held, err := CopyAcceptance(ctx, store, tx, ancestor)
+	shown, _, err := CopyAcceptance(ctx, store, tx, ancestor)
 	if err != nil {
 		return "", err
 	}
@@ -156,8 +156,9 @@ func SeedAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string
 	if err != nil {
 		return "", err
 	}
-	dispatchStatus := !held && recorded != nil
-	return recordAcceptance(ancestor, recorded, dispatchStatus, false), nil
+	// The record's copy of Dispatch's status carries no sequence against the seed's read, so it
+	// does not outrank that read: the read decides (R47: Dispatch alone commits issue status).
+	return recordAcceptance(ancestor, recorded, false, false), nil
 }
 
 func shownAccepted(ancestor, status string) string {
