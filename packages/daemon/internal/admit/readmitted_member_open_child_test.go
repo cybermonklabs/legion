@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -241,5 +243,78 @@ func earlierReleasePromotes(t *testing.T, pool *pgxpool.Pool, admission *Admissi
 		return admission.SettleFact(ctx, tx)
 	}); err != nil {
 		t.Fatalf("run the earlier release's promotion of %s: %v", rmRoot, err)
+	}
+}
+
+const (
+	coRoot      = "LEGION-500"
+	coOrphan    = "LEGION-501"
+	coOpenChild = "LEGION-502"
+)
+
+func TestACarriedOrphansEarlierWorkerIsStoppedWhenItLeavesItsTree(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 2, nil)
+	until := fixedNow.Add(-time.Minute)
+	parent := coRoot
+	putIssue(t, pool, record.Issue{Key: coRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: coRoot, Tree: coRoot, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1, LingerUntil: &until})
+	seedGate(t, pool, record.DesignGate{Issue: coRoot, ArtifactID: "artifact-500", LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
+	putIssue(t, pool, record.Issue{Key: coOrphan, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: coOrphan, Tree: coRoot, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+		Rank: "B", LastDispatchSeq: 1})
+	worker := putWorkerClaim(t, pool, coRoot, coOrphan, claim.RoleImplementer, 1, supervise.StateWorking)
+	markGivenEntry(t, pool, worker, 1)
+	spSeedPhase(t, pool, record.PhaseRow{Issue: coOrphan, Role: claim.RoleImplementer, Claim: worker})
+	seedEntryRun(t, pool, coOrphan, claim.RoleImplementer, record.RunEntry{Entry: 1, Task: pwTask(coOrphan, phase.Implementing)}, fixedNow.Add(-time.Hour))
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutHandover(ctx, tx, record.Handover{Issue: coOrphan, Tree: coRoot, Generation: 1}); err != nil {
+			t.Fatalf("hand %s over from %s: %v", coOrphan, coRoot, err)
+		}
+	})
+	seedMirrorChild(t, pool, coOrphan, "todo", coRoot)
+	seedMirrorChild(t, pool, coOpenChild, "backlog", coOrphan)
+	if earlier := entryRun(t, pool, coOrphan, claim.RoleImplementer); earlier.Mark != record.RunOpen || earlier.Ref.Generation() != 1 ||
+		earlier.Entry.Entry != 1 || earlier.Claim != worker {
+		t.Fatalf("the implementer's run before the hand-over = %+v, want generation 1's open run of entry 1 on %s", earlier, worker)
+	}
+
+	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: coOrphan, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: coOrphan, Parent: coRoot, Rank: "B", HandedOver: true, DaemonActor: true}, admission.engine)
+	spPass(t, pool, admission)
+
+	orphan := issue(t, pool, coOrphan)
+	if orphan.Tree != coOrphan || orphan.Generation != 2 || orphan.Phase != phase.AwaitingChildren || orphan.ChildrenWait == nil ||
+		orphan.ChildrenWait.Start != phase.Implementing ||
+		!strings.Contains(orphan.ChildrenWait.Reason, "the admission pass stopped the implementer's implementing phase") {
+		t.Fatalf("the handed-over %s = tree %s, generation %d, phase %s, wait %+v; want its own tree at generation 2, in awaiting_children holding implementing after the admission pass stopped it",
+			coOrphan, orphan.Tree, orphan.Generation, orphan.Phase, orphan.ChildrenWait)
+	}
+	var run string
+	if err := pool.QueryRow(ctx, `select run from retained_runs where issue = $1 and generation = 1 and role = $2 and entry = 1 and claim = $3`,
+		coOrphan, string(claim.RoleImplementer), string(worker)).Scan(&run); err != nil || run != string(record.RunEnded) {
+		t.Fatalf("generation 1's run of entry 1 on %s = %q (%v), want it ended once its issue runs at generation 2", worker, run, err)
+	}
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := pwPayloads[record.SuperviseRequest](t, pool, coOrphan)
+	var stops []record.SuperviseRequest
+	for _, request := range requests {
+		token, err := record.ClaimOrOwn(project, coOrphan, request.Role, request.Claim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if request.Op != "start" && request.Role == claim.RoleImplementer && token == worker {
+			stops = append(stops, request)
+		}
+	}
+	left := record.SuperviseRequest{Op: "end_session", Tree: coRoot, Role: claim.RoleImplementer, Generation: 1, Reason: coOrphan + " left tree " + coRoot}
+	if !slices.ContainsFunc(stops, func(stop record.SuperviseRequest) bool { return reflect.DeepEqual(stop, left) }) {
+		t.Fatalf("the requests that stop the implementer %s, which took implementing at generation 1, = %+v; want the end of its session in the tree %s it left, %+v",
+			worker, stops, coRoot, left)
 	}
 }
