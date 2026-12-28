@@ -728,13 +728,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This is the one statement of that rule; the other documents point here for it.
 
 - **Stored versions.**
-  A version row holds its whole text, or a delta (`artifact_version_forms.text_form` 2) against the version after it, and every reader of version text goes through one accessor (`internal/dispatch/versions`).
-  The version form's metadata (the delta, the text's length and SHA-256, and the schema version) is stored in `artifact_version_forms`, keyed by the version row, with no foreign key (migration `20261222010748_artifact_versions_text_form`).
-  This release reads both forms and writes whole rows only, as every build before it does.
-  Every process of this release records that it reads delta rows in a registration table of its own, `server_process_version_forms`, keyed by its instance, with no foreign key: `version_forms = 2` (`processes.VersionForms`, migration `20261222010750_server_processes_version_forms`), written in the statement that writes its `server_processes` row and deleted with that row; a process of an earlier build writes no row there.
-  Neither migration takes a lock on `artifact_versions` or `server_processes`: each creates a table of its own and alters no existing one, and a foreign key to either table would take `SHARE ROW EXCLUSIVE` on it, which waits behind the previous release's readers.
-  Once any build has written a delta row, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it (`internal/dispatch/files/backfill.go`, `nextVersion`).
-  The two-build test reads every version the previous release wrote back through this release as the previous release answered it, and each build reads every version the other writes (`twobuild_versions_test.go`).
+  Once any build has written a version as a delta row, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it.
+  Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
+  Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.
+  Keep version-form metadata separate from `artifact_versions` to avoid an `ALTER TABLE` lock that queues behind older readers; a foreign key would also lock that existing table.
 
 - **NATS.**
   Dispatch does not create, reconcile or keep `ENVOY_NOTIFICATIONS` across a roll.
@@ -754,6 +751,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   If no fresh subjects answer is available, the publisher attempts JetStream instead (`undeployedOnFreshRead` in [`internal/bus/nats.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/bus/nats.go) and `publishAckOn` in [`internal/bus/publish_transport.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/bus/publish_transport.go)).
   Retiring a subject remains an operator step once no deployed build needs it (`streamReconciliation`).
   Each delivery durable has one intake holder at a time, the process that holds its `duty.Hold` (above).
+
+- **A rollback after the first delta row.**
+  Some releases after the lowest build of "Stored versions" are no rollback target either: [The version pass](/legion/dispatch/server/backfills/#the-version-pass) names them, with the query to run first.
 
 - **Messages.**
   Envelope and payload members are additive:
