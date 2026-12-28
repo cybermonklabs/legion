@@ -268,10 +268,10 @@ _MERGE_BOT_RUNTIME = dict(
     data = [
         "testdata/merge-bot-runtime/jobs.json",
         ":checkout_builds",
-        "//plugins/pi-dispatch:dispatch_cli_bundle",
         "//packages/envoy/cmd/merge-bot-check",
         "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
         "//packages/envoy/cmd/merge-window",
+        "//plugins/pi-dispatch:dispatch_cli_bundle",
     ],
     deadline = 120,
     env = {
@@ -511,10 +511,10 @@ _DISPATCH_TEST_PARTS = [
             of = "dispatch_test",
             data = [
                 ":dispatch_test_plain",
-                "//plugins/pi-dispatch:dispatch_cli_bundle",
                 "//packages/envoy/cmd/dev-oidc-issuer",
                 "//packages/envoy/cmd/listener",
                 "//packages/envoy/internal/dispatch/api:recorded_ci",
+                "//plugins/pi-dispatch:dispatch_cli_bundle",
             ],
             deadline = 60,
             env = {
