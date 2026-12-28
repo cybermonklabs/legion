@@ -120,6 +120,7 @@ go_test(
     target_compatible_with = ["@platforms//os:linux"],  # keep
     tools = [
         "bun",
+        "go",
         "node",
         "shellcheck",
         "sqruff",
