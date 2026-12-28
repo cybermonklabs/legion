@@ -325,19 +325,28 @@ func lostToContextEnd(ctx context.Context, err error) bool {
 	return ctx.Err() != nil && errors.Is(err, ctx.Err())
 }
 
-func probeFails(ctx context.Context, unanswered <-chan error) bool {
-	if unanswered == nil {
-		return false
-	}
-	select {
-	case err := <-unanswered:
-		if err != nil {
-			slog.Error("dispatch outbox: the batch's sends failed and its connection does not answer", "error", err)
+// lateProbe is a probe that had not answered when the batch that made it ended. replaced reports
+// whether the client has another connection by now, so that a failed answer says nothing of NATS.
+type lateProbe struct {
+	answer   <-chan error
+	replaced func() bool
+}
+
+// probeFails reports whether any of the probes a scan's batches left unanswered finds NATS lost. The
+// probes run side by side, so reading them in turn waits no longer than the last one takes.
+func probeFails(ctx context.Context, unanswered []*lateProbe) bool {
+	for _, probe := range unanswered {
+		select {
+		case err := <-probe.answer:
+			if err != nil && !probe.replaced() {
+				slog.Error("dispatch outbox: the batch's sends failed and its connection does not answer", "error", err)
+				return true
+			}
+		case <-ctx.Done():
+			return false
 		}
-		return err != nil
-	case <-ctx.Done():
-		return false
 	}
+	return false
 }
 
 // scanBatch reads a batch (readBatch) and publishes it (publishBatch): it resolves its events'
@@ -627,9 +636,10 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}
 	result.sent, result.firstID, result.lastID = sentRange(events)
 	releaseUnacknowledged := false
+	replaced := func() bool { return connectionReplaced(changed) && deps.Publisher.Connected() }
 	if connectionFailed && !result.fenced && ctx.Err() == nil {
 		switch {
-		case connectionReplaced(changed) && deps.Publisher.Connected():
+		case replaced():
 			slog.Info("dispatch outbox: the batch's connection was replaced, so the sends it failed are released for the resend on the new one")
 			releaseUnacknowledged = true
 		case probeFailed != nil:
@@ -645,7 +655,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				select {
 				case err = <-answer:
 				default:
-					result.unansweredProbe = answer
+					result.unansweredProbe = &lateProbe{answer: answer, replaced: replaced}
 				}
 				releaseUnacknowledged = true
 			case err = <-answer:
@@ -741,7 +751,7 @@ type batchResult struct {
 	blocked, fenced           bool
 	natsLost                  bool
 	excluded                  bool
-	unansweredProbe           <-chan error
+	unansweredProbe           *lateProbe
 }
 
 // settlement is what one settle-and-record (publishBatch's settleAndRecord) came to: how many of
