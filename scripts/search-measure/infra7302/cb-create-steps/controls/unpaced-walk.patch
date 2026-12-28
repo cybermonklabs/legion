@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/search_word_counts.go
++++ b/packages/envoy/internal/dispatch/store/search_word_counts.go
+@@ -28,7 +28,7 @@ const SearchWordCountsFillBatch = 1000
+ // its rows cost more than the last batch's. The target leaves that overrun its room below 250 ms,
+ // the bound a hold of the lock has at p95, at the cost of more batches, each paying the fixed
+ // costs above.
+-const SearchWordCountsFillBatchTarget = 150 * time.Millisecond
++const SearchWordCountsFillBatchTarget = time.Hour
+ 
+ const searchWordCountsWalkProgressEvery = 30 * time.Second
+ 
