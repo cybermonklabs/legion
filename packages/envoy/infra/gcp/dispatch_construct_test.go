@@ -275,6 +275,14 @@ func TestConstructRefusesASeedInADispatchInput(t *testing.T) {
 			refused(t, row.input, row.value.WithDependencies([]resource.URN{upstream}), row.input)
 		})
 	}
+	for input, value := range map[string]string{
+		"githubReadBrokerProfile":          seed,
+		"githubReadRepository":             "example/" + seed,
+		"githubReadBrokerService":          seed,
+		"mergeWindowContentsBrokerProfile": seed,
+	} {
+		t.Run(input, func(t *testing.T) { refused(t, input, property.New(value), input) })
+	}
 	lower := strings.ToLower(seed)
 	for _, row := range []struct {
 		name, input, path string

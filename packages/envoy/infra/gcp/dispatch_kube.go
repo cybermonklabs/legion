@@ -990,6 +990,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if s.broker.serviceAccount != "" {
 			container.Env = append(slices.Clone(container.Env.(corev1.EnvVarArray)), valueEnv("DISPATCH_BROKER_SERVICE_ACCOUNT", s.broker.serviceAccount))
 		}
+		if s.githubRead.profile != "" {
+			container.Env = append(slices.Clone(container.Env.(corev1.EnvVarArray)), s.githubRead.env()...)
+		}
 		container.Lifecycle, container.StartupProbe, container.LivenessProbe, container.ReadinessProbe = appPreStop, appStartup, appLiveness, appReady
 		return appPod(container)
 	}

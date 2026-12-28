@@ -68,6 +68,129 @@ func TestDispatchBrokerAccountChangesOnlyTheAppEnvironment(t *testing.T) {
 	requireOnlyTheAppEnvDiffers(t, base, configured, "DISPATCH_BROKER_SERVICE_ACCOUNT")
 }
 
+func TestDispatchGitHubReaderUsesTheProjectedAccount(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	inputs["agentSecretsUrl"] = property.New(dispatchBrokerURL)
+	inputs["agentSecretsAudience"] = property.New("example-broker-audience")
+	inputs["migrateStep"] = property.New(true)
+	inputs["mergeWindowRepos"] = stringArray("Example/Widgets")
+	inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+	inputs["mergeBotModes"] = property.New(property.NewMap(map[string]property.Value{"example/widgets": property.New("off")}))
+	defaults, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	defaults.One(t, dispatchMigrateJobType)
+
+	inputs["githubReadBrokerProfile"] = property.New("EXAMPLE_GITHUB_READ")
+	inputs["githubReadRepository"] = property.New("example/widgets")
+	inputs["githubReadBrokerService"] = property.New("example-dispatch-reader")
+	inputs["mergeWindowContentsBrokerProfile"] = property.New("EXAMPLE_GITHUB_FETCH")
+	configured, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	env := appEnv(t, configured)
+	require.Equal(t, "EXAMPLE_GITHUB_READ", env["DISPATCH_GITHUB_READ_BROKER_PROFILE"])
+	require.Equal(t, "example/widgets", env["DISPATCH_GITHUB_READ_REPOSITORY"])
+	require.Equal(t, "example-dispatch-reader", env["DISPATCH_GITHUB_READ_BROKER_SERVICE"])
+	require.Equal(t, "EXAMPLE_GITHUB_FETCH", env["DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE"])
+	require.Equal(t, "/var/run/secrets/dispatch/agent-secrets-account-token", env["DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"])
+	require.NotContains(t, env, "DISPATCH_APP_PEM_B64")
+	requireOnlyTheAppEnvDiffers(t, defaults, configured, "DISPATCH_GITHUB_READ_BROKER_PROFILE",
+		"DISPATCH_GITHUB_READ_REPOSITORY", "DISPATCH_GITHUB_READ_BROKER_SERVICE", "DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE")
+}
+
+func TestDispatchRefusesIncompleteGitHubReaderInputs(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []string{"githubReadBrokerProfile", "githubReadRepository", "githubReadBrokerService", "agentSecretsUrl"} {
+		t.Run(missing, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["agentSecretsUrl"] = property.New(dispatchBrokerURL)
+			inputs["agentSecretsAudience"] = property.New("example-broker-audience")
+			inputs["githubReadBrokerProfile"] = property.New("EXAMPLE_GITHUB_READ")
+			inputs["githubReadRepository"] = property.New("example/widgets")
+			inputs["githubReadBrokerService"] = property.New("example-dispatch-reader")
+			delete(inputs, missing)
+			if missing == "agentSecretsUrl" {
+				delete(inputs, "agentSecretsAudience")
+			}
+			m, _, err := constructDispatch(t, inputs, false)
+			require.ErrorContains(t, err, missing)
+			require.Empty(t, m.Types())
+		})
+	}
+}
+
+func TestDispatchRefusesAGitHubReaderWithIncompatibleWindowInputs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		input string
+		value property.Value
+	}{
+		{"githubReadBrokerProfile", property.New("EXAMPLE_GITHUB_READ\x00")},
+		{"githubReadBrokerProfile", property.New("bad/profile")},
+		{"agentSecretsAudience", property.New(" ")},
+		{"agentSecretsAudience", property.New("two audiences")},
+		{"mergeWindowRepos", stringArray("example/widgets", "example/other")},
+		{"mergeBotModes", property.New(property.NewMap(map[string]property.Value{"example/widgets": property.New("print")}))},
+		{"mergeWindowCIGateRepos", stringArray("example/widgets")},
+		{"mergeWindowContentsBrokerProfile", property.New("")},
+		{"mergeWindowContentsBrokerProfile", property.New("EXAMPLE_GITHUB_READ")},
+		{"mergeWindowContentsBrokerProfile", property.New("bad/profile")},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["agentSecretsUrl"] = property.New(dispatchBrokerURL)
+			inputs["agentSecretsAudience"] = property.New("example-broker-audience")
+			inputs["githubReadBrokerProfile"] = property.New("EXAMPLE_GITHUB_READ")
+			inputs["githubReadRepository"] = property.New("example/widgets")
+			inputs["githubReadBrokerService"] = property.New("example-dispatch-reader")
+			inputs["mergeWindowRepos"] = stringArray("example/widgets")
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			inputs["mergeWindowContentsBrokerProfile"] = property.New("EXAMPLE_GITHUB_FETCH")
+			if tc.input == "mergeBotModes" {
+				inputs["mergeBotGroupSizes"] = property.New(property.NewMap(map[string]property.Value{"example/widgets": property.New(2.0)}))
+			}
+			inputs[tc.input] = tc.value
+			m, _, err := constructDispatch(t, inputs, false)
+			require.ErrorContains(t, err, tc.input)
+			require.Empty(t, m.Types())
+		})
+	}
+}
+
+func TestDispatchRefusesGitHubReaderConflicts(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []struct {
+		name   string
+		change func(map[string]property.Value)
+		want   string
+	}{
+		{"app_key", setConstructApp, "cannot be used with a GitHub App private key"},
+		{"plain_http", func(inputs map[string]property.Value) {
+			inputs["agentSecretsUrl"] = property.New("http://broker.example.invalid")
+		}, "must be an https URL, or http on a loopback host"},
+		{"contents_without_window", func(inputs map[string]property.Value) {
+			delete(inputs, "mergeWindowRepos")
+			delete(inputs, "mergeWindowImage")
+		}, "needs a configured merge window"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["agentSecretsUrl"] = property.New(dispatchBrokerURL)
+			inputs["agentSecretsAudience"] = property.New("example-broker-audience")
+			inputs["githubReadBrokerProfile"] = property.New("EXAMPLE_GITHUB_READ")
+			inputs["githubReadRepository"] = property.New("example/widgets")
+			inputs["githubReadBrokerService"] = property.New("example-dispatch-reader")
+			inputs["mergeWindowRepos"] = stringArray("example/widgets")
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			inputs["mergeWindowContentsBrokerProfile"] = property.New("EXAMPLE_GITHUB_FETCH")
+			scenario.change(inputs)
+			m, _, err := constructDispatch(t, inputs, false)
+			require.ErrorContains(t, err, scenario.want)
+			require.Empty(t, m.Types())
+		})
+	}
+}
+
 func TestDispatchBrokerAccountRequiresBrokerInputs(t *testing.T) {
 	t.Parallel()
 	all := map[string]string{"brokerUrl": dispatchBrokerURL, "brokerProxyUrl": dispatchBrokerProxyURL, "brokerCaConfigMap": dispatchBrokerConfigMap}

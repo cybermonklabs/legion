@@ -9,6 +9,8 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
@@ -18,6 +20,98 @@ var configMapNameRule = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])
 
 type dispatchBroker struct {
 	url, proxyURL, caConfigMap, serviceAccount string
+}
+
+type dispatchGitHubRead struct {
+	profile, repository, service, contentsProfile string
+}
+
+func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
+	read := dispatchGitHubRead{
+		profile:         strings.TrimSpace(args.GitHubReadBrokerProfile),
+		repository:      strings.TrimSpace(args.GitHubReadRepository),
+		service:         strings.TrimSpace(args.GitHubReadBrokerService),
+		contentsProfile: strings.TrimSpace(args.MergeWindowContentsBrokerProfile),
+	}
+	if args.GitHubReadBrokerProfile == "" && args.GitHubReadRepository == "" && args.GitHubReadBrokerService == "" {
+		if args.MergeWindowContentsBrokerProfile != "" {
+			return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile needs the broker-backed GitHub reader")
+		}
+		return dispatchGitHubRead{}, nil
+	}
+	for _, in := range []struct{ name, value string }{
+		{"githubReadBrokerProfile", read.profile},
+		{"githubReadRepository", read.repository},
+		{"githubReadBrokerService", read.service},
+		{"agentSecretsUrl", args.AgentSecretsUrl},
+		{"agentSecretsAudience", args.AgentSecretsAudience},
+	} {
+		if in.value == "" {
+			return dispatchGitHubRead{}, core.InputErrorf(in.name, "%s is required for broker-backed GitHub reads", in.name)
+		}
+	}
+	if _, err := policy.NameToSlug(read.profile); err != nil {
+		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerProfile", "githubReadBrokerProfile: %v", err)
+	}
+	if fields := strings.Fields(args.AgentSecretsAudience); len(fields) != 1 || fields[0] != args.AgentSecretsAudience {
+		return dispatchGitHubRead{}, core.InputErrorf("agentSecretsAudience", "agentSecretsAudience must name one broker audience without whitespace")
+	}
+	target, err := cipherclient.NewGitHubRepositoryTarget(read.repository)
+	if err != nil {
+		return dispatchGitHubRead{}, core.InputErrorf("githubReadRepository", "githubReadRepository must be a GitHub repository name (owner/name)")
+	}
+	if !record.ValidService(read.service) {
+		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerService", "githubReadBrokerService must be a valid broker service name")
+	}
+	if !cipherclient.TrustedBrokerURL(args.AgentSecretsUrl) {
+		return dispatchGitHubRead{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must be an https URL, or http on a loopback host, for broker-backed GitHub reads")
+	}
+	if args.AppPrivateKeySecretName != "" || args.AppPrivateKeySecretKey != "" {
+		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerProfile", "githubReadBrokerProfile cannot be used with a GitHub App private key")
+	}
+	for _, repo := range args.MergeWindowRepos {
+		owner, name, _ := strings.Cut(repo, "/")
+		if !target.Matches(owner, name) {
+			return dispatchGitHubRead{}, core.InputErrorf("mergeWindowRepos", "mergeWindowRepos must name only the repository the broker-backed GitHub reader may read")
+		}
+	}
+	for _, mode := range args.MergeBotModes {
+		if mode != "off" {
+			return dispatchGitHubRead{}, core.InputErrorf("mergeBotModes", "mergeBotModes must be off for a broker-backed read-only merge window")
+		}
+	}
+	if len(args.MergeWindowCIGateRepos) > 0 {
+		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowCIGateRepos", "the merge window's GitHub labels need a writer; leave mergeWindowCIGateRepos unset with the read-only broker reader")
+	}
+	switch {
+	case len(args.MergeWindowRepos) > 0 && read.contentsProfile == "":
+		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile is required for a broker-backed merge window")
+	case len(args.MergeWindowRepos) == 0 && args.MergeWindowContentsBrokerProfile != "":
+		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile needs a configured merge window")
+	case read.contentsProfile == read.profile:
+		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile must differ from githubReadBrokerProfile")
+	}
+	if read.contentsProfile != "" {
+		if _, err := policy.NameToSlug(read.contentsProfile); err != nil {
+			return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile: %v", err)
+		}
+	}
+	return read, nil
+}
+
+func (r dispatchGitHubRead) env() corev1.EnvVarArray {
+	if r.profile == "" {
+		return nil
+	}
+	env := corev1.EnvVarArray{
+		valueEnv("DISPATCH_GITHUB_READ_BROKER_PROFILE", r.profile),
+		valueEnv("DISPATCH_GITHUB_READ_REPOSITORY", r.repository),
+		valueEnv("DISPATCH_GITHUB_READ_BROKER_SERVICE", r.service),
+	}
+	if r.contentsProfile != "" {
+		env = append(env, valueEnv("DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE", r.contentsProfile))
+	}
+	return env
 }
 
 func resolveDispatchBroker(args *DispatchArgs) (dispatchBroker, error) {

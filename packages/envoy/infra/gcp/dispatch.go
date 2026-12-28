@@ -157,6 +157,11 @@ type DispatchArgs struct {
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
 
+	GitHubReadBrokerProfile          string `pulumi:"githubReadBrokerProfile,optional"`
+	GitHubReadRepository             string `pulumi:"githubReadRepository,optional"`
+	GitHubReadBrokerService          string `pulumi:"githubReadBrokerService,optional"`
+	MergeWindowContentsBrokerProfile string `pulumi:"mergeWindowContentsBrokerProfile,optional"`
+
 	BrokerUrl            string  `pulumi:"brokerUrl,optional"`
 	BrokerProxyUrl       string  `pulumi:"brokerProxyUrl,optional"`
 	BrokerCaConfigMap    string  `pulumi:"brokerCaConfigMap,optional"`
@@ -269,6 +274,10 @@ type DispatchArgs struct {
 
 // Annotate supplies descriptions for the inline inputs; infer does not read field comments.
 func (a *DispatchArgs) Annotate(an infer.Annotator) {
+	an.Describe(&a.GitHubReadBrokerProfile, "Broker profile for repository-scoped GitHub reads. Set with githubReadRepository, githubReadBrokerService, agentSecretsUrl and agentSecretsAudience in a deployment without an App private key.")
+	an.Describe(&a.GitHubReadRepository, "The one GitHub repository (owner/name) the broker reader may read.")
+	an.Describe(&a.GitHubReadBrokerService, "Broker service already assigned to Dispatch's projected account for GitHub reads.")
+	an.Describe(&a.MergeWindowContentsBrokerProfile, "Separate broker profile restricted to Contents read for the named repository. Required when the broker-backed GitHub reader runs a merge window. The conflict worker uses this profile to fetch commits.")
 	an.Describe(&a.BrokerServiceAccount,
 		"Google service account already served by the broker as dispatch-writer. "+
 			"Set with brokerUrl, brokerProxyUrl and brokerCaConfigMap. "+
@@ -400,6 +409,10 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName},
 		{"agentSecretsUrl", args.AgentSecretsUrl},
 		{"agentSecretsAudience", args.AgentSecretsAudience},
+		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile},
+		{"githubReadRepository", args.GitHubReadRepository},
+		{"githubReadBrokerService", args.GitHubReadBrokerService},
+		{"mergeWindowContentsBrokerProfile", args.MergeWindowContentsBrokerProfile},
 		{"brokerUrl", args.BrokerUrl},
 		{"brokerProxyUrl", args.BrokerProxyUrl},
 		{"brokerCaConfigMap", args.BrokerCaConfigMap},
@@ -664,6 +677,7 @@ type dispatchSettings struct {
 	databaseVersion, databaseTier               string
 	databaseAvailabilityType                    string
 	agentSecretsURL, agentSecretsAudience       string
+	githubRead                                  dispatchGitHubRead
 	broker                                      dispatchBroker
 	natsAudience                                string
 	ownReplyInbox                               bool
@@ -972,6 +986,10 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"ownReplyInbox", args.OwnReplyInbox},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
+		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile != ""},
+		{"githubReadRepository", args.GitHubReadRepository != ""},
+		{"githubReadBrokerService", args.GitHubReadBrokerService != ""},
+		{"mergeWindowContentsBrokerProfile", args.MergeWindowContentsBrokerProfile != ""},
 		{"brokerUrl", args.BrokerUrl != ""},
 		{"brokerProxyUrl", args.BrokerProxyUrl != ""},
 		{"brokerCaConfigMap", args.BrokerCaConfigMap != ""},
@@ -1723,6 +1741,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if args.MergeBotRunnerGoogleServiceAccount != "" && !googleServiceAccountRule.MatchString(args.MergeBotRunnerGoogleServiceAccount) {
 		return dispatchSettings{}, core.InputErrorf("mergeBotRunnerGoogleServiceAccount", "mergeBotRunnerGoogleServiceAccount must be <account>@<project>.iam.gserviceaccount.com with valid Google IAM account and project ids")
 	}
+	githubRead, err := resolveDispatchGitHubRead(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchMergeWindowRepos(args.MergeWindowRepos, args.MergeWindowImage); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -1933,6 +1955,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.iap = args.IapAudience != nil
 	s.agentSecretsURL = agentSecretsURL
 	s.agentSecretsAudience = args.AgentSecretsAudience
+	s.githubRead = githubRead
 	s.broker = broker
 	s.natsAudience = args.NatsAudience
 	s.ownReplyInbox = args.OwnReplyInbox
