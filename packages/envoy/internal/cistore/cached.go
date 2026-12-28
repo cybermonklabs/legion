@@ -35,7 +35,7 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 	runs := currentRuns(st)
 	snapshot := st.snapshotOf(runs)
 	runs = observedRuns(st, runs)
-	gaps := membershipGaps(st, verdictApp)
+	gaps := membershipGaps(st, runs, verdictApp)
 	return cachedRecord{
 		CIHead:           st.head(),
 		Revision:         revision,

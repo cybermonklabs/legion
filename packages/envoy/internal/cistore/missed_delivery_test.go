@@ -386,6 +386,7 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 		r.job(h, 200, 2)
 		r.job(h, 201, 2)
 		r.record(completedSuite(h, "5001", 2, "2026-11-19T16:07:00Z"))
+		r.attemptEnds(h, "5001", 2, "2026-11-19T16:07:00Z")
 		if got := r.settle(h); got != 1 {
 			t.Fatalf("attempt 2's 2 runs placed: %d settlements, want 1", got)
 		}
@@ -397,6 +398,7 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 		r.record(secondA(h, "7001"))
 		r.job(h, 200, 2)
 		r.record(completedSuite(h, "7001", 2, "2026-11-19T16:07:00Z"))
+		r.attemptEnds(h, "7001", 2, "2026-11-19T16:07:00Z")
 		if got := r.settle(h); got != 0 {
 			t.Fatalf("attempt 2 holds 1 of its 2 runs: %d settlements, want none", got)
 		}
@@ -416,6 +418,7 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 			r.job(h, uint64(2000+i), 2)
 		}
 		r.record(completedSuite(h, suite, 9, "2026-11-19T16:06:00Z"))
+		r.attemptEnds(h, suite, 2, "2026-11-19T16:06:00Z")
 		if got := r.settle(h); got != 1 {
 			t.Fatalf("attempt 2's 9 runs placed: %d settlements, want 1", got)
 		}
@@ -425,6 +428,7 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 		r, h := newMissedRig(t), missedHead(9)
 		rerun(r, h, "9001")
 		r.record(secondA(h, "9001"), secondB(h, "9001"), completedSuite(h, "9001", 2, "2026-11-19T16:07:00Z"))
+		r.attemptEnds(h, "9001", 2, "2026-11-19T16:07:00Z")
 		if got := r.settle(h); got != 0 {
 			t.Fatalf("a re-run with no run placed in attempt 2: %d settlements, want none", got)
 		}
@@ -453,6 +457,7 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 		}
 		r.wantHeld(h, heldSuiteRunning)
 		r.answer(completedSuite(h, suite, 45, "2026-11-19T16:11:00Z"))
+		r.attemptEnds(h, suite, 2, "2026-11-19T16:11:00Z")
 		if got := r.settle(h); got != 1 {
 			t.Fatalf("the suite's repair answer completed attempt 2 with its 45 runs placed: %d settlements, want 1", got)
 		}
@@ -492,6 +497,7 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 		r.job(h, 200, 2)
 		r.job(h, 201, 2)
 		r.record(completedSuite(h, "11001", 2, "2026-11-19T16:07:00Z"))
+		r.attemptEnds(h, "11001", 2, "2026-11-19T16:07:00Z")
 		if got := r.settle(h); got != 1 {
 			t.Fatalf("each job's completed delivery came after the record: %d settlements, want 1", got)
 		}
@@ -510,6 +516,7 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 		r.record(secondA(h, "12001"), secondB(h, "12001"))
 		r.job(h, 200, 2)
 		r.record(completedSuite(h, "12001", 2, "2026-11-19T16:07:00Z"))
+		r.attemptEnds(h, "12001", 2, "2026-11-19T16:07:00Z")
 		if got := r.settle(h); got != 1 {
 			t.Fatalf("run 201 placed by the pending note its record took in: %d settlements, want 1", got)
 		}
@@ -529,6 +536,7 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 		)
 		r.job(h, 200, 2)
 		r.job(h, 201, 2)
+		r.attemptEnds(h, suite, 2, max(secondEnded, "2026-11-19T16:00:00Z"))
 	}
 
 	t.Run("m a completion at attempt 2's start second", func(t *testing.T) {

@@ -36,7 +36,7 @@ func recordRunsCheck(name string, id uint64, status, conclusion, observedAt stri
 		SHA:        recordRunsSHA,
 		CheckName:  name,
 		CheckRunID: id,
-		URL:        fmt.Sprintf("https://github.com/example-org/example-repo/runs/%d", id),
+		URL:        fmt.Sprintf("https://github.com/example-org/example-repo/actions/runs/1/job/%d", id),
 		Status:     status,
 		Conclusion: conclusion,
 		ObservedAt: observedAt,

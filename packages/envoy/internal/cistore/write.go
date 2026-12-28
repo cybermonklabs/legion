@@ -171,7 +171,7 @@ type recordEvidence struct {
 func (s *Store) evidenceOf(st State) recordEvidence {
 	view := projectRuns(st)
 	snapshot := st.snapshotOf(view.runs)
-	evidence := recordEvidence{hash: hex.EncodeToString(snapshot[:]), proven: len(membershipGaps(st, s.verdictApp)) == 0, held: map[checkRunID]bool{}, window: s.mergeWindowResult(view.runs)}
+	evidence := recordEvidence{hash: hex.EncodeToString(snapshot[:]), proven: len(membershipGaps(st, observedRuns(st, view.runs), s.verdictApp)) == 0, held: map[checkRunID]bool{}, window: s.mergeWindowResult(view.runs)}
 	for run := range st.eachRun() {
 		evidence.held[run.CheckRunID] = true
 	}

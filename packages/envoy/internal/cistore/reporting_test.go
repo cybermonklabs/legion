@@ -117,9 +117,10 @@ func TestCurrentRunsUseWholeNewestAttemptMembership(t *testing.T) {
 				st.Checks[old.Name] = old
 			}
 			facts := st.SuiteFacts["501"]
-			facts.Attempts = tc.attempts
-			st.SuiteFacts["501"] = facts
 			suite := st.Suites["501"]
+			facts.Attempts = tc.attempts
+			facts.Attempts[len(facts.Attempts)-1].EndedAt = suite.ObservedAt
+			st.SuiteFacts["501"] = facts
 			suite.LatestRuns = tc.count
 			st.Suites["501"] = suite
 			current, unresolved := reportingIDs(t, st)
@@ -467,6 +468,7 @@ func TestDistinctRunLifecyclePublishesHiddenChangesAndRespectsBounds(t *testing.
 		failed := actionsRun(h, "test", 103, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z")
 		failed.Conclusion = "failure"
 		r.record(failed, completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+		r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
 		if got := r.settle(h); got != 2 {
 			t.Fatalf("failed rerun 700 published %d settlements, want 2", got)
 		}
@@ -491,6 +493,7 @@ func TestDistinctRunLifecyclePublishesHiddenChangesAndRespectsBounds(t *testing.
 		r.record(actionsRun(h, "test", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"))
 		r.job(h, 201, 2)
 		r.record(completedSuite(h, "501", 2, "2026-11-19T16:06:00Z"))
+		r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
 		if got := r.settle(h); got != 1 {
 			t.Fatalf("partial attempt 2 published %d settlements, want still 1", got)
 		}
@@ -513,6 +516,7 @@ func TestDistinctRunLifecyclePublishesHiddenChangesAndRespectsBounds(t *testing.
 		r.record(actionsRun(h, "test", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"))
 		r.job(h, 201, 2)
 		r.record(completedSuite(h, "501", 0, "2026-11-19T16:06:00Z"))
+		r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
 		if got := r.settle(h); got != 0 {
 			t.Fatalf("newest attempt with unknown membership published %d settlements, want none", got)
 		}
@@ -709,6 +713,7 @@ func TestSupersededExecutionNewsDoesNotRearm(t *testing.T) {
 	r.record(current)
 	r.job(h, 201, 2)
 	r.record(completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+	r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
 	if got := r.settle(h); got != 1 {
 		t.Fatalf("newest attempt published %d settlements, want 1", got)
 	}
@@ -808,6 +813,7 @@ func TestASupersededPrimaryRefreshesItsNameLevelResultOnce(t *testing.T) {
 	r.record(current)
 	r.job(h, 201, 2)
 	r.record(completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+	r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
 	if got := r.settle(h); got != 1 || r.settled().CheckRunDetails[0].ID != 201 {
 		t.Fatalf("newest attempt published %d settlements with %+v", got, r.settled().CheckRunDetails)
 	}
@@ -873,8 +879,18 @@ func TestASupersededRunsChangeIsVerifiedAgainAfterAnUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed := getState(t, store, h.owner, h.repo, h.number, h.sha)
-	if changed.Checks["test"].Conclusion != "failure" || changed.Hash() != st.Hash() || changed.VerifiedSettlementStands() {
-		t.Fatalf("the changed name-level result kept the earlier verification: %+v", changed)
+	if changed.Checks["test"].Conclusion != "failure" || changed.VerifiedSettlementStands() || publishable(changed, "") {
+		t.Fatalf("the changed name-level result kept the earlier verification, or settles while no end of the rerun is on record: %+v", changed)
+	}
+	head := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+	newest := contracts.SuiteEventObservation{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, SuiteID: "501", Event: "pull_request",
+		Attempt: newestAttempt(changed, "501"), RunEndedAt: st.Suites["501"].ObservedAt}
+	if _, err := (&Writer{store: store}).RecordWorkflowRuns(t.Context(), head, []contracts.SuiteEventObservation{newest}, nil); err != nil {
+		t.Fatal(err)
+	}
+	changed = getState(t, store, h.owner, h.repo, h.number, h.sha)
+	if !slices.Contains(SummaryOf(changed).SupersededRunIDs, 301) || changed.VerifiedSettlementStands() {
+		t.Fatalf("once a read brought the rerun's end run 301 is not replaced, or the earlier verification stands: %+v", changed)
 	}
 	fake.Advance(2 * heldDebounce)
 	claimed, ok, err := store.ClaimSettlement(h.key(), changed.Hash(), changed.Generation, fake.Now().UnixMilli(), heldDebounce)
@@ -894,6 +910,7 @@ func TestAnUnplacedRunOfANewerRerunIsNeverReplaced(t *testing.T) {
 		r.record(actionsRun(h, "test", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"))
 		r.job(h, 201, 2)
 		r.record(completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+		r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
 		if got := r.settle(h); got != 1 || len(r.settled().CheckRunDetails) != 1 || r.settled().CheckRunDetails[0].ID != 201 {
 			t.Fatalf("whole attempt 2 published %d settlements with %+v, want run 201 alone", got, r.settled().CheckRunDetails)
 		}
@@ -927,6 +944,7 @@ func TestAnUnplacedRunOfANewerRerunIsNeverReplaced(t *testing.T) {
 		}
 		recordWorkflowDelivery(t, r, h, "501", "ci", 701, 3)
 		r.job(h, 301, 3)
+		r.attemptEnds(h, "501", 3, "2026-11-19T16:30:00Z")
 		if got := r.settle(h); got != 3 {
 			t.Fatalf("placing the failed rerun published %d settlements, want 3", got)
 		}
@@ -935,92 +953,6 @@ func TestAnUnplacedRunOfANewerRerunIsNeverReplaced(t *testing.T) {
 			t.Fatalf("the placed rerun is not the one current failure: %+v %+v", got.CheckRunDetails, got.RunCounts)
 		}
 	})
-}
-
-func TestAFailureThatARerunMayHaveKeptIsNeverReplaced(t *testing.T) {
-	t.Parallel()
-	const suite, copied = "501", 202
-	run := func(h head, name string, id uint64, conclusion, started, completed string) contracts.CIObservation {
-		observed := actionsRun(h, name, id, suite, "2026-11-19T15:"+started+"Z", "2026-11-19T15:"+completed+"Z")
-		observed.Conclusion = conclusion
-		return observed
-	}
-	for i, tc := range []struct {
-		name, began string
-		late        bool
-		first       []uint64
-		again       uint64
-		held        int
-		earlier     bool
-		missing     bool
-	}{
-		{"the first run is known", "2026-11-19T15:05:30Z", false, []uint64{101}, 0, 1, false, false},
-		{"the first run is unknown", "2026-11-19T15:05:30Z", false, nil, 0, 1, false, false},
-		{"the first attempt's end arrives late", "2026-11-19T15:06:00Z", true, []uint64{101}, 0, 1, false, false},
-		{"another job of the name has its place", "2026-11-19T15:05:30Z", false, []uint64{101, 102}, 201, 2, false, false},
-		{"the first run is of an earlier rerun", "2026-11-19T15:05:30Z", false, []uint64{101}, 0, 1, true, false},
-		{"the first run is of an earlier rerun, and no copy is on record", "2026-11-19T15:05:30Z", false, []uint64{101}, 0, 1, true, true},
-		{"two jobs of the name failed in an earlier rerun, one ran again, and no copy is on record", "2026-11-19T15:05:30Z", false, []uint64{101, 102}, 201, 2, true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r, h := newMissedRig(t), missedHead(940+i)
-			ends := func() { r.record(completedSuite(h, suite, tc.held, "2026-11-19T15:06:00Z")) }
-			r.attempt(h, suite, 1, "2026-11-19T15:00:00Z")
-			for _, id := range tc.first {
-				r.record(run(h, "test", id, "failure", "01:00", "02:00"))
-			}
-			if !tc.late {
-				ends()
-			}
-			newest := 2
-			if tc.earlier {
-				newest = 3
-				r.attempt(h, suite, 2, "2026-11-19T15:00:30Z")
-				for _, id := range tc.first {
-					r.job(h, id, 2)
-				}
-			}
-			r.attempt(h, suite, newest, tc.began)
-			kept := []uint64{copied}
-			if tc.earlier {
-				kept = append(kept, tc.first...)
-			}
-			if tc.missing {
-				kept = tc.first
-			} else {
-				r.record(run(h, "test", copied, "failure", "01:00", "02:00"))
-			}
-			if tc.again != 0 {
-				r.job(h, tc.again, newest)
-				r.record(run(h, "test", tc.again, "success", "05:40", "06:00"))
-			}
-			r.job(h, 301, newest)
-			if tc.late {
-				ends()
-			}
-			r.record(run(h, "lint", 301, "success", "06:00", "06:00"))
-			if got := r.settle(h); got != 1 {
-				t.Fatalf("the rerun published %d settlements, want 1", got)
-			}
-			sum := r.settled()
-			for _, id := range kept {
-				if got := listedRuns(sum)[id]; got.Conclusion != "failure" || got.Disposition != dispositionUnresolved || slices.Contains(sum.SupersededRunIDs, id) || !saysIncomplete(sum) {
-					t.Fatalf("a failure that the rerun may have kept is %+v beside %v replaced under %q, want it unresolved and the result incomplete", got, sum.SupersededRunIDs, r.pub.last().PayloadSummary)
-				}
-			}
-			r.job(h, copied, newest)
-			if tc.missing {
-				r.record(run(h, "test", copied, "failure", "01:00", "02:00"))
-			}
-			if got := r.settle(h); got != 2 {
-				t.Fatalf("the copy's place published %d settlements, want 2", got)
-			}
-			sum = r.settled()
-			if got := listedRuns(sum)[copied]; got.Disposition != dispositionCurrent || sum.RunCounts.Failed != 1 || sum.RunCounts.Unresolved != 0 || len(sum.SupersededRunIDs) != len(tc.first) {
-				t.Fatalf("the placed copy is %+v with %+v and %v replaced, want the one current failure in place of runs %v", got, sum.RunCounts, sum.SupersededRunIDs, tc.first)
-			}
-		})
-	}
 }
 
 func TestARecordedRerunWhoseAttemptsAreKnownReadsAsPassed(t *testing.T) {
@@ -1032,6 +964,7 @@ func TestARecordedRerunWhoseAttemptsAreKnownReadsAsPassed(t *testing.T) {
 			Conclusion  string `json:"conclusion"`
 			StartedAt   string `json:"started_at"`
 			CompletedAt string `json:"completed_at"`
+			HTMLURL     string `json:"html_url"`
 		} `json:"check_runs"`
 	}
 	for i, file := range []string{"suite-full-rerun-136214116973", "suite-partial-rerun-136193127280"} {
@@ -1061,7 +994,7 @@ func TestARecordedRerunWhoseAttemptsAreKnownReadsAsPassed(t *testing.T) {
 			}
 			const suite = "501"
 			r, h := newMissedRig(t), missedHead(950+i)
-			ended, first := "", 0
+			ended, first, jobs := "", 0, 0
 			for _, run := range recorded.All.CheckRuns {
 				if !rerun[run.ID] {
 					first++
@@ -1077,12 +1010,15 @@ func TestARecordedRerunWhoseAttemptsAreKnownReadsAsPassed(t *testing.T) {
 			for _, run := range recorded.All.CheckRuns {
 				observed := actionsRun(h, run.Name, run.ID, suite, run.StartedAt, run.CompletedAt)
 				observed.Conclusion = run.Conclusion
+				observed.URL = strings.Replace(run.HTMLURL, "https://example.invalid/", "https://github.com/", 1)
 				r.record(observed)
-				if rerun[run.ID] {
+				if rerun[run.ID] && !contracts.GithubPostedRunURL(observed.URL) {
+					jobs++
 					r.job(h, run.ID, 2)
 				}
 			}
-			r.record(completedSuite(h, suite, len(rerun), recorded.Suite.UpdatedAt))
+			r.record(completedSuite(h, suite, jobs, recorded.Suite.UpdatedAt))
+			r.attemptEnds(h, suite, 2, recorded.Suite.UpdatedAt)
 			if got := r.settle(h); got != 1 {
 				t.Fatalf("the rerun published %d settlements, want 1", got)
 			}
@@ -1152,6 +1088,7 @@ func TestASupersededConcludedRunRefreshesItsNameLevelResultOnce(t *testing.T) {
 	r.record(current)
 	r.job(h, 201, 2)
 	r.record(completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+	r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
 	if got := r.settle(h); got != 1 {
 		t.Fatalf("current skipped attempt published %d settlements, want 1", got)
 	}
@@ -1184,6 +1121,7 @@ func TestASupersededAppRowRefreshesItsNameLevelResultOnce(t *testing.T) {
 	r.record(current)
 	r.job(h, 201, 2)
 	r.record(completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+	r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
 	if got := r.settle(h); got != 1 {
 		t.Fatalf("current Actions and other-App runs published %d settlements, want 1", got)
 	}
@@ -1686,6 +1624,9 @@ func TestASuiteOfNoRunsHoldsNoOtherResult(t *testing.T) {
 				r.attempt(h, "502", n+1, fmt.Sprintf("2026-11-19T15:%d:00Z", 30+n))
 			}
 			r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), completedSuite(h, "501", 1, "2026-11-19T15:37:00Z"), empty)
+			if tc.attempts > 1 {
+				r.attemptEnds(h, "502", tc.attempts, empty.ObservedAt)
+			}
 			if got := r.settle(h); (got == 1) != counted {
 				t.Fatalf("beside a finished suite whose zero runs GitHub counted: %t, the head published %d settlements", counted, got)
 			}
@@ -1763,6 +1704,7 @@ func TestALateRunThatWasReplacedIsNamedInOneMoreSettlement(t *testing.T) {
 	r.record(actionsRun(h, "test", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"))
 	r.job(h, 201, 2)
 	r.record(completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+	r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
 	if got, sum := r.settle(h), r.settled(); got != 1 || sum.SupersededRunIDs != nil {
 		t.Fatalf("the newest attempt published %d settlements superseding %v, want one that names no run", got, sum.SupersededRunIDs)
 	}
@@ -2644,6 +2586,7 @@ func TestAReplacedRunWithNoEndIsNoPassInTheNameLevelFields(t *testing.T) {
 		r.attempt(h, "501", 2, "2026-11-19T16:00:00Z")
 		r.job(h, 201, 2)
 		r.record(actionsRun(h, "lint", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"), completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+		r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
 	}
 	belowBoth := func(conclusion, status string) func(*missedRig, head) {
 		return func(r *missedRig, h head) {
@@ -2668,6 +2611,7 @@ func TestAReplacedRunWithNoEndIsNoPassInTheNameLevelFields(t *testing.T) {
 			}
 			r.job(h, 201, 2)
 			r.record(actionsRun(h, "lint", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"), completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+			r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
 		}
 	}
 	for _, tc := range []struct {
@@ -2682,6 +2626,7 @@ func TestAReplacedRunWithNoEndIsNoPassInTheNameLevelFields(t *testing.T) {
 			r.attempt(h, "501", 2, "2026-11-19T16:00:00Z")
 			r.job(h, 201, 2)
 			r.record(actionsRun(h, "lint", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"), completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+			r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
 		}, []CheckRunRef{{Name: "lint", ID: 201, Conclusion: "success", AppID: 15368}, {Name: "test", ID: 101, AppID: 15368}},
 			nameGroups{passed: []string{"lint"}, skipped: []string{"test"}}},
 		{"below it a current failure of another workflow", belowFailure, []CheckRunRef{{Name: "lint", ID: 201, Conclusion: "success", AppID: 15368}, {Name: "test", ID: 110, AppID: 15368}},
@@ -2737,6 +2682,7 @@ func TestAnUnresolvedPassBelowAnUnfinishedRunIsNoPassInTheNameLevelFields(t *tes
 	r.attempt(h, "501", 2, "2026-11-19T16:00:00Z")
 	r.job(h, 201, 2)
 	r.record(actionsRun(h, "lint", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"), completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+	r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
 	r.put(h, func(st *State) { st.RunsWhole = false })
 	if got := r.settle(h); got != 1 {
 		t.Fatalf("the commit published %d settlements, want 1", got)

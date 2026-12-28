@@ -519,7 +519,7 @@ func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string)
 	if everyCheckFinished {
 		level = slog.LevelWarn
 	}
-	gaps := membershipGaps(st, verdictApp)
+	gaps := membershipGaps(st, runs, verdictApp)
 	held := make([]string, len(gaps))
 	for i, gap := range gaps {
 		held[i] = gap.suite + " " + string(gap.reason)
@@ -743,15 +743,14 @@ func settledPayloadSummary(sum Summary) string {
 			}
 		}
 		if counts.Unresolved > 0 {
-			summary += fmt.Sprintf("incomplete, %d unresolved", counts.Unresolved)
-			if names := failing[dispositionUnresolved]; len(names) > 0 {
-				summary += " (observed failing: " + strings.Join(names, ", ") + ")"
-			}
-			summary += "; "
+			summary += fmt.Sprintf("incomplete, %d unresolved; ", counts.Unresolved)
 		}
 		summary += fmt.Sprintf("%d passed, %d failed, %d cancelled, %d skipped", counts.Passed, counts.Failed, counts.Cancelled, counts.Skipped)
 		if names := failing[dispositionCurrent]; len(names) > 0 {
 			summary += "; failing: " + strings.Join(names, ", ")
+		}
+		if names := failing[dispositionUnresolved]; len(names) > 0 {
+			summary += "; observed failing: " + strings.Join(names, ", ")
 		}
 	}
 	if len(sum.Statuses) > 0 {

@@ -16,9 +16,13 @@ const (
 	heldSuiteShort   heldReason = "suite short of its runs"
 	heldSuiteRunning heldReason = "suite's newest attempt running"
 	heldSuiteUnknown heldReason = "suite's run count unknown"
+	heldSuiteEnd     heldReason = "end of suite's attempt unknown"
 )
 
-const countedNoRuns = -1
+const (
+	countedNoRuns    = -1
+	completionMargin = 2 * time.Second
+)
 
 type suiteGap struct {
 	suite  string
@@ -30,9 +34,10 @@ type suiteGap struct {
 // and the record holds every check of its commit, which an overflowed one does not. It is exported
 // for a reader of the bucket in another package, and reads one run of each name and no verdict App.
 // The listener's own rule differs both ways: it also holds a head for a run of a repeated name, for
-// a finished suite whose run count GitHub never gave, or gave as zero beside a recorded run, and for
-// a workflow that has started and has neither a run nor an end on record, and where its verdict App
-// is GitHub Actions (WithVerdictApp) it settles some records this calls not ready.
+// a finished suite whose run count GitHub never gave or whose completion is not known to be its
+// newest attempt's (completionOf), and, while no run or status of the commit failed and no run was
+// cancelled, for a workflow that has started and has neither a run nor an end on record; and where its verdict App is
+// GitHub Actions (WithVerdictApp) it settles some records this calls not ready.
 func SettlementReady(st State) bool {
 	return namesReady(st) && suitesWhole(st)
 }
@@ -61,7 +66,7 @@ func suitesWhole(st State) bool {
 	return len(suiteGaps(st)) == 0
 }
 
-func membershipGaps(st State, verdictApp string) []suiteGap {
+func membershipGaps(st State, current []projectedRun, verdictApp string) []suiteGap {
 	runs := suiteRuns(st, verdictApp)
 	gaps := gapsOf(st, runs)
 	short := map[string]bool{}
@@ -72,11 +77,13 @@ func membershipGaps(st State, verdictApp string) []suiteGap {
 		if short[id] || suite.Status != "completed" || !contracts.GithubSuiteCanHold(suite.AppID) || verdictApp != "" && suite.AppID == verdictApp {
 			continue
 		}
-		if suite.LatestRuns == 0 || suite.LatestRuns == countedNoRuns && heldInAttempt(st, id, newestAttemptOf(st, id, runs[id]), runs[id]) > 0 {
+		if suite.LatestRuns == 0 {
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteUnknown})
+		} else if completionOf(st, suite, runs[id]) == completionUnknown {
+			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteEnd})
 		}
 	}
-	if verdictApp != contracts.GithubActionsAppID {
+	if verdictApp != contracts.GithubActionsAppID && !knownFailure(st, current) {
 		for id, facts := range st.SuiteFacts {
 			if _, held := st.Suites[id]; !held && len(runs[id]) == 0 && len(facts.Attempts) > 0 {
 				gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteMissing})
@@ -87,8 +94,61 @@ func membershipGaps(st State, verdictApp string) []suiteGap {
 	return gaps
 }
 
+func knownFailure(st State, runs []projectedRun) bool {
+	for _, status := range st.Statuses {
+		if statusFailed(status.State) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(runs, func(run projectedRun) bool {
+		return failedCheck(run.Check) && !hiddenMergeRun(st, run.Check)
+	})
+}
+
 func publishable(st State, verdictApp string) bool {
-	return readyWithRuns(st, observedRuns(st, currentRuns(st))) && len(membershipGaps(st, verdictApp)) == 0
+	runs := observedRuns(st, currentRuns(st))
+	return readyWithRuns(st, runs) && len(membershipGaps(st, runs, verdictApp)) == 0
+}
+
+type completion int
+
+const (
+	completionOwn completion = iota
+	completionUnknown
+	completionLater
+)
+
+func countedEmpty(st State, suite Suite, runs []Check) bool {
+	if suite.AppID != contracts.GithubActionsAppID || suite.LatestRuns != countedNoRuns {
+		return false
+	}
+	jobs := slices.DeleteFunc(slices.Clone(runs), postedRun)
+	return heldInAttempt(st, suite.ID, newestAttemptOf(st, suite.ID, jobs), jobs) > 0
+}
+
+func completionOf(st State, suite Suite, runs []Check) completion {
+	n, empty := newestAttemptOf(st, suite.ID, runs), countedEmpty(st, suite, runs)
+	if n == 1 && !empty {
+		return completionOwn
+	}
+	facts := st.SuiteFacts[suite.ID]
+	completed, read := readTime(suite.ObservedAt)
+	ended, known := readTime(attemptOf(facts, n).EndedAt)
+	if !read || !known {
+		return completionUnknown
+	}
+	for _, attempt := range facts.Attempts {
+		if at, earlier := readTime(attempt.EndedAt); attempt.Number < n && earlier && at.Equal(completed) {
+			return completionUnknown
+		}
+	}
+	if _, told := readTime(attemptOf(facts, n-1).EndedAt); completed.Before(ended) && (n > 1 && !told || completed.Before(ended.Add(-completionMargin))) {
+		return completionUnknown
+	}
+	if empty && completed.After(ended) {
+		return completionLater
+	}
+	return completionOwn
 }
 
 func suiteGaps(st State) []suiteGap {
@@ -133,6 +193,9 @@ func suiteRuns(st State, verdictApp string) map[string][]Check {
 }
 
 func placedAttempt(st State, run Check) int {
+	if postedRun(run) {
+		return 0
+	}
 	return cmp.Or(run.RunAttempt, st.JobAttempts[run.CheckRunID])
 }
 
@@ -191,6 +254,10 @@ func newestAttemptOf(st State, suiteID string, runs []Check) int {
 	return n
 }
 
+func postedRun(run Check) bool {
+	return run.AppID == contracts.GithubActionsAppID && contracts.GithubPostedRunURL(run.URL)
+}
+
 func heldInAttempt(st State, suiteID string, n int, runs []Check) int {
 	counted := map[checkRunID]bool{}
 	for _, run := range runs {
@@ -208,7 +275,7 @@ func heldInAttempt(st State, suiteID string, n int, runs []Check) int {
 
 func completionCurrent(st State, suite Suite, n int, runs []Check) bool {
 	completed, completedRead := readTime(suite.ObservedAt)
-	start, startRead := attemptStart(st.SuiteFacts[suite.ID], n)
+	start, startRead := readTime(attemptOf(st.SuiteFacts[suite.ID], n).StartedAt)
 	if completedRead && startRead {
 		if completed.Before(start) {
 			return false
@@ -233,13 +300,12 @@ func completionCurrent(st State, suite Suite, n int, runs []Check) bool {
 	return true
 }
 
-func attemptStart(facts SuiteFacts, n int) (time.Time, bool) {
-	for _, attempt := range facts.Attempts {
-		if attempt.Number == n {
-			return readTime(attempt.StartedAt)
-		}
+func attemptOf(facts SuiteFacts, n int) Attempt {
+	i := slices.IndexFunc(facts.Attempts, func(attempt Attempt) bool { return attempt.Number == n })
+	if i < 0 {
+		return Attempt{}
 	}
-	return time.Time{}, false
+	return facts.Attempts[i]
 }
 
 func readTime(at string) (time.Time, bool) {

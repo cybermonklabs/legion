@@ -549,6 +549,7 @@ type SuiteEventObservation struct {
 	RunID                    string
 	Attempt                  int
 	RunStartedAt             string
+	RunEndedAt               string
 }
 
 // GithubSuiteEventObservations maps a workflow_run webhook body to one observation for each pull
@@ -568,6 +569,7 @@ func GithubSuiteEventObservations(event string, body map[string]any) []SuiteEven
 		Name:         truncateWithEllipsis(cmp.Or(stringValue(mapValue(body["workflow"])["name"]), stringValue(run["name"])), maxEnvelopeTextRunes),
 		RunID:        nestedNumberString(run, "id"),
 		RunStartedAt: truncateWithEllipsis(stringValue(run["run_started_at"]), maxEnvelopeTextRunes),
+		RunEndedAt:   GithubWorkflowRunEnd(stringValue(run["status"]), stringValue(run["updated_at"])),
 	}
 	if observation.SHA == "" || observation.SuiteID == "" || observation.Event == "" {
 		return nil

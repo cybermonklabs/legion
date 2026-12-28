@@ -15,6 +15,7 @@ import (
 type projectedRun struct {
 	Check
 	unresolved bool
+	over       bool
 }
 
 type runView struct {
@@ -42,8 +43,11 @@ type actionsSuite struct {
 	path, event string
 	attempt     int
 	began       time.Time
+	completed   time.Time
 	known       bool
 	whole       bool
+	empty       bool
+	doubted     bool
 }
 
 func (s actionsSuite) sourced() bool {
@@ -58,23 +62,9 @@ func (s actionsSuite) follows(st State, run Check) bool {
 	return read && at.Before(s.began)
 }
 
-func mayBeFailedCopy(st State, suite actionsSuite, all []Check, run Check) bool {
-	if classify(run) != catFailed {
-		return false
-	}
-	own, beside, placed := placedAttempt(st, run), 0, 0
-	for _, other := range all {
-		if other.SuiteID != run.SuiteID || other.Name != run.Name {
-			continue
-		}
-		switch placedAttempt(st, other) {
-		case own:
-			beside++
-		case suite.attempt:
-			placed++
-		}
-	}
-	return beside > placed
+func (s actionsSuite) outlived(run Check) bool {
+	at, read := readTime(run.StartedAt)
+	return s.empty && unfinished(run) && read && !at.After(s.completed)
 }
 
 func currentRuns(st State) []projectedRun {
@@ -95,7 +85,7 @@ func observedRuns(st State, current []projectedRun) []projectedRun {
 func projectedOf(st State, all []Check) runView {
 	suites := reportingSuites(st, all)
 	selected := make([]projectedRun, 0, len(all))
-	newest := map[[2]string]int{}
+	newest := map[[3]string]int{}
 	renamed := renamedRuns(st)
 	var superseded []checkRunID
 	for _, run := range all {
@@ -104,8 +94,11 @@ func projectedOf(st State, all []Check) runView {
 			selected = append(selected, projectedRun{Check: run, unresolved: conflicting})
 			continue
 		}
-		if run.AppID != contracts.GithubActionsAppID {
-			key := [2]string{run.Name, run.AppID}
+		if posted := postedRun(run); posted || run.AppID != contracts.GithubActionsAppID {
+			key := [3]string{run.Name, run.AppID}
+			if posted {
+				key[2] = run.SuiteID
+			}
 			if i, held := newest[key]; held {
 				superseded = append(superseded, selected[i].CheckRunID)
 				selected[i].Check = run
@@ -117,11 +110,12 @@ func projectedOf(st State, all []Check) runView {
 		}
 		suite := suites[run.SuiteID]
 		outside := suite.attempt > 1 && placedAttempt(st, run) != suite.attempt
-		if outside && suite.whole && suite.follows(st, run) && !mayBeFailedCopy(st, suite, all, run) {
+		if outside && suite.whole && suite.follows(st, run) {
 			superseded = append(superseded, run.CheckRunID)
 			continue
 		}
-		selected = append(selected, projectedRun{Check: run, unresolved: outside})
+		over := suite.outlived(run)
+		selected = append(selected, projectedRun{Check: run, unresolved: outside || suite.doubted || over, over: over})
 	}
 	sortRuns(selected)
 	kept := selected[:0]
@@ -343,12 +337,17 @@ func reportingSuites(st State, all []Check) map[string]actionsSuite {
 		known := n > 1 || len(facts.Attempts) > 0 ||
 			slices.ContainsFunc(members, func(run Check) bool { return placedAttempt(st, run) > 0 })
 		suite, held := st.Suites[id]
-		began, _ := attemptStart(facts, n)
+		began, _ := readTime(attemptOf(facts, n).StartedAt)
+		completed, _ := readTime(suite.ObservedAt)
+		state, empty := completionUnknown, false
+		if held && suite.Status == "completed" {
+			state, empty = completionOf(st, suite, members), countedEmpty(st, suite, members)
+		}
 		suites[id] = actionsSuite{
-			path: facts.Path, event: facts.Event, attempt: n, began: began, known: known,
-			whole: known && held && suite.Status == "completed" && !suiteHolds(suite) && suite.LatestRuns > 0 &&
-				(n == 1 || completionCurrent(st, suite, n, members)) &&
-				heldInAttempt(st, id, n, members) >= suite.LatestRuns,
+			path: facts.Path, event: facts.Event, attempt: n, began: began, completed: completed, known: known,
+			whole:   known && state == completionOwn && !suiteHolds(suite) && suite.LatestRuns > 0 && heldInAttempt(st, id, n, members) >= suite.LatestRuns,
+			empty:   empty && state != completionUnknown,
+			doubted: state == completionLater,
 		}
 	}
 	return suites
@@ -360,7 +359,7 @@ func currentOfName(suites map[string]actionsSuite, runs []projectedRun) (current
 	}
 	groups := map[string][]int{}
 	for i, run := range runs {
-		if run.AppID == contracts.GithubActionsAppID {
+		if run.AppID == contracts.GithubActionsAppID && !postedRun(run.Check) {
 			groups[run.SuiteID] = append(groups[run.SuiteID], i)
 		}
 	}
@@ -436,10 +435,12 @@ func startOf(run Check) (time.Time, bool) {
 }
 
 func waitsOnRun(runs []projectedRun) bool {
-	return slices.ContainsFunc(runs, func(run projectedRun) bool {
-		category := classify(run.Check)
-		return category == catRunning || category == catQueued
-	})
+	return slices.ContainsFunc(runs, func(run projectedRun) bool { return !run.over && unfinished(run.Check) })
+}
+
+func unfinished(run Check) bool {
+	category := classify(run)
+	return category == catRunning || category == catQueued
 }
 
 func hasCheckRunID(runs []projectedRun) bool {
