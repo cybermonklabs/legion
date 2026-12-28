@@ -25,11 +25,6 @@ const IssueHandoverFactsFillBatch = 50
 
 const issueHandoverFactsFillRetry = 10 * time.Millisecond
 
-// lockIssueHandoverFactsFillBatch locks the next batch of issues after the cursor, in key order,
-// as a write of each takes it (FOR NO KEY UPDATE, the lock events/broker.go's lockEventOwner and
-// the append's own update of last_seq take). It waits for each write already holding one, so the
-// statement after it, under a new snapshot, reads every event committed on these issues, and no
-// event is appended on them until the batch commits.
 const lockIssueHandoverFactsFillBatch = `
 	select key from issues
 	 where $1::text is null or key > $1
@@ -37,24 +32,6 @@ const lockIssueHandoverFactsFillBatch = `
 	 limit $2
 	   for no key update`
 
-// fillIssueHandoverFactsBatch fills the facts of the locked issues from their issue.created,
-// issue.updated and issue.closed events, the events whose payload holds the issue as a write left
-// it, the rule 20261228105740_issues_handover_facts's trigger keeps for later events.
-//
-// A fact is filled only where the history is whole: the issue's first such event is its
-// issue.created at seq 1, every such event's payload holds a readable status (for status_seq) or
-// labels (for the label facts), and the newest one agrees with the row, the status as the row
-// holds it, the legion label on the row. Any other history leaves the fact as it is: status_seq
-// null, and the label facts `unknown`, which no reader takes for a person. status_seq is the
-// newest event whose status differs from the event before it, or the issue.created;
-// legion_label_seq the newest event whose labels carry legion where the event before it carried
-// none, or the issue.created carrying it; legion_label_by that event's actor kind.
-//
-// A fact the trigger already wrote, after the migration and before this batch, is never replaced:
-// status_seq where it is set, and the label facts wherever they are not the migration's
-// `unknown` (legion_label_by `unknown`, legion_label_seq null), the trigger having cleared or set
-// them since. The batch's locks keep every write of these issues out until it commits, so the
-// facts it reads are the ones it replaces.
 const fillIssueHandoverFactsBatch = `
 	with states as (
 		select e.issue_key, e.seq, e.type, e.actor ->> 'kind' as kind, e.payload ->> 'status' as status,

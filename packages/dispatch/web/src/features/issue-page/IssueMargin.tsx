@@ -88,8 +88,6 @@ import { usePriorityHandOffs } from "./usePriorityHandOffs";
 
 export const PARENT_ERROR_ID = "issue-parent-error";
 
-/** The `legion_label_by` an issue read serves where the issue carries the `legion` label and
- *  Dispatch does not know which event added it (null means the issue carries no such label). */
 export const LEGION_LABEL_BY_UNKNOWN = "unknown";
 
 function legionLabelLine(

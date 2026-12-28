@@ -59,9 +59,6 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 		fact := intake.ListedIssue(summary)
 		if records[fact.Key] == nil && fact.LabelledTriageRoot() {
-			// Admission's listing door decides a person's handover of an unrecorded labelled root in
-			// triage: it queues the person's todo, or logs why not. It admits nothing, since the root
-			// is not todo: no record, no slot and no role start come from it.
 			candidates = append(candidates, fact)
 			continue
 		}

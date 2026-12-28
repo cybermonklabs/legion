@@ -333,14 +333,8 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
-  /** What the Details Labels row says under the labels of an issue whose read serves
-   *  `legion_label_by` as `unknown`: the issue carries the `legion` label and Dispatch does not
-   *  know which event added it, so Legion does not take the label for a person's handover. */
   legion_label_unknown:
     "Legion label set; Dispatch does not know who set it, so it is not handed over. Set the label again to hand it over.",
-  /** What the Details Labels row says under the labels of an issue in triage whose read serves a
-   *  person's `legion` label with `status_seq` null: Dispatch does not know when the status last
-   *  changed, so Legion does not take the label for a person's handover. */
   legion_status_move_unknown:
     "Legion label set; Dispatch does not know when the status last changed, so it is not handed over. To hand it over, move the issue out of triage and back, then set the label again.",
   /** What the Plan view says over its chart of the issue's steps read refused before it first

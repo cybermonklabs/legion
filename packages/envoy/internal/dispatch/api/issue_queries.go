@@ -572,11 +572,6 @@ func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) 
 	       ` + issueHandoverColumns
 }
 
-// issueHandoverColumns is the columns of model.IssueHandoverFacts, which every issue read and
-// every row of an issue listing carries, in the order of the struct's fields: the issue's row of
-// issue_handover_facts (20261228105740_issues_handover_facts), each a primary-key probe, null where
-// the issue has none. legion_label_by `unknown`, a label whose addition Dispatch does not know, is
-// served as it is stored, so a reader tells it from a label that is absent.
 const issueHandoverColumns = `(select hf.status_seq from issue_handover_facts hf where hf.issue_key = i.key) as status_seq, (select hf.legion_label_seq from issue_handover_facts hf where hf.issue_key = i.key) as legion_label_seq, (select hf.legion_label_by from issue_handover_facts hf where hf.issue_key = i.key) as legion_label_by`
 
 const issueMovedColumns = `moved.created_at, moved.actor`
@@ -1528,7 +1523,6 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	return append(targets, issueHandoverTargets(&r.issue.IssueHandoverFacts)...)
 }
 
-// issueHandoverTargets is where a row's issueHandoverColumns are scanned to, in their order.
 func issueHandoverTargets(facts *model.IssueHandoverFacts) []any {
 	return []any{&facts.StatusSeq, &facts.LegionLabelSeq, &facts.LegionLabelBy}
 }
@@ -2191,9 +2185,6 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	return issue, progress, err
 }
 
-// scanIssueRowWithHandover is scanIssueRow that also gives the row's model.IssueHandoverFacts,
-// which a read answers beside the issue. scanIssueRow drops them, for an event payload and a
-// write's answer carry none.
 func scanIssueRowWithHandover(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, model.IssueHandoverFacts, error) {
 	var issue model.Issue
 	var handover model.IssueHandoverFacts

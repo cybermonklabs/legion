@@ -1491,8 +1491,6 @@ func (r *personHandoverRig) holdBackEvents() (send func()) {
 	}
 }
 
-// heldOutbox names the issues whose outbox rows the daemon leaves unwritten, so a check sees what a
-// handover door did before the person's todo reaches Dispatch.
 type heldOutbox struct {
 	mu   sync.Mutex
 	keys map[string]bool
@@ -1516,8 +1514,6 @@ func (h *heldOutbox) holds(row record.OutboxRow) bool {
 	return h.keys[row.Issue]
 }
 
-// holdOutboxOf makes the daemon's outbox leave the rows of the issues the answer holds unwritten
-// until it releases them. Call it before boot.
 func (r *personHandoverRig) holdOutboxOf() *heldOutbox {
 	held := &heldOutbox{keys: map[string]bool{}}
 	tune := r.tune
@@ -1531,9 +1527,6 @@ func (r *personHandoverRig) holdOutboxOf() *heldOutbox {
 	return held
 }
 
-// doorQueuedOnly fails unless the door queued the person's handover of key and nothing more: the
-// row waits in the held outbox, and the daemon holds no record of key, no slot and no waiting
-// place for it. Admission comes only from the todo the outbox writes once the row is released.
 func (r *personHandoverRig) doorQueuedOnly(key, door string) {
 	t := r.t
 	t.Helper()

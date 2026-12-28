@@ -99,9 +99,6 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymod
 	return nil
 }
 
-// issueHandoverMembers is the members of model.IssueHandoverFacts in the answer at place, which a
-// read at a cut leaves out: the records at the cut give no status_seq, legion_label_seq or
-// legion_label_by (asof.AbsentFields), so the read answers none rather than a null it does not know.
 func issueHandoverMembers(place string) []string {
 	return []string{place + "/status_seq", place + "/legion_label_seq", place + "/legion_label_by"}
 }

@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// handoverFacts is the issue row's status_seq, legion_label_seq and legion_label_by, null as 0
-// and "".
 type handoverFacts struct {
 	statusSeq, labelSeq int
 	labelBy             string
@@ -42,16 +40,12 @@ func handoverFactsOf(t *testing.T, ctx context.Context, q interface {
 	return facts
 }
 
-// issueWrite is one write of PP-1 as the issue write path makes it: the row's status and labels,
-// and the event whose payload holds the row after the write and names the fields it moved.
 type issueWrite struct {
-	typ     string
-	by      string
-	status  string
-	labels  []string
-	changed []string
-	// labelsMember is how the payload carries the labels: "" the row's labels, as every writer of
-	// production's build does; "absent" no labels member; "null" a JSON null.
+	typ          string
+	by           string
+	status       string
+	labels       []string
+	changed      []string
 	labelsMember string
 }
 
@@ -113,8 +107,6 @@ func TestTheHandoverFactsChangeWithTheStatusOrLabelChangeAndItsEventAlone(t *tes
 		t.Fatalf("after PP-1's creation in triage with no label, its facts = %+v, want %+v", got, want)
 	}
 
-	// A person adds the label. Inside the write's transaction the row holds the new facts; outside
-	// it, until it commits, the old ones.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the label's write: %v", err)

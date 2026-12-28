@@ -635,11 +635,6 @@ func (q *taskIssueQueue) applyTaskCloseFactFrom(ctx context.Context, source stri
 	return err
 }
 
-// applyTriageRootEvent takes an issue event of an unrecorded root in triage through admission's
-// event door, as its own processed Dispatch event: Admission.Apply queues the person's handover of
-// a label a person added and no later status move answered, or logs why not. The door admits
-// nothing, since the root is not todo: no record, no slot and no role start come from it. Every
-// other event stays with the task reconcile alone.
 func (q *taskIssueQueue) applyTriageRootEvent(ctx context.Context, hint intake.IssueHint) error {
 	if hint.Event == 0 || hint.Kind != "issue.created" && hint.Kind != "issue.updated" {
 		return nil
@@ -663,11 +658,6 @@ func (q *taskIssueQueue) applyTriageRootEvent(ctx context.Context, hint intake.I
 	return err
 }
 
-// applyParkedRootApproval takes a person's approval of a document of a root Dispatch lists as
-// parked and labelled through the workflow's approval door, as its own processed Dispatch event:
-// the engine queues the person's handover of the root, or refuses it, and records the gate's
-// approval. The door admits nothing, since the root is parked. An approval of any other root
-// stays with the task reconcile alone.
 func (q *taskIssueQueue) applyParkedRootApproval(ctx context.Context, hint intake.IssueHint) error {
 	if hint.Event == 0 || hint.Kind != "artifact.approved" {
 		return nil

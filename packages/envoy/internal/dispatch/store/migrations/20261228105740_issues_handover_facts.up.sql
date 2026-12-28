@@ -1,5 +1,5 @@
 -- 20261228105740_issues_handover_facts.up.sql — the three facts of each issue that tell whether a
--- person's legion label still hands the issue over (INFRA-3570).
+-- person's legion label still hands the issue over.
 --
 -- status_seq is the seq of the issue's event that last changed its status. legion_label_seq is
 -- the seq of the event that added the legion label the issue carries now, and legion_label_by is

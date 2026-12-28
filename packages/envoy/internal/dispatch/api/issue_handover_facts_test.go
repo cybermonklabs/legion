@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// handoverMembers is the three handover members of one answer, raw.
 type handoverMembers struct {
 	StatusSeq      json.RawMessage `json:"status_seq"`
 	LegionLabelSeq json.RawMessage `json:"legion_label_seq"`

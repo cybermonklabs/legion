@@ -13,7 +13,6 @@ import (
 
 const issueHandoverFactsVersion = 20261228105740
 
-// fillFacts is an issue row's status_seq, legion_label_seq and legion_label_by, "null" where null.
 type fillFacts struct{ status, label, by string }
 
 func (f fillFacts) String() string {
@@ -32,8 +31,6 @@ func readFillFacts(t *testing.T, ctx context.Context, store *Store, key string) 
 	return fillFacts{pointed(statusSeq), pointed(labelSeq), pointed(labelBy)}
 }
 
-// seededEvent is one stored event of an issue as the issue write path stores it: a payload that
-// holds the issue after the write and names what it moved. A nil labels member leaves the key out.
 type seededEvent struct {
 	seq     int
 	typ     string
@@ -112,9 +109,6 @@ func moved(seq int, by, status string, labels []string, changed ...string) seede
 	return seededEvent{seq: seq, typ: "issue.updated", by: by, status: status, labels: labels, changed: changed}
 }
 
-// handoverFillCases is each history the fill reads and the facts it must leave: filled where the
-// history is whole, and where it is not, status_seq null and the label facts as the migration
-// left them, `unknown` on an issue that carries legion (never a person).
 var handoverFillCases = []struct {
 	issue seededIssue
 	want  fillFacts
@@ -128,22 +122,16 @@ var handoverFillCases = []struct {
 		moved(3, "user", "triage", []string{"legion", "docs"}, "labels")}}, fillFacts{"1", "2", "session"}},
 	{seededIssue{"FILL-05", "triage", []string{"Legion"}, []seededEvent{created("user", "triage", "legion"), moved(2, "user", "triage", []string{}, "labels"),
 		moved(3, "user", "triage", []string{"Legion"}, "labels")}}, fillFacts{"1", "3", "user"}},
-	// No issue.created: the history is not whole, so neither fact is known.
 	{seededIssue{"FILL-06", "triage", legionOnly, []seededEvent{moved(2, "user", "triage", legionOnly, "labels")}}, fillFacts{"null", "null", "unknown"}},
-	// A payload with no labels member: the status is known, the label is not.
 	{seededIssue{"FILL-07", "triage", legionOnly, []seededEvent{{seq: 1, typ: "issue.created", by: "user", status: "triage", noLabel: true},
 		moved(2, "user", "triage", legionOnly, "labels")}}, fillFacts{"1", "null", "unknown"}},
-	// A label the row carries that no event added.
 	{seededIssue{"FILL-08", "triage", legionOnly, []seededEvent{created("user", "triage")}}, fillFacts{"1", "null", "unknown"}},
-	// A status the row holds that no event wrote.
 	{seededIssue{"FILL-09", "backlog", legionOnly, []seededEvent{created("user", "triage", "legion")}}, fillFacts{"null", "1", "user"}},
 	{seededIssue{"FILL-10", "triage", legionOnly, nil}, fillFacts{"null", "null", "unknown"}},
 	{seededIssue{"FILL-11", "triage", nil, []seededEvent{created("user", "triage", "legion"), moved(2, "user", "triage", []string{}, "labels")}},
 		fillFacts{"1", "null", "null"}},
 }
 
-// migratedFacts is what the migration leaves on an issue stored before it: status_seq null, and
-// legion_label_by `unknown` where the issue carries legion, the label known absent where not.
 func migratedFacts(labels []string) fillFacts {
 	for _, label := range labels {
 		if strings.EqualFold(label, "legion") {
@@ -204,7 +192,6 @@ func TestTheHandoverFactsFillKeepsWhatAnEditWroteAfterTheMigration(t *testing.T)
 	t.Parallel()
 	ctx := context.Background()
 	store := handoverFillStore(t, ctx, []seededIssue{
-		// The history lacks its issue.created, so the fill alone leaves the label unknown.
 		{"FILL-20", "triage", nil, []seededEvent{moved(2, "user", "triage", []string{}, "title")}},
 		{"FILL-21", "triage", legionOnly, []seededEvent{created("user", "triage"), moved(2, "user", "triage", legionOnly, "labels")}},
 	})
@@ -220,9 +207,6 @@ func TestTheHandoverFactsFillKeepsWhatAnEditWroteAfterTheMigration(t *testing.T)
 	}
 }
 
-// writeIssueAsAWriterDoes writes an issue's status and labels and appends its issue.updated in
-// the same statement, the shape of the event every release's issue write appends (api's
-// writeIssueAttempt: the payload holds the issue after the write and names what it changed).
 func writeIssueAsAWriterDoes(t *testing.T, ctx context.Context, store *Store, key string, seq int, by, status string, labels []string, changed ...string) {
 	t.Helper()
 	payload, err := json.Marshal(map[string]any{"key": key, "status": status, "labels": labels, "changed": changed})
