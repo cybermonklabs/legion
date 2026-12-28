@@ -623,10 +623,11 @@
 //   - The owner lock (store.LockOwner, LockOwners, LockOwnersShared, LockOwnerAndRead,
 //     LockOwnersAndRead and QueueLockOwner), and so docs' lockArtifactOwner and api's
 //     lockIssueOwners. A try (TryLockOwners) waits for nothing.
-//   - The decision step's boot lock (docs/decision_step.go), a room's append lock
-//     (docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
-//     withRoomLock writers and a failed room's eviction through passRoomLock or writeCompaction),
-//     all session-level.
+//   - The decision step's boot lock (docs/decision_step.go) and a prune's room lock on a connection
+//     of its own (docs/persistence.go, PruneAfter), both session-level.
+//   - A room's append lock (docs/room_appends.go) and withRoomTx's waiting room lock
+//     (docs/persistence.go, for its writers and a failed room's eviction through passRoomLock or
+//     writeCompaction), both transaction-level.
 //   - In docs: a document's room (lockDocumentRoom), a project's documents (LockProjectArtifacts), a
 //     project's copied asks (lockProjectCopies), a document's conditional edit queue
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row
@@ -636,8 +637,10 @@
 //     (lockDeliveredMessage), the rows of the messages a stop withdraws (lockWithdrawnMessages),
 //     the row of the parent a reply names a block of (queueReplyParentMessageLock), the root of
 //     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
-//     moves (lockSessionMoves), and the row of the attempt the delivery relay checks its claim on, a
-//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
+//     moves (lockSessionMoves), a project's proven-sessions setting, exclusive for its writers and
+//     shared for status and parent writes (lockProvenSessions, lockProvenSessionsShared), and the
+//     row of the attempt the delivery relay checks its claim on, a message's (lockMessageAttemptTx)
+//     or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
 //     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
 //     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone

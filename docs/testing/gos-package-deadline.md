@@ -142,7 +142,7 @@ Set `owner` to the login or team responsible for the run.
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
 CI runs its tests under the race detector, the plugin-pack and step-models parts apart:
 `daemon_test` sets `race = "on"` and `shards`, so `daemon_test` and `daemon_test_shard_2` to `daemon_test_shard_<N>` each run the tests whose place in the binary's list falls to that shard, and the test job of their class runs each.
-`//packages/daemon:go_vet_e2e` still compiles it without the detector.
+`//packages/daemon:go_vet_e2e` still checks it without the detector.
 A test you add, rename or delete lands in a shard with no edit of any list; `daemon_test_shards_test` holds every test the binary lists to exactly one shard.
 By default, `<target>_shards_test` writes one `shard-partition-check: deal <shard> <test>` line per listed test to `test.log`, with shard numbers starting at 1.
 [Ask the checker for one case](running-tests-with-bazel.md#case-time-caps).
