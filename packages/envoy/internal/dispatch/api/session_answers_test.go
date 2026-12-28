@@ -585,6 +585,30 @@ func TestSessionAnswersListsATargetedMessage(t *testing.T) {
 	f.empty(t, answersOther)
 }
 
+func TestAFailureReportedInTheWordsOfAReplacedAttemptIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	message := f.direct(t, answersSession, map[string]any{"body": "Status, please.", "delivery": "btw"}, "alice")
+	fail := func(text string) *httptest.ResponseRecorder {
+		return sessionRequest(t, f.handler, http.MethodPost, "/api/v1/messages/"+message+"/reply", map[string]any{
+			"actor": map[string]any{"kind": "session", "id": answersSession}, "attempt": 1, "error": text,
+		})
+	}
+
+	refused := fail(model.MessageSupersededByModeChange)
+	if code := decodeBody[struct{ Code string }](t, refused).Code; refused.Code != http.StatusBadRequest || code != "INVALID_MESSAGE" {
+		t.Fatalf("a failure in the server's own words: status=%d body=%s, want 400 INVALID_MESSAGE", refused.Code, refused.Body.String())
+	}
+	if item := f.only(t, answersSession); item.ID != message {
+		t.Fatalf("item = %+v, want the message %s, whose attempt has not failed", item, message)
+	}
+
+	if failed := fail("No active model on session"); failed.Code != http.StatusOK {
+		t.Fatalf("a failure in the session's own words: status=%d body=%s", failed.Code, failed.Body.String())
+	}
+	f.empty(t, answersSession)
+}
+
 func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)

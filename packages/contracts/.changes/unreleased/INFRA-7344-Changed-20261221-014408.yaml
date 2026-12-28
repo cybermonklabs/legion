@@ -13,6 +13,10 @@ body: |-
   The v1 route description no longer promises that every source's membership is fixed at the
   cursor's event horizon; membership follows each source's own position rules.
 
+  Both documents say that a message's reply route (`POST /api/v1/messages/{id}/reply` and
+  `POST /api/v2/messages/{id}/replies`) answers `400 INVALID_MESSAGE` to an `error` in the exact
+  words that Dispatch writes for an attempt that a Retry in another mode replaced.
+
   The `WriteRecipients` component says that a role's holder can change before delivery, and no
   longer that claims and routes can: a write records the sessions and roles that its event goes
   to.
