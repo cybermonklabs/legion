@@ -11,8 +11,11 @@ root = Path(sys.argv[1])
 CI = ".github/workflows/ci.yaml"
 MAIN_CACHE = ".github/workflows/main-cache.yaml"
 OWN_BASE = "Find the comparison base"
+# Only select's copy of the comparison base reads GitHub through gh-read.sh, which marks a refusal
+# for the job-log reader; the step that prints those marks ends that job alone.
+REFUSAL_MARKS = "github-rate-refusal"
 MAIN_CACHE_JOBS = {
-    "select": {OWN_BASE, "Divide the selection into parts", "Keep the selection for the parts"},
+    "select": {OWN_BASE, "Divide the selection into parts", "Keep the selection for the parts", REFUSAL_MARKS},
     "main-cache": {"Fetch the run's selection", "Take this part of the selection"},
 }
 SETUP_BAZEL = "./.github/actions/setup-bazel"
