@@ -134,17 +134,13 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	titles, err := s.visibleSessionTitles(r.Context(), sessionIDs)
-	if err != nil {
+	if err := s.titleRosterRows(r.Context(), sessions, sessionIDs); err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
 
 	rows := make([]agentResponse, 0, len(sessions))
 	for _, session := range sessions {
-		if title, held := titles[session.SessionID]; held {
-			session.Title = title
-		}
 		var lastActivity *string
 		if createdAt, ok := activity[session.SessionID]; ok {
 			lastActivity = timestampPtr(&createdAt)
@@ -184,6 +180,31 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	return roster.sessions, true
 }
 
+func (s *server) titleRosterRows(ctx context.Context, sessions []envoy.Session, ids []string) error {
+	titles, err := s.visibleSessionTitles(ctx, ids)
+	if err != nil {
+		return err
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return err
+	}
+	untitled, err := untitledAgents(ctx, s.deps.Store.Pool, viewer, ids)
+	if err != nil {
+		return err
+	}
+	for index := range sessions {
+		session := &sessions[index]
+		if title, held := titles[session.SessionID]; held {
+			session.Title = title
+		}
+		if untitled(session.SessionID) {
+			session.Dir, session.TmuxPlace = "", nil
+		}
+	}
+	return nil
+}
+
 func (s *server) visibleSessionTitles(ctx context.Context, ids []string) (map[string]string, error) {
 	return s.visibleSessionTitlesOn(ctx, s.deps.Store.Pool, ids)
 }
@@ -197,12 +218,18 @@ func (s *server) visibleSessionTitlesOn(ctx context.Context, q store.Queryer, id
 	if viewerSeesEveryRow(viewer) && !copying {
 		return nil, nil
 	}
+	untitled, err := untitledAgents(ctx, q, viewer, ids)
+	if err != nil {
+		return nil, err
+	}
 	selected := access.SessionContentClause("listed.id", "$2")
 	if copying {
 		selected += `, title_source.project_key, title_source.owner, title_source.parties,
 			held.project_key, held.owner, held.parties, held.target_project_keys,
 			(select entry->>'title' from public.route_roster roster,
 				jsonb_array_elements(roster.sessions) entry where entry->>'session_id' = listed.id limit 1)`
+	} else {
+		selected = `(` + selected + ` or not exists (select from public.agent_sessions kept where kept.id = listed.id))`
 	}
 	selected += `
 		from unnest($1::text[]) listed(id)
@@ -242,6 +269,13 @@ func (s *server) visibleSessionTitlesOn(ctx context.Context, q store.Queryer, id
 				titles[id] = ""
 			}
 			collectContentProtection(ctx, store.SourceOf("agent_sessions", id, transcriptSource))
+			continue
+		}
+		if title == nil && !copying && viewer.Session != "" && id == viewer.Session {
+			continue
+		}
+		if untitled(id) {
+			titles[id] = ""
 			continue
 		}
 		if present != nil && *present {
@@ -391,17 +425,13 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	titles, err := s.visibleSessionTitles(r.Context(), matchedIDs)
-	if err != nil {
+	if err := s.titleRosterRows(r.Context(), matched, matchedIDs); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	for _, session := range matched {
 		if !visibility.seen[session.SessionID] {
 			continue
-		}
-		if title, held := titles[session.SessionID]; held {
-			session.Title = title
 		}
 		row := agentStateRow{
 			SessionID: session.SessionID, Title: session.Title, Dir: session.Dir, MachineID: session.MachineID,

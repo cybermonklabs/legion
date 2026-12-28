@@ -23,11 +23,11 @@ func (s *server) redactHiddenActors(ctx context.Context, encoded []byte) ([]byte
 		return nil, false, err
 	}
 	viewer, _ := viewerFrom(ctx)
-	hides, err := hiddenAgents(ctx, s.deps.Store.Pool, viewer, agents.Named())
+	judge, err := judgeAgents(ctx, s.deps.Store.Pool, viewer, agents.Named())
 	if err != nil {
 		return nil, false, err
 	}
-	redacted, changed := agents.Hide(hides)
+	redacted, changed := agents.HideAndUntitle(judge.hides, judge.untitled)
 	return redacted, changed, nil
 }
 
@@ -139,7 +139,7 @@ func (w *actorAnswer) finish() {
 	if err != nil && w.status >= http.StatusBadRequest {
 		var agents contracts.DispatchAgents
 		if agents, err = contracts.FindDispatchAgents(w.held.Bytes()); err == nil {
-			redacted, changed = agents.Hide(namesAgent)
+			redacted, changed = agents.HideAndUntitle(namesAgent, namesAgent)
 		}
 	}
 	if err == nil {

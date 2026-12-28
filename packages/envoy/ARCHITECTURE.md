@@ -179,7 +179,12 @@ The three share one module, which pins their dependency versions, and one image;
   The last pass over an answer (`hideSessionActors`) finds each place that names an agent (`contracts.FindDispatchAgents`) and asks once for all of them.
   A handler asks itself only about an id that this pass cannot read, such as one in the text of a refusal.
   The act of an agent for a person stays in the answer, with Dispatch as its agent, so that nobody takes it for an act of the person alone.
-  An agent can get a hidden project without a write to what names it, so the hidden agents of a comment list are part of its entity tag and of the kept list's key.
+  An agent can get a hidden project without a write to what names it, so what a comment list withholds of its agents is part of its entity tag and of the kept list's key.
+- An agent without a project of its own keeps its name for a full member, but its title and directory come from its work, and that can have been in a hidden project.
+  They go for a reader from whom such a project is hidden: one that a credential of the agent listed, or one that a person sees who used the agent with a credential without a list (`agent_sessions.used_without_list_by`).
+  A use without a list by no person, and an agent of whose uses nothing is recorded, count as possible work in every project.
+  `dispatch_agent_standings` decides it for an entry and for a list alike, and at the read, so a title comes back once that person has left the project.
+  The agent itself always reads its own title.
 
 - Dispatch records each use of a session, and ties the session to its person, before the request writes content.
   Each of the two first waits at most 200 ms for a lock.

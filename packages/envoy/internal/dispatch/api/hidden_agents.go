@@ -21,11 +21,12 @@ type agentStanding int
 
 const (
 	agentUnknown agentStanding = iota
+	agentUntitled
 	agentPlaced
 	agentHidden
 )
 
-var agentStandings = map[string]agentStanding{store.AgentPlaced: agentPlaced, store.AgentHidden: agentHidden}
+var agentStandings = map[string]agentStanding{store.AgentPlaced: agentPlaced, store.AgentHidden: agentHidden, store.AgentUntitled: agentUntitled}
 
 type agentFact struct{ kind, name, owner string }
 
@@ -50,15 +51,24 @@ type askedAgents struct {
 	facts map[agentFact]agentStanding
 }
 
+type agentJudge struct {
+	hides, untitled func(contracts.DispatchWorkflowActor) bool
+}
+
 func hiddenAgents(ctx context.Context, q store.Queryer, viewer model.Viewer, named []contracts.DispatchWorkflowActor) (func(contracts.DispatchWorkflowActor) bool, error) {
+	judge, err := judgeAgents(ctx, q, viewer, named)
+	return judge.hides, err
+}
+
+func judgeAgents(ctx context.Context, q store.Queryer, viewer model.Viewer, named []contracts.DispatchWorkflowActor) (agentJudge, error) {
 	if len(named) == 0 || viewerSeesEveryRow(viewer) {
-		return hidesNoAgent, nil
+		return agentJudge{hides: noAgent, untitled: noAgent}, nil
 	}
 	if ctx.Value(sharedAnswerKey{}) != nil {
 		viewer.Session = ""
 	}
 	if viewer.Person == "" && viewer.Session == "" && !viewer.Open && len(viewer.Sees) == 0 {
-		return namesAgent, nil
+		return agentJudge{hides: namesAgent, untitled: namesAgent}, nil
 	}
 	asked, _ := ctx.Value(askedAgentsKey{}).(*askedAgents)
 	if asked == nil {
@@ -70,22 +80,24 @@ func hiddenAgents(ctx context.Context, q store.Queryer, viewer model.Viewer, nam
 	return asked.judge(ctx, q, viewer, named)
 }
 
-func hidesNoAgent(contracts.DispatchWorkflowActor) bool { return false }
+func noAgent(contracts.DispatchWorkflowActor) bool { return false }
 
 func namesAgent(actor contracts.DispatchWorkflowActor) bool {
 	return actor.Kind == "session" && (actor.Project != "" || len(actor.Sessions()) != 0)
 }
 
-func (asked *askedAgents) judge(ctx context.Context, q store.Queryer, viewer model.Viewer, named []contracts.DispatchWorkflowActor) (func(contracts.DispatchWorkflowActor) bool, error) {
+func (asked *askedAgents) known(viewer model.Viewer) map[agentFact]agentStanding {
+	if asked.facts == nil || asked.open != viewer.Open || !slices.Equal(asked.sees, viewer.Sees) {
+		asked.sees, asked.open, asked.facts = viewer.Sees, viewer.Open, nil
+		return map[agentFact]agentStanding{}
+	}
+	return maps.Clone(asked.facts)
+}
+
+func (asked *askedAgents) judge(ctx context.Context, q store.Queryer, viewer model.Viewer, named []contracts.DispatchWorkflowActor) (agentJudge, error) {
 	asked.mu.Lock()
 	defer asked.mu.Unlock()
-	if asked.open != viewer.Open || !slices.Equal(asked.sees, viewer.Sees) {
-		asked.sees, asked.open, asked.facts = viewer.Sees, viewer.Open, nil
-	}
-	facts := maps.Clone(asked.facts)
-	if facts == nil {
-		facts = map[agentFact]agentStanding{}
-	}
+	facts := asked.known(viewer)
 	var sessions, projects []string
 	var owners []*string
 	owed := func(fact agentFact) bool {
@@ -112,7 +124,7 @@ func (asked *askedAgents) judge(ctx context.Context, q store.Queryer, viewer mod
 	if len(sessions)+len(projects) > 0 {
 		rows, err := q.Query(ctx, agentFactsStatement, sessions, owners, projects)
 		if err != nil {
-			return nil, fmt.Errorf("read which of the named agents the caller sees: %w", err)
+			return agentJudge{}, fmt.Errorf("read which of the named agents the caller sees: %w", err)
 		}
 		var fact agentFact
 		var standing string
@@ -120,11 +132,14 @@ func (asked *askedAgents) judge(ctx context.Context, q store.Queryer, viewer mod
 			facts[fact] = agentStandings[standing]
 			return nil
 		}); err != nil {
-			return nil, fmt.Errorf("read which of the named agents the caller sees: %w", err)
+			return agentJudge{}, fmt.Errorf("read which of the named agents the caller sees: %w", err)
 		}
 		asked.facts = facts
 	}
-	return func(actor contracts.DispatchWorkflowActor) bool { return hidesAgent(viewer, actor, facts) }, nil
+	return agentJudge{
+		hides:    func(actor contracts.DispatchWorkflowActor) bool { return hidesAgent(viewer, actor, facts) },
+		untitled: func(actor contracts.DispatchWorkflowActor) bool { return untitlesAgent(viewer, actor, facts) },
+	}, nil
 }
 
 func hidesAgent(viewer model.Viewer, actor contracts.DispatchWorkflowActor, facts map[agentFact]agentStanding) bool {
@@ -150,6 +165,17 @@ func hidesAgent(viewer model.Viewer, actor contracts.DispatchWorkflowActor, fact
 		known = known || standing == agentPlaced
 	}
 	return !known && !viewer.Open && (owner == "" || owner != viewer.Person)
+}
+
+func untitlesAgent(viewer model.Viewer, actor contracts.DispatchWorkflowActor, facts map[agentFact]agentStanding) bool {
+	if !namesAgent(actor) || viewer.Session != "" && actor.ID == viewer.Session {
+		return false
+	}
+	owner := agentOwner(viewer, actor)
+	return slices.ContainsFunc(actor.Sessions(), func(session string) bool {
+		standing, asked := facts[agentFact{agentFactSession, session, owner}]
+		return !asked || standing == agentUntitled || standing == agentHidden
+	})
 }
 
 func agentOwner(viewer model.Viewer, actor contracts.DispatchWorkflowActor) string {
@@ -180,7 +206,7 @@ func workflowActors(actors []model.Actor) []contracts.DispatchWorkflowActor {
 
 func hiddenActorsOf(ctx context.Context, q store.Queryer, actors ...model.Actor) (func(model.Actor) bool, error) {
 	viewer, _ := viewerFrom(ctx)
-	hides := hidesNoAgent
+	hides := noAgent
 	if viewerHidesRows(ctx) {
 		var err error
 		if hides, err = hiddenAgents(ctx, q, viewer, workflowActors(actors)); err != nil {
@@ -197,9 +223,20 @@ func agentOfAct(actor model.Actor) contracts.DispatchWorkflowActor {
 	return contracts.DispatchWorkflowActor{Kind: "session", ID: actor.Act.Session, Owner: actor.ID}
 }
 
-func withoutHiddenAct(actor model.Actor, hides func(contracts.DispatchWorkflowActor) bool) (model.Actor, bool) {
-	if !hides(agentOfAct(actor)) {
-		return actor, false
+func (judge agentJudge) shown(actor model.Actor) (model.Actor, bool) {
+	agent := agentOfAct(actor)
+	if actor.Kind == "session" {
+		agent = workflowActor(actor)
+	}
+	switch {
+	case judge.hides(agent) && actor.Kind == "session":
+		return model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}, true
+	case !judge.hides(agent):
+		if actor.Origin == nil || *actor.Origin == (model.ActorOrigin{}) || !judge.untitled(agent) {
+			return actor, false
+		}
+		actor.Origin = &model.ActorOrigin{}
+		return actor, true
 	}
 	act := *actor.Act
 	act.Session, act.SessionProven = contracts.DispatchHiddenWorkflowActorID, false
@@ -221,14 +258,26 @@ func hideAgents(ctx context.Context, q store.Queryer, texts [][]byte) error {
 		named = append(named, agents[index].Named()...)
 	}
 	viewer, _ := viewerFrom(ctx)
-	hides, err := hiddenAgents(ctx, q, viewer, named)
+	judge, err := judgeAgents(ctx, q, viewer, named)
 	if err != nil {
 		return err
 	}
 	for index := range texts {
-		texts[index], _ = agents[index].Hide(hides)
+		texts[index], _ = agents[index].HideAndUntitle(judge.hides, judge.untitled)
 	}
 	return nil
+}
+
+func untitledAgents(ctx context.Context, q store.Queryer, viewer model.Viewer, ids []string) (func(id string) bool, error) {
+	named := make([]contracts.DispatchWorkflowActor, len(ids))
+	for index, id := range ids {
+		named[index] = contracts.DispatchWorkflowActor{Kind: "session", ID: id}
+	}
+	judge, err := judgeAgents(ctx, q, viewer, named)
+	if err != nil {
+		return nil, err
+	}
+	return func(id string) bool { return judge.untitled(contracts.DispatchWorkflowActor{Kind: "session", ID: id}) }, nil
 }
 
 func (s *server) hiddenCommentAgents(ctx context.Context, owner owner) (string, error) {
@@ -257,20 +306,20 @@ func (s *server) hiddenCommentAgents(ctx context.Context, owner owner) (string, 
 		}
 	}
 	viewer, _ := viewerFrom(ctx)
-	hides, err := hiddenAgents(ctx, s.deps.Store.Pool, viewer, named)
+	judge, err := judgeAgents(ctx, s.deps.Store.Pool, viewer, named)
 	if err != nil {
 		return "", err
 	}
-	var hidden []string
+	var withheld []string
 	for _, agent := range named {
-		if hides(agent) {
-			hidden = append(hidden, fmt.Sprintf("%q", []string{agent.ID, agent.Owner, agent.Project, agent.ActingSession}))
+		if hidden := judge.hides(agent); hidden || judge.untitled(agent) {
+			withheld = append(withheld, fmt.Sprintf("%t %q", hidden, []string{agent.ID, agent.Owner, agent.Project, agent.ActingSession}))
 		}
 	}
-	if len(hidden) == 0 {
+	if len(withheld) == 0 {
 		return "", nil
 	}
-	slices.Sort(hidden)
-	sum := sha256.Sum256(fmt.Appendf(nil, "%q", hidden))
+	slices.Sort(withheld)
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q", withheld))
 	return hex.EncodeToString(sum[:]), nil
 }

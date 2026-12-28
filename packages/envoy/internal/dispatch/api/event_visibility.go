@@ -104,7 +104,7 @@ type eventReader struct {
 	pullRequests           map[stepPullRequestKey]bool
 	posts                  map[string]bool
 	resultRoles            map[string]string
-	hides                  func(contracts.DispatchWorkflowActor) bool
+	agents                 agentJudge
 	askCounts              map[string]int
 }
 
@@ -159,7 +159,7 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		}
 	}
 	reader.people = people.byScope
-	if reader.hides, err = hiddenAgents(ctx, s.deps.Store.Pool, viewer, agents); err != nil {
+	if reader.agents, err = judgeAgents(ctx, s.deps.Store.Pool, viewer, agents); err != nil {
 		return eventReader{}, err
 	}
 	if len(stepPullRequests) > 0 {
@@ -347,7 +347,7 @@ func (reader eventReader) sees(project string) bool {
 }
 
 func (reader eventReader) hidesActorOf(event *model.Event) bool {
-	if reader.hides(workflowActor(event.Actor)) {
+	if reader.agents.hides(workflowActor(event.Actor)) {
 		return true
 	}
 	if reader.viewer.Open || !projectOwnEvents[event.Type] {
@@ -369,7 +369,7 @@ func projectEventRelationships(event *model.Event, reader eventReader) (bool, er
 	if reader.hidesActorOf(event) {
 		event.Actor = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
 		changed = true
-	} else if shown, hidden := withoutHiddenAct(event.Actor, reader.hides); hidden {
+	} else if shown, changedActor := reader.agents.shown(event.Actor); changedActor {
 		event.Actor, changed = shown, true
 	}
 	payload, ok := event.Payload.(json.RawMessage)
@@ -400,7 +400,7 @@ func projectEventRelationships(event *model.Event, reader eventReader) (bool, er
 	if err != nil {
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}
-	redacted, hidden := agents.Hide(reader.hides)
+	redacted, hidden := agents.HideAndUntitle(reader.agents.hides, reader.agents.untitled)
 	event.Payload = json.RawMessage(redacted)
 	return changed || hidden, nil
 }
@@ -522,7 +522,7 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 			}
 		}
 	}
-	projected, err := projection.Judged(payload, fields, reader.hides, reader.sees, reader.seesUnknownReplySource, reader.readsReference)
+	projected, err := projection.Judged(payload, fields, reader.agents.hides, reader.sees, reader.seesUnknownReplySource, reader.readsReference)
 	if err != nil || projected != nil || !changed {
 		return projected, err
 	}
