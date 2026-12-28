@@ -789,12 +789,6 @@ type openAsksResponse struct {
 	Asks           []openAsk `json:"asks"`
 }
 
-var openAskOwnerColumn = inboxsql.AskPlaceCase(
-	`jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))`,
-	`'{}'::jsonb`,
-	`jsonb_build_object('document', jsonb_build_object('project', ar.project_key, 'slug', ar.slug, 'name', ar.name))`,
-)
-
 func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	sessionID := strings.TrimSpace(r.URL.Query().Get("author_session"))
 	project := strings.TrimSpace(r.URL.Query().Get("project"))
@@ -853,7 +847,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		), `+refs.IssuePriorityTerms+`, active as (
 			select
 				a.id::text,
-				`+inboxsql.AskItemRefColumns+`,
+				`+inboxsql.AskItemRefExpression+` as ref,
 				a.question,
 				a.kind,
 				a.urgency,
@@ -865,7 +859,10 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 				-- The issue's assignee is not necessarily the person the question reaches.
 				-- An unassigned issue carries null here; waiting_on_person resolves the explicit
 				-- recipient or project default. Inbox rows carry the pair the same way.
-				`+openAskOwnerColumn+` as owner,
+				case
+					when i.key is not null then jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))
+					else jsonb_build_object('document', jsonb_build_object('project', ar.project_key, 'slug', ar.slug, 'name', ar.name))
+				end as owner,
 				exists (
 					select 1 from comments c
 					where c.ask_id = a.id and c.author->>'kind' = 'user'
@@ -890,19 +887,10 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var listed []struct {
-		openAsk
-		Ref        *string `json:"ref"`
-		RefSession *string `json:"ref_session"`
-	}
-	if err := json.Unmarshal(rawAsks, &listed); err != nil {
+	asks := []openAsk{}
+	if err := json.Unmarshal(rawAsks, &asks); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("decode open asks: %w", err))
 		return
-	}
-	asks := make([]openAsk, len(listed))
-	for index, read := range listed {
-		asks[index] = read.openAsk
-		asks[index].Ref = inboxsql.AskItemRef(read.Ref, read.RefSession)
 	}
 	response := openAsksResponse{
 		SessionID:   sessionID,

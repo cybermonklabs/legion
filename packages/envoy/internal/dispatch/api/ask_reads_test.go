@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -320,36 +319,6 @@ func TestListOpenAsksForSession(t *testing.T) {
 	}
 	if reopened.Count != 3 || !restored {
 		t.Fatalf("reopened issue open asks = %#v, want all active asks", reopened)
-	}
-}
-
-// An ask on a file an agent's conversation holds, opened before such an ask was refused, is on no
-// issue and in no project document. Its author's open asks list it with an owner that names
-// neither and a ref to that conversation's live view, the session id escaped as one path segment,
-// and waiting on nobody, which this route says with an empty waiting_on_person.
-func TestTheOpenAsksOfASessionListItsAskOnAConversationsFile(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	const session, live = "session-0123456789abcdef;é", "/agents/session-0123456789abcdef%3B%C3%A9/live"
-	ask := seedConversationFileAsk(t, database, session)
-	response := sessionRequest(t, handler, http.MethodGet, "/api/v1/asks/open?author_session="+url.QueryEscape(session), nil)
-	if response.Code != http.StatusOK {
-		t.Fatalf("list the open asks of %s: status=%d body=%s", session, response.Code, response.Body.String())
-	}
-	listed := decodeBody[struct {
-		Asks []map[string]json.RawMessage `json:"asks"`
-	}](t, response).Asks
-	if len(listed) != 1 || itemMember[string](t, listed[0], "id") != ask {
-		t.Fatalf("the open asks of %s = %s, want ask %s alone", session, response.Body.String(), ask)
-	}
-	if ref := itemMember[string](t, listed[0], "ref"); ref != live {
-		t.Errorf("ask %s has ref %q, want the live view of its conversation, %s", ask, ref, live)
-	}
-	if owner := listed[0]["owner"]; string(owner) != "{}" {
-		t.Errorf("ask %s has owner %s, want {}, an owner that names no issue and no document", ask, owner)
-	}
-	if waiting := itemMember[string](t, listed[0], "waiting_on_person"); waiting != "" {
-		t.Errorf("ask %s waits on %q, want nobody, which this route says with \"\"", ask, waiting)
 	}
 }
 

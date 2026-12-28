@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -844,6 +845,6 @@ func place(kind, id, session string, issueKey, issueTitle, docProject, docSlug, 
 		return &model.OpenAskOwner{Document: &model.OpenAskDocument{Project: *docProject, Slug: *docSlug, Name: *docName}},
 			&ref, "/projects/" + *docProject + "/documents/" + *docSlug + "?" + segment + "=" + id
 	default:
-		return nil, nil, model.AgentLiveHref(session)
+		return nil, nil, "/agents/" + url.PathEscape(session) + "/live"
 	}
 }

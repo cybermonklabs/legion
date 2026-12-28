@@ -167,24 +167,6 @@ func TestInboxRowsListDirectAgentThreadsIncludingAcceptedSend(t *testing.T) {
 	}
 }
 
-// A direct message's thread links the live view of the session it went to, the session id escaped
-// as one path segment, as every other link to that view is: a session id may hold a character a
-// path does not carry as written.
-func TestTheAgentRepliesReadEscapesTheSessionInItsLiveLink(t *testing.T) {
-	t.Parallel()
-	handler, database, _, _, _ := directConversationFrom(t, "alice")
-	root, _ := agentThread(t, handler, "btw", "Deploy is tonight.", "Noted.")
-	const session, live = "s1;é", "/agents/s1%3B%C3%A9/live"
-	seedExec(t, database, "the session of the thread's root", `update messages set target = 'session:' || $2 where id = $1::uuid`, root.ID, session)
-	row := replyRow(t, getMyReplies(t, handler, "alice", "?kind=agent"), root.ID)
-	if row.Session == nil || row.Session.ID != session {
-		t.Fatalf("UNKNOWN: the thread's session = %#v, want %s, so its link would name another session", row.Session, session)
-	}
-	if row.Ref != live {
-		t.Errorf("the thread with %s links %q, want %s", session, row.Ref, live)
-	}
-}
-
 func TestInboxAgentRowCutsNoReferenceInHalf(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _, _ := directConversationFrom(t, "alice")

@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -155,50 +154,14 @@ func replacedOnce(text, old, replacement string) string {
 	return strings.Replace(text, old, replacement, 1)
 }
 
-// AskPlaceCase is a case over where the ask aliased a lives, read from its issue i and its file ar:
-// onIssue for an ask on an issue, onConversation for an ask on a file an agent's conversation holds
-// (ar.session_id), which is on no issue and in no project, and onDocument for an ask on a project
-// document. AskItemRefExpression and the owner of each ask GET /api/v1/asks/open lists are written
-// from it, so both meet an ask in the same three places.
-func AskPlaceCase(onIssue, onConversation, onDocument string) string {
-	return `case
-	when i.key is not null then ` + onIssue + `
-	when ar.session_id is not null then ` + onConversation + `
-	else ` + onDocument + `
-end`
-}
-
 // AskItemRefExpression is the SPA item route of the ask aliased a, whose issue is aliased i and
-// whose file is aliased ar: an issue ask's `/issues/<key>/asks/<id>`, which lands an anchored ask
-// on its document and an unanchored one on its Conversation turn (the bare issue page reads no
-// `?ask=`), or a document ask's `?ask=` link. It is null for an ask on a file an agent's
-// conversation holds. That ask's link is the conversation's live view (model.AgentLiveHref), whose
-// session id is escaped in Go, not in SQL: a read that can meet such an ask selects
-// AskItemRefColumns and names the ask with AskItemRef. The Replies read takes the expression
-// alone, since every user_threads row has a project and so none is such an ask.
-var AskItemRefExpression = AskPlaceCase(
-	`'/issues/' || i.key || '/asks/' || a.id::text`,
-	`null`,
-	`'/projects/' || ar.project_key || '/documents/' || ar.slug || '?ask=' || a.id::text`,
-)
-
-// AskItemRefColumns are AskItemRefExpression as ref and the session whose conversation holds the
-// ask's file as ref_session, the two values AskItemRef reads. listOpenAsks and listMyAnswers select
-// them.
-var AskItemRefColumns = AskItemRefExpression + ` as ref, ar.session_id as ref_session`
-
-// AskItemRef is the link of an ask from its AskItemRefColumns: the route, else the live view of the
-// conversation that holds the ask's file.
-func AskItemRef(route, session *string) string {
-	switch {
-	case route != nil:
-		return *route
-	case session != nil:
-		return model.AgentLiveHref(*session)
-	default:
-		return ""
-	}
-}
+// whose project document is aliased ar: an issue ask's `/issues/<key>/asks/<id>`, which lands an
+// anchored ask on its document and an unanchored one on its Conversation turn (the bare issue page
+// reads no `?ask=`), or a document ask's `?ask=` link. listOpenAsks and listMyAnswers share it.
+const AskItemRefExpression = `case
+	when i.key is not null then '/issues/' || i.key || '/asks/' || a.id::text
+	else '/projects/' || ar.project_key || '/documents/' || ar.slug || '?ask=' || a.id::text
+end`
 
 // AskReadColumns are AskRowColumns plus the newest comment in the ask's thread. WaitingOn derives
 // from that reply with the moved and newly handed-back approval-request overrides in

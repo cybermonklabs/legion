@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -2792,8 +2791,7 @@ func (a AskAnswer) Line() string {
 	}
 }
 
-// OpenAskOwner identifies the issue or standalone project document holding an ask. It names
-// neither for an ask on a file an agent's conversation holds.
+// OpenAskOwner identifies the issue or standalone project document holding an ask.
 type OpenAskOwner struct {
 	Issue    *OpenAskIssue    `json:"issue,omitempty"`
 	Document *OpenAskDocument `json:"document,omitempty"`
@@ -2810,13 +2808,6 @@ type OpenAskDocument struct {
 	Project string `json:"project"`
 	Slug    string `json:"slug"`
 	Name    string `json:"name"`
-}
-
-// AgentLiveHref is the dashboard's link to the live view of the agent's conversation session, the
-// session id escaped as one path segment. An item that is on no issue and in no project document,
-// a direct message or an ask on a file the conversation holds, links there.
-func AgentLiveHref(session string) string {
-	return "/agents/" + url.PathEscape(session) + "/live"
 }
 
 // MyAnswerToken is the personal token an answer was made through, as the act of its event

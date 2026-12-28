@@ -87,7 +87,7 @@ func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, of
 			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
 		)
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
-		       `+inboxsql.AskItemRefColumns+`,
+		       `+inboxsql.AskItemRefExpression+` as ref,
 		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, `+inboxsql.AskedOfPersonExpression+` as waiting_on_person,
 		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)")+`,
@@ -115,7 +115,7 @@ func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, of
 		var editedAt *time.Time
 		var replyEditedAt, replyDeletedAt *time.Time
 		var replyDeletedBy []byte
-		var ref, issueKey, issueTitle, project, slug, name, session, waitingOnPerson *string
+		var issueKey, issueTitle, project, slug, name, waitingOnPerson *string
 		var total int64
 		var issueProject, root *string
 		var askScope, replyScope *string
@@ -131,8 +131,7 @@ func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, of
 			&replyDeletedAt,
 			&replyDeletedBy,
 			&act,
-			&ref,
-			&session,
+			&row.Ref,
 			&row.Question,
 			&row.AskKind,
 			&askState,
@@ -157,13 +156,12 @@ func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, of
 		if waitingOnPerson != nil {
 			row.WaitingOnPerson = *waitingOnPerson
 		}
-		row.Ref = inboxsql.AskItemRef(ref, session)
 		if issueKey != nil {
 			row.Owner.Issue = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle}
 			if issueProject != nil {
 				row.Project = *issueProject
 			}
-		} else if project != nil {
+		} else {
 			row.Owner.Document = &model.OpenAskDocument{Project: *project, Slug: *slug, Name: *name}
 		}
 		if root != nil {

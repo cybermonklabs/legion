@@ -155,17 +155,8 @@ export function waitsOnPerson(ask: { readonly waiting_on_person?: string }): str
 
 function openAskLine(ask: OpenAsk, linkBase: string | undefined, asOf: string | undefined): string {
   const priority = priorityText(ask);
-  const owner = ownerTitle(ask.owner);
   const person = waitsOnPerson(ask) ?? (asOf === undefined ? "nobody" : `(${leftOutAt(asOf)})`);
-  const fields = [
-    openAskAge(ask.age_seconds),
-    ...(priority === undefined ? [] : [priority]),
-    ...(owner === "" ? [] : [owner]),
-    `asked of ${person}`,
-    ask.question,
-    linkFor(ask.ref, linkBase),
-  ];
-  return `- ${fields.join(" · ")}`;
+  return `- ${openAskAge(ask.age_seconds)} · ${priority === undefined ? "" : `${priority} · `}${ownerTitle(ask.owner)} · asked of ${person} · ${ask.question} · ${linkFor(ask.ref, linkBase)}`;
 }
 
 export function formatOpenAsksSummary(
@@ -191,7 +182,7 @@ export function formatOpenAsksSummary(
   const waitingOnAgent = (response.asks ?? []).filter((ask) => ask.waiting_on === "agent");
   return [
     project === undefined
-      ? `${asks} you authored on active issues, project documents and agents' conversation files.`
+      ? `${asks} you authored on active issues and project documents.`
       : `${asks} on the ${project} project's active issues and documents, whoever authored them.`,
     "",
     `Waiting on human (${waitingOnHuman.length}):`,

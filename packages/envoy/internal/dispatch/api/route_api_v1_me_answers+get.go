@@ -12,12 +12,10 @@ var _ = declareRoute(routeDecl{
 	Pattern: "/api/v1/me/answers",
 	Caller:  callerRule{Kind: callerPerson},
 	Sight:   sightUntilPrivate,
-	Description: fmt.Sprintf("The caller's own answers and replies on asks across issues, project documents and the files of agents' conversations, newest first: each row is an answer (the ask.answered event's answer, and whether it is still the ask's current one) or a reply, with the ask's question, state, owner and deep link; pages with limit (1-%d, default %d) and offset; {rows, total, limit, offset}.",
+	Description: fmt.Sprintf("The caller's own answers and replies on asks across issues and project documents, newest first: each row is an answer (the ask.answered event's answer, and whether it is still the ask's current one) or a reply, with the ask's question, state, owner and deep link; pages with limit (1-%d, default %d) and offset; {rows, total, limit, offset}.",
 		myAnswersMaxLimit, myAnswersDefaultLimit) +
 		" A row is an answer with current, or a reply. Each row gives the ask's question, kind, state, owner, " +
-		"and deep link. A row on an ask on a file an agent's conversation holds has an owner that names neither an " +
-		"issue nor a document, and its ref is that conversation's live view, /agents/<session_id>/live. " +
-		"An answer row comes from an ask.answered event whose actor is the user named in " +
+		"and deep link. An answer row comes from an ask.answered event whose actor is the user named in " +
 		fmt.Sprintf("the answer. Restoring an answered block does not add a row. limit is 1 to %d and defaults to %d. ",
 			myAnswersMaxLimit, myAnswersDefaultLimit) +
 		"offset is a non-negative integer. An invalid limit or offset returns 400 INVALID_QUERY." +

@@ -2433,8 +2433,8 @@ describe("executeDispatchTool", () => {
         session_id: "session-1",
         as_of: "2026-09-13T00:00:00Z",
         opened_since: false,
-        count: 3,
-        waiting_on_human: 2,
+        count: 2,
+        waiting_on_human: 1,
         waiting_on_agent: 1,
         asks: [
           {
@@ -2451,21 +2451,6 @@ describe("executeDispatchTool", () => {
             last_reply: null,
             waiting_on: "human",
             waiting_on_person: "alice@example.com",
-          },
-          {
-            id: "ask-3",
-            ref: "/agents/session-1/live",
-            question: "Which photo goes on the cover?",
-            kind: "question",
-            urgency: "med",
-            created_at: "2026-09-12T23:57:00Z",
-            age_seconds: 180,
-            priority: null,
-            owner: {},
-            human_replied: false,
-            last_reply: null,
-            waiting_on: "human",
-            waiting_on_person: "",
           },
           {
             id: "ask-2",
@@ -2503,11 +2488,10 @@ describe("executeDispatchTool", () => {
 
     expect(result).toEqual({
       text: [
-        "3 unanswered asks you authored on active issues, project documents and agents' conversation files.",
+        "2 unanswered asks you authored on active issues and project documents.",
         "",
-        "Waiting on human (2):",
+        "Waiting on human (1):",
         `- 1m 5s · P0 · LEGION-1: Reminder · asked of alice@example.com · ${releaseQuestion} · http://dispatch.test/issues/LEGION-1/asks/ask-1`,
-        "- 3m · asked of nobody · Which photo goes on the cover? · http://dispatch.test/agents/session-1/live",
         "",
         "Waiting on agent (1):",
         "- 2h · OPS / Runbook · asked of dana@example.com · Which region? · http://dispatch.test/projects/OPS/documents/runbook?ask=ask-2",
@@ -2516,8 +2500,8 @@ describe("executeDispatchTool", () => {
         session_id: "session-1",
         as_of: "2026-09-13T00:00:00Z",
         opened_since: false,
-        count: 3,
-        waiting_on_human: 2,
+        count: 2,
+        waiting_on_human: 1,
         waiting_on_agent: 1,
         asks: expect.any(Array),
       },
