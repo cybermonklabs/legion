@@ -30,7 +30,7 @@ begin
   if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     return;
   end if;
-  grant select (delivery_guid, fetched_at, kind, published_at, stream_epoch, stream_seq)
+  grant select (delivery_guid, kind, published_at, stream_epoch, stream_seq)
     on public.ci_copy_fetches to dispatch_reader;
 end
 $$;
