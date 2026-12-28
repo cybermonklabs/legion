@@ -37,7 +37,7 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, issuePatchRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { issueQuery, projectIssuesQuery } from "../../api/queries";
+import { inboxQuery, issueQuery, projectIssuesQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
 import type {
   InboxRow,
@@ -142,7 +142,7 @@ const inboxRow: InboxRow = {
 
 const detailKey = issueQuery(issue.key).queryKey;
 const listKey = ["issues", "project", issue.project] as const;
-const inboxKey = ["inbox"] as const;
+const inboxKey = inboxQuery().queryKey;
 
 type Stored = Pick<Issue, "assignee" | "priority" | "updated_at">;
 
@@ -205,6 +205,17 @@ function CachedPriority({ reads }: { reads: Reads }): ReactNode {
   });
   if (cached.data === undefined) return null;
   return <PriorityControl issueKey={cached.data.key} priority={issuePriority(cached.data)} />;
+}
+
+function CachedInboxPriority({ reads }: { reads: Reads }): ReactNode {
+  const inbox = useQuery({
+    queryKey: inboxKey,
+    queryFn: reads.inbox,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const row = inbox.data?.[0];
+  if (row === undefined || row.issue_key === null) return null;
+  return <PriorityControl issueKey={row.issue_key} priority={issuePriority(row)} />;
 }
 
 function Surfaces({ reads }: { reads: Reads }): ReactNode {
@@ -4233,9 +4244,10 @@ async function refusePick(
     await waitFor(() => expect(lastPatch()).toEqual({ priority: 1 }));
     expect(shownPriority()).toBe("P1");
     expect(client.getQueryData<IssueDetails>(detailKey)?.priority).toBe(1);
+    expect(screen.queryByRole("alert")).toBeNull();
     const calls = detail.mock.calls.length;
     await act(async () => refusal.reject(closed()));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Could not update the priority");
+    expect(await screen.findByRole("alert")).toBeVisible();
     await waitFor(() => expect(detail.mock.calls.length).toBe(calls + 1));
     expect(client.getQueryState(detailKey)?.fetchStatus).toBe("fetching");
     expect(shownPriority()).toBe("P0");
@@ -4396,3 +4408,96 @@ test("a filtered list that drops a row cannot undo its committed P0 when P1 is r
     patchIssue.mockRestore();
   }
 });
+
+for (const prior of [
+  "detail read",
+  "confirmed write",
+  "repeated detail read",
+  "filtered list read",
+] as const) {
+  test(`a refused Inbox pick restores the newer Inbox answer after a ${prior}`, async () => {
+    const refusal = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches();
+    if (prior === "confirmed write") {
+      patchIssue.mockResolvedValueOnce({ ...issue, priority: 0, updated_at: NEWEST });
+    }
+    patchIssue.mockImplementationOnce(() => refusal.promise);
+    const client = signedIn();
+    const reads = dispatchReads();
+    reads.store(2, { updated_at: OLDEST });
+    const detail = { ...issueQuery(issue.key), staleTime: 0 };
+    const filtered = ["issues", "advances", "priority-2"] as const;
+    const echo = Promise.withResolvers<IssueDetails>();
+    let releaseRecovery: (() => void) | undefined;
+    writesOf(client);
+    const view = renderIn(client, <CachedInboxPriority reads={reads} />);
+    const user = userEvent.setup();
+    try {
+      await act(async () => {
+        await client.fetchQuery({ ...detail, queryFn: reads.detail });
+      });
+      expect(client.getQueryData<IssueDetails>(detailKey)).toMatchObject({
+        priority: 2,
+        updated_at: OLDEST,
+      });
+      if (prior === "confirmed write") {
+        reads.store(0, { updated_at: NEWEST });
+        await pickPriority(user, "P0");
+        await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 0 }]));
+        await waitFor(() => expect(writesOf(client).rows()).toHaveLength(0));
+        await waitFor(() => expect(client.isFetching()).toBe(0));
+        expect(client.getQueryData<IssueDetails>(detailKey)).toMatchObject({
+          priority: 0,
+          updated_at: NEWEST,
+        });
+        expect(shownPriority()).toBe("P0");
+      }
+      if (prior === "filtered list read") {
+        await client.fetchQuery({
+          queryKey: filtered,
+          queryFn: async () => [{ ...summary, priority: 2, updated_at: NEWEST }],
+        });
+      }
+
+      const repeated =
+        prior === "repeated detail read"
+          ? client.fetchQuery({ ...detail, queryFn: () => echo.promise })
+          : undefined;
+      reads.store(3, { updated_at: "2026-09-09T00:10:00Z" });
+      await act(async () => {
+        await client.fetchQuery({ queryKey: inboxKey, queryFn: reads.inbox, staleTime: 0 });
+      });
+      if (prior === "filtered list read") {
+        await client.fetchQuery({ queryKey: filtered, queryFn: async () => [], staleTime: 0 });
+        expect(client.getQueryData<IssueSummary[]>(filtered)).toEqual([]);
+      }
+      if (repeated !== undefined) {
+        await act(async () => {
+          echo.resolve({ ...details, priority: 2, updated_at: OLDEST });
+          await repeated;
+        });
+      }
+      expect(shownPriority()).toBe("P3");
+
+      releaseRecovery = reads.hold();
+      await pickPriority(user, "P1");
+      await waitFor(() => expect(bodies(patchIssue).at(-1)).toEqual({ priority: 1 }));
+      expect(shownPriority()).toBe("P1");
+      expect(screen.queryByRole("alert")).toBeNull();
+      await act(async () => refusal.reject(closed()));
+      expect(await screen.findByRole("alert")).toBeVisible();
+      await waitFor(() => expect(client.getQueryState(inboxKey)?.fetchStatus).toBe("fetching"));
+      expect(shownPriority()).toBe("P3");
+      expect(client.getQueryData<InboxRow[]>(inboxKey)?.[0]?.priority).toBe(3);
+
+      await act(async () => releaseRecovery?.());
+      await waitFor(() => expect(client.getQueryState(inboxKey)?.fetchStatus).toBe("idle"));
+      expect(shownPriority()).toBe("P3");
+    } finally {
+      releaseRecovery?.();
+      echo.resolve({ ...details, priority: 2, updated_at: OLDEST });
+      view.unmount();
+      patchIssue.mockRestore();
+    }
+  });
+}

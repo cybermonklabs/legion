@@ -309,6 +309,11 @@ interface Confirmed {
   readonly at: number;
   readonly look: Look;
   readonly moment?: string | undefined;
+  readonly receivedAt: number;
+}
+
+interface TimestampedAnswer extends Confirmed {
+  readonly moment: string;
 }
 
 interface Answers {
@@ -330,6 +335,7 @@ function answersOf(client: QueryClient): Answers {
 
 function keepAnswer(client: QueryClient, query: Query): void {
   const at = sentAt.get(query) ?? 0;
+  const receivedAt = ++clock;
   const { reads } = answersOf(client);
   const { queryHash, queryKey } = query;
   void query.promise?.then((data) => {
@@ -337,40 +343,33 @@ function keepAnswer(client: QueryClient, query: Query): void {
     const moments = answeredMoments(queryKey, data);
     const current = new Map<string, Confirmed>();
     for (const [issueKey, look] of answeredLooks(queryKey, data)) {
-      current.set(issueKey, { at, look, moment: moments.get(issueKey) });
+      current.set(issueKey, { at, look, moment: moments.get(issueKey), receivedAt });
     }
     // A filtered list can omit a row or return an older version. Keep the original request
     // order with the retained answer so it cannot cross a later successful write.
     for (const [issueKey, held] of reads.get(queryHash) ?? []) {
-      if (held.moment === undefined || !isTimestamp(held.moment)) continue;
-      if (!laterAnswer(at, moments.get(issueKey), held)) current.set(issueKey, held);
+      if (!hasMoment(held)) continue;
+      const next = current.get(issueKey);
+      current.set(issueKey, next !== undefined && hasMoment(next) ? newestVersion(held, next) : held);
     }
     reads.delete(queryHash);
     reads.set(queryHash, current);
   });
 }
 
-/**
- * Which of two answers of one issue says the later thing. The issue's own clock decides, so the
- * order in which the reads happened to finish cannot put back what the issue has moved past; an
- * answer carrying no moment of its own, as an Inbox row does, cannot outrank one that carries a
- * later moment, and two answers that say nothing about their moments keep the order they had.
- */
-function laterAnswer(
-  at: number,
-  moment: string | undefined,
-  newest: { at: number; moment?: string | undefined }
-): boolean {
-  const mine = moment !== undefined && isTimestamp(moment) ? moment : undefined;
-  const theirs =
-    newest.moment !== undefined && isTimestamp(newest.moment) ? newest.moment : undefined;
-  if (mine !== undefined && theirs !== undefined) {
-    const told = compareTimestamps(mine, theirs);
-    return told === 0 ? at >= newest.at : told > 0;
-  }
-  if (theirs !== undefined) return false;
-  if (mine !== undefined) return true;
-  return at >= newest.at;
+function hasMoment(answer: Confirmed): answer is TimestampedAnswer {
+  return answer.moment !== undefined && isTimestamp(answer.moment);
+}
+
+function newestVersion(
+  held: TimestampedAnswer | undefined,
+  answer: TimestampedAnswer
+): TimestampedAnswer {
+  if (held === undefined) return answer;
+  const order = compareTimestamps(answer.moment, held.moment);
+  if (order !== 0) return order > 0 ? answer : held;
+  const newest = answer.at >= held.at ? answer : held;
+  return { ...newest, receivedAt: Math.min(held.receivedAt, answer.receivedAt) };
 }
 
 function confirmedOf(
@@ -380,27 +379,40 @@ function confirmedOf(
   const kept = answers.get(client);
   if (kept === undefined) return undefined;
   const name = fieldName(of);
-  let newest = kept.landings.get(name);
+  const landed = kept.landings.get(name);
+  let timestamped: TimestampedAnswer | undefined;
+  let untimestamped: Confirmed | undefined;
+  if (landed !== undefined) {
+    if (hasMoment(landed)) timestamped = landed;
+    else untimestamped = landed;
+  }
   let inbox: Confirmed | undefined;
   for (const read of kept.reads.values()) {
     const answer = read.get(of.issueKey);
     if (answer === undefined) continue;
-    const { at, look: answered, moment } = answer;
+    const { at, look: answered } = answer;
     const waits = of.field === "assignee" && answered.waiting !== undefined;
-    if (waits && (inbox === undefined || at >= inbox.at)) inbox = { at, look: answered };
-    // The issue's own clock ranks two answers of the same issue; the request's order ranks an
-    // answer against a write, and against a read that started before it.
-    const landed = kept.landings.get(name);
+    if (waits && (inbox === undefined || at >= inbox.at)) inbox = answer;
     // The boundary a successful write draws stands: an answer from a read that started before it
     // says nothing about what that write did.
     if (landed !== undefined && at < landed.at) continue;
-    if (newest !== undefined && !laterAnswer(at, moment, newest)) continue;
     const look = fieldLook(answered, of.field);
-    if (look !== undefined) newest = { at, look, moment };
+    if (look === undefined) continue;
+    const picked = { ...answer, look };
+    if (hasMoment(picked)) {
+      timestamped = newestVersion(timestamped, picked);
+    } else if (untimestamped === undefined || at >= untimestamped.at) {
+      untimestamped = picked;
+    }
   }
+  const newest =
+    timestamped === undefined ||
+    (untimestamped !== undefined && untimestamped.at > timestamped.receivedAt)
+      ? untimestamped
+      : timestamped;
   if (newest === undefined) {
     const shown = kept.shown.get(name);
-    return shown === undefined ? undefined : { at: 0, look: shown };
+    return shown === undefined ? undefined : { at: 0, look: shown, receivedAt: 0 };
   }
   if (
     inbox === undefined ||
@@ -424,7 +436,12 @@ function confirmLanding(
     for (const field of everyField) {
       if (!Object.hasOwn(issue, field)) continue;
       const name = fieldName({ field, issueKey: issue.key });
-      landings.set(name, { at, look: issueLook(field, issue), moment: issue.updated_at });
+      landings.set(name, {
+        at,
+        look: issueLook(field, issue),
+        moment: issue.updated_at,
+        receivedAt: at,
+      });
     }
   }
   return sets.map((pick) => {
@@ -432,7 +449,7 @@ function confirmLanding(
       return Object.hasOwn(issue, pick.field) ? landings.get(fieldName(pick)) : undefined;
     }
     const fields = { ...confirmedOf(client, pick)?.look.fields, ...pickLook(pick).fields };
-    const landing = { at, look: { fields } };
+    const landing = { at, look: { fields }, receivedAt: at };
     landings.set(fieldName(pick), landing);
     return landing;
   });
