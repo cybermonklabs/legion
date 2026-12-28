@@ -844,11 +844,20 @@ dispatch_release_build(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
+genrule(
+    name = "pinned_jq",
+    srcs = ["//bazel/tools:jq"],
+    outs = ["pinned-jq/jq"],
+    cmd = "cp $< $@",
+    executable = True,
+)
+
 sh_binary(
     name = "backend_count_check",
     srcs = ["backend-count-check.sh"],
     data = [
         "backend-count.sh",
+        ":pinned_jq",
         "//bazel/go:test2json",
         "//packages/envoy/internal/cipher/secretstore/backends:all_files",
     ],
@@ -863,6 +872,7 @@ sh_binary(
     srcs = ["database-skips-check.sh"],
     data = [
         "database-skips.sh",
+        ":pinned_jq",
         "//bazel/go:test2json",
     ],
     visibility = [
@@ -883,6 +893,7 @@ sh_binary(
     data = [
         "database-skips.sh",
         "database-skips-check.sh",
+        ":pinned_jq",
         "//bazel/go:test2json",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
@@ -897,6 +908,7 @@ tool_harness_test(
         "database-skips.sh",
         "database-skips-check.sh",
         "required-cases-check.sh",
+        ":pinned_jq",
         "//bazel/go:test2json",
     ],
     tools = ["jq"],
