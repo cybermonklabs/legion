@@ -142,7 +142,7 @@ func (s *server) tryIntent(
 	if outcome.failure == "" {
 		outcome = s.sendResolvedDelivery(ctx, prepared)
 	}
-	*sendMade = *sendMade || outcome.sendMade
+	*sendMade = outcome.sendMade
 	fence.Answered()
 
 	if intentMayRetry(outcome) {

@@ -145,7 +145,13 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			switch {
 			case row.spoilsOnceAnswered:
 				relay = func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
-					fence.OnAnswered = spoil
+					answered := fence.OnAnswered
+					fence.OnAnswered = func() {
+						spoil()
+						if answered != nil {
+							answered()
+						}
+					}
 					return served.background().RelayIntent(ctx, intent, turn, fence)
 				}
 			case row.spoil != "":
