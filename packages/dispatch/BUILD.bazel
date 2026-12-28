@@ -24,6 +24,8 @@ _LANE_LABELS = [
     "//scripts:third-party-notices.ts",
 ]
 
+_PREVIEW_TIMING = "e2e/preview-first-word-timing.ts"
+
 _LOCAL_LANE_DATA = glob(
     ["**"],
     exclude = [
@@ -35,7 +37,7 @@ _LOCAL_LANE_DATA = glob(
         "e2e/test-results/**",
         "legacy-web-dist.tgz",
         "web/dist/**",
-    ],
+    ] + [_PREVIEW_TIMING],
 )
 
 _LANE_DATA = _LOCAL_LANE_DATA + _LANE_LABELS
@@ -157,6 +159,29 @@ tool_harness_test(
     ],
 )
 
+e2e_import_closure(
+    name = "preview_timing_stream_inputs",
+    testonly = True,
+    srcs = [":web_unit_closure_srcs"],
+    specs = ["web/src/api/event-stream.ts"],
+    stack = "none",
+    workspaces = {"@legion/contracts": "packages/contracts"},
+)
+
+bun_test(
+    name = "preview_first_word_timing_test",
+    size = "small",
+    srcs = ["e2e/preview-first-word-timing.test.ts"],
+    bun_args = ["e2e/preview-first-word-timing.test.ts"],
+    data = [
+        _PREVIEW_TIMING,
+        ":pi_legion_rig_inputs",
+        "//packages/contracts:srcs",
+    ],
+    overlay = ":preview_timing_stream_inputs",
+    script = "test:harness",
+)
+
 bun_test(
     name = "check_slow_rows_test",
     size = "small",
@@ -248,6 +273,7 @@ _TYPECHECK_DATA = _LANE_DATA + glob([
     "**/*.test.ts",
     "**/*.test.tsx",
 ]) + [
+    _PREVIEW_TIMING,
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
 ]
@@ -522,6 +548,7 @@ _E2E_UNREAD = [
     "e2e/tools/reference/**",
     "e2e/tools/replay/**",
     "e2e/verified-github-*-shard-weights.json",
+    _PREVIEW_TIMING,
     "legacy-web-dist.tgz",
 ]
 
@@ -592,6 +619,7 @@ filegroup(
             "e2e/test-results/**",
             "e2e/tools/browser-cover/**",
             "e2e/tools/replay/**",
+            _PREVIEW_TIMING,
             "web/dist/**",
         ],
     ) + ["//packages/envoy/internal/dispatch/pmdoc:reads_dispatch"],
@@ -1838,6 +1866,7 @@ filegroup(
             "e2e/**/*.e2e.ts",
             "e2e/playwright-report/**",
             "e2e/test-results/**",
+            _PREVIEW_TIMING,
         ],
     ) + [
         "package.json",
