@@ -111,6 +111,7 @@ import {
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
+  isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
@@ -617,7 +618,7 @@ interface WaitingPersonDelivery {
 }
 
 function deliveredDispatchMessage(rendered: RenderInboundResult): string | undefined {
-  if (rendered.envelope?.source !== "dispatch" || rendered.delivery?.resource !== "message") {
+  if (rendered.envelope?.source !== "dispatch" || !isTargetedPost(rendered.delivery)) {
     return undefined
   }
   return rendered.payloadShownAsText === undefined ? rendered.delivery.id : undefined
@@ -665,7 +666,7 @@ function dispatchCardFields(
   const delivered = deliveredDispatchMessage(rendered)
   return {
     ...(delivered === undefined ? {} : { dispatchMessageId: delivered }),
-    ...(rendered.delivery?.resource === "message"
+    ...(rendered.delivery !== undefined
       ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
       : {}),
   }
@@ -1181,7 +1182,7 @@ interface ShownTakeContext {
 
 function recordShownTake(context: ShownTakeContext): void {
   const { input, rendered, recipient, write, outcome } = context
-  if (write === undefined && outcome === "taken" && rendered.delivery?.resource === "message") {
+  if (write === undefined && outcome === "taken" && rendered.delivery !== undefined) {
     input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
   }
 }
