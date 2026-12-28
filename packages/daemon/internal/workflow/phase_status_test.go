@@ -1,10 +1,12 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -120,11 +122,23 @@ func TestTaskThroughVerifiedCloseWritesNoArchitectDisplayStage(t *testing.T) {
 		move(t, rig.pool, rig.engine, waitRoot, step.trigger, record.TaskPlace{}, record.PhaseRow{})
 		check(step.to)
 	}
-	rig.mergeRoot()
+	takeMergeIssue(t, rig.pool, rig.engine, waitRoot, waitRepo, waitRootNumber, waitRootMerge, headOne)
 	check(phase.Verifying)
-	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	issue := rig.issue(waitRoot)
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.engine.CloseDelivered(ctx, tx, waitRoot, issue.DispatchStatus)
+	})
+	check(phase.Verifying)
+	event := queuedCloseEvent(t, rig.pool, waitRoot)
+	verified := rig.now
+	event.VerifiedCloseAt = &verified
+	mustTake(t, "Dispatch's verified close", rig.fact(event))
 	check(phase.Done)
-	closedOnChecks(t, rig, waitRoot)
+	closed := rig.issue(waitRoot)
+	if closed.Status != record.DoneStatus || closed.ClosedOnChecksAt == nil || !closed.ClosedOnChecksAt.Equal(verified) {
+		t.Fatalf("Dispatch's verified close left status %q and verification time %v, want done and %s",
+			closed.Status, closed.ClosedOnChecksAt, verified)
+	}
 }
 
 func assertNoStatusWrites(t *testing.T, pool *pgxpool.Pool) {
