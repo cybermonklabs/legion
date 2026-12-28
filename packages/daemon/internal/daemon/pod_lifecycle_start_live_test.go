@@ -489,10 +489,14 @@ func (p *podLife) startLosesAnswer(s *upgradeStep) {
 	if caught.Err != "" || caught.Status < 200 || caught.Status >= 300 {
 		s.fail("the API server did not accept the start's suspension the driver forwarded: %+v", caught)
 	}
-	p.requireStartJudgedPod(s)
+	judged := p.requireStartJudgedPod(s)
 	p.lostActs = p.issueActs(s)
 	s.note("the API server answered the start's suspension of Sandbox %s with %d at %s; the daemon got no answer; recorded acts %s",
 		r.pod1.Sandbox, caught.Status, caught.At.Format(time.RFC3339Nano), podLifeActLine(p.lostActs))
+	if len(p.lostActs) == 0 && strings.HasPrefix(judged.By, "update round") {
+		s.fail("UNKNOWN: the write the gate caught (%s) ends pod %s for %s, and no act stands for it in the daemon's records, so this arm cannot show whether the boot settles one",
+			caught.Path, r.pod1.UID, judged.By)
+	}
 	if len(p.lostActs) == 0 {
 		s.fail("the start recorded no act before its suspension, so no record can show whether the boot settles it")
 	}
@@ -728,13 +732,14 @@ func (p *podLife) plantStartTrigger(s *upgradeStep) string {
 	return sandbox
 }
 
-func (p *podLife) requireStartJudgedPod(s *upgradeStep) {
+func (p *podLife) requireStartJudgedPod(s *upgradeStep) podLifeJudgment {
 	if !strings.HasSuffix(p.arm, "-unbound") {
-		return
+		return podLifeJudgment{}
 	}
 	judged, ok := p.unboundJudgment(s)
 	if !ok {
 		s.fail("UNKNOWN: no act or update round of the daemon gives %q for pod %s: %s", podLifeUnboundReason, p.pod1.UID, podLifeActLine(p.issueActs(s)))
 	}
 	s.note("%s names the pre-fault pod %s with %q", judged.By, judged.PodUID, podLifeUnboundReason)
+	return judged
 }

@@ -40,7 +40,7 @@ The fixture's own `kubectl exec` uses the cluster's admin account.
   `act-forced-own` does the same as `act-forced`, but its act's record carries the implementer's claim generation and stored start, read from the daemon's store, as a launch writes its own act.
   Its notes give the planted record, the claim row it was read from, and the newest `claim_launches` generation it is compared with.
   `act-stopped` also has the operator stop the implementer.
-  For two minutes after the trigger, nothing may suspend the Sandbox or replace its pod.
+  For two minutes after the trigger, nothing may suspend the Sandbox, evict its pod or replace it.
   The driver then removes the finalizer, and the act reads as made or not made.
   After that, the implementer must start exactly once with no operator step, or, in `act-stopped`, not at all.
   The run says `UNKNOWN` when the daemon's records do not hold the act on the pod the release judged, or when the act never reads as made or not made.
@@ -71,6 +71,7 @@ The `start-unbound-launcher` arms remove a launcher Secret instead; no added rol
   The start must not suspend the pod while the turn runs; the driver's gate holds the start's suspension to read the start's recorded act, then lets it go.
   On a daemon whose start waits for the pod's update round instead, the round ends the pod: the gate holds whichever comes first, an eviction of the pod or a suspension of its Sandbox that names it, and an update round that gives the unbound launchers among its reasons is the judgment.
   The run says `UNKNOWN` in its `FAIL` line when no act or update round gives the unbound launchers as its reason for the judged pod, or when the pod went before the start.
+  A `-lost-answer` arm also says `UNKNOWN` when an update round judged the pod and no act stands in the daemon's records when the gate catches its write, since then no record can show whether the boot settles one.
 
 - `start-unbound-launcher-idle` runs the same fault with the implementer between turns, where the replacement is correct: the start must replace the pod, and the tester must run in the new pod.
 
