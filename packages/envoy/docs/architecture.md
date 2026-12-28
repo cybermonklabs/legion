@@ -1120,7 +1120,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   That one notice also stands for mail that the walk passed while it could not read the record, even where the mail expires after the notice.
 
 - **What the record keeps:** the oldest owed message of each distinct set of access facts, by stream identity and sequence, and never its content.
-  The facts are what the frame rules read of the message itself: its projects, its repository and its role or recipient (`expiryAccessFacts`).
+  The facts are what the frame rules read of the message itself: its projects, its repository, its role or recipient and the subject it was first published on (`expiryAccessFacts`).
+  Delivery and the record read them from the same scope with the same rules (`copyScopeOf`, `privateFrameProjects`, `edgeFrameRules`).
   The walk judges no session's access, so one unreadable access holds one session's notice and no other's.
   A set whose owed message was read, withheld or lost is open until its next message is found.
   Of an open set the record holds the facts, one sequence, the last that is accounted for, and whether a loss of the set was recorded since the session's last answer (`session.ExpiryOpenSet`).
@@ -1162,7 +1163,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   In a rolling deploy two listeners of one machine run side by side, and only the one that holds the machine's durable binding relays ("Moves", above).
   A loss that the other one tells is known to the relay only once its own copy catches up: if the session answers before that, a loss between that answer and its next one stays untold for good, since the next answer moves the set's sequence past it.
 
-- **What the walk leaves out:** the listener's own lanes, a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
+- **Mail that names a session:** a message on a per-session form is owed to the session that it names and to no other, whatever a follow covers, and one under a form's prefix that names no session is owed to nobody, as in delivery (`expiryReach.takes`, which the walk and the search both ask).
+- **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`bus.LaneMessageRefusal`), a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
 
 ### Gap notices
 

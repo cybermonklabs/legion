@@ -18,7 +18,7 @@ import (
 )
 
 func (m *sessionRelays) expirySkips(stored bus.StoredMessage, maxAge time.Duration) bool {
-	if bus.ListenerOwnLaneOf(stored.Subject) != "" || stored.EndsBefore(maxAge) {
+	if bus.ListenerOwnLaneOf(stored.Subject) != "" || bus.LaneMessageRefusal(stored) != "" || stored.EndsBefore(maxAge) {
 		return true
 	}
 	canonical := m.cfg.repositoryRenames.CanonicalTopic(stored.Subject)
@@ -144,15 +144,11 @@ func (m *sessionRelays) expiryRecipients(streamID string, stored bus.StoredMessa
 			recipients = append(recipients, expiryRecipient{record: record, owed: owed})
 		}
 	}
-	if rest, agent := strings.CutPrefix(stored.Subject, contracts.AgentTopicPrefix); agent {
+	if named := sessionNamedBy(stored.Subject); named != "" {
 		matched := map[string]session.KnownSession{}
 		known.MatchEach(stored.Subject, func(record session.KnownSession) { matched[record.SessionID] = record })
-		inbox := rest
-		if _, target, scoped := strings.Cut(rest, "."); scoped {
-			inbox = target
-		}
-		if record, held := known.Get(inbox); held {
-			matched[inbox] = record
+		if record, held := known.Get(named); held {
+			matched[named] = record
 		}
 		for sessionID, record := range matched {
 			add(record, m.expiryCandidate(sessionID, streamID, stored))
@@ -186,6 +182,9 @@ func expiryReachOf(record session.KnownSession) expiryReach {
 }
 
 func (r expiryReach) takes(streamID string, stored bus.StoredMessage) bool {
+	if named, underForm := formSession(stored.Subject); underForm {
+		return named == r.record.SessionID
+	}
 	subject := strings.Split(stored.Subject, ".")
 	var topics []string
 	for i, topic := range r.record.Topics {
