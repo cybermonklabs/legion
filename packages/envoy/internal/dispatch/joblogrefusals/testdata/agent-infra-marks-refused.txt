@@ -1,0 +1,35 @@
+﻿2026-12-28T10:00:01.0001013Z ##[group]Run bash .github/scripts/ctx-move.sh read
+2026-12-28T10:00:02.0002026Z bash .github/scripts/ctx-move.sh read
+2026-12-28T10:00:03.0003039Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:04.0004052Z ##[endgroup]
+2026-12-28T10:00:05.0005065Z gh: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 1445:121DD8:F80C44:2C543C7:6B284D79 and timestamp 2026-12-28 09:59:45 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) (HTTP 403)
+2026-12-28T10:00:06.0006078Z github-rate-refusal class=primary credential=actions-job-token request=1445:121DD8:F80C44:2C543C7:6B284D79 answer=1 words=gh: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 1445:121DD8:F80C44:2C543C7:6B284D79 and timestamp 2026-12-28 09:59:45 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) (HTTP 403)
+2026-12-28T10:00:07.0007091Z ##[group]Run token=$(github/app-token agent-infra)
+2026-12-28T10:00:08.0008104Z token=$(github/app-token agent-infra)
+2026-12-28T10:00:09.0009117Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:10.0010130Z ##[endgroup]
+2026-12-28T10:00:11.0011143Z GitHub refused the call: status 429, x-ratelimit-remaining: 4321, retry-after: 1, x-github-request-id: 0C3E:2A1F:9B77D1:A13F0E:6B28A011
+2026-12-28T10:00:12.0012156Z github-rate-refusal class=secondary credential=app-key:repo-settings-github-app-key request=0C3E:2A1F:9B77D1:A13F0E:6B28A011 answer=2
+2026-12-28T10:00:13.0013169Z ##[group]Run marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:14.0014182Z marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:15.0015195Z if [ -e "$marks" ]; then
+2026-12-28T10:00:16.0016208Z   cat -- "$marks" || state=lost
+2026-12-28T10:00:17.0017221Z   count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+2026-12-28T10:00:18.0018234Z fi
+2026-12-28T10:00:19.0019247Z if [ -e "$marks.lost" ]; then
+2026-12-28T10:00:20.0020260Z   state=lost
+2026-12-28T10:00:21.0021273Z   cat -- "$marks.lost" || :
+2026-12-28T10:00:22.0022286Z fi
+2026-12-28T10:00:23.0023299Z if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+2026-12-28T10:00:24.0024312Z   state=lost
+2026-12-28T10:00:25.0025325Z   echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
+2026-12-28T10:00:26.0026338Z fi
+2026-12-28T10:00:27.0027351Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:28.0028364Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:29.0029377Z ##[endgroup]
+2026-12-28T10:00:30.0030390Z github-rate-refusal class=primary credential=actions-job-token request=1445:121DD8:F80C44:2C543C7:6B284D79 answer=1 words=gh: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 1445:121DD8:F80C44:2C543C7:6B284D79 and timestamp 2026-12-28 09:59:45 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) (HTTP 403)
+2026-12-28T10:00:31.0031403Z github-rate-refusal class=secondary credential=app-key:repo-settings-github-app-key request=0C3E:2A1F:9B77D1:A13F0E:6B28A011 answer=2
+2026-12-28T10:00:32.0032416Z ##[group]Run true
+2026-12-28T10:00:33.0033429Z true
+2026-12-28T10:00:34.0034442Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:35.0035455Z ##[endgroup]
