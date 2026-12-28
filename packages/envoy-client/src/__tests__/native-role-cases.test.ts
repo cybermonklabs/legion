@@ -995,26 +995,29 @@ describe("claims", () => {
     expect(isKept(bench)).toBe(false);
   });
 
-  test("K9: a role that a late claim gives goes as the host last let it go", async () => {
-    const LATE = { request: { lateBy: 20_000 } } as const;
-    const LOST = { answer: "lost" } as const;
+  test("K9: the epoch of a late claim is given up as the host last said", async () => {
     for (const [fault, after] of [
-      [LATE, 1],
-      [LATE, 6],
-      [LOST, 5],
+      [{ request: { lateBy: 5 * MINUTE * 1_000 } }, 6],
+      [{ request: { lateBy: 20_000 } }, 1],
+      [{ answer: "lost" }, 5],
     ] as const) {
-      for (const mode of ["release", "hand_back"] as const) {
+      for (const words of [["release"], ["hand_back"], ["hand_back", "want", "release"]] as const) {
         const bench = newBench();
         bench.service.plan("claim", fault);
         bench.start();
         await bench.run(after);
-        void bench.program.mail.release(REVIEWER, mode);
-        await bench.run(3 * MINUTE);
+        for (const word of words) {
+          if (word === "want") bench.program.mail.want(REVIEWER);
+          else void bench.program.mail.release(REVIEWER, word);
+        }
+        await bench.run(8 * MINUTE);
         const holder = bench.service.role("reviewer").holder;
-        expect([after, holder?.released, holder?.handedBack]).toEqual([
+        const isHandedBack = words.at(-1) === "hand_back";
+        expect([after, words, holder?.released, holder?.handedBack]).toEqual([
           after,
-          mode === "release",
-          mode === "hand_back",
+          words,
+          !isHandedBack,
+          isHandedBack,
         ]);
       }
     }
@@ -2391,7 +2394,7 @@ describe("the end", () => {
     "that is told to wait": { answer: { raw: UNAVAILABLE } },
   } as const;
   for (const [what, fault] of Object.entries(lostOrTold)) {
-    test(`E3: a release ${what} goes again with the host's last word`, async () => {
+    test(`K18: a release ${what} goes again with the host's last word`, async () => {
       for (const [first, last] of [
         ["release", "hand_back"],
         ["hand_back", "release"],

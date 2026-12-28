@@ -1663,7 +1663,7 @@ class World {
           `the release of ${l} goes again as ${releases}, and the host's last word is ${word}`
         );
       }
-    } else if (isPresent && !role.wants && !role.gone && !isSame) {
+    } else if (isPresent && !role.wants && !(role.gone && role.goes === epoch) && !isSame) {
       if (role.handsBack !== (releases === "hand_back")) {
         this.#fail(
           "the end",
