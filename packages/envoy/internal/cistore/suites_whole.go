@@ -37,17 +37,6 @@ func SettlementReady(st State) bool {
 	return namesReady(st) && suitesWhole(st)
 }
 
-// HeldOnlyForSuites reports whether st is ready to settle by every rule but the whole-suite one,
-// and held by that one alone (suitesWhole, read with no verdict App): every run ended, and a
-// GitHub Actions suite of the head is missing, short of its runs, or of an earlier attempt. The
-// listener settles such a record once the missing fact arrives, by GitHub's own order (a suite's
-// completed delivery comes after its last run's) or by a repair answer, so a reader that acts on
-// the listener's settlement waits for it, as it waits through the listener's quiet period. It is
-// exported for Dispatch's record watch, which marks no issue for such a write.
-func HeldOnlyForSuites(st State) bool {
-	return namesReady(st) && !suitesWhole(st)
-}
-
 func namesReady(st State) bool {
 	runs := make([]projectedRun, 0, len(st.Checks))
 	for _, check := range st.Checks {
