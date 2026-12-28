@@ -141,7 +141,7 @@ fn run(options: &Options) -> Result<i32, String> {
     let watch_ms = start.elapsed().as_millis() as u64;
     let seen = match &options.unit {
         Some(unit) => watched.seen(unit, &options.settings.results, &[]),
-        None => watched.whole(),
+        None => watched.whole(&[]),
     };
     watched.save().map_err(|error| format!("the digests were not saved: {error}"))?;
     let (calls, first) = watched.counts();

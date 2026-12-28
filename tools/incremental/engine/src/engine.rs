@@ -608,7 +608,7 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        let (failed, seen) = program.end_seen().map_err(|error| format!("it did not end: {error}"))?;
+        let (failed, seen) = program.end_seen(&load.leaves_out).map_err(|error| format!("it did not end: {error}"))?;
         if let Some(how) = failed {
             return Err(format!("it ended with {how}"));
         }

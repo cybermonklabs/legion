@@ -221,6 +221,7 @@ Name a program that loads the project in the same way:
   It runs no unit and marks nothing, and the engine gives it no `INCREMENTAL_MARK`.
 - Its standard input is the engine's line, as for your program: give a program that the project starts during the load another one, such as `/dev/null`, or it reads the requests.
 - What the load reads at a path of `leaves_out`, or below it, does not count, such as a directory that each run writes to.
+  Nor does what the recorder can't see there, such as whether another process holds a lock on a file, or how much space is free.
   A path there that an answer names in `rests_on` counts as any other.
 - Once the units ended, the engine asks the load program, in one request, each answer of this run that rests on the load.
   It compares the answer, or the digest of the value, and not the text or what the answer rests on.

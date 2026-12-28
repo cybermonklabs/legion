@@ -202,11 +202,14 @@ impl Program {
     }
 
     /// Lets the program end, and gives how it failed, if it did, with what the recorder saw it and all that it started use
-    /// where it was watched ([`Started::whole`]). Such a program marks no unit.
-    pub fn end_seen(mut self) -> Result<(Option<String>, Option<Seen>)> {
+    /// where it was watched ([`Started::whole`]). Such a program marks no unit. Nothing is missing about a path of
+    /// `leaves_out` or below it.
+    pub fn end_seen(mut self, leaves_out: &[String]) -> Result<(Option<String>, Option<Seen>)> {
         self.to = None;
         let failed = self.process.wait()?;
-        Ok((failed, self.process.whole()))
+        // Without a slash at its end, which would be a part of the name.
+        let parts: Vec<PathBuf> = leaves_out.iter().map(|path| self.root.join(path).components().collect()).collect();
+        Ok((failed, self.process.whole(&parts)))
     }
 
     /// Takes the first line of the program, which says which plug-in it is.

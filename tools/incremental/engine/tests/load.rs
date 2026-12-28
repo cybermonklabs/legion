@@ -145,9 +145,10 @@ fn where_nothing_looked_at_what_the_load_read_what_rests_on_it_is_asked_again() 
 
 /// Each way in which the load is not recorded: nothing that rests on it is kept, the run makes no set, and the next run starts
 /// the load again.
-fn is_not_recorded(fault: &str, said: &str) {
+fn is_not_recorded(fault: &str, what: &str, said: &str) {
     let project = Project::new(&[("a", "one")]);
-    project.scratch.write(fault, "");
+    project.scratch.write("states/one.txt", "");
+    project.scratch.write(fault, what);
     let first = project.run();
     assert!(first.errors.contains("load: not recorded: ") && first.errors.contains(said), "{}", first.errors);
     assert!(first.errors.contains("the load of the project is not recorded"), "no set: {}", first.errors);
@@ -161,17 +162,38 @@ fn is_not_recorded(fault: &str, said: &str) {
 
 #[test]
 fn two_loads_that_differ_keep_nothing_that_rests_on_the_load() {
-    is_not_recorded("differ.txt", r#"the two loads differ: {"own":["param","a"]}"#);
+    is_not_recorded("differ.txt", "", r#"the two loads differ: {"own":["param","a"]}"#);
 }
 
 #[test]
 fn a_load_that_says_that_an_answer_is_not_all_is_not_recorded() {
-    is_not_recorded("printed.txt", "is not all: it printed something");
+    is_not_recorded("printed.txt", "", "is not all: it printed something");
 }
 
 #[test]
 fn a_load_that_the_recorder_did_not_see_whole_is_not_recorded() {
-    is_not_recorded("gap.txt", "the recorder did not see all that it used");
+    is_not_recorded("gap.txt", ".", "the recorder did not see all that it used");
+    // The load leaves out `state`, and this is another directory.
+    is_not_recorded(
+        "gap.txt",
+        "states",
+        "the recorder did not see all that it used: host: states: how much space is free",
+    );
+}
+
+/// A tool holds locks in its own memory, looks how much space is free there, and changes it. That says nothing about the
+/// project.
+#[test]
+fn what_the_recorder_cannot_see_at_a_path_that_the_load_leaves_out_does_not_count() {
+    let project = Project::new(&[("a", "one")]);
+    project.scratch.write("gap.txt", "state");
+    let first = project.run();
+    assert!(!first.errors.contains("load: "), "{}", first.errors);
+    assert_eq!(project.if_unchanged(), Some(0), "{}", first.errors);
+    project.run();
+    assert_eq!(project.loads(), 1, "{}", first.errors);
+    project.scratch.write("extra.txt", "edited");
+    assert_eq!(project.if_unchanged(), Some(3), "what the load read elsewhere still counts");
 }
 
 /// A unit writes a file that the load read, after the load read it and before the load program ended. The recorder looks

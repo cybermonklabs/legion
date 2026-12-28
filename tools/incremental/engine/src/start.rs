@@ -103,8 +103,9 @@ pub trait Started {
     /// if the same family of processes did that unit.
     fn beside(&mut self) -> Vec<(Question, Answer)>;
     /// What it and all that it started used, for a program that marks no unit, or `None` where nobody watched. The arguments
-    /// with which it started are not in it: whoever starts it knows them.
-    fn whole(&mut self) -> Option<Seen> {
+    /// with which it started are not in it: whoever starts it knows them. Nothing is missing about the paths in `parts` or
+    /// below them, as for a unit ([`Started::seen`]).
+    fn whole(&mut self, _parts: &[PathBuf]) -> Option<Seen> {
         None
     }
     /// Ends it, and where it is watched also all that it started.
@@ -274,8 +275,8 @@ mod watched {
             Some(Seen { own, lists, names: seen.names, missing, moved, stamps: stamps.collect() })
         }
 
-        fn whole(&mut self) -> Option<Seen> {
-            let seen = self.process.whole();
+        fn whole(&mut self, parts: &[PathBuf]) -> Option<Seen> {
+            let seen = self.process.whole(parts);
             let missing = seen.missing();
             let kind = ["moved".to_owned()];
             let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));

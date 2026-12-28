@@ -308,9 +308,10 @@ impl Watched {
         self.world.beside()
     }
 
-    /// What belongs to no unit, for a process that marks nothing.
-    pub fn whole(&self) -> Seen {
-        self.world.seen_of(None, &[], &[])
+    /// What belongs to no unit, for a process that marks nothing. The client answers for the paths in `parts` and for all
+    /// below them, so no gap is about them.
+    pub fn whole(&self, parts: &[PathBuf]) -> Seen {
+        self.world.seen_of(None, &[], parts)
     }
 
     /// Ends the process and everything that it started, also what left its process group or its session.
