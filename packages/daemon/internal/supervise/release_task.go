@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const saveWorkBeforePodEnds = "Push deliverable work to your assigned branch if safe and permitted. Otherwise save your own work on a new recovery branch. " +
+const saveWorkBeforePodEnds = "Push deliverable work to your assigned branch if safe and permitted. If you cannot push work you want to keep there, save it on a new recovery branch from a separate checkout. " +
 	"Record the repository, full branch ref and exact commit on the Dispatch task. If `$LEGION_WORKSPACE` has the same origin, fetch the exact recovery branch there as an origin tracking ref."
 
 func ReleaseTask(round string, deletesAt time.Time) string {
@@ -18,7 +18,7 @@ The ask is %[2]s. If every asked role of this pod answers, the daemon can delete
 This message can arrive while you are in a turn. Do these four steps now:
 
 1. `+saveWorkBeforePodEnds+`
-2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[1]s. Save your own work as in step 1 and have each subagent save its own work.
+2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[1]s. Follow step 1 for work you want to keep and have each subagent do the same for its own work.
 3. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[2]s".
 4. End your turn.
 

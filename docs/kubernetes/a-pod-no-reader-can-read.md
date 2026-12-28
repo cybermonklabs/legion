@@ -103,12 +103,13 @@ The pod's observation records that read as its newest.
 
 The known-work step comes first: where the notice names work that an earlier read found, ask nobody for a confirmation.
 Do not infer that no work is known from `podHold.reason`.
-Have each role of the issue in the pod save the work it wrote.
+Have each role of the issue in the pod resolve the work it wrote.
+A role may discard its own unpublished work that it chooses to abandon.
 The role pushes deliverable work to its assigned branch when safe and permitted.
-Otherwise it saves its own work in a separate copy on a new recovery branch and records the repository, full branch ref and exact commit on the Dispatch task.
+If the role cannot safely push work it wants to keep there, it saves its own work in a separate copy on a new recovery branch and records the repository, full branch ref and exact commit on the Dispatch task.
 It verifies that the ref points to the recorded commit, then fetches it as an origin tracking ref in the copy the daemon reads if that copy has the same origin.
 The fetch can clear a hold for an unchanged original commit reached by the ref.
-When the copy still holds work, its authors can remove only their own unpublished changes after confirming the recorded recovery commit fully preserves those changes.
+The author can remove its unpublished changes from the original copy after confirming the recorded recovery commit fully preserves the work it wants to keep.
 Leave mixed, inherited or uncertain work in place for a person to resolve.
 To obtain the next read, start a role other than the reviewer as described below if none runs.
 Wait for a later read to find no unpushed work before asking a person whether a pod with no reader may go.
@@ -168,7 +169,7 @@ A 409 `POD_NOT_NO_READER` refuses these cases:
 - The decline on record found work or records an ordinary failed read.
 
 - The no-reader decline keeps work that an earlier read of the same pod found.
-  A role must save that work as described above, and a read must find it gone.
+  Resolve the known work as described above and wait for a read that finds no unpushed work.
 
 A confirmation while a role in the pod is in a turn is refused with 409 `POD_IN_TURN`.
 That turn's work can write to the disk.

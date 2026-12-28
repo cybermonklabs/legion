@@ -192,7 +192,7 @@ If every role answers, the round can end before that moment. It then ends once e
 This message can arrive while you are in a turn. Do these five steps, in this order:
 
 1. `+saveWorkBeforePodEnds+`
-2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Save your own work as in step 1 and have each subagent save its own work.
+2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Follow step 1 for work you want to keep and have each subagent do the same for its own work.
 3. Attach other files that you want to keep to this issue in Dispatch. Put text that someone must find by search in a Markdown document, because search reads no other file. Put a file larger than 25 MiB in the storage that the deployment names, because Dispatch keeps no file of that size. Then link it from Dispatch.
 4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
 5. End your turn.

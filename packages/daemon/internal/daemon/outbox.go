@@ -4532,7 +4532,7 @@ func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold 
 			role, issue, pod, issue, made, noReaderRules)
 	}
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
-	ends := "Have each role save the work it wrote. Tell each role: " + saveOwnWorkspaceWork
+	ends := "Have each role resolve the work it wrote. Tell each role: " + saveOwnWorkspaceWork
 	if !holdCheck {
 		ends = fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. %s", issue, ends)
 	}

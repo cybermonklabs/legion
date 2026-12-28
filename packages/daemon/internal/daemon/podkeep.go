@@ -362,7 +362,7 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 			"That round, and the round for a corrected repository, ask the roles to push and then replace the pod, whatever the read finds. "+
 			"Work that origin does not hold is then lost with the pod's disk, unless the disk is a kept volume. "+
 			"If a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases a pod that no claim can use.",
-		fmt.Sprintf("Have a role of %s in this pod save the work. If no role of %s runs in this pod, ask the project's controller with the `legion` tool's `escalate` to start one in this pod. Tell that role: %s "+
+		fmt.Sprintf("Have a role of %s in this pod resolve the work it wrote. If no role of %s runs in this pod, ask the project's controller with the `legion` tool's `escalate` to start one in this pod. Tell that role: %s "+
 			"You are told this once for this pod.", issue, issue, saveOwnWorkspaceWork))
 }
 

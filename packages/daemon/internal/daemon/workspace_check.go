@@ -387,7 +387,7 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 	case noReaderKeptWork:
 		steps = []string{
 			"Ask no person whether the pod may go.",
-			"Have each role in this pod save the work it wrote. Tell each role: " + saveOwnWorkspaceWork,
+			"Have each role in this pod resolve the work it wrote. Tell each role: " + saveOwnWorkspaceWork,
 			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, ask the project's controller to start one with its fresh_session.", issue),
 			"Ask it with the `legion` tool's `escalate`.",
 			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
@@ -424,7 +424,7 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 		steps = []string{
 			"Ask nobody for a confirmation.",
 			"The operation confirm_pod_release refuses this pod while the decline keeps that work.",
-			"Have each role in this pod save the work it wrote. Tell each role: " + saveOwnWorkspaceWork,
+			"Have each role in this pod resolve the work it wrote. Tell each role: " + saveOwnWorkspaceWork,
 			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, start one first with its fresh_session.", issue),
 			noReaderCarryWork,
 		}
@@ -571,10 +571,10 @@ func commitList(ids []string) string {
 	return fmt.Sprint(ids)
 }
 
-const saveOwnWorkspaceWork = "Save only your own work. Push deliverable work to the assigned branch if safe and permitted. " +
-	"Otherwise save your own work on a new recovery branch from a separate checkout. Record the repository, full branch ref and exact commit on the Dispatch task. " +
+const saveOwnWorkspaceWork = "Resolve only your own unpublished work. Push deliverable work to the assigned branch if safe and permitted. " +
+	"If you cannot safely push work you want to keep there, save it on a new recovery branch from a separate checkout. Record the repository, full branch ref and exact commit on the Dispatch task. " +
 	"Verify the ref still names the recorded commit. Fetch it as an origin tracking ref in the copy the daemon reads if that copy has the same origin. " +
-	"If the original copy still holds unpushed work, remove only your own unpublished changes after confirming the recorded commit preserves them. " +
+	"If you saved work on a recovery branch, remove its original unpublished changes only after confirming the recorded commit fully preserves them. You may discard your own unpublished work that you choose to abandon. " +
 	"Leave mixed, inherited or uncertain work for a person to decide. The hold stays until a later read finds no unpushed work."
 
 func declineMessage(work runtime.WorkspaceWork) string {
@@ -619,7 +619,7 @@ func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.Works
 		"The launcher could not read the workspace",
 		"The daemon does not push this work and does not save it. The pod stays until a later read finds nothing that origin does not hold, the runtime makes another pod for the issue, or the issue closes, or its tree closes or lingers. "+
 			"The daemon reads the workspace again after a role of the issue starts or runs a turn.",
-		fmt.Sprintf("Have a role of %s in this pod save the work. If none runs, ask the project's controller with the `legion` tool's `escalate` to start one in this pod. Tell that role: %s "+
+		fmt.Sprintf("Have a role of %s in this pod resolve the work it wrote. If none runs, ask the project's controller with the `legion` tool's `escalate` to start one in this pod. Tell that role: %s "+
 			"You are told this once for this pod.", issue, saveOwnWorkspaceWork))
 }
 

@@ -942,21 +942,19 @@ func TestPodUpdateWritesOnTheIssueWhenThePodWentWithoutItsRound(t *testing.T) {
 
 func TestAPodGoneFromAKeptVolumeSaysTheWorkStays(t *testing.T) {
 	t.Parallel()
-	moved := keptVolumeMovedTo(podUpdateCorrectedRepo)
 	before, after := podUpdateStart.Add(-time.Hour), podUpdateStart.Add(time.Minute)
 	for _, tc := range []struct {
 		name               string
 		created            time.Time
 		drifted, corrected bool
-		disk               string
+		kept               bool
 	}{
-		{"a kept volume made before the round opened", before, true, false, podUpdateKeptVolumeStays},
-		{"a kept volume made after the round opened", after, true, false, podUpdateDiskLost},
-		{"an ephemeral volume", time.Time{}, true, false, podUpdateDiskLost},
-		{"a kept volume of a repository the issue has left", before, false, true, moved},
-		{"a kept volume of a repository the issue has left, with another drift",
-			before, true, true, moved},
-		{"an ephemeral volume of a repository the issue has left", time.Time{}, false, true, podUpdateDiskLost},
+		{"a kept volume made before the round opened", before, true, false, true},
+		{"a kept volume made after the round opened", after, true, false, false},
+		{"an ephemeral volume", time.Time{}, true, false, false},
+		{"a kept volume of a repository the issue has left", before, false, true, true},
+		{"a kept volume of a repository the issue has left, with another drift", before, true, true, true},
+		{"an ephemeral volume of a repository the issue has left", time.Time{}, false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -972,9 +970,9 @@ func TestAPodGoneFromAKeptVolumeSaysTheWorkStays(t *testing.T) {
 			if !tc.created.IsZero() {
 				rig.rt.ScriptKeptVolume(podUpdateIssue, tc.created)
 			}
-			pushed := podUpdateAtOrigin
+			destination := podUpdateRepo
 			if tc.corrected {
-				pushed = pushedMovedTo(podUpdateCorrectedRepo)
+				destination = podUpdateCorrectedRepo
 			}
 
 			rig.tick()
@@ -983,14 +981,7 @@ func TestAPodGoneFromAKeptVolumeSaysTheWorkStays(t *testing.T) {
 			rig.signal(claim.RoleTester, "a1b2c3d")
 			rig.tickBackIn(podUpdateReplacementPod)
 
-			messages := rig.messages()
-			if len(messages) != 1 {
-				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
-			}
-			assertImplementerLost(t, messages[0], runtime.RoundReasons(reasons), tc.disk, pushed)
-			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-				rig.awaitClaim(role, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-			}
+			assertImplementerLost(t, rig, strings.Join(reasons, ", "), tc.kept, destination)
 		})
 	}
 }
@@ -1002,8 +993,6 @@ const podUpdateKeptVolumeStays = "The pod's disk is a kept volume, and the volum
 	"The next pod of this issue mounts the volume."
 
 const podUpdateDiskLost = "The pod's disk went with the pod. Work that these roles did not push is lost."
-
-var podUpdateAtOrigin = []string{"at origin"}
 
 func assertNoticeFacts(t *testing.T, notice string, facts ...string) {
 	t.Helper()
@@ -1017,32 +1006,61 @@ func assertNoticeFacts(t *testing.T, notice string, facts ...string) {
 	}
 }
 
-func assertImplementerLost(t *testing.T, notice, reasons, disk string, pushed []string) {
+func assertImplementerLost(t *testing.T, rig *podUpdateRig, reasons string, kept bool, destination string) {
 	t.Helper()
-	facts := []string{podUpdateRound, reasons, "legion-legion-legion-484-implementer", disk,
-		"The daemon starts each role again, in the same session, on a new pod."}
-	assertNoticeFacts(t, notice, append(facts, pushed...)...)
-}
+	rows := rig.rows(record.OutboxKindDispatchMessage)
+	if len(rows) != 1 || rows[0].Issue != podUpdateIssue {
+		t.Fatalf("Dispatch messages = %+v, want one on %s", rows, podUpdateIssue)
+	}
+	payload, err := record.DecodeOutboxPayload(rows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice := payload.(record.MessagePost).Body
+	implementer := string(rig.tokens[claim.RoleImplementer])
+	assertNoticeFacts(t, notice, podUpdateRound, reasons, implementer)
+	if strings.Contains(notice, string(rig.tokens[claim.RoleTester])) {
+		t.Errorf("the notice includes the tester that answered: %s", notice)
+	}
 
-func keptVolumeMovedTo(to string) string {
-	return "The pod's disk is a kept volume, and the volume is still there. " +
-		keptWorkMovedTo("Work that these roles did not push", to)
-}
+	_, recovery, _ := strings.Cut(notice, implementer)
+	switch {
+	case destination == podUpdateRepo:
+		if strings.Contains(recovery, podUpdateRepo) {
+			t.Errorf("the notice reports a repository change for a pod that used %s: %s", podUpdateRepo, notice)
+		}
+	case destination == "":
+		if kept {
+			assertNoticeFacts(t, recovery, podUpdateRepo, podUpdateOldWorkspace, podUpdateRepo)
+		} else {
+			assertNoticeFacts(t, recovery, podUpdateRepo)
+		}
+	default:
+		if kept {
+			assertNoticeFacts(t, recovery, podUpdateRepo, destination, podUpdateOldWorkspace, destination, podUpdateRepo)
+		} else {
+			assertNoticeFacts(t, recovery, destination, podUpdateRepo)
+		}
+	}
+	if (!kept || destination == podUpdateRepo) && strings.Contains(recovery, podUpdateOldWorkspace) {
+		t.Errorf("the notice directs recovery to %s without a retained checkout in another or unknown repository: %s", podUpdateOldWorkspace, notice)
+	}
 
-func keptWorkMovedTo(unpushed, to string) string {
-	return "This issue moved from the repository `" + podUpdateRepo + "` " +
-		"to the repository `" + to + "`. " +
-		unpushed + " is on that volume, " +
-		"in the workspace of `" + podUpdateRepo + "` at `" + podUpdateOldWorkspace + "`. " +
-		"The next pod of this issue mounts the volume. " +
-		"That pod makes a new workspace of `" + to + "`. " +
-		"Every role works in that new workspace. " +
-		"No role works in the workspace of `" + podUpdateRepo + "` again. " +
-		"To keep that work, read it at `" + podUpdateOldWorkspace + "` in the next pod."
-}
-
-func pushedMovedTo(to string) []string {
-	return []string{"`" + to + "`", "`" + podUpdateRepo + "`"}
+	event := podWentLostLine
+	if kept {
+		event = podWentKeptOnVolumeLine
+	}
+	lines := loggedMessages(t, rig.logs.String(), event)
+	if len(lines) != 1 || lines[0]["issue"] != podUpdateIssue || lines[0]["round"] != podUpdateRound || lines[0]["pod"] != podUpdatePod {
+		t.Fatalf("departure log = %+v, want the round %s of pod %s with retained disk %t", lines, podUpdateRound, podUpdatePod, kept)
+	}
+	wantField(t, lines[0], "lost", claim.RoleImplementer)
+	if calls := rig.replacements(); len(calls) != 0 {
+		t.Errorf("ReplacePod called for an already departed pod: %+v", calls)
+	}
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+		rig.awaitClaim(role, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	}
 }
 
 func (r *podUpdateRig) tickBackIn(pod string) {

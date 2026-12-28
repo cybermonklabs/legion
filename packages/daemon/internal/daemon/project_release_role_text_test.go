@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ func TestProjectReleaseAsksEachRoleOfAPodOnce(t *testing.T) {
 		if err := json.Unmarshal([]byte(asks[0].Text), &text); err != nil {
 			t.Fatalf("decode the release's ask to the %s, %q: %v", role, asks[0].Text, err)
 		}
-		for _, want := range []string{projectReleaseRound(release.ID), "ready_for_update", release.BoundAt.UTC().Format(time.RFC3339)} {
+		for _, want := range []string{fmt.Sprintf(`"release:%d"`, release.ID), "ready_for_update", release.BoundAt.UTC().Format(time.RFC3339)} {
 			if !strings.Contains(text, want) {
 				t.Errorf("the release's ask to the %s does not name %q:\n%s", role, want, text)
 			}
