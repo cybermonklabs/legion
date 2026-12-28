@@ -131,10 +131,15 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   server answers each frame `received` as it decodes and `done` once the session has it: in a
   Legion pane once the bridge reports that Claude Code took the delivery, and in a terminal
   session once the mod reports the write: a row stored in the turn running
-  (`$.session.append`), or, while the session is idle, a prompt the engine took
-  (`$.prompt.submit`). Envoy sends a frame the mod reported no write for again, and the mod
-  writes each Envoy event once, by its event id (`writeOnce` in `hooks/mod-writer.ts`), so the
-  repeat is answered from the first write's record.
+  (`$.session.append`), or the prompt of a turn that an idle session starts (`$.prompt.submit`). A
+  person's message that waits to enter the running turn (below, "How a message reaches the model")
+  is answered `done` only with its row, or with the Stop that withdraws it. The server hands on later
+  frames meanwhile, up to the number that Envoy leaves unanswered for one session: 16 at an edge
+  listener (`relayEdgeInFlight`), else 1,024. Envoy sends a frame the mod reported no write for again, and the mod writes each Envoy event
+  once, by its event id (`writeOnce` in `hooks/mod-writer.ts`), so the repeat is answered from the
+  first write's record. Claude Code holds a waiting prompt in memory alone, so
+  `turns/<encoded-session>.json` keeps its text until then: where the session ends first, the frame
+  comes again when it resumes, and the message enters as the person's own words.
   A frame not taken yet when Claude Code stops, or published while the session was not running
   or disconnected, comes again and is delivered once, for up to 72 hours. A
   `notifications.team.<name>` topic is stored and delivered like any other followed topic. The
@@ -438,7 +443,7 @@ and does not register.
   start), it deletes every other version's directory in its plugin cache, also while plugin
   servers it started from one still run (`remove_old_plugin_versions` in Codex 0.179.0's
   `codex-rs/plugin-materialization/src/store.rs`). So a server Codex started there copies the
-  build's `dist/` and `package.json` once into the plugin's state directory,
+  installed version once into the plugin's state directory,
   `runtime/<version>-<digest>/` (`src/codex/codex-runtime.ts`), and works in that copy: the
   `dispatch` tool's command and the owner's standby run from it, and the children that take the
   server's directory, such as `codex queue`, start in it. Each server and standby that runs from
@@ -447,10 +452,18 @@ and does not register.
   next server to start deletes a copy only when it was last touched three days ago or more and
   none of the processes it records still runs. A server that cannot make the copy runs where
   Codex installed it and says so on stderr.
-  Codex checks a plugin's hooks against the version's directory before each run
-  (`codex-rs/hooks/src/engine/plugin_trust.rs`), so the hooks of a session started from a deleted
-  version fail until the session restarts, and each new version's hooks wait for a person's
-  approval; no path in `hooks/hooks.json` changes either.
+  Codex runs a turn's hooks from the version the turn started on, and checks them against that
+  version's files before each run (`codex-rs/hooks/src/engine/plugin_trust.rs`). So a server that
+  runs from a copy looks once a second whether its version is still installed, and puts it back from
+  the copy when Codex deleted it for a newer one (`putBackInstall`): a hook that runs in that second
+  fails, and the next one runs. A failure to put it back is retried after 1 second, then after twice
+  as long each time, up to a minute. New sessions start on the newer version, since Codex starts the
+  greatest one installed, and Codex's next install deletes a version put back whose sessions have
+  ended. The server puts nothing back when the plugin was removed or an older version was installed
+  in place of its own: that session's hooks fail until it restarts. Each new version's hooks wait
+  for a person's approval, and no path in `hooks/hooks.json` changes that: a session in an app
+  server, as a terminal's is, starts its next turn on the newer version, and Codex refuses that
+  turn's hooks until a person approves them in that session or it restarts.
 - At the first prompt, the trusted `SessionStart` hook records the thread id. One plugin server
   in the process registers the threads and serves Envoy tool calls from their MCP servers.
   Outside a registered pod each shared thread shows on the Agents page with its directory name and short id.
@@ -964,11 +977,11 @@ every third-party package they inline, written from Bun's metafile by
   checked tar with `release-push.sh extract-built`. This means a skill
   file that is executable but no script a skill runs by its path, a symlink or a file named with a
   space, or a bundle `BUNDLE_ENTRYPOINTS` no longer names, fails there instead of failing every
-  release on main. Pull-request CI runs the private-name check of the build public-only in
-  the `//packages/claude-envoy:pack` target (`tests/pack-check.sh`, in the `test-arm64` leg), over
-  the tarball that target packs; the release runs it with the deployment's term list in
-  `release.yaml`'s `claude_envoy_names`, a job of its own after the pack, since no job that runs
-  dependency code holds that list.
+  release on main. The `//packages/claude-envoy:pack` target (`tests/pack-check.sh`) runs the
+  private-name check of the build public-only, over
+  `dist/` and `legion/` of the tarball that target packs, less the community packages' skills; the release runs it with the deployment's term list in
+  the `claude_names` step of `worker-image.yaml`'s `publish` job, after the pack, since no job that
+  runs dependency code holds that list.
 - The build is `Bun.build`, target `bun`, `minify: false`, no sourcemap, notices included. Minification is off entirely, not case by case: the partial-disable form (`{whitespace: false, identifiers: false, syntax: false}`) still routes through Bun 1.3.14's minifying code-generation path, which picks a non-deterministic CJS/ESM interop check on repeated builds of this exact module graph — on top of the syntax minifier's own separate bug, truncating constant-folded multi-operand string concatenation in CI builds, that made the partial form necessary before this. A plain `false` bypasses that whole path; whitespace and identifiers stay readable as a side effect, so independent changes still merge at line level.
 - The build runs only on the Bun version pinned in the repo-root `.bun-version`, because
   the bundler's own output depends on the exact Bun build, not only the declared version. Two
@@ -1086,10 +1099,25 @@ A tmux Stop whose three seconds pass before that event cancels the armed withdra
 
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`): the frame is only a candidate, and what makes a turn is Dispatch
-recording that this session accepted that attempt, whose stored body is what is injected. During
-a turn it is a row of the conversation the model reads at the turn's next request; while the
-session is idle it is the prompt of a new turn, in the person's own words. A `/` message runs as
-the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
+recording that this session accepted that attempt, whose stored body is what is injected. While
+the session is idle it is the prompt of a new turn, in the person's own words. During a turn it
+reaches the model at the turn's next request, by the Claude Code that runs:
+
+- From 2.1.333 on it is a prompt that enters the turn (`$.prompt.submit` with `wait: false`), which
+  the model reads as Claude Code words a line typed during a turn. Where the turn sends no further
+  request, the prompt starts the next one. A Stop takes it out of Claude Code's queue. Where anything
+  else drops it, such as an Escape or a `UserPromptSubmit` hook that blocks it, the mod writes it as
+  a row, half a second later while the turn goes on. A row that Claude Code refuses is written again
+  at the next turn's end.
+  A card that the turn ended without reading gets no prompt of its own while such a message waits:
+  the turn that the message starts reads its row.
+- Before 2.1.333 the option is ignored and such a prompt waits until the session is idle, so the
+  message is a row (`$.session.append`). From 2.1.326 on Claude Code heads each row of a plugin with
+  "Note from the claude-envoy plugin, not from the user", so the row says that the user wrote it.
+
+Claude Code takes no picture from a plugin, in a prompt or a row, so either is the message's text
+alone. A card of another agent's message is a row on every version, under Claude Code's own heading.
+A `/` message runs as the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
 name; a BTW is answered off to the side and adds nothing to the conversation. When a direct post
 reached the session as a comment and Dispatch stored no try of such an answer or outcome, the session
 gets a row with its text and the command that sends it again, and the row starts no turn. A pane with

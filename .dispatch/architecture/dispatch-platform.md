@@ -22,7 +22,6 @@ paths:
   - packages/envoy/internal/dispatch/model/platform_model.go
   - packages/envoy/internal/dispatch/architecture/notes
   - packages/envoy/internal/dispatch/routefile
-  - packages/envoy/cmd/dispatch-route-adopt
   - packages/envoy/cmd/dispatch-grant
   - packages/envoy/internal/tests3
 ---
