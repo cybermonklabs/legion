@@ -3,7 +3,7 @@
 # must fail: TestARefusedFirstConnectionAsksForATokenAtItsSecondRefusal/a_dial_of_the_bus
 --- a/packages/envoy/internal/bus/connect.go
 +++ b/packages/envoy/internal/bus/connect.go
-@@ -391,9 +391,6 @@
+@@ -396,9 +396,6 @@
  				return connected.conn, nil
  			}
  			lastErr = connected.err
@@ -11,5 +11,5 @@
 -				callbacks.notConnected(lastErr)
 -			}
  		case <-ctx.Done():
+ 			attempt.sever()
  			go func() {
- 				connected := <-result
