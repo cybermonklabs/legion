@@ -289,9 +289,12 @@ func (r *rig) smokeRoleMessage(token claim.Token) {
 	if len(cards) != 1 {
 		r.fails("delivery", "%d Envoy cards of %s's transcript hold %s, want one:\n%s", len(cards), token, marker, strings.Join(cards, "\n---\n"))
 	}
-	time.Sleep(60 * time.Second)
-	if cards = rigCards(r.claim(token).SessionFile, marker); len(cards) != 1 {
-		r.fails("delivery", "60s on, %d Envoy cards of %s's transcript hold %s, want one:\n%s", len(cards), token, marker, strings.Join(cards, "\n---\n"))
+	watched := time.Now()
+	if testwait.Holds(60*time.Second, time.Second, func() bool {
+		cards = rigCards(r.claim(token).SessionFile, marker)
+		return len(cards) > 1
+	}) || len(cards) != 1 {
+		r.fails("delivery", "%s on, %d Envoy cards of %s's transcript hold %s, want one:\n%s", time.Since(watched).Round(time.Second), len(cards), token, marker, strings.Join(cards, "\n---\n"))
 	}
 	r.note("the transcript holds the message once:\n%s", indentOutput(cards[0]))
 	var ours []rigNotice

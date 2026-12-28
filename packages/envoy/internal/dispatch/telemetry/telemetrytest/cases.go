@@ -422,7 +422,7 @@ func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sende
 	deadline := time.Now().Add(redeliveryDeadline)
 	for _, message := range held {
 		testwait.Until(t, fmt.Sprintf("%s: first way: a second copy in events.bus of the message on %s", name, message.Subject), func() (int, bool) {
-			copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message))
+			copies := s.copies(t, message)
 			if copies < 2 && time.Now().After(deadline) {
 				t.Fatalf("%s: first way: events.bus holds %d copies of the message on %s %s after its publish, want 2: the stream did not deliver it again, or ClickHouse did not keep a copy it was given (the durable's deliveries and the reader's inserts below say which)\n%s", name, copies, message.Subject, redeliveryDeadline, s.readerState(t, subjects))
 			}
@@ -438,8 +438,9 @@ func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sende
 				heldOn++
 			}
 		}
-		made := received[d] - baseline[d].received
-		t.Logf("%s: first way: the reader received %d messages from %s for %d held messages", name, made, d.name, heldOn)
+		dropped := received[d].dropped - baseline[d].dropped
+		made := received[d].received - baseline[d].received - dropped
+		t.Logf("%s: first way: the reader received %d messages from %s for %d held messages, beside %d that it dropped", name, made, d.name, heldOn, dropped)
 		if made < 2*heldOn {
 			t.Errorf("%s: first way: the reader received %d messages from %s for %d held messages, want each at least twice", name, made, d.name, heldOn)
 		}
@@ -452,9 +453,9 @@ func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sende
 		t.Logf("%s: first way: the message on %s is %s copies in events.bus, inserted at %s; the first was inserted %s ms after its envelope's issued_at", name, message.Subject, row[0], row[1], row[2])
 	}
 	for _, message := range sent.Messages {
-		if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); !ok {
-			if copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)); copies != 0 {
-				t.Errorf("%s: the message on %s, which no durable reads, is %d rows of events.bus", name, message.Subject, copies)
+		if !s.keeps(message.Subject) {
+			if copies := s.copies(t, message); copies != 0 {
+				t.Errorf("%s: the message on %s, of which the event store keeps no row, is %d rows of events.bus", name, message.Subject, copies)
 			}
 		}
 	}
@@ -467,7 +468,7 @@ func (s *Store) storedSince(t testing.TB, name string, subjects []string, before
 	for _, subject := range subjects {
 		want := uint64(onSubject(messages, subject))
 		if got := after[subject] - before[subject]; got != want {
-			t.Errorf("%s: the stream stored %d messages on %s since its last count, want the %d the publish stored", name, got, subject, want)
+			t.Errorf("%s: the stream stored %d messages on %s since its last count, want %d", name, got, subject, want)
 		}
 	}
 	return after
@@ -527,22 +528,36 @@ func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, subj
 	t.Helper()
 	name := filepath.Base(c.Dir)
 	stored := s.storedOn(t, subjects)
+	copies := map[string]int{}
+	for _, message := range first {
+		copies[copiesOf(message)] = s.copies(t, message)
+	}
 	var held []Message
+	var anew []publishedMessage
 	for _, publish := range c.Publishes {
 		sent := send(t, s, publish)
-		anew := sent.Messages
+		added := sent.Messages
 		if sent.Duplicate {
-			anew = nil
+			added = nil
 		}
-		if sent.Stored != len(anew) {
+		if sent.Stored != len(added) {
 			t.Errorf("%s: second way: the route answered %d stored of the %d messages it holds for the publish, duplicate %t: a duplicate stores none, and a new publish each", c.publishName(publish), sent.Stored, len(sent.Messages), sent.Duplicate)
 		}
-		stored = s.storedSince(t, c.publishName(publish)+": second way", subjects, stored, anew)
+		stored = s.storedSince(t, c.publishName(publish)+": second way", subjects, stored, added)
 		t.Logf("%s: second way: the route stored %d of %d messages (duplicate %t)", c.publishName(publish), sent.Stored, len(sent.Messages), sent.Duplicate)
 		held = append(held, s.read(sent.Messages)...)
+		for _, message := range s.read(added) {
+			copies[copiesOf(message)]++
+			anew = append(anew, publishedMessage{publish: c.publishName(publish), Message: message})
+		}
 	}
 	s.Settle(t)
 	s.storedSince(t, name+": second way, after the last publish", subjects, stored, nil)
+	for _, message := range anew {
+		if got, want := s.copies(t, message.Message), copies[copiesOf(message.Message)]; got < want {
+			t.Errorf("%s: second way: events.bus holds %d copies of the message on %s, want at least %d: one that the route stored did not reach it", message.publish, got, message.Subject, want)
+		}
+	}
 	hashes := bodyHashes(first)
 	for _, table := range slices.Sorted(maps.Keys(afterFirst)) {
 		final := s.final(t, views, table, hashes)
@@ -687,8 +702,8 @@ func (c Case) heldSubjects(t testing.TB, s *Store, publishes ...Publish) []strin
 			t.Fatalf("%s: %v", c.publishName(publish), err)
 		}
 		for _, message := range planned {
-			if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); !ok {
-				t.Logf("%s: no durable of the event store reads %s, so the publish there is not held", c.publishName(publish), message.Subject)
+			if !s.keeps(message.Subject) {
+				t.Logf("%s: the event store keeps no row of a message on %s, so the publish there is not held", c.publishName(publish), message.Subject)
 				continue
 			}
 			if !slices.Contains(subjects, message.Subject) {
@@ -702,11 +717,16 @@ func (c Case) heldSubjects(t testing.TB, s *Store, publishes ...Publish) []strin
 func (s *Store) read(messages []Message) []Message {
 	var read []Message
 	for _, message := range messages {
-		if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); ok {
+		if s.keeps(message.Subject) {
 			read = append(read, message)
 		}
 	}
 	return read
+}
+
+func (s *Store) keeps(subject string) bool {
+	_, _, read := testnatsstream.DurableOf(s.Carried, subject)
+	return read && !contracts.UnderPerSessionFormPrefix(subject)
 }
 
 func (s *Store) storedOn(t testing.TB, subjects []string) map[string]uint64 {
@@ -723,28 +743,33 @@ func (s *Store) storedOn(t testing.TB, subjects []string) map[string]uint64 {
 	return stored
 }
 
-type deliveryCount struct {
-	received, stored uint64
+type readerCount struct {
+	received, dropped uint64
 }
 
-func (s *Store) receivedBy(t testing.TB, subjects []string) map[durable]uint64 {
+type deliveryCount struct {
+	readerCount
+	stored uint64
+}
+
+func (s *Store) receivedBy(t testing.TB, subjects []string) map[durable]readerCount {
 	t.Helper()
-	deliveries := make(map[durable]uint64)
+	deliveries := make(map[durable]readerCount)
 	if len(subjects) == 0 {
 		return deliveries
 	}
-	counts := s.inputCounts(t)
+	counts, dropped := s.readerCounts(t)
 	for _, subject := range subjects {
 		d := durableOf(s, subject)
-		label := "clickhouse_notifications"
+		label, droppedOf := "clickhouse_notifications", dropped
 		if d.stream == testnatsstream.CIStream {
-			label = "clickhouse_ci"
+			label, droppedOf = "clickhouse_ci", 0
 		}
 		count, ok := counts[label]
 		if !ok {
 			t.Fatalf("the reader exported no input_received counter for %s: %v", label, counts)
 		}
-		deliveries[d] = count
+		deliveries[d] = readerCount{received: count, dropped: droppedOf}
 	}
 	return deliveries
 }
@@ -761,27 +786,27 @@ func (s *Store) deliveryBaseline(t testing.TB, subjects []string) map[durable]de
 		s.Settle(t)
 		counts := make(map[durable]deliveryCount, len(received))
 		for d, count := range received {
-			counts[d] = deliveryCount{received: count, stored: s.streamCopies(t, d)}
+			counts[d] = deliveryCount{readerCount: count, stored: s.streamCopies(t, d)}
 		}
 		return counts, maps.Equal(received, s.receivedBy(t, subjects))
 	})
 }
 
-func (s *Store) awaitEveryDelivery(t testing.TB, name string, subjects []string, before map[durable]deliveryCount) map[durable]uint64 {
+func (s *Store) awaitEveryDelivery(t testing.TB, name string, subjects []string, before map[durable]deliveryCount) map[durable]readerCount {
 	t.Helper()
 	deadline := time.Now().Add(redeliveryDeadline)
-	var delivered map[durable]uint64
-	testwait.Until(t, name+": first way: a copy in events.bus of each delivery, and no insert the reader still runs", func() (string, bool) {
+	var delivered map[durable]readerCount
+	testwait.Until(t, name+": first way: a copy in events.bus of each delivery that the reader keeps, and no insert it still runs", func() (string, bool) {
 		delivered = s.receivedBy(t, subjects)
 		short := ""
 		for d, after := range delivered {
 			total := s.streamCopies(t, d)
 			base := before[d]
-			if after < base.received || total < base.stored {
+			if after.received < base.received || after.dropped < base.dropped || total < base.stored {
 				t.Fatalf("%s: delivery counters or bus rows went backwards for %s", name, d.name)
 			}
-			if copies, received := total-base.stored, after-base.received; copies < received {
-				short = fmt.Sprintf("the reader received %d messages from %s and events.bus holds %d copies", received, d.name, copies)
+			if copies, received, dropped := total-base.stored, after.received-base.received, after.dropped-base.dropped; copies+dropped < received {
+				short = fmt.Sprintf("the reader received %d messages from %s and dropped %d, and events.bus holds %d copies", received, d.name, dropped, copies)
 			}
 		}
 		if short == "" {
@@ -792,7 +817,7 @@ func (s *Store) awaitEveryDelivery(t testing.TB, name string, subjects []string,
 			}
 		}
 		if short != "" && time.Now().After(deadline) {
-			t.Fatalf("%s: first way: %s %s after the hold ended, so the copies the reader took are not all in the store\n%s", name, short, redeliveryDeadline, s.readerState(t, subjects))
+			t.Fatalf("%s: first way: %s after a wait of %s, so a copy that the reader took may be missing from the store\n%s", name, short, redeliveryDeadline, s.readerState(t, subjects))
 		}
 		return short, short == ""
 	})
@@ -832,6 +857,17 @@ func onSubject(messages []Message, subject string) int {
 		}
 	}
 	return n
+}
+
+type publishedMessage struct {
+	Message
+
+	publish string
+}
+
+func (s *Store) copies(t testing.TB, message Message) int {
+	t.Helper()
+	return s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message))
 }
 
 func copiesOf(message Message) string {
