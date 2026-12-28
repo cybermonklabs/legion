@@ -756,8 +756,8 @@ func TestEdgeProjectsApprovalFollowerIdentitiesAndSummaries(t *testing.T) {
 											got.Role != envelope.Role || got.InReplyTo != envelope.InReplyTo || got.ExpectsReply != envelope.ExpectsReply {
 											t.Fatalf("follower event or delivery identity changed: %+v", got)
 										}
-										if delivery != nil {
-											t.Fatalf("routed follower acquired a targeted delivery: %s", delivery)
+										if published.Delivery != nil {
+											t.Fatalf("routed follower acquired a targeted delivery: %s", published.Delivery)
 										}
 										if string(data) != before || !reflect.DeepEqual(event.Actor, row.actor) {
 											t.Fatal("follower projection mutated its stored envelope or actor")

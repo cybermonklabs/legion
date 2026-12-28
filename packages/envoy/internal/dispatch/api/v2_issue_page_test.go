@@ -1335,7 +1335,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 		if len(whole) != total {
 			t.Fatalf("the gathering text answered %d issues of its total %d at limit %d", len(whole), total, cmpr.corpus.corpus.Issues)
 		}
-		v2AttachRosterJudgement(whole, cmpr.roster, cmpr.corpus.served.clock().Now())
+		v2AttachRosterJudgement(t, whole, cmpr.roster, cmpr.corpus.served)
 	}
 	for offset := 0; ; offset += cmpr.limit {
 		target := cmpr.route.target(cmpr.form, cmpr.limit, offset, 0)
