@@ -122,7 +122,9 @@ func newRolloutBuilds(t *testing.T, older previousBuild, step rolloutStep) *twoB
 	return builds
 }
 
-var sqlState = regexp.MustCompile(`SQLSTATE ([0-9A-Z]{5})`)
+// sqlState finds the state in the text of an error, SQLSTATE 42501, and in the attribute that a failed request is logged
+// with, error.sqlstate=42501.
+var sqlState = regexp.MustCompile(`(?:SQLSTATE |sqlstate=)([0-9A-Z]{5})`)
 
 // refusedStatements are the lines of log that name a statement which the database refused. Not among them is a lost race,
 // a lock that did not come in time or a statement that was cancelled: the server tries those again. For a missing right the
@@ -353,9 +355,22 @@ func changesOfEachKind(name string) []rolloutRequest {
 
 type rolloutPair struct{ own, rolled *rolloutSide }
 
+// awaitSearchable waits for the worker that enters the writes before into the search, since the answer to a new issue or
+// question names what a search finds.
+func (s *rolloutSide) awaitSearchable(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the search to hold the writes before (the rows still queued)", func() (string, bool) {
+		queued := queryRows(t, s.builds, "count the queued search rows", `select count(*)::text from search_items_queue`)[0]
+		return queued, queued == "0"
+	})
+}
+
 func (p rolloutPair) compare(t *testing.T, what string, requests []rolloutRequest) {
 	t.Helper()
 	for at, request := range requests {
+		if request.method != http.MethodGet {
+			p.each(func(side *rolloutSide) { side.awaitSearchable(t) })
+		}
 		own, rolled := p.own.send(t, request), p.rolled.send(t, request)
 		if own != rolled {
 			t.Errorf("%s, request %d, %s: the answer on this release's schema is\n%s\n\nwhere on its own schema the build answers\n%s", what, at+1, request.route(), rolled, own)
