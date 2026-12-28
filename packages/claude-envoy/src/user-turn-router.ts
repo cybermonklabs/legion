@@ -1,4 +1,6 @@
 import { comparableLines } from "@legion/contracts"
+import { shellCommandFrom } from "@legion/contracts/agent-stream"
+import type { ShellCommandOutcome } from "@legion/envoy-client/shell-host"
 import type {
   DeliveryReplyArgs,
   DispatchDelivery,
@@ -201,6 +203,11 @@ export interface UserTurnRouterOptions {
   readonly refreshSettings: () => void
   readonly warn: (text: string) => void
   readonly tell?: TellSession
+  readonly shellCommand?: (
+    command: string,
+    line: string,
+    messageId: string,
+  ) => Promise<ShellCommandOutcome>
   readonly commandWaitingMs?: number
 }
 
@@ -596,6 +603,18 @@ export function createModUserTurnRouter<Effort>(
     )
   }
 
+  const runShell = async (
+    delivery: DispatchDelivery,
+    body: string,
+    command: string,
+    acceptingSessionId: string,
+  ): Promise<void> => {
+    const outcome = await options.shellCommand!(command, body, delivery.id)
+    const commandOutcome = outcome.refusal !== undefined ? "refused" : "ran"
+    await answer(delivery, outcome.report, { acceptingSessionId, outcome: commandOutcome })
+  }
+
+
   return {
     withdrawalCandidate(rendered) {
       if (!isUserTurnCandidate(rendered)) return undefined
@@ -617,6 +636,19 @@ export function createModUserTurnRouter<Effort>(
       if (accept === undefined) return undefined
       if (accept === "withdrawn") return withdrawnTurn(startHandoff)
       const { delivery, turn } = accept
+      const shellCmd = options.shellCommand !== undefined ? shellCommandFrom(turn.body) : undefined
+      if (shellCmd !== undefined) {
+        return {
+          acceptedKind: "command",
+          handoff: () => {
+            void runShell(delivery, turn.body, shellCmd, acceptingSessionId).catch(
+              (error: unknown) => {
+                warn(`a shell command from Dispatch failed — ${messageFor(error)}`)
+              },
+            )
+          },
+        }
+      }
       if (turn.body.startsWith("/")) {
         return {
           acceptedKind: "command",

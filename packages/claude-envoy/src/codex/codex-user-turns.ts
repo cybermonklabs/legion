@@ -1,4 +1,6 @@
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
+import { shellCommandFrom } from "@legion/contracts/agent-stream"
+import type { ShellCommandOutcome } from "@legion/envoy-client/shell-host"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { lostAnswers } from "@legion/envoy-client/lost-answer"
@@ -29,6 +31,11 @@ export interface CodexUserTurnOptions {
   readonly taken: UserTurnRouterOptions["taken"]
   readonly warn: (text: string) => void
   readonly tell?: TellSession
+  readonly shellCommand?: (
+    command: string,
+    line: string,
+    messageId: string,
+  ) => Promise<ShellCommandOutcome>
   readonly managedAcceptance?:
     | ((sessionId: string) =>
         | (UserTurnAcceptance & {
@@ -100,6 +107,29 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       if (accepted === undefined) return undefined
       if (accepted === "withdrawn") return withdrawnTurn(startHandoff)
       const { delivery, turn } = accepted
+      const shellCmd = options.shellCommand !== undefined ? shellCommandFrom(turn.body) : undefined
+      if (shellCmd !== undefined) {
+        return {
+          acceptedKind: "command",
+          handoff: () => {
+            void (async () => {
+              const outcome = await options.shellCommand!(shellCmd, turn.body, delivery.id)
+              const commandOutcome = outcome.refusal !== undefined ? "refused" : "ran"
+              await postThenRecordTake(
+                () =>
+                  options.reply(
+                    delivery,
+                    { body: outcome.report, command_outcome: commandOutcome },
+                    acceptingSessionId,
+                  ),
+                () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
+              )
+            })().catch((error: unknown) => {
+              warn(replyWarning(delivery.id, error))
+            })
+          },
+        }
+      }
       if (turn.body.startsWith("/")) {
         return {
           acceptedKind: "command",

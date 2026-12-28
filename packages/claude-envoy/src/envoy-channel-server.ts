@@ -72,6 +72,13 @@ import {
 } from "@legion/envoy-client/session-settings"
 import { postSlackReply } from "@legion/envoy-client/slack-post"
 import {
+  executeShellCommand,
+  stopAllCommands as stopAllShellCommands,
+  type ShellHostAdapter,
+  type ShellSessionState,
+  type ShellViewerState,
+} from "@legion/envoy-client/shell-host"
+import {
   namedShortRegistryRemovals,
   registrationTopics,
   registrySubscriptionTopics,
@@ -3609,12 +3616,27 @@ export async function runEnvoyChannelServer(): Promise<void> {
     (text) => serverStderr(`envoy-channel: ${text}\n`),
   )
 
+  const shellAdapter = (): ShellHostAdapter => {
+    const session: ShellSessionState = {
+      sessionId: identity.id,
+      isShuttingDown: () => vars.shuttingDown,
+      isSessionOpen: (sid) => !vars.shuttingDown && vars.relay !== undefined && vars.relay.sessionID === sid,
+      isSessionCurrent: (sid) => !vars.shuttingDown && identity.id === sid,
+      getWorkingDirectory: () => claudeProjectDirectory() ?? process.cwd(),
+    }
+    const viewer: ShellViewerState = {
+      isAuthorizedViewer: (_senderId, sessionId) => identity.id === sessionId,
+    }
+    return { session, viewer, shellConfig: () => ({ shell: process.env.SHELL ?? "/bin/bash", env: { ...process.env } as Record<string, string | undefined> }) }
+  }
+
   const router = (
     state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
     tell: TellSession,
   ): UserTurnRouter => {
+    const adapter = shellAdapter()
     const options: ClaudeUserTurnRouterOptions = {
       commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
@@ -3623,6 +3645,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
       reply,
       session: claude,
       sessionId: () => identity.id,
+      shellCommand: (command, line, messageId) =>
+        executeShellCommand(adapter, identity.id, command, line, { messageId }),
       state,
       taken,
       tell,
@@ -3820,6 +3844,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     if (stopping) await session.shutdown()
     await stopped.promise
   } finally {
+    stopAllShellCommands()
     stop()
     await stopped.promise
     await linking
