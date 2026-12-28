@@ -124,25 +124,23 @@ func requireHeldUntil(t *testing.T, database *store.Store, sha, when string, wan
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAHeldCommitIsAskedOnceUntilAHeadNamesItOrItsBackstopEnds(t *testing.T) {
+func TestAHeldCommitIsAskedOnceUntilAHeadNamesIt(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "HELD", true)
 	writeHead(t, rig.database, "acme/widgets", 97, newHeadCommit, "open", rig.issue.Key)
 	rig.standIn.fake.answers(behindPullAt(97, rig.issue.Key, newHeadCommit, ""))
 	otherHandler, otherStamps := rig.other(t)
-	held := delivery.CommitPullHeldUntil(headCommit, rig.stamps.Now())
+	held := delivery.CommitPullHeldForGood
 
 	standsAt(t, rig.requireAsks(t, rig.handler, "the first read", 1), "k1", rig.recorded.Result.ID,
 		"the result a later push left behind", model.CommitOtherCommit, false)
 	requireHeldUntil(t, rig.database, headCommit, "after the first read", held)
 
-	rig.stamps.Set(held.Add(-time.Second))
-	rig.requireAsks(t, rig.handler, "a read a second before the backstop", 0)
-	otherStamps.Set(held.Add(-time.Second))
-	rig.requireAsks(t, otherHandler, "the other process's read a second before the backstop", 0)
-
-	rig.stamps.Set(held)
-	rig.requireAsks(t, rig.handler, "a read at the backstop", 1)
+	later := rig.stamps.Now().Add(30 * 24 * time.Hour)
+	rig.stamps.Set(later)
+	rig.requireAsks(t, rig.handler, "a read 30 days later", 0)
+	otherStamps.Set(later)
+	rig.requireAsks(t, otherHandler, "the other process's read 30 days later", 0)
 }
 
 func TestAHeadWrittenAtAHeldCommitMakesTheNextReadAskOnce(t *testing.T) {
@@ -161,8 +159,7 @@ func TestAHeadWrittenAtAHeldCommitMakesTheNextReadAskOnce(t *testing.T) {
 		rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
 		rig.requireAsks(t, rig.handler, "the read after the head write", 1)
 		rig.requireAsks(t, rig.handler, "the read after that", 0)
-		requireHeldUntil(t, rig.database, headCommit, "after the read that asked again",
-			delivery.CommitPullHeldUntil(headCommit, rig.stamps.Now()))
+		requireHeldUntil(t, rig.database, headCommit, "after the read that asked again", delivery.CommitPullHeldForGood)
 	})
 	t.Run("the issue's head at the commit is a basis over the process's own claim", func(t *testing.T) {
 		t.Parallel()
@@ -193,46 +190,39 @@ func TestAHeadWrittenAtAHeldCommitMakesTheNextReadAskOnce(t *testing.T) {
 func TestANoPullRequestAnswerIsHeldUntilAHeadNamesIt(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "NONE", true)
-	held := delivery.CommitPullHeldUntil(headCommit, rig.stamps.Now())
 	rig.requireAsks(t, rig.handler, "the first read", 1)
-	requireHeldUntil(t, rig.database, headCommit, "after the first read", held)
+	requireHeldUntil(t, rig.database, headCommit, "after the first read", delivery.CommitPullHeldForGood)
 
-	rig.stamps.Set(held.Add(-time.Second))
-	rig.requireAsks(t, rig.handler, "a read a second before the backstop", 0)
+	rig.stamps.Advance(30 * 24 * time.Hour)
+	rig.requireAsks(t, rig.handler, "a read 30 days later", 0)
 
 	rig.writeHeadAt(t, 91, headCommit, "closed", nil)
-	rig.requireAsks(t, rig.handler, "the read after a head was written at the commit, inside the backstop", 1)
+	rig.requireAsks(t, rig.handler, "the read after a head was written at the commit", 1)
 }
 
-// A daily results sweep asks GitHub nothing about a commit it asked about the day before, where
-// GitHub named no pull request headed at it: the hold lasts 36 h or more (INFRA-3663). A head
-// written at the commit still ends the hold at once (TestANoPullRequestAnswerIsHeldUntilAHeadNamesIt).
-func TestANoPullRequestAnswerIsHeldPastTheNextDailySweep(t *testing.T) {
+// A daily results sweep asks GitHub nothing about a commit an earlier sweep asked about, where
+// GitHub named no pull request headed at it and pull request events arrive: the answer is kept
+// until a head is written at the commit (INFRA-3663; TestANoPullRequestAnswerIsHeldUntilAHeadNamesIt).
+func TestANoPullRequestAnswerIsHeldPastEveryLaterDailySweep(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "DAYS", true)
 	first := rig.stamps.Now()
-	held := delivery.CommitPullHeldUntil(headCommit, first)
 	rig.requireAsks(t, rig.handler, "the first read", 1)
-
-	rig.stamps.Set(first.Add(25 * time.Hour))
-	rig.requireAsks(t, rig.handler, "the next day's read", 0)
-	rig.stamps.Set(first.Add(36*time.Hour - time.Second))
-	rig.requireAsks(t, rig.handler, "a read a second before a day and a half", 0)
-
-	rig.stamps.Set(held)
-	rig.requireAsks(t, rig.handler, "a read at the backstop", 1)
+	for _, later := range []time.Duration{25 * time.Hour, 72 * time.Hour, 30 * 24 * time.Hour} {
+		rig.stamps.Set(first.Add(later))
+		rig.requireAsks(t, rig.handler, fmt.Sprintf("the read %s after the first", later), 0)
+	}
 }
 
 func TestAGoneCommitAnswerIsHeldLikeNoPullRequest(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "GONE", true)
 	rig.standIn.fake.goneAt(headCommit)
-	held := delivery.CommitPullHeldUntil(headCommit, rig.stamps.Now())
 	standsAt(t, rig.requireAsks(t, rig.handler, "the first read", 1), "k1", rig.recorded.Result.ID,
 		"the result at a commit GitHub no longer holds", model.CommitOtherCommit, false)
 
-	rig.stamps.Set(held.Add(-time.Second))
-	rig.requireAsks(t, rig.handler, "a read a second before the backstop", 0)
+	rig.stamps.Advance(30 * 24 * time.Hour)
+	rig.requireAsks(t, rig.handler, "a read 30 days later", 0)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -287,7 +277,7 @@ func TestARenamedRepositorysSettleHoldsAnotherProcessOff(t *testing.T) {
 func TestARenameEndsAHoldRecordedBeforeIt(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "RNHB", true)
-	held := delivery.CommitPullHeldUntil(headCommit, rig.stamps.Now())
+	held := delivery.CommitPullHeldForGood
 	rig.requireAsks(t, rig.handler, "the first read", 1)
 	requireHeldUntil(t, rig.database, headCommit, "after the first read", held)
 
@@ -311,7 +301,7 @@ func TestARenameEndsAHoldRecordedBeforeIt(t *testing.T) {
 func TestARenamedWritersShortRecordReplacesAHoldForEveryProcess(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "RNRP", true)
-	held := delivery.CommitPullHeldUntil(headCommit, rig.stamps.Now())
+	held := delivery.CommitPullHeldForGood
 	rig.requireAsks(t, rig.handler, "the first read, before the rename", 1)
 	requireHeldUntil(t, rig.database, headCommit, "after the first read", held)
 
@@ -358,12 +348,11 @@ func TestTwoProcessesShareAHeldAnswerAndItsEnd(t *testing.T) {
 	writeHead(t, rig.database, "acme/widgets", 97, newHeadCommit, "open", rig.issue.Key)
 	rig.standIn.fake.answers(behindPullAt(97, rig.issue.Key, newHeadCommit, ""))
 	otherHandler, otherStamps := rig.other(t)
-	held := delivery.CommitPullHeldUntil(headCommit, rig.stamps.Now())
-
 	rig.requireAsks(t, rig.handler, "process A's first read", 1)
-	rig.stamps.Set(held.Add(-time.Second))
-	otherStamps.Set(held.Add(-time.Second))
-	rig.requireAsks(t, otherHandler, "process B's read a second before the backstop", 0)
+	later := rig.stamps.Now().Add(30 * 24 * time.Hour)
+	rig.stamps.Set(later)
+	otherStamps.Set(later)
+	rig.requireAsks(t, otherHandler, "process B's read 30 days later", 0)
 
 	rig.writeHeadAt(t, 98, headCommit, "closed", nil)
 	rig.requireAsks(t, otherHandler, "process B's read after a head was written at the commit", 1)

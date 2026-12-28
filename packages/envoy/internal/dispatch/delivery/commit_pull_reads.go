@@ -259,3 +259,16 @@ func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, no
 	}
 	return answered, nil
 }
+
+// INFRA-3663 (b) stubs for the red commit: the fix replaces them.
+var CommitPullHeldForGood = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+
+const CommitPullReadsPerHour = 2000
+
+func TakeCommitPullRead(ctx context.Context, pool *store.Pool, account string, now time.Time) (bool, error) {
+	return true, nil
+}
+
+func RereadOldestCommitPullAnswers(ctx context.Context, pool *store.Pool, now time.Time, perAccount int) (int64, error) {
+	return 0, nil
+}
