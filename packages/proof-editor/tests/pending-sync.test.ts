@@ -895,6 +895,38 @@ test("a restored row that takes only an image's link away parks with the row bui
   expect(states.at(-1)).toMatchObject({ count: 1, kept: 2, readOnly: false });
 });
 
+test("a restored row that writes a linked image again in a new paragraph, without its link, parks", async () => {
+  const artifact = artifactId();
+  const server = serverWithLinkedImage(100);
+  const [split] = await savedChanges(artifact, server, (browser) =>
+    browser.transact(() => {
+      firstParagraph(browser).delete(1, 1);
+      const image = new Y.XmlElement("image");
+      for (const [name, value] of [
+        ["src", "i.png"],
+        ["alt", "x"],
+        ["title", "t"],
+      ] as const) {
+        image.setAttribute(name, value);
+      }
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [image]);
+      browser.getXmlFragment("prosemirror").insert(1, [paragraph]);
+    })
+  );
+  if (split === undefined) {
+    throw new Error("one change saves one row");
+  }
+  const { doc, sent, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+
+  await admit(sync, false);
+
+  expect(linkedImageOf(doc).getAttribute("link")).toBe("https://u.com");
+  expect(sent).toEqual([]);
+  expect((await storedRowsOf(artifact)).map((row) => row.parked)).toEqual([true]);
+  expect(states.at(-1)).toMatchObject({ count: 0, kept: 1 });
+});
+
 test("a restored row that deletes a linked image whole applies", async () => {
   const artifact = artifactId();
   const server = serverWithLinkedImage(100);

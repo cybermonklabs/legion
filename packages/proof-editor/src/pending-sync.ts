@@ -123,34 +123,39 @@ function keyText(key: PendingKey): string {
   return `${key[1]}:${key[2]}`;
 }
 
-const PICTURE_ATTRIBUTES = ["src", "alt", "title"] as const;
-
-function pictureOf(image: Y.XmlElement): string {
-  return JSON.stringify(PICTURE_ATTRIBUTES.map((name) => image.getAttribute(name) ?? null));
+interface PictureCount {
+  linked: number;
+  unlinked: number;
 }
 
-function linkedImages(scratch: Y.Doc): Map<Y.XmlElement, string> {
-  const linked = new Map<Y.XmlElement, string>();
+function countPictures(scratch: Y.Doc): Map<string, PictureCount> {
+  const pictures = new Map<string, PictureCount>();
   const walk = (parent: Y.XmlFragment | Y.XmlElement) => {
     for (const child of parent.toArray()) {
       if (!(child instanceof Y.XmlElement)) {
         continue;
       }
-      if (child.nodeName === "image" && child.getAttribute("link")) {
-        linked.set(child, pictureOf(child));
+      if (child.nodeName === "image") {
+        const picture = JSON.stringify(
+          ["src", "alt", "title"].map((name) => child.getAttribute(name) ?? "")
+        );
+        const count = pictures.get(picture) ?? { linked: 0, unlinked: 0 };
+        count[child.getAttribute("link") ? "linked" : "unlinked"] += 1;
+        pictures.set(picture, count);
       }
       walk(child);
     }
   };
   walk(scratch.getXmlFragment(FRAGMENT_NAME));
-  return linked;
+  return pictures;
 }
 
-// An editor built before linked images deletes `link` from each picture it writes again, and
-// changes nothing else of it.
-function removesALinkAlone(linked: Map<Y.XmlElement, string>): boolean {
-  for (const [image, picture] of linked) {
-    if (!image._item?.deleted && !image.getAttribute("link") && pictureOf(image) === picture) {
+// An editor built before linked images writes a picture again without its link, in place or in a
+// new element, and changes nothing else of it.
+function tookALink(before: Map<string, PictureCount>, after: Map<string, PictureCount>): boolean {
+  for (const [picture, was] of before) {
+    const is = after.get(picture);
+    if (is !== undefined && is.linked < was.linked && is.unlinked > was.unlinked) {
       return true;
     }
   }
@@ -863,8 +868,8 @@ export function startPendingSync({
             scratch = scratchOf(doc);
           }
           ordinary += 1;
-          const linked = linkedImages(scratch);
-          if (addsParking(scratch, row.update) || removesALinkAlone(linked)) {
+          const pictures = countPictures(scratch);
+          if (addsParking(scratch, row.update) || tookALink(pictures, countPictures(scratch))) {
             parked.push(row.key);
             scratch = scratchOf(doc);
             continue;
