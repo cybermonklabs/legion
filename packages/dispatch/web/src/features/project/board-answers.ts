@@ -1,7 +1,7 @@
 import { hashKey, type QueryClient } from "@tanstack/react-query";
 
 import { type BoardReadScope, boardPageQuery } from "../../api/board-reads";
-import { failedRead } from "../../api/query-client";
+import { endsRead, failedRead } from "../../api/query-client";
 import { afterComponents } from "../../components/after-components";
 import { fieldWritesOf } from "../issue/issue-field-writes";
 import { writesOf } from "../writes/write-store";
@@ -14,23 +14,25 @@ export function followCardAnswers(
   allAnswered: () => void
 ): () => void {
   const cache = client.getQueryCache();
-  const cells = boardCells(scope)
-    .filter(({ status }) => card.statuses.has(status))
-    .map((cell) => hashKey(boardPageQuery(scope.project, scope.filters, cell).queryKey));
+  const cells = new Set(
+    boardCells(scope)
+      .filter(({ status }) => card.statuses.has(status))
+      .map((cell) => hashKey(boardPageQuery(scope.project, scope.filters, cell).queryKey))
+  );
+  const drawnCells = () =>
+    cache.findAll({ predicate: ({ queryHash }) => cells.has(queryHash), type: "active" });
   const pickOut = () =>
     fieldWritesOf(client, { field: "priority", issueKey: card.key }).some(({ live }) => live);
   const readCountsByOwedCell = new Map<string, boolean>();
   const oweEveryCell = () => {
-    for (const cell of cells) readCountsByOwedCell.set(cell, false);
+    for (const { queryHash } of drawnCells()) readCountsByOwedCell.set(queryHash, false);
   };
   if (pickOut()) oweEveryCell();
   else {
-    for (const cell of cells) {
-      const query = cache.get(cell);
-      if (query === undefined) continue;
-      const readOut = query.state.fetchStatus !== "idle";
-      const unanswered = failedRead(client, query.queryKey)?.refused === false;
-      if (readOut || unanswered) readCountsByOwedCell.set(cell, readOut);
+    for (const { queryHash, queryKey, state } of drawnCells()) {
+      const readOut = state.fetchStatus !== "idle";
+      const unanswered = failedRead(client, queryKey)?.refused === false;
+      if (readOut || unanswered) readCountsByOwedCell.set(queryHash, readOut);
     }
   }
   let ending: (() => void) | undefined;
@@ -44,19 +46,17 @@ export function followCardAnswers(
     settle();
   }, [{ target: `issue:${card.key}` }]);
   const stopReads = cache.subscribe((event) => {
-    if (event.type !== "updated") return;
-    const { action, query } = event;
+    const { query } = event;
     const readCounts = readCountsByOwedCell.get(query.queryHash);
     if (readCounts === undefined) return;
-    if (action.type === "fetch") {
-      const readsWholeCell = action.meta?.fetchMore === undefined;
+    if (event.type === "updated" && event.action.type === "fetch") {
+      const readsWholeCell = event.action.meta?.fetchMore === undefined;
       readCountsByOwedCell.set(query.queryHash, readsWholeCell && !pickOut());
       return;
     }
     const answered =
-      (action.type === "success" && action.manual !== true) ||
-      (action.type === "error" && failedRead(client, query.queryKey)?.refused === true);
-    if (!readCounts || !answered) return;
+      readCounts && endsRead(event) && failedRead(client, query.queryKey)?.refused !== false;
+    if (!answered && query.isActive()) return;
     readCountsByOwedCell.delete(query.queryHash);
     settle();
   });

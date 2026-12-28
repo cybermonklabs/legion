@@ -298,7 +298,7 @@ export interface FailedRead {
 const refusedAttempts = new WeakMap<Query, unknown>();
 const failedReads = new WeakMap<Query, FailedRead>();
 
-function endsRead(event: QueryCacheNotifyEvent): boolean {
+export function endsRead(event: QueryCacheNotifyEvent): boolean {
   if (event.type !== "updated") return false;
   const { action } = event;
   if (action.type === "success") return action.manual !== true;

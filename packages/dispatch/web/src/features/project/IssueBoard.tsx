@@ -52,6 +52,7 @@ import {
 } from "../../theme/shell-classes";
 import { whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { issueFieldWrite } from "../issue/issue-field-writes";
 import { issuePriority } from "../issue/issue-priority";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { closeRefPreview } from "../refs/RefPreview";
@@ -59,6 +60,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { useUserPreference } from "../shell/userPreference";
+import { writesOf } from "../writes/write-store";
 import { followCardAnswers } from "./board-answers";
 import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
 import { useBoardCellRead } from "./board-cell-read";
@@ -599,6 +601,13 @@ export function IssueBoard({
       endPick(pickedCard, moveFocus);
     };
   }, []);
+  useEffect(() => {
+    if (!scope.lanes) return;
+    return writesOf(queryClient).subscribe(() => {
+      const focused = focusedInCard.current;
+      if (focused !== null && followsPriorityPick(focused)) followPick(focused);
+    }, [{ kind: issueFieldWrite.name }]);
+  }, [queryClient, scope]);
 
   useLayoutEffect(() => {
     readMoveFocusLoss();
@@ -973,6 +982,7 @@ export function IssueBoard({
         const card = cardAround(active);
         if (card === active || (card === null && columnAround(active) === active)) {
           (active as HTMLElement).blur();
+          endPick(pickedCard, moveFocus);
         } else {
           card?.focus();
         }
