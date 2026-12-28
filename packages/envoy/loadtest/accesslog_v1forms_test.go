@@ -115,6 +115,7 @@ func slower(lines []accessLine, every int, ms int64) {
 // the judge to the rules that then fail, each named with its cause, and to no other. Each rule fails
 // in one case at least, and beside it a run at the rule's edge passes.
 func TestTheV1FormsJudgeHoldsEachRuleApart(t *testing.T) {
+	t.Parallel()
 	const (
 		route, last, large, few, many, body, readers, load = "the route over the window:", "the route over the window's last 5 minutes", "each read of a whole list",
 			"each form of fewer than 100", "each form of 100 reads or more", "each body that closed", "the readers", "the load:"
@@ -234,6 +235,7 @@ func TestTheV1FormsJudgeHoldsEachRuleApart(t *testing.T) {
 // is given for each and for both together. A read under way at the window's end counts, and one that
 // started before the window does not.
 func TestTheV1FormsReportKeepsTheReadersApart(t *testing.T) {
+	t.Parallel()
 	run := newV1JudgeRun(t)
 	early := run.lines["v1-all"][0]
 	early.At = run.from.Add(time.Second)
@@ -279,6 +281,7 @@ func TestTheV1FormsReportKeepsTheReadersApart(t *testing.T) {
 // summary.json and the counts: it exits on the verdict, reads past the window's end, and refuses a
 // form with no count, a mix that reads no body whole, and a call that lacks one of its files.
 func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
 	from := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
@@ -334,6 +337,7 @@ func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
 // the form's template and by the line's own query keys alike, in its own row, its route's and its
 // class's; one priority's issues of one project, and every other list, are judged to their first.
 func TestTheIssueListJudgeHoldsTheListOfOnePriorityToItsLastByte(t *testing.T) {
+	t.Parallel()
 	streamed := withFields(fixtureText(t, "issue-list-new-shapes.txt")[0], map[string]string{"elapsed_ms": "813", "first_byte_ms": "34"})
 	mix := issueListMix(t)
 	for _, c := range []struct {

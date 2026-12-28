@@ -40,6 +40,7 @@ func issuesJSON(keys ...string) string {
 // closes on something else than its list says what is wrong with it, and one the server cut, or that
 // answers no 200, is judged no list at all. summary.json then counts each kind apart.
 func TestTheLoadClientJudgesABodyToItsLastByte(t *testing.T) {
+	t.Parallel()
 	long := make([]string, 5000)
 	for i := range long {
 		long[i] = "P01-" + strconv.Itoa(i)
@@ -131,6 +132,8 @@ func TestTheLoadClientJudgesABodyToItsLastByte(t *testing.T) {
 // load: each reads one body after another at its own pace, from five minutes before the window's end
 // or from its start where that is later, and reads the body under way at the window's end to its
 // end. The row is no scheduled request.
+//
+//nolint:paralleltest // its window is `500 * time.Millisecond` of the real clock
 func TestTheReadersTakeTheirBodySlowlyUntilTheWindowEnds(t *testing.T) {
 	body := issuesJSON("P01-1") + strings.Repeat(" ", 300_000)
 	var mu sync.Mutex
@@ -180,6 +183,7 @@ func TestTheReadersTakeTheirBodySlowlyUntilTheWindowEnds(t *testing.T) {
 // with no value cycle, no paging placeholder and no group; readers=<n> marks a row that names it, at
 // weight 0, which no other row has.
 func TestTheRouteMixRefusesAMisplacedWholeOrReadersMarker(t *testing.T) {
+	t.Parallel()
 	for line, want := range map[string]string{
 		"1 a token GET /api/v2/issues identity whole":                                       "GET /api/v1/issues alone",
 		"1 a token GET /api/v1/issues?offset={il_page_offset} identity whole":               "no paging placeholder",
@@ -259,6 +263,7 @@ func TestARowTakenInTurnGoesRoundItsValues(t *testing.T) {
 // the route does not declare. limit, offset and after place a page, and as_of reads a past cut, so
 // none of them is a filter. A mix that lacks one filter's list fails naming it.
 func TestTheV1TenfoldMixReadsEveryFilterPagedAndWhole(t *testing.T) {
+	t.Parallel()
 	mix := checkIssueListMix(t, issueListV1TenfoldMixName)
 	declared := declaredV1ListKeys(t)
 	missing := func(routes []route) []string {
@@ -304,6 +309,7 @@ func TestTheV1TenfoldMixReadsEveryFilterPagedAndWhole(t *testing.T) {
 // judge's own rule of the load, over Tenfold's sizes. Its control is the same arrivals with each row
 // drawn by its weight at random, which leaves a row unread for longer than the rule allows.
 func TestTheV1TenfoldMixReadsEachListAsOftenAsItsSizeAsks(t *testing.T) {
+	t.Parallel()
 	counts := map[string]int64{"v1-parent": 20, "v1-pinned": 40, "v1-route-unknown": 0, "v1-route-no-holder": 400, "v1-smallest-project": 9, "v1-project-todo": 4931,
 		"v1-one-priority-5": 3741, "v1-one-priority-6": 3274, "v1-one-priority-7": 2806, "v1-one-priority-8": 2619, "v1-one-priority-9": 2338,
 		"v1-one-priority-10": 1871, "v1-one-priority-11": 1487, "v1-one-priority-12": 935}
@@ -353,6 +359,7 @@ func TestTheV1TenfoldMixReadsEachListAsOftenAsItsSizeAsks(t *testing.T) {
 // the mix writes out are those of Tenfold's corpus, whose run checks them. Each check fails once
 // another value matches more issues.
 func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db := storetest.Open(t)
 	corpus, err := issuelistseed.Seed(ctx, db.Pool, issuelistseed.Tenth)
@@ -471,6 +478,7 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 // either given to another mode, and of the base side without part 1, since parts 2 and 3 build the
 // head's server; the head's parts and the base's part 1 it does not refuse.
 func TestTheV1TenfoldRenderRefusesAPartItsSideDoesNotRun(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ mode, side, part, profile, refusal string }{
 		{"v1-tenfold", "head", "", "", ""},
 		{"v1-tenfold", "head", "3", "", ""},
@@ -503,6 +511,7 @@ func TestTheV1TenfoldRenderRefusesAPartItsSideDoesNotRun(t *testing.T) {
 // ones after a load that failed too. The mode exits 0 where every part holds, 3 where a rule or a
 // test fails, and 4 where the judge gives no verdict or a test none.
 func TestTheV1TenfoldModeRunsItsPartsAloneOrInTurn(t *testing.T) {
+	t.Parallel()
 	source, err := os.ReadFile(heapOnlyScript)
 	if err != nil {
 		t.Fatal(err)
