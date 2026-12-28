@@ -97,7 +97,7 @@ func TestTheReadLoginReadsNoRowOfAnUnsettledPullRequest(t *testing.T) {
 			"create policy %[2]s on %[1]s as restrictive for select to %[3]s using (%[4]s);\n",
 			relation, readLoginPolicy, readRole, unsettledRule(t, name, true))
 	}
-	settleItems(t, database)
+	settleEveryItem(t, database)
 	changeRow(t, database, RowSecurityClasses.unsettledSQL())
 	changeRow(t, database, policies.String())
 
@@ -145,14 +145,14 @@ func TestTheReadLoginReadsNoRowOfAnUnsettledPullRequest(t *testing.T) {
 	}
 	require("beside a pull request that a private issue has just linked", 2, true, names)
 	require("control: just linked by a private issue, without the condition", 1, false, names)
-	settleItems(t, database)
+	settleEveryItem(t, database)
 	require("settled for a private issue", 1, true, nil)
 	require("settled for a private issue, by its keys alone", 1, false, nil)
 
 	changeRow(t, database, `update pull_request_heads set issue_key = 'KEYCASE-3' where number = 2`)
 	changeRow(t, database, `update delivery_pull_requests set issue_key = 'KEYCASE-3' where number = 2`)
 	require("just claimed by another public issue", 2, true, nil)
-	settleItems(t, database)
+	settleEveryItem(t, database)
 	require("settled for another public issue", 2, true, names)
 
 	for _, name := range pullRequestClaimRoots {
@@ -167,6 +167,19 @@ func TestTheReadLoginReadsNoRowOfAnUnsettledPullRequest(t *testing.T) {
 			or not has_function_privilege('`+readRole+`', p.oid, 'execute'))`); len(wrong) != 0 {
 		t.Errorf("%q answer more than yes or no, or are open to others than the login", wrong)
 	}
+}
+
+// settleEveryItem goes on until no mark stands, as the server's worker does: to settle a pull request writes it, and that
+// write can leave a mark again.
+func settleEveryItem(t *testing.T, database *Store) {
+	t.Helper()
+	for range 5 {
+		settleItems(t, database)
+		if len(readerStrings(t, database.Pool, `select repo from pull_request_item_claim_marks`)) == 0 {
+			return
+		}
+	}
+	t.Fatal("marks on pull requests stand after five passes")
 }
 
 // unsettledRule is the login's rule for the table by its targets, with or without the condition on unsettled claims.
