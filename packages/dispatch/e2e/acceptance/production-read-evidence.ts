@@ -433,7 +433,7 @@ export function readScenario(value: unknown): Scenario {
     if (issue === null && registry === undefined) return document;
     requireEvidence(
       storage !== "NOT_RUN" && Array.isArray(registry) && registry.length === 3,
-      `the ${path} document lacks the three pre-socket registry receipts`
+      `the ${path} document lacks registry evidence for its three socket phases`
     );
     return {
       ...document,
