@@ -221,6 +221,7 @@ the commit tag. It retains the ten newest pre-deploy dumps. Its
 defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
 It skips a deployment when fetching fails or origin's `main` bookmark is missing or conflicted.
+Restoring a backup taken before the retired one-time fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking; check [the upgrade preconditions](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) before leaving it enabled.
 
 Both the deployer and `scripts/up-dispatch.sh` need a running Docker daemon, the Compose plugin
 (`docker compose version` must succeed), and `python3`. The deployer also needs `docker buildx`

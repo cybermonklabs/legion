@@ -1588,8 +1588,13 @@ function startCodexThreadRuntime(
                 : {
                     admission: {
                       clientId: registered.clientId,
-                      attempt: (prepare) =>
-                        attemptManagedCodexAdmission(managed, registered.clientId, prepare),
+                      attempt: (requireOpen, place) =>
+                        attemptManagedCodexAdmission(
+                          managed,
+                          registered.clientId,
+                          requireOpen,
+                          place,
+                        ),
                       accept: () => acceptManagedCodexAdmission(managed, registered.clientId),
                       retry: () => retryManagedCodexAdmission(managed, registered.clientId),
                     },
