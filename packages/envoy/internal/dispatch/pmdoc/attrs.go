@@ -74,9 +74,11 @@ type CodeBlockAttrs struct {
 	Language Attr[string] `attr:"language"`
 }
 type ImageAttrs struct {
-	Src   Attr[string] `attr:"src"`
-	Alt   Attr[string] `attr:"alt"`
-	Title Attr[string] `attr:"title"`
+	Src       Attr[string] `attr:"src"`
+	Alt       Attr[string] `attr:"alt"`
+	Title     Attr[string] `attr:"title"`
+	Link      Attr[string] `attr:"link"`
+	LinkTitle Attr[string] `attr:"linkTitle"`
 }
 type HardbreakAttrs struct {
 	IsInline Attr[bool] `attr:"isInline"`
@@ -189,7 +191,8 @@ func coreAttrsWeight(value any) int64 {
 	case CodeBlockAttrs:
 		return int64(unsafe.Sizeof(core)) + int64(len(core.Language.Value()))
 	case ImageAttrs:
-		return int64(unsafe.Sizeof(core)) + int64(len(core.Src.Value())+len(core.Alt.Value())+len(core.Title.Value()))
+		return int64(unsafe.Sizeof(core)) + int64(len(core.Src.Value())+len(core.Alt.Value())+len(core.Title.Value())+
+			len(core.Link.Value())+len(core.LinkTitle.Value()))
 	case HardbreakAttrs:
 		return int64(unsafe.Sizeof(core))
 	case HTMLAttrs:
@@ -306,7 +309,8 @@ func (a CodeBlockAttrs) equal(other CoreAttrs) bool {
 }
 func (a ImageAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[ImageAttrs](other)
-	return ok && equalAttr(a.Src, b.Src) && equalAttr(a.Alt, b.Alt) && equalAttr(a.Title, b.Title)
+	return ok && equalAttr(a.Src, b.Src) && equalAttr(a.Alt, b.Alt) && equalAttr(a.Title, b.Title) &&
+		equalAttr(a.Link, b.Link) && equalAttr(a.LinkTitle, b.LinkTitle)
 }
 func (a HardbreakAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[HardbreakAttrs](other)
@@ -619,6 +623,8 @@ func imageFields(a ImageAttrs, v attrVisit) (ImageAttrs, attrVisit) {
 	visitAttr(&v, def("src", "", true), &a.Src, valueAs[string])
 	visitAttr(&v, def("alt", "", true), &a.Alt, valueAs[string])
 	visitAttr(&v, def("title", "", true).live(""), &a.Title, valueAs[string])
+	visitAttr(&v, def("link", nil, true), &a.Link, valueAs[string])
+	visitAttr(&v, def("linkTitle", nil, true), &a.LinkTitle, valueAs[string])
 	return a, v
 }
 

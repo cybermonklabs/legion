@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
-const RendererVersion = 12
+const RendererVersion = 14
 
 type renderer struct {
 	b                                  bytes.Buffer
@@ -740,6 +740,10 @@ func escapeDestination(href string, escapePipes bool, ampersand string) string {
 
 func asciiControl(char rune) bool {
 	return char < ' ' || char == 0x7f
+}
+
+func oneLineTitleSuffix(title string, escapePipes bool) string {
+	return strings.ReplaceAll(titleSuffix(title, escapePipes), "\n", "&#10;")
 }
 
 func titleSuffix(title string, escapePipes bool) string {

@@ -19,6 +19,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -182,7 +183,7 @@ func roomURL(base *url.URL, artifact string) string {
 		room.Scheme = "wss"
 	}
 	room.Path = strings.TrimSuffix(base.Path, "/") + "/ws/doc/" + url.PathEscape(artifact)
-	room.RawQuery = url.Values{"schema_version": {strconv.Itoa(pmdoc.SchemaVersion())}}.Encode()
+	room.RawQuery = schemapage.Query()
 	return room.String()
 }
 

@@ -44,6 +44,7 @@ var NonRoomCommitSites = map[string]string{
 	"lostWithSharedUpdates":                       "a scratch document of the write's base and the answers",
 	"Service.mergedSinceRead":                     "a scratch document merging the write's fork with the stored state",
 	"Service.applyLiveOperation":                  "the write's fork",
+	"liveOperation.dropImageLinks":                "the write's fork",
 	"Service.applyMargin":                         "the margin write's fork",
 	"issueRestore.writeDecisionsDocument":         "the decisions step's write's fork (applyDecisionsStep)",
 	"issueRestore.writeSpec":                      "the decisions step's write's fork (applyDecisionsStep)",
