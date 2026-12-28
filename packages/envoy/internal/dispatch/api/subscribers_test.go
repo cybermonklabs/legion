@@ -1227,7 +1227,7 @@ func TestAnUnsubscribeFromAPageThatPredatesRequestsIsRefused(t *testing.T) {
 			capabilities: contracts.WebCapabilityDocumentDelete + ", " + contracts.WebCapabilityUnsubscribeRequest,
 		},
 		{name: "a caller that names no page"},
-		{name: "a caller that names no page and prefers the recipients", prefer: recipientPreference},
+		{name: "a caller that names no page and prefers the recipients", prefer: RecipientPreference},
 	} {
 		for index, place := range rig.places {
 			t.Run(sender.name+"/"+place.name, func(t *testing.T) {

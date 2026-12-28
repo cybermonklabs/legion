@@ -8,7 +8,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/subscribers", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
-		Read:  declaredRead("GET /api/v1/artifacts/{id}/subscribers"),
+		Read:  s.declaredRead("GET /api/v1/artifacts/{id}/subscribers"),
 		Description: "The sessions subscribed to a project document's topics, and each session with an open unsubscribe " +
 			"request on the document that Envoy still knows, newest heartbeat first, for every " +
 			"authenticated caller that sees the document's project: unsubscribe_requested true only for a session with " +

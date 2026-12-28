@@ -130,7 +130,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			body = routeProbeBodyAs(route, caller.session)
 		}
 		target := routeProbePath(route.Pattern)
-		if route.Caller.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "id") {
+		if route.Caller.Kind == callerSubscriptionRemover && PatternNames(route.Pattern, "id") {
 			target = strings.Replace(target, "00000000-0000-0000-0000-000000000001", document.ID, 1)
 		}
 		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
@@ -239,7 +239,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectAdmitted(t, route, cookie)
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
-				if !patternNames(route.Pattern, "key") {
+				if !PatternNames(route.Pattern, "key") {
 					expectRefusedWith(t, route, bearer, http.StatusForbidden, rule.refusalCode())
 					expectRefusedWith(t, route, another, http.StatusForbidden, rule.refusalCode())
 				}

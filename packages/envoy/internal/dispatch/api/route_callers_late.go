@@ -104,7 +104,7 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 
 func (s *server) gateSubscriptionRemover(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, route.Caller.Kind.facts().path
-	issue, decoded := patternNames(route.Pattern, "key"), route.decoded()
+	issue, decoded := PatternNames(route.Pattern, "key"), route.decoded()
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -254,7 +254,7 @@ func (s *server) gateRunReport(route apiRoute, next http.HandlerFunc) http.Handl
 		switch {
 		case !writer.provesReportSession():
 			s.writeHandlerError(w, r, errReportSession)
-		case keyPath != "" && !writer.provesProjectDaemon(legionProjectOf(r.PathValue(keyPath))):
+		case rule.Kind == callerReportDaemon && !writer.provesProjectDaemon(legionProjectOf(r.PathValue(keyPath))):
 			s.refuseCaller(w, r, rule)
 		default:
 			next(w, r)
@@ -263,7 +263,7 @@ func (s *server) gateRunReport(route apiRoute, next http.HandlerFunc) http.Handl
 }
 
 func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	wildcards := patternWildcards(route.Pattern)
+	wildcards := PatternWildcards(route.Pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -343,7 +343,7 @@ func (s *server) bodyActor(w http.ResponseWriter, r *http.Request, limit routeBo
 		return nil, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(data))
-	if _, err := readJSONBody(r, &body, limit.Bytes, limit.TooLarge); err != nil {
+	if _, err := readJSONBody(r, &body, limit.Bytes, bodyLimitRefusal(limit)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
