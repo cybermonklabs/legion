@@ -470,7 +470,10 @@ moment it dials and destroy it when a transport that never connected is closed, 
 stale-connection close skip the flush (`transport.close()` in place of `transport.disconnect()`
 in `ProtocolHandler.disconnect()`, which the stale-connection close after two unanswered pings and
 `handleAuthError` with no `connectError` handler both call, while a client-initiated `reconnect()`
-still flushes); `src/__tests__/nats-stall.test.ts` fails without either. Bun ignores a
+still flushes); `src/__tests__/nats-stall.test.ts` fails without either. The patch also refuses a
+server (`SERVER_OPT_NA`) where the client asked for TLS and the socket is not encrypted: nats.js
+takes `"tls_available": 1` in a greeting for an offer, starts no TLS, and would send the token in
+clear (`src/__tests__/nats-connection-tls.test.ts`). Bun ignores a
 `patchedDependencies` entry for a version that is not installed without a word, so moving nats
 means carrying the patch to the new version.
 

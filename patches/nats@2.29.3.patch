@@ -157,10 +157,22 @@ diff --git a/lib/nats-base-client/servers.js b/lib/nats-base-client/servers.js
          const discovered = new Map();
          if (info.connect_urls && info.connect_urls.length > 0) {
 diff --git a/lib/src/node_transport.js b/lib/src/node_transport.js
-index 64752b9ff22603b70421170613e7cdac2b50cce2..818b9e802aedaa4e8c2f82934b51ead3503eed13 100644
+index 64752b9ff22603b70421170613e7cdac2b50cce2..f51e01d0fd779a304a78556dc59bac8a3ae1c94a 100644
 --- a/lib/src/node_transport.js
 +++ b/lib/src/node_transport.js
-@@ -112,6 +112,7 @@ class NodeTransport {
+@@ -78,8 +78,10 @@ class NodeTransport {
+                 if (!handshakeFirst && (tlsRequired || desired)) {
+                     this.socket = yield this.startTLS();
+                 }
++                // A server whose tls_available is anything but true passes checkOptions, and no TLS
++                // was started for it: the CONNECT, with its credential, would go out in clear.
+                 //@ts-ignore: this is possibly a TlsSocket
+-                if (tlsRequired && this.socket.encrypted !== true) {
++                if ((tlsRequired || options.tls) && this.socket.encrypted !== true) {
+                     throw new nats_base_client_1.NatsError("tls", nats_base_client_1.ErrorCode.ServerOptionNotAvailable);
+                 }
+                 this.connected = true;
+@@ -112,6 +114,7 @@ class NodeTransport {
              d.resolve(socket);
              socket.removeAllListeners();
          });
@@ -168,7 +180,7 @@ index 64752b9ff22603b70421170613e7cdac2b50cce2..818b9e802aedaa4e8c2f82934b51ead3
          socket.on("error", (err) => {
              dialError = err;
          });
-@@ -420,9 +421,12 @@ class NodeTransport {
+@@ -420,9 +423,12 @@ class NodeTransport {
      }
      _closed(err_1) {
          return __awaiter(this, arguments, void 0, function* (err, internal = true) {
@@ -183,7 +195,7 @@ index 64752b9ff22603b70421170613e7cdac2b50cce2..818b9e802aedaa4e8c2f82934b51ead3
              if (this.done)
                  return;
              this.closeError = err;
-@@ -446,7 +450,8 @@ class NodeTransport {
+@@ -446,7 +452,8 @@ class NodeTransport {
                  }
              }
              catch (err) {
