@@ -231,6 +231,8 @@ func RowSecuritySourcePredicate(classes RowSecurityList, name, alias string, vie
 	return RowSecurityPredicate(copy, name, alias, viewer)
 }
 
+const rowSecurityKeyCheckSuffix = "_row_security_key_check"
+
 // RowSecurityKeyCheck describes the later-release completeness check without installing it.
 func RowSecurityKeyCheck(classes RowSecurityList, name string) (checkName, expression string, ok bool) {
 	table, found := classes[name]
@@ -253,7 +255,7 @@ func RowSecurityKeyCheck(classes RowSecurityList, name string) (checkName, expre
 			expression += " and array_position(" + target + ", null) is null and not ('' = any(" + target + "))"
 		}
 	}
-	return name + "_row_security_key_check", expression, true
+	return name + rowSecurityKeyCheckSuffix, expression, true
 }
 
 // RowSecurityExpectedKeys returns a SELECT of key_<column> values for the source row aliased t.
