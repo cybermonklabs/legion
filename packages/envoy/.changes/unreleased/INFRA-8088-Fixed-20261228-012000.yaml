@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `TestClusteredNatsHubWebsocketSequentialRollDurability` no longer fails when a machine
+  takes more than 2 seconds to answer one of its NATS connects. Both connects now last
+  until the test gives up.
+time: 2026-12-28T01:20:00Z
+custom:
+  Issue: INFRA-8088
