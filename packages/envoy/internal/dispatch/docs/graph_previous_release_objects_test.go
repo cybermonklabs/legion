@@ -38,7 +38,7 @@ func TestARowThePreviousReleaseWritesDuringARollGetsItsNodeFromTheTick(t *testin
 	file, ask, message := writeRowsAsThePreviousRelease(t, database)
 	missing := []string{"artifact " + refKeyOf(t, database, file) + ": missing", "ask " + ask + ": missing"}
 	if alone := awaitedBlockIndexTick(t, service); alone.AnotherBuild || alone.ObjectNodes != 0 {
-		t.Fatalf("a tick with this build serving alone wrote %d object node(s) and found another build %t, want none: the pass reads the four tables whole only on a roll's tick",
+		t.Fatalf("a tick with this build serving alone wrote %d object node(s) and found another build %t, want none: the pass reads its tables whole only on a roll's tick",
 			alone.ObjectNodes, alone.AnotherBuild)
 	}
 	requireProjectComplete(t, database, missing, "after a tick with this build serving alone")

@@ -562,7 +562,7 @@ type AsksBackfill struct {
 }
 
 // BackfillAsks is the boot step's first phase (docs' decision step): the object nodes of every
-// issue, document, ask and message written before their writers wrote one (backfillObjectNodes),
+// issue, document and ask written before their writers wrote one (backfillObjectNodes),
 // so every ask a build before this release wrote has its node before a mark names it, then the
 // asks and the ask_followers rows that name no node, each in committed batches of backfillBatch.
 // It answers what each pass did. A row the object pass leaves because the store holds its node in
@@ -603,7 +603,7 @@ func BackfillAsks(ctx context.Context, database *store.Store) (AsksBackfill, err
 // owed, it would have the decisions step run the backfill again at every boot and on every tick,
 // and the project census names it until a person reads it. Each read stops at its first batch
 // that holds an owed row, so a store that owes one costs little, but a store that owes nothing is
-// read to the end: an anti-join of issues, artifacts, asks and messages to graph_nodes, then asks
+// read to the end: an anti-join of issues, artifacts and asks to graph_nodes, then asks
 // and ask_followers, which no index keys on a null marker. The decisions step reads it only where
 // another build can have written such a row (docs' decision step, probe).
 //
