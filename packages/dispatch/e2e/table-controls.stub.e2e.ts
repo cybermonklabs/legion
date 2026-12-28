@@ -15,34 +15,22 @@ import {
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/f2d1dc50-1cf6-48aa-808b-7ac1f5c8543a/text",
+    request: "GET //stub/api/v1/artifacts/8bd7fa9b-9381-4750-9ebc-7b028a1b4570/text",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
     project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=f2d1dc50-1cf6-48aa-808b-7ac1f5c8543a&include_issue_open=1&state=all",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/references?counts=only&versions=latest",
+    request: "GET //stub/api/v1/search?q=rollout",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
     project: "stub-phone",
-    request: "GET //stub/api/v1/artifacts/87fa810a-1266-4f1d-afe7-b803f39a4839/text",
+    request: "GET //stub/api/v1/artifacts/c2edefbe-5c00-4078-8092-a4c2bb7132f9/text",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
     project: "stub-phone",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=87fa810a-1266-4f1d-afe7-b803f39a4839&include_issue_open=1&state=all",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-  },
-  {
-    project: "stub-phone",
-    request: "GET //stub/api/v1/issues/CORE-1/references?counts=only&versions=latest",
+    request: "GET //stub/api/v1/search?q=rollout",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   }
 );

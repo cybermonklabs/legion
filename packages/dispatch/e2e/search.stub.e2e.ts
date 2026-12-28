@@ -41,20 +41,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub-phone",
-    request:
-      "GET //stub/api/v1/issues/CORE-2/asks?document=3ee3bba5-47de-47e6-8ebe-b1efcfc53d15&include_issue_open=1&state=all",
-    row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
-  },
-  {
-    project: "stub-phone",
-    request:
-      "POST //stub/api/v1/search-records/8f94db80-8811-4798-81e3-7e1362165698/opened-hits body:1cc67130b7efced9b23606f29eb9ac687115399daef8a8b170c13388863eb6e1",
-    row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
-  },
-  {
-    project: "stub-phone",
-    request:
-      "POST //stub/api/v1/search-records/8f94db80-8811-4798-81e3-7e1362165698/opened-hits body:c61c9ac76bd3c996a08fec955e6f74be529d14faf13a2ae8c21003050e4f4e2e",
+    request: "GET //stub/api/v1/search?q=astrolabe",
     row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
   }
 );
