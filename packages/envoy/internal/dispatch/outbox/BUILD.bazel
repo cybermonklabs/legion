@@ -152,6 +152,7 @@ go_test(
         "route_change_test.go",
         "scan_nats_lost_record_error_test.go",
         "session_answers_test.go",
+        "silent_probe_test.go",
         "stalled_holder_latency_test.go",
         "step_recorded_test.go",
         "store_claims_test.go",

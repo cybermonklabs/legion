@@ -129,6 +129,21 @@ func lostToContextEnd(ctx context.Context, err error) bool {
 	return ctx.Err() != nil && errors.Is(err, ctx.Err())
 }
 
+func probeFails(ctx context.Context, unanswered <-chan error) bool {
+	if unanswered == nil {
+		return false
+	}
+	select {
+	case err := <-unanswered:
+		if err != nil {
+			slog.Error("dispatch outbox: the batch's sends failed and its connection does not answer", "error", err)
+		}
+		return err != nil
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (batchResult, error) {
 	pending, stopped, excluded, err := readBatch(ctx, deps)
 	if err != nil {
@@ -314,6 +329,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				select {
 				case err = <-answer:
 				default:
+					result.unansweredProbe = answer
 				}
 				releaseUnacknowledged = true
 			case err = <-answer:
@@ -374,6 +390,7 @@ type batchResult struct {
 	blocked, fenced           bool
 	natsLost                  bool
 	excluded                  bool
+	unansweredProbe           <-chan error
 }
 
 type settlement struct {
