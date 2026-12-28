@@ -248,6 +248,16 @@ func readLimitOf(ctx context.Context) *readLimit {
 	return &readLimit{first: first, limit: first, clock: clock.Real()}
 }
 
+type keeperStepKey struct{}
+
+func durableLimitOf(ctx context.Context) *readLimit {
+	run := readLimitOf(ctx)
+	if ctx.Value(keeperStepKey{}) == nil {
+		return run
+	}
+	return &readLimit{first: RequestTimeout, limit: RequestTimeout, clock: run.clock}
+}
+
 func (r *readLimit) lost() {
 	r.limit = min(2*r.limit, RequestTimeout)
 }
@@ -273,11 +283,112 @@ func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, e
 }
 
 func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, limit *readLimit, read func() (T, error)) (T, error) {
-	return sentAgain(ctx, logger, request, func() (T, error) {
-		value, wait, answered, err := limitedRead(ctx, limit, read)
-		if !answered {
-			err = fmt.Errorf("no answer within %s: %w", wait, context.DeadlineExceeded)
+	var none T
+	var lastErr error
+	answers, over := make(chan sentRead[T]), make(chan struct{})
+	defer close(over)
+	answeredWithin := func(ctx context.Context, newest int) (sentRead[T], bool) {
+		got, answered := firstAnswer(ctx, logger, answers, newest)
+		if answered && !unanswered(got.err) && !errors.Is(got.err, ErrReconnecting) {
+			limit.answered(limit.clock.Now().Sub(got.sent))
 		}
-		return value, err
+		return got, answered
+	}
+	for sends := 1; ; sends++ {
+		if ctx.Err() != nil {
+			return none, unansweredUntil(sends-1, lastErr, context.Cause(ctx))
+		}
+		wait := limit.limit
+		waiting, stop := limit.clock.WithTimeout(ctx, wait)
+		sendRead(answers, over, logger, sends, limit.clock.Now(), read)
+		got, answered := answeredWithin(waiting, sends)
+		stop()
+		switch {
+		case answered && !unanswered(got.err):
+			return got.value, got.err
+		case !answered && ctx.Err() != nil:
+			return none, unansweredUntil(sends-1, lastErr, context.Cause(ctx))
+		case !answered:
+			got.err = fmt.Errorf("no answer within %s: %w", wait, context.DeadlineExceeded)
+		}
+		if !errors.Is(got.err, ErrRequestLostWithConnection) {
+			limit.lost()
+		}
+		lastErr = got.err
+		logger.Warn("envoy nats stream request unanswered; sending it again",
+			slog.String("request", request), slog.Int("sent", sends), slog.String("error", lastErr.Error()))
+		awaitReconnect(ctx, limit.clock, lastErr)
+		pausing, stop := context.WithTimeout(ctx, bucketAppliedInterval)
+		got, answered = answeredWithin(pausing, sends+1)
+		stop()
+		if answered {
+			return got.value, got.err
+		}
+	}
+}
+
+type sentRead[T any] struct {
+	boundedAnswer[T]
+	send int
+	sent time.Time
+}
+
+func sendRead[T any](answers chan<- sentRead[T], over <-chan struct{}, logger *slog.Logger, send int, sent time.Time, read func() (T, error)) {
+	run := startBounded(read)
+	log := func() *slog.Logger { return logger }
+	go func() {
+		select {
+		case got := <-run.answers:
+			select {
+			case answers <- sentRead[T]{boundedAnswer: got, send: send, sent: sent}:
+			case <-over:
+				got.raise(log)
+			}
+		case <-over:
+			_ = run.leave(log, nil)
+		}
+	}()
+}
+
+func firstAnswer[T any](ctx context.Context, logger *slog.Logger, answers <-chan sentRead[T], newest int) (sentRead[T], bool) {
+	for {
+		var got sentRead[T]
+		select {
+		case got = <-answers:
+		case <-ctx.Done():
+			select {
+			case got = <-answers:
+			default:
+				return sentRead[T]{}, false
+			}
+		}
+		got.raise(func() *slog.Logger { return logger })
+		if got.send == newest || !unanswered(got.err) && !errors.Is(got.err, ErrReconnecting) {
+			return got, true
+		}
+	}
+}
+
+func readDurable(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, name string) (*nats.ConsumerInfo, error) {
+	return readAgain(ctx, logger, name+" CONSUMER.INFO", durableLimitOf(ctx), func() (*nats.ConsumerInfo, error) {
+		return js.ConsumerInfo(Stream, name, nats.Context(ctx))
 	})
+}
+
+func awaitDurableLeader(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.ConsumerInfo) error {
+	for attempt := 1; info.Cluster != nil && info.Cluster.Leader == ""; attempt++ {
+		if attempt == 1 {
+			logger.Warn("envoy nats durable has no leader yet, waiting",
+				slog.String("stream", Stream), slog.String("durable", info.Name), slog.String("retry_in", bucketAppliedInterval.String()))
+		}
+		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
+			return fmt.Errorf("the durable %s had no leader when the wait ended: %w", info.Name, ended)
+		}
+		read, err := readDurable(ctx, logger, js, info.Name)
+		if err != nil {
+			return err
+		}
+		info = read
+	}
+	return nil
 }
