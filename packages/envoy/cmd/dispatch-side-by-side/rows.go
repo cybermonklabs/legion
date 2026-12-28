@@ -251,6 +251,16 @@ func (p *pairing) differences(c *comparer) []difference {
 	return append(found, p.disordered()...)
 }
 
+// unorderedTables are the tables whose rows one statement of the server's inserts in no order, so that each
+// side numbers them by its own random ids, each with that statement and what reads the number: the run
+// compares their rows and not their order.
+var unorderedTables = map[string]string{
+	"backlink_pending": "backlink_mark_pending and backlink_mark_links insert the distinct keys of a write in no order, and the keys hold random block ids. No stored value or " +
+		"event follows the order: the worker of the kept counts takes the rows by number in batches, each as a set, and a read takes them all as a set",
+	"backlink_marks": "backlink_mark_links and the worker of the kept counts insert the distinct asks of a write in no order, and an ask's id is " +
+		"random. No stored value or event follows the order: the worker takes the marks by the ask they name, and a read asks whether one exists",
+}
+
 // ownNumber is the column of the table that its own sequence fills, if it has one.
 func (p *pairing) ownNumber() (string, bool) {
 	for column, domain := range p.shape.Serial {
@@ -267,7 +277,7 @@ func (p *pairing) ownNumber() (string, bool) {
 // either order, so the rows of two are held to none.
 func (p *pairing) disordered() []difference {
 	column, numbered := p.ownNumber()
-	if !numbered {
+	if _, unordered := unorderedTables[p.table]; unordered || !numbered {
 		return nil
 	}
 	number := func(written change) int64 {
