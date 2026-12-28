@@ -125,3 +125,68 @@ func TestBranchOtherFailures(t *testing.T) {
 		t.Fatalf("Branch without a client: err=%v, want ErrNoAppKey", err)
 	}
 }
+
+// A SHA-256 repository names its commits and trees by 64 digits, and each read of the App that
+// holds GitHub's answer to a whole commit takes one: a branch's head (Branch), a ref's commit
+// (Ref), a commit's root tree (CommitTree) and parent (GitCommit), a check run's head (CheckRun)
+// and the commit a squash merge made (SquashMergePullRequest). A ref's commit or a parent of 63
+// digits is still refused.
+func TestTheAppReadsTakeASHA256CommitSHA(t *testing.T) {
+	const (
+		head   = "4a6c0d2b9e8f71356b0a2c4e6f8d1a3b5c7e9f0a2b4c6d8e0f1a3b5c7d9e1f23"
+		parent = "5b7d1e3c0f9a82467c1b3d5f7a9e2b4c6d8f0a1b3c5d7e9f1a2b4c6d8e0f2a34"
+		tree   = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+	)
+	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case "/repos/legion/arch/git/ref/heads/main":
+			fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q,"type":"commit"}}`, head)
+		case "/repos/legion/arch/commits/main":
+			fmt.Fprint(w, head)
+		case "/repos/legion/arch/commits/short":
+			fmt.Fprint(w, head[:63])
+		case "/repos/legion/arch/git/commits/" + head:
+			fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}]}`, head, tree, parent)
+		case "/repos/legion/arch/git/commits/" + parent:
+			fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}]}`, parent, tree, head[:63])
+		case "/repos/legion/arch/check-runs/7":
+			fmt.Fprintf(w, `{"id":7,"name":"ci","head_sha":%q,"app":{"id":15368}}`, head)
+		case "/repos/legion/arch/pulls/9/merge":
+			fmt.Fprintf(w, `{"sha":%q,"merged":true,"message":"Pull Request successfully merged"}`, parent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+		}
+	})
+	ctx := context.Background()
+	for _, read := range []struct {
+		name string
+		read func() (string, error)
+		want string
+	}{
+		{"Branch", func() (string, error) { return client.Branch(ctx, "ghs_installation", "legion", "arch", "main") }, head},
+		{"Ref", func() (string, error) { return client.Ref(ctx, "ghs_installation", "legion", "arch", "main") }, head},
+		{"CommitTree", func() (string, error) { return client.CommitTree(ctx, "ghs_installation", "legion", "arch", head) }, tree},
+		{"GitCommit", func() (string, error) {
+			commit, err := client.GitCommit(ctx, "ghs_installation", "legion", "arch", head)
+			return strings.Join(commit.Parents, " "), err
+		}, parent},
+		{"CheckRun", func() (string, error) {
+			run, err := client.CheckRun(ctx, "ghs_installation", "legion", "arch", 7)
+			return run.HeadSHA, err
+		}, head},
+		{"SquashMergePullRequest", func() (string, error) {
+			return client.SquashMergePullRequest(ctx, "ghs_installation", "legion", "arch", 9, head, "")
+		}, parent},
+	} {
+		if got, err := read.read(); err != nil || got != read.want {
+			t.Errorf("%s at a SHA-256 repository = %q, %v; want %s", read.name, got, err, read.want)
+		}
+	}
+	if sha, err := client.Ref(ctx, "ghs_installation", "legion", "arch", "short"); err == nil {
+		t.Errorf("Ref of a 63-digit answer = %q, want an error", sha)
+	}
+	if commit, err := client.GitCommit(ctx, "ghs_installation", "legion", "arch", parent); err == nil {
+		t.Errorf("GitCommit of a commit whose parent has 63 digits = %+v, want an error", commit)
+	}
+}

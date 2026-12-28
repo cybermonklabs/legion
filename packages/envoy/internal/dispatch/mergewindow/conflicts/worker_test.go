@@ -205,6 +205,25 @@ func TestAFilledCloneIsNotReplacedForCommitsOfTheOtherFormat(t *testing.T) {
 	}
 }
 
+func TestAnEmptyCloneIsReplacedForCommitsOfTheOtherFormat(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOriginFormat(t, "sha256")
+	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 1))
+	defer server.Close()
+	client := conflicts.NewClient(server.URL, server.Client())
+	sha1 := func(digit string) string { return strings.Repeat(digit, 40) }
+	r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: sha1("a"), Questions: []conflicts.Question{
+		{Head: sha1("b"), Protected: sha1("c")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "error" {
+		t.Fatalf("the 40-digit question: %+v, %v; want an error answer", r, err)
+	}
+	r, err = client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+		{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "conflict" {
+		t.Fatalf("the 64-digit question after it: %+v, %v; want a conflict", r, err)
+	}
+}
+
 func TestARestartedWorkerReadsItsKeptCloneFormat(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOriginFormat(t, "sha256")

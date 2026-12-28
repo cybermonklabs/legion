@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -231,5 +232,30 @@ func TestGitHubCIMultipleRecordsMustAllSucceedToAnswer200(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAPushThatDeletesABranchOfASHA256RepositoryIsADeletion(t *testing.T) {
+	for _, c := range []struct{ name, after, head string }{
+		{"40 zeros", strings.Repeat("0", 40), ""},
+		{"64 zeros", strings.Repeat("0", 64), ""},
+		{"a SHA-256 commit", strings.Repeat("c7", 32), strings.Repeat("c7", 32)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			logged := captureLog(t)
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+			body := githubFixture(t, "recorded/push")
+			body["before"] = strings.Repeat("6", len(c.after))
+			body["after"] = c.after
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			postDelivery(t, handler, "push", "deletion", raw, appDelivery("101"))
+			lines := linesStarting(logged.String(), "github delivery identity ")
+			if want := fmt.Sprintf(" head_sha=%q parent=%q", c.head, ""); len(lines) != 1 || !strings.Contains(lines[0], want) {
+				t.Fatalf("the identity lines of a push whose after is %s = %q; want fields%s", c.name, lines, want)
+			}
+		})
 	}
 }

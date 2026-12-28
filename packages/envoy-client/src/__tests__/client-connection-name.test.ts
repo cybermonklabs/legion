@@ -8,6 +8,7 @@ import { type AuthHub, startAuthHub } from "./fake-nats-server";
 
 const makeDirectory = temporaryDirectories("client-connection-name");
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+const COMMIT_64 = "e0afcdbf6ad4adf566c572d7f7c34d4dfb85e5122bba750d6a3a5842f915d39b";
 const hubs: AuthHub[] = [];
 afterEach(() => {
   for (const hub of hubs.splice(0)) hub.stop();
@@ -42,9 +43,22 @@ test("a plugin with no stamp names its release's version, and one run from sourc
   );
 });
 
+test("a stamp of a 64-digit commit names that whole commit as the build", () => {
+  const stamp = join(makeDirectory(), "build-commit");
+  writeFileSync(stamp, `${COMMIT_64}\n`);
+  expect(clientBuild(stamp)).toBe(`legion@${COMMIT_64}`);
+});
+
 test("a stamp that is no whole commit, and a version that is no release's, name no build", () => {
   const stamp = join(makeDirectory(), "build-commit");
-  for (const written of ["0123456", "main", `${COMMIT}0`, ""]) {
+  for (const written of [
+    "0123456",
+    "main",
+    `${COMMIT}0`,
+    `${COMMIT_64}0`,
+    COMMIT_64.toUpperCase(),
+    "",
+  ]) {
     writeFileSync(stamp, written);
     expect(clientBuild(stamp)).toBeUndefined();
   }

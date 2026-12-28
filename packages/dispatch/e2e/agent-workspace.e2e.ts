@@ -1868,6 +1868,7 @@ test("the row in hand stands above the Open agents sheet it is dragged in, below
     } finally {
       await page.mouse.up();
     }
+    await clicksDelivered(page);
     await expect(inHand).toHaveCount(0);
     await expectOrder(sheet, [first, second]);
     await page.keyboard.press("Escape");

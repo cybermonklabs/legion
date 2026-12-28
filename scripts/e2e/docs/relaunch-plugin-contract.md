@@ -82,7 +82,7 @@ Before its relaunch, every row but `Spawn` reads back that its claim is register
 
 ## Prerequisites
 
-It runs on a Linux host with `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `python3`, `jq`, `bun` (after `bun install --frozen-lockfile` at the checkout's root), `node` and `/usr/bin/flock`.
+It runs on a Linux host with `go`, `git`, `jj` 0.44 or later, `awk`, `tar`, `python3`, `jq`, `bun` (after `bun install --frozen-lockfile` at the checkout's root), `node` and `/usr/bin/flock`.
 A role's `PATH` is the one its pod is told, the launcher's directory and then the image's, so where `node` or `jj` is in none of the image's directories, `/opt/legion/bin`, `/opt/omp/bin`, `/opt/codegraph/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`, the driver links the run's own into the adapter's own directory, which leads that `PATH`; the start wrapper names `flock` by its path.
 `LEGION_OMP_PATH` is required and names the Oh My Pi every role runs, an absolute executable; the script exports it as `LEGION_TEST_OMP`, the name the driver reads, since the daemon package's `TestMain` drops each `LEGION_*` variable it guards but `LEGION_TEST_*`, `LEGION_E2E*` and a few it names (`internal/fixtureenv`).
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on, on a loopback host.

@@ -8,6 +8,7 @@ import { runDispatchCli } from "../dispatch-cli";
 
 const directory = temporaryDirectories("dispatch-deploy");
 const commit = "1111111111111111111111111111111111111111";
+const commit64 = "b7bd55c11b781b0ccc43aa6e57f9dadf0660e9d1d4e27e0979ee43a407d454ae";
 const deploy = {
   id: 7,
   repo: "acme/widgets",
@@ -72,15 +73,24 @@ async function cli(argv: readonly string[]) {
 
 // If this test fails because it is brittle, delete it.
 test("a valid deploy dry-run writes nothing and an invalid one journals its refusal", async () => {
-  const result = await cli([...record, "--dry-run"]);
-  expect(result.code, result.output).toBe(0);
-  expect(JSON.parse(result.output)).toEqual({ repo: deploy.repo, program: deploy.program, commit });
-  expect(result.requests).toEqual([]);
-  expect(existsSync(result.ledger)).toBe(false);
+  for (const built of [commit, commit64]) {
+    const result = await cli([...record.slice(0, -1), built, "--dry-run"]);
+    expect(result.code, result.output).toBe(0);
+    expect(JSON.parse(result.output)).toEqual({
+      repo: deploy.repo,
+      program: deploy.program,
+      commit: built,
+    });
+    expect(result.requests).toEqual([]);
+    expect(existsSync(result.ledger)).toBe(false);
+  }
   for (const argv of [
     record.slice(0, -1),
     ["deploy", "--repo", deploy.repo, "--commit", commit],
     [...record, "--program", "Bad_program"],
+    [...record.slice(0, -1), `${commit}1`],
+    [...record.slice(0, -1), commit64.slice(0, 63)],
+    [...record.slice(0, -1), commit64.toUpperCase()],
   ]) {
     const refused = await cli([...argv, "--dry-run"]);
     expect(refused.code, refused.output).toBe(2);

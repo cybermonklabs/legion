@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"container/heap"
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 const (
@@ -226,7 +227,7 @@ func (store *reviewObjectStore) reviewLiveDepth(tips [2]string, entries map[stri
 }
 
 func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right string) ([]string, error) {
-	if !store.format.valid(left) || !store.format.valid(right) {
+	if !store.isID(left) || !store.isID(right) {
 		return nil, fmt.Errorf("review needs full commit IDs, got %q and %q", left, right)
 	}
 	tips := [2]string{left, right}
@@ -641,7 +642,7 @@ type reviewCommit struct {
 	date    uint64
 }
 
-func parseReviewCommit(format reviewFormat, oid string, body []byte) (reviewCommit, error) {
+func parseReviewCommit(format commitid.Format, oid string, body []byte) (reviewCommit, error) {
 	parents, err := reviewCommitParents(format, oid, body)
 	if err != nil {
 		return reviewCommit{}, err
@@ -691,29 +692,28 @@ func reviewCommitDate(headers []byte) uint64 {
 	return n
 }
 
-// reviewCommitParents reads a commit's parents as Git does: its tree line, then each parent line
-// that follows it, every id the width of the repository's object format. Git reads an id in
-// capitals too, so it is decoded and written again in lower case.
-func reviewCommitParents(format reviewFormat, oid string, body []byte) ([]string, error) {
-	digits := 2 * format.bytes
-	treeLine, parentLine := len("tree ")+digits+1, len("parent ")+digits+1
-	var buffer [32]byte
-	id := buffer[:format.bytes]
-	if len(body) <= treeLine || !bytes.HasPrefix(body, []byte("tree ")) || body[treeLine-1] != '\n' || !reviewHexID(id, body[len("tree "):treeLine-1]) {
+func reviewCommitParents(format commitid.Format, oid string, body []byte) ([]string, error) {
+	treeLine, parentLine := len("tree ")+format.HexLength()+1, len("parent ")+format.HexLength()+1
+	if len(body) <= treeLine || !bytes.HasPrefix(body, []byte("tree ")) || body[treeLine-1] != '\n' || !reviewHexID(body[len("tree "):treeLine-1]) {
 		return nil, fmt.Errorf("review commit %s does not open with its tree", oid)
 	}
 	var parents []string
 	for rest := body[treeLine:]; len(rest) >= parentLine && bytes.HasPrefix(rest, []byte("parent ")); rest = rest[parentLine:] {
 		line := rest[:parentLine]
-		if len(rest) == parentLine || line[parentLine-1] != '\n' || !reviewHexID(id, line[len("parent "):parentLine-1]) {
+		digits := line[len("parent ") : parentLine-1]
+		if len(rest) == parentLine || line[parentLine-1] != '\n' || !reviewHexID(digits) {
 			return nil, fmt.Errorf("review commit %s has the parent line %q, which Git cannot read", oid, line)
 		}
-		parents = append(parents, hex.EncodeToString(id))
+		parents = append(parents, strings.ToLower(string(digits)))
 	}
 	return parents, nil
 }
 
-func reviewHexID(id, digits []byte) bool {
-	n, err := hex.Decode(id, digits)
-	return err == nil && n == len(id)
+func reviewHexID(digits []byte) bool {
+	for _, digit := range digits {
+		if !('0' <= digit && digit <= '9' || 'a' <= digit && digit <= 'f' || 'A' <= digit && digit <= 'F') {
+			return false
+		}
+	}
+	return len(digits) > 0
 }

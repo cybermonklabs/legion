@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The daemon API schemas read a commit id's form from `COMMIT_ID`; what they accept does not
+  change. No field is added, removed or retyped.
+time: 2026-12-18T22:46:04Z
+custom:
+    Issue: commit-id-formats

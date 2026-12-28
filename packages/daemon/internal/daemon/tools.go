@@ -118,7 +118,7 @@ func RefuseScriptGH(gh string) error {
 	return nil
 }
 
-var minimumJJ = [2]int{0, 38}
+var minimumJJ = [2]int{0, 44}
 
 const jjVersionTimeout = 30 * time.Second
 

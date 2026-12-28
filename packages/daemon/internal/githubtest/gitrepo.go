@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
@@ -104,7 +106,7 @@ func (g *GitRepo) TryCommit(branch string, files map[string]string, message stri
 	if err != nil {
 		return "", fmt.Errorf("make a commit on %s: %w", branch, err)
 	}
-	if _, err := g.git("update-ref", "refs/heads/"+branch, commit, orZero(old)); err != nil {
+	if _, err := g.git("update-ref", "refs/heads/"+branch, commit, orZero(old, commit)); err != nil {
 		return "", fmt.Errorf("move %s to its new commit: %w", branch, err)
 	}
 	return commit, nil
@@ -178,7 +180,7 @@ func (g *GitRepo) Handler(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (g *GitRepo) readTree(w http.ResponseWriter, sha string, recursive bool) {
-	if !commitPattern.MatchString(sha) {
+	if !commitid.Valid(sha) {
 		g.refuse(w, http.StatusNotFound, "Not Found")
 		return
 	}
@@ -206,7 +208,7 @@ func (g *GitRepo) readTree(w http.ResponseWriter, sha string, recursive bool) {
 }
 
 func (g *GitRepo) readBlob(w http.ResponseWriter, sha string) {
-	if !commitPattern.MatchString(sha) {
+	if !commitid.Valid(sha) {
 		g.refuse(w, http.StatusNotFound, "Not Found")
 		return
 	}
@@ -249,7 +251,7 @@ func (g *GitRepo) createRef(w http.ResponseWriter, r *http.Request) {
 	err := json.NewDecoder(r.Body).Decode(&create)
 	branch, heads := strings.CutPrefix(create.Ref, "refs/heads/")
 	sha := create.SHA
-	if err != nil || !heads || !branchPattern.MatchString(branch) || lockOrHead(branch) || !commitPattern.MatchString(sha) {
+	if err != nil || !heads || !branchPattern.MatchString(branch) || lockOrHead(branch) || !commitid.Valid(sha) {
 		g.refuse(w, http.StatusUnprocessableEntity, "Invalid request.")
 		return
 	}
@@ -264,7 +266,7 @@ func (g *GitRepo) createRef(w http.ResponseWriter, r *http.Request) {
 		g.refuse(w, http.StatusUnprocessableEntity, "Object does not exist")
 		return
 	}
-	if _, err := g.git("update-ref", "--end-of-options", ref, sha, orZero("")); err != nil {
+	if _, err := g.git("update-ref", "--end-of-options", ref, sha, orZero("", sha)); err != nil {
 		g.failed(w, "create "+ref, err)
 		return
 	}
@@ -626,7 +628,7 @@ func (g *GitRepo) customPull(w http.ResponseWriter, reason string) {
 }
 
 func (g *GitRepo) commitOf(name string) (string, error) {
-	if commit, err := g.head(name); err != nil || commit != "" || !commitPattern.MatchString(name) {
+	if commit, err := g.head(name); err != nil || commit != "" || !commitid.Valid(name) {
 		return commit, err
 	}
 	return g.verify(name)
@@ -695,9 +697,9 @@ func refAnswer(ref, sha string) map[string]any {
 	return map[string]any{"ref": ref, "object": map[string]string{"sha": sha, "type": "commit"}}
 }
 
-func orZero(old string) string {
+func orZero(old, id string) string {
 	if old == "" {
-		return strings.Repeat("0", 40)
+		return strings.Repeat("0", len(id))
 	}
 	return old
 }
@@ -708,8 +710,6 @@ func firstLine(out string) string {
 }
 
 var branchPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*(?:/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)*$`)
-
-var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func lockOrHead(name string) bool {
 	return name == "HEAD" || strings.HasSuffix(name, ".lock") || strings.Contains(name, ".lock/")

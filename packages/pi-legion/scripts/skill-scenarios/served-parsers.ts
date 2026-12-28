@@ -7,6 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import { ASK_ORACLE_ARGS, type AskOracleForm, askOracleSources } from "./ask-oracle";
 import { dispatchBlocksBuild } from "./dispatch-blocks";
 import { REPOSITORY_BUILD, repositoryBuilds, servedBuilds } from "./served-checkout";
@@ -65,7 +66,7 @@ for (const pair of served) {
   const repository = commit === "repository";
   if (
     commit === undefined ||
-    (!repository && !/^[0-9a-f]{40}$/.test(commit)) ||
+    (!repository && !COMMIT_ID.test(commit)) ||
     !source ||
     rest.length > 0
   ) {

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { COMMIT_ID } from "./commit-id";
 import type { IssueCollaboratorPerson } from "./dispatch-api.generated";
 import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
@@ -353,7 +354,7 @@ export const CheckStateChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
         issue: z.string(),
         check_artifact_id: z.string().nullable(),
         repo: z.string(),
-        head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+        head: z.string().regex(COMMIT_ID),
         pull_requests: z.array(z.number().int()),
         checks: z.array(z.string()),
         check: z.string().nullable(),

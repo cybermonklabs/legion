@@ -130,7 +130,7 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 				t.Fatal(err)
 			}
 			git.plant(t)
-			_ = (&gitRunner{repo: r, dir: planted}).initBare(t.Context())
+			_ = (&gitRunner{repo: r, dir: planted}).initBare(t.Context(), r.format)
 			afterMarker(t, git.calls(t), "init", planted)
 		}},
 		{"method.go/merge/update-ref", func(t *testing.T) {
@@ -407,7 +407,7 @@ func argvClone(t *testing.T) *repository {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.fetchMissing(t.Context(), remote{}, nil); err != nil {
+	if err := r.createFor(t.Context(), strings.Repeat("a", 40)); err != nil {
 		t.Fatal(err)
 	}
 	return r

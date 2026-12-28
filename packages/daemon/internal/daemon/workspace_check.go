@@ -70,7 +70,7 @@ func readWithMergedHeads(ctx context.Context, st interface {
 		return runtime.WorkspaceWork{}, fmt.Errorf("the merged heads the record of %s names could not be read, so no read of its workspace was made: %w", issue, err)
 	}
 	work, err := read(heads)
-	if err == nil {
+	if err == nil && work.MergedHeads == nil {
 		work.MergedHeads = heads
 	}
 	return work, err

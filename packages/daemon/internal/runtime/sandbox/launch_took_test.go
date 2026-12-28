@@ -173,18 +173,21 @@ func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *
 
 func TestALaunchsOwnReplacementReadsWithTheMergedHeadsItsSpecCarries(t *testing.T) {
 	t.Parallel()
+	recorded := []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}
 	for _, tc := range []struct {
 		name    string
 		heads   []string
+		sent    [][]string
 		because string
 	}{
-		{name: "the heads the record names", heads: []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}},
+		{name: "the heads the record names", heads: recorded, sent: [][]string{recorded}},
+		{name: "a SHA-256 head an older launcher refuses", heads: mixedFormatHeads, sent: [][]string{mixedFormatHeads, sha1FormatHeads}},
 		{name: "more heads than a frame carries", heads: headsOverTheBound(), because: "malformed frame"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var took tookLaunches
-			g := newRig(t, nil, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) { o.LaunchTook = took.record }))
+			g := newRig(t, nil, withWorkspaceReadOf(olderReaderCase{}.launcher(oneCommitRead)), withOptions(func(o *Options) { o.LaunchTook = took.record }))
 			testerLoc := g.spawn(workerSpec(t))
 			editSecret(g, roleSecretName(testerLoc.Sandbox.Name, claim.RoleReviewer), func(s *corev1.Secret) {
 				s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
@@ -204,9 +207,10 @@ func TestALaunchsOwnReplacementReadsWithTheMergedHeadsItsSpecCarries(t *testing.
 				}
 				return
 			}
+			want.Work.MergedHeads = tc.sent[len(tc.sent)-1]
 			took.want(t, want, "not bound", "")
-			if sent := g.workspaceReadsSent(); len(sent) != 1 || !slices.Equal(sent[0].MergedHeads, tc.heads) {
-				t.Fatalf("the pod's launchers were sent %+v, want the one read, carrying the spec's merged heads %q", sent, tc.heads)
+			if sent, _ := launcherAsks(g); !slices.EqualFunc(sent, tc.sent, slices.Equal) {
+				t.Fatalf("the pod's launchers were sent reads with the merged heads %q, want %q", sent, tc.sent)
 			}
 		})
 	}

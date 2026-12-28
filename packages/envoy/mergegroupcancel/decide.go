@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 type Run struct {
@@ -48,9 +50,9 @@ type Decision struct {
 }
 
 var (
-	queueBranch      = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]{7,64}$`)
+	queueBranch      = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-` + commitid.PrefixHex + `$`)
 	groupBranch      = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]+\n?$`)
-	replacementTitle = regexp.MustCompile(`^CI replacement: run ([0-9]+), work [a-z0-9_-]+, attempt [12], head ([0-9a-f]{40}|[0-9a-f]{64})$`)
+	replacementTitle = regexp.MustCompile(`^CI replacement: run ([0-9]+), work [a-z0-9_-]+, attempt [12], head (` + commitid.Hex + `)$`)
 )
 
 func DecideStarted(asking Asking, runs []Run) Decision {

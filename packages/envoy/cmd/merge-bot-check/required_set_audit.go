@@ -94,7 +94,11 @@ func (a *requiredSetAudit) bind(root evidence.Value) error {
 	if path != a.target.Workflow || ref != a.target.Branch {
 		return fmt.Errorf("ci_workflow.path and ci_workflow.ref: the record holds %s at %s, not %s at %s", path, ref, a.target.Workflow, a.target.Branch)
 	}
-	if blob := gitBlobSHA(text); blob != sha {
+	blob, err := gitBlobSHA(text, sha)
+	if err != nil {
+		return fmt.Errorf("ci_workflow.sha: recorded %s at %s with %w", path, ref, err)
+	}
+	if blob != sha {
 		return fmt.Errorf("ci_workflow.sha: recorded %s at %s whose git blob hash is %s, not its sha %s", path, ref, blob, sha)
 	}
 	return nil

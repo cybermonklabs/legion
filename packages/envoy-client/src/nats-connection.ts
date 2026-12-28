@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import { type ConnectionOptions, ErrorCode, type NatsConnection } from "nats";
 import { NatsConnectionImpl } from "nats/lib/nats-base-client/nats";
 import { hostPort } from "nats/lib/nats-base-client/servers";
@@ -18,8 +19,6 @@ export const NATS_MAX_PINGS_OUT = 2;
 
 export const NATS_DIAL_TIMEOUT_MS = 10_000;
 
-const FULL_COMMIT = /^[0-9a-f]{40}$/;
-
 const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
 
 export function clientBuild(
@@ -30,7 +29,7 @@ export function clientBuild(
   try {
     stamp = readFileSync(stampFile, "utf8").trim();
   } catch {}
-  if (FULL_COMMIT.test(stamp)) return `legion@${stamp}`;
+  if (COMMIT_ID.test(stamp)) return `legion@${stamp}`;
   if (release !== undefined && RELEASE_VERSION.test(release.version)) {
     return `${release.name}@${release.version}`;
   }
