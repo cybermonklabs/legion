@@ -299,8 +299,6 @@ func requirePrioritiesAsThePreviousBuilds(t *testing.T, builds *twoBuilds, previ
 	}
 }
 
-// requirePrioritiesReadTheStoredRow shows that the read answers from priority_members: a read that
-// walked the sources would pass every other comparison of the test.
 func requirePrioritiesReadTheStoredRow(t *testing.T, builds *twoBuilds, current *dispatchProcess, targets []string, planted, plant, restore string, args ...any) {
 	t.Helper()
 	change := func(statement string) {
