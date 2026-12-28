@@ -425,16 +425,6 @@ filegroup(
 )
 
 # keep
-exports_files(
-    [
-        "rig_daemon_live_test.go",
-        "rig_daemon_test.go",
-        "rig_launch_test.go",
-    ],
-    visibility = ["//packages/pi-legion:__pkg__"],
-)
-
-# keep
 go_srcs(
     name = "test_go_srcs",
     testonly = True,
@@ -449,4 +439,15 @@ exports_files(
         "outbox.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "reads_pi_legion",
+    srcs = [
+        "rig_daemon_live_test.go",
+        "rig_daemon_test.go",
+        "rig_launch_test.go",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
 )
