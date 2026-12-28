@@ -216,8 +216,8 @@ Reports are collected under `LOADTEST_VM_ROOT` on the worker; `down` stops the c
 ## Ten-times run
 
 **The copy.** A CronJob in the deployment repo dumps production's `dispatch` database at one snapshot, credentials masked, with an ordered SHA-256 manifest.
-`cluster.sh restore --dump-bucket <bucket> --dump-prefix dumps/<snapshot>/` loads it into the copy's Postgres pod as ServiceAccount `dispatch-copy-restore` (`--restore-service-account`), mounting only that prefix read-only via Cloud Storage FUSE CSI.
-Before loading, `loadgen restore` refuses manifest/part mismatches, snapshots over 24 h old, missing Postgres extensions, or dump TOCs naming no PostgreSQL version, two, or another major.minor than the copy's; it records both versions and creates extensions before tables.
+`cluster.sh restore --dump-bucket <bucket> --dump-prefix dumps/<snapshot>/ --dump-stage-gib 500` loads it into the copy's Postgres pod as ServiceAccount `dispatch-copy-restore` (`--restore-service-account`), mounting only that prefix read-only via Cloud Storage FUSE CSI and copying it first onto the Job's own 500 GiB claim.
+Before loading, `loadgen restore` refuses manifest/part mismatches, snapshots over 24 h old, missing extensions, or dump TOCs naming no PostgreSQL version, two, or another major.minor than the copy's.
 `cluster.sh copy` multiplies each project (`--multiple`, else least reaching 10× per kind), scrubs private text, renames private keys and ranks source/copy; replicas keep workflow plans/runs.
 Private Markdown keeps typed joins, sparse history and delta bases; checkpoints are atomic.
 *copy.json* records renamed keys, dump/restore/ready times and the multiple's rule. Keep families in `loadtest_copy_progress` across phases; no sibling is invented.
@@ -243,7 +243,7 @@ Production data goes to no shared build namespace or bucket; single-machine chec
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`; `--seed` replaces the restore with synthetic data.
    `<up's flags>` stand for up's flags and the stub embedder's: `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D`, and `--stub-embed-documents-latency D`.
-   Set the rate to `loadgen replay-plan -source mix`'s `tenfold.rate_multiple` for `tenfold.hour`, which the judge checks as `load.rate_multiple`; `cluster.sh tenfold --help` gives the flags.
+   Set the rate to `loadgen replay-plan -source mix`'s `tenfold.rate_multiple` for `tenfold.hour`, which the judge checks as `load.rate_multiple`.
    `-schedule FILE -schedule-start-minute N` (`--schedule` in `cluster.sh`) runs minute k of the window at `factor[N + k]` times the hour's mean (`loadgen run -h`).
 
    ```bash
@@ -253,7 +253,7 @@ Production data goes to no shared build namespace or bucket; single-machine chec
      --active-deadline-seconds "$deadline_seconds" -- \
      tenfold --namespace dispatch-scratch <up's flags> --github-fake "$fake" --webhook-rates "$rates" \
      --file-store-no-record "$file_store_why" --legion-sample "$legion_sample" \
-     --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --private-projects "$private_keys" \
+     --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --dump-stage-gib 500 --private-projects "$private_keys" \
      --mix "$mix_file" --rate-multiple "$rate_multiple" --session-multiple "$rate_multiple" --mix-hour peak --duration 1h \
      --ci-backfill-commit "$backfill_commit" --ci-backfill-image "$backfill_image" \
      > "$job_manifest"

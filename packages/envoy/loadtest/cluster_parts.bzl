@@ -16,6 +16,7 @@ CLUSTER_TEST_PARTS = [
     "copy-broker",
     "copy-resumes",
     "restore",
+    "restore-stage",
     "copy-pod",
     "incluster-up",
     "reuse",

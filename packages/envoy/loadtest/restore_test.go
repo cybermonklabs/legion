@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -671,4 +672,86 @@ func TestTheRestoreRefusesADumpWithNoCustomFormatPartBeforeItLoadsAnything(t *te
 		m["parts"] = slices.DeleteFunc(m["parts"].([]any), custom)
 		m["load"] = slices.DeleteFunc(m["load"].([]any), custom)
 	}, "the dump holds no custom-format part")
+}
+
+func restoreTestStageManifest(t *testing.T, dir string, parts map[string][]byte) *dumpManifest {
+	t.Helper()
+	m := &dumpManifest{parts: map[string]bool{}}
+	for _, name := range slices.Sorted(maps.Keys(parts)) {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, parts[name], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(parts[name])
+		n := int64(len(parts[name]))
+		m.Parts = append(m.Parts, dumpPart{Name: name, SHA256: hex.EncodeToString(sum[:]), Bytes: &n})
+		m.parts[name] = true
+	}
+	return m
+}
+
+// TestTheStagedCopyHoldsEachPartByteForByte stages a part of four ranges and a part smaller than
+// one from a directory standing for the dump's mount: each staged part equals its source byte for
+// byte and passes the size and SHA-256 check, which refuses a staged part one byte short and one
+// with a byte changed at a range's edge, naming the part.
+func TestTheStagedCopyHoldsEachPartByteForByte(t *testing.T) {
+	t.Parallel()
+	mount, stage := t.TempDir(), t.TempDir()
+	big := make([]byte, 1<<20+12345)
+	for i := range big {
+		big[i] = byte(i*7 + i/251)
+	}
+	parts := map[string][]byte{"dispatch.pgdump": big, "sql/masked-post-data.sql": []byte("-- a part smaller than one range\n")}
+	m := restoreTestStageManifest(t, mount, parts)
+	copied, err := stageDumpParts(context.Background(), mount, stage, m, 4, newLogger("restore"))
+	if err != nil {
+		t.Fatalf("stageDumpParts: %v", err)
+	}
+	if want := int64(len(big) + len(parts["sql/masked-post-data.sql"])); copied != want {
+		t.Errorf("the stage copied %d bytes, want %d", copied, want)
+	}
+	for name, want := range parts {
+		got, err := os.ReadFile(filepath.Join(stage, filepath.FromSlash(name)))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("the staged %s differs from its source (%d of %d bytes, %v)", name, len(got), len(want), err)
+		}
+	}
+	if checked, err := checkDumpParts(stage, m); err != nil || checked != copied {
+		t.Fatalf("the staged parts' check gives %d bytes and %v, want %d and no refusal", checked, err, copied)
+	}
+	staged := filepath.Join(stage, "dispatch.pgdump")
+	if err := os.Truncate(staged, int64(len(big)-1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkDumpParts(stage, m); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("part dispatch.pgdump holds %d bytes; the manifest says %d", len(big)-1, len(big))) {
+		t.Errorf("a staged part one byte short gives %v, want its size refused by name", err)
+	}
+	changed := slices.Clone(big)
+	changed[len(big)/4] ^= 0xff
+	if err := os.WriteFile(staged, changed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkDumpParts(stage, m); err == nil || !strings.Contains(err.Error(), "part dispatch.pgdump has SHA-256 ") {
+		t.Errorf("a staged part with a byte changed gives %v, want its SHA-256 refused by name", err)
+	}
+}
+
+// TestTheStagedCopyRefusesPartsLargerThanTheStagesFreeSpace: parts whose total, as the manifest
+// gives it, is above the stage's free space are refused before any byte is copied, naming both.
+func TestTheStagedCopyRefusesPartsLargerThanTheStagesFreeSpace(t *testing.T) {
+	t.Parallel()
+	mount, stage := t.TempDir(), t.TempDir()
+	m := restoreTestStageManifest(t, mount, map[string][]byte{"dispatch.pgdump": []byte("a small part")})
+	huge := int64(1) << 60
+	m.Parts[0].Bytes = &huge
+	_, err := stageDumpParts(context.Background(), mount, stage, m, 4, newLogger("restore"))
+	if err == nil || !strings.Contains(err.Error(), "1152921504606846976 bytes") || !strings.Contains(err.Error(), "bytes free in "+stage) {
+		t.Errorf("parts above the stage's free space give %v, want a refusal naming their total and the free space", err)
+	}
+	if entries, err := os.ReadDir(stage); err != nil || len(entries) != 0 {
+		t.Errorf("the refused stage holds %d entries (%v), want none", len(entries), err)
+	}
 }

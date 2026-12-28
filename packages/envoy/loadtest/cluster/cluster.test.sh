@@ -693,6 +693,10 @@ case $verb in
       printf 'delete %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/drive-job.log"
       exit 0
     fi
+    if [[ $sel == *,dispatch-loadtest/role=restore && " $* " == *" delete pvc "* ]]; then
+      printf 'delete-claim %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/restore-job.log"
+      exit 0
+    fi
     if [[ $sel == *,dispatch-loadtest/role=restore ]]; then
       rm -f "$FAKE_DIR/pods.role.restore.json"
       printf 'delete %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/restore-job.log"
@@ -782,7 +786,10 @@ case $verb in
       fi
       jq -cn --arg s "${FAKE_RESTORE_SNAPSHOT:-2026-12-19T03:00:00.123456Z}" --arg p "${cmd[5]:-}" \
         '{kind: "dump", snapshot_time: $s, build_started_at: "2026-12-19T10:00:00Z", dump_prefix: $p, manifest_sha256: "abcd", release_last_migration: "20261217112819",
-          dump_server_version: "18.7 (Ubuntu 18.7-1.pgdg24.04+1)", copy_server_version: "18.7 (Debian 18.7-1.pgdg13+5)"}' >"$FAKE_DIR/restore-source"
+          dump_server_version: "18.7 (Ubuntu 18.7-1.pgdg24.04+1)", copy_server_version: "18.7 (Debian 18.7-1.pgdg13+5)",
+          stages: [{name: "stage-copy", started_at: "2026-12-19T10:00:05Z", ended_at: "2026-12-19T10:20:05Z", bytes: 205084464128},
+            {name: "checksum", started_at: "2026-12-19T10:20:05Z", ended_at: "2026-12-19T10:28:05Z", bytes: 205084464128},
+            {name: "load", started_at: "2026-12-19T10:28:05Z", ended_at: "2026-12-19T12:28:05Z", bytes: 205084464128}]}' >"$FAKE_DIR/restore-source"
       echo "restore: restored the dump; the copy's source: $(cat "$FAKE_DIR/restore-source")"
       exit 0
     fi
@@ -4435,13 +4442,13 @@ run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-pre
 run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --run-start "$restore_start"
 { ((RC != 0)) && grep -qF -- "restore takes no --run-start" "$tmp/out"; } || fail "restore took a --run-start: $(cat "$tmp/out")"
 CLUSTER_TEST_JQ_FAULT='"NAMESPACE=' run_cluster_override "$jq_fault" restore --namespace "$ns" --dump-bucket "$restore_bucket" \
-  --dump-prefix "$restore_prefix"
+  --dump-prefix "$restore_prefix" --dump-stage-gib 20
 { ((RC != 0)) && grep -qF "restore: reading state.json's values for manifests/restore.yaml failed, so nothing was changed" "$tmp/out"; } ||
   fail "restore whose read of state.json's values failed did not stop naming the read: exit $RC: $(tail -n 3 "$tmp/out")"
 writes=$(own_calls_since "$mark" | grep -E -- "^-n $ns (scale|apply|create|delete|exec) " || true)
 [ -z "$writes" ] || fail "a refused restore changed the copy: $writes"
 
-run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --jobs 8
+run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --jobs 8 --dump-stage-gib 20
 ((RC == 1)) || fail "restore into a claim too small for the restored database exited $RC, not 1: $(cat "$tmp/out")"
 stop=$(grep -n 'scale deployment dispatch --replicas 0' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 dropped=$(grep -n 'drop database if exists dispatch with (force)' "$fake/kubectl.log" | cut -d: -f1)
@@ -4496,7 +4503,7 @@ run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the restore exited $RC: $(cat "$tmp/out")"
 
 pod_up "$tmp/root-restore-refused"
-FAKE_RESTORE=refuse run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix"
+FAKE_RESTORE=refuse run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20
 ((RC == 1)) || fail "restore of a refused dump exited $RC, not 1: $(cat "$tmp/out")"
 { grep -qF 'loadgen restore ended with 1' "$tmp/out" && grep -qF 'masked-post-data.sql' "$tmp/out"; } ||
   fail "restore's refusal does not carry loadgen's message naming the part: $(cat "$tmp/out")"
@@ -4514,7 +4521,7 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-restore-cloudsql
 export "${dsn_sentinel_env[@]}"
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
 ((RC == 0)) || fail "up --database cloudsql exited $RC: $(cat "$tmp/out")"
-run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix"
+run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20
 { ((RC != 0)) && grep -qF "database is outside the pod (--database cloudsql); restore loads the copy's Postgres pod only" "$tmp/out"; } ||
   fail "restore took a run whose database is outside the pod: $(cat "$tmp/out")"
 [ ! -s "$fake/restore-job.log" ] || fail "restore of an outside database created the restore Job"
@@ -4535,12 +4542,55 @@ listener_lines() {
     awk -F: -v from="$1" '$1 > from' | tr '\n' ' '
 }
 
+part_restore_stage() {
+
+local case_ value want mark writes job create delete claim
+pod_up "$tmp/root-restore-stage" --source-size-gib 1 --claim-multiple 7
+mark=$(own_calls_mark)
+for case_ in "|--dump-stage-gib N is required" "5.5|--dump-stage-gib '5.5' is not a whole number of GiB" "0|--dump-stage-gib '0' is not a whole number of GiB" \
+  "6930|--dump-stage-gib 6930 is more than the 6929Gi the namespace's quota (requests.storage 7032Gi) leaves beside the Postgres claim (10Gi) and the hub's 3 claims of 31Gi; nothing was created"; do
+  value=${case_%%|*} want=${case_#*|}
+  run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" ${value:+--dump-stage-gib "$value"}
+  { ((RC != 0)) && grep -qF -- "restore: $want" "$tmp/out"; } || fail "restore took --dump-stage-gib '$value', or did not say why: $(tail -n 3 "$tmp/out")"
+done
+writes=$(own_calls_since "$mark" | grep -E -- "^-n $ns (scale|apply|create|delete|exec) " || true)
+[ -z "$writes" ] || fail "a refused --dump-stage-gib changed the copy: $writes"
+pass "restore refuses a missing --dump-stage-gib, one that is no whole number and one above the quota's room beside the run's claims, before anything is created"
+
+FAKE_RESTORED_BYTES=1073741824 run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 6929
+((RC == 0)) || fail "restore --dump-stage-gib 6929 exited $RC: $(tail -n 5 "$tmp/out")"
+job=$(doc_of Job restore "$fake/created.yaml")
+for want in '                storageClassName: premium-rwo' '                    storage: 6929Gi' '              mountPath: /stage' \
+  '                  dispatch-loadtest/role: restore' "                  dispatch-loadtest/run: $run"; do
+  grep -qxF -- "$want" <<<"$job" || fail "the restore Job's stage claim lacks '$want': $job"
+done
+# shellcheck disable=SC2016 # the restore pod's sh variables, as the recorded script holds them
+[[ $(cat "$fake/restore-runs") == *'-jobs "$3" -stage "$4"'*" sh /dump $restore_prefix 4 /stage"* ]] ||
+  fail "loadgen restore was not run with -stage /stage: $(cat "$fake/restore-runs")"
+jq -e '[.restore.stages[].name] == ["stage-copy", "checksum", "load"] and all(.restore.stages[]; .bytes == 205084464128 and .started_at != null and .ended_at != null)' \
+  "$run_dir/state.json" >/dev/null || fail "state.json's restore does not keep the stages: $(jq -c .restore "$run_dir/state.json")"
+grep -qF 'restore stages: stage-copy from 2026-12-19T10:00:05Z to 2026-12-19T10:20:05Z, 205084464128 bytes; checksum from' "$tmp/out" ||
+  fail "restore's log does not name each stage: $(grep -F 'restore stages' "$tmp/out")"
+pass "restore --dump-stage-gib 6929 gives the restore Job a 6929Gi claim of the run's storage class at /stage, runs loadgen restore -stage /stage, and keeps and names the stages"
+
+FAKE_RESTORE=refuse run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20
+((RC == 1)) || fail "restore of a refused dump exited $RC, not 1: $(tail -n 3 "$tmp/out")"
+create=$(awk '$1 == "create" { n = $2 } END { print n }' "$fake/restore-job.log")
+delete=$(awk '$1 == "delete" { n = $2 } END { print n }' "$fake/restore-job.log")
+claim=$(awk '$1 == "delete-claim" { n = $2 } END { print n }' "$fake/restore-job.log")
+{ [ -n "$create" ] && [ -n "$delete" ] && [ -n "$claim" ] && ((create < delete && delete < claim)); } ||
+  fail "a failed restore did not delete its Job and then its stage claim (create ${create:-none}, delete ${delete:-none}, claim ${claim:-none})"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the restores exited $RC: $(cat "$tmp/out")"
+pass "a failed restore deletes its Job and then its stage claim by its labels"
+}
+
 part_copy_pod() {
 
 local from
 pod_up "$tmp/root-copy-pod" --source-size-gib 10 --claim-multiple 7
 from=$(wc -l <"$fake/kubectl.log")
-run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix"
+run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20
 ((RC == 0)) || fail "restore exited $RC: $(cat "$tmp/out")"
 rm -f "$fake/guard-runs"
 run_cluster copy --namespace "$ns" --private-projects none --multiple 1 --recovery-point "$copy_recovery"
@@ -5459,7 +5509,7 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold
 export FAKE_FAST_SLEEP=$replay_fast_sleep
 export "${pod_dsn_env[@]}"
 local mix_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --name tf "${embed_args[@]}")
-local fimg fake_args dump_args=(--dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --private-projects "ACME,BETA")
+local fimg fake_args dump_args=(--dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20 --private-projects "ACME,BETA")
 fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 fake_args=(--github-fake sample --github-fake-image "$fimg"
   --merge-window-no-record "the test's merge window worker has no record of the day"
@@ -5491,13 +5541,13 @@ run_cluster tenfold "${up_args[@]/$legion_sample/$tmp/tenfold-legion-utc.json}" 
 no_create || fail "tenfold created something before refusing a sample of another day than the mix's"
 
 local big_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 14h --probe both --name tf "${embed_args[@]}")
-run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20 \
   --private-projects ACME,BETA "${fake_args[@]}" "${big_args[@]}"
 { ((RC != 0)) && grep -qF "is 6426Gi, more than the 6390Gi the namespace's quota leaves for the Postgres claim (requests.storage 7032Gi, of which the hub's 3 claims of 214Gi take 642Gi); its window of 30 + 50400 s at --rate-multiple 10 and its pre-window phase of 0 s at --background-multiple 0 write 364140 B/s × (10 × (30 + 50400) + 0 × 0) = 183635802000 B (171.0 GiB) into each hub pod, which under the store watch's 80% stop line need a claim of 214Gi" "$tmp/out"; } ||
   fail "tenfold took hub claims for a 14 h window that the quota cannot hold beside its Postgres claim: $(cat "$tmp/out")"
 no_create || fail "tenfold created something before refusing hub claims the quota cannot hold"
 export FAKE_LOADGEN_FAIL=schedule-check
-run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20 \
   --private-projects ACME,BETA "${fake_args[@]}" "${mix_args[@]}" --schedule "$replay_schedule_file" --schedule-start-minute 39
 unset FAKE_LOADGEN_FAIL
 { ((RC != 0)) && grep -qF "tenfold: loadgen schedule-check refused --schedule '$replay_schedule_file'; nothing was started: fake loadgen: schedule-check failed" "$tmp/out"; } ||
@@ -5507,7 +5557,7 @@ grep -qxF -- "schedule-check -schedule $replay_schedule_file -schedule-start-min
 { no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold created something or took the lock before loadgen schedule-check refused its schedule"
 local before=0 from
 [ ! -f "$fake/kubectl.log" ] || before=$(wc -l <"$fake/kubectl.log")
-run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20 \
   --private-projects ACME,BETA "${fake_args[@]}" "${mix_args[@]}"
 ((RC == 0)) || fail "tenfold exited $RC: $(cat "$tmp/out")"
 from=$(awk -v b="$before" 'NR > b && index($0, "scale deployment listener --replicas 0") { print NR; exit }' "$fake/kubectl.log")

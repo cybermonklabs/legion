@@ -19,6 +19,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -237,25 +239,31 @@ func checkBuildFresh(snapshot, buildStart time.Time) error {
 	return nil
 }
 
-func verifyDumpParts(dir string, m *dumpManifest) error {
+func checkDumpParts(dir string, m *dumpManifest) (int64, error) {
+	var total int64
 	for _, p := range m.Parts {
 		f, err := os.Open(filepath.Join(dir, filepath.FromSlash(p.Name)))
 		if err != nil {
-			return fmt.Errorf("part %s: %w", p.Name, err)
+			return total, fmt.Errorf("part %s: %w", p.Name, err)
 		}
 		h := sha256.New()
 		n, err := io.Copy(h, f)
 		_ = f.Close()
 		if err != nil {
-			return fmt.Errorf("part %s: %w", p.Name, err)
+			return total, fmt.Errorf("part %s: %w", p.Name, err)
 		}
 		if n != *p.Bytes {
-			return fmt.Errorf("part %s holds %d bytes; the manifest says %d", p.Name, n, *p.Bytes)
+			return total, fmt.Errorf("part %s holds %d bytes; the manifest says %d", p.Name, n, *p.Bytes)
 		}
 		if sum := hex.EncodeToString(h.Sum(nil)); sum != p.SHA256 {
-			return fmt.Errorf("part %s has SHA-256 %s; the manifest says %s", p.Name, sum, p.SHA256)
+			return total, fmt.Errorf("part %s has SHA-256 %s; the manifest says %s", p.Name, sum, p.SHA256)
 		}
+		total += n
 	}
+	return total, nil
+}
+
+func checkDumpPrefix(dir string, m *dumpManifest) error {
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -270,6 +278,103 @@ func verifyDumpParts(dir string, m *dumpManifest) error {
 		}
 		return nil
 	})
+}
+
+func stageFreeBytes(dir string) (int64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, fmt.Errorf("read the free space of %s: %w", dir, err)
+	}
+	return int64(st.Bavail) * int64(st.Bsize), nil
+}
+
+func stageDumpParts(ctx context.Context, from, to string, m *dumpManifest, readers int, logger *log.Logger) (int64, error) {
+	var need int64
+	for _, p := range m.Parts {
+		need += *p.Bytes
+	}
+	free, err := stageFreeBytes(to)
+	if err != nil {
+		return 0, err
+	}
+	if need > free {
+		return 0, fmt.Errorf("the dump's parts hold %d bytes (the manifest's sizes), more than the %d bytes free in %s, so no part was copied", need, free, to)
+	}
+	var copied int64
+	for _, p := range m.Parts {
+		started := time.Now()
+		n, err := stageDumpPart(ctx, filepath.Join(from, filepath.FromSlash(p.Name)), filepath.Join(to, filepath.FromSlash(p.Name)), readers)
+		if err != nil {
+			return copied, fmt.Errorf("stage part %s: %w", p.Name, err)
+		}
+		copied += n
+		logger.Printf("staged part %s: %d bytes in %s", p.Name, n, time.Since(started).Round(time.Millisecond))
+	}
+	return copied, nil
+}
+
+func stageDumpPart(ctx context.Context, src, dst string, readers int) (int64, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = in.Close() }()
+	info, err := in.Stat()
+	if err != nil {
+		return 0, err
+	}
+	size := info.Size()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return 0, err
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	if err := out.Truncate(size); err != nil {
+		_ = out.Close()
+		return 0, err
+	}
+	span := max((size+int64(readers)-1)/int64(readers), 1)
+	errs := make(chan error, readers)
+	var wg sync.WaitGroup
+	for off := int64(0); off < size; off += span {
+		wg.Add(1)
+		go func(off, end int64) {
+			defer wg.Done()
+			errs <- copyDumpRange(ctx, in, out, off, end)
+		}(off, min(off+span, size))
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			_ = out.Close()
+			return 0, err
+		}
+	}
+	return size, out.Close()
+}
+
+func copyDumpRange(ctx context.Context, in io.ReaderAt, out io.WriterAt, off, end int64) error {
+	buf := make([]byte, min(end-off, 4<<20))
+	for at := off; at < end; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		want := min(int64(len(buf)), end-at)
+		n, err := in.ReadAt(buf[:want], at)
+		if n > 0 {
+			if _, werr := out.WriteAt(buf[:n], at); werr != nil {
+				return werr
+			}
+			at += int64(n)
+		}
+		if err != nil && (!errors.Is(err, io.EOF) || int64(n) != want) {
+			return fmt.Errorf("read bytes %d to %d: %w", at, end, err)
+		}
+	}
+	return nil
 }
 
 type restoreTarget struct {
@@ -326,16 +431,44 @@ func (t restoreTarget) run(ctx context.Context, logger *log.Logger, program stri
 }
 
 type restoreOptions struct {
-	Dir        string
-	DumpPrefix string
-	Start      time.Time
-	Jobs       int
+	Dir          string
+	DumpPrefix   string
+	Start        time.Time
+	Jobs         int
+	Stage        string
+	StageReaders int
+}
+
+const (
+	restoreStageCopy     = "stage-copy"
+	restoreStageChecksum = "checksum"
+	restoreStageLoad     = "load"
+)
+
+type restoreStage struct {
+	Name      string    `json:"name"`
+	StartedAt time.Time `json:"started_at"`
+	EndedAt   time.Time `json:"ended_at"`
+	Bytes     int64     `json:"bytes"`
 }
 
 type restoreRecord struct {
 	copySource
-	DumpServerVersion string `json:"dump_server_version"`
-	CopyServerVersion string `json:"copy_server_version"`
+	DumpServerVersion string         `json:"dump_server_version"`
+	CopyServerVersion string         `json:"copy_server_version"`
+	Stages            []restoreStage `json:"stages"`
+}
+
+func timeRestoreStage(stages *[]restoreStage, logger *log.Logger, name, what string, run func() (int64, error)) error {
+	started := time.Now().UTC()
+	n, err := run()
+	if err != nil {
+		return err
+	}
+	ended := time.Now().UTC()
+	*stages = append(*stages, restoreStage{Name: name, StartedAt: started, EndedAt: ended, Bytes: n})
+	logger.Printf("%s: %s, %d bytes, from %s to %s (%s)", name, what, n, started.Format(time.RFC3339), ended.Format(time.RFC3339), ended.Sub(started).Round(time.Millisecond))
+	return nil
 }
 
 func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *log.Logger) (restoreRecord, error) {
@@ -351,7 +484,22 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	if err := checkBuildFresh(m.snapshot, opts.Start); err != nil {
 		return restoreRecord{}, err
 	}
-	if err := verifyDumpParts(opts.Dir, m); err != nil {
+	if err := checkDumpPrefix(opts.Dir, m); err != nil {
+		return restoreRecord{}, err
+	}
+	var stages []restoreStage
+	partsDir := opts.Dir
+	if opts.Stage != "" {
+		if err := timeRestoreStage(&stages, logger, restoreStageCopy, "copied the dump's parts from "+opts.Dir+" into "+opts.Stage, func() (int64, error) {
+			return stageDumpParts(ctx, opts.Dir, opts.Stage, m, opts.StageReaders, logger)
+		}); err != nil {
+			return restoreRecord{}, err
+		}
+		partsDir = opts.Stage
+	}
+	if err := timeRestoreStage(&stages, logger, restoreStageChecksum, "checked each part's size and SHA-256 in "+partsDir, func() (int64, error) {
+		return checkDumpParts(partsDir, m)
+	}); err != nil {
 		return restoreRecord{}, err
 	}
 	target, err := newRestoreTarget(dsn)
@@ -376,7 +524,7 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 		return restoreRecord{}, err
 	}
 	defer func() { _ = os.RemoveAll(listDir) }()
-	tocs, err := readDumpTOCs(ctx, opts.Dir, m, listDir)
+	tocs, err := readDumpTOCs(ctx, partsDir, m, listDir)
 	if err != nil {
 		return restoreRecord{}, err
 	}
@@ -405,39 +553,46 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	if len(missing) > 0 {
 		return restoreRecord{}, fmt.Errorf("the target's server offers no extension %s, which the dump creates", strings.Join(missing, ", "))
 	}
-	for _, part := range sortedKeys(tocs) {
-		if len(tocs[part].extensions) == 0 {
-			continue
-		}
-		path := filepath.Join(opts.Dir, filepath.FromSlash(part))
-		if err := target.run(ctx, logger, "pg_restore", "--use-list="+tocs[part].extensionList, "--no-owner", "--no-privileges",
-			"--exit-on-error", "--dbname="+target.database, path); err != nil {
-			return restoreRecord{}, fmt.Errorf("create the extensions of %s: %w", part, err)
-		}
-	}
-	logger.Printf("created the dump's extensions: %s", strings.Join(extensions, ", "))
-	for i, step := range m.Load {
-		path := filepath.Join(opts.Dir, filepath.FromSlash(step.Part))
-		started := time.Now()
-		switch {
-		case step.Section != "":
-			args := []string{"--section=" + step.Section, "--use-list=" + tocs[step.Part].restList, "--no-owner", "--no-privileges", "--exit-on-error"}
-			if opts.Jobs > 1 {
-				args = append(args, "--jobs="+strconv.Itoa(opts.Jobs))
+	partBytes := stages[len(stages)-1].Bytes
+	if err := timeRestoreStage(&stages, logger, restoreStageLoad, "created the dump's extensions, loaded its steps and analyzed the database", func() (int64, error) {
+		for _, part := range sortedKeys(tocs) {
+			if len(tocs[part].extensions) == 0 {
+				continue
 			}
-			err = target.run(ctx, logger, "pg_restore", append(args, "--dbname="+target.database, path)...)
-		case strings.HasSuffix(step.Part, ".sql"):
-			err = target.run(ctx, logger, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", path)
-		default:
-			err = copyPartInto(ctx, conn, path, step)
+			path := filepath.Join(partsDir, filepath.FromSlash(part))
+			if err := target.run(ctx, logger, "pg_restore", "--use-list="+tocs[part].extensionList, "--no-owner", "--no-privileges",
+				"--exit-on-error", "--dbname="+target.database, path); err != nil {
+				return 0, fmt.Errorf("create the extensions of %s: %w", part, err)
+			}
 		}
-		if err != nil {
-			return restoreRecord{}, fmt.Errorf("load step %d (%s%s): %w", i, step.Part, sectionSuffix(step.Section), err)
+		logger.Printf("created the dump's extensions: %s", strings.Join(extensions, ", "))
+		for i, step := range m.Load {
+			path := filepath.Join(partsDir, filepath.FromSlash(step.Part))
+			started := time.Now()
+			var err error
+			switch {
+			case step.Section != "":
+				args := []string{"--section=" + step.Section, "--use-list=" + tocs[step.Part].restList, "--no-owner", "--no-privileges", "--exit-on-error"}
+				if opts.Jobs > 1 {
+					args = append(args, "--jobs="+strconv.Itoa(opts.Jobs))
+				}
+				err = target.run(ctx, logger, "pg_restore", append(args, "--dbname="+target.database, path)...)
+			case strings.HasSuffix(step.Part, ".sql"):
+				err = target.run(ctx, logger, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", path)
+			default:
+				err = copyPartInto(ctx, conn, path, step)
+			}
+			if err != nil {
+				return 0, fmt.Errorf("load step %d (%s%s): %w", i, step.Part, sectionSuffix(step.Section), err)
+			}
+			logger.Printf("loaded step %d: %s%s in %s", i, step.Part, sectionSuffix(step.Section), time.Since(started).Round(time.Millisecond))
 		}
-		logger.Printf("loaded step %d: %s%s in %s", i, step.Part, sectionSuffix(step.Section), time.Since(started).Round(time.Millisecond))
-	}
-	if _, err := conn.Exec(ctx, `analyze`); err != nil {
-		return restoreRecord{}, fmt.Errorf("analyze the restored database: %w", err)
+		if _, err := conn.Exec(ctx, `analyze`); err != nil {
+			return 0, fmt.Errorf("analyze the restored database: %w", err)
+		}
+		return partBytes, nil
+	}); err != nil {
+		return restoreRecord{}, err
 	}
 	sum := sha256.Sum256(raw)
 	restored := time.Now().UTC()
@@ -446,7 +601,7 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 			Kind: copySourceDump, SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC(), DumpPrefix: opts.DumpPrefix,
 			ManifestSHA256: hex.EncodeToString(sum[:]), ReleaseLastMigration: m.Release.LastMigration, RestoredAt: &restored,
 		},
-		DumpServerVersion: dumpVersion, CopyServerVersion: copyVersion,
+		DumpServerVersion: dumpVersion, CopyServerVersion: copyVersion, Stages: stages,
 	}
 	if err := writeRestoreSource(ctx, conn, rec); err != nil {
 		return restoreRecord{}, err
@@ -621,7 +776,7 @@ func readRestoreSource(ctx context.Context, q interface {
 }
 
 func runRestore(args []string) error {
-	flags := newCommandFlagSet("restore", "-dump <dir> -dump-prefix <prefix> -dsn-file <file> [-jobs <n>]",
+	flags := newCommandFlagSet("restore", "-dump <dir> -dump-prefix <prefix> -dsn-file <file> [-jobs <n>] [-stage <dir> [-stage-readers <n>]]",
 		`Restores a dump of production's dispatch database into an empty database, and records the dump
 as the copy's source (copy.json's source), with the restore's start as the start of the copy's
 build (its build_started_at). The record, loadtest_restore.source, also holds the PostgreSQL
@@ -637,11 +792,20 @@ target's server runs, naming both, since a run counts only on the source's versi
 extension the dump creates that the target's server does not offer, naming it. It then
 creates the dump's extensions from its custom-format parts, leaving out their comments, and loads
 the parts in the manifest's load order: pg_restore --section for a custom-format part, psql -v
-ON_ERROR_STOP=1 for a .sql part, and COPY ... FROM STDIN for a .copy part.`)
+ON_ERROR_STOP=1 for a .sql part, and COPY ... FROM STDIN for a .copy part.
+
+With -stage DIR it first copies each part from the dump's directory into DIR, each part in
+-stage-readers byte ranges read with ReadAt and written at their offsets at once, refusing before
+it copies anything parts whose total, as the manifest gives it, is above DIR's free space, naming
+both; it then checks each staged part's size and SHA-256 and loads the staged parts. The record's
+stages give each stage, stage-copy, checksum and load, with its start, end and bytes, and the log
+names each as it ends.`)
 	dir := flags.String("dump", "", "the directory that holds the dump's manifest.json and parts (required)")
 	prefix := flags.String("dump-prefix", "", "the bucket prefix the directory holds, dumps/<snapshot time>/, recorded as the source's dump_prefix (required)")
 	dsnFile := flags.String("dsn-file", "", "file holding the target database's DSN; the database must hold no table in public (required)")
 	jobs := flags.Int("jobs", 4, "pg_restore's parallel jobs for each custom-format section")
+	stage := flags.String("stage", "", "a directory on a disk of its own the parts are copied into, checked and loaded from (default: none, they are read where -dump holds them)")
+	readers := flags.Int("stage-readers", 24, "the byte ranges each part is copied in at once into -stage")
 	if err := parseCommandFlags(flags, args); err != nil {
 		return err
 	}
@@ -656,6 +820,8 @@ ON_ERROR_STOP=1 for a .sql part, and COPY ... FROM STDIN for a .copy part.`)
 		return errors.New("-dsn-file is required: the file holding the target database's DSN")
 	case *jobs < 1:
 		return fmt.Errorf("-jobs must be at least 1, not %d", *jobs)
+	case *readers < 1:
+		return fmt.Errorf("-stage-readers must be at least 1, not %d", *readers)
 	}
 	start := time.Now().UTC()
 	raw, err := os.ReadFile(*dsnFile)
@@ -667,7 +833,7 @@ ON_ERROR_STOP=1 for a .sql part, and COPY ... FROM STDIN for a .copy part.`)
 		return fmt.Errorf("-dsn-file %s is empty", *dsnFile)
 	}
 	logger := newLogger("restore")
-	src, err := restoreDump(context.Background(), dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs}, logger)
+	src, err := restoreDump(context.Background(), dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs, Stage: *stage, StageReaders: *readers}, logger)
 	if err != nil {
 		return err
 	}
