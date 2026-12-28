@@ -1129,7 +1129,20 @@ test("a document holding newer content shows that state and no replace drop zone
     const context = await splitContext(browser, target, target);
     try {
       const page = await context.newPage();
-      await auditedLoad(page, target, target, () => page.goto(`/issues/${issue.key}/spec`));
+      await auditedLoad(page, target, target, async () => {
+        if (target === "a") {
+          const entry = readDist(webDistOf(target)).entry;
+          await page.route(new URL(entry, baseUrl).href, async (route) => {
+            const response = await route.fetch();
+            const headers = response.headers();
+            delete headers["content-encoding"];
+            delete headers["content-length"];
+            const body = Buffer.concat([await response.body(), Buffer.from("\n/* changed entry bytes */\n")]);
+            await route.fulfill({ body, headers, status: response.status() });
+          });
+        }
+        return page.goto(`/issues/${issue.key}/spec`);
+      });
       const editor = page.getByRole("region", { name: "Document editor" });
       await expect(
         editor.getByRole("status").filter({
