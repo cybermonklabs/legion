@@ -133,8 +133,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   session once the mod reports the write: a row stored in the turn running
   (`$.session.append`), or the prompt of a turn that an idle session starts (`$.prompt.submit`). A
   person's message that waits to enter the running turn (below, "How a message reaches the model")
-  is answered `done` only with its row, or with the Stop that withdraws it, and holds back no later
-  frame. Envoy sends a frame the mod reported no write for again, and the mod writes each Envoy event
+  is answered `done` only with its row, or with the Stop that withdraws it. The server hands on later
+  frames meanwhile, up to the number that Envoy leaves unanswered for one session: 16 at an edge
+  listener (`relayEdgeInFlight`), else 1,024. Envoy sends a frame the mod reported no write for again, and the mod writes each Envoy event
   once, by its event id (`writeOnce` in `hooks/mod-writer.ts`), so the repeat is answered from the
   first write's record. Claude Code holds a waiting prompt in memory alone, so
   `turns/<encoded-session>.json` keeps its text until then: where the session ends first, the frame
