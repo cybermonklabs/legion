@@ -413,7 +413,7 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 		// reset that conflicts with its window's, the read goes out under the higher count. A window
 		// the Counter does not keep is GitHub's reading, as one with nothing used.
 		w, ok = r.rateWindow(key.installation, key.resource)
-		if read, named := reading.window(key.resource, now); named && (!ok || read.Used > w.Used) {
+		if read, named := reading.window(key.resource, now); named && !ok {
 			w, ok = read, true
 		}
 	}
