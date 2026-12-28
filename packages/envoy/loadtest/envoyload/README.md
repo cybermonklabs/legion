@@ -1238,7 +1238,7 @@ Of the programs' output it writes the sizes and sums, in `sums.json`, and the li
 Of the Job's record it writes only the fields that the judge reads.
 A record holds the names of its bucket and hosts, so it stays in the bucket and is never committed.
 A record that lacks a field which the driver writes today is refused, so a new required field means making every short run again.
-`runs/controls/audit-close-after-10s.yaml` runs the ten-times step of the short `h-v-memory.yaml`: its control loses about 1,600 advisories at any load, which must stay below the 5% that `audit.step-total` allows a step.
+`controls/h-v-api-audit-hold-30s.patch` holds back 4% of the run's advisories at any load: `audit.hold-last` asks for 3% at least, and `runs/controls/audit-close-after-10s.yaml`, which loses them, must stay below the 5% that `audit.step-total` allows a step.
 
 `go run ./loadtest envoy-judge -make-control-record`, from `packages/envoy`, writes the audit's made record and its two copies.
 The record holds five steps of 2,000 advisories, each step equal to its change of `api.total`, and every other part of a complete audit run's record.
