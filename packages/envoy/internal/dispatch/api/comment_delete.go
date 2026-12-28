@@ -173,13 +173,6 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		events = append(events, appended)
 	}
-	if err := queueExec(ledger, `
-		update comment_fallback_copies set settled_at = now(), published = false
-		where comment_id = $1 and settled_at is null
-	`, comment.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, &comment, artifactName, referenceChanges)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
