@@ -470,6 +470,13 @@ export default defineConfig({
           timeout: 60_000,
           wait: { stdout: stubListening },
         },
+  ...(/^full-shard-(2076|2090)$/.test(process.env.DISPATCH_E2E_LEG_NAME ?? "")
+    ? {
+        grep: /the conversation is the outline and the history is in the panel|the focused node's facts follow the focus|t o and a load of .collaborators keep the focused|t o, then Shift: the focused Collaborators|moves no row in it .t v, the history's top at 45|a thread is one record: a reply sent in Threads/,
+        repeatEach: 3,
+        retries: 0,
+      }
+    : {}),
   projects: heldFromHostNetwork(
     harnessProcessCount === 2
       ? multiprocessProjects
