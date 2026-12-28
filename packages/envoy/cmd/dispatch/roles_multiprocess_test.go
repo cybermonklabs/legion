@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -453,7 +454,7 @@ func roleHTTPRoutes(t *testing.T) []roleRoute {
 	var routes []roleRoute
 	for _, version := range []int{1, 2} {
 		var body bytes.Buffer
-		if err := api.WriteRouteIndex(&body, version); err != nil {
+		if err := app.WriteRouteIndex(&body, version); err != nil {
 			t.Fatal(err)
 		}
 		var index struct{ Routes, Items []roleRoute }
