@@ -293,7 +293,7 @@ class CaseTimes(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn("//pkg:go_test took 61.0 s in one attempt", output)
 
-    def test_an_attempt_whose_configurations_disagree_keeps_the_failed_targets_rule(self):
+    def test_an_attempt_whose_configurations_disagree_is_judged_by_each_result_of_it(self):
         events = []
         for config, status in (("a", "FAILED"), ("b", "PASSED")):
             attempt = result("//pkg:go_test", status=status, testActionOutput=[], testAttemptDurationMillis="61000")
@@ -302,9 +302,237 @@ class CaseTimes(unittest.TestCase):
             final["id"]["testSummary"]["configuration"] = {"id": config}
             events += [attempt, final]
         status, output = self.judge({"logs/README": ""}, bep=events)
+        self.assertEqual(status, 1)
+        self.assertNotIn("has the statuses", output)
+        self.assertIn("//pkg:go_test took 61.0 s in one attempt", output)
+
+    def test_each_identified_result_of_a_failed_target_is_judged_by_its_own_status(self):
+        broken = ('<testsuites><testsuite tests="1" time="2" name="example.com/pkg">'
+                  '<testcase classname="pkg" name="TestBroken" time="2"><failure>broken</failure></testcase>'
+                  '</testsuite></testsuites>')
+        events, files = [], {}
+        for config, shards in (("a", ((1, "FAILED", "2000", broken), (2, "PASSED", "3000", go_report(3, ("TestFast", 3))))),
+                               ("b", ((1, "PASSED", "61000", None), (2, "FAILED", "2000", broken)))):
+            for shard, status, millis, report in shards:
+                attempt = result("//pkg:go_test", shard, status=status, testAttemptDurationMillis=millis,
+                                 **({} if report else {"testActionOutput": []}))
+                attempt["id"]["testResult"]["configuration"] = {"id": config}
+                events.append(attempt)
+                if report:  # ci's path names the configuration by this digest
+                    digest = hashlib.sha256(config.encode()).hexdigest()
+                    files[f"logs/pkg/go_test/run-1-shard-{shard}-attempt-1/{digest}/test.xml"] = report
+            final = summary("//pkg:go_test", "FAILED")
+            final["id"]["testSummary"]["configuration"] = {"id": config}
+            events.append(final)
+        status, output = self.judge(files, bep=events)
+        self.assertEqual(status, 1)
+        self.assertNotIn("has the statuses", output)
+        self.assertIn("//pkg:go_test took 61.0 s in one attempt (attempt (1, 1, 1) ran and left no test.xml)", output)
+        self.assertIn("attempt (1, 1, 1) in configuration a FAILED, failing TestBroken", output)
+        self.assertIn("attempt (1, 2, 1) in configuration b FAILED, failing TestBroken", output)
+
+    def test_a_report_that_names_no_configuration_keeps_its_attempt_ambiguous_and_names_its_failing_cases(self):
+        errored = ('<testsuites><testsuite tests="1" time="2" name="example.com/pkg">'
+                   '<testcase classname="pkg" name="TestErrored" time="2"><error>panic</error></testcase>'
+                   '</testsuite></testsuites>')
+        events = []
+        for config, status in (("a", "FAILED"), ("b", "PASSED")):
+            attempt = result("//pkg:go_test", status=status, testAttemptDurationMillis="3000")
+            attempt["id"]["testResult"]["configuration"] = {"id": config}
+            final = summary("//pkg:go_test", "FAILED")
+            final["id"]["testSummary"]["configuration"] = {"id": config}
+            events += [attempt, final]
+        status, output = self.judge({"logs/pkg/go_test/run-1-shard-1-attempt-1/test.xml": errored}, bep=events)
         self.assertEqual(status, 0)
-        self.assertIn("has the statuses FAILED, PASSED", output)
+        self.assertIn("has the statuses FAILED, PASSED in its configurations, and a report of it names no one "
+                      "configuration", output)
         self.assertIn("Bazel failed it, so it is named, not judged", output)
+        self.assertIn("run-1-shard-1-attempt-1/test.xml (no one attempt owns it, so its status is unknown), "
+                      "failing TestErrored", output)
+
+    def test_a_passing_attempt_with_only_bazels_own_report_is_judged_by_its_attempt_time(self):
+        def placeholder(seconds):
+            return (f'<testsuites><testsuite name="pkg/go_test" tests="1"><testcase name="pkg/go_test" '
+                    f'status="run" duration="{seconds}" time="{seconds}"></testcase></testsuite></testsuites>')
+        for other_status in ({}, {"status": "NO_STATUS"}):
+            for millis, expected in (("61000", 1), ("59000", 0)):
+                with self.subTest(other=other_status, millis=millis):
+                    fast = result("//pkg:go_test", testAttemptDurationMillis="3000", **other_status)
+                    slow = result("//pkg:go_test", status="PASSED", testAttemptDurationMillis=millis)
+                    events, files = [], {}
+                    for attempt, config, report in ((fast, "a", go_report(3, ("TestFast", 3))),
+                                                    (slow, "b", placeholder(int(millis) // 1000))):
+                        attempt["id"]["testResult"]["configuration"] = {"id": config}
+                        final = summary("//pkg:go_test", "PASSED")
+                        final["id"]["testSummary"]["configuration"] = {"id": config}
+                        events += [attempt, final]
+                        files[f"logs/pkg/go_test/run-1-shard-1-attempt-1/{hashlib.sha256(config.encode()).hexdigest()}"
+                              "/test.xml"] = report
+                    status, output = self.judge(files, bep=events)
+                    self.assertEqual(status, expected)
+                    if expected:
+                        self.assertIn("//pkg:go_test took 61.0 s in one attempt", output)
+                        self.assertIn("is Bazel's own report", output)
+                    else:
+                        self.assertNotIn("judged by its attempt time", output)
+
+    def test_a_report_of_deeply_nested_suites_of_another_runner_is_timed_and_named(self):
+        depth = 1200
+        for took, expected in ((61, 1), (1, 0)):
+            with self.subTest(seconds=took):
+                report = ('<testsuites name="runner">' + '<testsuite name="s">' * depth +
+                          f'<testcase name="deep case" time="{took}"><failure>broken</failure></testcase>' +
+                          '</testsuite>' * depth + '</testsuites>')
+                status, output = self.judge({"logs/pkg/e2e_test/test.xml": report},
+                                            bep=[result("//pkg:e2e_test", status="FAILED"), summary("//pkg:e2e_test", "FAILED")])
+                self.assertEqual(status, expected)
+                self.assertIn("attempt (1, 1, 1) FAILED, failing " + "s > " * depth + "deep case", output)
+                if expected:
+                    self.assertIn("s > deep case took 61.0 s", output)
+
+    def test_a_failed_target_is_named_even_when_its_attempt_is_judged_by_time(self):
+        status, output = self.judge({"logs/README": ""}, bep=[
+            result("//pkg:go_test", testActionOutput=[], testAttemptDurationMillis="4000"),
+            summary("//pkg:go_test", "FAILED")])
+        self.assertEqual(status, 0)
+        self.assertIn("//pkg:go_test (FAILED): Bazel failed it; its attempts: (1, 1, 1) status unknown", output)
+        self.assertIn("judged by its attempt time: 4.0 s", output)
+
+    def test_a_copy_with_the_runners_cases_clears_a_placeholder_copy_of_the_same_report(self):
+        placeholder = ('<testsuites><testsuite name="pkg/go_test" tests="1"><testcase name="pkg/go_test" '
+                       'status="run" duration="61" time="61"></testcase></testsuite></testsuites>')
+        for fields in ({"testAttemptDurationMillis": "61000"}, {}):
+            for copies, expected in (({"logs/pkg/go_test/test.xml": go_report(3, ("TestFast", 3)),
+                                       "copies/pkg/go_test/test.xml": placeholder}, 0),
+                                     ({"copies/pkg/go_test/test.xml": placeholder}, 1 if fields else 2)):
+                with self.subTest(fields=fields, copies=len(copies)):
+                    status, _ = self.judge({"logs/README": "", **copies}, dirs=("logs", "copies"), bep=[
+                        result("//pkg:go_test", status="PASSED", **fields), summary("//pkg:go_test", "PASSED")])
+                    self.assertEqual(status, expected)
+
+    def test_a_report_no_single_attempt_owns_is_charged_only_to_the_attempts_it_may_belong_to(self):
+        placeholder = ('<testsuites><testsuite name="pkg/go_test" tests="1"><testcase name="pkg/go_test" '
+                       'status="run" duration="3" time="3"></testcase></testsuite></testsuites>')
+        for fields, expected in (({"testAttemptDurationMillis": "61000"}, 0), ({}, 0), (None, 1)):
+            with self.subTest(other_shard=fields):
+                events = []
+                for config in "ab":  # shard 1 ran in two configurations, and its report names neither
+                    attempt = result("//pkg:go_test", 1, status="PASSED",
+                                     testAttemptDurationMillis="61000" if fields is None else "3000")
+                    attempt["id"]["testResult"]["configuration"] = {"id": config}
+                    events.append(attempt)
+                events += [result("//pkg:go_test", 2, status="PASSED", **(fields or {})), summary("//pkg:go_test", "PASSED")]
+                status, output = self.judge({"logs/pkg/go_test/run-1-shard-1-attempt-1/test.xml": placeholder,
+                                             "logs/pkg/go_test/run-1-shard-2-attempt-1/test.xml":
+                                             go_report(3, ("TestFast", 3))}, bep=events)
+                self.assertEqual(status, expected)
+
+    def test_a_no_status_summary_is_not_a_failed_target(self):
+        for attempt, files, expected in (
+                (result("//pkg:go_test", status="FAILED", testActionOutput=[], testAttemptDurationMillis="61000"), {}, 1),
+                (result("//pkg:go_test", status="PASSED"), {"logs/pkg/go_test/test.xml": go_report(3, ("TestFast", 3))}, 0)):
+            with self.subTest(status=attempt["testResult"]["status"]):
+                status, output = self.judge({"logs/README": "", **files}, bep=[attempt, summary("//pkg:go_test", "NO_STATUS")])
+                self.assertEqual(status, expected)
+                self.assertNotIn("Bazel failed it", output)
+
+    def test_a_target_that_failed_to_build_is_listed_with_its_status(self):
+        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(3, ("TestFast", 3))}, bep=[
+            result("//pkg:go_test", status="PASSED"), summary("//pkg:go_test", "PASSED"),
+            summary("//pkg:broken_test", "FAILED_TO_BUILD")])
+        self.assertEqual(status, 0)
+        self.assertIn("never started, so none is judged: //pkg:broken_test (FAILED_TO_BUILD)", output)
+
+    def broken_report(self):
+        return ('<testsuites><testsuite tests="1" time="5" name="example.com/pkg">'
+                '<testcase classname="pkg" name="TestBroken" time="5"><failure>broken</failure></testcase>'
+                '</testsuite></testsuites>')
+
+    def test_ci_writes_the_first_attempt_at_the_bare_path_not_the_last(self):
+        # ci's collector puts attempt 1 of a flaky target at failed-tests/<pkg>/<target>/test.xml and the
+        # retry under run-1-shard-1-attempt-2/; here the retry's report is missing.
+        elsewhere = {"failed-tests/pkg/other_test/run-1-shard-2-attempt-1/test.xml": go_report(3, ("TestOther", 3)),
+                     "failed-tests/pkg/other_test/run-1-shard-1-attempt-1/test.xml": go_report(3, ("TestOther", 3))}
+        other = [result("//pkg:other_test", 1, status="PASSED"), result("//pkg:other_test", 2, status="PASSED"),
+                 summary("//pkg:other_test", "PASSED")]
+        for evidence, extra, events in (("none", {}, []), ("ci paths elsewhere", elsewhere, other)):
+            for fields, expected in (({}, 2), ({"testAttemptDurationMillis": "70000"}, 1)):
+                with self.subTest(evidence=evidence, retry=fields):
+                    status, output = self.judge(
+                        {"failed-tests/pkg/go_test/test.xml": self.broken_report(), **extra},
+                        dirs=("test-reports", "failed-tests"),
+                        bep=[result("//pkg:go_test", status="FAILED", testAttemptDurationMillis="5000"),
+                             result("//pkg:go_test", attempt=2, status="PASSED", **fields),
+                             summary("//pkg:go_test", "FLAKY"), *events])
+                    self.assertEqual(status, expected)
+                    self.assertIn("failing TestBroken", output)
+                    if evidence != "none":
+                        self.assertIn("attempt (1, 1, 1) FAILED, failing TestBroken", output)
+
+    def test_raw_bazel_testlogs_hold_the_last_attempt_at_the_bare_path(self):
+        for took, expected in ((3, 0), (70, 1)):
+            with self.subTest(retry_case_seconds=took):
+                status, output = self.judge(
+                    {"logs/pkg/go_test/test_attempts/attempt_1.xml": self.broken_report(),
+                     "logs/pkg/go_test/test.xml": go_report(took, ("TestBroken", took))},
+                    bep=[result("//pkg:go_test", status="FAILED", testAttemptDurationMillis="5000"),
+                         result("//pkg:go_test", attempt=2, status="PASSED", testAttemptDurationMillis=f"{took * 1000 + 500}"),
+                         summary("//pkg:go_test", "FLAKY")])
+                self.assertEqual(status, expected)
+                self.assertIn("attempt (1, 1, 1) FAILED, failing TestBroken", output)
+                if expected:
+                    self.assertIn(f"//pkg:go_test TestBroken took {took}.0 s", output)
+
+    def test_a_first_attempt_named_by_its_configuration_and_a_missing_retry(self):
+        digest = {config: hashlib.sha256(config.encode()).hexdigest() for config in "ab"}
+        events = []
+        for config, status in (("a", "FAILED"), ("b", "PASSED")):
+            attempt = result("//pkg:go_test", status=status, testAttemptDurationMillis="5000")
+            attempt["id"]["testResult"]["configuration"] = {"id": config}
+            final = summary("//pkg:go_test", "FLAKY" if config == "a" else "PASSED")
+            final["id"]["testSummary"]["configuration"] = {"id": config}
+            events += [attempt, final]
+        retry = result("//pkg:go_test", attempt=2, status="PASSED", testAttemptDurationMillis="70000")
+        retry["id"]["testResult"]["configuration"] = {"id": "a"}
+        status, output = self.judge({f"failed-tests/pkg/go_test/{digest['a']}/test.xml": self.broken_report(),
+                                     f"failed-tests/pkg/go_test/{digest['b']}/test.xml": go_report(3, ("TestBroken", 3))},
+                                    dirs=("test-reports", "failed-tests"), bep=[*events, retry])
+        self.assertEqual(status, 1)
+        self.assertIn("attempt (1, 1, 1) in configuration a FAILED, failing TestBroken", output)
+        self.assertIn("//pkg:go_test took 70.0 s in one attempt", output)
+
+    def test_mixed_layouts_leave_a_bare_path_to_every_attempt_it_may_be(self):
+        status, output = self.judge(
+            {"logs/pkg/go_test/test.xml": self.broken_report(),
+             "logs/pkg/ci_test/run-1-shard-2-attempt-1/test.xml": go_report(3, ("TestCi", 3)),
+             "logs/pkg/raw_test/shard_2_of_2/test.xml": go_report(3, ("TestRaw", 3))},
+            bep=[result("//pkg:go_test", status="FAILED", testAttemptDurationMillis="5000"),
+                 result("//pkg:go_test", attempt=2, status="PASSED", testAttemptDurationMillis="70000"),
+                 summary("//pkg:go_test", "FLAKY"),
+                 result("//pkg:ci_test", 2, status="PASSED"), summary("//pkg:ci_test", "PASSED"),
+                 result("//pkg:raw_test", 2, status="PASSED"), summary("//pkg:raw_test", "PASSED")])
+        self.assertEqual(status, 1)
+        self.assertIn("test.xml (no one attempt owns it, so its status is unknown), failing TestBroken", output)
+        self.assertIn("//pkg:go_test took 70.0 s in one attempt", output)
+
+    def test_a_deep_bun_report_still_lets_its_slow_sibling_be_refused(self):
+        depth = 1200
+        report = ('<testsuites name="bun test"><testsuite name="top.test.ts"><testcase name="slow" time="61"></testcase>'
+                  '</testsuite>' + '<testsuite name="s">' * depth + '<testcase name="deep" time="1"></testcase>' +
+                  '</testsuite>' * depth + '</testsuites>')
+        status, output = self.judge({"logs/pkg/bun_test/test.xml": report},
+                                    bep=[result("//pkg:bun_test", status="PASSED"), summary("//pkg:bun_test", "PASSED")])
+        self.assertEqual(status, 1)
+        self.assertIn("//pkg:bun_test top.test.ts > slow took 61.0 s", output)
+
+    def test_a_build_event_file_that_names_no_test_is_unknown_unless_bazel_found_none(self):
+        status, output = self.judge({}, bep=[])  # Bazel's last event alone
+        self.assertEqual(status, 2)
+        self.assertIn("names no test target", output)
+        finished = {"id": {"buildFinished": {}}, "finished": {"exitCode": {"name": "NO_TESTS_FOUND", "code": 4}}}
+        status, output = self.judge({}, bep=[finished])
+        self.assertEqual(status, 0)
+        self.assertIn("exit 4: no test in what the caller selected", output)
 
     def test_an_unreadable_failed_report_does_not_stop_its_sibling_from_being_judged(self):
         encoded = '<?xml version="1.0" encoding="Shift_JIS"?><testsuites></testsuites>'
