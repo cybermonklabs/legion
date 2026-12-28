@@ -2,7 +2,6 @@ package api
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -378,19 +377,15 @@ func (b *readSize) commentThread(call askSizeCall) {
 	call.route = v2CommentRoute + "?include=blocks"
 	kind := refs.ItemComment
 	b.stage(call, "itemBlockRowsQueries(comment)", itemBlockRowsQueries[kind], id)
-	who := call.who
-	who.Credential = &model.Credential{}
-	viewer, err := access.Resolve(b.t.Context(), b.conn, who)
-	if err != nil {
-		b.t.Fatalf("resolve what %s sees: %v", call.reader, err)
-	}
-	who = call.who
-	who.Viewer = &viewer
-	probe := new(statementProbe)
-	if _, _, err := refs.Node(b.t.Context(), probe, who, string(kind), id, false); !errors.Is(err, errStatementProbe) {
+	capture := new(referenceLoadCapture)
+	if _, _, err := refs.Node(b.t.Context(), capture, call.who, string(kind), id, false); err != nil {
 		b.t.Fatalf("get the comment node loader: %v", err)
 	}
-	b.stage(call, "refs.loadCommentNodes", probe.sql, dismissedScaleArgs(probe.args)...)
+	if len(capture.loads) != 1 {
+		b.t.Fatalf("get the comment node loader: got %d statements, want 1", len(capture.loads))
+	}
+	q := capture.loads[0]
+	b.stage(call, "refs.loadCommentNodes", q.SQL, q.Args...)
 	var batch pgx.Batch
 	refs.QueueBlockEmbeddingStates(&batch, kind.WindowKind(), kind.WindowOwnerKey(id), nil)
 	embedding := batch.QueuedQueries[0]
