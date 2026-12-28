@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,7 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func newPauseScopeRig(t *testing.T) *pauseDaemonRig {
@@ -163,5 +167,53 @@ func TestAPauseStopOwesItsWorkerALaunchOnlyForAHeldLaunchAChargedDeathOrAnUnconf
 			}
 			r.resumeAgainLaunchesNothing(worker.Token, want)
 		})
+	}
+}
+
+type recordAfterTheResume struct {
+	*projectPause
+	appear func()
+}
+
+func (e recordAfterTheResume) Resumed(ctx context.Context, ended store.Pause, owed []store.PauseLaunch) {
+	e.appear()
+	e.projectPause.Resumed(ctx, ended, owed)
+}
+
+func TestTheResumeLaunchesAWorkerItsPauseOwesWhoseIssueHadNoRecordInTheResumesTransaction(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-301"
+	r := newPauseRig(t)
+	records := record.NewStore()
+	later := podIssueRecord()
+	later.Key, later.Tree = issue, issue
+	effects := recordAfterTheResume{projectPause: r.pauses, appear: func() { putOutboxIssue(t, r.pool, records, later) }}
+	var err error
+	if r.pauses.service, err = pause.New(pause.Options{Store: r.st, Records: records, Project: "LEGION", Effects: effects, Log: quietLogger()}); err != nil {
+		t.Fatal(err)
+	}
+	sup, rt := r.supervisor()
+	r.pauses.supervisor = sup
+	worker := supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleImplementer), Project: "legion", Tree: issue, Issue: issue,
+		Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1, State: supervise.StateQueued, Session: "ses-implementer"}
+	if _, err := r.st.PutClaim(r.ctx, worker); err != nil {
+		t.Fatalf("seed the worker's claim: %v", err)
+	}
+	if _, _, err := createPinnedForTest(t, sup, r.ctx, worker); err != nil {
+		t.Fatalf("create the worker's machine: %v", err)
+	}
+	held := r.pauseLegion()
+	if err := r.pauses.launchOwed(r.ctx, worker, held.ID); err != nil {
+		t.Fatalf("record that pause %d owes the worker its launch: %v", held.ID, err)
+	}
+
+	r.resume()
+
+	starts := func() int { return len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")) }
+	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
+		"the launch the pause owes the worker whose issue had no record when the resume committed", func() bool { return starts() > 0 })
+	if got := r.count(`select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`, issue); got != 0 || starts() != 1 {
+		t.Fatalf("the resume queued %d start rows of %s and the runtime started the worker %d times, want no row and one start: the resume's own read had no record of the issue",
+			got, issue, starts())
 	}
 }
