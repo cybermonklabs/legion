@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session that stops and starts again at once is no longer refused `503 consumer_error` where a
+  NATS server deleted its consumer (`CONSUMER.DELETE`) and the answer was lost. The listener held the
+  session's lock for the call's whole 5 seconds. It now reads the consumer once after 2 seconds, and
+  frees the lock where the server answers that the consumer is gone. Any other end of that read
+  changes nothing, since a delete that is only late could take the consumer of the new registration.
+time: 2026-12-28T02:30:00Z
+custom:
+  Issue: INFRA-8500

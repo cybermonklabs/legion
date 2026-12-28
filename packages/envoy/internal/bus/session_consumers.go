@@ -1464,6 +1464,59 @@ func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.Cons
 	}
 }
 
+func (c *Client) consumerDelete(ctx context.Context, name string, response any) (gone bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	var asked sync.WaitGroup
+	defer func() {
+		cancel()
+		asked.Wait()
+	}()
+	answered := make(chan error, 1)
+	asked.Go(func() { answered <- c.consumerRequest(ctx, consumerAPI("DELETE", name), nil, response) })
+	read := make(chan bool, 1)
+	clk := c.ownClock()
+	began := clk.Now()
+	due := began.Add(consumerReadRepeatsAfter[0])
+	timer := clk.NewTimerAt(due)
+	defer timer.Stop()
+	var places chan<- struct{}
+	for {
+		select {
+		case err := <-answered:
+			return false, err
+		case <-timer.C():
+			if places != nil {
+				places = nil
+				continue
+			}
+			places = openConsumerReadRepeats
+			timer.ResetAt(due.Add(consumerReadRepeatWait))
+		case places <- struct{}{}:
+			places = nil
+			timer.Stop()
+			asked.Go(func() {
+				defer func() { <-openConsumerReadRepeats }()
+				var info consumerResponse
+				if err := c.consumerRequest(ctx, consumerAPI("INFO", name), nil, &info); err != nil {
+					return
+				}
+				if info.Error != nil {
+					eventline.APIErrorCode("Client.consumerDelete", "CONSUMER.INFO", int(info.Error.ErrorCode))
+				}
+				read <- info.Error != nil && info.Error.ErrorCode == jetstream.JSErrCodeConsumerNotFound
+			})
+		case gone := <-read:
+			c.log().Info("consumer delete not answered, so the consumer was read",
+				slog.String("consumer", name),
+				slog.Bool("gone", gone),
+				slog.Int64("waited_ms", clk.Now().Sub(began).Milliseconds()))
+			if gone {
+				return true, nil
+			}
+		}
+	}
+}
+
 var errDeleteUnanswered = errors.New("bus: the delete of a session consumer brought no answer")
 
 func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error) {
@@ -1478,7 +1531,10 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error
 		err = sendFault(name)
 	}
 	if err == nil {
-		err = s.client.consumerRequest(ctx, consumerAPI("DELETE", name), nil, &response)
+		var gone bool
+		if gone, err = s.client.consumerDelete(ctx, name, &response); gone {
+			return true, nil
+		}
 		if err == nil {
 			s.pendingMu.Lock()
 			fault := s.deleteAnswerFault
