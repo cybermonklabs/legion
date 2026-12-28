@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
+	"os"
+	"slices"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -236,5 +239,77 @@ func TestAPersonsDirectMessageReachesTheSuccessorOfTheSessionItNames(t *testing.
 				})
 			}
 		})
+	}
+}
+
+func TestADirectPostReachesOnlyTheSuccessorOfTheSessionItNames(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("testdata/release_one_direct_post_frames.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []releaseOneFrame
+	if err := json.Unmarshal(data, &entries); err != nil {
+		t.Fatal(err)
+	}
+	entries = slices.DeleteFunc(entries, func(e releaseOneFrame) bool { return e.Withheld })
+	if len(entries) != len(releaseOneFrameKinds) {
+		t.Fatalf("%d kinds of frame, want %d", len(entries), len(releaseOneFrameKinds))
+	}
+	const between, successor, third = "ses_post_between", "ses_post_successor", "ses_post_third"
+	own := contracts.LegacyAgentSubject(successor)
+	rows := []struct {
+		name  string
+		shown bool
+		store func(t *testing.T, route handedRoute, named string, item contracts.Envelope)
+	}{
+		{"handed over from the session it names", true, func(t *testing.T, route handedRoute, named string, item contracts.Envelope) {
+			route.handOver(t, named, successor, route.store(t, contracts.LegacyAgentSubject(named), item, ""))
+		}},
+		{"handed over twice", true, func(t *testing.T, route handedRoute, named string, item contracts.Envelope) {
+			once := route.handOver(t, named, between, route.store(t, contracts.LegacyAgentSubject(named), item, ""))
+			route.handOver(t, between, successor, once)
+		}},
+		{"handed over from a third session", false, func(t *testing.T, route handedRoute, _ string, item contracts.Envelope) {
+			route.handOver(t, third, successor, route.store(t, contracts.LegacyAgentSubject(third), item, ""))
+		}},
+		{"on the subject of a session that did not take over", false, func(t *testing.T, route handedRoute, _ string, item contracts.Envelope) {
+			route.store(t, own, item, "")
+		}},
+	}
+	for _, through := range []struct {
+		name string
+		open func(*testing.T, string) handedRoute
+	}{{"a shared listener's relay", throughTheSharedRelay}, {"an edge listener's relay socket", throughTheEdgeSocket}} {
+		for _, row := range rows {
+			t.Run(through.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				route := through.open(t, successor)
+				withheld := 0
+				for _, entry := range entries {
+					named := releaseOneDirectSession(t, entry.Frame)
+					item := releaseOneSent(t, named, entry.Kind, entry.Frame)
+					row.store(t, route, named, item)
+					marker, next := route.mark(t), route.next(t)
+					shown := next != marker
+					if shown && next != item.EventID {
+						t.Fatalf("%s: the successor got %s, neither the post %s nor the marker %s", entry.Kind, next, item.EventID, marker)
+					}
+					if shown != row.shown {
+						t.Errorf("%s: the successor got the post = %t, want %t", entry.Kind, shown, row.shown)
+					}
+					if shown {
+						if next = route.next(t); next != marker {
+							t.Fatalf("%s: after the post came %s, want the marker %s", entry.Kind, next, marker)
+						}
+					} else {
+						withheld++
+					}
+				}
+				if count := route.withheld(withheldDispatchProjectUnread); count != float64(withheld) {
+					t.Errorf("the relay counts %v withheld frames, want %d", count, withheld)
+				}
+			})
+		}
 	}
 }
