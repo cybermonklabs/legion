@@ -99,3 +99,5 @@
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_volume_test	TestTheTimelineReadsOneIssueInUnderASecond	INFRA-7852 found-rows-2:414
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_two_replicas_test	TestTwoReplicaRig	INFRA-7852 found-rows-2:414
 //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise	TestEachOutcomeTraceDecodes	no repair named yet
+//packages/envoy/internal/id:id_test	TestSlowProbeListed	INFRA-9347 probe, never merged
+//packages/envoy-client:bun_test_slow_probe	src/__tests__/slow-probe.test.ts > slow probe listed	INFRA-9347 probe, never merged

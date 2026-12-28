@@ -300,6 +300,22 @@ bun_test(
     script = None,
 )
 
+bun_test(
+    name = "bun_test_slow_probe",
+    size = "medium",
+    srcs = ["src/__tests__/slow-probe.test.ts"],
+    bun_args = [
+        "--timeout",
+        "120000",
+        "src/__tests__/slow-probe.test.ts",
+    ],
+    data = [
+        ":srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    script = None,
+)
+
 bun_script_test(
     name = "typecheck",
     size = "small",
