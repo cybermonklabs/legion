@@ -710,12 +710,17 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	pass := passOver(issues, facts)
 	byKey := pass.own()
 	queued := queuedRoots(issues, facts)
+	for _, issue := range issues {
+		if _, holds := slotted[issue.Key]; !holds && activeEntry(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
+			queued = append(queued, issue)
+		}
+	}
 	live := liveRoots(issues, facts, queued)
 	queuedKeys := make(map[string]struct{}, len(queued))
 	unopened := make(map[string]struct{}, len(queued))
 	for _, issue := range queued {
 		queuedKeys[issue.Key] = struct{}{}
-		if _, holds := slotted[issue.Key]; AwaitsPromotion(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key], holds) {
+		if _, holds := slotted[issue.Key]; !holds || AwaitsPromotion(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key], holds) {
 			unopened[issue.Key] = struct{}{}
 		}
 	}
@@ -899,6 +904,11 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 		return false
 	}
 	return !issue.AwaitingPerson() && issue.Status == "todo"
+}
+
+func activeEntry(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
+	return issue.HandedOver && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.MergeReadWaits && !issue.AwaitingPerson() &&
+		ActiveStatus(issue.Status) && issue.Phase == phase.Admitted && !ran(issue, lifecycle, gate)
 }
 
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {

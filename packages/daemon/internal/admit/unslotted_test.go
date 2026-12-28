@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -229,6 +230,47 @@ func TestARepairedRootWaitsAtAFullCapTakesTheFreedSlotOnceAndItsStopReleasesIt(t
 	}
 	if !holdsSlot(t, pool, todo) {
 		t.Fatalf("the slots after %s's stop = %#v, want the freed slot on %s (R58)", repaired, slots(t, pool), todo)
+	}
+}
+
+func TestAnActiveRootHoldingNoSlotWaitsInTheLineAndTakesTheNextFreeSlotInRankOrder(t *testing.T) {
+	t.Parallel()
+	const holder, active, todo = "LEGION-1", "LEGION-62", "LEGION-63"
+	const why = "R48: an active issue reserves a slot without moving status again; R72: such work is not stranded; " + activeEntryRuling
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	seedSlotted(t, pool, holder, "A")
+	putIssue(t, pool, record.Issue{Key: active, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: active, Tree: active, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B",
+		HandedOver: true, LastDispatchSeq: 1})
+	seedLifecycle(t, pool, active)
+	seedMirror(t, pool, active, "in_progress")
+	seedWaiting(t, pool, todo, "C")
+	seedMirror(t, pool, todo, "todo")
+
+	tick(t, pool, admission, "a-pass")
+	if got := waitingLine(t, pool, testProject, nil); !slices.Equal(got, []string{active, todo}) {
+		t.Fatalf("the waiting line after a pass = %v, want %s, at in_progress with no slot and no run, ahead of %s in rank order: %s",
+			got, active, todo, why)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: holder, Index: 0, AdmittedAt: fixedNow}})
+	if started, writes := architectStarts(t, pool, active), statusWrites(t, pool, active); started != 0 || writes != 0 {
+		t.Fatalf("at a full cap %s has %d architect starts and %d status writes, want none: %s", active, started, writes, why)
+	}
+
+	applyMirrored(t, pool, admission, "released", intake.DispatchIssue{Key: holder, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: holder, Rank: "A", HandedOver: true}, engine)
+	tick(t, pool, admission, "another-pass")
+	if !holdsSlot(t, pool, active) || holdsSlot(t, pool, todo) {
+		t.Fatalf("the slots after %s's release = %#v, want the freed slot on %s, first in rank order, and none on %s: %s",
+			holder, slots(t, pool), active, todo, why)
+	}
+	if started, writes := architectStarts(t, pool, active), statusWrites(t, pool, active); started != 1 || writes != 0 {
+		t.Fatalf("on release %s has %d architect starts and %d status writes, want its first turn once and no write: %s",
+			active, started, writes, why)
+	}
+	if got := issue(t, pool, active); got.Status != "in_progress" {
+		t.Fatalf("the admitted %s = %#v, want its record at in_progress, the status it already had: %s", active, got, why)
 	}
 }
 
