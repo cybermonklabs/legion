@@ -53,6 +53,7 @@ type privateRigOptions struct {
 	noBucket bool
 	nakDelay time.Duration
 	url      string
+	relay    *relayRig
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -78,9 +79,12 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 		}
 	}
 	var rig *edgeRig
-	if options.url == "" {
+	switch {
+	case options.relay != nil:
+		rig = newEdgeRigServingOn(t, nil, options.relay, configure)
+	case options.url == "":
 		rig = newEdgeRigServing(t, nil, configure)
-	} else {
+	default:
 		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
 	}
 	conn = rig.harness.client.Connection

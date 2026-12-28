@@ -73,6 +73,7 @@ type SessionEntry struct {
 	CredentialAt     int64            `json:"credential_at,omitempty"`
 	RepositoryGap    string           `json:"repository_gap,omitempty"`
 	ToldResumeGap    *ToldResumePoint `json:"told_resume_gap,omitempty"`
+	ConfirmsGap      bool             `json:"confirms_gap,omitempty"`
 
 	unknown map[string]json.RawMessage
 }
@@ -1018,29 +1019,29 @@ func (r *SessionRegistry) RewriteUnchanged(ctx context.Context, sessionID string
 	return 0, RewriteAnswerLost, fmt.Errorf("write session %s back unchanged at revision %d: %w", sessionID, read.Revision, err)
 }
 
-func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, what string, missing error, change func(*SessionEntry) bool, sent bus.Sent) error {
+func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, what string, missing error, change func(*SessionEntry) bool, sent bus.Sent) (rewritten bool, err error) {
 	kv, epoch := r.watcher.Handle()
 	for range entryWriteLosses {
 		entry, revision, found, err := readEntryFromLeader(ctx, kv, sessionID)
 		if err != nil {
-			return fmt.Errorf("read session %s to %s: %w", sessionID, what, err)
+			return false, fmt.Errorf("read session %s to %s: %w", sessionID, what, err)
 		}
 		if !found {
-			return missing
+			return false, missing
 		}
 		priorUpdatedAt, priorWrittenAt := entry.UpdatedAt, entry.WrittenAt
 		if !change(&entry) {
-			return nil
+			return false, nil
 		}
 		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, priorUpdatedAt, priorWrittenAt, revision, sent)
 		if err != nil {
-			return fmt.Errorf("write session %s to %s: %w", sessionID, what, err)
+			return false, fmt.Errorf("write session %s to %s: %w", sessionID, what, err)
 		}
 		if !lost {
-			return nil
+			return true, nil
 		}
 	}
-	return fmt.Errorf("%w: write session %s to %s", ErrWriteConflict, sessionID, what)
+	return false, fmt.Errorf("%w: write session %s to %s", ErrWriteConflict, sessionID, what)
 }
 
 // PutClearingGap is a role claim's refresh of sessionID's registration (cmd/listener's
@@ -1179,7 +1180,7 @@ func (c ClaimRegistration) Holds(entry SessionEntry) bool {
 }
 
 func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects []string, brokerToken bool) error {
-	return r.rewriteStoredEntry(ctx, sessionID, "record the claim's credential", nil, func(entry *SessionEntry) bool {
+	_, err := r.rewriteStoredEntry(ctx, sessionID, "record the claim's credential", nil, func(entry *SessionEntry) bool {
 		if !registration.Holds(*entry) {
 			return false
 		}
@@ -1189,6 +1190,7 @@ func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID s
 		entry.Projects, entry.BrokerToken, entry.CredentialAt = projects, brokerToken, entry.UpdatedAt
 		return true
 	}, nil)
+	return err
 }
 
 // NarrowCredentialWithin narrows the projects sessionID's entry records to those among projects,
@@ -1221,7 +1223,7 @@ func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID 
 	var read *SessionEntry
 	var wrote []string
 	var narrows bool
-	err := r.rewriteStoredEntry(ctx, sessionID, "narrow its credential to a refused registration's projects", missing, func(entry *SessionEntry) bool {
+	_, err := r.rewriteStoredEntry(ctx, sessionID, "narrow its credential to a refused registration's projects", missing, func(entry *SessionEntry) bool {
 		wrote, narrows = nil, false
 		if read == nil {
 			first := *entry
@@ -1273,26 +1275,28 @@ func (r *SessionRegistry) readForClear(ctx context.Context, kv bus.KeyValue, ses
 
 func (r *SessionRegistry) SetRepositoryGap(ctx context.Context, sessionID, mark string, sent bus.Sent) error {
 	missing := fmt.Errorf("mark session %s's repository gap: the bucket holds no entry of it: %w", sessionID, nats.ErrKeyNotFound)
-	return r.rewriteStoredEntry(ctx, sessionID, "mark its repository gap", missing, func(entry *SessionEntry) bool {
+	_, err := r.rewriteStoredEntry(ctx, sessionID, "mark its repository gap", missing, func(entry *SessionEntry) bool {
 		if entry.RepositoryGap == mark {
 			return false
 		}
 		entry.RepositoryGap = mark
 		return true
 	}, sent)
+	return err
 }
 
 func (r *SessionRegistry) ClearRepositoryGap(ctx context.Context, sessionID, mark string, sent bus.Sent) error {
-	return r.rewriteStoredEntry(ctx, sessionID, "clear its repository gap", nil, func(entry *SessionEntry) bool {
+	_, err := r.rewriteStoredEntry(ctx, sessionID, "clear its repository gap", nil, func(entry *SessionEntry) bool {
 		if entry.RepositoryGap != mark {
 			return false
 		}
 		entry.RepositoryGap = ""
 		return true
 	}, sent)
+	return err
 }
 
-func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, owns func(SessionEntry) bool, sent bus.Sent) error {
+func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, owns func(SessionEntry) bool, sent bus.Sent) (renewed bool, err error) {
 	return r.rewriteStoredEntry(ctx, sessionID, "renew it", nil, func(entry *SessionEntry) bool {
 		if !owns(*entry) {
 			return false
