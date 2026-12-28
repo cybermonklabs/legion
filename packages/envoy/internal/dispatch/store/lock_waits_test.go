@@ -955,7 +955,7 @@ func lockWaitTimeoutIn(t *testing.T, tx pgx.Tx) time.Duration {
 // LiftDefaultStatementTimeout reads pg_settings where defaultStatementTimeout is absent (an empty
 // string after discard all, NULL when never recorded).
 //
-//nolint:paralleltest // every statement that sets no bound of its own runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout), a wall-clock bound parallel tests' load could push past.
+//nolint:paralleltest // each transaction runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout) until it sets a bound of its own, a wall-clock bound parallel tests' load could push past.
 func TestALockWaitFallsBackToPgSettingsWhenTheRecordedDefaultIsAbsent(t *testing.T) {
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
