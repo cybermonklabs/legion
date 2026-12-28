@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -43,16 +44,24 @@ type worldRun struct {
 	windows map[string]any
 }
 
-// runWorlds runs each world of names in turn and answers what each found.
+// runWorlds runs each world of names at once and answers what each found, in the order of names. A
+// world that fails ends the others.
 func runWorlds(ctx context.Context, names []string, run func(ctx context.Context, k int, name string) (worldRun, error)) ([]worldRun, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	runs := make([]worldRun, len(names))
+	var running sync.WaitGroup
 	for k, name := range names {
-		var err error
-		if runs[k], err = run(ctx, k, name); err != nil {
-			return nil, fmt.Errorf("the world %q: %w", name, err)
-		}
+		running.Go(func() {
+			found, err := run(ctx, k, name)
+			if err != nil {
+				cancel(fmt.Errorf("the world %q: %w", name, err))
+			}
+			runs[k] = found
+		})
 	}
-	return runs, nil
+	running.Wait()
+	return runs, context.Cause(ctx)
 }
 
 // runWorld records the world's requests on the base's binary, serves the world on both sides, each

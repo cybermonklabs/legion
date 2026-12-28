@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	gws "github.com/gorilla/websocket"
@@ -43,8 +44,8 @@ func newSide(which side) *sideServers {
 	return &sideServers{which: which, ids: map[string]string{}, serials: map[string]map[string]string{}}
 }
 
-// runner sends each request of a world to one side and then the other, and compares what each
-// answered, stored and published.
+// runner sends each request of a world to both sides at once and compares what each answered, stored and
+// published.
 type runner struct {
 	cmp      *comparer
 	client   *http.Client
@@ -99,9 +100,14 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) err
 	for at, request := range requests {
 		request = r.moveTimes(request)
 		var sides [2]served
+		var failed [2]error
+		var serving sync.WaitGroup
 		for which := range sides {
-			var err error
-			if sides[which], err = r.serve(ctx, side(which), request); err != nil {
+			serving.Go(func() { sides[which], failed[which] = r.serve(ctx, side(which), request) })
+		}
+		serving.Wait()
+		for which, err := range failed {
+			if err != nil {
 				return fmt.Errorf("request %d (%s as %s) on the %s: %w", at, request.Mount, request.Caller, side(which), err)
 			}
 		}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // stub is a side whose server a test writes: its routes on mux, its rows in a database of its own
@@ -95,6 +97,31 @@ func noneFound(t *testing.T, log *runLog) {
 	if len(log.Differences)+len(log.ServedOtherwise)+len(log.Unheld) != 0 {
 		t.Errorf("differences %+v, served otherwise %+v, unheld %+v; want none", log.Differences, log.ServedOtherwise, log.Unheld)
 	}
+}
+
+func TestARequestIsSentToBothSidesAtOnce(t *testing.T) {
+	t.Parallel()
+	left, right := newStub(t, ""), newStub(t, "")
+	var arrived sync.WaitGroup
+	arrived.Add(2)
+	met := make(chan struct{})
+	go func() {
+		arrived.Wait()
+		close(met)
+	}()
+	for _, s := range []*stub{left, right} {
+		s.mux.HandleFunc("GET /meet", func(w http.ResponseWriter, _ *http.Request) {
+			arrived.Done()
+			select {
+			case <-met:
+				w.WriteHeader(http.StatusNoContent)
+			case <-testwait.Context(t).Done():
+				w.WriteHeader(http.StatusGatewayTimeout)
+			}
+		})
+	}
+	noneFound(t, sendTo(t, left, right, sidebyside.Request{Mount: "GET /meet", Method: http.MethodGet, Target: "/meet",
+		Answer: &sidebyside.Answer{Status: http.StatusNoContent}}))
 }
 
 const checksSchema = `
@@ -290,6 +317,34 @@ func TestATokenARequestMakesPairsTheRowThatHoldsItsHash(t *testing.T) {
 		return s
 	}
 	noneFound(t, sendTo(t, maker("a"), maker("b"), sidebyside.Request{Mount: "POST /tokens", Method: http.MethodPost, Target: "/tokens", Writes: true}))
+}
+
+func TestTheWorldsRunSideBySideAndOneThatFailsEndsTheOthers(t *testing.T) {
+	t.Parallel()
+	arrived := make(chan struct{}, 3)
+	all := make(chan struct{})
+	go func() {
+		for range 3 {
+			<-arrived
+		}
+		close(all)
+	}()
+	_, err := runWorlds(t.Context(), []string{"reads", "writes", "hooks"}, func(ctx context.Context, k int, name string) (worldRun, error) {
+		arrived <- struct{}{}
+		select {
+		case <-all:
+		case <-testwait.Context(t).Done():
+			return worldRun{}, errors.New("the other worlds did not start")
+		}
+		if name == "writes" {
+			return worldRun{}, errors.New("its recorder stalled")
+		}
+		<-ctx.Done()
+		return worldRun{}, ctx.Err()
+	})
+	if err == nil || err.Error() != `the world "writes": its recorder stalled` {
+		t.Fatalf("the run ended %v, want the failure of the world writes", err)
+	}
 }
 
 // Each world numbers its requests from 0; the report numbers them through, in the order of the

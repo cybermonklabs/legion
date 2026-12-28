@@ -11,9 +11,10 @@
 // The requests are the drives' (callerRequests: the read drives, the write drives, the v2 tour and
 // the caller kinds of testdata/caller_answers_base.json), which the base's binary records with the
 // seed (sidebyside.RecordTest). Each side's binary serves a world on a clone of the seed
-// (sidebyside.ServeTest). The run adds a change log to each clone (side_by_side.changes), charges
-// each row a server wrote to the request it served or to the settle after it, and writes
-// <out>/report.json and <out>/report.md. Each world runs in processes and on databases of its own.
+// (sidebyside.ServeTest). The run adds a change log to each clone (side_by_side.changes), sends each
+// request to both sides at once, charges each row a server wrote to the request it served or to the
+// settle after it, and writes <out>/report.json and <out>/report.md. The worlds run side by side,
+// each in processes and on databases of its own.
 //
 // Usage:
 //
@@ -191,7 +192,7 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	for _, mount := range selected {
 		selection.Mounts = append(selection.Mounts, mount.Name())
 	}
-	say(progress, "%d routes of %d selected; running %d worlds", len(selected), len(list.Mounts), len(list.Worlds))
+	say(progress, "%d routes of %d selected; running %d worlds side by side", len(selected), len(list.Mounts), len(list.Worlds))
 	runs, err := runWorlds(ctx, list.Worlds, func(ctx context.Context, k int, name string) (worldRun, error) {
 		selection := selection
 		selection.World = name

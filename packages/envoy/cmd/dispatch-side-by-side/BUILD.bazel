@@ -63,6 +63,7 @@ go_test(
         "//packages/envoy/internal/dispatch/sidebyside",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg",
+        "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
