@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The suite's tests stay together in this order: the target's shards deal tests by their place in
-// the binary's list, so its six shards give each of them a shard, and a deadline, of its own.
-
 func TestRuntimeSuiteOmp(t *testing.T) {
 	t.Parallel()
 	runtimetest.Run(t, suiteFixture, runtime.BackendOmp)
@@ -79,8 +76,6 @@ func (g *rig) launcherStart(token claim.Token, generation uint64) (shimwire.Laun
 	return shimwire.LauncherStart{}, false
 }
 
-// startedHarness reads which agent the launcher was told to execute: the generation's Claude Code
-// binary, or the configured Oh My Pi binary in RPC mode.
 func startedHarness(t *testing.T, g *rig, spec runtime.SpawnSpec, start shimwire.LauncherStart) runtime.Backend {
 	t.Helper()
 	split := slices.Index(start.Argv, "--")

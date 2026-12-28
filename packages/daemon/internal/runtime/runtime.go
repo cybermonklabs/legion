@@ -314,7 +314,7 @@ type IssueVolumeRecoveryReader interface {
 // IssueVolumeRecovery describes the volume that predates the update round.
 type IssueVolumeRecovery struct {
 	Kept      bool
-	BlockedBy string // Why recovery cannot reuse the kept volume. Empty when recovery is not blocked by its shape.
+	BlockedBy string
 }
 
 type GatewayClassWriter interface {
@@ -443,15 +443,13 @@ func (e *NoWorkspaceReaderError) Error() string {
 func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
 
 type WorkspaceWork struct {
-	Head        string
-	Changed     bool
-	Commits     []string
-	Count       int
-	PodUID      string
-	MergedHeads []string
-	OriginHeld  []string
-	// SideHeadsRead is the answer's own word that it read the side heads or every head
-	// (shimwire.WorkspaceWorkResult SideHeads or AllHeads), so its list is all the work there is.
+	Head          string
+	Changed       bool
+	Commits       []string
+	Count         int
+	PodUID        string
+	MergedHeads   []string
+	OriginHeld    []string
 	SideHeadsRead bool
 }
 

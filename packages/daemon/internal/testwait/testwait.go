@@ -16,9 +16,6 @@ const Poll = pace
 
 const Margin = 30 * time.Second
 
-// marginFlag, when set, replaces Margin in this binary's waits. A test that runs its own binary as
-// a child process already gives the child a -test.timeout short of its own deadline, and keeps its
-// cleanup room there; it passes the child only what the child's own cleanup needs.
 var marginFlag = flag.Duration("testwait.margin", 0, "how long before the test binary's deadline a wait gives up, in place of testwait.Margin")
 
 func margin() time.Duration {

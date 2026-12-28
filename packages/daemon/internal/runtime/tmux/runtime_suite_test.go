@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The suite's tests stay together in this order: the target's shards deal tests by their place in
-// the binary's list, so its six shards give each of them a shard, and a deadline, of its own.
-
 func TestRuntimeSuiteOmp(t *testing.T) {
 	t.Parallel()
 	runtimetest.Run(t, suiteFixture, runtime.BackendOmp)

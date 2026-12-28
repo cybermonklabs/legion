@@ -2,9 +2,11 @@ package runtimetest
 
 import (
 	"context"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,13 +31,15 @@ type Fixture struct {
 // tester, replace it with a new incarnation of the same claim, fence the old incarnation, and
 // freeze and thaw where the runtime implements runtime.Freezer. Control checks that the same
 // steps catch a planted fault. Call Run for each harness, and Control for each Fault, each from a
-// top-level test of its own, so that a sharded target gives each a shard, and a deadline, that no
-// other test shares. The lifecycle runs in a child process of this test binary, as a control's
-// does, so that its waits keep childMargin before its deadline, not testwait.Margin.
+// top-level test of its own, and give the Bazel target a shard for each such test, so that each
+// has a deadline that no other test shares: under Bazel, a test process that runs a second suite
+// test fails it. The lifecycle runs in a child process of this test binary, as a control's does,
+// so that its waits keep childMargin before its deadline, not testwait.Margin.
 func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture, backend runtime.Backend) {
 	t.Helper()
+	aloneInProcess(t)
 	if *suiteChild {
-		lifecycle(t, factory(t, backend), backend, "")
+		lifecycle(t, factory(t, backend), backend, nil)
 		return
 	}
 	out, err := runChild(t, "", "-runtimetest.child", "-test.v")
@@ -50,6 +54,7 @@ func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture, backen
 // Control runs the lifecycle with the fault.
 func Control(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture, fault Fault) {
 	t.Helper()
+	aloneInProcess(t)
 	i := slices.IndexFunc(controls, func(c control) bool { return c.fault == fault })
 	if i < 0 {
 		t.Fatalf("unknown runtime suite control fault %q", fault)
@@ -60,20 +65,40 @@ func Control(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture, fa
 		checkSuiteControl(t, c)
 	case fault:
 		t.Run(string(c.backend), func(t *testing.T) {
-			lifecycle(t, factory(t, c.backend), c.backend, fault)
+			lifecycle(t, factory(t, c.backend), c.backend, c.plant)
 		})
 	default:
 		t.Fatalf("this test runs runtime suite control %s, and -runtimetest.fault names %s", fault, *suiteFault)
 	}
 }
 
-func lifecycle(t *testing.T, f Fixture, backend runtime.Backend, fault Fault) {
+var suiteProcess struct {
+	sync.Mutex
+	test string
+}
+
+func aloneInProcess(t *testing.T) {
+	t.Helper()
+	if os.Getenv("TEST_SRCDIR") == "" {
+		return
+	}
+	suiteProcess.Lock()
+	defer suiteProcess.Unlock()
+	if suiteProcess.test != "" && suiteProcess.test != t.Name() {
+		t.Fatalf("runtime suite tests %s and %s run in one Bazel test process, so they share its deadline: give the target a shard for each suite test, with the suite's tests next to each other in the binary's list", suiteProcess.test, t.Name())
+	}
+	suiteProcess.test = t.Name()
+}
+
+func lifecycle(t *testing.T, f Fixture, backend runtime.Backend, plant func(trackedRuntime) runtime.Runtime) {
 	t.Helper()
 	freezer, canFreeze := f.Runtime.(runtime.Freezer)
 	if !canFreeze && f.CheckFrozen != nil {
 		t.Fatal("fixture supplies CheckFrozen but its runtime does not implement Freezer")
 	}
-	f.Runtime = withFault(f.Runtime, fault)
+	if plant != nil {
+		f.Runtime = plant(trackedRuntime{Runtime: f.Runtime})
+	}
 	ctx := testwait.Context(t)
 	first := spawn(t, ctx, f, backend, claim.RoleTester, 1)
 	peer := spawn(t, ctx, f, backend, claim.RoleImplementer, 1)
@@ -157,8 +182,6 @@ func awaitStopped(t *testing.T, ctx context.Context, rt runtime.Runtime, loc run
 	})
 }
 
-// observeLive waits for each locator's Alive report, then keeps reading the watch through the
-// runtime's stop grace, so a stale report sent just after the expected ones is still checked.
 func observeLive(t *testing.T, ctx context.Context, rt runtime.Runtime, grace time.Duration, locators ...runtime.Locator) {
 	t.Helper()
 	watch, cancel := context.WithCancel(ctx)
@@ -192,8 +215,6 @@ func observeLive(t *testing.T, ctx context.Context, rt runtime.Runtime, grace ti
 		case <-ctx.Done():
 			t.Fatalf("observe after the live reports: %v", ctx.Err())
 		case <-settled.C:
-			// A select whose context is also done picks either case, so the grace ended in time
-			// only if the context has not.
 			if err := ctx.Err(); err != nil {
 				t.Fatalf("observe after the live reports: %v", err)
 			}
@@ -269,7 +290,6 @@ func holdAlive(t *testing.T, ctx context.Context, rt runtime.Runtime, grace time
 		case <-tick.C:
 			probe()
 		case <-deadline.C:
-			// As in observeLive: the grace passes only if the context has not ended.
 			if err := ctx.Err(); err != nil {
 				t.Fatalf("waiting for the live locators to outlast the grace after %s: %v", after, err)
 			}
