@@ -128,7 +128,7 @@ func BasisAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor strin
 	if err != nil {
 		return "", nil, err
 	}
-	return recordAcceptance(ancestor, recorded, true), recorded, nil
+	return recordAcceptance(ancestor, recorded, true, true), recorded, nil
 }
 
 func CopyAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, bool, error) {
@@ -160,7 +160,7 @@ func SeedAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string
 		return "", err
 	}
 	dispatchStatus := !held && recorded != nil
-	return recordAcceptance(ancestor, recorded, dispatchStatus), nil
+	return recordAcceptance(ancestor, recorded, dispatchStatus, false), nil
 }
 
 func shownAccepted(ancestor, status string) string {
@@ -184,13 +184,13 @@ func recordByKey(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (
 	return recorded, nil
 }
 
-func recordAcceptance(ancestor string, recorded *Issue, dispatchStatus bool) string {
+func recordAcceptance(ancestor string, recorded *Issue, dispatchStatus, recordedDone bool) string {
 	switch {
 	case recorded == nil:
 		return ""
 	case dispatchStatus && AcceptedStatus(recorded.DispatchStatus):
 		return shownAccepted(ancestor, recorded.DispatchStatus)
-	case recorded.Status == DoneStatus:
+	case recordedDone && recorded.Status == DoneStatus:
 		return fmt.Sprintf("The daemon records %s %s", ancestor, recorded.Status)
 	case Accepted(*recorded):
 		return fmt.Sprintf("The daemon records %s in %s", ancestor, StandsAt(*recorded))
