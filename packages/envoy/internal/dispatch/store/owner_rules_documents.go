@@ -12,6 +12,11 @@ const OwnerNumbersArtifactVersion OwnerRule = "number a file's next version acro
 // reading its content. No routing metadata is returned before that exact version passes row security.
 const OwnerReadsVersionAddress OwnerRule = "resolve the address of a visible file version"
 
+// OwnerFindsOutsidersFiles finds the files that a session's conversation leaves out of its list, by their first version.
+// A reader of the session may read a later version of such a file and not the first, and would then find it in the list.
+// Their ids serve that condition alone and are not answered.
+const OwnerFindsOutsidersFiles OwnerRule = "find the files that a conversation leaves out"
+
 // OwnerMaintainsDocumentAnchors searches a document's asks and comments by the document of their anchor, for the write
 // that moves an anchor with its text or removes its table row. Row security gives a request no index for that search,
 // and an anchor is always on a document of its row's own project.
