@@ -1696,7 +1696,7 @@ class World {
     const connection = this.#inConnection();
     const upAt = this.#upAt;
     const open = [...role.unanswered.values()];
-    this.#later(SOON_MS + 1, () => {
+    const look = (): void => {
       if (!this.#up || this.#ended || connection !== this.#inConnection()) return;
       const goesOn = (key: string) =>
         (this.#lastSent.get(key) ?? 0) >= upAt || this.#now() < (this.#mayWait.get(key) ?? 0);
@@ -1719,11 +1719,16 @@ class World {
       }
       const asks = (["claim", "read", "release"] as const).some((verb) => goesOn(keyOf(verb, l)));
       if (who === undefined || asks) return;
+      if (who === "release" && this.#endsFirst(l)) {
+        this.#later(SOON_MS, look);
+        return;
+      }
       this.#fail(
         "again at once",
         `nothing asks for role ${l} ${SOON_MS} ms after the connection stands, and a ${who} had no answer when it broke`
       );
-    });
+    };
+    this.#later(SOON_MS + 1, look);
   }
 
   /** Whether a claim or a read of the holder has no answer yet that can be read. */
