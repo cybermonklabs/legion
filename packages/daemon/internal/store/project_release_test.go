@@ -10,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -270,19 +273,17 @@ func TestAProjectReleaseStartRunAgainCountsItsBoundFromTheRunThatCommitted(t *te
 	}
 }
 
-func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
+func TestAProjectReleasesRecordGrowsAndFinishes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, found, err := st.ReadProjectRelease(ctx, "legion"); err != nil || found {
 		t.Fatalf("ReadProjectRelease of a project that never released = %t, %v; want none", found, err)
 	}
-	earlier, _, err := st.StartProjectRelease(ctx, "LEGION", func() time.Time { return releaseStart.Add(-time.Hour) }, releaseLength)
-	if err != nil {
+	if _, _, err := st.StartProjectRelease(ctx, "LEGION", func() time.Time { return releaseStart.Add(-time.Hour) }, releaseLength); err != nil {
 		t.Fatal(err)
 	}
-	other, _, err := st.StartProjectRelease(ctx, "OTHER", atReleaseStart, releaseLength)
-	if err != nil {
+	if _, _, err := st.StartProjectRelease(ctx, "OTHER", atReleaseStart, releaseLength); err != nil {
 		t.Fatal(err)
 	}
 	release, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
@@ -317,31 +318,56 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 	if err := st.RecordProjectRelease(ctx, release.ID+100, growing); err == nil {
 		t.Fatal("a result of a release no row holds was taken")
 	}
+}
 
-	bootAt := releaseStart.Add(time.Hour)
-	ended, err := st.EndProjectReleasesAtBoot(ctx, "legion", bootAt)
-	if err != nil || ended != 2 {
-		t.Fatalf("EndProjectReleasesAtBoot = %d, %v; want both of the project's releases ended", ended, err)
+func TestAProjectReleasesFinishQueuesItsCompletionNoticeWithIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	release, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
+	if err != nil {
+		t.Fatal(err)
 	}
-	read, _, err = st.ReadProjectRelease(ctx, "legion")
-	if err != nil || read.ID != release.ID || !read.EndedAt.Equal(bootAt) || read.EndedBy != ProjectReleaseEndedByBoot || !sameJSON(t, read.Result, last) {
-		t.Fatalf("the release after the boot = %+v, %v; want it ended by the boot at %s with its result kept", read, err, bootAt)
+	notices := func() []completionNotice {
+		t.Helper()
+		rows, err := st.Pool().Query(ctx, `select issue, payload, next_at from outbox where kind = $1 order by id`, stateevent.KindReleaseCompleted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := pgx.CollectRows(rows, pgx.RowToStructByPos[completionNotice])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return read
 	}
-	var earlierEnded ProjectReleaseEnder
-	if err := st.Pool().QueryRow(ctx, `select coalesce(ended_by, '') from project_releases where id = $1`, earlier.ID).Scan(&earlierEnded); err != nil || earlierEnded != ProjectReleaseEndedByBoot {
-		t.Fatalf("the earlier release, which never finished, reads ended by %q (%v), want the boot", earlierEnded, err)
+	if queued := notices(); len(queued) != 0 {
+		t.Fatalf("a running release queued the completion notices %+v, want none before it finishes", queued)
 	}
-	if ended, err := st.EndProjectReleasesAtBoot(ctx, "legion", bootAt.Add(time.Hour)); err != nil || ended != 0 {
-		t.Fatalf("a second boot ended %d, %v; want none, since the first boot ended both", ended, err)
+	finishedAt := releaseStart.Add(12 * time.Minute)
+	if err := st.FinishProjectRelease(ctx, release.ID, json.RawMessage(`{"sandboxes":[],"claims":[]}`), finishedAt); err != nil {
+		t.Fatalf("FinishProjectRelease: %v", err)
 	}
-	read, _, err = st.ReadProjectRelease(ctx, "legion")
-	if err != nil || !read.EndedAt.Equal(bootAt) {
-		t.Fatalf("the release after a second boot = %+v, %v; want the first boot's end kept", read, err)
+	want := stateevent.ReleaseCompleted{Project: release.Project, Episode: release.ID}
+	queued := notices()
+	if len(queued) != 1 || queued[0].Issue != "LEGION" || !queued[0].NextAt.Equal(finishedAt) {
+		t.Fatalf("the finish queued the completion notices %+v, want one notice keyed by the project, due at the finish %s", queued, finishedAt)
 	}
-	theOther, _, err := st.ReadProjectRelease(ctx, "other")
-	if err != nil || theOther.ID != other.ID || !theOther.EndedAt.IsZero() || theOther.EndedBy != "" {
-		t.Fatalf("the other project's release after this project's boot = %+v, %v; want it running, unended", theOther, err)
+	var got stateevent.ReleaseCompleted
+	if err := json.Unmarshal(queued[0].Payload, &got); err != nil || got != want {
+		t.Fatalf("the completion notice names %+v (%v), want %+v", got, err, want)
 	}
+	if err := st.FinishProjectRelease(ctx, release.ID, json.RawMessage(`{}`), finishedAt.Add(time.Minute)); !errors.Is(err, ErrNoUnfinishedProjectRelease) {
+		t.Fatalf("a second finish = %v, want it refused as no unfinished release", err)
+	}
+	if again := notices(); len(again) != 1 {
+		t.Fatalf("the refused second finish left the completion notices %+v, want the first one alone", again)
+	}
+}
+
+type completionNotice struct {
+	Issue   string
+	Payload []byte
+	NextAt  time.Time
 }
 
 func TestAProjectReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
@@ -406,8 +432,9 @@ func TestAPauseIsRefusedWhileAProjectReleaseRuns(t *testing.T) {
 		{"finished", func(st *Store, id int64) error {
 			return st.FinishProjectRelease(ctx, id, json.RawMessage(`{"sandboxes":[],"claims":[]}`), releaseStart.Add(time.Minute))
 		}},
-		{"ended by a boot", func(st *Store, _ int64) error {
-			_, err := st.EndProjectReleasesAtBoot(ctx, "legion", releaseStart.Add(time.Minute))
+		{"ended by a boot of an earlier daemon", func(st *Store, id int64) error {
+			_, err := st.Pool().Exec(ctx, `update project_releases set ended_at = $2, ended_by = $3 where id = $1`,
+				id, releaseStart.Add(time.Minute), ProjectReleaseEndedByBoot)
 			return err
 		}},
 	} {

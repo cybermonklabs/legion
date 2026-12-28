@@ -59,6 +59,7 @@ const (
 	OutboxKindCapPrompt                OutboxKind = "cap_prompt"
 	OutboxKindGatewayClass             OutboxKind = "gateway_class"
 	OutboxKindGoalCheckDue             OutboxKind = "goal_check_due"
+	OutboxKindReleaseCompleted         OutboxKind = stateevent.KindReleaseCompleted
 )
 
 type OutboxLane string

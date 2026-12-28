@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -473,11 +472,11 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			m.awaitHeldStart(t, rd)
 			m.awaitHeldMessage(t)
 			r.stopDaemon()
-			if due := r.dueNow(m.clean.key, record.OutboxKindRoleMessage); due != 1 {
-				t.Fatalf("the outbox holds %d role-message rows for %s as the daemon stopped, want the one the release held", due, m.clean.key)
+			if held := len(r.outboxRowsOf(m.clean.key, record.OutboxKindRoleMessage)); held != 1 {
+				t.Fatalf("the outbox holds %d role-message rows for %s as the daemon stopped, want the one the release held", held, m.clean.key)
 			}
-			if due := r.dueNow(m.silent.key, record.OutboxKindSupervise); due != 1 {
-				t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want the one held by the release", due, m.silent.key)
+			if held := len(r.outboxRowsOf(m.silent.key, record.OutboxKindSupervise)); held != 1 {
+				t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want the one held by the release", held, m.silent.key)
 			}
 			for _, cut := range []idleRigIssue{m.unstarted, m.restarting} {
 				token := r.token(cut)
@@ -492,9 +491,6 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 				case !retried:
 					t.Logf("the outbox holds the start %+v of %s, whose launch the first release cut short, as the daemon stopped: it is the claim's one start", rows[0].request, cut.key)
 					rd.waited[token] = rows[0]
-				}
-				if due := r.dueNow(cut.key, record.OutboxKindSupervise); due != 1 {
-					t.Fatalf("%d start rows of %s were made due after the daemon stopped, want the one read", due, cut.key)
 				}
 			}
 			r.letStart(m.unstarted)
@@ -529,7 +525,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			wakes := m.restartOn(t, first, rd, true)
 			m.checkStarts(t, first, rd, wakes)
 		}},
-		{"a restart on the same configuration during an unfinished release starts the stopped claims and adopts the pods it had not reached", m.restartDuringRelease},
+		{"a restart during an unfinished release continues it, and its completion starts the claims it stopped", m.restartDuringRelease},
 		{"the control: a hand deletion with no release, then a restart on the second cluster's configuration, is charged and loses the work", m.handDeletion},
 	}
 	for _, step := range steps {
@@ -690,47 +686,59 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 		t.Fatalf("the unfinished release had stopped %v and left running %v, want claims of both", stopped, unreached)
 	}
 	running, _ := r.readRelease()
+	hold := r.options.holdOutbox
+	r.options.holdOutbox = nil
+	defer func() { r.options.holdOutbox = hold }()
 	r.restart()
 	testwait.Receive(t, "the interrupted project release command to exit", done)
-	ended, _ := r.readRelease()
-	if ended.ID != running.ID || ended.EndedBy != store.ProjectReleaseEndedByBoot || ended.FinishedAt != nil {
-		t.Errorf("the unfinished release reads %+v after the restart, want release %d ended by a boot before it finished", ended, running.ID)
+	recovered, _ := r.readRelease()
+	if recovered.ID != running.ID || !recovered.BoundAt.Equal(running.BoundAt) || recovered.EndedAt != nil || recovered.FinishedAt != nil {
+		t.Fatalf("the unfinished release reads %+v after the restart, want release %d still active at its original bound", recovered, running.ID)
+	}
+	if got := len(r.aimed().createdNames()); got != rd.created {
+		t.Fatalf("the cluster made Sandboxes %d times before the continued release completed, want the %d before it", got, rd.created)
+	}
+	afterBoot := m.claimsNow()
+	for _, token := range stopped {
+		if got, want := afterBoot[token].registered, now[token].registered; got != want {
+			t.Fatalf("during the release continued after the restart, %s registered %d times, want the %d it had before the restart", token, got, want)
+		}
 	}
 	defer func() {
 		if t.Failed() {
-			now := m.claimsNow()
-			for _, token := range stopped {
-				t.Logf("stopped %s: before %+v, now %+v", token, rd.before[token], now[token])
-			}
-			for token, was := range unreached {
-				t.Logf("unreached %s: before the restart %+v, now %+v", token, was, now[token])
+			current := m.claimsNow()
+			for _, token := range rd.stopped {
+				t.Logf("%s: before the restart %+v, now %+v", token, now[token], current[token])
 			}
 		}
 	}()
-	moveEventually(t, "the claims the unfinished release stopped running again, and the pods it had not reached adopted", func() bool {
-		now := m.claimsNow()
-		for token, was := range unreached {
-			if c := now[token]; !idleRigRunningWord(c.state) || c.pod != was.pod {
-				return false
-			}
+	m.boundClock.Set(running.BoundAt)
+	finished, _ := r.awaitReleaseFinished()
+	if finished.ID != running.ID {
+		t.Fatalf("the completed release reads %d, want the continued episode %d", finished.ID, running.ID)
+	}
+	for _, issue := range []idleRigIssue{m.clean, m.push, m.answer, m.old, m.unstarted, m.restarting, m.silent, m.turn} {
+		if line := releaseLine(t, finished, issue.pod); !line.Deleted() {
+			t.Errorf("the continued release's line of %s = %s, want its Sandbox deleted", issue.name, lineJSON(line))
 		}
-		for _, token := range stopped {
-			c := now[token]
-			if !idleRigRunningWord(c.state) || c.registered <= rd.before[token].registered {
+	}
+	moveEventually(t, "every claim the release stopped running again after its completion", func() bool {
+		current := m.claimsNow()
+		for _, token := range rd.stopped {
+			if c := current[token]; !idleRigRunningWord(c.state) || c.registered <= now[token].registered {
 				return false
 			}
 		}
 		return true
 	})
-	now = m.claimsNow()
-	for token, was := range unreached {
-		if c := now[token]; c.registered != was.registered || c.session != was.session {
-			t.Errorf("the claim %s of a pod the release had not reached reads %+v after the restart, want the process it had adopted, %+v", token, c, was)
+	after := m.claimsNow()
+	for _, token := range rd.stopped {
+		c, before := after[token], now[token]
+		if c.registered != before.registered+1 || c.session == "" || before.session != "" && c.session != before.session {
+			t.Errorf("after the release completed, %s stands %+v; want one new process on the session of %+v", token, c, before)
 		}
-	}
-	for _, token := range stopped {
-		if now[token].session != rd.before[token].session {
-			t.Errorf("the stopped claim %s runs on session %q, want %q", token, now[token].session, rd.before[token].session)
+		if was, ok := unreached[token]; ok && c.pod == was.pod {
+			t.Errorf("after the release completed, %s still runs in its original pod %q", token, was.pod)
 		}
 	}
 	m.checkNoCharge(t, rd.before, "the restart during the unfinished release")
@@ -774,6 +782,7 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 		Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true,
 		configure: moveConfiguration, podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true,
 		outboxSweep: movePoll, releaseTiming: projectReleaseTiming{poll: movePoll},
+		holdOutbox: dropReleaseCompletion,
 	},
 		idleRigSeed{name: "tree", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect}},
 		idleRigSeed{name: "worker", roles: []claim.Role{claim.RoleImplementer}},

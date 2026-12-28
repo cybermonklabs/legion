@@ -108,6 +108,7 @@ type idleRigOptions struct {
 	noWakeJitter             bool
 	wakePaceClock            supervise.Clock
 	releaseTiming            projectReleaseTiming
+	holdOutbox               func(record.OutboxRow) bool
 	parallelStarts           bool
 	projectSecretsOnWrite    bool
 	seededLaunchersOnly      bool
@@ -578,6 +579,7 @@ func (r *idleWakeRig) boot() {
 		noWakeJitter:  r.options.noWakeJitter,
 		wakePaceClock: r.options.wakePaceClock,
 		releaseTiming: r.options.releaseTiming,
+		holdOutbox:    r.options.holdOutbox,
 	}
 	if r.options.idleTick > 0 {
 		o.idleTick = r.options.idleTick
@@ -780,7 +782,7 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
 	tools := r.toolsDir()
-	opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = address, st, roleApps, held
+	opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = listener, address, st, roleApps, held
 	opts.Tokens = idleRigTokens{}
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
 		ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)

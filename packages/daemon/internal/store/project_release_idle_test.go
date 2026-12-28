@@ -2,16 +2,16 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestAPodCloseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
+func TestAPodCloseIsRefusedWhileAProjectReleaseRuns(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -37,7 +37,8 @@ func TestAPodCloseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 	if _, _, err := st.StartProjectRelease(ctx, "OTHER", atReleaseStart, releaseLength); err != nil {
 		t.Fatalf("start another project's release: %v", err)
 	}
-	if _, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength); err != nil {
+	release, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
+	if err != nil {
 		t.Fatalf("start the project release: %v", err)
 	}
 
@@ -58,15 +59,15 @@ func TestAPodCloseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 		}
 	})
 
-	t.Run("the boot that ends the project release lets the close start", func(t *testing.T) {
-		if _, err := st.EndProjectReleasesAtBoot(ctx, "legion", releaseBound.Add(time.Hour)); err != nil {
-			t.Fatalf("end the project release at the boot: %v", err)
+	t.Run("the release's completion lets the close start", func(t *testing.T) {
+		if err := st.FinishProjectRelease(ctx, release.ID, json.RawMessage(`{"sandboxes":[],"claims":[]}`), releaseBound); err != nil {
+			t.Fatalf("complete the project release: %v", err)
 		}
 		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 			return closeRows(view), nil
 		}, nil)
 		if err != nil || !marked {
-			t.Fatalf("ReleaseIdleIssue once the boot ended the project release = %t, %v; want the close queued", marked, err)
+			t.Fatalf("ReleaseIdleIssue once the project release completed = %t, %v; want the close queued", marked, err)
 		}
 		if rows := written(); rows != 1 {
 			t.Fatalf("the close wrote %d outbox rows, want its one row", rows)
