@@ -386,7 +386,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			if record.NewsStartQueued(start.Run) || record.HoldsUntakenTask(start.Run.Claim) || !record.RecordedClaimTakesNews(start.Run.Claim, start.Role, start.Entry) {
 				continue
 			}
-			if start.Role != claim.RoleArchitect && r.engine.TaskSynchronized() {
+			if start.Role != claim.RoleArchitect {
 				held, err := taskClaimHeldTx(ctx, tx, start.Token)
 				if err != nil {
 					return err
