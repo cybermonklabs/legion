@@ -52,15 +52,6 @@ filegroup(
 )
 
 # keep
-exports_files(
-    [
-        "pinned/gopls/go.mod",
-        "pinned/gopls/go.sum",
-    ],
-    visibility = ["//packages/daemon:__pkg__"],
-)
-
-# keep
 filegroup(
     name = "pinned_nats_server_config_reloader",
     srcs = [
