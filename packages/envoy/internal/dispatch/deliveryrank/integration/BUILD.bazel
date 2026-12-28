@@ -7,7 +7,7 @@ go_test(
         "rank_inputs_test.go",
         "writers_test.go",
     ],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",

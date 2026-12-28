@@ -28,9 +28,10 @@ var _ = declareRoute(routeDecl{
 		"it dismissed if it was dismissed. An Agent reply marks the unread replies individually. A later " +
 		"write by somebody else brings an ordinary dismissal back unread. Restore also ends a mute set through " +
 		"POST /api/v2/me/inbox/mute.",
-	Handler:    (*server).dismissInbox,
-	Successor:  successorIs(http.MethodPatch, "/me/marks"),
-	WriteClass: scopeSession,
+	Handler:     (*server).dismissInbox,
+	GoingExempt: goingWriteNoToolYet,
+	Successor:   successorIs(http.MethodPatch, "/me/marks"),
+	WriteClass:  scopeSession,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: inboxDismissResponse{}, Request: inboxDismissRequest{},
 	},
