@@ -2503,7 +2503,7 @@ describe("executeDispatchTool", () => {
 
     expect(result).toEqual({
       text: [
-        "3 unanswered asks you authored on active issues and project documents.",
+        "3 unanswered asks you authored on active issues, project documents and agents' conversation files.",
         "",
         "Waiting on human (2):",
         `- 1m 5s · P0 · LEGION-1: Reminder · asked of alice@example.com · ${releaseQuestion} · http://dispatch.test/issues/LEGION-1/asks/ask-1`,

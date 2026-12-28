@@ -191,7 +191,7 @@ export function formatOpenAsksSummary(
   const waitingOnAgent = (response.asks ?? []).filter((ask) => ask.waiting_on === "agent");
   return [
     project === undefined
-      ? `${asks} you authored on active issues and project documents.`
+      ? `${asks} you authored on active issues, project documents and agents' conversation files.`
       : `${asks} on the ${project} project's active issues and documents, whoever authored them.`,
     "",
     `Waiting on human (${waitingOnHuman.length}):`,

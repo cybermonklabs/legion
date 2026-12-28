@@ -467,8 +467,9 @@ func TestTheAnswersReadsListAnAnswerOnAnAskOfAConversationsFile(t *testing.T) {
 		}
 		item := items[0]
 		kind, askID, link := itemMember[string](t, item, "kind"), itemMember[string](t, item, "ask_id"), itemMember[string](t, item, "ref")
-		if owner := itemMember[map[string]json.RawMessage](t, item, "owner"); kind != "answer" || askID != ask || link != ref || len(owner) != 0 {
-			t.Fatalf("alice's answer on %s = %v, want her answer on ask %s, ref %s and an owner that names no issue or document", read, item, ask, ref)
+		if owner := item["owner"]; kind != "answer" || askID != ask || link != ref || string(owner) != "{}" {
+			t.Fatalf("alice's answer on %s has kind %s, ask %s, ref %s and owner %s, want her answer on ask %s, ref %s and owner {}, an owner that names no issue or document",
+				read, kind, askID, link, owner, ask, ref)
 		}
 		return item
 	}
