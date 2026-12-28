@@ -213,6 +213,18 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   console.error(`startup phase ${Date.now() / 1000} browser stacks ready`);
 }
 
+let stacksStarting: Promise<void> | undefined;
+
+/** Waits for the stacks `globalSetup` started, and throws what made their start fail. */
+export async function browserStacksReady(): Promise<void> {
+  await stacksStarting;
+}
+
+/** Waits until the stacks `globalSetup` started are up or have failed, so teardown can stop them. */
+export async function browserStacksSettled(): Promise<void> {
+  await stacksStarting?.catch(() => {});
+}
+
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
   console.error(`startup phase ${Date.now() / 1000} Playwright loaded its config`);
   buildChromiumNetlinkLibrary();
@@ -224,6 +236,12 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
     projects: stubProjectNames,
   });
   if (stub.onlyStub) return;
-  if (!prepareLayoutAfterSharding) await prepareBrowserStacks(config);
+  if (!prepareLayoutAfterSharding) {
+    // Playwright loads the spec files after this hook returns, so the stacks boot while it loads.
+    // The shard reporter's `preprocess`, which Playwright awaits after loading and before it
+    // starts a worker, waits for them (e2e/shard-reporter.ts).
+    stacksStarting = prepareBrowserStacks(config);
+    stacksStarting.catch(() => {});
+  }
   return openCliTranspilerCache();
 }

@@ -246,17 +246,25 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   const processes: Watched[] = [];
   const managedByTarget: Partial<Record<DispatchProcess, ManagedProcess>> = {};
   try {
-    for (const listener of listeners) {
-      if (listener.heldAhead === undefined || given[listener.key].port !== 0) continue;
-      if (keeperDir === undefined) {
-        keeperDir = keeperDirectory(
-          listeners.filter((each) => each.heldAhead !== undefined).map((each) => each.id)
-        );
-        reapIfAbandoned(directoryKey(keeperDir), { commands: [["rm", "-rf", "--", keeperDir]] });
+    const toHold = listeners.filter(
+      (listener) => listener.heldAhead !== undefined && given[listener.key].port === 0
+    );
+    if (toHold.length > 0) {
+      const dir = keeperDirectory(
+        listeners.filter((each) => each.heldAhead !== undefined).map((each) => each.id)
+      );
+      keeperDir = dir;
+      reapIfAbandoned(directoryKey(dir), { commands: [["rm", "-rf", "--", dir]] });
+      // Each keeper holds its own port in its own files, so they start together.
+      const holding = await Promise.allSettled(
+        toHold.map((listener) => keepPort(listener, dir, supervisor, environment, who))
+      );
+      for (const [index, listener] of toHold.entries()) {
+        const held = holding[index];
+        if (held.status === "rejected") throw held.reason;
+        kept.set(listener, held.value);
+        env[harnessVariables[listener.key]] = String(held.value.port);
       }
-      const held = await keepPort(listener, keeperDir, supervisor, environment, who);
-      kept.set(listener, held);
-      env[harnessVariables[listener.key]] = String(held.port);
     }
     const groups: HarnessListener[][] = [];
     for (const listener of listeners) {

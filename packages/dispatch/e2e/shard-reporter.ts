@@ -3,7 +3,11 @@ import { join, sep } from "node:path";
 import type { FullConfig, Reporter, Suite, TestCase, TestRun } from "@playwright/test/reporter";
 
 import { titleSeparator } from "./configurations";
-import { prepareBrowserStacks, prepareLayoutAfterSharding } from "./global-setup";
+import {
+  browserStacksReady,
+  prepareBrowserStacks,
+  prepareLayoutAfterSharding,
+} from "./global-setup";
 import { named, rowId, shownRow } from "./leg-rows";
 import {
   dependencyProjects,
@@ -166,6 +170,7 @@ export default class ShardReporter implements Reporter {
     suite: Suite;
     testRun: TestRun;
   }): Promise<void> {
+    await browserStacksReady();
     const shard = config.shard;
     if (!shard) return;
     testRun.skipSharding();

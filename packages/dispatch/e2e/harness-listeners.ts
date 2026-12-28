@@ -162,6 +162,9 @@ function realBrokerListeners(): HarnessListener[] {
   ];
 }
 
+// The fakes start in one group, since none reads another's port: each reads only its own
+// (`harnessPorts().fakeEnvoy` and so on) and settings of its own. A listener that needs a
+// fake's port starts in a later group.
 export const harnessListeners: readonly HarnessListener[] = [
   {
     argv: ["bun", script("fake-envoy.ts")],
@@ -178,6 +181,7 @@ export const harnessListeners: readonly HarnessListener[] = [
     key: "fakeGithub",
     name: "the fake GitHub",
     report: /^fake github listener on 127\.0\.0\.1:(\d+)$/,
+    startsWithPrevious: true,
   },
   {
     argv: ["bun", script("fake-model.ts")],
@@ -186,6 +190,7 @@ export const harnessListeners: readonly HarnessListener[] = [
     key: "fakeModel",
     name: "the stand-in model",
     report: /^fake model listener on 127\.0\.0\.1:(\d+)$/,
+    startsWithPrevious: true,
   },
   ...(usesFakeBroker
     ? [
@@ -196,6 +201,7 @@ export const harnessListeners: readonly HarnessListener[] = [
           key: "fakeBroker" as const,
           name: "the fake secrets broker",
           report: /^fake broker listener on 127\.0\.0\.1:(\d+)$/,
+          startsWithPrevious: true,
         },
       ]
     : []),
@@ -208,6 +214,7 @@ export const harnessListeners: readonly HarnessListener[] = [
           key: "fakeEmbedder" as const,
           name: "the fake embedder",
           report: /^fake embedder listener on 127\.0\.0\.1:(\d+)$/,
+          startsWithPrevious: true,
         },
       ]
     : []),
