@@ -16,11 +16,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/itemblocks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 var markBodies = []struct {

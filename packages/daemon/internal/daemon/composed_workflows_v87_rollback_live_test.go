@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/migrations"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
 )
 
 const pausedV87Predecessor = "7a5969af083f634b7d189a758c6760cabd0dbead"

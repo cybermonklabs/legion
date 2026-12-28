@@ -3,7 +3,7 @@ package main
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 func formSession(subject string) (session string, underForm bool) {

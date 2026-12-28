@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg"
 )
 
 func sha256Hex(text string) string {

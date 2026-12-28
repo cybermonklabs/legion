@@ -20,17 +20,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow/workflowtest"
 )
 
 const (

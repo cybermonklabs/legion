@@ -10,7 +10,7 @@ import (
 	"golang.org/x/tools/go/analysis/multichecker"
 	"golang.org/x/tools/go/analysis/unitchecker"
 
-	"github.com/sjawhar/envoy/internal/lint"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint"
 )
 
 func main() {

@@ -4,9 +4,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 func TestMain(m *testing.M) {

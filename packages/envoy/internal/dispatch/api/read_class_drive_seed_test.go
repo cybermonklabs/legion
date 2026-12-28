@@ -13,19 +13,19 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/checknames"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githuboauth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
 const (

@@ -3,9 +3,9 @@ package intake
 import (
 	"context"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/storetext"
 )
 
 type Reader interface {

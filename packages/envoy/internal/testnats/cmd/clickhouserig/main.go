@@ -24,11 +24,11 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/nats-io/nuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/testnatsstream"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 func main() {

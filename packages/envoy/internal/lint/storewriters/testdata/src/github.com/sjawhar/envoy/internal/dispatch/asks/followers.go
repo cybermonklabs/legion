@@ -1,7 +1,7 @@
 // Package asks follows and settles asks, each write through the store's writers.
 package asks
 
-import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 
 // Follow records a following session's node.
 func Follow(batch any) error { return graphstore.QueueNodes(batch) } // allowed: a listed site

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession/leancopy/leanlink"
 )
 
 // RoundTrip sends each value to the copy's round trip as type number kind, and returns an error that

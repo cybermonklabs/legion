@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/quality/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/quality/internal/gitx"
 )
 
 type lockedBuffer struct {

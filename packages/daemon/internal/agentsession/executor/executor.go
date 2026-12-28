@@ -49,9 +49,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/toolwrap"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
 )
 
 // Log is the part of the harness log (sessionlog.Log) the executor writes: the fenced

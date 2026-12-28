@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
 )
 
 const Path = "/v1/github/app-operations"

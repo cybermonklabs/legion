@@ -8,7 +8,7 @@ go_library(
         "local.go",
         "use.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/aws/awstest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/policy/policytest",

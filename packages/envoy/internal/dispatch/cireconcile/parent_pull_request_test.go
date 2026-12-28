@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 )
 
 // A parent's pull request Dispatch keeps under the parent's own repository, read through the fork

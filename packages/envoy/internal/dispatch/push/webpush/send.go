@@ -7,7 +7,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redirects"
 )
 
 var errTransportFailure = errors.New("web push transport failed")

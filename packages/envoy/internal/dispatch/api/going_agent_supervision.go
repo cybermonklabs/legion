@@ -7,8 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/cybermonklabs/legion/packages/envoy/going/agentwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingrun"
 )
 
 func (a *AgentListener) hello(ctx context.Context, req agentwire.HelloRequest) (agentwire.HelloAnswer, *agentwire.Error) {

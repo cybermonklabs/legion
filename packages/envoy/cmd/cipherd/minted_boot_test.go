@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
 )
 
 const mintedDestination = "BROKER_PROXY_PRIVATE_UPSTREAM=dispatch.test=http://10.0.0.5:8766"

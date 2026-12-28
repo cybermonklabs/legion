@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
-	"github.com/sjawhar/legion/tools/testkeys/internal/store"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/golist"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/store"
 )
 
 type link struct {

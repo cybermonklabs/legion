@@ -14,7 +14,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/encoding"
 
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
 func TestADocumentSocketWhoseFirstMessageNamesNoDocumentIsClosedThroughARealUpgrade(t *testing.T) {

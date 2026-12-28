@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
 )
 
 func ReviewRootOf(dir string) (string, error) {

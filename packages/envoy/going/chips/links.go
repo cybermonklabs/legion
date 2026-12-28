@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	dispatchtext "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 func RewriteLinks(markdown string, link func(out *strings.Builder, written, words, href string)) string {

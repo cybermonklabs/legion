@@ -5,8 +5,8 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/headsreads"
-	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/headsreads"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/linttest"
 )
 
 const deliveryPackage = "github.com/sjawhar/envoy/internal/dispatch/delivery"

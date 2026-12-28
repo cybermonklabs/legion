@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // WindowSourceLane is the Source of a view WindowView took from Dispatch's CI record. A stored view

@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
 func SkillScenariosCreateRoleName(name, slug, role string) error {
 	return createRoleNameRefusal(name, slug, role)

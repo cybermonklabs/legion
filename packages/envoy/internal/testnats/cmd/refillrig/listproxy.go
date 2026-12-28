@@ -23,7 +23,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 const consumerListSubject = "$JS.API.CONSUMER.LIST." + bus.Stream

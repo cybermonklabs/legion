@@ -1,5 +1,5 @@
 package testnatsinprocess
 
-import internal "github.com/sjawhar/envoy/internal/testnats"
+import internal "github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 
 type Cluster = internal.Cluster

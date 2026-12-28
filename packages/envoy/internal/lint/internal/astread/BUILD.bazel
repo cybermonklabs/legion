@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "astread",
     srcs = ["astread.go"],
-    importpath = "github.com/sjawhar/envoy/internal/lint/internal/astread",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/astread",
     visibility = ["//packages/envoy/internal/lint:__subpackages__"],
     deps = [
         "//packages/envoy/internal/lint/internal/report",

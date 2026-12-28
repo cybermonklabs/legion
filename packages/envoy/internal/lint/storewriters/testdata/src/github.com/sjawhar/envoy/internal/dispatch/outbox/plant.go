@@ -1,6 +1,6 @@
 package outbox
 
-import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 
 // writer is another type with a method of a writer's name.
 type writer struct{}

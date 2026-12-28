@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cievents"
 )
 
 // WithCIRepair makes each pass run step, the CI repair (cievents.RepairStep), after the head pass,

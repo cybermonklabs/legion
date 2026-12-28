@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/tools/quality/internal/process"
+	"github.com/cybermonklabs/legion/tools/quality/internal/process"
 )
 
 type Query struct {

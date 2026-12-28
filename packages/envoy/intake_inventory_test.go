@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testimage"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testimage"
 )
 
 const receiverEntrypoint = "/usr/local/bin/envoy-intake-receiver"

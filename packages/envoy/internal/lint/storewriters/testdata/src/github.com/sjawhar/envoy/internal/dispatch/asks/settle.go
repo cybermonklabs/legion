@@ -1,6 +1,6 @@
 package asks
 
-import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 
 // Settled is a change of an ask's answer state.
 type Settled struct{}

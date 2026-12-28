@@ -19,8 +19,8 @@ import (
 	"sync"
 	"unicode"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
-	"github.com/sjawhar/legion/tools/testkeys/internal/store"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/golist"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/store"
 )
 
 var asmReadsFile = regexp.MustCompile(`\.inc(?:bin|lude)\b`)

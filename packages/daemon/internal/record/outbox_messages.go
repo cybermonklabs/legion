@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 type MessagePost struct {

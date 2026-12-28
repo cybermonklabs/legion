@@ -9,7 +9,7 @@ import (
 	"hash"
 	"strconv"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/store"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/store"
 )
 
 // Item is one registration that a scope makes with its own *testing.T. A scope is the body of a

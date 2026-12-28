@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
+	"github.com/cybermonklabs/legion/packages/envoy/checknames"
 )
 
 func checkGithubStack(r *githubStackRecord, o options) result {

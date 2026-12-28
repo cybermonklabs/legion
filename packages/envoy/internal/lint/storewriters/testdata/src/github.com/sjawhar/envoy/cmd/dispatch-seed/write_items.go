@@ -1,6 +1,6 @@
 package main
 
-import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 
 // writeAsks states the seeded asks' nodes.
 func writeAsks(batch any) error { return graphstore.QueueNodes(batch) } // allowed: a listed site

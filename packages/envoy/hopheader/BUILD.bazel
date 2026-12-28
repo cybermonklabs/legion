@@ -3,6 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "hopheader",
     srcs = ["hopheader.go"],
-    importpath = "github.com/sjawhar/envoy/hopheader",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/hopheader",
     visibility = ["//visibility:public"],
 )

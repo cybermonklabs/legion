@@ -5,7 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/specgraphimports"
 )
 
 // If this test fails because it is brittle, delete it.

@@ -7,7 +7,7 @@ go_library(
         "memory.go",
         "s3.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/files/filestest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files/filestest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/files",

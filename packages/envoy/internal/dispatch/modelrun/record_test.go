@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modelrun"
 )
 
 // logfmt is the key=value pairs of one line slog's text handler wrote, each value unquoted.

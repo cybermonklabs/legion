@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/eventstore"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/eventstore"
 )
 
 const testBackupURL = "https://storage.googleapis.com/example-backups/events/"

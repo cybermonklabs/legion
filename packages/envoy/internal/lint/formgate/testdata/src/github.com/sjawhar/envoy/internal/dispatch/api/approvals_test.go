@@ -1,8 +1,8 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 )
 
 // openAskDirectly opens an ask, sets a gate, reopens an ask and writes a person's review directly,

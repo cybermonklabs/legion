@@ -24,7 +24,7 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 type TB interface {

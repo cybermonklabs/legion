@@ -11,8 +11,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/access"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
 )
 
 // Log is the harness log. Create, AppendInput, AppendResult and Write commit their events in one

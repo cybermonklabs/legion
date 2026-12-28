@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/podperson"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/podperson"
 )
 
 func TestPersonOfPodHoldsItsSnapshotToThePodItVerifies(t *testing.T) {

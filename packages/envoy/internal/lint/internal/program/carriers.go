@@ -6,7 +6,7 @@ import (
 	"go/types"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/report"
 )
 
 type parameterUse struct {

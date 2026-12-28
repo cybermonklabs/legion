@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
-	"github.com/sjawhar/envoy/testwait/slotwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/testlimits"
+	"github.com/cybermonklabs/legion/packages/envoy/testwait/slotwait"
 )
 
 var dispatchSlots *processSlots

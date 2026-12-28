@@ -6,7 +6,7 @@ go_library(
         "natshold.go",
         "store.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/natshold",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natshold",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/store",

@@ -10,11 +10,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fault"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/treelock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/puddle/v2"
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type BeginPool interface {

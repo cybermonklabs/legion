@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/summary"
 )
 
 // Group is top-level tests of one binary that share state: each reaches a package-level variable

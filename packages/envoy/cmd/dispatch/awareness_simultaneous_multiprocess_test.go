@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
 )
 
 //nolint:paralleltest // it holds five readers' cursors to reaching a reader on the other process within liveWithin's one second, a wall-clock bound load could break; internal/dispatch/docs runs its counterpart, TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther, alone for that bound.

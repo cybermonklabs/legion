@@ -3,7 +3,7 @@ package cievents
 import (
 	"encoding/json"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // copyToken is the last token of event's copy subject from its body as GitHub sent it: a status's

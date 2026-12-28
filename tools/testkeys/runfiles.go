@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/golist"
 )
 
 // runfile is a file that Bazel puts before the test when it runs, as runfiles.bzl lists it. owner is the

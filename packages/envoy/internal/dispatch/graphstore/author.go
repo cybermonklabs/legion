@@ -7,7 +7,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // ProvesAuthor reports whether a credential proves an author: the person a cookie, a personal

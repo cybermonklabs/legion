@@ -3,7 +3,7 @@ package api
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/apifixture"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/apifixture"
 )
 
 func init() {

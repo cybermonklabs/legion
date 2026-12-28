@@ -3,8 +3,8 @@ package tested
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/helper"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/helper"
 )
 
 func TestSettle(t *testing.T) { helper.Settle() }

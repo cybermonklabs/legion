@@ -12,8 +12,8 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/astread"
-	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/astread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/sqltext"
 )
 
 type reader struct {

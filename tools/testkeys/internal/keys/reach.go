@@ -13,8 +13,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/store"
-	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/store"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/summary"
 )
 
 // KeyFormat names how a test key is made. A change to the walk or to the parts of a key bumps it.

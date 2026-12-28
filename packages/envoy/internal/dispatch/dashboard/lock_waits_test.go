@@ -3,7 +3,7 @@ package dashboard
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 // A publish waits for the dashboard assets' lock behind a prune, and a prune behind a publish,

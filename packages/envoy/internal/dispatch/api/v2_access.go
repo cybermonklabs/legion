@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 
 var (
 	accessInputRefusal         = apicode.Refusal{Condition: apicode.AccessInputInvalid, Code: apicode.ProjectAccessInput}

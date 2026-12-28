@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func referenceSectionsForTest(t *testing.T) (http.Handler, string, string) {

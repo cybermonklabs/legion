@@ -14,9 +14,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/intake/bodies"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/bodies"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }

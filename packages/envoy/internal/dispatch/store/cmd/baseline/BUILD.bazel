@@ -12,7 +12,7 @@ go_library(
         "prove.go",
         "varying.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/baseline",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/cmd/baseline",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/dispatch/store",

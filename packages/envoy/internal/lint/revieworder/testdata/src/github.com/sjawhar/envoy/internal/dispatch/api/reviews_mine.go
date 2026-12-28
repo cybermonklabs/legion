@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/docs"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 
 // crossOwnerOrder is the order of the one history across owners: recorded time, global event id,
 // then the review's id.

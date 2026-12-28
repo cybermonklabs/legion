@@ -9,7 +9,7 @@ import (
 	"io"
 	"strconv"
 
-	"github.com/sjawhar/envoy/rolegeneration"
+	"github.com/cybermonklabs/legion/packages/envoy/rolegeneration"
 )
 
 const usageText = `usage: envoy-infra roles generation advance --object gs://<bucket>/<name> --recovery-id <id> [--create-at <n>]

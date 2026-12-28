@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/lint/testsleep"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/testsleep"
 )
 
 const baseName = "LEGION_BASE_SHA"

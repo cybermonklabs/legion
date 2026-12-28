@@ -3,7 +3,7 @@ package census
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 const method = "admitted_registration;only_the_census_writes_census_keys;census_keys_writable_by=listener_users,host_users,dispatch_user,rendered_edge_listener_user,held_operator"

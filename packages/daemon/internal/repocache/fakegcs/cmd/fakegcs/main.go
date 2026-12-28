@@ -10,7 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/repocache/fakegcs"
 )
 
 func main() {

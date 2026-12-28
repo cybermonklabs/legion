@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "listseed",
     srcs = ["listseed.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/listseed",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/envoy",

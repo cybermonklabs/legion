@@ -3,7 +3,7 @@ package delivery
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 )
 
 // A previous build's job intake could mark a run's jobs complete while the run

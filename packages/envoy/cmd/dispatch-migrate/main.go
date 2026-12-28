@@ -15,8 +15,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/pgdsn/pgdsnflag"
 )
 
 func main() {

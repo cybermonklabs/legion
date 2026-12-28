@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/asks"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
 
 type server struct{}
 

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/codesurvival"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/codesurvival"
 )
 
 func TestCodeSurvivalAsksGitHubAboutNoDirectPushBeforeTheTrustedPoint(t *testing.T) {

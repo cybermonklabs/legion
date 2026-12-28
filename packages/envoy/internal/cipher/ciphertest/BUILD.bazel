@@ -10,7 +10,7 @@ go_library(
         "rig.go",
         "validfor.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/ciphertest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

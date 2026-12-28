@@ -4,8 +4,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
 // layoutUnknownReason is the refusal of a request whose server's tags name a layout step this

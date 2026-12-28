@@ -6,7 +6,7 @@ go_library(
         "main.go",
         "process.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/natsimage",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/testnats/cmd/natsimage",
     visibility = ["//visibility:private"],
     deps = ["//packages/envoy/internal/testnats/cmd/natsimage/helper"],
 )

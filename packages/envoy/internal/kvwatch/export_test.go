@@ -3,7 +3,7 @@ package kvwatch
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 func WatchOn(w *Watcher, kv bus.KeyValue) error {

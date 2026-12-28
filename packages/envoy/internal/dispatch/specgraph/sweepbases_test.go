@@ -13,7 +13,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specgraph/specgraphtest"
 )
 
 func sweepBases(t *testing.T) map[string]fstest.MapFS {

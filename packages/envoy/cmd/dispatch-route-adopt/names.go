@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/routefile"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routefile"
 )
 
 func routeFileName(method, pattern string) (string, error) {
