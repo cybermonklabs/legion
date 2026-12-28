@@ -486,6 +486,7 @@ type Store interface {
 	MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error
 
 	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error
+	QueueTaskFinished(ctx context.Context, tx pgx.Tx, task TaskID, ended, reason string) error
 
 	ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) error
 

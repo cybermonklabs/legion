@@ -252,8 +252,8 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 	return lanes, nil
 }
 
-// state shows held is exactly what the lanes hold back. A start fenced behind an issue release
-// is listed while the teardown runs, but not while it waits for its retry. Board rows are never held by
+// HeldRows lists due lifecycle rows waiting for a live lifecycle lease or an older task-finished
+// notice, in due order. A notice holds a close even while the notice waits for a retry.
 func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err

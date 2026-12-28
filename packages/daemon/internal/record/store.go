@@ -967,6 +967,16 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 			and coalesce(attested.payload->>'attester_block_id', '') = coalesce(outbox.payload->>'attester_block_id', '')
 			and attested.id < outbox.id))`)
 
+var (
+	taskFinishedClose = builtSQL(`(outbox.kind in (` + sqlText(string(OutboxKindIssueSuspend)) + `, ` + sqlText(string(OutboxKindLingerClose)) + `)
+		or (outbox.kind = $3 and outbox.payload->>'op' in ('end_session', 'issue_close') and coalesce(outbox.payload->>'role', '') = 'architect'))`)
+	olderTaskFinished = builtSQL(`select finished.id from outbox finished
+		where finished.project = outbox.project and finished.issue = outbox.issue
+			and finished.kind = ` + sqlText(string(OutboxKindNotice)) + ` and finished.payload->>'kind' = ` + sqlText(string(TaskFinishedNotice)) + `
+			and (finished.id < outbox.id or (finished.payload->>'resend_of')::bigint < outbox.id)`)
+	taskFinishedHoldsClose = taskFinishedClose + ` and exists (` + olderTaskFinished + `)`
+)
+
 const startWaitsForSlot = `outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'
 			and not exists (select 1 from slots where slots.issue = outbox.issue)`
 
@@ -1036,11 +1046,14 @@ var claimRowSQL builtSQL = `update outbox set lease_token = $7, lease_until = $8
 		where outbox.id = $6 and ` + outboxClaimable + `
 		returning ` + outboxColumns
 
-var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id) from outbox running
-			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + lifecycleKindInList + ` and running.lease_until > $1) as waits_on
+var heldRowsSQL = `select ` + outboxColumns + `,
+		coalesce(case when ` + taskFinishedClose + ` then (` + olderTaskFinished + ` order by finished.id limit 1) end,
+			(select min(running.id) from outbox running
+			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + lifecycleKindInList + ` and running.lease_until > $1)) as waits_on
 		from outbox where outbox.project = $6 and ($7::text = '' or outbox.issue = $7::text)
 		and outbox.kind in ` + lifecycleKindInList + `
-		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
+		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `)
+		and (not ` + outboxLaneFree + ` or (` + taskFinishedHoldsClose + `))
 		order by next_at, id`
 
 var pauseHeld builtSQL = `outbox.project = $2 and ` + outboxUnleasedDue + ` and not ` + outboxPauseFree
