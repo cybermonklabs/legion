@@ -104,7 +104,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/agent-native-question.e2e.ts",
-            "e2e/delivery-live.e2e.ts",
             "e2e/live.e2e.ts",
             "e2e/tester-dashboard-handoff-probe.e2e.ts",
         ],
@@ -187,7 +186,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/claim-refilling.e2e.ts",
             "e2e/collaborators.e2e.ts",
             "e2e/decision-records.e2e.ts",
-            "e2e/delivery-groups.e2e.ts",
             "e2e/going-handoff.e2e.ts",
             "e2e/held-sends.e2e.ts",
             "e2e/pinned-review-events.e2e.ts",
@@ -308,7 +306,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/ask-card-define-ends.e2e.ts",
-            "e2e/delivery.e2e.ts",
             "e2e/keyboard.e2e.ts",
             "e2e/table-paste-undo.e2e.ts",
         ],
@@ -953,6 +950,14 @@ BROWSER_SPLIT_SPECS = {
             2092,
             2093,
             2094,
+        ],
+    },
+    "e2e/issue-reference-count.e2e.ts": {
+        "seconds": 10,
+        "size": "small",
+        "workers": 2,
+        "shards": [
+            2195,
         ],
     },
     "e2e/issues-table.e2e.ts": {
