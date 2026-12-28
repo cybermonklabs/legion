@@ -11,8 +11,6 @@ body: |-
   `autodeploy.sh` stops and rolls back a new Dispatch image that passes its health check and then
   fails the request of the sign-in check or never answers it, where it ended with no log line or
   waited without end, and left that image running.
-  Dispatch names the document and the version whose task run starts it cannot fill, and no longer
-  logs the parse error, which could quote a line of the document.
 time: 2026-12-27T22:30:00Z
 custom:
   Issue: INFRA-7393
