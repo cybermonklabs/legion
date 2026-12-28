@@ -59,6 +59,14 @@ async function expectInPlace(thread: Locator, { text, top }: Reading, within = 1
   await expect.poll(async () => Math.abs((await topOf(thread, text)) - top)).toBeLessThan(within);
 }
 
+async function pressActivity(view: Locator, shown: boolean): Promise<void> {
+  const thread = view.getByTestId("agent-thread");
+  const reading = await middleParagraph(thread);
+  await view.getByRole("button", { name: "Activity" }).click();
+  await expect(view.getByRole("complementary", { name: "Activity" })).toHaveCount(shown ? 1 : 0);
+  await expectInPlace(thread, reading);
+}
+
 function aboveEnd(thread: Locator, distance: number): Promise<number> {
   return thread.evaluate(
     (box, above) => box.scrollHeight - box.clientHeight - above - box.scrollTop,
@@ -155,30 +163,20 @@ test("the pane opens with the session's first to-do list, closes to a pill and o
     ]);
     await expectInPlace(thread, reading);
 
-    const toggle = view.getByRole("button", { name: "Activity" });
-    await toggle.click();
-    await expect(pane).toHaveCount(0);
-    await expectInPlace(thread, reading);
+    await pressActivity(view, false);
     await view.getByRole("button", { name: "1/2 done · Write the parser" }).click();
     const list = page.getByRole("dialog", { name: "To-do" });
     await expect(list.getByTestId("agent-todo")).toHaveCount(2);
     await page.keyboard.press("Escape");
     await expect(list).toHaveCount(0);
 
-    await toggle.click();
-    await expect(pane).toBeVisible();
-    await expectInPlace(thread, reading);
+    await pressActivity(view, true);
 
     await thread.hover();
     await page.mouse.wheel(0, await aboveEnd(thread, 900));
     await page.waitForTimeout(500);
-    const nearEnd = await middleParagraph(thread);
-    await toggle.click();
-    await expect(pane).toHaveCount(0);
-    await expectInPlace(thread, nearEnd);
-    await toggle.click();
-    await expect(pane).toBeVisible();
-    await expectInPlace(thread, nearEnd);
+    await pressActivity(view, false);
+    await pressActivity(view, true);
 
     await page.setViewportSize({ height: 900, width: PANE_JUST_FITS_PX });
     await page.waitForTimeout(500);
