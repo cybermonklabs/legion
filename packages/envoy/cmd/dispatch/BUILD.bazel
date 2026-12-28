@@ -836,6 +836,9 @@ with_tools_test(
         "//packages/dispatch:web_dist",
         "@issue_create_cli//:bin/dispatch",
         "@issue_create_cli//:dist/dispatch.js",
+        # The released CLI reads its version from the package.json beside its dist/, and sends
+        # dispatch/0.0.0-dev without it.
+        "@issue_create_cli//:package.json",
     ],
     deadline = 180,
     env = dict(
