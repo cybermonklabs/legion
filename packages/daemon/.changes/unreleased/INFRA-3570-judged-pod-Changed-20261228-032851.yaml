@@ -1,14 +1,17 @@
 kind: Changed
 body: |-
-  A start that replaces an issue pod by deleting its Sandbox now ends only the pod it judged.
-  Before the delete it reads that pod from the API server and goes on only when the same pod
-  stands and has not begun to end; where the start saw no pod of the Sandbox's own, it reads
-  the pod by name and goes on only when no pod is there. It then suspends the Sandbox, waits
-  until the pod is gone and the controller confirms the suspension, and deletes the Sandbox
-  only while it is still Suspended, so the controller makes no new pod in the Sandbox between
-  the end of the judged pod and the delete. A pod that was replaced or is already gone, a pod
-  of an earlier Sandbox of the same name, or a pod the start never saw is left as it is, and
-  the next try judges the pod that stands.
+  A start that replaces an issue pod by deleting its Sandbox now judges the pod first and
+  deletes the Sandbox only over a suspension. Before the delete it reads that pod from the API
+  server and goes on only when the same pod stands and has not begun to end; where the start
+  saw no pod of the Sandbox's own, it reads the pod by name and goes on only when no pod is
+  there. It then suspends the Sandbox, waits until the pod is gone and the controller confirms
+  the suspension, and deletes the Sandbox only while it is still Suspended, so the controller
+  makes no new pod in the Sandbox between the suspension and the delete. A pod that was
+  replaced or is already gone, a pod of an earlier Sandbox of the same name, or a pod the start
+  never saw is left as it is, and the next try judges the pod that stands. The suspension reads
+  no pod before its first send: a pod the controller makes between the start's read of the pod
+  and that send, or while the client sends that same patch again after the API server answered
+  429, can still be suspended.
 
   The controller's pod is not evicted. Each suspension of this kind, of the controller's
   Sandbox, before the delete above, and after a failed start, is fenced on the resourceVersion
@@ -16,11 +19,12 @@ body: |-
   its answer, so no launch reaches a pod the controller makes meanwhile. Every launch writes
   its Sandbox before it starts a role, so a suspension still in flight when the daemon stops
   cannot end a pod the restarted daemon has started a role in. A suspension that the API
-  server refuses on its resourceVersion, or whose answer is lost, is never sent again blind:
-  the start reads the Sandbox and the pod again, and sends it once more only when the pod, the
-  Sandbox's roles and launches, and the start's turn are as it judged them; a lost answer
-  whose write landed is not sent again. A launch try's bound counts twelve more calls, about
-  6 h 21 min at the defaults.
+  server refuses on its resourceVersion, or whose answer is lost, is sent again only after the
+  start reads the Sandbox and the pod again, and only when the pod, the Sandbox's roles and
+  launches, and the start's turn are as it judged them; a lost answer whose write landed is not
+  sent again. A 429 is different: the client sends the same patch, on the same
+  resourceVersion, again before the start reads anything. A launch try's bound counts twelve
+  more calls, about 6 h 21 min at the defaults.
 time: 2026-12-28T03:28:51Z
 custom:
   Issue: INFRA-3570

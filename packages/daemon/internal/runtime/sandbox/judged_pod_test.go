@@ -1306,7 +1306,7 @@ func TestALaunchThatWaitsForItsPodsRoundStartsOnceInThePodMadeAfterIt(t *testing
 	}
 }
 
-func TestAnIssueSandboxIsReplacedOnlyAfterTheEvictionOfItsJudgedPod(t *testing.T) {
+func TestAnIssueSandboxIsReplacedOnlyAfterItsSuspensionOverItsJudgedPod(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
 	for label, before := range map[string]func(g *rig) types.UID{
