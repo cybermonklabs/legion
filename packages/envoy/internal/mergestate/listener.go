@@ -45,6 +45,8 @@ type Listener struct {
 	// id and scans name the listener and count its heartbeats, for logs only (heartbeat.go).
 	id    string
 	scans uint64
+	// endedTopics is when this listener first saw each topic record ended (topicEnded).
+	endedTopics map[PullRequest]time.Time
 }
 
 const (
@@ -342,14 +344,20 @@ func (l *Listener) scanOne(p PullRequest) error {
 	if l.retired[p] {
 		return nil
 	}
-	sessions := l.Subscribers.Sessions(p)
-	if len(sessions) == 0 {
+	if len(l.Subscribers.Sessions(p)) == 0 {
 		return l.endOne(p)
 	}
 	if l.scanned == nil {
 		l.scanned = map[PullRequest]bool{}
 	}
+	// Each try reads the sessions again, so a retry after a lost compare-and-set never writes
+	// sessions read before the write that won it.
+	gone := false
 	_, _, err := update(l.Bucket, p, true, func(r *Record) error {
+		sessions := l.Subscribers.Sessions(p)
+		if gone = len(sessions) == 0; gone {
+			return ErrUnchanged
+		}
 		fresh := !l.scanned[p]
 		changed := false
 		for _, session := range sessions {
@@ -371,38 +379,69 @@ func (l *Listener) scanOne(p PullRequest) error {
 		}
 		return nil
 	})
-	if err == nil {
-		l.scanned[p] = true
+	if err != nil {
+		return err
 	}
-	return err
+	if gone {
+		return l.endOne(p)
+	}
+	l.scanned[p] = true
+	delete(l.endedTopics, p)
+	return nil
 }
 
 // endOne ends the read interest of pull request p, for which a scan found no session. An ended
 // record is never read again until a scan finds a session; neither a webhook nor a resolution can
-// make it readable. A topic record is deleted: nothing resolves a topic no session names. A read a
-// webhook holds stays held.
+// make it readable. A read a webhook holds stays held. A topic record ends too, and topicEnded
+// deletes it later.
 func (l *Listener) endOne(p PullRequest) error {
-	if p.TopicOnly {
-		return l.deleteRecord(p)
-	}
 	_, _, err := update(l.Bucket, p, false, func(r *Record) error {
 		if !r.setInterest(Ended, r.AwaitsScan) {
 			return ErrUnchanged
 		}
 		return nil
 	})
-	return err
+	if err != nil || !p.TopicOnly {
+		return err
+	}
+	return l.topicEnded(p)
 }
 
-// deleteRecord deletes pull request p's record at the revision it reads.
-func (l *Listener) deleteRecord(p PullRequest) error {
+// topicEnded deletes topic record p once this listener has seen it ended for 3*ScanInterval of its
+// own clock, as main deleted a topic record once its 90-second lease lapsed. Until then the ended
+// record stays resolved, so a session that drops the topic and takes it back sooner resolves
+// nothing again and owes the canonical record no new read. A listener that restarts counts again.
+func (l *Listener) topicEnded(p PullRequest) error {
+	now := l.now()
+	since, seen := l.endedTopics[p]
+	if !seen {
+		if l.endedTopics == nil {
+			l.endedTopics = map[PullRequest]time.Time{}
+		}
+		l.endedTopics[p] = now
+		return nil
+	}
+	if now.Sub(since) < 3*ScanInterval {
+		return nil
+	}
+	delete(l.endedTopics, p)
+	return l.deleteEnded(p)
+}
+
+// deleteEnded deletes pull request p's record at the revision it reads, if that revision is ended.
+func (l *Listener) deleteEnded(p PullRequest) error {
 	key := Key(p)
 	for range updateAttempts {
-		_, revision, err := l.Bucket.Get(key)
+		value, revision, err := l.Bucket.Get(key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return nil
 		}
 		if err != nil {
+			return err
+		}
+		// The delete removes the revisions up to the one read, which is ended: a later write, a
+		// scan that found a session again, stays.
+		if r, err := decode(key, value); err != nil || r.Interest != Ended {
 			return err
 		}
 		err = l.Bucket.Delete(key, revision)

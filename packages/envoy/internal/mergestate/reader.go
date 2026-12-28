@@ -40,7 +40,7 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 	live := r.look(b)
 	var resolve RepositoryResolver
 	for i, rec := range recs {
-		if !validNumber(rec.Number) || !rec.TopicOnly || r.NewResolver == nil || !rec.Due(r.now(), live) {
+		if !validNumber(rec.Number) || !rec.TopicOnly || r.NewResolver == nil || !rec.Due(r.now(), r.alive()) {
 			continue
 		}
 		if resolve == nil {
@@ -153,7 +153,7 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest, l
 	claims := map[string]Claim{}
 	var numbers []string
 	for _, p := range chunk {
-		claim, ok, err := take(b, p, r.now(), live)
+		claim, ok, err := take(b, p, r.now(), live && r.alive())
 		if err != nil {
 			return err
 		}

@@ -85,7 +85,7 @@ type look struct {
 // time it is dated to. A look that cannot read the key leaves the view as it was, so a later
 // change is never dated after a look that could not see it.
 func (r *Reader) look(b Bucket) bool {
-	now := r.now()
+	before := r.now()
 	_, revision, err := b.Get(HeartbeatKey)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		revision, err = 0, nil
@@ -93,10 +93,21 @@ func (r *Reader) look(b Bucket) bool {
 	if err != nil {
 		r.log().Warn("merge state could not read the listeners' heartbeat", slog.String("error", err.Error()))
 	} else {
-		if r.beat.seen && revision != r.beat.revision {
-			r.beat.change, r.beat.changed = r.beat.at, true
+		// Revisions only rise, so a lower one is a stale read and no scan.
+		if revision > r.beat.revision {
+			if r.beat.seen {
+				r.beat.change, r.beat.changed = r.beat.at, true
+			}
+			r.beat.revision = revision
 		}
-		r.beat.at, r.beat.revision, r.beat.seen = now, revision, true
+		r.beat.at, r.beat.seen = before, true
 	}
-	return r.beat.changed && now.Sub(r.beat.change) < StopAfter
+	return r.alive()
+}
+
+// alive reports whether a subscribed record is readable now: a heartbeat change was seen and less
+// than StopAfter of the reader's clock, read now, has passed since the time it is dated to. Each
+// claim asks again, so neither a slow heartbeat read nor the claims before it stretch StopAfter.
+func (r *Reader) alive() bool {
+	return r.beat.changed && r.now().Sub(r.beat.change) < StopAfter
 }
