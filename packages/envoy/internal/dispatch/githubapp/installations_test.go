@@ -277,3 +277,61 @@ func TestAWarmInstallationServesEverySpellingOfItsRepository(t *testing.T) {
 		})
 	}
 }
+
+// TestARefusalForgetsTheInstallationOfEverySpelling: a refused cancellation call and a refused
+// scoped mint each forget the installation a lookup cached for the repository in any spelling, as a
+// refused repository token does (TestAWarmInstallationServesEverySpellingOfItsRepository): a refusal
+// for CyberMonkLabs/Legion makes the next read for cybermonklabs/legion look the installation up
+// again.
+func TestARefusalForgetsTheInstallationOfEverySpelling(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		refuse func(context.Context, *Client) error
+	}{
+		{"a refused cancellation call", func(_ context.Context, client *Client) error {
+			cancel := &CancelClient{client: client, tokens: map[cancelTokenKey]cancelToken{}}
+			cancel.refused("CyberMonkLabs", "Legion", cancelReads, cancelToken{installation: 7}, http.StatusUnauthorized, false)
+			return nil
+		}},
+		{"a refused scoped mint", func(ctx context.Context, client *Client) error {
+			_, err := client.mintScoped(ctx, 7, "jwt", "CyberMonkLabs/Legion", map[string]any{"repositories": [1]string{"Legion"}},
+				map[string]string{"actions": "read"}, scopedRepository{FullName: "CyberMonkLabs/Legion"})
+			if err == nil {
+				return errors.New("the refused mint answered no error")
+			}
+			return nil
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var lookups atomic.Int32
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && strings.EqualFold(r.URL.Path, "/repos/cybermonklabs/legion/installation"):
+					lookups.Add(1)
+					_, _ = fmt.Fprint(w, `{"id":7,"app_slug":"dispatch-test","permissions":{"actions":"read","contents":"read","metadata":"read"}}`)
+				case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			}})
+			client := pageTestClient(t, base)
+			ctx := t.Context()
+			if _, err := client.installationID(ctx, "cybermonklabs", "legion"); err != nil || lookups.Load() != 1 {
+				t.Fatalf("UNKNOWN: the first lookup answered %v after %d lookups, want one", err, lookups.Load())
+			}
+			if err := row.refuse(ctx, client); err != nil {
+				t.Fatalf("UNKNOWN: %v", err)
+			}
+			if _, err := client.installationID(ctx, "cybermonklabs", "legion"); err != nil {
+				t.Fatal(err)
+			}
+			if got := lookups.Load(); got != 2 {
+				t.Fatalf("after %s for CyberMonkLabs/Legion, cybermonklabs/legion's installation took %d lookups in all; want 2: the refusal forgets the cached installation of every spelling", row.name, got)
+			}
+		})
+	}
+}

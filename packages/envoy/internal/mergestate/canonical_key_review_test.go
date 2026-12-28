@@ -2,6 +2,7 @@ package mergestate
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -318,5 +319,67 @@ func TestTwoSpellingsOfATopicScanTheRecordOnce(t *testing.T) {
 	}
 	if len(stream.stored) != 2 {
 		t.Fatalf("after three scans the stream holds %d copies; want the two of the first scan", len(stream.stored))
+	}
+}
+
+// renamedSubscribers is foldedSubscribers for a repository renamed from former: MovedRepository
+// maps a pull request under former, in any letter case, to the subject's repository as the rename
+// spells it.
+type renamedSubscribers struct {
+	foldedSubscribers
+	former [2]string
+}
+
+func (s renamedSubscribers) MovedRepository(p PullRequest) (PullRequest, bool) {
+	if strings.EqualFold(p.Owner, s.former[0]) && strings.EqualFold(p.Repo, s.former[1]) {
+		return PullRequest{Owner: s.subject.Owner, Repo: s.subject.Repo, Number: p.Number}, true
+	}
+	return PullRequest{}, false
+}
+
+// descendingBucket lists its keys in descending order, as a store that lists the key written last
+// first can.
+type descendingBucket struct{ *memBucket }
+
+func (b descendingBucket) Scan(_ context.Context, filter string, visit func(string, []byte) error) error {
+	keys := slices.Sorted(maps.Keys(b.values))
+	slices.Reverse(keys)
+	for _, key := range keys {
+		if keyMatches(filter, key) {
+			if err := visit(key, slices.Clone(b.values[key].value)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// TestARenameMovesIntoTheCanonicalRecord: a record under the former name SJawhar/Legion moves into
+// the pull request's canonical record, cybermonklabs/legion#6058, and not into the record an
+// earlier release kept as CyberMonkLabs/Legion#6058, which the bucket lists after the canonical one.
+func TestARenameMovesIntoTheCanonicalRecord(t *testing.T) {
+	former := PullRequest{Owner: "SJawhar", Repo: "Legion", Number: "6058"}
+	mixed := PullRequest{Owner: "CyberMonkLabs", Repo: "Legion", Number: "6058"}
+	lower := PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
+	listener, mem, _ := newTestListener(nil)
+	listener.Bucket = descendingBucket{mem}
+	listener.Subscribers = renamedSubscribers{foldedSubscribers{subject: mixed, sessions: []string{"s1"}}, [2]string{"SJawhar", "Legion"}}
+	for _, p := range []PullRequest{former, mixed, lower} {
+		if _, _, err := update(mem, p, true, func(r *Record) error {
+			r.OwedSeq, r.Told = 1, []string{"told-as-" + p.Owner}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	earlier := mem.values[Key(mixed)].revision
+	if err := listener.PublishPending(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	moved, _ := readRecord(t, mem, former)
+	canonical, _ := readRecord(t, mem, lower)
+	if moved.MovedTo == nil || *moved.MovedTo != lower || !slices.Contains(canonical.Told, "told-as-SJawhar") || mem.values[Key(mixed)].revision != earlier {
+		t.Fatalf("after the listener's pass the record under %s/%s moved to %v, the canonical record told %v and the earlier release's record of %s/%s is at revision %d (was %d); want the move into %s/%s#%s alone",
+			former.Owner, former.Repo, moved.MovedTo, canonical.Told, mixed.Owner, mixed.Repo, mem.values[Key(mixed)].revision, earlier, lower.Owner, lower.Repo, lower.Number)
 	}
 }
