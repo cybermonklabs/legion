@@ -8,7 +8,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 
 Bazel runs it sealed, one `small` test per case: `//scripts:dispatch_delivery_intents_<case>_test`, with the case's `-` as `_`, generated from `DELIVERY_INTENTS_CASES` in `scripts/BUILD.bazel`, and `bazel test //scripts:dispatch_delivery_intents_test` runs them all.
 Each target sets `DELIVERY_INTENTS_E2E_CASE` to its case and hands the run the five programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, the driver's bundle (`//scripts:delivery_intents_driver_bundle`, the driver with the `nats` client built in) in `DELIVERY_INTENTS_E2E_DRIVER`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`) and Bun.
-So the run builds nothing and unpacks no dependency install, and the Dispatch server log goes to the test's undeclared outputs.
+So the run builds nothing and unpacks no dependency install, and the Dispatch server writes its log as `dispatch.log` in the test's undeclared outputs while the run goes, so a target killed at its deadline keeps the lines written until then.
 The `loopback_libpq` tool supplies the absolute path of the declared PostgreSQL client library in `LOOPBACK_LIBPQ`.
 A new case needs its own name in `DELIVERY_INTENTS_CASES`, and the case must pass alone within the 60 s deadline, the setup and the Postgres service included.
 
@@ -43,7 +43,7 @@ Each item below names an input and its default, then what it means.
 
 - `DELIVERY_INTENTS_E2E_EVIDENCE_DIR` — `TEST_UNDECLARED_OUTPUTS_DIR` under `bazel test`, else unset
 
-  when set, save the Dispatch server log as `dispatch.log` in this directory, on a pass or failure; the run fails if it cannot save the log
+  when set, the Dispatch server writes its log as `dispatch.log` in this directory while the run goes, so a run stopped before its cleanup keeps the lines written until then; the run fails before its cases if it cannot write there
 
 - `DELIVERY_INTENTS_E2E_CASE` — unset, which runs every case
 
@@ -154,7 +154,7 @@ one that expects none waits until the restarted server reports that it holds the
 
 Every case runs, or the one `DELIVERY_INTENTS_E2E_CASE` names, and prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>: <why>`;
 a summary follows, and any FAIL exits 1.
-The work directory, under `TMPDIR`, holds the binaries and the logs of natsd, fixturebuckets, the issuer, the listener and every server the driver started.
+The work directory, under `TMPDIR`, holds the binaries and the logs of natsd, fixturebuckets, the issuer and the listener, and, with no evidence directory, `logs/dispatch.log`, the log of every server the driver started.
 It is removed when the run passes and named when it fails.
 Failed runs retain diagnostic logs, but cleanup removes the binaries, NATS data, `dispatch-env.json` and the run-created listener identity token.
 Shell tracing stops before the listener token, agent token and signing key are generated.
