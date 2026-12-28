@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -503,6 +504,106 @@ func TestTheBusStreamLineNamesAllowBatchedAndHowItWasSet(t *testing.T) {
 	}
 	if m := line(""); m.Gated || m.State != measureUnmeasured || !strings.Contains(m.Reason, busStreamFile) {
 		t.Errorf("with no %s the line is %+v, want reported unmeasured naming the file", busStreamFile, m)
+	}
+}
+
+// The outbox part's lines, each reported and none gated: each Dispatch pod's /healthz before any
+// load as outbox-healthz.json holds it, a field a build lacks named absent; each outcome of
+// envoy_dispatch_outbox_windows_total summed over the window scrape's processes at the window's
+// start and end, from the last scrape completed by each edge (a process started in the window
+// counts from 0), with the delta as the value; and envoy_dispatch_outbox_oldest_unsent_seconds over
+// the outbox watch's rounds, the most any pod served each round: its maximum and the longest gap
+// between two rounds that read it, and a line naming each run of values and each gap of 60 s or
+// more. A part whose files are missing has its lines unmeasured.
+func TestTheOutboxLinesReportTheHealthzReadTheLaneRunsAndTheOldestUnsent(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: []string{partOutbox}})
+	windows := func(batch, stopped, one float64) map[string]float64 {
+		return map[string]float64{
+			metricKey(outboxWindowsMetric, map[string]string{"outcome": "batch"}):         batch,
+			metricKey(outboxWindowsMetric, map[string]string{"outcome": "stopped"}):       stopped,
+			metricKey(outboxWindowsMetric, map[string]string{"outcome": "one_at_a_time"}): one,
+		}
+	}
+	at := func(d time.Duration) time.Time { return winStart.Add(d) }
+	scrape := func(d time.Duration, s map[string]float64) processScrape {
+		return processScrape{At: at(d), CompletedAt: at(d + time.Second), Series: s}
+	}
+	var procs []byte
+	for _, rec := range []judgeProcessRecord{
+		{Address: "10.0.0.1:8766", Scrapes: []processScrape{scrape(-5*time.Second, windows(10, 1, 0)),
+			scrape(10*time.Minute, windows(40, 1, 0)), scrape(29*time.Minute, windows(70, 2, 3)), scrape(31*time.Minute, windows(90, 2, 3))}},
+		{Address: "10.0.0.2:8766", StartTime: at(5 * time.Minute), Scrapes: []processScrape{scrape(5*time.Minute, windows(0, 0, 0)),
+			scrape(28*time.Minute, windows(5, 0, 1)), scrape(31*time.Minute, windows(9, 0, 1))}},
+	} {
+		line, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		procs = append(append(procs, line...), '\n')
+	}
+	if err := os.WriteFile(filepath.Join(dir, judgeProcessesFile), procs, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeJudgeStepJSON(t, dir, outboxHealthzFile, json.RawMessage(`{"lane_window":null,"checked":false,"problems":null,"pods":[
+		{"pod":"dispatch-a1","status":200,"healthz":{"ok":true,"outbox_inbox":"confirmed","outbox_one_at_a_time":false},"error":null,"no_fast_batch_line":false},
+		{"pod":"dispatch-w1","status":200,"healthz":{"ok":true},"error":null,"no_fast_batch_line":true}]}`))
+	t0 := at(-10 * time.Minute).Unix()
+	var watch strings.Builder
+	for _, s := range []struct {
+		at    int64
+		pod   string
+		value string
+	}{
+		{t0, "dispatch-a1", "0"}, {t0, "dispatch-w1", "null"}, {t0 + 10, "dispatch-a1", "30"}, {t0 + 20, "dispatch-a1", "65"},
+		{t0 + 50, "dispatch-a1", "null"}, {t0 + 90, "dispatch-w1", "70"}, {t0 + 100, "dispatch-a1", "10"},
+	} {
+		fmt.Fprintf(&watch, `{"at":%d,"pod":%q,"oldest_unsent_seconds":%s,"sent":4,"windows":{}}`+"\n", s.at, s.pod, s.value)
+	}
+	if err := os.WriteFile(filepath.Join(dir, outboxWatchFile), []byte(watch.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readAssembledInput(t, dir)
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := runJudgeMeasures(in)
+	stamp := func(seconds int64) string { return time.Unix(t0+seconds, 0).UTC().Format(time.RFC3339) }
+	const read = "envoy_dispatch_outbox_oldest_unsent_seconds, read every Dispatch pod's /metrics from before the pre-window phase to the window's end (outbox-watch.jsonl): "
+	for _, c := range []struct {
+		id     string
+		value  float64
+		reason string
+	}{
+		{measureOutboxHealthz, 0, "each Dispatch pod's /healthz before any load: dispatch-a1 200 ok true, outbox_inbox \"confirmed\", outbox_one_at_a_time false; " +
+			"dispatch-w1 200 ok true, outbox_inbox absent, outbox_one_at_a_time absent, its log holds the line that the stream takes no fast batch; " +
+			"the run set no --outbox-lane-window, so nothing was checked"},
+		{"outbox.windows.batch", 65, `envoy_dispatch_outbox_windows_total{outcome="batch"} summed over each Dispatch process's scrape: 10 at the window's start, 75 at its end, 65 in the window`},
+		{"outbox.windows.stopped", 1, `envoy_dispatch_outbox_windows_total{outcome="stopped"} summed over each Dispatch process's scrape: 1 at the window's start, 2 at its end, 1 in the window`},
+		{"outbox.windows.one_at_a_time", 4, `envoy_dispatch_outbox_windows_total{outcome="one_at_a_time"} summed over each Dispatch process's scrape: 0 at the window's start, 4 at its end, 4 in the window`},
+		{measureOutboxUnsentRunMax, 70, read + "5 samples in 6 rounds from " + stamp(0) + " to " + stamp(100) + "; the most 70 s at " + stamp(90) +
+			"; the longest gap between two samples 70 s from " + stamp(20)},
+		{measureOutboxUnsentOverLine, 2, read + "60 s or more from " + stamp(20) + " to " + stamp(90) + ", at most 70 s; a gap of 70 s from " + stamp(20) + " to " + stamp(90)},
+	} {
+		m := measureByID(t, ms, c.id)
+		if m.Gated || m.State != measurePass || m.Reason != c.reason || (c.id != measureOutboxHealthz && (m.Value == nil || *m.Value != c.value)) {
+			t.Errorf("%s is %+v (value %v), want reported at %g: %q", c.id, m, m.Value, c.value, c.reason)
+		}
+	}
+	if _, named := reportExit(ms); slices.ContainsFunc(named, func(id string) bool { return strings.HasPrefix(id, "outbox.") }) {
+		t.Errorf("the verdict names an outbox line: %v", named)
+	}
+	if err := os.Remove(filepath.Join(dir, outboxWatchFile)); err != nil {
+		t.Fatal(err)
+	}
+	readAssembledInput(t, dir)
+	if in, _, err = readJudgeInput(dir); err != nil {
+		t.Fatal(err)
+	}
+	if m := measureByID(t, runJudgeMeasures(in), measureOutboxUnsentRunMax); m.State != measureUnmeasured || !strings.Contains(m.Reason, outboxWatchFile) {
+		t.Errorf("with no %s the run's oldest-unsent line is %+v, want unmeasured naming the file", outboxWatchFile, m)
 	}
 }
 

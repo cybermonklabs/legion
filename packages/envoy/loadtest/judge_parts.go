@@ -32,7 +32,7 @@ const (
 )
 
 var harnessParts = []string{partPodRestarts, partPGStatements, partHubStore, partPRSubscribers,
-	partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns, partAttribution, partBusStream, partCILane}
+	partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns, partAttribution, partBusStream, partCILane, partOutbox}
 
 const (
 	podsWindowStartFile = "pods-window-start.json"
@@ -67,6 +67,7 @@ var stepPartFiles = map[string][]string{
 	partAttribution:   {attributionPassesFile},
 	partBusStream:     {busStreamFile},
 	partCILane:        {ciLaneFile},
+	partOutbox:        {outboxHealthzFile, outboxWatchFile},
 }
 
 const measurePartFormat = "part.%s"
@@ -180,6 +181,13 @@ func unwrittenPartLines(part, reason string) []measure {
 		return []measure{{ID: measureBusStream, State: measureUnmeasured, Reason: reason}}
 	case partCILane:
 		return []measure{{ID: measureCILaneMode, State: measureUnmeasured, Reason: reason}}
+	case partOutbox:
+		out := []measure{{ID: measureOutboxHealthz, State: measureUnmeasured, Reason: reason}}
+		for _, outcome := range outboxWindowOutcomes {
+			out = append(out, measure{ID: fmt.Sprintf(measureOutboxWindowsFormat, outcome), Unit: unitCount, State: measureUnmeasured, Reason: reason})
+		}
+		return append(out, measure{ID: measureOutboxUnsentRunMax, Unit: unitSeconds, State: measureUnmeasured, Reason: reason},
+			measure{ID: measureOutboxUnsentOverLine, Unit: unitCount, State: measureUnmeasured, Reason: reason})
 	case partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns:
 		return []measure{{ID: fmt.Sprintf(measurePartFormat, part), Gated: true, State: measureUnmeasured, Reason: reason}}
 	}

@@ -1132,6 +1132,9 @@ case $verb in
         # outbox_publisher is true only for FAKE_OUTBOX_HOLDER's pod (the exec names the pod right
         # after "exec "), so replay-mix --kill outbox-holder finds the lease holder by its /healthz.
         # commit is the run's dispatch_commit, or FAKE_HEALTHZ_COMMIT's JSON value where that is set.
+        # FAKE_HEALTHZ_OUTBOX is the outbox's fields (outbox_inbox, outbox_one_at_a_time) as a JSON
+        # fragment, none where it is unset, as an older build answers; a read that asks for the
+        # status (curl -w '%{http_code}') gets 200 on a line of its own.
         oh_pub=false
         [ -z "${FAKE_OUTBOX_HOLDER:-}" ] || [[ " $* " != *" exec ${FAKE_OUTBOX_HOLDER} "* ]] || oh_pub=true
         hz_commit=null
@@ -1140,7 +1143,8 @@ case $verb in
         elif [ -f "$FAKE_DIR/lock.json" ]; then
           hz_commit=$(jq -c '.dispatch_commit // null' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$FAKE_DIR/lock.json")/state.json" 2>/dev/null) || hz_commit=null
         fi
-        printf '{"ok":true,"nats":true,"schema_version":121,"outbox_publisher":%s,"commit":%s}\n' "$oh_pub" "${hz_commit:-null}"
+        printf '{"ok":true,"nats":true,%s"schema_version":121,"outbox_publisher":%s,"commit":%s}\n' "${FAKE_HEALTHZ_OUTBOX:+$FAKE_HEALTHZ_OUTBOX,}" "$oh_pub" "${hz_commit:-null}"
+        [[ $* != *'%{http_code}'* ]] || echo 200
         # FAKE_QUIET: two good reads of an idle Dispatch, 40 s apart, after any quiet check's start.
         if [ -n "${FAKE_QUIET:-}" ] && [ -f "$FAKE_DIR/lock.json" ]; then
           for at in 2099-01-01T00:00:00.000000Z 2099-01-01T00:00:40.000000Z; do
@@ -1148,6 +1152,11 @@ case $verb in
               "$at" >>"$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$FAKE_DIR/lock.json")/cgroup.jsonl"
           done
         fi
+        ;;
+      # A Dispatch pod's /metrics: FAKE_DIR/metrics.POD where a part writes one, else nothing.
+      *"http://127.0.0.1:8766/metrics")
+        pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "exec") { print $(i + 1); exit } }' <<<"$*")
+        [ ! -f "$FAKE_DIR/metrics.$pod" ] || cat -- "$FAKE_DIR/metrics.$pod"
         ;;
       # The run's bus stream holds allow_atomic and its generation, which replay-mix records, and
       # allow_batched once a stream edit set it: true, or FAKE_ALLOW_BATCHED_READBACK's value. The
@@ -2188,7 +2197,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
-  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS
+  FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -4670,7 +4679,7 @@ jq -e '.config.name == "ENVOY_NOTIFICATIONS" and .config.allow_atomic == true an
   fail "replay-mix wrote no bus-stream.json of the stream's info as made, with no allow_batched and no mark of the run's setup: $(cat "$run_dir/steps/smoke/bus-stream.json" 2>/dev/null)"
 ! grep -q 'stream edit ENVOY_NOTIFICATIONS' "$fake/kubectl.log" || fail "a run without --bus-allow-batched edited ENVOY_NOTIFICATIONS"
 cmp -s "$run_dir/steps/smoke/bus-stream.json" "$fake/runner/work/steps/smoke/bus-stream.json" || fail "replay-mix did not put bus-stream.json into the runner's step directory"
-grep '^replay-mix-smoke ' "$fake/runner-starts" | grep -qF -- ',stand_ins,bus_stream,ci_lane ' || fail "replay-mix's run does not declare the bus_stream part: $(grep '^replay-mix-smoke ' "$fake/runner-starts")"
+grep '^replay-mix-smoke ' "$fake/runner-starts" | grep -qF -- ',stand_ins,bus_stream,ci_lane,outbox ' || fail "replay-mix's run does not declare the bus_stream and outbox parts: $(grep '^replay-mix-smoke ' "$fake/runner-starts")"
 grep -qE 'job-files .*bus-stream.json' "$fake/kubectl.log" || fail "job-files did not ship bus-stream.json"
 start=$(grep '^replay-mix-smoke ' "$fake/runner-starts") || fail "replay-mix started no loadgen run in the runner"
 for want in "run -source mix" "-events 0 " "-requests 0 " "-mix /work/steps/smoke/mix-2026-11-30.json" \
@@ -4883,7 +4892,7 @@ replay_mix_setup "$tmp/root-replay-mix-kill-outbox-holder"
 FAKE_OUTBOX_HOLDER=dispatch-5d9c run_cluster replay-mix --namespace "$ns" oh --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --kill-at 30s --kill outbox-holder
 ((RC == 0)) || fail "replay-mix --kill outbox-holder exited $RC: $(cat "$tmp/out")"
-hz=$(rline2 'exec dispatch-5d9c' /healthz)
+hz=$(rline2 'exec dispatch-5d9c' 'curl -fsS --max-time 5 http://127.0.0.1:8766/healthz')
 [ -n "$hz" ] || fail "--kill outbox-holder did not read a Dispatch pod's /healthz to find the holder: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
 kill=$(rline2 'delete pod dispatch-5d9c' 'grace-period=0')
 [ -n "$kill" ] || fail "--kill outbox-holder did not delete the holder pod with --grace-period=0: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
@@ -7042,8 +7051,8 @@ jq -e 'any(.items[]; .metadata.name == "dispatch-5d9c")' "$sdir/pods-window-star
   fail "pods-window-start.json does not hold the Dispatch pod running as the window opened"
 ! jq -e 'any(.items[]; .metadata.name == "dispatch-5d9c")' "$sdir/pods-window-end.json" >/dev/null ||
   fail "pods-window-end.json holds the Dispatch pod the kill deleted in the window, so it was not listed at the window's end"
-grep -q '^replay-mix-wp .* -step-parts pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane ' "$fake/runner-starts" ||
-  fail "loadgen run did not declare its pod, statements, hub, layout, background, stand-in and bus stream parts: $(grep '^replay-mix-wp ' "$fake/runner-starts")"
+grep -q '^replay-mix-wp .* -step-parts pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane,outbox ' "$fake/runner-starts" ||
+  fail "loadgen run did not declare its pod, statements, hub, layout, background, stand-in, bus stream and outbox parts: $(grep '^replay-mix-wp ' "$fake/runner-starts")"
 jq -e '[.pods[].pod] == ["nats-0", "nats-1", "nats-2"] and .stop_pct == 80' "$sdir/hub-store.json" >/dev/null ||
   fail "replay-mix wrote no hub-store.json of the three hub pods: $(cat "$sdir/hub-store.json" 2>/dev/null)"
 cmp -s "$sdir/hub-store.json" "$fake/runner/work/steps/wp/hub-store.json" || fail "replay-mix did not put hub-store.json into the runner's step directory"
@@ -7460,7 +7469,7 @@ for f in pods.json pods.role.dispatch.json; do
     then .spec.containers |= map(if .name == "envoy-dispatch" then . + {env: [{name: "DISPATCH_OUTBOX_LANE_WINDOW", value: "1"}]} else . end)
     else . end)' "$fake/$f" >"$fake/$f.new" && mv -- "$fake/$f.new" "$fake/$f"
 done
-run_cluster replay-mix --namespace "$ns" lw --mix "$replay_mix_file" "${embed_args[@]}" \
+FAKE_HEALTHZ_OUTBOX='"outbox_inbox":"confirmed","outbox_one_at_a_time":true' run_cluster replay-mix --namespace "$ns" lw --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
 ((RC == 0)) || fail "replay-mix after up --outbox-lane-window 1 exited $RC: $(tail -n 5 "$tmp/out")"
 sdir=$run_dir/steps/lw
@@ -7478,6 +7487,66 @@ for lane in 0 1001; do
   no_create || fail "up created something before it refused --outbox-lane-window $lane"
 done
 pass "up --outbox-lane-window N renders DISPATCH_OUTBOX_LANE_WINDOW=N on every Dispatch Deployment, the one under layout all and dispatch and dispatch-worker under layout split, and records N in state.json; replay-mix's bus-stream.json carries N and each Dispatch pod's own value, null for a pod without one; the up --bus-allow-batched run above, given no --outbox-lane-window, renders none, records null and reads its pod back unset; up refuses 0 and 1001 before it creates anything"
+}
+
+part_outbox_prewindow() {
+
+local sdir hz watch_first watch_last run_at stopped case_name frag words
+replay_mix_setup "$tmp/root-outbox-prewindow" --outbox-lane-window 200
+printf '%s\n' 'envoy_dispatch_outbox_oldest_unsent_seconds 4' 'envoy_dispatch_outbox_send_seconds_count 12' \
+  'envoy_dispatch_outbox_windows_total{outcome="batch"} 3' 'envoy_dispatch_outbox_windows_total{outcome="one_at_a_time"} 1' >"$fake/metrics.dispatch-5d9c"
+FAKE_HEALTHZ_OUTBOX='"outbox_inbox":"confirmed","outbox_one_at_a_time":false' run_cluster replay-mix --namespace "$ns" ok --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+((RC == 0)) || fail "replay-mix at DISPATCH_OUTBOX_LANE_WINDOW 200 on a pod that answers the outbox's fields as it should exited $RC: $(tail -n 5 "$tmp/out")"
+sdir=$run_dir/steps/ok
+jq -e '.checked and .lane_window == 200 and .problems == [] and [.pods[].pod] == ["dispatch-5d9c"]
+  and .pods[0].status == 200 and .pods[0].healthz.outbox_inbox == "confirmed" and .pods[0].healthz.outbox_one_at_a_time == false and .pods[0].no_fast_batch_line == false' \
+  "$sdir/outbox-healthz.json" >/dev/null || fail "the step's outbox-healthz.json does not hold the pod's /healthz and a passed check at 200: $(cat "$sdir/outbox-healthz.json" 2>/dev/null)"
+cmp -s "$sdir/outbox-healthz.json" "$fake/runner/work/steps/ok/outbox-healthz.json" || fail "replay-mix did not put outbox-healthz.json into the runner"
+jq -se 'length >= 2 and all(.pod == "dispatch-5d9c" and .oldest_unsent_seconds == 4 and .sent == 12 and .windows == {batch: 3, one_at_a_time: 1} and (.at | type) == "number")' \
+  "$sdir/outbox-watch.jsonl" >/dev/null || fail "the step's outbox-watch.jsonl does not hold the pod's outbox series each round: $(cat "$sdir/outbox-watch.jsonl" 2>/dev/null)"
+cmp -s "$sdir/outbox-watch.jsonl" "$fake/runner/work/steps/ok/outbox-watch.jsonl" || fail "replay-mix did not put outbox-watch.jsonl into the runner"
+hz=$(rline2 'exec dispatch-5d9c' '%{http_code}')
+watch_first=$(rline 'http://127.0.0.1:8766/metrics')
+watch_last=$(awk -v b="$base" 'NR > b && index($0, "http://127.0.0.1:8766/metrics") { n = NR } END { print n }' "$fake/kubectl.log")
+run_at=$(rline 'run -source mix')
+stopped=$(rline 'scale deployment dispatch --replicas 0')
+{ [ -n "$hz" ] && [ -n "$watch_first" ] && [ -n "$run_at" ] && [ -n "$stopped" ] && ((hz < watch_first && watch_first < run_at && run_at < watch_last && watch_last < stopped)); } ||
+  fail "replay-mix did not read /healthz before any load, then the outbox series from before the window to Dispatch's stop (healthz ${hz:-none}, metrics ${watch_first:-none}..${watch_last:-none}, run ${run_at:-none}, stop ${stopped:-none})"
+for case_name in pending batches older warned; do
+  rm -f -- "$fake/podlog.dispatch-5d9c"
+  case $case_name in
+    pending) frag='"outbox_inbox":"pending","outbox_one_at_a_time":false' words='dispatch-5d9c: outbox_inbox "pending"' ;;
+    batches) frag='"outbox_inbox":"confirmed","outbox_one_at_a_time":true' words='dispatch-5d9c: outbox_one_at_a_time true' ;;
+    older) frag='' words='dispatch-5d9c: outbox_inbox null, no outbox_one_at_a_time (a build older than the field)' ;;
+    warned)
+      frag='"outbox_inbox":"confirmed","outbox_one_at_a_time":false'
+      words='dispatch-5d9c: its log holds "dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time"'
+      printf '%s\n' '2026-12-28T00:00:01.000000000Z time=2026-12-28T00:00:01.000Z level=WARN msg="dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time"' >"$fake/podlog.dispatch-5d9c"
+      ;;
+  esac
+  base=$(wc -l <"$fake/kubectl.log")
+  FAKE_HEALTHZ_OUTBOX=$frag run_cluster replay-mix --namespace "$ns" "stop-$case_name" --mix "$replay_mix_file" "${embed_args[@]}" \
+    --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+  { ((RC != 0)) && grep -qF "the outbox's pre-window check stopped the run before any load" "$tmp/out" && grep -qF -- "$words" "$tmp/out"; } ||
+    fail "replay-mix at 200 on a pod whose /healthz or log reads $case_name did not stop naming it (exit $RC): $(tail -n 3 "$tmp/out")"
+  [ -z "$(rline 'run -source mix')" ] && ! grep -q "^replay-mix-stop-$case_name " "$fake/runner-starts" && [ -z "$(rline 'http://127.0.0.1:8766/metrics')" ] ||
+    fail "replay-mix at 200 on a pod that reads $case_name started its load or its outbox watch before it stopped"
+  jq -e --arg w "$words" '.checked and (.problems | index($w)) != null' "$run_dir/steps/stop-$case_name/outbox-healthz.json" >/dev/null ||
+    fail "the stopped step's outbox-healthz.json does not name what stopped it: $(cat "$run_dir/steps/stop-$case_name/outbox-healthz.json" 2>/dev/null)"
+done
+rm -f -- "$fake/podlog.dispatch-5d9c"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the outbox's pre-window checks exited $RC: $(cat "$tmp/out")"
+replay_mix_setup "$tmp/root-outbox-prewindow-unchecked"
+run_cluster replay-mix --namespace "$ns" older --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+((RC == 0)) || fail "replay-mix of a run given no --outbox-lane-window, on a build without the outbox's fields, exited $RC: $(tail -n 5 "$tmp/out")"
+jq -e '(.checked | not) and .lane_window == null and .problems == null and (.pods[0].healthz | has("outbox_one_at_a_time") | not)' \
+  "$run_dir/steps/older/outbox-healthz.json" >/dev/null || fail "the unchecked run's outbox-healthz.json does not report the older build's answer unchecked: $(cat "$run_dir/steps/older/outbox-healthz.json" 2>/dev/null)"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the unchecked replay-mix exited $RC: $(cat "$tmp/out")"
+pass "replay-mix reads each Dispatch pod's /healthz and its log before any load into outbox-healthz.json; at DISPATCH_OUTBOX_LANE_WINDOW 200 it runs on outbox_inbox confirmed and outbox_one_at_a_time false and reads the pods' outbox series from then to Dispatch's stop into outbox-watch.jsonl, and stops before any load, naming what it read, on a pending inbox, outbox_one_at_a_time true, a build without the field or the log's no-fast-batch line; a run given no --outbox-lane-window reports an older build's answer and stops nothing"
 }
 
 # shellcheck source=packages/envoy/loadtest/cluster/test-standins.sh disable=SC1091 # followed under shellcheck -x

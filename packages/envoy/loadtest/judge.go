@@ -91,6 +91,7 @@ type judgeInput struct {
 	AttributionPasses     *attributionPassesRecord
 	BusStream             *busStreamReading
 	CILane                *ciLaneRecord
+	Outbox                *outboxReading
 	NamedChanges          []heldChange
 	LiveClient            *liveClientFrames
 }
@@ -208,6 +209,9 @@ func runJudgeMeasures(in judgeInput) []measure {
 	}
 	if in.CILane != nil {
 		measures = append(measures, ciLaneMeasure(*in.CILane))
+	}
+	if in.Outbox != nil {
+		measures = append(measures, outboxMeasures(*in.Outbox)...)
 	}
 	measures = append(measures, standInMeasures(in)...)
 	measures = append(measures, prewindowMeasures(in.Background)...)
@@ -860,6 +864,7 @@ type judgeInputJSON struct {
 	AttributionPasses     *attributionPassesRecord `json:"attribution_passes,omitempty"`
 	BusStream             *busStreamReading        `json:"bus_stream,omitempty"`
 	CILane                *ciLaneRecord            `json:"ci_lane,omitempty"`
+	Outbox                *outboxReading           `json:"outbox,omitempty"`
 	LiveClient            *liveClientFrames        `json:"live_client,omitempty"`
 }
 
@@ -917,6 +922,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		AttributionPasses:     j.AttributionPasses,
 		BusStream:             j.BusStream,
 		CILane:                j.CILane,
+		Outbox:                j.Outbox,
 		LiveClient:            j.LiveClient,
 		FixturePreparation:    j.FixturePreparation,
 	}

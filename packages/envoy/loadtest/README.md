@@ -159,21 +159,21 @@ packages/envoy/loadtest/cluster/cluster.sh all \
   --broker-no-record "$broker_why" --identity-no-record "$identity_why" --profile quick
 ```
 
-`all` seeds the copy, runs the selected series, soak and replay, collects results and tears down. The full profile has longer windows and refinement steps.
+`all` seeds the copy, runs the selected series, soak and replay, collects results and tears down (`--profile full` adds refinement steps).
 A runner pod drives load; separate pods run Postgres, listener and the three-node NATS hub.
 Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to production's CPU and `--dispatch-memory`.
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
-With `up --database cloudsql`, the run's database is outside the pod, named by `--db-host`, `--db-port`, `--db-instance` and login Secret `--db-login-secret`; the target guard refuses production's address and any instance outside `--instance-prefix`.
+With `up --database cloudsql` (`--db-*` flags), the run's database is outside the pod; the target guard refuses production's address and instances outside `--instance-prefix`.
 The runner uses credentials made for this copy; pods carry a billing label under `LOADTEST_BILLING_LABEL_KEY` (`cluster.sh --help`).
 
-**The migrate step.** When `up` finds `envoy-dispatch migrate` in Dispatch's image, every Dispatch start (`up`, step reset, `copy`, `start --reuse-copy`, `redeploy`, `replay-prepare`, `--fleet`, `--rollback-after-ddl`) and roll (`rollout`, `replay-mix --rollout-at`) first runs `migrate-<deployment>` (`manifests/dispatch-migrate.yaml`), then starts servers with `DISPATCH_MIGRATE_STEP=on` and waits for `/readyz`.
+**The migrate step.** When `up` finds `envoy-dispatch migrate` in Dispatch's image, every Dispatch start and roll (`cluster.sh --help`) first runs `migrate-<deployment>` (`manifests/dispatch-migrate.yaml`), then starts servers with `DISPATCH_MIGRATE_STEP=on` and waits for `/readyz`.
 A failed Job stops the command, logging to `logs/migrate-<deployment>.log`.
 Builds without `migrate` migrate at boot and wait for `/healthz`; `up --no-migrate-job` skips the Job.
 
-**The layout.** `up --layout split` runs `dispatch` (`api,rooms`) and `dispatch-worker` (`worker`) with separate replicas, sizes and pools (`--api-replicas`, `--api-cpu`, `--api-memory`, `--api-pools DISPATCH_POOL_SIZE_SHARED=48,...`, and `--worker-*`), saved in *state.json*.
+**The layout.** `up --layout split` runs `dispatch` (`api,rooms`) and `dispatch-worker` (`worker`) with separate replicas, sizes and pools (`--api-*`, `--worker-*`), saved in *state.json*.
 Load Services target only `api` pods; cgroup samples name each Deployment.
 Default `--layout all` runs one Deployment; `replay-prepare` and `all` require it, while `replay-mix` refuses `--fleet` and `--rollback-after-ddl` under `split`.
-`--grace-seconds` (35) and `--prestop-seconds` (5) set pod shutdown; both 0 disable production shutdown.
+`--grace-seconds` (35) and `--prestop-seconds` (5) set pod shutdown; 0 and 0 disable it.
 
 For a manual step, replace `all` above with `up`; then seed, run, collect and tear down:
 
@@ -389,6 +389,7 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `nats.store.<pod>.peak` | Each hub pod's peak claim use in GiB, at most the store watch's 80% stop line, reported if the run declares `hub_store`. |
 | `delivery.attribution_pass` (`.largest_lane`, `.send_p50`, `.commit_to_last_ack`) | On a seed: staged window passes against 110 events; largest lane against 100. Send p50 uses the window histogram. Max commit-to-ack needs stamped batch evidence for every pass event, with each batch maximum in that pass; incomplete evidence is unmeasured. Reported. |
 | `bus.stream` | The stream's `allow_batched` (`--bus-allow-batched` or as made), `allow_atomic`, `dispatch.stream-generation`; each Dispatch pod's lane window (`--outbox-lane-window`). Reported. |
+| `outbox.healthz`, `.windows.<outcome>`, `.oldest_unsent.run_max`, `.over_60s` | Each Dispatch pod's `/healthz` before load (`--outbox-lane-window` stops on a wrong answer); lane runs per outcome at the window's edges; the run's oldest-unsent maximum and longest gap, naming values or gaps of 60 s or more. Reported. |
 | `ci_lane.mode` | The CI lane's mode at the window, whether and why the run switched it, and its backfill's start, end, heads written (its value), spacing, fake core limit, build, head and pod. Reported; a mode the setup did not choose fails, gated; unmeasured without *ci-lane.json*. |
 | `effects.lost`, `.doubled`, `.number_gaps`, `.cross_project_cycles`, `.out_of_order`, `.missed_frames` | Each acknowledged write stored once, dense issue numbers, no cross-project cycle, and complete ordered subscriber frames: at most 0, gated (`loadgen effects -h`). Missing evidence is unmeasured; the cycle line is reported when no link was created. |
 | `probe.<family>.leaks` | At most 0 forbidden items, counts, ranks or events per family, gated. No read, failed control or unread count/rank is unmeasured; sockets also need both probe writes answered 2xx. |
@@ -403,7 +404,7 @@ Deploy lines appear when the mix holds a deploy write; hub lines, for a run with
 The phase report separates replay offers from transport-confirmed sends and lists incomplete entries; neither proves committed writes.
 The harness's *phase.json* keeps M, T, N, the stub embedder's record and an empty `pods`, so the judge emits no stop or room line and `part.phase` reads it alone. One with cutoff, old UIDs, stop bounds and probes is judged as above; *phase/{summary,merges,webhooks}.json*, *phase-rooms.json* and *phase-legion.json* keep full receipt ledgers. The Legion publisher's unknown-receiver tail ends only after its transport closes.
 Such a record's stop and room lines need no base; its stops, probes and room bounds use the coordinator's `/proc/uptime`, not cross-host wall time. HTTP receipts need the server's `X-Dispatch-Process` header (an older build's name no receiver); broker acks and listener answers prove no old-pod receipt, and an unresolved send stays unmeasured unless a later confirmed send to the same UID strictly dominates it.
-A missing or unread file of a declared part makes its lines unmeasured. `summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags; `-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks`, `stand_ins`, `attribution`, `bus_stream` and `ci_lane`.
+A missing or unread file of a declared part makes its lines unmeasured. `summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags; `-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks`, `stand_ins`, `attribution`, `bus_stream`, `ci_lane` and `outbox`.
 An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_entries`) leaves each line over its route unmeasured: its family and kind's, its route's, its results or deploy lines, and `errors.all.5xx_rate`.
 `requests.sent` and mix entry/minute sends count each completed logical transport write once; `requests.last_sent` is the latest such write. Lost replies count; failed dials and authentication setup do not.
 Routes quiet in the selected hour keep their daily-qualified unmeasured lines, with no traffic added.

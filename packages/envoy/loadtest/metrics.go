@@ -460,7 +460,7 @@ func groupByProcess(address string, scrapes []processScrape) []dispatchProcess {
 func reducedScrapeSeries(series map[string]float64) map[string]float64 {
 	out := map[string]float64{}
 	for key, v := range series {
-		if name, _ := splitMetricKey(key); strings.HasSuffix(name, "_count") || name == outbox.OldestUnsentMetric || slices.Contains(poolGauges, name) {
+		if name, _ := splitMetricKey(key); strings.HasSuffix(name, "_count") || name == outbox.OldestUnsentMetric || name == outboxWindowsMetric || slices.Contains(poolGauges, name) {
 			out[key] = v
 		}
 	}

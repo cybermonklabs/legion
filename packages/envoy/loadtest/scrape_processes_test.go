@@ -221,3 +221,32 @@ func TestScrapeProcessesKeepsThePoolGaugesOfEveryScrape(t *testing.T) {
 		t.Error("the interior scrape kept its buckets, which only a process's first and last scrapes need")
 	}
 }
+
+// An interior scrape keeps each outcome of the outbox's lane runs beside the counts every scrape
+// keeps, so the judge reads envoy_dispatch_outbox_windows_total at the window's end, not only at
+// its start and at the process's last scrape.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (shortClient's scrapes), whose idle connections another test's httptest.Server.Close closes.
+func TestScrapeProcessesKeepsTheOutboxLaneRunsOfEveryScrape(t *testing.T) {
+	var scrapes atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := scrapes.Add(1)
+		_, _ = fmt.Fprintf(w, "%senvoy_dispatch_outbox_windows_total{outcome=\"batch\"} %d\nenvoy_dispatch_outbox_windows_total{outcome=\"one_at_a_time\"} %d\n",
+			envoyMetricsBody, 5*n, n)
+	}))
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	s := newProcessScraper(func() ([]string, error) { return []string{addr}, nil }, time.Now, noWindowStart)
+	for range 3 {
+		s.round()
+	}
+	got := s.scrapes[addr]
+	if len(got) != 3 {
+		t.Fatalf("%d scrapes, want 3", len(got))
+	}
+	batch := metricKey(outboxWindowsMetric, map[string]string{"outcome": "batch"})
+	single := metricKey(outboxWindowsMetric, map[string]string{"outcome": "one_at_a_time"})
+	if b, one := got[1].Series[batch], got[1].Series[single]; b != 10 || one != 2 {
+		t.Errorf("the interior scrape holds %g batch and %g one-at-a-time lane runs, want 10 and 2", b, one)
+	}
+}

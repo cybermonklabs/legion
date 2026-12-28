@@ -188,6 +188,14 @@
 #       carries (outbox_lane_window_set_by_setup) beside the value it reads back from each Dispatch
 #       pod's spec before the window (dispatch_pods). The report's bus.stream line prints both,
 #       unset for a pod that has none, so a pod that runs at the server's default shows there.
+#       Every Dispatch pod of the run runs with ENVOY_MACHINE_ID set to the run's id, one value for
+#       them all as production's hostname is, under which the outbox takes its NATS inbox; unset, it
+#       sends no fast batch. Before any load, each replay-mix reads every Dispatch pod's /healthz and
+#       counts its log's line "dispatch outbox: the stream takes no fast batch, so each lane sends one
+#       publish at a time" into <step>/outbox-healthz.json; under --outbox-lane-window N it stops the
+#       run, naming what it read, unless each pod answers 200 with ok true, outbox_inbox "confirmed"
+#       and outbox_one_at_a_time true at N 1 and false above it, and, above 1, its log holds no such
+#       line. A run without the flag stops on none of it and reports an older build's answer.
 #   cluster.sh up ... --chat-sample FILE | --chat-no-record WHY, --gateway-sample FILE | --gateway-no-record WHY,
 #                     --broker-sample FILE | --broker-no-record WHY [--merge-window-sample FILE | --merge-window-no-record WHY]
 #                     --identity-sample FILE | --identity-no-record WHY
@@ -1129,6 +1137,11 @@
 # --outbox-lane-window set N, and dispatch_pods [{pod, outbox_lane_window}], each Dispatch pod's
 # DISPATCH_OUTBOX_LANE_WINDOW as its spec gives it, null where it has none, which the report names
 # too (a failed read of the stream or of the pods leaves none, which the judge finds unmeasured);
+# outbox-healthz.json, each Dispatch pod's /healthz before any load (up --outbox-lane-window above),
+# and outbox-watch.jsonl, each pod's envoy_dispatch_outbox_oldest_unsent_seconds, sends
+# (envoy_dispatch_outbox_send_seconds_count) and lane runs by outcome
+# (envoy_dispatch_outbox_windows_total), read every 10 s from then to Dispatch's stop after the
+# window, which the report's outbox lines read;
 # ci-lane.json, the CI lane as the run read it (The CI lane, replay-mix above): copied (the latest
 # control as restored, {generation, op, serving}, null for a build with no ci_lane_serving),
 # switched and why, suspended and activated (the generations the run recorded), backfill
@@ -6539,7 +6552,7 @@ cmd_replay_mix() {
   use_run
   require_own_issuer
   ci_lane_builds_check replay-mix "$(state .dispatch_commit)"
-  trap 'replay_deleted_watch_cancel; pg_log_follow_cancel' EXIT
+  trap 'outbox_watch_cancel; replay_deleted_watch_cancel; pg_log_follow_cancel' EXIT
   exit_on_signal
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
 }
@@ -6967,7 +6980,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -7167,6 +7180,115 @@ replay_bus_stream() {
   fi
 }
 
+OUTBOX_HEALTHZ_FILE=outbox-healthz.json
+OUTBOX_WATCH_FILE=outbox-watch.jsonl
+OUTBOX_WATCH_SECONDS=10
+OUTBOX_NO_FAST_BATCH_LINE='dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time'
+OUTBOX_WATCH_PID=""
+
+# shellcheck disable=SC2016 # $1 and $2 are awk's fields
+OUTBOX_SERIES_AWK='
+  function number(v) { return v ~ /^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$/ }
+  $1 == "envoy_dispatch_outbox_oldest_unsent_seconds" && number($2) { unsent = $2 }
+  ($1 == "envoy_dispatch_outbox_send_seconds_count" || index($1, "envoy_dispatch_outbox_send_seconds_count{") == 1) && number($2) { sent += $2; sends = 1 }
+  index($1, "envoy_dispatch_outbox_windows_total{") == 1 && number($2) && match($1, /outcome="[a-z_]+"/) {
+    windows = windows (windows == "" ? "" : ",") "\"" substr($1, RSTART + 9, RLENGTH - 10) "\":" $2
+  }
+  END {
+    printf "{\"at\":%s,\"pod\":\"%s\",\"oldest_unsent_seconds\":%s,\"sent\":%s,\"windows\":{%s}}\n", at, pod,
+      (unsent == "" ? "null" : unsent), (sends ? sent : "null"), windows
+  }'
+
+replay_outbox_healthz() {
+  local name=$1 dir=$2 window pod out rc status body error warned records='[]' problems
+  window=$(state '.outbox_lane_window // empty')
+  while IFS= read -r pod; do
+    [ -n "$pod" ] || continue
+    rc=0 error=""
+    out=$(kube_read exec "$pod" -c envoy-dispatch -- curl -sS --max-time 5 -w '\n%{http_code}' http://127.0.0.1:8766/healthz 2>&1) || rc=$?
+    status=${out##*$'\n'} body=${out%$'\n'*}
+    if ((rc != 0)) || [[ ! $status =~ ^[0-9]{3}$ ]] || ! jq -e 'type == "object"' <<<"$body" >/dev/null 2>&1; then
+      error=${out:-kubectl exec exited $rc} status=0 body=null
+    fi
+    warned=false
+    [ "$(kube_read logs "$pod" -c envoy-dispatch --timestamps 2>/dev/null | grep -cF -- "$OUTBOX_NO_FAST_BATCH_LINE" || true)" = 0 ] || warned=true
+    records=$(jq -c --arg p "$pod" --argjson s "$status" --argjson b "$body" --arg e "$error" --argjson w "$warned" \
+      '. + [{pod: $p, status: $s, healthz: $b, error: (if $e == "" then null else $e end), no_fast_batch_line: $w}]' <<<"$records")
+  done < <(replay_dispatch_pods)
+  # shellcheck disable=SC2016 # $w, $line and $pods are jq's variables
+  jq -n --argjson pods "$records" --argjson w "${window:-null}" --arg line "$OUTBOX_NO_FAST_BATCH_LINE" '
+    {lane_window: $w, checked: ($w != null), pods: $pods,
+     problems: (if $w == null then null else [$pods[] | . as $p | [
+       (if .healthz == null then "no answer (\(.error))" else
+         (if .status != 200 or .healthz.ok != true then "answered \(.status) with ok \(.healthz.ok | tojson)" else empty end),
+         (if .healthz.outbox_inbox != "confirmed" then "outbox_inbox \(.healthz.outbox_inbox | tojson)" else empty end),
+         (if (.healthz | has("outbox_one_at_a_time") | not) then "no outbox_one_at_a_time (a build older than the field)"
+          elif .healthz.outbox_one_at_a_time != ($w == 1) then "outbox_one_at_a_time \(.healthz.outbox_one_at_a_time | tojson)" else empty end) end),
+       (if $w > 1 and .no_fast_batch_line then "its log holds \"\($line)\"" else empty end)
+     ] | select(length > 0) | "\($p.pod): \(join(", "))"] end)}' >"$dir/$OUTBOX_HEALTHZ_FILE" ||
+    die "replay-mix $name: writing $OUTBOX_HEALTHZ_FILE, each Dispatch pod's /healthz before any load, failed"
+  runner_put "$dir/$OUTBOX_HEALTHZ_FILE" "/work/steps/$name/$OUTBOX_HEALTHZ_FILE"
+  # shellcheck disable=SC2016 # $f is jq's variable
+  note "replay-mix $name: each Dispatch pod's /healthz before any load: $(jq -r 'def field($f): (.healthz // {}) | if has($f) then .[$f] | tojson else "absent" end;
+    [.pods[] | "\(.pod) \(.status) outbox_inbox \(field("outbox_inbox")) outbox_one_at_a_time \(field("outbox_one_at_a_time"))\(if .no_fast_batch_line then ", its log holds the no-fast-batch line" else "" end)"] | join("; ")' "$dir/$OUTBOX_HEALTHZ_FILE")"
+  if [ -z "$window" ]; then
+    note "replay-mix $name: the run set no --outbox-lane-window, so the outbox's pre-window check stops nothing and $OUTBOX_HEALTHZ_FILE reports what it read"
+    return 0
+  fi
+  local want=false rule=""
+  ((window != 1)) || want=true
+  ((window == 1)) || rule=", and its log hold no \"$OUTBOX_NO_FAST_BATCH_LINE\""
+  problems=$(jq -r '.problems | join("; ")' "$dir/$OUTBOX_HEALTHZ_FILE")
+  [ -z "$problems" ] ||
+    die "replay-mix $name: the outbox's pre-window check stopped the run before any load: at DISPATCH_OUTBOX_LANE_WINDOW $window each Dispatch pod's /healthz must answer 200 with ok true, outbox_inbox \"confirmed\" and outbox_one_at_a_time $want$rule, and it read $problems ($OUTBOX_HEALTHZ_FILE)"
+  note "replay-mix $name: the outbox's pre-window check at DISPATCH_OUTBOX_LANE_WINDOW $window passed on every Dispatch pod"
+}
+
+outbox_watch_round() {
+  local dir=$1 at pod out
+  at=$(now)
+  while IFS= read -r pod; do
+    [ -n "$pod" ] || continue
+    if out=$(kube_read exec "$pod" -c envoy-dispatch -- curl -fsS --max-time 5 http://127.0.0.1:8766/metrics 2>&1); then
+      awk -v at="$at" -v pod="$pod" "$OUTBOX_SERIES_AWK" <<<"$out"
+    else
+      jq -cn --argjson at "$at" --arg pod "$pod" --arg e "$out" '{at: $at, pod: $pod, error: ($e | .[-300:])}'
+    fi
+  done < <(replay_dispatch_pods 2>/dev/null) >>"$dir/$OUTBOX_WATCH_FILE"
+}
+
+outbox_watch() {
+  local dir=$1
+  trap 'exit 143' TERM
+  while :; do
+    outbox_watch_round "$dir"
+    sleep "$OUTBOX_WATCH_SECONDS" &
+    wait "$!"
+  done
+}
+
+outbox_watch_start() {
+  local name=$1 dir=$2
+  : >"$dir/$OUTBOX_WATCH_FILE"
+  note "replay-mix $name: reading each Dispatch pod's outbox series (oldest unsent, sends, lane runs) every $OUTBOX_WATCH_SECONDS s into $OUTBOX_WATCH_FILE, from before any load to the window's end"
+  outbox_watch "$dir" &
+  OUTBOX_WATCH_PID=$!
+}
+
+outbox_watch_cancel() {
+  [ -n "${OUTBOX_WATCH_PID:-}" ] || return 0
+  kill -TERM "$OUTBOX_WATCH_PID" 2>/dev/null || true
+  wait "$OUTBOX_WATCH_PID" 2>/dev/null || true
+  OUTBOX_WATCH_PID=""
+}
+
+outbox_watch_stop() {
+  local name=$1 dir=$2
+  outbox_watch_cancel
+  outbox_watch_round "$dir"
+  runner_put "$dir/$OUTBOX_WATCH_FILE" "/work/steps/$name/$OUTBOX_WATCH_FILE"
+}
+
 attribution_passes_read() {
   local name=$1 script
   note "replay-mix $name: reading the window's attribution passes from the copy (loadgen attribution-passes)"
@@ -7270,6 +7392,8 @@ replay_mix_run() {
 
   stub_embed_start "$name"
   [ -z "${OPT[fleet]:-}" ] || replay_mix_fleet_up "$name"
+  replay_outbox_healthz "$name" "$dir"
+  outbox_watch_start "$name" "$dir"
   file_store_rewrite "$name"
   stub_legion_start "$name" "$rate"
   [ -z "$(state '.github_fake // empty | .latency')" ] || replay_pr_subscribers_start "$name"
@@ -7295,7 +7419,7 @@ replay_mix_run() {
     /work/loadgen pg-statements -step "/work/steps/$name" -meta "/work/steps/$name/meta.json" -pg-file "$pg_secrets/pg-url"
 
   endpoints "replay-mix-$name"
-  local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane
+  local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane,outbox
   [ -z "$probe" ] || probe_args=(-probe "$probe")
   if [ -n "$(state '.github_fake // empty | .latency')" ]; then
     probe_args+=(-github-fake "http://github-fake.$NS.svc:9022")
@@ -7366,6 +7490,7 @@ replay_mix_run() {
   replay_images_json "$name"
 
   replay_logs_follow "$name" "$dir"
+  outbox_watch_stop "$name" "$dir"
   note "replay-mix $name: stopping each Dispatch process so it writes its final metrics lines"
   local stopd
   for stopd in "${REPLAY_DISPATCH_DEPLOYMENTS[@]}"; do
@@ -7985,6 +8110,7 @@ tenfold_seed() {
 tenfold_exit() {
   local rc=$?
   trap - EXIT
+  outbox_watch_cancel
   replay_deleted_watch_cancel
   pg_log_follow_cancel
   checker_tmp_remove

@@ -42,6 +42,7 @@ CLUSTER_TEST_PARTS = [
     "hub-store",
     "hub-claims",
     "bus-allow-batched",
+    "outbox-prewindow",
     "typing",
     "open-docs",
     "open-docs-beside",
