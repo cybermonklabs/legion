@@ -558,8 +558,10 @@ function marker(index: number): string {
   return `Row ${index}.`;
 }
 
+const DRAWN_LINK = "a.dispatch-reference, a .dispatch-reference[data-dispatch-href]";
+
 function drawnTitlesByRow(page: Page): Promise<Record<string, string[]>> {
-  return documentEditor(page).evaluate((root) => {
+  return documentEditor(page).evaluate((root, drawnLink) => {
     const drawn: Record<string, string[]> = {};
     let current: string[] | undefined;
     for (const block of Array.from(root.children)) {
@@ -572,12 +574,14 @@ function drawnTitlesByRow(page: Page): Promise<Record<string, string[]>> {
       if (current === undefined) {
         continue;
       }
-      for (const title of Array.from(block.querySelectorAll("a.dispatch-reference"))) {
-        current.push(title.getAttribute("data-dispatch-href") ?? "");
+      for (const title of Array.from(block.querySelectorAll(drawnLink))) {
+        current.push(
+          title.getAttribute("data-dispatch-ref") ?? title.getAttribute("data-dispatch-href") ?? ""
+        );
       }
     }
     return drawn;
-  });
+  }, DRAWN_LINK);
 }
 
 // SLOW(>=2s): the reference world, a document of every row of the shared table, and every
@@ -625,14 +629,15 @@ test("the live editor draws each reference the shared table links whose target e
       for (const link of links) read.add(link);
       await expectMadeTitles(
         documentEditor(page),
-        (link) => `a.dispatch-reference[data-dispatch-href="${link}"]`,
+        (link) =>
+          `.dispatch-reference[data-dispatch-ref="${link}"], .dispatch-reference[data-dispatch-href="${link}"]`,
         titles,
         { ...item, links }
       );
     }
-    await expect(
-      documentEditor(page).locator("a.dispatch-reference").filter({ visible: false })
-    ).toHaveCount(0);
+    await expect(documentEditor(page).locator(DRAWN_LINK).filter({ visible: false })).toHaveCount(
+      0
+    );
 
     await documentEditor(page)
       .locator(`a.dispatch-reference[data-dispatch-href="dispatch://${world.other.key}"]`)
