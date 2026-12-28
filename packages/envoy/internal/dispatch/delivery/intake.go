@@ -4,7 +4,7 @@
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
 // redelivery does not duplicate a write. If retries cannot store a merge or deploy run, intake
 // keeps the accepted envelope for reconcile to retry by its pull request or run ID. The head
-// pass itself reads only the rows a write left unread (ListStalePullRequestHeads). A head row
+// pass itself reads the rows a write left unread (ListStalePullRequestHeads). A head row
 // write that did not land is handed back to NATS for a bounded number of redeliveries
 // (ErrHeadNotStored, headWriteMaxDeliveries), and so is the record of a merge group event of a
 // repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
@@ -16,9 +16,10 @@
 // expires. A failed GitHub authority transaction retries without a cap
 // (errGitHubAuthorityNotApplied). Intake.deliver explains why it keeps an in-flight slot and logs
 // at ERROR past the head-write cap. The intake also hands a push of a branch to the architecture
-// importer (PushImports), so a component source's branch is imported when it moves, and the
-// importer's five-minute pass then leaves the source unread for an hour, so a hand-off that
-// fails is handed back as well, under the head write's bound (errPushNotHandedOver).
+// importer (PushImports), which marks each component source on the branch for the importer's next
+// pass before it answers; that pass otherwise leaves a source unread for an hour, and one whose
+// notes its last sync refused unread until a push marks it, so a hand-off that fails is handed back
+// as well, under the head write's bound (errPushNotHandedOver).
 //
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
@@ -58,26 +59,6 @@ var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 // GitHub intake's handler (Intake.deliver) and the job intake's reads (JobIntake.Run).
 const IntakeCaller = "webhook_intake"
 
-// Intake handles the GitHub App's PR, workflow-run and branch-push envelopes. intakeKey decides
-// before decoding which subjects it wants: notifications.github.<owner>.<repo>.pr.<n>,
-// .pr.<n>.checks, .workflow.<file>.<action>, .push.branch.<branch> and a GitHub authority event's
-// subject (contracts.IsGitHubAuthorityKind) of every repository; .pr.<n>.review and
-// .stream.<n>.merge_conflict of a repository in the merge window alone; and .merge_group of one in
-// the window or in DISPATCH_MERGE_GROUP_CANCELS. Other subjects, including jobs and tag pushes,
-// are acknowledged without decode. The intake drops a renamed repository's duplicate envelope
-// if its subject and payload name different repositories.
-//
-// A PR runs under its subject's repository and number; a branch push runs under its subject's
-// repository; a workflow run uses its payload's repo and run_id. A key runs in delivery order
-// so an older GitHub read cannot overwrite a newer one. Other keys run concurrently within
-// intakeMaxAckPending. Branch pushes hand matching enabled sources to architecture.Importer.Pushed
-// without changing last_event_at or writing issue.deployed. A failed hand-off
-// (errPushNotHandedOver) is handed back for redelivery, logged at WARN, until the deliveries
-// allowed are spent (headWriteMaxDeliveries); then it is logged at ERROR and acknowledged, and
-// architecture.Run's pass reads the source once its latest successful sync is older than
-// architecture's syncCover.
-//
-// StartIntakes wires the consumer, GitHub App, database, event broker and optional importer.
 type Intake struct {
 	pool              *store.Pool
 	github            *githubapp.Client
@@ -149,9 +130,11 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 //
 // Pushed runs on the push's key's goroutine (intakeKey) under the message's deadline, and the
 // message holds one of the intake's in-flight slots (intakeMaxAckPending) until it returns, so it
-// returns without waiting for the import it starts. ctx holds no connection of the pool (deliver),
-// so Pushed may read through the pool. A failure it answers is errPushNotHandedOver's, and deliver
-// hands the message back for redelivery, as it does one whose head row was not stored.
+// returns without waiting for the import it starts. It marks each source of the push for the
+// importer's next pass before it returns, so a push the intake acknowledges is imported even when
+// the process stops before the import. ctx holds no connection of the pool (deliver), so Pushed
+// may write through the pool. A failure it answers is errPushNotHandedOver's, and deliver hands
+// the message back for redelivery, as it does one whose head row was not stored.
 type PushImports interface {
 	Pushed(ctx context.Context, repo, branch string) error
 }
@@ -515,7 +498,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	case errors.Is(err, errPushNotHandedOver):
 		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: a push of a branch could not be handed to the architecture importer in the deliveries allowed; acknowledging the envelope, whose sources the importer's pass reads once an hour has passed since their last successful sync",
+			"dispatch delivery: a push of a branch could not be handed to the architecture importer in the deliveries allowed; acknowledging the envelope, whose sources no push marked: the importer's pass reads each once an hour has passed since its last successful sync, and one whose last sync refused its notes at its next push or a person's sync",
 			"dispatch delivery: a push of a branch was not handed to the architecture importer; handing the envelope back")
 		return
 	case errors.Is(err, errMergedHeadCINotKept):
