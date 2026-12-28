@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The first words of a comment that Dispatch writes about a status change follow the reader's
+  projects in every read that names the comment or one of its blocks. A reader who sees every
+  project gets the same names as before.
+time: 2026-12-28T22:15:00.000000000Z
+custom:
+    Issue: status-comment-names
