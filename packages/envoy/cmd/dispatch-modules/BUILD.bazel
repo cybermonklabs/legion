@@ -45,6 +45,7 @@ go_test(
         "patterns_test.go",
         "policy_test.go",
         "prove_golangci_test.go",
+        "prove_plan_test.go",
         "write_test.go",
     ],
     data = glob(["testdata/**"]),

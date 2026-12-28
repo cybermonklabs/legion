@@ -227,7 +227,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the direct handover's input frame: %v", err)
 		}
-		if err := handOverDirectFrame(rig.ctx, cfg, previous, successor, frame, 41); err != nil {
+		if err := handOverDirectFrame(rig.ctx, cfg, previous, successor, frame, bus.StoredMessage{Sequence: 41, Keep: bus.Keep{Origin: contracts.LegacyAgentSubject(previous)}}); err != nil {
 			t.Fatalf("the direct handover copy was not acknowledged: %v", err)
 		}
 		notificationsTTLEvent(t, client, "direct handover copy", contracts.LegacyAgentSubject(successor), direct.EventID)
