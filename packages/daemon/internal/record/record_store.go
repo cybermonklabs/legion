@@ -386,6 +386,7 @@ type Store interface {
 	LatestRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (Run, bool, error)
 
 	EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
+	ProjectionEntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]ProjectedRun, error)
 
 	EntryRaisedAt(ctx context.Context, tx pgx.Tx, run Run) (time.Time, error)
 

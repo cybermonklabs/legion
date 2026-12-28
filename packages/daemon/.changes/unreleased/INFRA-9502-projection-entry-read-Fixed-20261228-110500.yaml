@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A read of the daemon's state (`GET /legion/v1/state`, `legion state`) no longer reads the stored
+  task text of the runs of every issue. Where a handoff starts a run, that text holds the whole
+  handoff report, and the state serves none of it. The state now reads only the place, role, claim
+  and entry of each run, so Postgres sends far fewer bytes for each answer. The answer does not
+  change.
+time: 2026-12-28T11:05:00Z
+custom:
+    Issue: INFRA-9502
