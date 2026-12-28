@@ -40,9 +40,6 @@ func catalogReader(bucket *memBucket, github GitHub, now func() time.Time, catal
 		NewResolver: func() RepositoryResolver { return NewRepositoryResolver(catalog) }}
 }
 
-// lastingGitHub answers every number, or with null set (or for its first nullReads reads), a null
-// alias for each number, with an error entry of errorType on its path when errorType is set, read
-// by ParseAnswer.
 type lastingGitHub struct {
 	reads      int
 	freshReads int
@@ -181,13 +178,13 @@ func TestReviewInstallationEventListsWithOneFreshTokenForAFailingListing(t *test
 	reader := catalogReader(bucket, &namespaceGitHub{}, listener.Now, catalog)
 	passesFor(t, listener, reader, &now, time.Hour)
 	catalog.listingErr = errors.New("GitHub answered 502")
-	before := len(catalog.installationsRead)
+	before, freshBefore := len(catalog.installationsRead), catalog.freshListings
 	if err := listener.Observe(ctx, "installation", installationBody("created", "acme")); err != nil {
 		t.Fatal(err)
 	}
 	passesFor(t, listener, reader, &now, 5*time.Minute)
-	if retries := len(catalog.installationsRead) - before; retries < 3 || catalog.freshListings != 1 {
-		t.Fatalf("after the installation event, %d listings that GitHub answered 502 asked for %d fresh tokens, want several listings and 1 fresh token", retries, catalog.freshListings)
+	if retries, fresh := len(catalog.installationsRead)-before, catalog.freshListings-freshBefore; retries < 3 || fresh != 1 {
+		t.Fatalf("after the installation event, %d listings that GitHub answered 502 asked for %d fresh tokens, want several listings and 1 fresh token", retries, fresh)
 	}
 }
 
@@ -205,20 +202,21 @@ func TestReviewInstallationEventKeepsItsFreshReadWhenTheListingNeverMints(t *tes
 	reader := catalogReader(bucket, &namespaceGitHub{}, listener.Now, catalog)
 	passesFor(t, listener, reader, &now, time.Hour)
 	catalog.err = errors.New("GitHub answered the installations listing 502")
+	freshBefore := catalog.freshListings
 	if err := listener.Observe(ctx, "installation", installationBody("created", "acme")); err != nil {
 		t.Fatal(err)
 	}
 	passesFor(t, listener, reader, &now, 5*time.Minute)
-	if catalog.freshListings != 0 {
-		t.Fatalf("a listing that never reached the mint asked for %d fresh tokens, want 0", catalog.freshListings)
+	if fresh := catalog.freshListings - freshBefore; fresh != 0 {
+		t.Fatalf("a listing that never reached the mint asked for %d fresh tokens, want 0", fresh)
 	}
 	if record, _ := readRecord(t, bucket, subject); record.AwaitsEvent != "" {
 		t.Fatalf("a topic whose listings answered 502 awaits %q, want it on the retry ladder", record.AwaitsEvent)
 	}
 	catalog.err, catalog.repositories = nil, []string{"acme/tool"}
 	passesFor(t, listener, reader, &now, LadderWait+PassInterval)
-	if catalog.freshListings != 1 {
-		t.Fatalf("the listing after the failures asked for %d fresh tokens, want 1", catalog.freshListings)
+	if fresh := catalog.freshListings - freshBefore; fresh != 1 {
+		t.Fatalf("the listing after the failures asked for %d fresh tokens, want 1", fresh)
 	}
 	if record, _ := readRecord(t, bucket, subject); !record.Resolved {
 		t.Fatal("the topic was not resolved after its listings recovered")

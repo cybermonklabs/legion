@@ -11,9 +11,6 @@ import (
 	"time"
 )
 
-// acmeInstallation is the App's installation on acme as its tokens see it, as both the catalog and
-// GitHub: a token sees the repositories added to the installation before its mint, a call asked
-// for a fresh token mints one, and any other call reads with the token the last mint made.
 type acmeInstallation struct {
 	installed     []string
 	visible       []string
@@ -117,6 +114,7 @@ func TestInstallationEventDuringAFreshListingListsFreshAgain(t *testing.T) {
 	if acme.listings != 1 {
 		t.Fatalf("UNKNOWN: a topic no installation covers was listed %d times in an hour, want 1 before the event", acme.listings)
 	}
+	freshBefore := acme.freshListings
 	if err := listener.Observe(ctx, "installation", installationBody("unsuspend", "acme")); err != nil {
 		t.Fatal(err)
 	}
@@ -132,9 +130,9 @@ func TestInstallationEventDuringAFreshListingListsFreshAgain(t *testing.T) {
 	}
 	record, _ := readRecord(t, bucket, subject)
 	install, token := tokenSequences(t, bucket, subject)
-	if acme.freshListings != 2 || !record.Resolved || install != 2 || token != 2 {
+	if fresh := acme.freshListings - freshBefore; fresh != 2 || !record.Resolved || install != 2 || token != 2 {
 		t.Fatalf("within 3 passes of the unsuspend: fresh listings %d, resolved %t, install_seq %d, token_seq %d; want 2, true, 2, 2",
-			acme.freshListings, record.Resolved, install, token)
+			fresh, record.Resolved, install, token)
 	}
 }
 

@@ -17,6 +17,15 @@ const PassInterval = 5 * time.Second
 
 type RepositoryResolver func(context.Context, PullRequest) ([]PullRequest, error)
 
+// Reader is Dispatch's merge-state reader: each Pass claims the due records and reads them from
+// GitHub. A call reads with an installation token minted after the record's last installation event
+// while no call for the record has held one (Record.TokenSeq below Record.InstallSeq), and also
+// while this process has not minted that installation's token since it first saw the event, since
+// each Dispatch process holds its own token. A topic is such an event the first time a process sees
+// it: its resolution decides that no installation holds the repository, and a repository added
+// before the subscription woke no record. The claims whose event a pass saw when it listed the
+// records share the first token a call of the pass minted for the installation; a claim whose event
+// came later mints its own.
 type Reader struct {
 	Bucket      func() (Bucket, error)
 	GitHub      GitHub
@@ -60,12 +69,6 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 	return next
 }
 
-// processTokens is what this process knows of its own installation tokens, which no other Dispatch
-// process shares: the pass at which it first saw each record's InstallSeq, and the last pass in
-// which a call of it minted an owner's token, or dropped it, after an installation event. A
-// record's TokenSeq says that a call of some process held a token minted after the event, but a
-// call reads with its own process's token, so this process also mints once after it first sees
-// the event.
 type processTokens struct {
 	mu     sync.Mutex
 	pass   uint64
@@ -75,9 +78,6 @@ type processTokens struct {
 
 type seenInstall struct{ seq, pass uint64 }
 
-// passScope is what one pass knows about installation tokens: the InstallSeq of each record when
-// the pass read the records. A claim whose event the pass saw shares the token a call of the pass
-// minted after that event; a claim whose event came later mints its own.
 type passScope struct {
 	tokens *processTokens
 	pass   uint64
@@ -88,6 +88,7 @@ type claimed struct {
 	key   string
 	claim Claim
 	need  bool
+	topic bool
 }
 
 func (t *processTokens) begin(recs []Record) *passScope {
@@ -116,16 +117,10 @@ func ownerKey(owner string) string {
 	return strings.ToLower(contracts.SanitizeSubjectSegment(owner))
 }
 
-// needs reports whether a call for a record must read with a token minted after its installation
-// event: no call of any process held one (need), or this process has minted none since it first
-// saw the event. The caller holds t.mu.
-func (s *passScope) needs(key, owner string, installSeq uint64, need bool) bool {
-	return need || installSeq > 0 && s.tokens.minted[ownerKey(owner)] < s.tokens.seen[key].pass
+func (s *passScope) needs(c claimed, owner string) bool {
+	return c.need || (c.topic || c.claim.InstallSeq > 0) && s.tokens.minted[ownerKey(owner)] < s.tokens.seen[c.key].pass
 }
 
-// call returns the context a GitHub call for claims on owner's installation runs under, and a
-// function that, called once the call returns, reports whether the call held a token minted after
-// each claim's installation event.
 func (s *passScope) call(ctx context.Context, owner string, claims ...claimed) (context.Context, func() bool) {
 	key := ownerKey(owner)
 	t := s.tokens
@@ -134,7 +129,7 @@ func (s *passScope) call(ctx context.Context, owner string, claims ...claimed) (
 	force, uncached := false, false
 	for _, c := range claims {
 		switch {
-		case !s.needs(c.key, owner, c.claim.InstallSeq, c.need):
+		case !s.needs(c, owner):
 		case c.claim.InstallSeq > s.seen[c.key]:
 			force, uncached = true, true
 		case !mintedInPass:
@@ -161,8 +156,6 @@ func (s *passScope) call(ctx context.Context, owner string, claims ...claimed) (
 	}
 }
 
-// served records that a record written at installSeq by the resolution of topic, under that
-// topic's claim, is served by the token the resolution's call held, as the topic is.
 func (s *passScope) served(record, topic string, installSeq uint64) {
 	t := s.tokens
 	t.mu.Lock()
@@ -182,7 +175,7 @@ func (s *passScope) freshFirst(recs []Record) []Record {
 	for _, rec := range recs {
 		if rec.TopicOnly && validNumber(rec.Number) {
 			topics = append(topics, rec)
-			needs = append(needs, s.needs(Key(rec.PullRequest), rec.Owner, rec.InstallSeq, rec.needsFreshToken()))
+			needs = append(needs, s.needs(claimed{key: Key(rec.PullRequest), claim: Claim{InstallSeq: rec.InstallSeq}, need: rec.needsFreshToken(), topic: true}, rec.Owner))
 		}
 	}
 	var first, rest []Record
@@ -209,7 +202,7 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 	rec = current
 	claim := *rec.Claim
 	need := rec.needsFreshToken()
-	call, done := scope.call(ctx, rec.Owner, claimed{key: Key(rec.PullRequest), claim: claim, need: need})
+	call, done := scope.call(ctx, rec.Owner, claimed{key: Key(rec.PullRequest), claim: claim, need: need, topic: true})
 	canonicals, err := resolve(call, rec.PullRequest)
 	held := done()
 	if err == nil && len(canonicals) == 0 {
@@ -226,8 +219,6 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 					}
 					current.InterestUntil = max(current.InterestUntil, rec.InterestUntil)
 					current.InstallationRetries = max(current.InstallationRetries, rec.InstallationRetries)
-					// The repositories the listing found may be the ones the topic's event added, so a
-					// read of them needs a token minted after that event, as the topic's call did.
 					current.InstallSeq = max(current.InstallSeq, claim.InstallSeq)
 					if held || !need {
 						current.heldFreshToken(claim)
@@ -356,7 +347,6 @@ func take(b Bucket, p PullRequest, now time.Time) (Claim, bool, bool, error) {
 	return *current.Claim, current.needsFreshToken(), true, err
 }
 
-// takeRecord claims p's record if it is due and returns the record as claimed.
 func takeRecord(b Bucket, p PullRequest, now time.Time) (Record, bool, error) {
 	return update(b, p, false, func(r *Record) error {
 		if !r.Due(now) {
