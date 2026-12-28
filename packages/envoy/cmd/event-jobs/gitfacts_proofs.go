@@ -335,7 +335,7 @@ func (j *gitFactsJob) proofSource(ctx context.Context, read *repoRead, commit st
 			return &source.count, source.declarations, nil
 		}
 	} else {
-		source := readLean(text, nil)
+		source := readLeanDeclarations(text, nil)
 		if source.rewrites {
 			unknown = "its own text can rewrite a placeholder"
 		}
@@ -346,8 +346,9 @@ func (j *gitFactsJob) proofSource(ctx context.Context, read *repoRead, commit st
 			}
 			scope := modules.scopeOf(source.imports)
 			if len(scope.interpolators) > 0 {
-				source = readLean(text, scope.interpolators)
+				source = readLeanDeclarations(text, scope.interpolators)
 			}
+			source.resolveParserTypes(scope.parserTypes)
 			if scope.unknown != "" {
 				source.certain, unknown = false, scope.unknown
 			}

@@ -19,21 +19,24 @@ type leanModule struct {
 	raw           bool
 	rewrites      bool
 	interpolators []string
+	parserTypes   leanParserTypes
 }
 
 type leanScope struct {
 	unknown       string
 	interpolators map[string]bool
+	parserTypes   map[string]bool
 }
 
 type leanModules struct {
-	unknown   string
-	files     map[string]string
-	libraries []lakeLibrary
-	toolchain map[string]bool
-	audited   map[string]leanScope
-	sources   map[string]*leanModule
-	read      func(names, blobs []string) ([][]byte, error)
+	unknown       string
+	files         map[string]string
+	libraries     []lakeLibrary
+	toolchain     map[string]bool
+	audited       map[string]leanScope
+	auditPackages bool
+	sources       map[string]*leanModule
+	read          func(names, blobs []string) ([][]byte, error)
 
 	scopes map[string]*leanScope
 }
@@ -52,6 +55,7 @@ func (s *leanScope) add(other *leanScope) {
 	if s.unknown == "" {
 		s.unknown = other.unknown
 	}
+	s.parserTypes = mergeLeanParserBindings(s.parserTypes, other.parserTypes)
 	if len(s.interpolators) == 0 {
 		s.interpolators = other.interpolators
 		return
@@ -85,9 +89,10 @@ func (m *leanModules) scope(module string) *leanScope {
 	case source == nil:
 		scope.unknown = "module " + module + " is not in the tree, or git cannot read it"
 	default:
+		imports := m.scopeOf(source.imports)
 		if source.rewrites {
 			scope.unknown = "module " + module + " can rewrite the placeholder"
-		} else if source.raw {
+		} else if source.raw || source.parserTypes.mayBeRaw(imports.parserTypes, !m.auditPackages) {
 			scope.unknown = "module " + module + " may declare a grammar that reads raw text"
 		}
 		if len(source.interpolators) > 0 {
@@ -96,9 +101,8 @@ func (m *leanModules) scope(module string) *leanScope {
 				scope.interpolators[word] = true
 			}
 		}
-		for _, imported := range source.imports {
-			scope.add(m.scope(imported))
-		}
+		scope.add(&imports)
+		scope.parserTypes = mergeLeanParserBindings(scope.parserTypes, source.parserTypes.exportedBindings())
 	}
 	m.scopes[module] = scope
 	return scope
@@ -164,6 +168,7 @@ func (m *leanModules) load() error {
 			source := scanLean(text, nil, nil)
 			m.sources[blobs[from+i]] = &leanModule{
 				imports: source.imports, raw: source.raw, rewrites: source.rewrites, interpolators: source.interpolators,
+				parserTypes: source.parserTypes,
 			}
 		}
 	}

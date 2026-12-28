@@ -23,10 +23,11 @@ type leanGrammar struct {
 	modifies    bool
 	parsers     leanParserScope
 	startsType  bool
-	maybeParser bool
+	parserType  string
 }
 
 func (g *leanGrammar) read(token leanToken) {
+	g.parserType = ""
 	if g.last.kind == leanAttributeRegistration {
 		if !token.beginsLine && token.isName() && !bytes.Contains(token.text, []byte("«")) {
 			g.rewrites = g.rewrites || g.rewritesPlaceholder(token)
@@ -35,10 +36,6 @@ func (g *leanGrammar) read(token leanToken) {
 			return
 		}
 		g.raw = true
-	}
-	if g.maybeParser {
-		takesArgument := !token.opensLine && (token.isName() || strings.Contains("(_⟨", string(token.text)) && token.kind == leanOther)
-		g.maybeParser, g.raw = false, g.raw || !takesArgument
 	}
 	if g.command != "" && (token.opensLine || token.kind == leanEnd || token.kind == leanGrammarCommand && token.beginsLine) {
 		g.declare(g.command == "syntax")
@@ -61,8 +58,8 @@ func (g *leanGrammar) read(token leanToken) {
 		g.declare(true)
 	case g.command != "":
 		g.declaration = append(g.declaration, token)
-	case string(leanLastPart(token.text)) == "Parser":
-		g.maybeParser = g.startsType
+	case g.startsType && token.kind == leanName && string(leanLastPart(token.text)) == "Parser":
+		g.parserType = string(leanPlainName(token.text))
 	}
 	g.startsType = leanTypeStarts[string(token.text)] || g.startsType && string(token.text) == "("
 	g.rewrites = g.rewrites || g.rewritesPlaceholder(token)

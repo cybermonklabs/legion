@@ -79,9 +79,16 @@ type leanSource struct {
 	rewrites      bool
 	interpolators []string
 	declarations  []sourceDeclaration
+	parserTypes   leanParserTypes
 }
 
 func readLean(text []byte, interpolators map[string]bool) leanSource {
+	source := readLeanDeclarations(text, interpolators)
+	source.resolveParserTypes(nil)
+	return source
+}
+
+func readLeanDeclarations(text []byte, interpolators map[string]bool) leanSource {
 	var declarations leanDeclarations
 	source := scanLean(text, interpolators, &declarations)
 	source.declarations = declarations.list
@@ -89,10 +96,24 @@ func readLean(text []byte, interpolators map[string]bool) leanSource {
 	return source
 }
 
+func (s *leanSource) resolveParserTypes(imported map[string]bool) {
+	s.raw = s.raw || s.parserTypes.mayBeRaw(imported, true)
+	s.certain = s.certain && !s.raw
+}
+
 func scanLean(text []byte, interpolators map[string]bool, declarations *leanDeclarations) leanSource {
 	lexer := leanLexer{rest: text, interpolators: interpolators, opensLine: true}
 	imports, plain, known := lexer.header()
 	source := leanSource{imports: imports, certain: plain && known, raw: !known}
+	var catalog leanDeclarations
+	reader := declarations
+	if bytes.Contains(text, []byte("Parser")) {
+		if reader == nil {
+			reader = &catalog
+			reader.catalogOnly = true
+		}
+		reader.parserTypes = &source.parserTypes
+	}
 	var grammar leanGrammar
 	var arguments []leanKind
 	awaiting, formLine, prefixed, unclear := false, 0, false, false
@@ -105,8 +126,13 @@ func scanLean(text []byte, interpolators map[string]bool, declarations *leanDecl
 			continue
 		}
 		grammar.read(token)
-		if declarations != nil && !inInterpolation {
-			declarations.read(token, lexer.rest)
+		if reader != nil && !inInterpolation {
+			if reader.parserTypes != nil {
+				reader.observeParserType(token, lexer.rest, &grammar)
+			}
+			reader.read(token, lexer.rest)
+		} else if grammar.parserType != "" {
+			source.raw = true
 		}
 		switch {
 		case !awaiting:
@@ -119,6 +145,9 @@ func scanLean(text []byte, interpolators map[string]bool, declarations *leanDecl
 		switch token.kind {
 		case leanEnd:
 			source.raw, source.rewrites, source.interpolators = source.raw || grammar.raw, grammar.rewrites, grammar.interpolators
+			if reader != nil && reader.parserTypes != nil {
+				source.parserTypes.incomplete = reader.uncertain || !plain || !known
+			}
 			source.certain = source.certain && !source.raw && !source.rewrites && len(source.interpolators) == 0
 			return source
 		case leanUncertain, leanRaw:
@@ -172,6 +201,13 @@ type leanDeclarations struct {
 	prefix         bool
 	nonDeclaration bool
 	uncertain      bool
+	catalogOnly    bool
+	current        sourceDeclaration
+	parserTypes    *leanParserTypes
+	parserMentions map[string]bool
+	parserOpened   bool
+	parserExported bool
+	parserHidden   bool
 }
 
 func (d *leanDeclarations) read(t leanToken, rest []byte) {
@@ -239,14 +275,20 @@ func (d *leanDeclarations) read(t leanToken, rest []byte) {
 	case modifier:
 		d.active, d.prefix, d.nonDeclaration = nil, true, false
 	case declaration:
-		d.list = append(d.list, sourceDeclaration{Kind: word})
-		d.active = &d.list[len(d.list)-1]
+		if d.catalogOnly {
+			d.current = sourceDeclaration{Kind: word}
+			d.active = &d.current
+		} else {
+			d.list = append(d.list, sourceDeclaration{Kind: word})
+			d.active = &d.list[len(d.list)-1]
+		}
 		d.nonDeclaration = false
 		if word != "example" {
 			d.pending = word
 		}
 	case scope:
 		d.active, d.nonDeclaration = nil, false
+		d.parserHidden = false
 		if word == "with_weak_namespace" {
 			d.uncertain = true
 		} else if word == "mutual" {
@@ -256,6 +298,7 @@ func (d *leanDeclarations) read(t leanToken, rest []byte) {
 		}
 	case command:
 		d.active, d.nonDeclaration = nil, true
+		d.parserHidden = false
 	}
 }
 
@@ -301,11 +344,19 @@ func (d *leanDeclarations) readName(t leanToken, word string) bool {
 			d.pending = "instance binder"
 		}
 		if name != "" {
-			full := leanQualifiedName(d.namespace, name)
-			d.active.Name = &full
+			parserName := d.parserTypes != nil && (name == "Parser" || strings.HasSuffix(name, ".Parser"))
+			if !d.catalogOnly || strings.Contains(name, ".") || parserName {
+				full := leanQualifiedName(d.namespace, name)
+				if parserName {
+					isType := pending == "inductive" || pending == "structure" || pending == "class"
+					d.parserTypes.bind(full, isType && !d.parserHidden)
+				}
+				d.active.Name = &full
+			}
 		} else if pending != "instance" {
 			d.uncertain = true
 		}
+		d.parserHidden = false
 	}
 	return name != ""
 }
