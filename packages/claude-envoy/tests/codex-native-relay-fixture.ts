@@ -683,7 +683,9 @@ async function checkManagedLifecycle(
     return envoy
   }
 
+  let repliesFrom = 0
   function sendOrdinary(seq = 1, reply = "_INBOX.managed-ordinary"): void {
+    repliesFrom = hub.published.length
     const words = acceptCrash ? "The relay preview has different words from the accepted body." : queuedOrdinary
     const subject = legacyAgentSubject(threadId)
     const actor = { kind: "user", id: "fixture-person" }
@@ -1802,11 +1804,14 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
     )
     if (beforeAdd || lostReply || failedAdd || acceptCrash) {
       if (lostReply || failedAdd || acceptCrash) {
-        await until("the replayed managed relay to settle after exact consumption", () =>
-          hub.published.some(({ subject, payload }) =>
-            subject === "_INBOX.managed-ordinary" && payload === "done",
-          ),
-        )
+        await until("the replayed managed relay to settle after exact consumption", () => {
+          const replies = hub.published.slice(repliesFrom)
+            .filter(({ subject }) => subject === "_INBOX.managed-ordinary").map(({ payload }) => payload)
+          if (replies.includes("nak")) {
+            throw new Error(`Envoy refused the replayed relay, which the stand-in hub sends once (${replies.join(", ")}): ${envoy.stderr()}`)
+          }
+          return replies.includes("done")
+        })
       }
       if (capacity) {
         sendOrdinary(2, "_INBOX.managed-duplicate")
