@@ -4300,7 +4300,7 @@ const REGISTRY_OPENS = [
 ];
 
 const ticked = (name: string) =>
-  (screen.getByRole("checkbox", { name }) as HTMLInputElement).checked;
+  screen.getByRole("checkbox", { name }).getAttribute("aria-checked") === "true";
 
 test("a table given the columns it opens with shows those alone, with the row's checkbox, and offers every other one unticked", async () => {
   const user = userEvent.setup();

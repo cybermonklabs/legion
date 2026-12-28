@@ -420,12 +420,8 @@ export function IssueTableSelection({
       count={selectedKeys.length}
       countAction={
         allIn && selectedKeys.length < leafCount ? (
-          <StepButton
-            ariaDisabled={busy}
-            onClick={() => table.toggleAllRowsSelected(true)}
-            size="compact"
-          >
-            Select all {leafCount} matching
+          <StepButton onClick={() => table.toggleAllRowsSelected(true)} pending={busy}>
+            {`Select all ${leafCount} matching`}
           </StepButton>
         ) : undefined
       }
@@ -436,13 +432,12 @@ export function IssueTableSelection({
     >
       {}
       <StepButton
-        ariaDisabled={busy || !allIn}
         onClick={() =>
           startNext(selectedKeys, selectedKeys.length > table.getRowModel().rows.length)
         }
-        size="compact"
+        pending={busy || !allIn}
       >
-        Start next{allIn ? null : ` ${ISSUE_ROWS_WAIT}`}
+        {allIn ? "Start next" : `Start next ${ISSUE_ROWS_WAIT}`}
       </StepButton>
       {}
       <span className="flex min-w-0 max-w-full items-center gap-2">
@@ -464,36 +459,36 @@ export function IssueTableSelection({
           value={epic === "" ? undefined : epic}
         />
         <StepButton
-          ariaDisabled={busy || epic === ""}
           onClick={() => {
             const into = epic;
             setEpic("");
             void moveTo(selectedKeys, into);
           }}
-          size="compact"
+          pending={busy}
+          refused={epic === "" ? "Choose an epic first." : undefined}
         >
           Move
         </StepButton>
       </span>
       <span className="flex flex-wrap items-center gap-2">
-        <StepButton
-          ariaDisabled={busy}
-          onClick={() => void moveTo(selectedKeys, null)}
-          size="compact"
-        >
+        <StepButton onClick={() => void moveTo(selectedKeys, null)} pending={busy}>
           Take out of epic
         </StepButton>
         {newEpic === undefined ? null : (
           <StepButton
-            ariaDisabled={busy || unansweredEpic !== undefined}
             onClick={() => void newEpic(selectedKeys)}
-            size="compact"
+            pending={busy}
+            refused={
+              unansweredEpic === undefined
+                ? undefined
+                : `Dismiss the note about the epic “${unansweredEpic}” first.`
+            }
           >
             New epic from these
           </StepButton>
         )}
       </span>
-      <StepButton ariaDisabled={busy} onClick={() => setSelection({})} size="compact">
+      <StepButton onClick={() => setSelection({})} pending={busy}>
         Clear selection
       </StepButton>
     </SelectionBar>

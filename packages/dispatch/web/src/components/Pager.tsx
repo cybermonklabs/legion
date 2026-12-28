@@ -63,9 +63,8 @@ export function Pager<TData>({
             : `${sentence(line.many)} ${rowsOnPages === 0 ? 0 : pageIndex * pageSize + 1}–${Math.min((pageIndex + 1) * pageSize, rowsOnPages)} of ${rowsOnPages}`}
       </span>
       <StepButton
-        ariaDisabled={!table.getCanPreviousPage()}
         onClick={() => table.previousPage()}
-        size={size}
+        refused={table.getCanPreviousPage() ? undefined : "This is the first page."}
       >
         ‹ Previous
       </StepButton>
@@ -74,9 +73,9 @@ export function Pager<TData>({
         {loading ? null : ` of ${Math.max(table.getPageCount(), 1)}`}
       </span>
       <StepButton
-        ariaDisabled={!table.getCanNextPage()}
         onClick={() => table.nextPage()}
-        size={size}
+        pending={loading && !table.getCanNextPage()}
+        refused={loading || table.getCanNextPage() ? undefined : "This is the last page."}
       >
         Next ›
       </StepButton>
