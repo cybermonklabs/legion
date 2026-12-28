@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Dispatch's store and document service are ready for an epoch fence per Legion daemon project.
+  Nothing uses the fence yet: no route raises it, and no server process registers that it checks
+  it, so every write commits as before.
+
+  Five migrations add the tables `legion_fences`, `server_process_fence_protocols` and
+  `issue_role_holder_revisions`, their triggers, and the read role `dispatch_reader`'s grants on
+  their columns. From this release on, each write that changes a pair of an issue's role holders
+  raises that issue's row in `issue_role_holder_revisions`.
+
+  A document write whose transaction a step refuses before its `COMMIT` rolls back without failing
+  a live room, except a room whose load started during the refused commit, which fails and reloads.
+time: 2026-12-28T18:15:00Z
+custom:
+  Issue: INFRA-7307
