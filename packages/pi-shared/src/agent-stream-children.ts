@@ -11,6 +11,7 @@ const CHILD_PREFIX = "child.";
 const TOKEN_BYTES = 16;
 const CHILD_CURSOR = /^child\.([A-Za-z0-9_-]{22})(?:\.(.+))?$/su;
 const IDLE_MS = 60_000;
+const KEPT_PAGES = 4;
 
 const NO_RECORD: AgentStreamHistoryRead<unknown> = {
   messages: [],
@@ -28,6 +29,8 @@ interface Child {
 export class AgentStreamChildren {
   readonly #byRecord = new Map<string, Child>();
   readonly #byToken = new Map<string, Child>();
+  readonly #paged = new Set<Child>();
+
   cursor(record: string, source: AgentStreamHistorySource<unknown>): string {
     let child = this.#byRecord.get(record);
     if (child === undefined) {
@@ -42,7 +45,7 @@ export class AgentStreamChildren {
       this.#byToken.set(child.token, child);
     } else if (child.source !== source) {
       child.source = source;
-      child.pages = undefined;
+      this.#drop(child);
     }
     return `${CHILD_PREFIX}${child.token}`;
   }
@@ -51,10 +54,15 @@ export class AgentStreamChildren {
     return CHILD_CURSOR.test(before);
   }
 
+  kept(): number {
+    return this.#paged.size;
+  }
+
   clear(): void {
     for (const child of this.#byToken.values()) clearTimeout(child.idle);
     this.#byRecord.clear();
     this.#byToken.clear();
+    this.#paged.clear();
   }
 
   async history(sessionID: string, before: string): Promise<AgentStreamHistoryPage | undefined> {
@@ -72,21 +80,32 @@ export class AgentStreamChildren {
 
   #publisher(child: Child, sessionID: string): AgentStreamPublisher {
     clearTimeout(child.idle);
-    child.idle = setTimeout(() => {
-      child.pages = undefined;
-    }, IDLE_MS);
+    child.idle = setTimeout(() => this.#drop(child), IDLE_MS);
     child.idle.unref?.();
-    if (child.pages?.sessionID === sessionID) return child.pages.publisher;
-    const publisher = new AgentStreamPublisher({ now: Date.now, publish: () => undefined });
-    const { source } = child;
-    publisher.attachHistory(
-      sessionID,
-      { read: async () => (await source.read()) ?? NO_RECORD },
-      () => true,
-      child.secret
-    );
-    publisher.noteViewer();
-    child.pages = { publisher, sessionID };
-    return publisher;
+    this.#paged.delete(child);
+    this.#paged.add(child);
+    for (const oldest of this.#paged) {
+      if (this.#paged.size <= KEPT_PAGES) break;
+      clearTimeout(oldest.idle);
+      this.#drop(oldest);
+    }
+    if (child.pages?.sessionID !== sessionID) {
+      const publisher = new AgentStreamPublisher({ now: Date.now, publish: () => undefined });
+      const { source } = child;
+      publisher.attachHistory(
+        sessionID,
+        { read: async () => (await source.read()) ?? NO_RECORD },
+        () => true,
+        child.secret
+      );
+      child.pages = { publisher, sessionID };
+    }
+    child.pages.publisher.noteViewer();
+    return child.pages.publisher;
+  }
+
+  #drop(child: Child): void {
+    child.pages = undefined;
+    this.#paged.delete(child);
   }
 }

@@ -244,6 +244,46 @@ describe("a subagent's record in the session store", () => {
     ]);
   });
 
+  test("a leaf the child cleared leaves no rows, and a leaf named but not written falls back to the newest row that chose itself", async () => {
+    const cleared = storedChild("Scout", [
+      ...rowsOf(2),
+      { activeLeafId: null, id: "clear", parentId: "e2", type: "model_usage" },
+    ]);
+    const first = reader(cleared.sessions);
+    expect((await read(first.children, first.cursor(cleared.key))).frames).toEqual([]);
+
+    const unwritten = storedChild("Scout", [
+      ...rowsOf(2),
+      { activeLeafId: "never-written", id: "usage", parentId: "e1", type: "model_usage" },
+    ]);
+    const second = reader(unwritten.sessions);
+    expect(words((await read(second.children, second.cursor(unwritten.key))).frames)).toEqual([
+      "Read the relay",
+      "reply 1",
+      "reply 2",
+    ]);
+  });
+
+  test("a read the store fails gets no page rather than an empty one, and the next read shows the rows", async () => {
+    const { key, sessions } = storedChild("Scout", rowsOf(1));
+    let failing = false;
+    const flaky: HostSessionStorage = {
+      readText: sessions.readText,
+      readTextFrom: async (at, offset, maxBytes) => {
+        if (failing) throw Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+        return sessions.readTextFrom(at, offset, maxBytes);
+      },
+    };
+    const { children, cursor } = reader(flaky);
+    const before = cursor(key);
+    expect(words((await read(children, before)).frames)).toHaveLength(2);
+    sessions.append(key, lines([entry("e2", "e1", "assistant", "reply 2")]));
+    failing = true;
+    expect(await children.history(SESSION, before).catch(() => undefined)).toBeUndefined();
+    failing = false;
+    expect(words((await read(children, before)).frames)).toHaveLength(3);
+  });
+
   test("rows before the child's newest reset are left out", async () => {
     const { key, sessions } = storedChild("Scout", [
       ...rowsOf(2),
@@ -367,21 +407,26 @@ describe("a subagent's row", () => {
       let published: readonly AgentStreamSubagent[] = [];
       const session = new SessionWork({
         cleared: () => children.clear(),
+        failed: (_action, error) => {
+          throw error;
+        },
         publish: (_plan, subagents) => {
           published = subagents;
         },
         sessionFile: () => PARENT,
         transcriptCursor: cursor,
       });
-      session.restore([], true);
+      session.restore(() => [], true);
       session.lifecycle(started("Scout", key));
       const before = published[0]?.transcriptCursor;
       if (before === undefined) throw new Error("Expected the subagent's cursor");
       session.switching(reason);
-      session.restore([], true);
-      const answer = await children.history(SESSION, before);
-      if (reason === "fork") expect(words(answer?.frames ?? [])).toHaveLength(2);
-      else expect(answer).toBeUndefined();
+      session.restore(() => [], true);
+      const answer = await children.history("ses_moved", before);
+      if (reason === "fork") {
+        expect(answer?.session_id).toBe("ses_moved");
+        expect(words(answer?.frames ?? [])).toHaveLength(2);
+      } else expect(answer).toBeUndefined();
     }
   });
 });

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import {
   AGENT_STREAM_LIMITS,
   type AgentStreamHistoryPage,
@@ -58,6 +58,44 @@ describe("a subagent's transcript", () => {
     expect(ids((await page(children, cursor)).frames)).toEqual(["a1", "a2"]);
     rows.push(assistant(3, "turn 3"));
     expect(ids((await page(children, cursor)).frames)).toEqual(["a1", "a2", "a3"]);
+  });
+
+  test("a child read again after the stream's watch window has passed still answers", async () => {
+    const children = new AgentStreamChildren();
+    const cursor = children.cursor("/sessions/parent/Scout.jsonl", recorded(turns(2)));
+    const start = Date.now();
+    try {
+      for (const after of [0, 29_000, 31_000, 50_000, 95_000]) {
+        setSystemTime(new Date(start + after));
+        expect(ids((await page(children, cursor)).frames)).toEqual(["a1", "a2"]);
+      }
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("after a fork the child's pages carry the new session's id", async () => {
+    const children = new AgentStreamChildren();
+    const cursor = children.cursor("/sessions/parent/Scout.jsonl", recorded(turns(2)));
+    expect((await page(children, cursor)).session_id).toBe(SESSION);
+    const forked = await children.history("ses_forked", cursor);
+    expect(forked?.session_id).toBe("ses_forked");
+    expect(ids(forked?.frames ?? [])).toEqual(["a1", "a2"]);
+  });
+
+  test("at most four children keep their pages ready, and a dropped one reads again", async () => {
+    const children = new AgentStreamChildren();
+    const cursors = ["A", "B", "C", "D", "E"].map((name) =>
+      children.cursor(`/sessions/parent/${name}.jsonl`, recorded(turns(1)))
+    );
+    for (const cursor of cursors.slice(0, 4)) await page(children, cursor);
+    expect(children.kept()).toBe(4);
+    await page(children, cursors[4]);
+    expect(children.kept()).toBe(4);
+    expect(ids((await page(children, cursors[0])).frames)).toEqual(["a1"]);
+    expect(children.kept()).toBe(4);
+    children.clear();
+    expect(children.kept()).toBe(0);
   });
 
   test("a child with no readable record answers an empty page", async () => {

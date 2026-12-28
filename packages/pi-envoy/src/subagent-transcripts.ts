@@ -20,10 +20,11 @@ async function textFrom(
 ): Promise<{ readonly text: string; readonly size: number }> {
   if (storage.readTextFrom !== undefined) return storage.readTextFrom(key, offset, maxBytes);
   const bytes = Buffer.from(await storage.readText(key), "utf8");
-  return {
-    size: bytes.length,
-    text: bytes.toString("utf8", Math.min(offset, bytes.length), offset + maxBytes),
-  };
+  return { size: bytes.length, text: bytes.toString("utf8", Math.min(offset, bytes.length)) };
+}
+
+function missing(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 }
 
 function leafOf(entry: Entry, id: string): string | null {
@@ -84,8 +85,9 @@ class SessionRecord {
         if (this.#read >= size) break;
         if (slice.spent) await slice.next();
       }
-    } catch {
-      return undefined;
+    } catch (error) {
+      if (missing(error)) return undefined;
+      throw error;
     }
     const branch = this.#branch;
     const start = transcriptHistoryStart(branch);
@@ -102,7 +104,7 @@ class SessionRecord {
     const expected = `${this.#lastLine}\n`;
     const bytes = Buffer.byteLength(expected);
     const { text } = await textFrom(storage, this.#key, this.#read - bytes, bytes);
-    return text === expected;
+    return text.startsWith(expected);
   }
 
   #restart(): void {
@@ -116,8 +118,11 @@ class SessionRecord {
   }
 
   async #take(text: string, slice: LoopSlice): Promise<void> {
-    for (const line of text.split("\n")) {
+    for (let start = 0; start <= text.length; ) {
       if (slice.spent) await slice.next();
+      const end = text.indexOf("\n", start);
+      const line = text.slice(start, end === -1 ? text.length : end);
+      start = end === -1 ? text.length + 1 : end + 1;
       let entry: Entry | undefined;
       try {
         entry = fields(JSON.parse(line));
