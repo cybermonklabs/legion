@@ -11,8 +11,8 @@ pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts
 - Inbound delivery: the envelope renderer, the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), the delivery ledger, and the topic policy the hosts share.
   A host keeps only how it shows a card, warns and persists.
 
-- Role mail (`src/native/`): the session's side of the role service, by which a session holds a role.
-  "Role mail" below says what is there.
+- Role mail (`src/native/`): the session's side of the role service, by which a session holds a role, reads its mailbox and confirms what its host has handled.
+  "Role mail" below says how it is divided.
   Nothing uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out.
 
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
@@ -52,29 +52,66 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 ## Role mail
 
-The lease (`lease.ts`) says who holds a role, and which call to the role service is due next.
-It gets the time and the random numbers as arguments and reaches nothing outside, so a test can play any order of events.
+`RoleMail` holds one `RoleActor` for each role of the session, and the session's heartbeat.
+An actor carries out what `step` (`role.ts`) says, and `step` joins three parts: the lease (who holds the role), the hand-over (what the host has of its mail) and the wait (one open call or pause).
+Each part knows only the ones after it.
+`step` and what it joins get the time and the random numbers as arguments and reach nothing outside, so a test can play any order of events.
 A lint rule in `biome.json` holds that.
+`RoleWire` is the one way out to the services.
+What stands behind it, the connection with its rights, is not written here yet.
 
 - What is still to be asked about a role stays in its lease until a definite answer ends it.
   So no lost answer, new connection or change of rights can drop it.
   A question of the host asks for a read of its own, since a claim that is granted settles what the library wanted to know and not what the host did.
 
-- What the host asked for stays asked until a claim that went for it has a definite answer.
-  Neither the answer to an older claim, nor the word `lost`, nor new rights end it: a claim by force can already have put the holder out, and then nobody would have the role.
+- A wait cannot be made without the time that ends it.
+  A pause that the service named is never shortened, since it speaks of the service and not of the connection, the rights or the hold.
 
-- A role that the host was told is lost counts as one that it does not want, until it asks again.
-  Else a claim from before the loss, a new connection or new rights would give the session a role that its host knows as lost.
+- Each call to the service counts its own time without an answer.
+  An answer to another call is no progress for it: the heartbeat's `read` is answered every 90 seconds also while no mail comes and no receipt is taken.
+  A role that loses its connection or its rights waits from that moment, also with no call open: the next connection has to claim it again, and until then another session can take it.
+
+- The host's calls outlive a hold of the role, since a host can take minutes for one.
+  They count among the 16 of the next hold, and a receipt for one names the epoch that is held when it goes.
+
+- After a lost connection, a change of rights or a new hold, nothing is given from memory: another session can have handled it meanwhile, so only a new read says what is unread.
+  A copy that the host had put off leaves its place in the row, so that nothing stored after it is given before the read has reached it.
+
+- One step gives the host one item at most, and the actor takes in every event that has come before it asks for the next.
+  Else an item could start behind one that the host has just put off.
+
+- The host's calls and its answers are plain function calls, and an answer is taken in before `answer` returns.
+  So whatever the host is given after its "not now" was started with that answer known.
+  The Go library, whose host answers from another thread, gives a number for this; here a host has nothing to compare.
 
 - A claim can reach the service a little more than 10 minutes after it was sent, since a connection of the service lives that long at most.
   Heartbeats are 90 seconds apart, so the session looks for 12 minutes, at each heartbeat, for a lease that it does not know of, and keeps or releases it.
   After a change of rights it claims again at each heartbeat for those 12 minutes, since a late claim of the old rights would send the pushes to a name on which nobody listens.
 
+- Before a role goes, each message that the host is done with has had its receipt or refusal under the epoch that goes, also where a late claim has just brought that epoch.
+  Else the service gives the message to the next holder again.
+
+- What the host asked for stays asked until a claim that went for it has a definite answer.
+  Neither the answer to an older claim, nor the word `lost`, nor new rights end it: a claim by force can already have put the holder out, and then nobody would have the role.
+
 - A claim that follows a lost lease keeps a growing distance to the last one, so that nothing goes round without a pause.
   It counts there also where a new connection or new rights make it due at once.
 
-- A wait (`wait.ts`) cannot be made without the time that ends it.
-  A pause that the service named is never shortened, since it speaks of the service and not of the connection, the rights or the hold.
+- A role that the host was told is lost counts as one that it does not want, until it asks again.
+  Else a claim from before the loss, a new connection or new rights would give the session a role that its host knows as lost.
+
+- No role call waits for the heartbeat, and a heartbeat that fails ends no role.
+  While none is taken, two of them are 40 seconds apart at most: 10 for an answer and 30 of pause, also where the service names a longer one.
+  A wait that the service names holds back the regular heartbeat too, up to those 30 seconds.
+  The read service relies on that when it judges after an absence of its own which sessions are gone.
+
+- A session whose sign-in states no rights makes no call for a role, and its mail stays with the listener.
+  A token that comes from a file states none.
+
+- The end of a program releases no role, so that mail that waits wakes the next start.
+  The end of its presence goes last, and after it nothing.
+
+- A message reaches the host with the envelope that the library has read, so that no host takes for mail what the library refuses.
 
 ## Decisions
 

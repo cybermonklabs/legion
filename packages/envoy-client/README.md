@@ -327,6 +327,65 @@ function reads a warning as the uncaptured-topic warning only when it is the exa
 `uncapturedTopicWarning` builds for its topic and the answer's `session_id`. A host registers on
 every subscribe call, so a caller that names a followed topic again is shown its warning again.
 
+## Role mail
+
+`RoleMail` (`src/native/role-mail.ts`) holds the roles of one session in one process.
+No host uses it yet.
+It reaches the services through a `RoleWire` that it is given; the one for the hub is not written yet.
+
+The host names a role with its project.
+`want` takes a role that nobody live has, and `take` takes one by force from the holder whose epoch `holder` gave.
+`holder` asks the service each time, and says `not-known` when 5 seconds bring no answer.
+`release` lets a role go once the host has answered its open calls and the service their receipts, or after 10 seconds.
+These 10 seconds start again where a late claim gives the session the role anew, since its receipts must go first.
+Of two calls of `release` the last one's mode counts, also for a release that goes again and for a role that a late claim gives.
+A `want` or a `take` before the release can have reached the service keeps the role, so none of its messages comes again.
+`close(withinMs)` ends the program's part within that time, 10 seconds where the host names none, and releases nothing.
+The host's open calls have most of it, then their receipts.
+The end of the session's presence always keeps a share, since a start that comes while the last program still counts as live hears `pending` for its own roles.
+A `want` for a role that the session holds already gives no word, so the host keeps the last word itself.
+After the word `lost`, the library claims the role only when the host asks for it again.
+
+The library calls `RoleHost.give` with one item of a role, whose `kind` says what it is: a message (`copy`, with its decoded `envelope`), or the word that messages of the role expired or can have been lost, and when (`gap`).
+The calls of a role start in stored order, and at most 16 of them are open.
+The host answers each one through `answer`, once:
+
+| Answer | When the host gives it | What the library does |
+| --- | --- | --- |
+| `handled` | Its own record is durable | Confirms the message |
+| `handled-before` | Its record already says so | Confirms the message |
+| `{ never: reason }` | No session can ever take the message, and its record says so | Refuses it, so that its sender hears of it |
+| `not-now` | It has not shown the item and will not | Gives it again after 5 seconds, and each later one after it |
+
+A `give` that throws, or whose promise fails before an answer, counts as `not-now`, and the library logs the error with the role.
+
+A gap cannot be refused, so the type of its `answer` has no `never`.
+One that comes all the same counts as `not-now`: the gap comes again until the host has saved it, the role's later items wait behind it, and one error in the log says so.
+
+Two rules are the host's:
+
+- It never shows an item before an earlier one of the role that is open or that it put off.
+  So with a `not-now` it answers `not-now` for every later one that is open too, and it takes items back from its queue from the end.
+  What it is given after that is a fresh start.
+
+- It drops what it has not shown of a role once `tell` says that the role is lost, pending or not allowed, and answers `not-now` for it.
+
+`tell` gives each word at the moment at which the library knows it, also beside open calls:
+
+| Word | Meaning |
+| --- | --- |
+| `held`, `pending`, `lost`, `not-allowed` | Whether the session has the role. `pending` means that another process of the session still counts as live. `lost` comes once, and names the holder where the service says it within 5 seconds |
+| `newer` | A message waits whose `format` only a newer release can read. It stays in the mailbox |
+| `silent` | For two minutes the role has had no connection, or one of its calls has had no definite answer, whatever the other calls have |
+| `answers` | After `silent`: neither is so any more |
+
+`tellSession` does the same for the heartbeat, a lost connection included: `presence-silent`, `presence-answers`, and `presence-refused` with the service's code.
+Where the service refuses the end of the presence, the close goes on, and one line in the log says that the session can look alive for 300 seconds.
+`presence-unfit` names a field of the presence that the service cannot take, such as a directory that is too long, and the session is not present until the host gives one that fits.
+A title that does not fit is changed and a tmux place that does not fit is left out, each with a line in the log.
+None of these ends a role.
+Its word `no-rights` means that the session's sign-in states no rights: the library makes no call for a role any more, and the session's mail stays with the listener.
+
 ## NATS connection
 
 `natsConnectionOptions({ servers, name, credential })` (`@legion/envoy-client/nats-connection`) is

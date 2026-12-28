@@ -139,6 +139,10 @@ export function giveUp(lease: Lease, mode: RoleReleaseMode): Lease {
   };
 }
 
+export function isGone(lease: Lease): boolean {
+  return lease.epoch === undefined && lease.drop === undefined && lease.open?.verb !== "claim";
+}
+
 export function nextCall(
   lease: Lease,
   now: number,
@@ -278,6 +282,23 @@ export function released(lease: Lease, now: number): LeaseChange {
   return left(dropped, now);
 }
 
+/** The lease of a role that the host wants again, and whose release under `epoch` never took effect.
+ * A soft claim renews it, also where the host asked by force: the session is the holder. */
+export function kept(lease: Lease, epoch: bigint, now: number): LeaseChange {
+  const { force, open } = lease;
+  const isOfOther = force?.seen !== undefined && force.seen !== epoch;
+  return change({
+    ...lease,
+    epoch,
+    stale: true,
+    leaving: undefined,
+    drop: undefined,
+    force: isOfOther ? force : undefined,
+    claim: renewal(lease, now),
+    open: open?.verb === "release" ? undefined : open,
+  });
+}
+
 export function claimAgain(lease: Lease, now: number, random: () => number): LeaseChange {
   if (lease.leaving !== undefined) return left(lease, now);
   return change({ ...leaseLost(lease, now, random), voided: true });
@@ -320,6 +341,10 @@ export function heartbeat(lease: Lease, now: number): Lease {
 export function connected(lease: Lease, now: number): Lease {
   const held = lease.epoch !== undefined && lease.leaving === undefined && !lease.stale;
   return held && lease.open?.verb !== "claim" ? { ...lease, claim: renewal(lease, now) } : lease;
+}
+
+export function claimsOnceConnected(lease: Lease, now: number): boolean {
+  return connected(lease, now).claim !== undefined;
 }
 
 export function rightsChanged(before: Lease, now: number): Lease {
