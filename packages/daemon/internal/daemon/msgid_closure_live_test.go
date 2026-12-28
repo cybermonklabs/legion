@@ -107,28 +107,29 @@ func TestMsgIDClosureControlFirstCallerWins(t *testing.T) {
 		if _, _, err := r.caller(permissive, caller).PublishKept(t.Context(), send.topic, send.message, send.payload, send.key); err != nil {
 			t.Fatalf("the %s publish of %s through the permissive listener: %v; want it stored, as the attack the refusal closes", caller, send.key, err)
 		}
-		first := r.stored(t, send.key)
+		// Every count of the message's copies is a count under any key: a copy that names the key, or
+		// that carries the payload the first caller sent.
+		firstRequest, payload := lastPublish(t, permissive.front.exchanges())
+		first := r.copiesOf(t, send.key, payload)
 		r.forwardedOnce(t, send.key, first)
+		if first[0].payload != payload {
+			t.Fatalf("the stored copy carries the payload %q and the first caller sent %q: the count by payload would see no copy under another key", first[0].payload, payload)
+		}
 		answered := len(fixed.front.exchanges())
 		_, _, daemonErr := r.daemon(fixed).PublishKept(t.Context(), send.topic, send.message, send.payload, send.key)
 		daemon := fixed.front.exchanges()[answered:]
 		if daemonErr != nil || len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || !daemon[len(daemon)-1].duplicate {
 			t.Fatalf("the daemon's publish through the enforcing listener answered %v, exchanges %+v; the control expects a DPoP publish answered as a duplicate", daemonErr, daemon)
 		}
-		after := r.stored(t, send.key)
-		if !slices.EqualFunc(first, after, sameCopy) {
-			t.Fatalf("after the daemon's publish the stream holds %+v, before it %+v: the control expects the first caller's copy alone", after, first)
+		// Each check below reports on its own.
+		if daemonRequest, _ := lastPublish(t, daemon); !bytes.Equal(daemonRequest, firstRequest) {
+			t.Errorf("the daemon's publish sent %s and the first caller sent %s: the control needs the first caller to send the daemon's exact request", daemonRequest, firstRequest)
 		}
-		// Each check below reports on its own. The answer carries no stream sequence, so the copy it
-		// is about is read from the listener's record of the daemon's publish.
+		// The answer carries no stream sequence, so the copy it is about is read from the listener's
+		// record of the daemon's publish.
 		if named := fixed.daemonAnswerCopy(t); named != first[0].eventID {
 			t.Errorf("the enforcing listener's record of the daemon's publish names the copy %q, want the first caller's copy %s at sequence %d", named, first[0].eventID, first[0].seq)
 		}
-		sent := publishes(daemon)
-		if len(sent) == 0 {
-			t.Fatalf("the daemon's publish made no publish request through the enforcing listener's front: %+v", daemon)
-		}
-		_, payload := sentPublish(t, sent[len(sent)-1].request)
 		if all := r.copiesOf(t, send.key, payload); len(all) != 1 || !sameCopy(all[0], first[0]) {
 			t.Errorf("after the daemon's publish the stream holds %d copies of the message under any key: %+v; the control expects the first caller's copy %+v alone", len(all), all, first)
 		}
@@ -139,8 +140,9 @@ func TestMsgIDClosureControlFirstCallerWins(t *testing.T) {
 }
 
 // TestMsgIDClosureRefusedCallersLeaveNoFrame: on the listener with the strict refusal, the same
-// calls get the reserved-key refusal and leave no frame under the key; an ordinary publish of the
-// same caller still stores, and the verified daemon then stores one copy, not as a duplicate.
+// calls get the reserved-key refusal and leave no frame under any key; an ordinary publish of the
+// same caller still stores, and the verified daemon then stores one copy under any key, not as a
+// duplicate.
 func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 	msgidCases(t, false, func(t *testing.T, family msgidFamily, caller msgidCaller) {
 		r := newMsgidRig(t)
@@ -159,12 +161,17 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 		if len(refused) != 1 || refused[0].status != http.StatusForbidden || refused[0].credential != string(caller) {
 			t.Fatalf("the %s publish's exchanges %+v, want one 403 to that caller", caller, refused)
 		}
-		if copies := r.stored(t, send.key); len(copies) != 0 {
-			t.Fatalf("the refused %s publish of %s left %+v in the stream, want no frame", caller, send.key, copies)
+		// Every count of the daemon's message is a count under any key: a copy that names the key, or
+		// that carries the payload sent.
+		_, refusedPayload := sentPublish(t, refused[0].request)
+		if copies := r.copiesOf(t, send.key, refusedPayload); len(copies) != 0 {
+			t.Fatalf("the refused %s publish of %s left %+v in the stream, want no frame under any key", caller, send.key, copies)
 		}
 
+		// The ordinary publish carries other content than the daemon's message, so the count of that
+		// message under any key below does not take it for a copy.
 		ordinary := "msgid-ordinary-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-		if _, _, err := other.PublishKept(t.Context(), send.topic, send.message, send.payload, ordinary); err != nil {
+		if _, _, err := other.PublishKept(t.Context(), send.topic, "msgid closure ordinary", map[string]string{"ordinary": ordinary}, ordinary); err != nil {
 			t.Fatalf("the %s publish under the ordinary key %s: %v, want it stored", caller, ordinary, err)
 		}
 		if copies := r.stored(t, ordinary); len(copies) == 0 {
@@ -179,7 +186,12 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 		if len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || daemon[len(daemon)-1].duplicate {
 			t.Fatalf("the daemon's publish exchanges %+v, want a DPoP publish answered as no duplicate", daemon)
 		}
-		r.forwardedOnce(t, send.key, r.stored(t, send.key))
+		_, payload := lastPublish(t, daemon)
+		stored := r.copiesOf(t, send.key, payload)
+		r.forwardedOnce(t, send.key, stored)
+		if stored[0].payload != payload {
+			t.Fatalf("the stored copy carries the payload %q and the daemon sent %q: the count by payload would see no copy under another key", stored[0].payload, payload)
+		}
 	})
 }
 
@@ -243,12 +255,14 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 		if len(firstSent) != 1 {
 			t.Fatalf("the first send made %d publishes through its front, want one: %+v", len(firstSent), firstSent)
 		}
+		// Every count of the message's copies is a count under any key: a copy that names the key, or
+		// that carries the payload the first send sent.
 		sent := firstSent[0].request
-		stored := r.stored(t, send.key)
-		r.forwardedOnce(t, send.key, stored)
 		_, payload := sentPublish(t, sent)
+		stored := r.copiesOf(t, send.key, payload)
+		r.forwardedOnce(t, send.key, stored)
 		if stored[0].payload != payload {
-			t.Fatalf("the stored copy carries the payload %q and the first send sent %q: the count under any key below matches copies by that payload, so it would see none", stored[0].payload, payload)
+			t.Fatalf("the stored copy carries the payload %q and the first send sent %q: the count by payload would see no copy under another key", stored[0].payload, payload)
 		}
 
 		fresh := r.listener(msgidEnforce, caller)
@@ -259,8 +273,8 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 		if between := fresh.front.exchanges()[seen:]; len(between) != 1 || between[0].status != http.StatusForbidden || between[0].credential != string(caller) {
 			t.Fatalf("the %s publish between the attempts: exchanges %+v, want one 403 to that caller", caller, between)
 		}
-		if between := r.stored(t, send.key); !slices.EqualFunc(stored, between, sameCopy) {
-			t.Fatalf("after the refused %s publish the stream holds %+v, want the original %+v alone", caller, between, stored)
+		if between := r.copiesOf(t, send.key, payload); !slices.EqualFunc(stored, between, sameCopy) {
+			t.Fatalf("after the refused %s publish the stream holds %+v under any key, want the original %+v alone", caller, between, stored)
 		}
 		// The ordinary publish carries other content than the daemon's, so the count of the daemon's
 		// message under any key below does not take it for a copy.
@@ -545,7 +559,8 @@ func sameCopy(a, b msgidCopy) bool {
 
 // stored reads every message stream of the server and returns each message whose envelope or
 // message ID names key, as it is or as the key of a role forward. Key-value and object buckets are
-// not message streams and are skipped.
+// not message streams and are skipped. The tests read ordinary keys with it; each count of a daemon
+// message's copies uses copiesOf, which also sees a copy under another key.
 func (r *msgidRig) stored(t *testing.T, key string) []msgidCopy {
 	t.Helper()
 	return r.scan(t, func(c msgidCopy) bool { return namesKey(c, key) })
@@ -764,6 +779,18 @@ func publishes(exchanges []msgidExchange) []msgidExchange {
 		}
 	}
 	return sent
+}
+
+// lastPublish returns the bytes and the payload text of the last publish request among exchanges.
+func lastPublish(t *testing.T, exchanges []msgidExchange) (request []byte, payload string) {
+	t.Helper()
+	sent := publishes(exchanges)
+	if len(sent) == 0 {
+		t.Fatalf("no publish request among the front's exchanges %+v", exchanges)
+	}
+	request = sent[len(sent)-1].request
+	_, payload = sentPublish(t, request)
+	return request, payload
 }
 
 // sentPublish reads the message key and the payload text from the bytes of a publish request.
