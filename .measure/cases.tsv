@@ -1,0 +1,9 @@
+compile	compile.sh	-
+part-7a-run/gates	part-7a-run-run-gates.tsv	-
+part-7a-run/nothing-asked	part-7a-run-run-nothing-asked.tsv	-
+part-7a-run/cursor	part-7a-run-run-cursor.tsv	-
+part-7a-run/control-no-reader	part-7a-run-run-no-reader.tsv	part-7a-run-control-no-reader.diff
+part-7a-run/control-gates	part-7a-run-run-gates-first.tsv	part-7a-run-control-gates-read-first.diff
+part-7a-run/control-results-unjudged	part-7a-run-run-results.tsv	part-7a-run-control-results-unjudged.diff
+part-7a-run/control-snapshot-without-reader	part-7a-run-run-results.tsv	part-7a-run-control-snapshot-without-reader.diff
+part-7a-run/control-cursor	part-7a-run-run-cursor.tsv	part-7a-run-control-cursor-live-text.diff

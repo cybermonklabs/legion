@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/dispatch/api/issue_tree_children.go
++++ b/packages/envoy/internal/dispatch/api/issue_tree_children.go
+@@ -17,25 +17,7 @@
+ )
+ 
+ func treeProjectScope(viewer model.Viewer) string {
+-	name := func(value string) *string {
+-		if value == "" {
+-			return nil
+-		}
+-		return &value
+-	}
+-	encoded, _ := json.Marshal(struct {
+-		Person  *string  `json:"person"`
+-		Session *string  `json:"session"`
+-		Open    bool     `json:"open"`
+-		All     bool     `json:"all"`
+-		Sees    []string `json:"sees"`
+-		Private bool     `json:"private"`
+-		Lists   []string `json:"lists"`
+-	}{
+-		name(viewer.Person), name(viewer.Session), viewer.Open, viewer.All,
+-		append([]string{}, viewer.Sees...), viewer.AnyPrivate, append([]string{}, viewer.Lists...),
+-	})
+-	return string(encoded)
++	return string(access.VisibilityArgument(viewer))
+ }
+ 
+ func visibleTreeIssue(alias string) string {

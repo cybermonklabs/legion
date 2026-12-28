@@ -1,0 +1,2 @@
+./internal/dispatch/api	TestARecordedResultReadsARepositoryClosedByAStoredRenameAsOneWithoutTheApp	6m
+./internal/dispatch/api	TestARecordedResultTellsNothingOfAHiddenPullRequest	6m

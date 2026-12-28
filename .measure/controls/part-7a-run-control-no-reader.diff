@@ -1,0 +1,37 @@
+--- a/packages/envoy/internal/dispatch/api/repository_admission.go
++++ b/packages/envoy/internal/dispatch/api/repository_admission.go
+@@ -7,7 +7,6 @@
+ 	"github.com/jackc/pgerrcode"
+ 	"github.com/jackc/pgx/v5"
+ 
+-	"github.com/sjawhar/envoy/internal/dispatch/access"
+ 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+ 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+@@ -167,25 +166,7 @@
+ }
+ 
+ func (s *server) browserReader(ctx context.Context, login string) context.Context {
+-	person := model.BrowserActor(login)
+-	prepare := func(viewer model.Viewer) (*store.PreparedViewer, error) {
+-		return store.Prepare(store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Open: viewer.Open})
+-	}
+-	ctx = store.WithViewerSource(withRequestViewer(ctx, person), func(ctx context.Context) (*store.PreparedViewer, error) {
+-		viewer, err := access.Resolve(store.WithSystemWork(ctx), s.deps.Store.Pool, person)
+-		if err != nil {
+-			return nil, err
+-		}
+-		return prepare(viewer)
+-	})
+-	return store.WithTransactionViewerSource(ctx, func(ctx context.Context, tx pgx.Tx, _ pgx.TxOptions) (context.Context, *store.PreparedViewer, error) {
+-		ctx, viewer, err := snapshotViewerOf(ctx, tx)
+-		if err != nil {
+-			return ctx, nil, err
+-		}
+-		prepared, err := prepare(viewer)
+-		return ctx, prepared, err
+-	})
++	return withRequestViewer(ctx, model.BrowserActor(login))
+ }
+ 
+ func (s *server) browserRepositoryContext(ctx context.Context, login string) context.Context {

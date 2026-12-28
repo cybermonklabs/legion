@@ -1,0 +1,10 @@
+./internal/dispatch/api	TestARecordedResultTellsNothingOfAHiddenPullRequest	6m
+./internal/dispatch/api	TestARecordedResultReadsARepositoryClosedByAStoredRenameAsOneWithoutTheApp	6m
+./internal/dispatch/api	TestASourceTellsNothingOfAHiddenPullRequestsBranch	6m
+./internal/dispatch/api	TestTheForwardMergeReadHidesARepositoryOnlyHiddenProjectsName	6m
+./internal/dispatch/api	TestTheForwardMergeReadRefusesBeforeItReadsWhoNamesARepository	6m
+./internal/dispatch/api	TestTheForwardMergeReadAnswersAHiddenPullRequestsCommitAsAMissingOne	6m
+./internal/dispatch/api	TestTheForwardMergeReadAnswersAHiddenPullRequestsBranchAsAMissingOne	6m
+./internal/dispatch/routes	TestGitHubProxyEnforcesViewerRepositories	6m
+./internal/dispatch/routes	TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository	6m
+./internal/dispatch/routes	TestGitHubProxyRefusesBeforeItReadsWhoNamesARepository	6m
