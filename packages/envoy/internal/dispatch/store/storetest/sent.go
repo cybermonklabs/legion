@@ -5,17 +5,13 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"io"
 	"net"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -275,56 +271,6 @@ func SentStore(t testing.TB, database *store.Store, sent *SentStatements, option
 		}
 	})}
 	return withTestDeadline(t, sending)
-}
-
-// SentThrough answers databaseURL by way of a relay on this host that records what its connections
-// send, for a pool that takes no dialer of the test's, as store.Open's does.
-func SentThrough(t testing.TB, databaseURL string, sent *SentStatements) string {
-	t.Helper()
-	config, err := pgx.ParseConfig(databaseURL)
-	if err != nil {
-		t.Fatalf("parse the database URL to relay: %v", err)
-	}
-	relayed, err := url.Parse(databaseURL)
-	if err != nil {
-		t.Fatal("parse the database URL to relay")
-	}
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen for the relay: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	network, address := pgconn.NetworkAddress(config.Host, config.Port)
-	go func() {
-		for {
-			client, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go relaySent(client, network, address, sent)
-		}
-	}()
-	relayed.Host = listener.Addr().String()
-	params := relayed.Query()
-	params.Del("host")
-	params.Del("port")
-	params.Set("sslmode", "disable")
-	relayed.RawQuery = params.Encode()
-	return relayed.String()
-}
-
-func relaySent(client net.Conn, network, address string, sent *SentStatements) {
-	defer func() { _ = client.Close() }()
-	server, err := (&net.Dialer{}).DialContext(context.Background(), network, address)
-	if err != nil {
-		return
-	}
-	recorded := newSendingConn(server, sent)
-	go func() {
-		_, _ = io.Copy(recorded, client)
-		_ = recorded.Close()
-	}()
-	_, _ = io.Copy(client, recorded)
 }
 
 const (

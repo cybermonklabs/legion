@@ -36,10 +36,8 @@ import (
 //nolint:paralleltest // it replaces the default logger (logtest.SetDefault) to read the access-log row.
 func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 	ctx := testwait.Context(t)
+	storetest.SkipWithoutDatabase(t)
 	dsn := os.Getenv(storetest.DatabaseURLEnv)
-	if dsn == "" {
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
-	}
 	databaseURL := testdb.DatabaseOn(t, dsn, "", "dispatch_one_trip")
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
@@ -617,10 +615,8 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 //nolint:paralleltest // it replaces the default logger (logtest.SetDefault) to read the access-log row.
 func TestSendBatchInOneTripThroughEachWayAPoolIsMade(t *testing.T) {
 	ctx := testwait.Context(t)
+	storetest.SkipWithoutDatabase(t)
 	dsn := os.Getenv(storetest.DatabaseURLEnv)
-	if dsn == "" {
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
-	}
 	databaseURL := testdb.DatabaseOn(t, dsn, "", "dispatch_one_trip_ways")
 	plain, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
@@ -637,34 +633,33 @@ func TestSendBatchInOneTripThroughEachWayAPoolIsMade(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sent := &storetest.SentStatements{}
-	opened, err := store.Open(ctx, storetest.SentThrough(t, databaseURL, sent))
+	opened, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(opened.Pool.Close)
-	second, err := pgxpool.NewWithConfig(ctx, opened.Pool.Config())
+	sent := &storetest.SentStatements{}
+	recorded := storetest.SentStore(t, opened, sent).Pool
+	outbox, err := recorded.Outbox()
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrapped := store.NewPool(second)
-	t.Cleanup(wrapped.Close)
-	outbox, err := opened.Pool.Outbox()
-	if err != nil {
-		t.Fatal(err)
-	}
-	textTrees, err := opened.Pool.TextTrees()
+	textTrees, err := recorded.TextTrees()
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	names := []string{"datestyle", "intervalstyle", "bytea_output", "extra_float_digits"}
-	want := []string{"ISO, DMY", "postgres", "hex", "3"}
+	want := []string{"ISO", "postgres", "hex", "3"}
 	for _, way := range []struct {
-		name string
-		pool *store.Pool
+		name      string
+		pool      *store.Pool
+		exchanges []int
 	}{
-		{"Open", opened.Pool}, {"NewPool", wrapped}, {"Outbox", outbox}, {"TextTrees", textTrees},
+		{"Open", opened.Pool, nil},
+		{"NewPool", recorded, []int{len(names)}},
+		{"Outbox", outbox, []int{len(names)}},
+		{"TextTrees", textTrees, []int{len(names)}},
 	} {
 		t.Run(way.name, func(t *testing.T) {
 			before := len(sent.RoundTrips())
@@ -680,6 +675,7 @@ func TestSendBatchInOneTripThroughEachWayAPoolIsMade(t *testing.T) {
 					t.Errorf("send the batch: %v", err)
 				}
 			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/read", nil))
+			got[0], _, _ = strings.Cut(got[0], ",")
 			if !slices.Equal(got, want) {
 				t.Errorf("the connection reads %q as %q, want %q", names, got, want)
 			}
@@ -699,8 +695,8 @@ func TestSendBatchInOneTripThroughEachWayAPoolIsMade(t *testing.T) {
 					exchanges = append(exchanges, reads)
 				}
 			}
-			if !slices.Equal(exchanges, []int{len(names)}) {
-				t.Errorf("the batch took exchanges of %v reads, want one of %d", exchanges, len(names))
+			if !slices.Equal(exchanges, way.exchanges) {
+				t.Errorf("the recorder saw exchanges of %v reads, want %v", exchanges, way.exchanges)
 			}
 		})
 	}

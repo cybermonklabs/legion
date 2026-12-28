@@ -178,9 +178,11 @@ func testRoutedRoundTrips(t *testing.T, atCut bool, asks, lists []routedRoundTri
 				})
 			}
 			measure("no ask is routed", unrouted, reads, func(live int) bool { return live == 0 })
-			if n > 1 && len(lists) > 0 {
+			if n > 1 {
 				replaceOneListedAskWithARoutedOne(t, seed)
-				measure("one ask is routed", routed, lists, func(live int) bool { return live == 1 })
+				if len(lists) > 0 {
+					measure("one ask is routed", routed, lists, func(live int) bool { return live == 1 })
+				}
 			}
 			routeIssue(t, seed, corpus.issue)
 			routeIssue(t, seed, roundTripSeedOf(t, n).heavy)

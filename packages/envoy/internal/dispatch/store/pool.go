@@ -97,8 +97,6 @@ func NewPool(pool *pgxpool.Pool) *Pool {
 	return newPool(pool, roles.All, PoolSizes{}.effective(roles.All), baseAppName)
 }
 
-// newPool is the one constructor of a Pool: a Pool made without it would lose its batchTracer, and
-// with it every trace of a one-trip batch.
 func newPool(pool *pgxpool.Pool, set roles.Set, sizes effectivePoolSizes, baseAppName string) *Pool {
 	var tracer pgx.BatchTracer
 	if pool != nil {
@@ -857,8 +855,8 @@ const HealthRetirementConnections = healthRetirementAllowance
 // dials a connection of its own beside the migration's, to read what the migration's backend
 // waits for, and closes it when the migration's statement returns. So the infra component's
 // connection budget counts the lock watch as a process kind of its own, of one connection, beside
-// the server's processes. Before a pool is raised, this number over every process that runs at
-// once, those of a roll included, must fit in the instance's max_connections.
+// the server's processes. Before a pool is raised, the sum of ConnectionsFor over every process
+// that runs at once, those of a roll included, must fit in the instance's max_connections.
 const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize
 
 // PoolLimits is how many connections each of a Dispatch process's own pools may hold: the shared
