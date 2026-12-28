@@ -709,8 +709,9 @@ func (f *neighbourFill) markWide(t *fillTable) bool {
 }
 
 // neighbourPadRepeats is how many times neighbourPadFixed follows each 32 bytes of a pad that no
-// compression takes away. Nobody reads production's rows, so how well they compress is an assumption.
-const neighbourPadRepeats = 4
+// compression takes away. Nobody reads production's rows, so how well they compress is an assumption:
+// of 1, 2 and 4, this is the one at which Cloud SQL returns a wide row in the time nearest production's.
+const neighbourPadRepeats = 2
 
 const neighbourPadFixed = `{"state":"done","by":"session"},`
 
