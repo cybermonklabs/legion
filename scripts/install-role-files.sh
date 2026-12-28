@@ -39,7 +39,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 [ -n "$roles_source" ] || roles_source="$repo_root/.legion/roles"
 
 if [ -n "$target_dir" ]; then
-  : # Use the explicit target
+  :
 elif [ "$host" = "omp" ] || [ "$host" = "codex" ]; then
   target_dir="${HOME}/.agents/skills"
 elif [ "$host" = "claude" ]; then
