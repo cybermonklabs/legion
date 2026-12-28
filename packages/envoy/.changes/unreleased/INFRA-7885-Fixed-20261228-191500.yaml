@@ -1,9 +1,10 @@
 kind: Fixed
 body: |-
-  Dispatch's CI verify loop reads a head again after a NATS crash that loses writes the server had
-  acknowledged. The server gives the lost revision numbers out again, and the process's watch of
-  the read requests had passed them, so a new read request at one of them was not listed and
-  nothing logged an error. The watch now reads the read requests again after each reconnect.
+  Dispatch's CI verify loop no longer misses a request after a NATS crash that loses writes the
+  server had acknowledged. The server gives the lost revision numbers out again, and the process's
+  watches of the verify requests and of the read requests had passed them, so a new request at one
+  of them was not listed, and nothing logged an error, until a restart of Dispatch made the watch
+  again. A listing after a reconnect now does that, once however many reconnects came before it.
   A read request that Dispatch answered, and whose key the bucket no longer finds, is no longer
   listed again, so its head is not read from GitHub in every pass. Each listing tries the delete of
   up to 8 such requests again, because a key that comes back would refuse every new request for its

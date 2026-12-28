@@ -11,8 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -22,8 +20,7 @@ import (
 // ReadWatch is a process's one watch of the read requests, shared by every writer it binds.
 // Listings wait for the newest acknowledged revision in the current storage incarnation.
 // A broken watch is repaired once for all callers, independently of their listing deadlines.
-// So is one whose connection was made again, because a NATS crash that loses acknowledged writes
-// gives their revisions out again, and a watch that has passed them does not deliver them.
+// So is one whose connection was made again (VerifyWatch).
 // An answered request whose key the leader does not find stays out of the listings, and later
 // listings try its delete again, because a key that comes back refuses each new request for its head.
 // End cancels that repair and ends the watch.
@@ -47,18 +44,6 @@ type ReadWatch struct {
 	repairing *readRepair
 	repairErr error
 	now       func() time.Time
-}
-
-type connLife struct {
-	conn       *nats.Conn
-	reconnects uint64
-}
-
-func lifeOf(conn *nats.Conn) connLife {
-	if conn == nil {
-		return connLife{}
-	}
-	return connLife{conn: conn, reconnects: conn.Stats().Reconnects}
 }
 
 type answeredRead struct {
@@ -150,7 +135,7 @@ func (v *ReadWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CIRe
 			return nil, errReadWatchEnded
 		}
 		_, watched = watcher.StreamHandle()
-		if v.stream != stream || watched.UnixNano() != stream || v.applied < newest || !watcher.Following() || v.reconnected(watcher) {
+		if v.stream != stream || watched.UnixNano() != stream || v.applied < newest || !watcher.Following() || v.life.over(watcher) {
 			return nil, errReadWatchDown
 		}
 		v.repairs, v.repairAt = 0, time.Time{}
@@ -264,7 +249,7 @@ func (v *ReadWatch) repair(ctx context.Context, watcher *kvwatch.Watcher, kv bus
 	repair := v.repairing
 	if repair == nil {
 		if watcher.Err() == nil && !watcher.NeedsRead() && (stream == 0 || v.stream == stream) &&
-			!v.reconnected(watcher) {
+			!v.life.over(watcher) {
 			v.mu.Unlock()
 			return nil
 		}
@@ -319,10 +304,6 @@ func (v *ReadWatch) repair(ctx context.Context, watcher *kvwatch.Watcher, kv bus
 		return fmt.Errorf("%w, and making it again failed: %w", errReadWatchDown, repair.err)
 	}
 	return nil
-}
-
-func (v *ReadWatch) reconnected(watcher *kvwatch.Watcher) bool {
-	return lifeOf(watcher.KV().Conn()) != v.life
 }
 
 func (v *ReadWatch) watcherOn(kv bus.KeyValue) (*kvwatch.Watcher, error) {

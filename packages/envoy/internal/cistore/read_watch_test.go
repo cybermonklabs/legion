@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -753,52 +754,159 @@ func TestAReadListingDeletesAFewAnsweredRequestsAtATime(t *testing.T) {
 	}
 }
 
-func TestAReadRequestAtARevisionGivenOutAgainIsListed(t *testing.T) {
-	t.Parallel()
-	server, uri := testnats.Start(t)
-	ciBucketOn(t, testnats.Connect(t, uri))
-	kept := t.TempDir()
-	server.Stop(t)
-	if err := os.CopyFS(kept, os.DirFS(server.StoreDir())); err != nil {
-		t.Fatalf("keep the store as it is before the requests: %v", err)
-	}
-	server.Start(t)
+type listedAsk struct {
+	number   string
+	revision uint64
+}
+
+type requestKind struct {
+	name          string
+	listsFromCopy bool
+	ask           func(t *testing.T, s *Store, h head) listedAsk
+	list          func(ctx context.Context, w *Writer) ([]listedAsk, error)
+}
+
+var requestKinds = []requestKind{
+	{name: "read",
+		ask: func(t *testing.T, s *Store, h head) listedAsk {
+			t.Helper()
+			return listedAsk{h.number, askRead(t, s, h).Revision}
+		},
+		list: func(ctx context.Context, w *Writer) ([]listedAsk, error) {
+			requests, err := w.ReadRequests(ctx)
+			var asks []listedAsk
+			for _, request := range requests {
+				asks = append(asks, listedAsk{request.Head.Number, request.Revision})
+			}
+			return asks, err
+		}},
+	{name: "verify", listsFromCopy: true,
+		ask: func(t *testing.T, s *Store, h head) listedAsk {
+			t.Helper()
+			asked := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+			revision, err := s.requestVerify(t.Context(), asked, 1, "claim-"+h.number)
+			if err != nil {
+				t.Fatalf("write the verify request of %s: %v", h.key(), err)
+			}
+			return listedAsk{h.number, revision}
+		},
+		list: func(ctx context.Context, w *Writer) ([]listedAsk, error) {
+			requests, err := w.VerifyRequests(ctx)
+			var asks []listedAsk
+			for _, request := range requests {
+				asks = append(asks, listedAsk{request.Head.Number, request.Revision})
+			}
+			return asks, err
+		}},
+}
+
+func reconnectingConn(t *testing.T, uri string) *natsgo.Conn {
+	t.Helper()
 	conn, err := natsgo.Connect(uri, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(50*time.Millisecond))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	writer := dispatchWriter(t, conn)
-	before := openStore(t, testnats.Connect(t, uri))
-	asked := head{"example-org", "example-repo", "74", "5e1d000000000000000000000000000000000074"}
-	lost := []contracts.CIReadRequest{
-		askRead(t, before, head{"example-org", "example-repo", "73", "5e1d000000000000000000000000000000000073"}),
-		askRead(t, before, asked),
-	}
-	requireReads(t, writer, "before the crash", lost...)
+	return conn
+}
 
-	server.Stop(t)
-	if err := os.RemoveAll(server.StoreDir()); err != nil {
-		t.Fatalf("lose the requests: %v", err)
-	}
-	if err := os.CopyFS(server.StoreDir(), os.DirFS(kept)); err != nil {
-		t.Fatalf("lose the requests: %v", err)
-	}
-	server.Start(t)
-	after := openStore(t, testnats.Connect(t, uri))
-	want := []contracts.CIReadRequest{
-		askRead(t, after, asked),
-		askRead(t, after, head{"example-org", "example-repo", "75", "5e1d000000000000000000000000000000000075"}),
-	}
-	if want[0].Revision >= lost[1].Revision || want[1].Revision != lost[1].Revision {
-		t.Fatalf("control: the requests after the crash have revisions %d and %d and the last one before it %d, want the numbers given out again", want[0].Revision, want[1].Revision, lost[1].Revision)
-	}
+func (k requestKind) untilListed(t *testing.T, writer *Writer, when string) []listedAsk {
+	t.Helper()
 	ctx := testwait.Context(t)
-	listed := testwait.Until(t, "a listing with no error after the crash", func() ([]contracts.CIReadRequest, bool) {
-		listed, err := writer.ReadRequests(ctx)
+	return testwait.Until(t, "a listing of the "+k.name+" requests with no error "+when, func() ([]listedAsk, bool) {
+		listed, err := k.list(ctx, writer)
 		return listed, err == nil
 	})
-	if !sameReads(listed, want) {
-		t.Fatalf("the first listing after the crash answered %+v, want the requests that the bucket holds, %+v", listed, want)
+}
+
+func TestARequestAtARevisionGivenOutAgainIsListed(t *testing.T) {
+	t.Parallel()
+	for _, kind := range requestKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			t.Parallel()
+			server, uri := testnats.Start(t)
+			ciBucketOn(t, testnats.Connect(t, uri))
+			kept := t.TempDir()
+			server.Stop(t)
+			if err := os.CopyFS(kept, os.DirFS(server.StoreDir())); err != nil {
+				t.Fatalf("keep the store as it is before the requests: %v", err)
+			}
+			server.Start(t)
+			conn := reconnectingConn(t, uri)
+			writer := dispatchWriter(t, conn)
+			before := openStore(t, testnats.Connect(t, uri))
+			asked := head{"example-org", "example-repo", "74", "5e1d000000000000000000000000000000000074"}
+			lost := []listedAsk{
+				kind.ask(t, before, head{"example-org", "example-repo", "73", "5e1d000000000000000000000000000000000073"}),
+				kind.ask(t, before, asked),
+			}
+			if listed := kind.untilListed(t, writer, "before the crash"); !slices.Equal(listed, lost) {
+				t.Fatalf("the listing before the crash answered %+v, want %+v", listed, lost)
+			}
+
+			server.Stop(t)
+			if err := os.RemoveAll(server.StoreDir()); err != nil {
+				t.Fatalf("lose the requests: %v", err)
+			}
+			if err := os.CopyFS(server.StoreDir(), os.DirFS(kept)); err != nil {
+				t.Fatalf("lose the requests: %v", err)
+			}
+			server.Start(t)
+			after := openStore(t, testnats.Connect(t, uri))
+			want := []listedAsk{
+				kind.ask(t, after, asked),
+				kind.ask(t, after, head{"example-org", "example-repo", "75", "5e1d000000000000000000000000000000000075"}),
+			}
+			if want[0].revision >= lost[1].revision || want[1].revision != lost[1].revision {
+				t.Fatalf("control: the requests after the crash have revisions %d and %d and the last one before it %d, want the numbers given out again", want[0].revision, want[1].revision, lost[1].revision)
+			}
+			if kind.listsFromCopy {
+				testwait.Eventually(t, "the writer's reconnect", func() bool { return conn.Stats().Reconnects > 0 && conn.IsConnected() })
+			}
+			if listed := kind.untilListed(t, writer, "after the crash"); !slices.Equal(listed, want) {
+				t.Fatalf("the first listing after the crash answered %+v, want the requests that the bucket holds, %+v", listed, want)
+			}
+		})
+	}
+}
+
+func TestReconnectsInQuickSuccessionMakeOneNewWatchOfEachKind(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	direct := testnats.Connect(t, uri)
+	ciBucketOn(t, direct)
+	s := openStore(t, direct)
+	conn := reconnectingConn(t, uri)
+	writer := dispatchWriter(t, conn)
+	h := head{"example-org", "example-repo", "76", "5e1d000000000000000000000000000000000076"}
+	for _, kind := range requestKinds {
+		kind.ask(t, s, h)
+		kind.untilListed(t, writer, "before the reconnects")
+	}
+	creates := testnats.FollowConsumerCreates(t, direct, "KV_"+bus.CIStateBucket)
+	for i := range uint64(2) {
+		if err := conn.ForceReconnect(); err != nil {
+			t.Fatalf("drop the connection: %v", err)
+		}
+		testwait.Eventually(t, "the client's next reconnect", func() bool { return conn.Stats().Reconnects > i && conn.IsConnected() })
+	}
+
+	for range 3 {
+		for _, kind := range requestKinds {
+			if listed := kind.untilListed(t, writer, "after the reconnects"); len(listed) != 1 || listed[0].number != h.number {
+				t.Fatalf("a listing of the %s requests after the reconnects answered %+v, want the request of #%s", kind.name, listed, h.number)
+			}
+		}
+	}
+	made := map[string]int{}
+	for _, create := range creates.Take(t) {
+		if create.DeliverPolicy == "last_per_subject" {
+			made[create.FilterSubject]++
+		}
+	}
+	for _, keys := range []string{verifyRequestKeys, readRequestKeys} {
+		if got := made["$KV."+bus.CIStateBucket+"."+keys]; got != 1 {
+			t.Errorf("three listings after two reconnects made %d new watches of %s, want one", got, keys)
+		}
 	}
 }
