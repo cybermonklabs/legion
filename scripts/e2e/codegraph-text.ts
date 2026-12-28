@@ -173,7 +173,7 @@ function checkResult(checks: Checks, recipient: Recipient, action: Probe, result
     );
   }
   const facts: Record<Probe, readonly (string | RegExp)[]> = {
-    definition: [/^# codegraph\b/im, /\baction\b/],
+    definition: [/^(# )?codegraph — /im, /\baction\b/],
     help: [LEGION_CODEGRAPH_RULE],
     status: ["Pending Changes:", /^\s*Modified:\s+1 files?\s*$/m, CHANGED_STATUS],
     explore: [changedFile, CHANGED_FILE],
