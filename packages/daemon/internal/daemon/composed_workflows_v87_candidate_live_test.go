@@ -248,8 +248,17 @@ func migrateV87Early(t *testing.T, db earlyV87Databases, dsn string, before v87S
 		t.Fatalf("v87 candidate migration ran %d migrations: %v", n, err)
 	}
 	out := snapshotV87(t, dsn, db.project)
-	if !slices.Equal(before.Claims, out.Claims) {
-		for _, claim := range before.Claims {
+	want := slices.Clone(before.Claims)
+	for i := range want {
+		switch want[i].State {
+		case "launch_uncertain":
+			want[i].State = "launching"
+		case "retired", "suspended":
+			want[i].State = "queued"
+		}
+	}
+	if !slices.Equal(want, out.Claims) {
+		for _, claim := range want {
 			if !slices.Contains(out.Claims, claim) {
 				t.Fatalf("v87 lost or changed the earlier claim %s before boot", claim.Token)
 			}
