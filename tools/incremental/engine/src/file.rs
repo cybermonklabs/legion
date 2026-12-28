@@ -453,7 +453,48 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
     table.write(&mut to);
     to.0.extend_from_slice(&all_lists.0);
     to.0.extend_from_slice(&rest.0);
+    write_sections(&mut to, records);
     to.finish(RECORDS)
+}
+
+/// The tag of the section of the records whose last list of notes is carried ([`Record::carried`]).
+const CARRIED: u8 = 1;
+
+/// What only some records have comes after all records, in sections: a tag, and then what the section says of records by
+/// their places in the file. A file has a section only where a record of it needs one, so a file that needs none is as an
+/// engine wrote it that knew no sections, and such a file is read as one without them.
+fn write_sections(to: &mut Writer, records: &[Record]) {
+    let carried: Vec<usize> = (0..records.len()).filter(|place| records[*place].carried).collect();
+    if !carried.is_empty() {
+        to.0.push(CARRIED);
+        to.count(carried.len());
+        carried.into_iter().for_each(|place| to.count(place));
+    }
+}
+
+/// Reads what [`write_sections`] wrote. A tag that it does not know, or one that comes twice, is not right.
+fn read_sections(from: &mut Reader, records: &mut [Record]) -> Option<()> {
+    let mut read = Vec::new();
+    while let Some(tag) = from.byte() {
+        if read.contains(&tag) {
+            return None;
+        }
+        read.push(tag);
+        match tag {
+            CARRIED => {
+                for place in from.all(Reader::number)? {
+                    let record = records.get_mut(usize::try_from(place).ok()?)?;
+                    // The first list is always what the run asked itself.
+                    if record.carried || record.notes.len() < 2 {
+                        return None;
+                    }
+                    record.carried = true;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(())
 }
 
 /// Reads a file of records with this name.
@@ -468,7 +509,7 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
     let (_, notes) = Table::read(from, facts)?;
     let lists = from.all(|from| from.list(&notes))?;
     let mut place = 0;
-    from.all(|from| {
+    let mut records = from.all(|from| {
         let id = format!("{name}:{place}");
         place += 1;
         let (unit, of) = (from.string()?, from.maybe(Reader::string)?);
@@ -514,8 +555,11 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
             observed_by,
             outputs,
             notes,
+            carried: false,
         })
-    })
+    })?;
+    read_sections(from, &mut records)?;
+    Some(records)
 }
 
 /// These layers as a file.

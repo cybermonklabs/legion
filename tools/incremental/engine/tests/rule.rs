@@ -47,6 +47,7 @@ fn record(store: &mut Store, unit: &str, place: usize, notes: Vec<Notes>) -> Rec
         observed_by: Some(Observer::PlugIn),
         outputs: BTreeMap::from([("place".to_owned(), Kept::Text(place.to_string()))]),
         notes: lists.collect(),
+        carried: false,
     }
 }
 

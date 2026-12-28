@@ -230,9 +230,9 @@ pub fn unit(name: &str) -> Unit {
     needs(name, &[])
 }
 
+/// A unit that needs these, and has no other word. It is read as a plug-in says it, so it names no field of [`Unit`].
 pub fn needs(name: &str, needs: &[&str]) -> Unit {
-    let needs = needs.iter().map(|need| (*need).to_owned()).collect();
-    Unit { unit: name.to_owned(), asker: None, standpoint: None, needs, makes: false, beside: None, time_ms: None }
+    serde_json::from_value(json!({"unit": name, "needs": needs})).unwrap()
 }
 
 pub fn asker(name: &str, asker: &str) -> Unit {

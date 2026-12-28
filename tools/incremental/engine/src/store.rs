@@ -77,14 +77,29 @@ pub struct Record {
     pub outputs: BTreeMap<String, Kept>,
     /// The questions with the answers that the run got, in lists that records share. The first note is of
     /// [`Question::MayKeep`](crate::message::Question::MayKeep), the second of
-    /// [`Question::Asks`](crate::message::Question::Asks).
+    /// [`Question::Asks`](crate::message::Question::Asks). Where [`Record::carried`] says so, the last list holds what it
+    /// carries from earlier runs.
     pub notes: Vec<Notes>,
+    /// Whether the last list of [`Record::notes`] holds questions that earlier runs of the unit asked themselves and this
+    /// run did not, each with the answer that it had when this run ended (`"older"` of [`Unit`]). They decide as the others
+    /// do, and are never carried on from here.
+    pub carried: bool,
 }
 
 impl Record {
     /// The name of the record of the run.
     pub fn first(&self) -> &str {
         self.of.as_deref().unwrap_or(&self.id)
+    }
+
+    /// The lists of notes of what its run asked itself, without what it carries from earlier runs.
+    pub fn asked_itself(&self) -> &[Notes] {
+        &self.notes[..self.notes.len() - usize::from(self.carried)]
+    }
+
+    /// What it carries from earlier runs.
+    pub fn carried_notes(&self) -> &[NoteNo] {
+        if self.carried { self.notes.last().map_or(&[], |list| list) } else { &[] }
     }
 }
 
@@ -259,12 +274,12 @@ impl Store {
         reads
     }
 
-    /// The questions of the one record that the other does not have.
+    /// The questions that the run of the one record asked itself and the other record does not have.
     pub fn new_questions(&self, old: &Record, new: &Record) -> Vec<Question> {
-        let questions = |record: &Record| -> BTreeSet<Question> {
-            record.notes.iter().flat_map(|list| list.iter()).map(|note| self.facts.question(*note).clone()).collect()
+        let questions = |lists: &[Notes]| -> BTreeSet<Question> {
+            lists.iter().flat_map(|list| list.iter()).map(|note| self.facts.question(*note).clone()).collect()
         };
-        questions(new).difference(&questions(old)).cloned().collect()
+        questions(new.asked_itself()).difference(&questions(&old.notes)).cloned().collect()
     }
 
     /// The records of this unit with the same result for the same answers, itself included.

@@ -48,6 +48,14 @@ Four questions exist for every language:
   Use this if running a unit decides which units there are or what they need.
   The engine asks for all units when it starts and again when everything ran, and not in between.
 
+  A unit whose run can take another way each time, such as a test that goes by the clock, can say `"older": 10`.
+  The record of its next run then also holds each question that its last 10 complete records asked and this run did not, with the answer of today.
+  Such a question makes the unit run when its answer changes, as a question of the run does.
+  It is not carried on from there, so it goes away after 10 more runs.
+  Without the word, a unit rests only on what its last run asked, and a change on a way that this run did not take is no reason to run.
+  Say what your own questions rest on.
+  The run gives no answer to a question that it carries, so without that the engine cannot tell whether the answer changed while the unit ran, and the record does not hold while it carries the question.
+
 - `{"asks": "upper"}`: which questions are known to matter before this unit runs, and whether they are all: `{"value": {"asks": [{"file": "lines.txt"}], "complete": true}}`.
 
 - `{"may_keep": "upper"}`: may this unit be kept at all?
@@ -291,6 +299,7 @@ It works on Linux with an x86-64 processor.
   It prints each that gives something else, with what the new run asked and the record does not have, and withdraws the record.
 
 - `incremental-engine show --store <dir> <unit>` prints the records of a unit with all that it asked, and with what is never compared, such as the other permission bits of a file.
+  Under `carried` it prints what a record carries from earlier runs.
 
 ## If something else holds the order
 

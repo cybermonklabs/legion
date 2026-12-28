@@ -1,0 +1,415 @@
+//! A unit with `"older": N` also rests on what its last N complete records asked themselves (contract draft 21, first test
+//! 17). Its units are given as a plug-in gives them, so this file names no field of the engine that is new with the word.
+#![allow(missing_docs)]
+
+mod common;
+
+use common::*;
+use incremental::drive::{End, drive};
+use incremental::file::{read_records, write_records};
+use incremental::message::{Answer, Asked, Complete, Given, Question, Ran, Verdict, Why};
+use incremental::store::Maker;
+use incremental::world::{World, digest};
+use serde_json::{Value, json};
+use std::cell::Cell;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+/// The units of the project: `u`, with `"older": N` where N is not 0.
+fn units(older: usize) -> Given {
+    let unit = if older == 0 { json!({"unit": "u"}) } else { json!({"unit": "u", "older": older}) };
+    value(json!([unit]))
+}
+
+/// A plug-in whose unit `u` asks each file that `asks` names when it runs, as a test that goes by the clock takes another
+/// way each time.
+fn plugin<'a>(older: usize, asks: &'a Cell<&'static [&'static str]>) -> Closures<'a> {
+    let answer = move |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => units(older),
+        _ => yes(asked),
+    };
+    let run = |name: &str| done(name, asks.get().iter().map(|path| Asked::Alone(file(path))).collect());
+    Closures::new(Vec::new(), answer, run)
+}
+
+/// The records of `u` as `show` prints them, the newest first.
+fn shown(scratch: &Scratch) -> Vec<Value> {
+    let shown = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
+        .args(["show", "u", "--store"])
+        .arg(scratch.store_dir())
+        .output()
+        .unwrap();
+    assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
+    String::from_utf8(shown.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
+/// What a record carries, as `show` prints it: each question with its answer.
+fn carried(record: &Value) -> Vec<(Value, Value)> {
+    let pairs = record.get("carried").and_then(Value::as_array).cloned().unwrap_or_default();
+    pairs.into_iter().map(|pair| (pair[0].clone(), pair[1].clone())).collect()
+}
+
+/// The answer of the engine to a file question today, as `show` prints it.
+fn now(scratch: &Scratch, path: &str) -> Value {
+    json!(World::new(scratch.path("")).answer(&file(path)).unwrap())
+}
+
+#[test]
+fn a_unit_with_older_runs_when_what_only_an_earlier_run_asked_changes() {
+    for older in [2, 0] {
+        let scratch = Scratch::new();
+        scratch.write("a", "1");
+        scratch.write("b", "1");
+        let asks = Cell::new(&["a", "b"][..]);
+        let mut plugin = plugin(older, &asks);
+        assert_eq!(scratch.drive(&mut plugin)["u"], End::Ran(Why::NoRecord, None));
+        asks.set(&["b"]);
+        scratch.write("b", "2");
+        assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("b")));
+        scratch.write("a", "2");
+        let ends = scratch.drive(&mut plugin);
+        if older == 0 {
+            // Without the word it rests on what its last run asked, as before.
+            assert_eq!(ends["u"], KEPT, "{ends:?}");
+        } else {
+            assert!(ran_for(&ends["u"], &file("a")), "a changed, which its run before the last asked: {ends:?}");
+        }
+    }
+}
+
+#[test]
+fn a_carried_question_ends_after_n_runs() {
+    let scratch = Scratch::new();
+    scratch.write("a", "1");
+    scratch.write("b", "1");
+    let asks = Cell::new(&["a", "b"][..]);
+    let mut plugin = plugin(2, &asks);
+    scratch.drive(&mut plugin);
+    asks.set(&["b"]);
+    for b in ["2", "3", "4"] {
+        scratch.write("b", b);
+        assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("b")));
+    }
+    let records = shown(&scratch);
+    let carries_a: Vec<bool> =
+        records.iter().map(|record| carried(record).iter().any(|(q, _)| *q == json!(file("a")))).collect();
+    // The newest first: the fourth run carries nothing, the third and the second carry a, which the first asked itself.
+    assert_eq!(carries_a, [false, true, true, false], "{records:#?}");
+    assert!(records[0].get("carried").is_none(), "a record that carries nothing is shown as before: {:#}", records[0]);
+    scratch.write("a", "2");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(ends["u"], KEPT, "more than 2 runs since a was asked: {ends:?}");
+}
+
+#[test]
+fn a_carried_question_has_the_answer_of_today_and_not_that_of_the_older_record() {
+    let scratch = Scratch::new();
+    scratch.write("a", "1");
+    scratch.write("b", "1");
+    let asks = Cell::new(&["a", "b"][..]);
+    let mut plugin = plugin(2, &asks);
+    scratch.drive(&mut plugin);
+    let then = now(&scratch, "a");
+    asks.set(&["b"]);
+    scratch.write("a", "2");
+    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("a")));
+    let records = shown(&scratch);
+    assert_eq!(carried(&records[0]), [(json!(file("a")), now(&scratch, "a"))], "{:#}", records[0]);
+    assert_ne!(now(&scratch, "a"), then);
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(ends["u"], KEPT, "the next decision compares a with the answer of the run that carried it: {ends:?}");
+}
+
+#[test]
+fn a_question_that_the_run_asked_itself_is_not_carried_again() {
+    let scratch = Scratch::new();
+    scratch.write("a", "1");
+    scratch.write("b", "1");
+    let asks = Cell::new(&["a", "b"][..]);
+    let mut plugin = plugin(2, &asks);
+    scratch.drive(&mut plugin);
+    scratch.write("b", "2");
+    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("b")));
+    let records = shown(&scratch);
+    assert!(records[0].get("carried").is_none(), "{:#}", records[0]);
+    let asked = records[0]["asked"].as_array().unwrap();
+    assert_eq!(asked.iter().filter(|pair| pair[0] == json!(file("a"))).count(), 1, "{:#}", records[0]);
+}
+
+#[test]
+fn nothing_is_carried_from_an_incomplete_record() {
+    let scratch = Scratch::new();
+    scratch.write("a", "1");
+    scratch.write("b", "1");
+    let asks = Cell::new(&["a", "b"][..]);
+    let complete = Cell::new(false);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => units(2),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let ran = done(name, asks.get().iter().map(|path| Asked::Alone(file(path))).collect());
+        if complete.get() { ran } else { Ran { complete: Complete::No("it skipped a part".to_owned()), ..ran } }
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    scratch.drive(&mut plugin);
+    asks.set(&["b"]);
+    complete.set(true);
+    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "it skipped a part"));
+    assert!(shown(&scratch)[0].get("carried").is_none());
+    scratch.write("a", "2");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(ends["u"], KEPT, "only an incomplete record asked a: {ends:?}");
+}
+
+#[test]
+fn an_incomplete_record_is_not_one_of_the_last_n() {
+    let scratch = Scratch::new();
+    scratch.write("a", "1");
+    scratch.write("b", "1");
+    let asks = Cell::new(&["a", "b"][..]);
+    let complete = Cell::new(true);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => units(1),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let ran = done(name, asks.get().iter().map(|path| Asked::Alone(file(path))).collect());
+        if complete.get() { ran } else { Ran { complete: Complete::No("it skipped a part".to_owned()), ..ran } }
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    scratch.drive(&mut plugin);
+    asks.set(&["b"]);
+    complete.set(false);
+    scratch.write("b", "2");
+    scratch.drive(&mut plugin);
+    complete.set(true);
+    scratch.drive(&mut plugin);
+    // The last complete record before the third run is that of the first, which asked a.
+    assert_eq!(carried(&shown(&scratch)[0]), [(json!(file("a")), now(&scratch, "a"))]);
+}
+
+#[test]
+fn a_carried_question_that_changed_while_the_unit_ran_is_not_known() {
+    let scratch = Scratch::new();
+    scratch.write("a", "1");
+    scratch.write("b", "1");
+    let asks = Cell::new(&["a", "b"][..]);
+    let edits = Cell::new(false);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => units(2),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        if edits.replace(false) {
+            scratch.write("a", "2");
+        }
+        done(name, asks.get().iter().map(|path| Asked::Alone(file(path))).collect())
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    scratch.drive(&mut plugin);
+    asks.set(&["b"]);
+    edits.set(true);
+    scratch.write("b", "2");
+    scratch.drive(&mut plugin);
+    assert_eq!(carried(&shown(&scratch)[0]), [(json!(file("a")), json!(Answer::Unknown))]);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["u"], &file("a")), "nobody knows which a the record of the run would hold: {ends:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(ends["u"], KEPT, "{ends:?}");
+}
+
+/// A plug-in whose unit `u` asks `["decl", X]` for each X that `asks` names, an answer that rests on the file X. `edit`
+/// names a file that the next run changes before it ends.
+fn declarations<'a>(
+    scratch: &'a Scratch,
+    asks: &'a Cell<&'static [&'static str]>,
+    edit: &'a Cell<Option<&'static str>>,
+) -> Closures<'a> {
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => units(2),
+        Question::Own(kind, of) if kind == "decl" => layer(&scratch.read(of), &[file(of)]),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let asked = asks.get().iter().map(|of| got(own("decl", of), &scratch.read(of))).collect();
+        if let Some(path) = edit.take() {
+            scratch.write(path, "edited while it ran");
+        }
+        done(name, asked)
+    };
+    Closures::new(Vec::new(), answer, run)
+}
+
+#[test]
+fn a_carried_question_of_the_plugin_decides_with_the_answer_of_today() {
+    let scratch = Scratch::new();
+    scratch.write("f", "1");
+    scratch.write("g", "1");
+    let (asks, edit) = (Cell::new(&["f", "g"][..]), Cell::new(None));
+    let mut plugin = declarations(&scratch, &asks, &edit);
+    scratch.drive(&mut plugin);
+    asks.set(&["g"]);
+    scratch.write("g", "2");
+    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &own("decl", "g")));
+    assert_eq!(carried(&shown(&scratch)[0]), [(json!(own("decl", "f")), json!("1"))]);
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(ends["u"], KEPT, "{ends:?}");
+    scratch.write("f", "2");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["u"], &own("decl", "f")), "{ends:?}");
+}
+
+#[test]
+fn a_carried_question_of_the_plugin_that_changed_while_the_unit_ran_is_not_known() {
+    let scratch = Scratch::new();
+    scratch.write("f", "1");
+    scratch.write("g", "1");
+    let (asks, edit) = (Cell::new(&["f", "g"][..]), Cell::new(None));
+    let mut plugin = declarations(&scratch, &asks, &edit);
+    scratch.drive(&mut plugin);
+    asks.set(&["g"]);
+    edit.set(Some("f"));
+    scratch.write("g", "2");
+    scratch.drive(&mut plugin);
+    assert_eq!(carried(&shown(&scratch)[0]), [(json!(own("decl", "f")), json!(Answer::Unknown))]);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["u"], &own("decl", "f")), "{ends:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(ends["u"], KEPT, "{ends:?}");
+}
+
+/// The name of a file of the newest record of `u`, written anew at a fixed time.
+fn written_anew(scratch: &Scratch) -> String {
+    let store = scratch.store();
+    let record = store.records("u")[0].clone();
+    write_records(&store.facts, &record.maker, 1, &[(*record).clone()]).0
+}
+
+#[test]
+fn without_the_word_a_record_is_written_as_before_it() {
+    let scratch = Scratch::new();
+    scratch.write("a", "1");
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(..) => found("x"),
+        _ => yes(asked),
+    };
+    let run = |name: &str| done(name, vec![Asked::Alone(file("a")), got(own("decl", "f"), "x")]);
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    scratch.drive(&mut plugin);
+    // Written by the same test on 74be766e32a, before the word.
+    assert_eq!(written_anew(&scratch), "73bde77c190bb5e46bd65d0f4802eff6c2de63bddb56cb3d5349315e897e38c2");
+}
+
+#[test]
+fn a_file_of_records_with_a_section_that_is_not_known_is_refused() {
+    let scratch = Scratch::new();
+    scratch.write("a", "1");
+    let asks = Cell::new(&["a"][..]);
+    let mut plugin = plugin(0, &asks);
+    scratch.drive(&mut plugin);
+    let store = scratch.store();
+    let record = store.records("u")[0].clone();
+    let (_, bytes) = write_records(&store.facts, &Maker::default(), 1, &[(*record).clone()]);
+    let body = &bytes[bytes.iter().position(|byte| *byte == b'\n').unwrap() + 1..];
+    let with = |tail: &[u8]| {
+        let body = [body, tail].concat();
+        let name = digest(&body);
+        let file = [format!("incremental records 2 {name}\n").into_bytes(), body].concat();
+        read_records(&mut scratch.store().facts, &name, &file).map(|records| records.len())
+    };
+    assert_eq!(with(&[]).unwrap(), 1, "a file without sections, as an engine before them wrote it, is read");
+    assert!(with(&[9]).is_err(), "a section that the engine does not know");
+    // The only record has one list, and so nothing that it carries.
+    assert!(with(&[1, 1, 0]).is_err(), "a record whose only list is carried");
+}
+
+/// What the word costs on a project with the size of the tests of one Go package (cistore): 284 units, each of which asks
+/// about 2,500 of 9,837 questions of the plug-in, about 500 of them others in each run. Each answer rests on one of 63 files.
+/// Every unit runs 12 times, and then all are decided once more, with nothing changed. Run it with
+/// `cargo test --release --test carried -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement of a minute or more"]
+fn what_older_costs() {
+    const UNITS: usize = 284;
+    const QUESTIONS: usize = 9_837;
+    const FILES: usize = 63;
+    const RUNS: usize = 12;
+    let median = |mut all: Vec<Duration>| {
+        all.sort();
+        all[all.len() / 2]
+    };
+    for older in [0, 10] {
+        let scratch = Scratch::new();
+        for number in 0..FILES {
+            scratch.write(&format!("p/{number}"), &number.to_string());
+        }
+        let names: Vec<String> = (0..UNITS).map(|number| format!("u{number:03}")).collect();
+        let units: Vec<Value> = names.iter().map(|name| json!({"unit": name, "older": older})).collect();
+        let text = |question: usize| format!("{question} in {}", question % FILES);
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Units(None) => value(json!(units)),
+            Question::Own(kind, of) if kind == "decl" => {
+                let of: usize = of.parse().unwrap();
+                layer(&text(of), &[file(&format!("p/{}", of % FILES))])
+            }
+            _ => yes(asked),
+        };
+        let run = Cell::new(0_u64);
+        let ran = |name: &str| {
+            let unit: usize = name[1..].parse().unwrap();
+            let mut seed = (unit as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (run.get() + 1) << 32;
+            let mut random = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as usize % QUESTIONS
+            };
+            let same = (0..2_000).map(|place| (unit * 34 + place) % QUESTIONS);
+            let mut asked: Vec<usize> = same.chain((0..500).map(|_| random())).collect();
+            asked.sort_unstable();
+            asked.dedup();
+            done(name, asked.into_iter().map(|one| got(own("decl", &one.to_string()), &text(one))).collect())
+        };
+        let mut plugin = Closures::new(Vec::new(), answer, ran);
+        let mut runs = Vec::new();
+        for number in 0..RUNS {
+            run.set(number as u64);
+            let mut engine = scratch.engine(&mut plugin);
+            engine.force(names.clone());
+            let started = Instant::now();
+            let ends = drive(&mut engine, &[], 4).unwrap();
+            runs.push(started.elapsed());
+            assert!(ends.values().all(|end| matches!(end, End::Ran(..))), "{ends:?}");
+        }
+        let mut decisions = Vec::new();
+        for _ in 0..5 {
+            let mut engine = scratch.engine(&mut plugin);
+            let units = engine.units(None).unwrap();
+            let started = Instant::now();
+            let verdicts = engine.hold(&units).unwrap();
+            decisions.push(started.elapsed());
+            assert!(verdicts.iter().all(|verdict| matches!(verdict, Verdict::Keep { .. })), "{verdicts:?}");
+        }
+        let store = scratch.store();
+        let newest = names.iter().map(|name| store.records(name)[0].clone());
+        let alone: usize = newest
+            .clone()
+            .map(|record| write_records(&store.facts, &record.maker, 1, &[(*record).clone()]).1.len())
+            .sum();
+        let notes: usize = newest.map(|record| record.notes.iter().map(|list| list.len()).sum::<usize>()).sum();
+        let files = std::fs::read_dir(scratch.store_dir().join("records")).unwrap();
+        let written: u64 = files.map(|file| file.unwrap().metadata().unwrap().len()).sum();
+        println!(
+            "older {older}: {} questions in the newest record of a unit on average, {} bytes for it in a file of its own; \
+             {} bytes for each of the {} records in the store; deciding about all {UNITS} units with nothing changed: {:?} \
+             (median of 5); a round that runs all: {:?} (median of {RUNS})",
+            notes / UNITS,
+            alone / UNITS,
+            written / (UNITS * RUNS) as u64,
+            UNITS * RUNS,
+            median(decisions),
+            median(runs),
+        );
+    }
+}
