@@ -28,7 +28,10 @@ func ensureGoingRunInteraction(ctx context.Context, tx pgx.Tx, id string) error 
 	var login, project, conversation string
 	var at time.Time
 	err := tx.QueryRow(ctx, `
-		select r.author_login, coalesce(r.context->>'project', ''), coalesce(r.conversation_id, r.id)::text, r.created_at
+		select r.author_login,
+			case when r.project_key = r.context->>'project' or (r.project_key is null and r.owner is null)
+				then coalesce(r.context->>'project', '') else '' end,
+			coalesce(r.conversation_id, r.id)::text, r.created_at
 		from going_runs r
 		where r.id = $1::uuid and r.state is not null
 		  and not exists (select 1 from graph_nodes n where n.kind = $2 and n.id = r.id::text)

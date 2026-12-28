@@ -2,10 +2,13 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each other role, a " +
@@ -27,13 +30,24 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 	putIssueRoleHoldersFrom(s, w, r, body, sessionRoleHolderShape, true)
 }
 
-func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
+func roleHolderSetUnchanged[A roleHolderAnswer[A]](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
 	var zero A
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return false, zero, err
 	}
 	defer tx.Rollback(ctx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return false, zero, err
+	}
+	var held bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+		return false, zero, fmt.Errorf("read whether the issue exists: %w", err)
+	}
+	if !held {
+		return false, zero, errorf(apicode.IssueNotFound, "no issue %s", key)
+	}
 	storedSession, found, err := readIssueRoleHolderSet(ctx, tx, key)
 	if err != nil || !found {
 		return false, zero, err
@@ -54,5 +68,9 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 	if !sameRoleHolders(copied, fold) {
 		return false, zero, nil
 	}
-	return true, shape.answer(storedSession.Issue, fold, storedSession.Holders), nil
+	if err := tx.Rollback(ctx); err != nil {
+		return false, zero, err
+	}
+	answer, err := visibleRoleHolderAnswer(ctx, s, viewer, shape.answer(storedSession.Issue, fold, storedSession.Holders))
+	return err == nil, answer, err
 }

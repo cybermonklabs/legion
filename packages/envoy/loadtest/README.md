@@ -1175,9 +1175,9 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
    made from (`bin/envoy-dispatch.json`'s `dispatch_src`: the checkout, or the export of
    `LOADTEST_DISPATCH_COMMIT`, run as it was built, with `GOWORK=off GOTOOLCHAIN=local`), with no
    server on the database, since a server's loops would write beside the data set it builds
-   (`cmd/dispatch-seed`'s `Seed`): ten times production's row counts (10 projects `SEED1` to `SEED10`,
-   20,000 issues, 370,000 comments, 1,250,000 events, 80,000 asks, 2,000 sessions;
-   `cmd/dispatch/README.md`, "A large test database", which gives about 80 minutes and 14 GB). So
+   (`cmd/dispatch-seed`'s `Seed`): 10 projects `SEED1` to `SEED10`,
+   20,000 issues, 370,000 comments, 1,250,000 events, 80,000 asks, 2,000 sessions
+   (`cmd/dispatch/README.md`, "A large test database", which gives about 80 minutes and 14 GB). So
    the template holds exactly the selected build's migrations, at the base commit and at the head
    alike, and the seed command is that commit's own. Its output goes to
    `$LOADTEST_ROOT/logs/dispatch-seed-corpus.log` and to stderr, so a Job's log keeps it too.

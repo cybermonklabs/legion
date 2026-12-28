@@ -312,8 +312,9 @@
 // describes the per-minute caller-share log.
 //
 // dispatch_db_pool_in_use_conns, dispatch_db_pool_open_conns and dispatch_db_pool_max_conns report
-// each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
-// A scrape opens no pool.
+// each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats):
+// requests is the pool that runs each request's SQL as dispatch_app, and system the pool that runs
+// the server's own work as the tables' owner. A scrape opens no pool.
 //
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
@@ -634,16 +635,16 @@
 //     the row of the parent a reply names a block of (queueReplyParentMessageLock), the root of
 //     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
 //     moves (lockSessionMoves), and the row of the attempt the delivery relay checks its claim on, a
-//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
-//     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
-//     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
+//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the source events
+//     of an undelivered summary (validateUndeliveredMessageSources) and the Inbox's rows under its
+//     own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of them
+//     (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
 //     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
-//     machine-login approvals (store.LockMachineLoginApprovals) and the per-person session-owner
-//     locks of accessrule.RecordReachedProjects.
-//   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
-//     kept CI runs (lockMergedHeadCI), the heads of the stored pull requests a pass writes
+//     machine-login approvals (store.LockMachineLoginApprovals).
+//   - In delivery: a program's deploys (lockDeployProgram), a merged head's kept CI runs
+//     (lockMergedHeadCI), the heads of the stored pull requests a pass writes
 //     (lockStoredPullRequestHeads), a pull request's facts row, which a settlement holding its
 //     approval check ask holds to its commit (lockWindowFacts), a repository's merge-window
 //     base, which a base move's mark holds to its commit (lockWindowBase), a commit's GitHub
@@ -658,9 +659,11 @@
 //     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     lock that the priority_members and issue_resolved boot fills' batches take
 //     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); a
-//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
-//     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
-//     (Pool.TakeGraphQLSlot).
+//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); a
+//     session's first use, which waits for each open row that names the session (lockFirstUse);
+//     copied rows and their message and source rows (lockCopiedRows, lockCopiedMessages,
+//     lockCopiedRowSources); and a GitHub GraphQL lane's slot, a session-level lock on the lane's
+//     own connection (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
@@ -675,10 +678,12 @@
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
 //     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).
-//   - In mergewindow: an installation's post budget (lockPostBudget). In goingrun: an instance's
-//     working runs and a person's runs, which claims, creates and renewals take
-//     (lockInstanceRuns, lockPersonRuns). In cievents: the rows of the check runs, check suites,
-//     workflow runs, workflow jobs and commit statuses a batch applies, each in key order
+//   - In mergewindow: an installation's post budget (lockPostBudget), and the heads and
+//     journal rows of a decision or unchanged-input fill (decide, fillDecided). In goingrun:
+//     an instance's working runs and a person's runs, which claims, creates and renewals take
+//     (lockInstanceRuns, lockPersonRuns). In cievents: the current and retained pull-request heads
+//     named by a batch, single application or replay (lockHeadRows), then the rows of the check runs,
+//     check suites, workflow runs, workflow jobs and commit statuses a batch applies, each in key order
 //     (lockCheckRunRows, lockCheckSuiteRows, lockWorkflowRunRows, lockWorkflowJobRows,
 //     lockStatusRows), the lane controls (lockLaneControls) and a repair receipt's object
 //     (lockReceiptObject).
@@ -694,6 +699,16 @@
 // lock_timeout (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
 // pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.
+//
+// Go writes the text of some triggers and functions for a migration to install
+// (internal/dispatch/store, row_security_*.go) and never sends it, so the analyzer lockwaits (below)
+// does not read those files. A lock in one waits inside the statement that calls it, and that
+// statement's own bounds end the wait. One file of that name also sends locks of its own,
+// row_security_copy_refresh.go, each through a lock-wait helper.
+//
+// The generated source-lock functions return void and take only fixed typed endpoint data. Their
+// bodies reuse RowSecurityLockBodySQL's canonical source populations and ordering. Requests call
+// them through lock-wait helpers without changing the role or viewer of later content statements.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and

@@ -28,7 +28,7 @@ func TestAV1ConditionalReadAnswersIfNoneMatchAsItDidBefore(t *testing.T) {
 		world, takeCut := newAsOfThreadWorld(t, "VONEASOF")
 		world.comment(t, map[string]any{"body": "Written before the cut."})
 		cut := takeCut()
-		awaitDatabasePast(t, world.served.deps.Store, cut.Time())
+		awaitDatabasePast(t, world.served.deps.System, cut.Time())
 		requireV1FieldReadAsAtTheBase(t, world.handler, withAsOf(t, "/api/v1/issues/"+world.issue+"/events", cut))
 	})
 }

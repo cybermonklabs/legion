@@ -16,6 +16,7 @@ func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID str
 	entry.Port, entry.MachineID = 0, machineID
 	entry.Dir, entry.Title = body.Dir, body.Title
 	entry.BrokerToken, entry.CredentialAt = brokerToken, 0
+	entry.Receiving = nil
 	if entry.Capabilities == nil || !slices.Equal(entry.Capabilities, body.Capabilities) {
 		entry.Capabilities = append([]string{}, body.Capabilities...)
 	}

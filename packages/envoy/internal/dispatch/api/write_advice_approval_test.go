@@ -176,7 +176,7 @@ func TestNewestReviewAsApprovalReadsTheOrderTheReviewsCommittedIn(t *testing.T) 
 
 func newestApprovalOf(t *testing.T, database *store.Store, artifactID string, version int) *supersededApproval {
 	t.Helper()
-	approval, err := newestReviewAsApproval(context.Background(), database.Pool, artifactID, version)
+	approval, err := newestReviewAsApproval(context.Background(), database.Pool, "", artifactID, version)
 	if err != nil {
 		t.Fatalf("read the newest review: %v", err)
 	}

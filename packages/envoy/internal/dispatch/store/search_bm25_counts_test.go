@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -72,12 +73,14 @@ func TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited(t *testing.T) 
 		}
 	}
 	db := openMigratedTestStore(t, latestVersion)
+	keylesstest.DropConstraints(t, db.Pool)
 	lexemes, current := countsAfterAWriterCommitsDuringTheBatch(t, db, func(ctx context.Context) error {
 		_, err := db.fillBM25CountsBatch(ctx, 1)
 		return err
 	})
 	requireCommitted(t, "the fill", lexemes, current)
 	control := openMigratedTestStore(t, latestVersion)
+	keylesstest.DropConstraints(t, control.Pool)
 	lexemes, current = countsAfterAWriterCommitsDuringTheBatch(t, control, func(ctx context.Context) error {
 		_, err := control.Pool.Exec(ctx, bm25CountsCountedWhereItLocks, []string{"comment"}, []string{"a"})
 		return err
@@ -151,6 +154,7 @@ func TestBM25CountsBackfillResumesCommittedBatches(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestStore(t, latestVersion)
+	keylesstest.DropConstraints(t, db.Pool)
 	seedSearchItemsProject(t, db)
 	seedSearchItemsIssue(t, db, 1, "First orchard"+strings.Repeat(" filler", 700))
 	seedSearchItemsIssue(t, db, 2, "Second orchard"+strings.Repeat(" filler", 700))
@@ -254,6 +258,7 @@ func TestBM25CountsFillReopensForAnotherFingerprint(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestStore(t, latestVersion)
+	keylesstest.DropConstraints(t, db.Pool)
 	reopen := func(want bool, what string) {
 		t.Helper()
 		reopened, err := db.ReopenStaleBM25CountsFill(ctx)
@@ -307,6 +312,7 @@ func TestBM25CountsFillLeavesTextScoresBitEqual(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestStore(t, latestVersion)
+	keylesstest.DropConstraints(t, db.Pool)
 	seedSearchItemsExec(t, db, "long and short comments", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 		select 'comment', lpad(i::text, 2, '0'), '2026-01-01 00:00:00+00'::timestamptz, 'comment', i::text,
 		       repeat('orchard ', i) || repeat('filler words here ', case when i % 2 = 0 then 10 else 400 end), ''::tsvector
@@ -357,6 +363,7 @@ func TestBM25CountsFillStartsNewKindWithOneLongRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestStore(t, latestVersion)
+	keylesstest.DropConstraints(t, db.Pool)
 	seedSearchItemsExec(t, db, "short comments", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 		select 'comment', lpad(i::text, 4, '0'), now(), 'comment', i::text, 'small', ''::tsvector from generate_series(1, 200) i`)
 	seedSearchItemsExec(t, db, "long documents", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
@@ -473,6 +480,7 @@ func TestBM25TokenizesOncePerTextWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestStore(t, latestVersion)
+	keylesstest.DropConstraints(t, db.Pool)
 	text := "orchard " + strings.Repeat("padding ", 520)
 	written := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	tx, err := db.Pool.Begin(ctx)
@@ -585,6 +593,7 @@ func TestBM25CountsThresholdAndTransitions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestStore(t, latestVersion)
+	keylesstest.DropConstraints(t, db.Pool)
 	checkIn := func(tb testing.TB, id string, bytes int, wantCounts bool) {
 		tb.Helper()
 		var size int

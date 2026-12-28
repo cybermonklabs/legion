@@ -2,11 +2,14 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPatch, Pattern: "/comments/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph},
+		Method:     http.MethodPatch, Pattern: "/comments/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Edit a comment's body: its author alone (403 " +
 			"NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own " +
@@ -30,6 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, commentInvalidRefusal, valuePastBoundRefusal,
 			bodyDecisionBlockRefusal, postDeletedRefusal, documentPastSizeBoundRefusal,
+			sessionOutsideProjectRefusal, envoyUnreachableRefusal,
 		),
 	}
 })

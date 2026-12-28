@@ -145,7 +145,7 @@ func (r *docsWriterRig) settledCopy(t *testing.T, ctx context.Context) docsWrite
 			r.ownerStep(), settlementFenceStep(),
 			{
 				name: "the copy's claim", order: docsTupleStep, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: "with graph_claims as (",
+				hold: holdDocsTableWrites("graph_tuples"), at: "with graph_claims as materialized (",
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
@@ -284,7 +284,7 @@ func (r *docsWriterRig) settledCarry() docsWriter {
 				return "new.id = " + docsLiteral(request) + "::uuid and new.state = 'answered'"
 			})),
 			docsGatedEventStep(r, "the answer's event", "ask.answered"),
-			docsCausedTuplesStep("the answer's facts", "the answer's event", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
+			docsCausedPlainTuplesStep("the answer's facts", "the answer's event", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
 				return docsAnswerStateTuples(request)
 			})),
 			docsGatedEventStep(r, "the approval's event", "artifact.approved"),

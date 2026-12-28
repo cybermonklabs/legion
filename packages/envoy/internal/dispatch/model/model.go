@@ -273,23 +273,36 @@ type Member struct {
 }
 
 // Viewer is what one caller may see, resolved once a request (access.Resolve). Sees is every
-// project it sees, sorted. Open is a viewer that is not a restricted member: it reads every row
+// project it sees, sorted. EveryProject is whether those were every project when they were read. Only
+// the read that answers Sees sets it: nothing that builds a viewer or adds a project to one does, and
+// false grants nothing. Open is a viewer that is not a restricted member: it reads every row
 // that belongs to no project, as every caller did before projects could be private, whatever its
 // credential lists, since a list decides only which private projects a full member's credential
-// sees. All is ServerViewer alone. AnyPrivate is whether the deployment holds a private project at
-// all. Lists is the credential's own list of projects (Credential.Projects) as its caller is told
-// it - every credential's but a broker token's, whose list is answered only while some project is
+// sees. All is ServerViewer alone. AnyPrivate is whether the deployment holds a private project,
+// or one whose change to private has begun. Lists is the credential's own list of projects
+// (Credential.Projects) as its caller is told it - every credential's but a broker token's, whose list is answered only while some project is
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
+// SessionTuplesMarked is a snapshot-local maintenance fact excluded from reader identity.
 type Viewer struct {
 	Person, Session string
 	Restricted      bool
 	Open            bool
 	All             bool
 	Sees            []string
+	EveryProject    bool
 	AnyPrivate      bool
 	Lists           []string
+	// HeldTo is the credential's single project scope, empty when it has none.
+	HeldTo              string
+	SessionTuplesMarked bool `json:"-"`
+}
+
+// SeesEveryRow reports whether no rule of who sees a project can hide a row from v: the server itself, or a full member
+// while every project is public.
+func (v Viewer) SeesEveryRow() bool {
+	return v.All || v.Open && !v.AnyPrivate
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
@@ -940,6 +953,7 @@ const (
 // read response rather than in it. Every field is null for an issue with no route; RouteHolder
 // names the session when RouteStatus is RouteLive or RouteHolderUnresponsive - the route reaches
 // that session either way - and RouteStatusReason says why only when RouteStatus is RouteUnknown.
+// To a reader who may not see the session that a route reaches, it reads RouteNoHolder.
 type IssueRouteReach struct {
 	RouteStatus       *string `json:"route_status"`
 	RouteHolder       *string `json:"route_holder"`
@@ -947,9 +961,10 @@ type IssueRouteReach struct {
 }
 
 // ClaimHolderUnknown is what an issue read says about the session holding its claim when it
-// cannot judge: the listener gave it no list. It is this read's own answer and never a state the
-// registry reports - those are the registry's own three, which a reader names through the
-// listener client (envoy.StateLive, envoy.StateUnresponsive, envoy.StateGone).
+// cannot judge, since the listener gave it no list, and to a reader who may not see that session.
+// It is this read's own answer and never a state the registry reports - those are the registry's
+// own three, which a reader names through the listener client (envoy.StateLive,
+// envoy.StateUnresponsive, envoy.StateGone).
 const ClaimHolderUnknown = "unknown"
 
 // IssueClaimLiveness is what an issue read says about the session holding its claim: its state,
@@ -963,7 +978,9 @@ const ClaimHolderUnknown = "unknown"
 //
 // Every field is null when nobody holds the issue, and when a person does: a human holder has no
 // session state to read, and only a person releases their claim. TakeableAt is null for a live
-// holder, which no waiting frees, and for an unknown one, which the read cannot judge.
+// holder, which no waiting frees, and for an unknown one, which the read cannot judge. To a reader
+// who may not see the holder, HolderState is ClaimHolderUnknown, LastSeen is null, and TakeableAt is
+// the time of the read once the claim can be taken, and null until then.
 type IssueClaimLiveness struct {
 	HolderState *string    `json:"holder_state"`
 	LastSeen    *time.Time `json:"last_seen"`
@@ -2026,15 +2043,16 @@ func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
 // owner's history, and a session that follows the owner's topic is sent it.
 const RoleUndeliveredEventType = "role.undelivered"
 
-// SystemMessage is a message Dispatch itself writes on an issue, as one of its own system actors
-// (api.Background.PostSystemMessage): ID is the id it is stored under, which its writer chooses so
-// that a post made again writes no second message, IssueKey the issue it is posted on, and Body
-// its markdown. Dispatch's outbox posts the message that names the events a role did not take
-// with it.
+// SystemMessage is an issue message written by a Dispatch system actor under an id chosen by its
+// writer. Reusing ID writes no second message. UndeliveredRole and UndeliveredEventIDs identify
+// every stored note whose source protection the message copies, including events counted but not
+// linked in Body. Both source fields are empty for a message that copies no undelivered notes.
 type SystemMessage struct {
-	ID       string
-	IssueKey string
-	Body     string
+	ID                  string
+	IssueKey            string
+	Body                string
+	UndeliveredRole     string
+	UndeliveredEventIDs []int64
 }
 
 // The reasons a role.undelivered event gives (RoleUndeliveredEventPayload.Reason).
@@ -2401,8 +2419,9 @@ type AskEdit struct {
 // replies on its own topic: the asker, every session that replied, and any session
 // a human added. A session may leave; a human may add or remove any session.
 type AskFollower struct {
-	SessionID string    `json:"session_id"`
-	Since     time.Time `json:"since"`
+	SessionID  string    `json:"session_id"`
+	Since      time.Time `json:"since"`
+	FollowedBy Actor     `json:"-"`
 }
 
 // AskFollowerEventPayload is the payload of ask.follower_added and
@@ -2452,7 +2471,7 @@ type AskEventPayload struct {
 // NewReferenceChangesPayload states what a write moved on a typed event payload.
 func NewReferenceChangesPayload(changes ReferenceChanges) ReferenceChangesPayload {
 	return ReferenceChangesPayload{
-		ReferencesChanged:               changes.Targets,
+		ReferencesChanged:               changes.Named(),
 		ReferencesChangedTruncated:      changes.Truncated(),
 		ReferencesChangedTruncatedKinds: changes.TruncatedKinds,
 	}
@@ -3656,14 +3675,30 @@ type Suggestion struct {
 // that reports it carries: the counted targets it touched, and TruncatedKinds, the kinds (issue,
 // ask, artifact, block) of which it touched more than an event names, for which the reader
 // refreshes every read wholesale while it still refreshes the named targets of the other kinds.
+//
+// Only what the writers may see counts towards that limit, or its flag would tell them whether a
+// key that they guessed is real. Beside holds what the event names without counting it: the
+// targets that a writer may not see and, of a kind in TruncatedKinds, the public ones where the
+// limit holds them, so that a reader who gets no flag still gets these. No reader is shown an
+// entry that they may not see. While every project is public and no writer is a limited member,
+// Beside is empty.
 type ReferenceChanges struct {
 	Targets        []ChangedReference
+	Beside         []ChangedReference
 	TruncatedKinds []string
 }
 
 // Truncated is whether the write touched more targets of some kind than the event names.
 func (c ReferenceChanges) Truncated() bool {
 	return len(c.TruncatedKinds) > 0
+}
+
+// Named is every target that the event names.
+func (c ReferenceChanges) Named() []ChangedReference {
+	if len(c.Beside) == 0 {
+		return c.Targets
+	}
+	return slices.Concat(c.Targets, c.Beside)
 }
 
 // The three wire keys every event that reports reference changes carries. A typed payload spells
@@ -3693,8 +3728,8 @@ type ReferenceChangesPayload struct {
 // NameReferenceChanges records what a write moved on a map-shaped event payload, in the same
 // keys the typed payloads carry.
 func NameReferenceChanges(payload map[string]any, changes ReferenceChanges) {
-	if len(changes.Targets) > 0 {
-		payload[ReferencesChangedKey] = changes.Targets
+	if named := changes.Named(); len(named) > 0 {
+		payload[ReferencesChangedKey] = named
 	}
 	if changes.Truncated() {
 		payload[ReferencesChangedTruncatedKey] = true
@@ -3712,13 +3747,8 @@ func NameReferenceChanges(payload map[string]any, changes ReferenceChanges) {
 // is named by its node id (`<document ref_key>#<block id>`, the id its graph read reports), by Ref,
 // its reference as refs.BlockRef spells it, and by ArtifactID, its document's uuid, whose panel
 // lists the edges at its blocks; a write names one whose inbound edges, or whose text, it moved.
-type ChangedReference struct {
-	Kind       string  `json:"kind"`
-	ID         string  `json:"id"`
-	IssueKey   *string `json:"issue_key,omitempty"`
-	ArtifactID *string `json:"artifact_id,omitempty"`
-	Ref        string  `json:"ref,omitempty"`
-}
+// Project nil permits historical address inference; "" requires current item authorization.
+type ChangedReference = contracts.DispatchReference
 
 // EventBody is the body an event carries and whether that is only its first part. A body is
 // bounded block by block now (itemblocks.Check, contracts.DispatchBlockUnits on each block and
@@ -4619,20 +4649,21 @@ type DocumentRead struct {
 
 // Event is the immutable event-log record for a Dispatch mutation.
 type Event struct {
-	ID             int64                      `json:"id"`
-	IssueKey       *string                    `json:"issue_key"`
-	ArtifactID     *string                    `json:"artifact_id"`
-	ProjectKey     *string                    `json:"-"`
-	Project        string                     `json:"project"`
-	Seq            int                        `json:"seq"`
-	Type           string                     `json:"type"`
-	Actor          Actor                      `json:"actor"`
-	Notify         bool                       `json:"notify"`
-	CreatedAt      time.Time                  `json:"created_at"`
-	Payload        any                        `json:"payload"`
-	Trees          map[string]json.RawMessage `json:"trees,omitempty"`
-	Scope          TextScope                  `json:"-"`
-	QuotedAskScope TextScope                  `json:"-"`
+	ID                int64                      `json:"id"`
+	IssueKey          *string                    `json:"issue_key"`
+	ArtifactID        *string                    `json:"artifact_id"`
+	ProjectKey        *string                    `json:"-"`
+	Project           string                     `json:"project"`
+	Seq               int                        `json:"seq"`
+	Type              string                     `json:"type"`
+	Actor             Actor                      `json:"actor"`
+	Notify            bool                       `json:"notify"`
+	CreatedAt         time.Time                  `json:"created_at"`
+	Payload           any                        `json:"payload"`
+	Trees             map[string]json.RawMessage `json:"trees,omitempty"`
+	Scope             TextScope                  `json:"-"`
+	QuotedAskScope    TextScope                  `json:"-"`
+	ApprovalFollowers map[string]Actor           `json:"-"`
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the

@@ -18,10 +18,14 @@ func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 }
 
 func issueCommentBlockVisibility() string {
-	return `r.from_node not in (select hidden.id from graph_nodes hidden
-		where hidden.kind = 'comment_block' and ` + MayBeRefusedRow("comment_block", "hidden") + `
-		and not (` + VisibleKindRow("comment_block", "hidden", backlinkSeen) + `)
-		and hidden.id = any(array(select from_node from links)))`
+	return `(case when current_user = 'dispatch_app' then
+		r.from_node in (select source.from_node from links source
+			where ` + VisibleKind("comment_block", "source.from_node", backlinkSeen) + `)
+		else r.from_node not in (select hidden.id from graph_nodes hidden
+			where hidden.kind = 'comment_block' and ` + MayBeRefusedRow("comment_block", "hidden") + `
+			and not (` + VisibleKindRow("comment_block", "hidden", backlinkSeen) + `)
+			and hidden.id = any(array(select from_node from links)))
+		end)`
 }
 
 func heldIssueMentionsArm(target backlinkTarget, exclude string) string {

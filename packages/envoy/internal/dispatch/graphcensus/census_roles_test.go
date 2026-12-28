@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -371,6 +372,12 @@ type roleCensusRig struct {
 	commits *pgx.Conn
 }
 
+func withRecipientAccess(deps outbox.Deps) outbox.Deps {
+	deps.RecipientAccessRequired = access.RecipientAccessRequired
+	deps.RecipientMayReadStored = access.RecipientMayReadStored
+	return deps
+}
+
 func newRoleCensusRig(t *testing.T) *roleCensusRig {
 	t.Helper()
 	writes := newAddressingWrites(t)
@@ -379,10 +386,10 @@ func newRoleCensusRig(t *testing.T) *roleCensusRig {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		outbox.New(outbox.Deps{
+		outbox.New(withRecipientAccess(outbox.Deps{
 			Store: writes.database, Publisher: censusStream{}, Broker: writes.broker,
 			Listen: writes.database.Pool.Listener, RoleClaims: holders, Sessions: holders,
-		}).Run(ctx)
+		})).Run(ctx)
 		close(done)
 	}()
 	rig := &roleCensusRig{addressingWrites: writes, commits: commits}

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -36,6 +37,26 @@ func importsFirst(ctx context.Context) bool {
 	return first
 }
 
+// ReadAtCut is Read at the cut ctx carries, on q. A caller that reads more in the page's snapshot
+// passes its repeatable-read transaction.
+func ReadAtCut(ctx context.Context, q store.Queryer, r Request) (Page, error) {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return Page{}, errors.New("read the inbox at a cut: the context carries no cut")
+	}
+	built, err := statementOf(ctx, r, askHalf)
+	if err != nil {
+		return Page{}, err
+	}
+	page, err := readHalf(ctx, q, built)
+	if err != nil {
+		return Page{}, err
+	}
+	page.AsOf = cut.Time()
+	page.Absent = AbsentAtACut
+	return page, nil
+}
+
 // Read reads r's page of the reader's Inbox on pool and answers its rows. Its two halves (build)
 // read one snapshot: the ask half's repeatable-read transaction exports its snapshot, and the
 // thread half runs on a second connection that imports it, or, where that connection is not yet
@@ -45,18 +66,8 @@ func importsFirst(ctx context.Context) bool {
 // statement on the pool: it answers the asks open at the cut and no thread and no agent
 // conversation, which user_threads and the agent marks keep no history of.
 func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
-	if cut, atCut := asof.CutFrom(ctx); atCut {
-		built, err := statementOf(ctx, r, askHalf)
-		if err != nil {
-			return Page{}, err
-		}
-		page, err := readHalf(ctx, pool, built)
-		if err != nil {
-			return Page{}, err
-		}
-		page.AsOf = cut.Time()
-		page.Absent = AbsentAtACut
-		return page, nil
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return ReadAtCut(ctx, pool, r)
 	}
 	asks, err := statementOf(ctx, r, askHalf)
 	if err != nil {
@@ -103,7 +114,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	held := make(chan struct{})
 	var heldOnce sync.Once
 	markHeld := func() { heldOnce.Do(func() { close(held) }) }
-	importerCtx, dropImporter := context.WithCancel(ctx)
+	importerCtx, dropImporter := context.WithCancel(store.WithViewerOf(ctx, exporter))
 	defer dropImporter()
 	err = beside(importerCtx, func(ctx context.Context) error {
 		var signal sync.Once
@@ -114,7 +125,10 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		if err != nil {
 			return err
 		}
-		importer, err := pool.BeginTx(importCtx, snapshotOptions)
+		importer, err := pool.BeginTx(importCtx, pgx.TxOptions{
+			IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
+			BeginQuery: `begin isolation level repeatable read read only; set transaction snapshot ` + store.QuoteLiteral(snapshot),
+		})
 		if !importState.CompareAndSwap(importPending, importHeld) {
 			if err == nil {
 				endReadOnly(importCtx, importer)
@@ -126,11 +140,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 			return fmt.Errorf("read the inbox: %w", err)
 		}
 		defer endReadOnly(importCtx, importer)
-		_, err = importer.Exec(importCtx, `set transaction snapshot `+store.QuoteLiteral(snapshot))
 		done()
-		if err != nil {
-			return fmt.Errorf("import the inbox read's snapshot: %w", err)
-		}
 		threadPage, err = readHalf(importCtx, importer, threads)
 		return err
 	}, func(context.Context) error {
@@ -297,6 +307,7 @@ var errNoRow = errors.New("the inbox statement answered no row")
 type columns struct {
 	asOf                                  time.Time
 	snapshot                              string
+	viewer                                model.Viewer
 	total, asksWaiting, threadsUnread     int
 	byType                                map[string]int
 	entries, asks, replies, sides         []pgtype.UndecodedBytes
@@ -314,6 +325,7 @@ func (c *columns) targets(counting bool) []any {
 		return head
 	}
 	return append(head,
+		&c.viewer.Sees, &c.viewer.Open, &c.viewer.AnyPrivate,
 		&c.entries, &c.asks, &c.replies, &c.sides, &c.askBlocks, &c.commentBlocks,
 		&c.edits, &c.followers, &c.reaches, &c.parts, &c.rewrites, &c.backlinks,
 		&c.reviews, &c.requests, &c.versions,
@@ -330,6 +342,7 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 	}
 	page := Page{
 		Counts:   Counts{AsksWaiting: c.asksWaiting, ThreadsUnread: c.threadsUnread, NeedsYou: c.asksWaiting + c.threadsUnread, ByType: c.byType},
+		Viewer:   c.viewer,
 		Total:    c.total,
 		AsOf:     c.asOf,
 		snapshot: c.snapshot,

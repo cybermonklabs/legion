@@ -18,14 +18,22 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 	pool := s.deps.Store.Pool
 	var tree model.ArchitectureTree
 	rows, err := pool.Query(r.Context(), `
-		select repo, branch, last_commit, last_sync_at, last_error from architecture_sources
+		select repo, branch, last_commit, last_sync_at, last_error, project_key from architecture_sources
 		where project_key = $1 order by id
 	`, project)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	tree.Sources, err = pgx.CollectRows(rows, pgx.RowToStructByPos[model.ArchitectureTreeSource])
+	tree.Sources, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArchitectureTreeSource, error) {
+		var source model.ArchitectureTreeSource
+		var protection displaymodel.SearchProtection
+		if err := row.Scan(&source.Repo, &source.Branch, &source.LastCommit, &source.LastSyncAt, &source.LastError, &protection.Project); err != nil {
+			return model.ArchitectureTreeSource{}, err
+		}
+		collectContentProtection(r.Context(), protection)
+		return source, nil
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -121,7 +129,7 @@ type architectureTreeNoneRead struct {
 func loadTreeComponents(ctx context.Context, q queryer, project string) ([]*model.ArchitectureTreeComponent, map[string]*model.ArchitectureTreeComponent, error) {
 	rows, err := q.Query(ctx, `
 		select c.id, s.repo, c.title, c.parent, c.external, c.paths, c.prose,
-		       coalesce(edges.targets, '{}'::text[]), coalesce(edges.kinds, '{}'::text[])
+		       coalesce(edges.targets, '{}'::text[]), coalesce(edges.kinds, '{}'::text[]), c.project_key
 		from components c
 		join architecture_sources s on s.project_key = c.project_key and s.id = c.source_id
 		left join lateral (
@@ -139,9 +147,11 @@ func loadTreeComponents(ctx context.Context, q queryer, project string) ([]*mode
 	for rows.Next() {
 		component := &model.ArchitectureTreeComponent{Issues: []model.ArchitectureTreeIssue{}}
 		var kinds []*string
-		if err := rows.Scan(&component.ID, &component.Source, &component.Title, &component.Parent, &component.External, &component.Paths, &component.Prose, &component.DependsOn, &kinds); err != nil {
+		var protection displaymodel.SearchProtection
+		if err := rows.Scan(&component.ID, &component.Source, &component.Title, &component.Parent, &component.External, &component.Paths, &component.Prose, &component.DependsOn, &kinds, &protection.Project); err != nil {
 			return nil, nil, err
 		}
+		collectContentProtection(ctx, protection)
 		if component.Paths == nil {
 			component.Paths = []string{}
 		}
@@ -157,25 +167,29 @@ func loadTreeComponents(ctx context.Context, q queryer, project string) ([]*mode
 
 type treeIssue struct {
 	model.ArchitectureTreeIssue
-	Components model.IssueComponents
+	Components      model.IssueComponents
+	priorityProject *string
 }
 
 var treeIssuesQuery = `
 		with recursive subjects as (select i.key from issues i where i.project_key = $1),
 		` + issueComponentsTerms + `,
 		` + refs.IssuePriorityTerms + `
-		select i.key, i.title, i.status, i.priority, ` + refs.IssuePriorityColumns + `, i.parent_key, i.updated_at,
+		select i.key, i.title, i.status, i.priority, ` + refs.IssuePriorityColumns + `,
+		       (select parent.key from issues parent where parent.key = i.parent_key), i.updated_at,
 		       ` + issueRowLinksColumn + `,
-		       ` + issueComponentsColumns + `
+		       ` + issueComponentsColumns + `, i.project_key, priority_source.project_key, component_source.project_key
 		from issues i
 		` + issueComponentsJoin + `
 		` + refs.IssuePriorityJoin + `
+		left join issues priority_source on priority_source.key = priority_resolved.source
+		left join issue_components component_source on component_source.issue_key = comp.owner_key
 		where i.project_key = $1
 		order by ` + issueStatusCase + `, i.rank asc, i.created_at asc
 	`
 
 func loadTreeIssues(ctx context.Context, q queryer, project string) ([]treeIssue, error) {
-	rows, err := q.Query(ctx, treeIssuesQuery, project)
+	rows, err := q.Query(ctx, priorityStatement(ctx, treeIssuesQuery), project)
 	if err != nil {
 		return nil, err
 	}
@@ -185,9 +199,16 @@ func loadTreeIssues(ctx context.Context, q queryer, project string) ([]treeIssue
 		var issue treeIssue
 		var links []byte
 		var components componentsScan
+		var protection displaymodel.SearchProtection
+		var componentProject *string
 		targets := []any{&issue.Key, &issue.Title, &issue.Status, &issue.Priority, &issue.ResolvedPriority, &issue.PriorityFrom, &issue.Parent, &issue.UpdatedAt, &links}
-		if err := rows.Scan(append(targets, components.targets()...)...); err != nil {
+		targets = append(targets, components.targets()...)
+		if err := rows.Scan(append(targets, &protection.Project, &issue.priorityProject, &componentProject)...); err != nil {
 			return nil, err
+		}
+		collectContentProtection(ctx, protection)
+		if componentProject != nil {
+			collectContentProtection(ctx, displaymodel.SearchProtection{Project: componentProject})
 		}
 		if err := json.Unmarshal(links, &issue.ExternalLinks); err != nil {
 			return nil, err
@@ -267,6 +288,12 @@ func attachTreeIssues(ctx context.Context, q queryer, project string, issues []t
 				row.Via = new(how.via)
 			}
 			component.Issues = append(component.Issues, row)
+			if issue.Parent != nil {
+				collectIssueKeys(ctx, *issue.Parent)
+			}
+			if issue.priorityProject != nil {
+				collectContentProtection(ctx, displaymodel.SearchProtection{Project: issue.priorityProject})
+			}
 		}
 	}
 	return nil

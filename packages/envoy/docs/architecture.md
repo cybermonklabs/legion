@@ -111,6 +111,32 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - `envoy-listener raise-holder-epochs` is the listener binary's one command besides serving (`cmd/listener/raise_holder_epochs.go`), read off its first argument before the listener's configuration is loaded. With the listener's own NATS settings (`NATS_URLS`, `ENVOY_MACHINE_ID`, its credential and, at an edge, `ENVOY_EDGE_PROJECTS`) it opens `envoy_roles` alone, creating no bucket and no stream, and gives each standing role claim a holder epoch above the one it carries (in `grant_id`'s prefix when prefixed, else in `holder_epoch` paired with `holder_epoch_grant_id`, rising above any carried `holder_epoch`), each in one write conditional on the claim it read (`store.Registry.RaiseHolderEpochs`). It prints one line, `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>`, and exits 0 only when `m`, `k` and `f` are 0, else 1, and 2 for bad arguments. It runs while no listener serves the bucket: after a restore of the role bucket and before any listener starts on it, so no epoch answered before the restore is answered again. A second run raises again, which is safe.
 - one Cloud Storage object outside the NATS store holds a role's holder generation (`rolegeneration`), which a recovery raises before the role service serves again, so a store restored from a backup cannot roll the generation back
 
+## Dispatch receiving credentials
+
+Publishing a Dispatch item to an agent subject does not authorize its final delivery.
+The outbox checks the receiving registration's credential against the stored item's canonical protection and current grants.
+The listener repeats that check at the final relay and when releasing a kept role copy, and rejects a verdict if the receiving registration changed during the check.
+An absent or unreadable authorization verdict leaves the durable delivery pending.
+The role lane keeps an item under `recipient_withheld` when its current recipient does not qualify, or under `recipient_unread` when the check fails.
+An unread check logs a WARN with its error, event, topic, role and receiving session.
+
+Every listener reads the stored privacy answer from the hub's stream leader every two seconds, including edge and static-user listeners.
+A fresh `open` answer, or one never stored, preserves public delivery without a running Dispatch.
+A stored `restricted` answer requires item-specific authorization; an unknown answer holds Dispatch items for retry.
+Each answer expires 30 seconds after the read starts on either the monotonic or wall clock, so neither a slow read nor a host suspension extends public permission.
+The answer has its own provisioned bucket: only Dispatch writes it, and an older private-projects sync cannot erase it.
+Every restricting write stores a new `restricted` answer under one transaction lock and waits 35 seconds before changing the database.
+The reconciler opens it only under that lock after a fresh database read on its own connection and a conditional hub write at the revision it read.
+Use reports and item checks retain separate bounded service capacity.
+
+Registration and role claims store the receiving credential independently of their report to Dispatch's canonical session-use writer.
+The report runs with its own deadline and never delays or refuses the operation.
+A failed report leaves the use unsettled, so a later registration or role claim reports it again.
+Changes to recorded person or held-project facts announce `events.SessionAccessChannel` in the committing transaction.
+Agent-stream readers that cannot see every row recheck committed cumulative session use before a batch, since PostgreSQL notifications are not a barrier with NATS.
+Reports neither fence direct-NATS producers nor reconstruct unreported credential uses.
+A use can remain unrecorded indefinitely when no later operation records it.
+
 ## Listener API
 
 All `/v1/*` endpoints answer 503 `service starting` until NATS is connected and the interest and session caches are warm; they do not wait for the durable consumer. The two list reads, `GET /v1/sessions` and `GET /v1/interests/`, answer that time with the refilling 503 the routes themselves give (below).
@@ -2277,6 +2303,8 @@ The forward is stored on the holder's agent subject (one copy per message and ho
 `Nats-Msg-Id`), so a holder on consumer delivery that was away gets it from its session consumer
 when it is back.
 
+A recipient that does not qualify keeps the message under `recipient_withheld`; an unread recipient check keeps it under `recipient_unread` and logs its error at WARN.
+
 Dispatch's outbox forwards its own role-routed events to the holder itself: it resolves the
 holder through the one resolution the listener's routes and its lane use (`roles.ResolveHolder`,
 `internal/roles`) and sends the envelope, its role topic kept, to the holder's agent subject, so
@@ -2366,6 +2394,17 @@ document a document event is about: the first such note of a role on an issue op
 window, every later note of that role there joins it, and once the hour has ended the outbox
 posts one message naming every event of the window, through the issue message route's own writer
 (`api.Background.PostSystemMessage`) under the same system actor, so it wakes no route either.
+The writer records the role and exact source event IDs before inserting that message, so its
+stored protection includes every counted source's projects and required parties.
+The note and the `role.undelivered` event retain their copied source protection too.
+A retry that attaches verified source identities to an existing message accumulates protection
+without removing projects already copied, or broadening its required parties.
+An unresolved summary from the outbox's system author retains unknown source protection until
+verified source identities are attached; it cannot satisfy the canonical completeness check.
+An unresolved row keeps the canonical unfilled-row read rule; it does not block unrelated ordinary messages or events.
+An older build's later `message_id` mark appends durable repair work without locking a message or a fill cursor.
+The existing outbox expiry pass claims at most `store.UndeliveredMarksBatch` (100) queue rows and repairs only verified marked identities.
+Each message is repaired in its own savepoint with non-waiting row locks; busy or unverifiable messages remain queued without holding later marks back.
 The window is kept in Postgres, and its message is written under an id derived from the issue,
 the role, the moment the window opened and the events it names. So a restart does not lose the
 window, and a post made again after a crash between the post and its mark writes no second

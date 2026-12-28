@@ -293,7 +293,8 @@
 // standalone ALTER TABLE ONLY … ENABLE ROW LEVEL SECURITY gets a parent-only first lock.
 // The runner takes each lock under [FirstLockTimeout], then restores [LockTimeout].
 // [FirstLockTables] covers DDL targets (including REFERENCES), the tables of dropped or altered
-// indexes, and the tables referenced by foreign keys of a dropped table.
+// indexes, and the tables referenced by foreign keys of a dropped table. Inside a DO block, it
+// reads a dollar-quoted literal directly after EXECUTE, but not names built at run time.
 // It skips new tables, tables for which the login lacks all of UPDATE, DELETE and TRUNCATE,
 // and tables that a CASCADE reaches only through an inbound foreign key. DML alone takes no
 // first lock. ALTER INDEX can wait on a vacuum of its table, so all its forms get the first lock.

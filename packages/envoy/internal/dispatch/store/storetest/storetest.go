@@ -80,6 +80,11 @@
 // Run reports the number of per-test databases made, the time spent acquiring admin connections,
 // creating databases and opening pools, and the wall time with at least one database being made.
 // The summary excludes template creation (including filled templates) and teardown.
+//
+// The entries that run a package's tests (Main, Run and the others) also hold each statement that a
+// request pool sent as store.RequestRole to the index search of the tables' owner once the tests end
+// (checkRequestIndexes), and end the binary with 1 where one is lost or could not be judged. A test
+// judges its own statements with WithOwnRequestStatements and RequestStatements.LostIndexes.
 package storetest
 
 import (
@@ -275,6 +280,10 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 	var closed closedConnections
 	var held heldConnections
 	err := throughStore(databaseURL, func(ctx context.Context, opened *store.Store) (err error) {
+		// A Fill's requests are sent before any clone of its template opens.
+		if err := learnOwnerRunFunctions(ctx, key, opened.Pool); err != nil {
+			return err
+		}
 		for _, connection := range opened.Pool.AcquireAllIdle(ctx) {
 			closed.record(connection.Conn())
 			connection.Release()
@@ -427,12 +436,23 @@ const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = f
 // drains the queue first (api's drainThenAnalyze).
 const searchItemsStatistics = `alter table search_items set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
+const readRoleGrants = `do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    revoke all on all tables in schema public from dispatch_reader;
+    revoke usage on schema public from dispatch_reader;
+  end if;
+end
+$$`
+
+const readRoleColumnsVersion = "20261224052013"
+
 // templateSteps are the statements migrateWith runs, each in turn and in this order, on each
 // template it builds, after the migrations. It builds Open's template, OpenAtSendRequestKeyColumn's
 // (send_request_key_column.go) and the two question revision templates (question_map_revisions.go).
 // The list also names Open's template alone (templateForm, server_template.go), so a step added
 // here changes that template's name.
-var templateSteps = []string{embeddingsStatistics, searchItemsStatistics}
+var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, readRoleGrants}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, with that test's
@@ -539,6 +559,9 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 		t.Fatalf("open isolated database: %v", err)
 	}
 	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
+	if err := learnOwnerRunFunctions(context.Background(), template, database.Pool); err != nil {
+		t.Fatal(err)
+	}
 	return withTestDeadline(t, database)
 }
 
@@ -561,11 +584,16 @@ func createFrom(from string, again func() (string, error), create func(from stri
 	return resolved, create(resolved)
 }
 
-// closeThroughTheSharedWait closes pool after t ends, through the shared wait (testwait.Returns):
-// store.Pool's Close returns only once every connection in use has come back, and a row that
-// failed, or the defect it caught, can leave the code under test holding one for good, parked on a
-// fake clock no one moves or a gate no one opens. The wait then fails naming what, the pool, where
-// Close alone would hang the test binary to its timeout.
+// closeThroughTheSharedWait closes pool after t ends, through the shared wait (closeAtTheSharedWait).
+func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
+	testcleanup.Add(t, func() { closeAtTheSharedWait(t, what, pool) })
+}
+
+// closeAtTheSharedWait closes pool through the shared wait (testwait.Returns): store.Pool's Close
+// returns only once every connection in use has come back, and a row that failed, or the defect it
+// caught, can leave the code under test holding one for good, parked on a fake clock no one moves
+// or a gate no one opens. The wait then fails naming what, the pool, where Close alone would hang
+// the test binary to its timeout.
 //
 // The shared wait gives up at the connect end (testdb.ConnectEnd and testwait.GiveUpAt name the
 // same moment), and past it asks once and fails, so in a cleanup that starts at or past that end,
@@ -573,26 +601,24 @@ func createFrom(from string, again func() (string, error), create func(from stri
 // still destroying the pool's idle connections. There Close waits until the hang guard's moment
 // (hangGuardAt) instead: a correct Close returns once each idle connection is destroyed, and only
 // a connection never given back holds it, which the guard then names.
-func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
-	testcleanup.Add(t, func() {
-		end, bounded := testdb.ConnectEnd(t)
-		if !bounded || time.Now().Before(end) {
-			testwait.Returns(t, "every connection of "+what+" to come back, so the pool closes", pool.Close)
-			return
-		}
-		closed := make(chan struct{})
-		go func() {
-			defer close(closed)
-			pool.Close()
-		}()
-		guard := time.NewTimer(time.Until(hangGuardAt(end)))
-		defer guard.Stop()
-		select {
-		case <-closed:
-		case <-guard.C:
-			t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, hangGuardPastEnd())
-		}
-	})
+func closeAtTheSharedWait(t testing.TB, what string, pool *store.Pool) {
+	end, bounded := testdb.ConnectEnd(t)
+	if !bounded || time.Now().Before(end) {
+		testwait.Returns(t, "every connection of "+what+" to come back, so the pool closes", pool.Close)
+		return
+	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		pool.Close()
+	}()
+	guard := time.NewTimer(time.Until(hangGuardAt(end)))
+	defer guard.Stop()
+	select {
+	case <-closed:
+	case <-guard.C:
+		t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, hangGuardPastEnd())
+	}
 }
 
 // hangGuardMargin is the most a hang guard leaves before go test's alarm (the binary's deadline),
@@ -1489,6 +1515,7 @@ func RunEagerBuilt(run func() int, built ...Built) int {
 // the wait for all of them under the teardown's bound, and the listing of the server's templates.
 func runPackage(most, fewest int, run func(processes int) int, eager bool, from []From, filled []Filled, built []Built) int {
 	shared.main = true
+	observeRequests()
 	processes := most
 	if raw, ok := eagerServer(); ok {
 		slots, ok := testdb.MainSlots(raw, most, fewest)
@@ -1504,6 +1531,9 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 	code := run(processes)
 	clones.print(os.Stderr, time.Since(started))
 	bound := testdb.TeardownDeadline(started)
+	if !checkRequestIndexes(bound, os.Stderr) {
+		code = max(code, 1)
+	}
 	ended := true
 	if shared.admin != nil {
 		templates.Lock()

@@ -4,11 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/architecture", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance},
+		Method:     http.MethodGet, Pattern: "/projects/{key}/architecture", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Read:  declaredRead("GET /api/v1/projects/{key}/architecture"),
 		Description: "A project's component tree with the work attached: " +

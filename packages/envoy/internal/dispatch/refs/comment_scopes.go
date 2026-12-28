@@ -44,10 +44,9 @@ import (
 //     for each of them; each node is reached from its one parent, so nothing is reached twice.
 //   - A node the reader may not see resolves to nothing, as commentScopeWalk reads no row of it.
 //
-// No reader is answered otherwise than another unless the store holds a node of a kind a scope
-// reads that is not project (anyScopeNodeReserved), which no writer of these kinds makes
-// (nodeKind.authorOnly): the statement reads that once and tests the reader's predicates only where
-// it holds, so a list of comments costs no read of graph_nodes for each of them.
+// Request-role reads can hide project-visible nodes through their source protection, so they
+// keep the canonical predicates even when no node is reserved for its author. Other roles keep
+// the shared fast path where anyScopeNodeReserved finds no reserved node.
 //
 // A block of an ask, a message or a document version resolves as ReplyBlockScopeColumn reads it,
 // one read for each comment that quotes one (sourceByKind); a block of a comment resolves as that
@@ -71,8 +70,8 @@ func CommentScopesForRows(rows, askIDs, param string) string {
 
 func commentScopes(rows, askIDs, param string) string {
 	visible := scopeVisibleAt(param)
-	reservedOnly := func(test string) string {
-		return `case when (select held from scope_reserved) then ` + test + ` else true end`
+	visibleWhenRequired := func(test string) string {
+		return `case when (select public.dispatch_request_role()) or (select held from scope_reserved) then ` + test + ` else true end`
 	}
 	quotedKind, quotedID := replyBlockHolder(`c.replies_to_block`)
 	quotedScope := sourceByKind(`l.quoted_kind`, `l.quoted_id`, ``, func(kind string) string {
@@ -117,16 +116,16 @@ func commentScopes(rows, askIDs, param string) string {
 			select id, issue_key, reply_to, own_doc from fetched
 		),
 		documents as materialized (
-			select document.id, ` + reservedOnly(visible.of("artifact", `(select own.ref_key from artifacts own where own.id = document.id)`)) + ` as visible
+			select document.id, ` + visibleWhenRequired(visible.of("artifact", `(select own.ref_key from artifacts own where own.id = document.id)`)) + ` as visible
 			from (select distinct own_doc as id from nodes where own_doc is not null) document
 		),
 		specs as materialized (
-			select issue.issue_key, spec.id, ` + reservedOnly(visible.of("artifact", `spec.ref_key`)) + ` as visible
+			select issue.issue_key, spec.id, ` + visibleWhenRequired(visible.of("artifact", `spec.ref_key`)) + ` as visible
 			from (select distinct issue_key from nodes where own_doc is null and reply_to is null) issue
 			` + issueSpecJoin("join", "spec", "issue") + `
 		),
 		scoped as materialized (
-			select n.id, n.reply_to, n.own_doc, ` + reservedOnly(visible.of("comment", `n.id::text`)) + ` as visible,
+			select n.id, n.reply_to, n.own_doc, ` + visibleWhenRequired(visible.of("comment", `n.id::text`)) + ` as visible,
 			       document.visible as own_visible, spec.id as spec_doc, spec.visible as spec_visible
 			from nodes n
 			left join documents document on document.id = n.own_doc

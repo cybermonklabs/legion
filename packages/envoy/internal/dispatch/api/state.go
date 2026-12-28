@@ -86,7 +86,7 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if actor, ok = actSessionFromBody(w, r, actor, input.Actor); !ok {
+	if actor, ok = s.actSessionFromBody(w, r, actor, input.Actor); !ok {
 		return
 	}
 	if err := lastReadSeqRefusal(input.LastReadSeq); err != nil {
@@ -147,7 +147,7 @@ func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	var project string
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return userIssueState{}, model.Event{}, fmt.Errorf("user state names %s, which no issue row holds", key)
+			return userIssueState{}, model.Event{}, errorf(apicode.IssueNotFound, "no issue %s", key)
 		}
 		return userIssueState{}, model.Event{}, err
 	}
@@ -221,7 +221,7 @@ type userAgentStates map[string]userAgentState
 
 const agentStateCutoffSkew = time.Minute
 
-const userAgentStatesQuery = `
+var userAgentStatesQuery = `
 	with recursive` + unreadDirectRepliesCTE + `,
 	unread as (
 		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
@@ -295,12 +295,29 @@ type userAgentStateInput struct {
 	Pinned        *bool    `json:"pinned"`
 }
 
+const agentMarkEvent = "user_agent_state.updated"
+
 func userAgentStateEvent(actor model.Actor, sessionID string) model.Event {
 	return model.Event{
-		Type:    "user_agent_state.updated",
+		Type:    agentMarkEvent,
 		Actor:   actor,
 		Payload: model.UserAgentStateEventPayload{Login: actor.ID, SessionID: sessionID},
 	}
+}
+
+func (s *server) appendMarkEvent(ctx context.Context, tx pgx.Tx, event model.Event) (model.Event, error) {
+	if event.Type != agentMarkEvent {
+		return s.appendEvent(ctx, tx, event)
+	}
+	var appended model.Event
+	err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		var err error
+		store.QueueAsOwner(batch, store.OwnerRecordsAgentMarkEvent, func(batch *store.WriteBatch) {
+			err = s.deps.Events.QueueAppend(batch, event, func(written model.Event) { appended = written })
+		})
+		return err
+	})
+	return appended, err
 }
 
 func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
@@ -344,7 +361,7 @@ func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, ses
 			return userAgentState{}, err
 		}
 	} else {
-		event, err := s.appendEvent(ctx, tx, userAgentStateEvent(actor, sessionID))
+		event, err := s.appendMarkEvent(ctx, tx, userAgentStateEvent(actor, sessionID))
 		if err != nil {
 			return userAgentState{}, err
 		}

@@ -10,6 +10,9 @@ var (
 	MigrateThrough     = migrateThrough
 )
 
+// MatchContentMigration compares a migration with what its sources render, or writes it.
+var MatchContentMigration = matchContentMigration
+
 const HealthApplicationName = healthApplicationName
 const HealthRetirementAllowance = healthRetirementAllowance
 

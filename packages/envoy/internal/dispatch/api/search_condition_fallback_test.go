@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -74,10 +75,22 @@ func (d *firstReadAhead) clock() clock.Clock {
 }
 
 func (d *firstReadAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, searchBM25ReadMark) && d.moved.CompareAndSwap(false, true) {
+	d.see(data.SQL)
+	return d.StatementRecorder.TraceQueryStart(ctx, conn, data)
+}
+
+// TraceBatchStart sees a read that a request sends as the tables' owner: the change of role goes in one batch with it.
+func (d *firstReadAhead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, statement := range data.Batch.QueuedQueries {
+		d.see(statement.SQL)
+	}
+	return d.StatementRecorder.TraceBatchStart(ctx, conn, data)
+}
+
+func (d *firstReadAhead) see(sql string) {
+	if strings.Contains(sql, searchBM25ReadMark) && d.moved.CompareAndSwap(false, true) {
 		d.ahead.Add(int64(d.by))
 	}
-	return d.StatementRecorder.TraceQueryStart(ctx, conn, data)
 }
 
 type fallbackSearch struct {
@@ -269,9 +282,9 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 	t.Parallel()
 	w := newFallbackWorld(t, testServerOptions{})
 	const recordID = "5d0c9f1e-6a43-4b8e-9b0e-2f4c1a7d3e55"
-	ctx := withSearchTrace(t.Context(), &searchTrace{id: recordID})
+	ctx := w.served.requestContext(withRequestViewer(withSearchTrace(t.Context(), &searchTrace{id: recordID}), model.BrowserActor("alice")))
 	createSearchIssue(t, w.handler, "FALL", "Keeper ledger", strings.Repeat("The lighthouse keeper logs the tide at dawn. ", 4000))
-	drainSearchItems(t, ctx, w.database)
+	drainSearchItems(t, t.Context(), w.database)
 	parameters := searchParameters{text: fallbackParagraph(fallbackAbsentPhrase), limit: searchDefaultLimit, viewer: everyProjectViewer}
 	for _, row := range []struct {
 		name      string
@@ -287,6 +300,12 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 				t.Fatalf("begin the search's transaction: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			ctx, viewer, err := snapshotViewerOf(ctx, tx)
+			if err != nil {
+				t.Fatalf("read what the search's caller sees: %v", err)
+			}
+			parameters := parameters
+			parameters.viewer = viewer
 			read, err := readBM25(ctx, tx, parameters, row.bound)
 			if err != nil {
 				t.Fatalf("the read failed: %v; want the first read's answer, or the second's", err)

@@ -133,7 +133,7 @@ func graphstoreDrives(t *testing.T) []StoreDrive {
 	var comment string
 	var commented time.Time
 	return []StoreDrive{{
-		Name: authoredDrive, Sites: []string{"graphstore/people.go#QueueAuthored"},
+		Name:     authoredDrive,
 		Database: database,
 		Ready: func(t *testing.T) {
 			t.Helper()
@@ -167,7 +167,7 @@ func graphstoreDrives(t *testing.T) []StoreDrive {
 		},
 	}, {
 		Name: reachedDrive, Database: database,
-		Sites: []string{"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
+		Sites: []string{"graphstore/people.go#QueueReached"},
 		Drive: func(t *testing.T) {
 			inTransaction(t, "record the session a sent attempt reached", func(tx pgx.Tx) error {
 				return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -181,7 +181,6 @@ func graphstoreDrives(t *testing.T) []StoreDrive {
 		},
 	}, {
 		Name: sessionRecordedDrive, Database: database,
-		Sites: []string{"graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			inTransaction(t, "record a session a write names", func(tx pgx.Tx) error {
 				return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -284,8 +283,11 @@ func runAndCatalogueDrives(t *testing.T) []StoreDrive {
 	}, {
 		Name: owedRunDrive, Sites: []string{"graphcensus/backfill.go#writeOwedRun", "graphstore/interaction.go#WriteRun"},
 		Database: database,
-		Ready:    func(t *testing.T) { olderPodRun(t, database, alice, "CORE", "who answers this?", "Half an answer.") },
-		Drive:    pass(backfillRuns),
+		Ready: func(t *testing.T) {
+			seedRunProject(t, database, "CORE")
+			olderPodRun(t, database, alice, "CORE", "who answers this?", "Half an answer.")
+		},
+		Drive: pass(backfillRuns),
 		Counts: map[StoredKind][]string{
 			{graphstore.KindInteraction, graphstore.AttributeVisibility}: {graphstore.KindInteraction},
 			{graphstore.KindInteraction, graphstore.AttributeState}:      {graphstore.KindInteraction},
@@ -366,7 +368,7 @@ func commandBarRunDrives(t *testing.T) []StoreDrive {
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 				_, err := goingrun.Create(ctx, tx, goingrun.NewRun{
 					ID: id, Login: login, Words: "What changed?", Level: "standard", Mode: "ask",
-					Context: &goingrun.Context{Project: "RUNS"},
+					Context: &goingrun.Context{Project: "RUNS"}, InteractionProject: "RUNS",
 				}, goingrun.Grant{Kind: "header", Login: login})
 				return err
 			}); err != nil {

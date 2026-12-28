@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -41,6 +42,7 @@ const (
 func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()
 	s, owners := openOwnerLockStore(t)
+	keylesstest.DropConstraints(t, s.Pool)
 	var name string
 	if err := s.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
 		t.Fatalf("read the test's database: %v", err)

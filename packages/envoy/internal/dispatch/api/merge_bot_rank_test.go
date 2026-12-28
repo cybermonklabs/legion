@@ -51,16 +51,14 @@ func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.
 	for _, test := range []struct {
 		name    string
 		viewer  model.Viewer
-		rank    mergeBotRankV2
+		members []mergeBotMemberV2
 		leftOut []mergeBotLeftOutV2
 	}{
-		{"a caller who sees PRIV", model.Viewer{Person: "alice@example.com", Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}, whole, seen},
-		{"the server's own viewer", *model.ServerViewer, whole, seen},
-		{"a caller who does not see PRIV", model.Viewer{Person: "bob@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}, mergeBotRankV2{Known: true, HasIssue: true},
-			[]mergeBotLeftOutV2{
-				{Number: 10, Rank: mergeBotRankV2{Known: true, HasIssue: true}, Reason: "check_not_passed"}, {Number: 11, Rank: mergeBotRankV2{Known: true}, Reason: "check_not_passed", Check: "lint"},
-				{Number: 12, Rank: mergeBotRankV2{Known: true, HasIssue: true}, Reason: "waits_for_layer", Behind: 7}, {Number: 13, Rank: mergeBotRankV2{Known: true, HasIssue: true}, Reason: "fact_not_read", Fact: "reviews"},
-			}},
+		{"a caller who sees PRIV", model.Viewer{Person: "alice@example.com", Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true},
+			[]mergeBotMemberV2{{Number: 7, Head: "head-7", Rank: whole}, others[0]}, seen},
+		{"the server's own viewer", *model.ServerViewer, append([]mergeBotMemberV2{{Number: 7, Head: "head-7", Rank: whole}}, others...), seen},
+		{"a caller who does not see PRIV", model.Viewer{Person: "bob@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true},
+			[]mergeBotMemberV2{others[0]}, []mergeBotLeftOutV2{{Number: 11, Rank: mergeBotRankV2{Known: true}, Reason: "check_not_passed", Check: "lint"}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -68,11 +66,8 @@ func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.
 			if got.Judgement != 3 {
 				t.Errorf("the group's judgement = %d; want 3", got.Judgement)
 			}
-			if len(got.Members) != 3 || !reflect.DeepEqual(got.Members[0].Rank, test.rank) {
-				t.Errorf("#7's rank = %+v; want %+v", got.Members, test.rank)
-			}
-			if len(got.Members) == 3 && !reflect.DeepEqual(got.Members[1:], others) {
-				t.Errorf("the members with no issue read = %+v; want %+v", got.Members[1:], others)
+			if !reflect.DeepEqual(got.Members, test.members) {
+				t.Errorf("visible members = %+v; want %+v", got.Members, test.members)
 			}
 			if !reflect.DeepEqual(got.LeftOut, test.leftOut) {
 				t.Errorf("the pull requests left out = %+v; want %+v", got.LeftOut, test.leftOut)
@@ -148,8 +143,8 @@ func TestMergeBotRankAnswersTheInputsCompareRankOrdersBy(t *testing.T) {
 	}
 	sees := model.Viewer{Person: "alice@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}
 	ranks := read(sees)
-	if len(ranks) != 4 {
-		t.Fatalf("read %d members; want 4", len(ranks))
+	if len(ranks) != 3 {
+		t.Fatalf("read %d members; want the three public members", len(ranks))
 	}
 	if order := mergewindow.CompareRank(ranks[1], ranks[0]); order != mergewindow.Above {
 		t.Errorf("#3 rebuilt from the answer stands %v against #2; want Above (%v), as CompareRank orders Dispatch's own ranks: %v",
@@ -159,17 +154,14 @@ func TestMergeBotRankAnswersTheInputsCompareRankOrdersBy(t *testing.T) {
 		t.Errorf("a caller who sees PUB and not PRIV read ranked %+v for #2 and %+v for #4; want #2's, and none for #4, whose effective rank PRIV-1 lends",
 			answer.Members[0].Rank.Ranked, answer.Members[2].Rank.Ranked)
 	}
-	if five := answer.Members[3].Rank; !five.Known || !five.HasIssue || five.IssueKey != "" || five.Ranked != nil {
-		t.Errorf("a caller who sees PUB and not PRIV read #5's rank %+v; want known and has_issue alone, no issue key and no ranked, though PUB-1 lends its effective rank", five)
+	if got := mergeBotGroupV2Of(group, sees); len(got.Members) != 3 || got.Members[2].Number != 4 {
+		t.Errorf("hidden #5 was listed: %+v", got.Members)
 	}
 	if all := read(*model.ServerViewer); answer.Members[2].Rank.Ranked == nil || mergewindow.CompareRank(all[2], all[0]) != mergewindow.Above {
 		t.Errorf("the server's own viewer read #4's ranked as %+v; want PRIV-1's effective rank, above #2", answer.Members[2].Rank.Ranked)
 	}
-	read(model.Viewer{Person: "bob@example.com", Open: true, Sees: []string{"OTHER"}, AnyPrivate: true})
-	for i, m := range answer.Members {
-		if m.Rank.Ranked != nil {
-			t.Errorf("a caller who sees neither PUB nor PRIV read member %d's ranked %+v; want none", i, m.Rank.Ranked)
-		}
+	if got := mergeBotGroupV2Of(group, model.Viewer{Person: "bob@example.com", Open: true, Sees: []string{"OTHER"}, AnyPrivate: true}); len(got.Members) != 0 {
+		t.Errorf("a caller who sees neither project read members %+v; want none", got.Members)
 	}
 }
 
@@ -177,7 +169,7 @@ func TestMergeBotGroupsReturnsEachLeftOutHead(t *testing.T) {
 	t.Parallel()
 	group := mergebot.Group{LeftOut: []mergebot.LeftOut{
 		{Number: 10, Head: "head-10", Reason: mergebot.LeftOutCheckNotPassed, Check: "private-names", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-10", Project: "PRIV"}},
-		{Number: 11, Head: "head-11", Reason: mergebot.LeftOutFactNotRead},
+		{Number: 11, Head: "head-11", Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutFactNotRead},
 	}}
 	viewer := model.Viewer{Person: "bob@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}
 	data, err := json.Marshal(mergeBotGroupV2Of(group, viewer))
@@ -193,7 +185,7 @@ func TestMergeBotGroupsReturnsEachLeftOutHead(t *testing.T) {
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if len(decoded.LeftOut) != 2 || decoded.LeftOut[0].Head != "head-10" || decoded.LeftOut[1].Head != "head-11" || decoded.LeftOut[0].Check != "" {
-		t.Fatalf("left_out = %+v, want both heads and redacted private check", decoded.LeftOut)
+	if len(decoded.LeftOut) != 1 || decoded.LeftOut[0].Head != "head-11" || decoded.LeftOut[0].Check != "" {
+		t.Fatalf("left_out = %+v, want only the visible head", decoded.LeftOut)
 	}
 }

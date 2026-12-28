@@ -86,14 +86,14 @@ func OutermostContainerAt(ctx context.Context, q store.Queryer, block DocumentBl
 	var outermost *string
 	if err := q.QueryRow(ctx, `
 		with recursive pinned as (
-			select v.created_at as at, a.ref_key, a.ref_key || '#' as blocks
+			select v.created_at as at, a.ref_key, a.ref_key || '#' as blocks, a.ref_key || '#' || $2 as address
 			from artifact_versions v
 			join artifacts a on a.id = v.artifact_id
 			where v.artifact_id = $1::uuid and v.number = $3
 		), chain (depth, to_kind, to_id) as (
 			select 1, held.to_kind, held.to_id
 			from pinned
-			cross join lateral (`+partOfAsOf(`pinned.blocks || $2`)+`) held
+			cross join lateral (`+partOfAsOf(`pinned.address`)+`) held
 			union all
 			select chain.depth + 1, held.to_kind, held.to_id
 			from chain
@@ -112,7 +112,7 @@ func OutermostContainerAt(ctx context.Context, q store.Queryer, block DocumentBl
 		)
 		select exists (
 		           select 1 from graph_tuples t
-		           where t.from_kind = $4 and t.from_id = (select blocks from pinned) || $2 and t.kind = $5
+		           where t.from_kind = $4 and t.from_id = (select address from pinned) and t.kind = $5
 		             and t.at <= (select at from pinned)
 		       ),
 		       (

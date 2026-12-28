@@ -2,107 +2,254 @@ package access
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
-	ctx := context.Background()
 	database := storetest.Open(t)
+	ctx := t.Context()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin: %v", err)
+		t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var held string
-	var settings []string
-	var cost float32
-	if err := tx.QueryRow(ctx, `
-		select coalesce(pg_get_function_sqlbody(oid), ''), coalesce(proconfig, '{}'), procost
-		from pg_proc where oid = 'public.session_content_visible(text, jsonb)'::regprocedure`).Scan(&held, &settings, &cost); err != nil {
-		t.Fatalf("read session_content_visible: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		create function pg_temp.session_content_visible(session_id text, viewer jsonb) returns boolean
-		language sql stable cost 0.0001
-		begin atomic `+sessionContentFunctionBody()+`; end`); err != nil {
-		t.Fatalf("create pg_temp.session_content_visible from sessionContentFunctionBody: %v", err)
-	}
-	var rendered string
-	if err := tx.QueryRow(ctx, `
-		select pg_get_function_sqlbody('pg_temp.session_content_visible(text, jsonb)'::regprocedure)`).Scan(&rendered); err != nil {
-		t.Fatalf("render pg_temp.session_content_visible: %v", err)
-	}
-	if held != rendered {
-		at := 0
-		for at < len(held) && at < len(rendered) && held[at] == rendered[at] {
-			at++
+	defer tx.Rollback(ctx)
+	for _, function := range []struct {
+		name, parameters, signature, body string
+	}{
+		{"session_clause_visible", "session_id text, viewer jsonb, filled boolean", "text,jsonb,boolean", sessionClauseFunctionBody()},
+		{"session_content_visible", "session_id text, viewer jsonb", "text,jsonb", sessionContentFunctionBody()},
+	} {
+		var held string
+		var settings []string
+		var cost float32
+		var owner, public bool
+		if err := tx.QueryRow(ctx, `select coalesce(pg_get_function_sqlbody(oid), ''), coalesce(proconfig, '{}'), procost,
+			prosecdef, has_function_privilege('public'::name, oid, 'EXECUTE')
+			from pg_proc where oid = $1::text::regprocedure`, "public."+function.name+"("+function.signature+")").Scan(&held, &settings, &cost, &owner, &public); err != nil {
+			t.Fatal(err)
 		}
-		t.Errorf("session_content_visible's stored body differs from the one sessionContentFunctionBody makes, from byte %d: held %q, rendered %q; a migration must replace the function\nheld:     %s\nrendered: %s",
-			at, held[at:min(at+120, len(held))], rendered[at:min(at+120, len(rendered))], held, rendered)
+		if _, err := tx.Exec(ctx, "create function pg_temp."+function.name+"("+function.parameters+") returns boolean language sql stable cost 0.0001 begin atomic "+function.body+"; end"); err != nil {
+			t.Fatal(err)
+		}
+		var rendered string
+		if err := tx.QueryRow(ctx, `select pg_get_function_sqlbody($1::text::regprocedure)`, "pg_temp."+function.name+"("+function.signature+")").Scan(&rendered); err != nil {
+			t.Fatal(err)
+		}
+		if held != rendered {
+			t.Errorf("%s body differs from the canonical renderer\nheld: %s\nrendered: %s", function.name, held, rendered)
+		}
+		if !owner || public || !slices.Contains(settings, "search_path=pg_catalog, public, pg_temp") || cost != float32(0.0001) {
+			t.Errorf("%s owner=%t PUBLIC=%t settings=%v cost=%v; want bounded owner metadata read, app-only, pinned search path, cost .0001", function.name, owner, public, settings, cost)
+		}
 	}
-	if len(settings) > 0 {
-		t.Errorf("session_content_visible sets %v on each of its calls, want none", settings)
+}
+
+func TestSessionIdentityUsesItsFirstProjectWhileContentUsesEveryCredential(t *testing.T) {
+	database := seedAccess(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values
+		('initial-public', 'PUB', true, $1, array['PUB','PRIV']),
+		('initial-private', 'PRIV', true, $1, array['PRIV','PUB']),
+		('unplaced-private-work', null, null, $1, array['PRIV']),
+		('sole-person', null, null, $2, array['PRIV']),
+		('multiple-people', null, null, null, array['PRIV']),
+		('personless', null, null, null, '{}')`, alice, bob); err != nil {
+		t.Fatal(err)
 	}
-	if cost != float32(0.0001) {
-		t.Errorf("session_content_visible is declared at cost %v, want 0.0001", cost)
+	for _, row := range []struct {
+		name, session string
+		viewer        model.Viewer
+		identity      bool
+		content       bool
+	}{
+		{"public identity ignores later private work", "initial-public", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}, true, false},
+		{"private initial identity stays private", "initial-private", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}, false, false},
+		{"unplaced identity survives private work", "unplaced-private-work", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}, true, false},
+		{"a sole person whose session's history is incomplete", "sole-person", model.Viewer{Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, false, false},
+		{"a proven session sees itself and no other person's content", "sole-person", model.Viewer{Session: "sole-person", Person: alice, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, true, false},
+		{"another person poisons limited transcript access", "multiple-people", model.Viewer{Session: "multiple-people", Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, true, false},
+		{"no person grants no limited content", "personless", model.Viewer{Session: "personless", Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, true, false},
+		{"a proven session does not see another", "personless", model.Viewer{Session: "sole-person", Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, false, false},
+		{"full member covers cumulative held projects", "multiple-people", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}, true, true},
+		{"limited reader fails closed before metadata exists", "unfilled", model.Viewer{Session: "unfilled", Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, false, false},
+		{"full public answers unchanged", "unfilled", model.Viewer{Open: true, Sees: []string{"PUB"}}, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var identity, content bool
+			if err := database.Pool.QueryRow(ctx, `select `+SessionClause("$1", "$2")+`, `+SessionContentClause("$1", "$2"), row.session, VisibilityArgument(row.viewer)).Scan(&identity, &content); err != nil {
+				t.Fatal(err)
+			}
+			if identity != row.identity || content != row.content {
+				t.Errorf("identity=%t content=%t; want %t, %t", identity, content, row.identity, row.content)
+			}
+		})
+	}
+	storetest.CompleteSessionHistory(t, database)
+	for _, row := range []struct {
+		name       string
+		seenBefore bool
+		viewer     model.Viewer
+		reads      bool
+	}{
+		{"its sole person once the history is complete", false, model.Viewer{Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, true},
+		{"another person once the history is complete", false, model.Viewer{Person: alice, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, false},
+		{"its sole person where the session is older than its row", true, model.Viewer{Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if _, err := database.Pool.Exec(ctx, `update agent_sessions set seen_before = $1 where id = 'sole-person'`, row.seenBefore); err != nil {
+				t.Fatal(err)
+			}
+			var identity, content bool
+			if err := database.Pool.QueryRow(ctx, `select `+SessionClause("$1", "$2")+`, `+SessionContentClause("$1", "$2"), "sole-person", VisibilityArgument(row.viewer)).Scan(&identity, &content); err != nil {
+				t.Fatal(err)
+			}
+			if identity != row.reads || content != row.reads {
+				t.Errorf("identity=%t content=%t; want %t for both", identity, content, row.reads)
+			}
+		})
+	}
+}
+
+// TestAConversationCountsAProjectsNameOnceAProjectHasIt: an agent's token can name a project that Dispatch does not have.
+// The controls are the body that counts every name, which shuts out everybody, and the question whether a project exists
+// with the caller's rights, which takes a hidden project for a missing one.
+func TestAConversationCountsAProjectsNameOnceAProjectHasIt(t *testing.T) {
+	database := seedAccess(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values
+		('names-missing', 'PUB', true, $1, array['PUB','NOPE']),
+		('names-private', 'PUB', true, $1, array['PUB','NOPE','PRIV'])`, alice); err != nil {
+		t.Fatal(err)
+	}
+	seeing := func(person string, projects ...string) model.Viewer {
+		return model.Viewer{Person: person, Open: true, AnyPrivate: true, Sees: projects}
+	}
+	require := func(when, session string, viewer model.Viewer, want bool) {
+		t.Helper()
+		var reads bool
+		if err := database.Pool.QueryRow(ctx, `select `+SessionContentClause("$1", "$2"), session, VisibilityArgument(viewer)).Scan(&reads); err != nil {
+			t.Fatal(err)
+		}
+		if reads != want {
+			t.Errorf("%s: %s, who sees %v, reads the conversation of %s: %t, want %t", when, viewer.Person, viewer.Sees, session, reads, want)
+		}
+	}
+	const missing = "no project has the name"
+	require(missing, "names-missing", seeing(alice, "PUB"), true)
+	require(missing, "names-missing", seeing(carol, "PRIV", "PUB"), true)
+	require(missing, "names-private", seeing(alice, "PUB"), false)
+	require(missing, "names-private", seeing(carol, "PRIV", "PUB"), true)
+
+	everyName := strings.Replace(sessionContentFunctionBody(), "and exists (select from public.projects known where known.key = project.key offset 0)", "", 1)
+	if everyName == sessionContentFunctionBody() {
+		t.Fatal("the control did not take the condition out of the body")
+	}
+	if _, err := database.Pool.Exec(ctx, "create function public.every_name_counts(session_id text, viewer jsonb) returns boolean language sql stable begin atomic "+everyName+"; end"); err != nil {
+		t.Fatal(err)
+	}
+	var reads bool
+	if err := database.Pool.QueryRow(ctx, `select public.every_name_counts('names-missing', $1::jsonb)`, VisibilityArgument(seeing(carol, "OTHER", "PRIV", "PUB"))).Scan(&reads); err != nil || reads {
+		t.Errorf("control: where every name counts, a member who sees every project reads %t, %v; want false", reads, err)
+	}
+	var known bool
+	asAlice := store.WithViewer(ctx, store.Viewer{Person: alice, Sees: []string{"PUB"}, Open: true})
+	if err := storetest.Request(t, database).Pool.QueryRow(asAlice, `select exists (select from public.projects known where known.key = 'PRIV'), `+SessionContentClause("$1", "$2"),
+		"names-private", VisibilityArgument(seeing(alice, "PUB"))).Scan(&known, &reads); err != nil || known || reads {
+		t.Errorf("with alice's rights PRIV exists: %t, and she reads its conversation: %t, %v; want false for both", known, reads, err)
+	}
+
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, visibility) values ('NOPE', 'Later', 'olga@example.com', 'private')`); err != nil {
+		t.Fatal(err)
+	}
+	const taken = "a private project has the name"
+	require(taken, "names-missing", seeing(alice, "PUB"), false)
+	require(taken, "names-missing", seeing(carol, "PRIV", "PUB"), false)
+	require(taken, "names-missing", seeing(carol, "NOPE", "PUB"), true)
+}
+
+func TestSessionNamesNeverGrantRowContent(t *testing.T) {
+	database := seedAccess(t)
+	for _, row := range []struct {
+		name    string
+		parties []string
+		viewer  model.Viewer
+		want    bool
+	}{
+		{"session self is not a person party", []string{"session:mine"}, model.Viewer{Person: bob, Session: "mine", Restricted: true}, false},
+		{"person party", []string{"person:" + bob}, model.Viewer{Person: bob, Session: "mine", Restricted: true}, true},
+		{"another person's words", []string{"person:" + alice, "session:mine"}, model.Viewer{Person: bob, Session: "mine", Restricted: true}, false},
+		{"full member unprojected words", nil, model.Viewer{Open: true, AnyPrivate: true}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var readable bool
+			if err := database.Pool.QueryRow(t.Context(), `select `+PartyClause("$1::text[]", "$2"), row.parties, VisibilityArgument(row.viewer)).Scan(&readable); err != nil {
+				t.Fatal(err)
+			}
+			if readable != row.want {
+				t.Errorf("readable=%t; want %t", readable, row.want)
+			}
+		})
+	}
+}
+
+// TestAnExpiredListenerRecordStillRecordsTheProjectsItReached: an earlier build that serves beside this one hides a
+// session by every private project that a listener record ever listed for it, so an expired record writes the pair and
+// a later record that lists less removes none.
+func TestAnExpiredListenerRecordStillRecordsTheProjectsItReached(t *testing.T) {
+	database := seedAccess(t)
+	ctx := t.Context()
+	for _, record := range []struct{ name, statement string }{
+		{"an expired record that lists PRIV", `insert into route_roster (answered, sessions, sent_at, expires_at)
+			values (true, '[{"session_id":"ses_late","projects":["PRIV"]}]', now() - interval '2 hours', now() - interval '1 hour')`},
+		{"a fresh record that lists PUB alone", `update route_roster set sessions = '[{"session_id":"ses_late","projects":["PUB"]}]',
+			sent_at = now(), expires_at = now() + interval '1 hour'`},
+	} {
+		if _, err := database.Pool.Exec(ctx, record.statement); err != nil {
+			t.Fatalf("write %s: %v", record.name, err)
+		}
+		var reached int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from session_reached_projects where session_id = 'ses_late' and project_key = 'PRIV'`).Scan(&reached); err != nil {
+			t.Fatalf("read ses_late's reached pairs: %v", err)
+		}
+		if reached != 1 {
+			t.Errorf("after %s, ses_late has reached PRIV %d times, want once", record.name, reached)
+		}
 	}
 }
 
 func TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath(t *testing.T) {
-	ctx := context.Background()
 	database := seedAccess(t)
-	for _, function := range []string{"public.session_clause_visible(text, jsonb, boolean)", "public.session_content_visible(text, jsonb)"} {
-		var stored bool
-		if err := database.Pool.QueryRow(ctx, `select prosqlbody is not null from pg_proc where oid = $1::text::regprocedure`, function).Scan(&stored); err != nil {
-			t.Fatalf("read %s: %v", function, err)
-		}
-		if !stored {
-			t.Errorf("%s keeps its body as text, whose names bind under each caller's search_path, want a stored body (`begin atomic … end`)", function)
-		}
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects_filled default values;
-		create schema shadow;
-		create table shadow.session_projects (session_id text, project_key text);
-		create table shadow.session_owners (session_id text, login text);
-		insert into shadow.session_projects values ('ses_shadowed', 'PRIV');
-		insert into shadow.session_owners values ('ses_shadowed', '`+bob+`');
-	`); err != nil {
-		t.Fatalf("seed the shadow schema: %v", err)
-	}
-	viewer, err := Resolve(ctx, database.Pool, cookie(bob))
-	if err != nil {
-		t.Fatalf("bob: Resolve: %v", err)
-	}
-	if viewer.Open || !viewer.AnyPrivate {
-		t.Fatalf("bob resolves as %+v, want a restricted member of a deployment that holds a private project", viewer)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `create schema shadow;
+		create table shadow.agent_sessions (id text, project_key text, person text, target_project_keys text[]);
+		insert into shadow.agent_sessions values ('shadowed', 'PRIV', '`+bob+`', array['PRIV'])`); err != nil {
+		t.Fatal(err)
 	}
 	connection, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
 	if err != nil {
-		t.Fatalf("open a connection of its own: %v", err)
+		t.Fatal(err)
 	}
 	defer connection.Close(ctx)
-	for _, path := range []string{"public", "shadow, public"} {
-		if _, err := connection.Exec(ctx, `set search_path = `+path); err != nil {
-			t.Fatalf("set search_path = %s: %v", path, err)
-		}
-		for name, rule := range map[string]string{
-			"SessionClause":        SessionClause("$2", "$1"),
-			"SessionContentClause": SessionContentClause("$2", "$1"),
-		} {
-			var passes bool
-			if err := connection.QueryRow(ctx, `select `+rule, viewerArg(t, viewer), "ses_shadowed").Scan(&passes); err != nil {
-				t.Fatalf("search_path %s: %s: %v", path, name, err)
-			}
-			if passes {
-				t.Errorf("search_path %s: %s passes ses_shadowed for bob, want false: public holds no row placing or tying it", path, name)
-			}
-		}
+	if _, err := connection.Exec(ctx, `set search_path = shadow, public`); err != nil {
+		t.Fatal(err)
+	}
+	viewer := model.Viewer{Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}
+	var identity, content bool
+	if err := connection.QueryRow(ctx, `select `+SessionClause("'shadowed'", "$1")+`, `+SessionContentClause("'shadowed'", "$1"), VisibilityArgument(viewer)).Scan(&identity, &content); err != nil {
+		t.Fatal(err)
+	}
+	if identity || content {
+		t.Errorf("shadow metadata passed identity=%t content=%t; public metadata must decide", identity, content)
 	}
 }
 
@@ -144,89 +291,14 @@ func TestTheListenerTriggerWritesPublicsTablesWhateverTheWritersSearchPath(t *te
 	}
 }
 
-func TestAnExpiredListenerRecordListsNoProjectsForTheContentRule(t *testing.T) {
-	ctx := context.Background()
-	database := seedAccess(t)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects_filled default values;
-		insert into session_owners (session_id, login) values ('ses_stale', '`+carol+`');
-		insert into route_roster (answered, sessions, sent_at, expires_at)
-		values (true, '[{"session_id":"ses_stale","projects":["PUB"]}]', now() - interval '2 hours', now() - interval '1 hour');
-	`); err != nil {
-		t.Fatalf("seed ses_stale's tie and its expired listener record: %v", err)
-	}
-	watches := func(state string) bool {
-		t.Helper()
-		viewer, err := Resolve(ctx, database.Pool, cookie(alice))
-		if err != nil {
-			t.Fatalf("%s: alice: Resolve: %v", state, err)
-		}
-		var passes bool
-		if err := database.Pool.QueryRow(ctx, `select `+SessionContentClause("$2", "$1"), viewerArg(t, viewer), "ses_stale").Scan(&passes); err != nil {
-			t.Fatalf("%s: SessionContentClause ses_stale: %v", state, err)
-		}
-		return passes
-	}
-	if watches("the record expired, PRIV private") {
-		t.Error("with the listener record past its expires_at and PRIV private, alice may watch ses_stale, tied to carol, who sees PRIV: an expired record must list nothing")
-	}
-	if _, err := database.Pool.Exec(ctx, `update route_roster set expires_at = now() + interval '1 hour'`); err != nil {
-		t.Fatalf("make the record fresh: %v", err)
-	}
-	if !watches("the record fresh, PRIV private") {
-		t.Error("with the listener record fresh, listing PUB alone, alice may not watch ses_stale, want her to: the fresh list is trusted")
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		update route_roster set expires_at = now() - interval '1 hour';
-		update projects set visibility = 'public';
-	`); err != nil {
-		t.Fatalf("expire the record and make every project public: %v", err)
-	}
-	if !watches("the record expired, no private project") {
-		t.Error("with no private project alice may not watch ses_stale, want her to (R9)")
-	}
-}
-
-func TestAnExpiredListenerRecordStillRecordsTheProjectsItReached(t *testing.T) {
-	ctx := context.Background()
-	database := seedAccess(t)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects_filled default values;
-		insert into route_roster (answered, sessions, sent_at, expires_at)
-		values (true, '[{"session_id":"ses_late","projects":["PRIV"]}]', now() - interval '2 hours', now() - interval '1 hour');
-	`); err != nil {
-		t.Fatalf("write ses_late's expired listener record: %v", err)
-	}
-	var reached int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from session_reached_projects where session_id = 'ses_late' and project_key = 'PRIV'`).Scan(&reached); err != nil {
-		t.Fatalf("read ses_late's reached pairs: %v", err)
-	}
-	if reached != 1 {
-		t.Errorf("an expired listener record listing PRIV for ses_late recorded (ses_late, PRIV) %d times, want once", reached)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		update route_roster set sessions = '[{"session_id":"ses_late","projects":["PUB"]}]', sent_at = now(), expires_at = now() + interval '1 hour'
-	`); err != nil {
-		t.Fatalf("write a fresh record listing PUB alone: %v", err)
-	}
-	viewer, err := Resolve(ctx, database.Pool, cookie(alice))
-	if err != nil {
-		t.Fatalf("alice: Resolve: %v", err)
-	}
-	var passes bool
-	if err := database.Pool.QueryRow(ctx, `select `+SessionContentClause("$2", "$1"), viewerArg(t, viewer), "ses_late").Scan(&passes); err != nil {
-		t.Fatalf("SessionContentClause ses_late: %v", err)
-	}
-	if passes {
-		t.Error("alice may watch ses_late, whose expired record listed PRIV, once a fresh record lists PUB alone: the reached pair was not recorded")
-	}
-}
-
+// TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9: each call reads the session's row, so a list may ask
+// once for each session, and not at all for a reader from whom nothing is hidden.
 func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	database := seedAccess(t)
-	if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
-		t.Fatalf("fill session_projects: %v", err)
+	if _, err := database.Pool.Exec(ctx, `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys)
+		select 'ses_' || n, 'PUB', true, $1, array['PUB'] from generate_series(1, 50) n`, carol); err != nil {
+		t.Fatalf("store fifty sessions: %v", err)
 	}
 	read := `select count(*) from generate_series(1, 50) as n where ` + SessionContentClause("'ses_' || n", "$1")
 	resolve := func(person string) model.Viewer {
@@ -237,7 +309,14 @@ func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T
 		}
 		return viewer
 	}
-	for _, person := range []string{alice, bob} {
+	passes := func(viewer model.Viewer) (passed int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, read, viewerArg(t, viewer)).Scan(&passed); err != nil {
+			t.Fatalf("count the sessions %s reads: %v", viewer.Person, err)
+		}
+		return passed
+	}
+	for person, want := range map[string]int{alice: 50, bob: 0} {
 		viewer := resolve(person)
 		if !viewer.AnyPrivate {
 			t.Fatalf("%s resolves as %+v, want a deployment that holds a private project", person, viewer)
@@ -246,6 +325,9 @@ func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T
 			if calls := functionCalls(t, database, mode, read, viewerArg(t, viewer)); len(calls) != 50 {
 				t.Errorf("under %s, %s's read over fifty sessions made %d calls of session_content_visible, want one a session", mode, person, len(calls))
 			}
+		}
+		if passed := passes(viewer); passed != want {
+			t.Errorf("%s reads the content of %d of fifty sessions of PUB that carol used, want %d", person, passed, want)
 		}
 	}
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public'`); err != nil {
@@ -260,11 +342,65 @@ func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T
 			t.Errorf("under %s, with no private project, alice's read over fifty sessions made %d calls of session_content_visible, want none (R9)", mode, len(calls))
 		}
 	}
-	var passed int
-	if err := database.Pool.QueryRow(ctx, read, viewerArg(t, viewer)).Scan(&passed); err != nil {
-		t.Fatalf("count the sessions alice reads: %v", err)
+	if passed := passes(viewer); passed != 50 {
+		t.Errorf("with no private project alice reads the content of %d of fifty sessions, want every one (R9)", passed)
 	}
-	if passed != 50 {
-		t.Errorf("with no private project alice reads the content of %d of fifty sessions nobody tied or listed, want every one (R9)", passed)
+}
+
+var planModes = []string{"force_custom_plan", "force_generic_plan"}
+
+func functionCalls(t *testing.T, database *store.Store, mode, sql string, args ...any) []json.RawMessage {
+	t.Helper()
+	ctx := context.Background()
+	config := database.Pool.Config().ConnConfig.Copy()
+	var logged []string
+	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { logged = append(logged, notice.Message) }
+	connection, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a connection for the plans: %v", err)
 	}
+	defer connection.Close(ctx)
+	for _, setting := range []string{
+		`load 'auto_explain'`,
+		`set auto_explain.log_min_duration = 0`,
+		`set auto_explain.log_nested_statements = on`,
+		`set auto_explain.log_analyze = on`,
+		`set auto_explain.log_timing = off`,
+		`set auto_explain.log_format = json`,
+		`set auto_explain.log_level = notice`,
+		`set client_min_messages = notice`,
+		`set enable_seqscan = off`,
+		`set plan_cache_mode = ` + mode,
+	} {
+		if _, err := connection.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	if _, err := connection.Exec(ctx, sql, args...); err != nil {
+		t.Fatalf("run the read: %v", err)
+	}
+	var calls []json.RawMessage
+	ranItself := false
+	for _, message := range logged {
+		start := strings.Index(message, "{")
+		if start < 0 {
+			continue
+		}
+		var entry struct {
+			Query string          `json:"Query Text"`
+			Plan  json.RawMessage `json:"Plan"`
+		}
+		if err := json.Unmarshal([]byte(message[start:]), &entry); err != nil {
+			t.Fatalf("read the plan auto_explain sent: %v\n%s", err, message)
+		}
+		if entry.Query == sql {
+			ranItself = true
+			continue
+		}
+		calls = append(calls, entry.Plan)
+	}
+	if !ranItself {
+		t.Fatalf("auto_explain sent no plan of the read itself, so the calls it names mean nothing: %q", logged)
+	}
+	return calls
 }

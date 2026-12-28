@@ -5,13 +5,18 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/merge-bot/shadow", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight:    sightOpenOnly,
-		Resource: "shadow", Kind: kindReport, Read: readNoHistory,
+		Method:     http.MethodGet,
+		Pattern:    "/merge-bot/shadow",
+		Caller:     callerRule{Kind: callerSignedIn},
+		Versions:   onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences},
+		Sight:      sightOpenOnly,
+		Resource:   "shadow", Kind: kindReport, Read: readNoHistory,
 		Description: "The merge bot's print-only report for repo (owner/name) on day (YYYY-MM-DD, UTC), beside GitHub's merge-group runs. " +
 			"The report includes the day's recorded groups, queue reads and outcomes of pull-request heads, oldest first. " +
 			"Each group records the fixed maximum size N for its pass from DISPATCH_MERGE_BOT_GROUP_SIZES. " +
@@ -39,6 +44,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"diagnostics separately lists groups_not_tested or no_known_cause, with fixed codes and explanations. They do not fail the day. " +
 			"A completed UTC day stands when it has a recorded group with members, a merge-group run with fully known nonempty membership, no CI run on the bot's staging branches, and no recorded stage or land group (stage_day). " +
 			"Only lands, leaves, splits or runs_again counts as a compared outcome. Unknown facts and a recorded day never imply agreement. " +
+			"Pull request members, outcomes and queue identities the caller cannot read are omitted from the report. " +
 			"A malformed repo or day returns 400 INVALID_REPOSITORY or INVALID_QUERY. " +
 			"Missing merge bot records return 404 FEATURE_OFF. Otherwise a repository outside the configured merge window returns 404 NOT_FOUND. " +
 			"Missing App configuration returns 503 GITHUB_APP_UNCONFIGURED. A failed or incomplete GitHub listing returns 502 GITHUB_UNREADABLE. " +

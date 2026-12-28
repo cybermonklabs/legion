@@ -61,7 +61,7 @@ func (heldRoles) LastSeen(string) int64 { return 0 }
 func withHeldRoles(deps Deps) Deps {
 	held := heldRoles{Windows: roles.Windows{Now: roleRigNow}}
 	deps.RoleClaims, deps.Sessions = held, held
-	return deps
+	return withRecipientAccess(deps)
 }
 
 // errRoleBucketUnreachable is what unreadableRoleClaims answers every read of a claim with.
@@ -164,8 +164,8 @@ func (r *roleRig) depsJudgedBy(windows roles.Windows) Deps {
 		windows.Now = roleRigNow
 	}
 	holders := roles.NewBuckets(r.client, windows)
-	return Deps{Store: r.database, Publisher: r.client, Broker: r.broker, RoleClaims: holders, Sessions: holders,
-		KeptLanes: r.client}
+	return withRecipientAccess(Deps{Store: r.database, Publisher: r.client, Broker: r.broker, RoleClaims: holders, Sessions: holders,
+		KeptLanes: r.client})
 }
 
 // claim makes holder role's holder, registered with entry, as a session plugin's registration

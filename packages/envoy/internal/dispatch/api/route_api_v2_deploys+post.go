@@ -6,12 +6,17 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/deploys", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightOpenOnly,
+		Method:     http.MethodPost,
+		Pattern:    "/deploys",
+		Caller:     callerRule{Kind: callerSignedIn},
+		Versions:   onlyV2,
+		Sight:      sightOpenOnly,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences},
 		Description: "Record a program's deployed build: repo is the " +
 			"owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the " +
 			"build's commit, " + commitid.Words + ", and deployed_at no more than five minutes ahead (the " +
@@ -35,8 +40,9 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusCreated, Response: displaymodel.Deploy{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
 		},
-		Scope:        scopeDeployment,
-		DeploysScope: true,
+		Scope:                 scopeDeployment,
+		DeploysScope:          true,
+		AuthorizeStoredAnswer: s.authorizeStoredDeployV2,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.DeployInputInvalid, Code: apicode.DeployInput},

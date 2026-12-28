@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -80,13 +81,23 @@ func (s *server) issueReferenceMembers(
 		return model.Issue{}, nil, refs.References{}, err
 	}
 	members := make([]model.ReferenceMember, 0, len(closure.Members))
+	if viewerHidesRows(ctx) {
+		closure.Links = slices.Clone(closure.Links)
+		closure.LinkedFrom = slices.Clone(closure.LinkedFrom)
+		if err := projectApprovalReferenceLinks(ctx, s.deps.Store.Pool, closure.Links); err != nil {
+			return model.Issue{}, nil, refs.References{}, err
+		}
+		if err := projectApprovalReferenceLinks(ctx, s.deps.Store.Pool, closure.LinkedFrom); err != nil {
+			return model.Issue{}, nil, refs.References{}, err
+		}
+	}
 	for _, closureMember := range closure.Members {
 		artifact, ok := artifacts[closureMember.RefKey]
 		if !ok {
 			return model.Issue{}, nil, refs.References{}, fmt.Errorf("reference target %q disappeared while loading closure", closureMember.RefKey)
 		}
 		members = append(members, model.ReferenceMember{
-			Artifact: *artifact,
+			Artifact: visibleArtifactAttribution(ctx, *artifact),
 			Kind:     closureMember.Kind,
 			Address:  closureMember.Address,
 			Depth:    closureMember.Depth,

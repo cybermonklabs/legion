@@ -5,12 +5,17 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/results", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree},
+		Method:     http.MethodPost,
+		Pattern:    "/issues/{key}/results",
+		Caller:     callerRule{Kind: callerSignedIn},
+		Versions:   onlyV2,
+		Sight:      sightPath,
 		Description: "Record one result of one check, a bearer naming its session in actor. " +
 			"{key} is the issue the result is recorded on; check names a check block of its Verification document or " +
 			"of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical " +

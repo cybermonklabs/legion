@@ -145,14 +145,20 @@ func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBo
 func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV2 {
 	members := make([]mergeBotMemberV2, 0, len(group.Members))
 	for _, member := range group.Members {
-		members = append(members, mergeBotMemberV2Of(member, viewer))
+		if mergeBotSees(viewer, member.Rank) {
+			members = append(members, mergeBotMemberV2Of(member, viewer))
+		}
 	}
 	leftOut := make([]mergeBotLeftOutV2, 0, len(group.LeftOut))
 	for _, left := range group.LeftOut {
+		if !mergeBotSees(viewer, left.Rank) {
+			continue
+		}
 		answer := mergeBotLeftOutV2{Number: left.Number, Head: left.Head, Rank: mergeBotRankV2Of(left.Rank, viewer),
 			Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact, OwnReadiness: left.OwnReadiness}
-		if mergeBotSees(viewer, left.Rank) {
-			answer.Check = left.Check
+		answer.Check = left.Check
+		if left.Behind != 0 && !mergeBotGroupSeesNumber(group, viewer, left.Behind) {
+			answer.Behind = 0
 		}
 		leftOut = append(leftOut, answer)
 	}
@@ -193,8 +199,28 @@ func mergeBotRankedV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) *mer
 }
 
 func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {
-	if rank.IssueKey == "" && rank.Project == "" {
+	if viewer.All {
 		return true
 	}
-	return viewer.All || slices.Contains(viewer.Sees, rank.Project)
+	if rank.Project != "" {
+		return slices.Contains(viewer.Sees, rank.Project)
+	}
+	if rank.IssueKey != "" || !rank.Known {
+		return viewer.Open && !viewer.AnyPrivate
+	}
+	return true
+}
+
+func mergeBotGroupSeesNumber(group mergebot.Group, viewer model.Viewer, number int) bool {
+	for _, member := range group.Members {
+		if member.Number == number {
+			return mergeBotSees(viewer, member.Rank)
+		}
+	}
+	for _, left := range group.LeftOut {
+		if left.Number == number {
+			return mergeBotSees(viewer, left.Rank)
+		}
+	}
+	return viewer.All || viewer.Open && !viewer.AnyPrivate
 }

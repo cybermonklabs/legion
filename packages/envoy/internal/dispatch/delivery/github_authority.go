@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -16,7 +17,7 @@ var errGitHubAuthorityNotApplied = errors.New("the authority a GitHub event ends
 
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
 
-func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.Envelope, repo string) error {
+func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.Envelope) error {
 	event, ok, err := contracts.DecodeGitHubAuthorityEvent(*envelope)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errMalformedPayload, err)
@@ -28,17 +29,30 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 		return fmt.Errorf("%w: a %s event names no delivery", errMalformedPayload, event.Kind)
 	}
 	change := store.GitHubAuthorityChange{RepositoryIDs: event.RepositoryIDs, EveryRepository: event.EveryRepository}
+	var observation *store.GitHubRepositoryObservation
 	switch event.Kind {
 	case contracts.GitHubAuthorityKindRepository:
-		if repo != "" {
-			change.Repositories = []string{strings.ToLower(repo)}
+		if event.Repository != "" {
+			change.Repositories = append(change.Repositories, strings.ToLower(event.Repository))
+		}
+		if event.PreviousRepository != "" && !strings.EqualFold(event.Repository, event.PreviousRepository) {
+			change.Repositories = append(change.Repositories, strings.ToLower(event.PreviousRepository))
+		}
+		if (event.Action == "renamed" || event.Action == "transferred") &&
+			event.Repository != "" && event.PreviousRepository != "" && envelope.IssuedAt > 0 {
+			observation = &store.GitHubRepositoryObservation{
+				Source: store.GitHubRepositoryObservationDelivery, SourceKey: event.Delivery,
+				RepositoryID: event.RepositoryIDs[0], Repository: event.Repository,
+				PreviousRepository: event.PreviousRepository, Action: event.Action,
+				ObservedAt: time.UnixMilli(envelope.IssuedAt),
+			}
 		}
 	case contracts.GitHubAuthorityKindAuthorization:
 		if event.Action == "revoked" {
 			change.GitHubUserID = event.GitHubUserID
 		}
 	}
-	applied, ended, err := in.endGitHubAuthority(ctx, change)
+	applied, ended, err := in.endGitHubAuthority(ctx, change, observation)
 	if err != nil {
 		return fmt.Errorf("%w: delivery %s (%s %s): %w", errGitHubAuthorityNotApplied, event.Delivery, event.Kind, event.Action, err)
 	}
@@ -54,16 +68,24 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	return nil
 }
 
-func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAuthorityChange) (bool, store.GitHubAuthorityEnded, error) {
+func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAuthorityChange, observation *store.GitHubRepositoryObservation) (bool, store.GitHubAuthorityEnded, error) {
 	var ended store.GitHubAuthorityEnded
 	tx, err := in.pool.Begin(ctx)
 	if err != nil {
 		return false, ended, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if observation != nil {
+		if _, err := store.RecordGitHubRepositoryObservation(ctx, tx, *observation); err != nil {
+			return false, ended, err
+		}
+	}
 	claimed, err := claimEffect(ctx, tx, effectGitHubAuthority)
-	if err != nil || !claimed {
+	if err != nil {
 		return false, ended, err
+	}
+	if !claimed {
+		return false, ended, tx.Commit(ctx)
 	}
 	if ended, err = store.EndGitHubAuthority(ctx, tx, change); err != nil {
 		return false, ended, err

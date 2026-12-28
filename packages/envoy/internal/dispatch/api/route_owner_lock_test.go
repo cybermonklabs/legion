@@ -498,6 +498,7 @@ func readyAskFollow(t *testing.T, base routeFixture) lockedItemWrite {
 		t.Fatalf("create the ask: status=%d body=%s", created.Code, created.Body.String())
 	}
 	ask := decodeBody[model.Ask](t, created)
+	seedStoredSessions(t, fixture.database, "s3")
 	return fixture.routeWrite(t, "the ask's follower row",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodPut, "/api/v1/asks/"+ask.ID+"/followers/s3", nil, "alice")

@@ -110,8 +110,8 @@ func markStale(ctx context.Context, q store.Queryer, versions *walker, decisions
 	}
 	rows, err := q.Query(ctx, `
 		select w.n, (select max(v.number) from artifact_versions v
-		             where v.artifact_id = w.artifact_id::uuid and v.created_at <= w.at)
-		from unnest($1::text[], $2::timestamptz[]) with ordinality as w (artifact_id, at, n)
+		             where v.artifact_id = w.artifact_id and v.created_at <= w.at)
+		from unnest($1::uuid[], $2::timestamptz[]) with ordinality as w (artifact_id, at, n)
 	`, documents, times)
 	if err != nil {
 		return fmt.Errorf("read the versions of the decisions' documents when their links' targets changed: %w", err)
@@ -178,12 +178,15 @@ var nodesRead = `
 	        where g.kind = '` + refs.BlockNodeKind + `' and k.artifact_id = doc.id and k.block_id = place.block_id)
 	from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
 	join graph_nodes g on g.kind = w.kind and g.id = w.id and ` + refs.VisibleRow("g", "$3") + `
-	left join asks q on g.kind = '` + graphstore.KindAsk + `'
-		and q.id = case when g.id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then g.id::uuid end
+	cross join lateral (select
+		case when g.kind = '` + graphstore.KindAsk + `' and g.id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then g.id::uuid end as ask_id,
+		case when g.kind = '` + refs.BlockNodeKind + `' then split_part(g.id, '#', 1) end as doc_ref_key
+		offset 0) key
+	left join asks q on g.kind = '` + graphstore.KindAsk + `' and q.id = key.ask_id
 	left join lateral (
 		select a.* from artifacts a where g.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id
 		union all
-		select a.* from artifacts a where g.kind = '` + refs.BlockNodeKind + `' and a.ref_key = split_part(g.id, '#', 1)
+		select a.* from artifacts a where g.kind = '` + refs.BlockNodeKind + `' and a.ref_key = key.doc_ref_key
 	) doc on true
 	left join lateral (
 		select b.artifact_id, b.block_id, b.changed_version from document_blocks b
@@ -270,27 +273,40 @@ func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[i
 
 func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int][]model.DecisionLink, error) {
 	rows, err := q.Query(ctx, `
-		select w.n, s.to_id, s.at, s.source_event,
+		with shaped as materialized (
+			select w.n, w.kind, w.id, s.to_id, split_part(s.to_id, '#', 1) as doc_ref_key, s.at, s.source_event
+			from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
+			cross join lateral (`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id`,
+		`t.to_kind, t.to_id, t.at, t.source_event, t.asserted`,
+		`t.from_kind = w.kind and t.from_id = w.id and t.kind = '`+refs.TupleShaped+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
+			) s
+			where s.asserted and s.to_kind = '`+refs.BlockNodeKind+`' and `+refs.VisibleKind(refs.BlockNodeKind, "s.to_id", "$3")+`
+		), version_events as materialized (
+			select e.id, e.issue_key, e.artifact_id, e.payload->>'artifact_id' as document, e.payload->'version'->>'number' as number
+			from events e
+			where e.id = any(array(select found.id from (
+				select array_agg(doc.id::text) as documents, array_agg(target.changed_version::text) as numbers
+				from shaped s
+				join artifacts doc on doc.ref_key = s.doc_ref_key
+				join document_blocks target on target.node_kind = '`+refs.BlockNodeKind+`' and target.node_address = s.to_id
+			) changed cross join lateral public.dispatch_artifact_version_event_keys(changed.documents, changed.numbers) found))
+		)
+		select s.n, s.to_id, s.at, s.source_event,
 		       coalesce(target.block_id, ''), coalesce(target.excerpt, ''), target.changed_version, target_version.created_at,
 		       `+versionEventRead("doc", "target.changed_version")+`,
 		       doc.id is not null, coalesce(doc.ref_key, ''), coalesce(doc.slug, ''), coalesce(doc.kind, ''),
 		       doc.issue_key, doc.project_key, doc.session_id, coalesce(doc.is_primary, false),
 		       coalesce((select r.created_version from block_refs r
-		                 where r.node_kind = w.kind and r.node_address = w.id and r.kind = '`+refs.TupleShaped+`'
+		                 where r.node_kind = s.kind and r.node_address = s.id and r.kind = '`+refs.TupleShaped+`'
 		                   and r.to_kind = '`+refs.BlockNodeKind+`' and r.to_id = s.to_id
 		                 order by r.created_version limit 1), 0)
-		from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
-		cross join lateral (`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id`,
-		`t.to_kind, t.to_id, t.at, t.source_event, t.asserted`,
-		`t.from_kind = w.kind and t.from_id = w.id and t.kind = '`+refs.TupleShaped+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
-		) s
-		left join artifacts doc on doc.ref_key = split_part(s.to_id, '#', 1)
+		from shaped s
+		left join artifacts doc on doc.ref_key = s.doc_ref_key
 		left join document_blocks target on target.node_kind = '`+refs.BlockNodeKind+`' and target.node_address = s.to_id
 		left join artifact_versions target_version on target_version.artifact_id = target.artifact_id
 			and target_version.number = target.changed_version
-		where s.asserted and s.to_kind = '`+refs.BlockNodeKind+`' and `+refs.VisibleKind(refs.BlockNodeKind, "s.to_id", "$3")+`
-		  and not exists (select 1 from artifact_deletions doc_deletion where doc_deletion.artifact_id = doc.id and doc_deletion.deleted_at is not null)
-		order by w.n, s.to_id
+		where not exists (select 1 from artifact_deletions doc_deletion where doc_deletion.artifact_id = doc.id and doc_deletion.deleted_at is not null)
+		order by s.n, s.to_id
 	`, kinds, ids, refs.VisibilityArg(who))
 	if err != nil {
 		return nil, fmt.Errorf("read the decision nodes' shaped links: %w", err)
@@ -338,13 +354,15 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 }
 
 func versionEventRead(doc, number string) string {
-	return `(select e.id from events e
-		        where (e.issue_key = ` + doc + `.issue_key or e.artifact_id = ` + doc + `.id)
-		          and (e.type = 'artifact.version' and e.payload->>'artifact_id' = ` + doc + `.id::text
-		               and e.payload->'version'->>'number' = ` + number + `::text
-		               or ` + number + ` = 1 and e.type = 'artifact.created' and e.payload->'artifact'->>'id' = ` + doc + `.id::text
-		               or ` + number + ` = 1 and e.type = 'issue.created' and e.issue_key = ` + doc + `.issue_key and ` + doc + `.is_primary)
-		        order by e.id desc limit 1)`
+	return `greatest(
+		         (select max(e.id) from version_events e
+		          where e.document = ` + doc + `.id::text and e.number = ` + number + `::text
+		            and (e.issue_key = ` + doc + `.issue_key or e.artifact_id = ` + doc + `.id)),
+		         case when ` + number + ` = 1 then (select e.id from events e
+		          where (e.issue_key = ` + doc + `.issue_key or e.artifact_id = ` + doc + `.id)
+		            and (e.type = 'artifact.created' and e.payload->'artifact'->>'id' = ` + doc + `.id::text
+		                 or e.type = 'issue.created' and e.issue_key = ` + doc + `.issue_key and ` + doc + `.is_primary)
+		          order by e.id desc limit 1) end)`
 }
 
 func textChangedAfterTie(link model.DecisionLink) bool {

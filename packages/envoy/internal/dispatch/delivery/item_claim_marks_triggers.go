@@ -1,0 +1,299 @@
+package delivery
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+)
+
+const (
+	itemClaimHeadInputs = `repo, number, head_sha, head_ref, base_ref, read_via, issue_key, attribution_source, title, event_at,
+                commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version`
+	itemClaimDeliveryInputs = `repo, number, url, issue_key, attribution_title_keys, attribution_cited_issues, attribution_branch_keys,
+                attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys,
+                attribution_head_repo, attribution_inputs_stale`
+	itemClaimHeadWrite = `jsonb_build_object('repo', h.repo, 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via)`
+)
+
+func itemClaimRemovedHeadsSQL(removed string) string {
+	return `select jsonb_agg(` + itemClaimHeadWrite + ` || jsonb_build_object(
+            'own_issue_keys', case when n.own_decided then array[h.issue_key]
+                else array(select p.issue_key from (values (true)) removed ` + itemClaimHeadWords + ` where p.issue_key is not null) end,
+            'own_unread', not n.own_decided and not (coalesce(h.attribution_complete, false) and h.issue_key is null
+                    and not exists (` + refs.GitHubItemLinkIssueKeysSQL("n.repo", "h.number") + `))
+                and not exists (select from public.delivery_pull_requests d
+                    where regexp_replace(lower(d.repo), '\.git$', '') = n.repo and d.number = h.number and not ` + itemClaimDeliveryUnread + `)
+                and not exists (select from public.pull_request_items s
+                    where s.repo = n.repo and s.number = h.number and ` + itemClaimInputsCurrent + ` and not ` + itemClaimInputsDiffer + `)))
+        from (
+            select ` + itemClaimHeadColumns + `, h.read_via, h.attribution_complete
+            from jsonb_populate_recordset(null::public.pull_request_heads, ` + removed + `) h
+        ) h
+        cross join lateral (
+            select regexp_replace(lower(h.repo), '\.git$', '') as repo,
+                h.issue_key is not null and h.attribution_source in ` + itemClaimOwnSources + ` as own_decided
+        ) n`
+}
+
+func itemClaimRemovedDeliveriesSQL(removed string) string {
+	return `select jsonb_agg(jsonb_build_object(
+            'repo', d.repo, 'number', d.number, 'head_sha', '',
+            'own_issue_keys', case when not n.unread and n.same_repo then
+                array(select p.issue_key from public.pull_request_item_pick(
+                    '', d.attribution_title_keys, null::text[], d.attribution_branch_keys, d.attribution_commit_keys,
+                    n.repo, d.attribution_body_trailer_keys, d.attribution_commit_trailer_keys, d.attribution_title_only_keys
+                ) p where p.issue_key is not null)
+                else '{}'::text[] end,
+            'own_unread', n.unread or (n.same_repo and coalesce(cardinality(d.attribution_cited_issues), 0) > 0
+                and not exists (select from public.pull_request_items s
+                    where s.repo = n.repo and s.number = d.number and ` + itemClaimInputsCurrent + `
+                        and coalesce(s.own_inputs->'inputs'->'CitedIssues', '[]'::jsonb) @> to_jsonb(d.attribution_cited_issues)))))
+        from jsonb_populate_recordset(null::public.delivery_pull_requests, ` + removed + `) d
+        cross join lateral (
+            select regexp_replace(lower(d.repo), '\.git$', '') as repo,
+                regexp_replace(lower(coalesce(d.attribution_head_repo, '')), '\.git$', '') = regexp_replace(lower(d.repo), '\.git$', '') as same_repo,
+                ` + itemClaimDeliveryUnread + ` as unread
+        ) n`
+}
+
+func itemClaimMarksTriggersSQL() string {
+	return `create or replace function public.pull_request_heads_item_claims() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_writes jsonb;
+    v_removed jsonb;
+begin
+    if tg_op = 'INSERT' then
+        select jsonb_agg(` + itemClaimHeadWrite + `) into v_writes from new_rows h;
+    elsif tg_op = 'DELETE' then
+        select jsonb_agg(to_jsonb(o)) into v_removed from old_rows o;
+    else
+        select jsonb_agg(` + itemClaimHeadWrite + `) into v_writes from (
+            select ` + itemClaimHeadInputs + ` from new_rows
+            except
+            select ` + itemClaimHeadInputs + ` from old_rows
+        ) h;
+        select jsonb_agg(to_jsonb(o)) into v_removed from old_rows o
+        where not exists (select from new_rows n where n.repo = o.repo and n.number = o.number)
+            and not exists (
+                select from new_rows n
+                where regexp_replace(lower(n.repo), '\.git$', '') = regexp_replace(lower(o.repo), '\.git$', '')
+                    and n.number = o.number and n.head_sha = o.head_sha
+                    and not exists (select from old_rows before where before.repo = n.repo and before.number = n.number));
+    end if;
+    if v_removed is not null then
+        v_writes := coalesce(v_writes, '[]'::jsonb) || (
+        ` + itemClaimRemovedHeadsSQL("v_removed") + `);
+    end if;
+    perform public.maintain_pull_request_item_claims(v_writes, true);
+    return null;
+end $$;
+
+create or replace function public.pull_request_former_heads_item_heads() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_writes jsonb;
+begin
+    select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
+        select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
+    into v_writes from new_rows f where f.head_sha <> '';
+    perform public.maintain_pull_request_item_claims(v_writes, true);
+    return null;
+end $$;
+
+create or replace function public.delivery_pull_requests_item_claims() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_writes jsonb;
+    v_removed jsonb;
+begin
+    if tg_op = 'INSERT' then
+        select jsonb_agg(jsonb_build_object('repo', d.repo, 'number', d.number, 'head_sha', '')) into v_writes from new_rows d;
+    elsif tg_op = 'DELETE' then
+        select jsonb_agg(to_jsonb(o)) into v_removed from old_rows o;
+    else
+        select jsonb_agg(jsonb_build_object('repo', d.repo, 'number', d.number, 'head_sha', '')) into v_writes from (
+            select ` + itemClaimDeliveryInputs + ` from new_rows
+            except
+            select ` + itemClaimDeliveryInputs + ` from old_rows
+        ) d;
+        select jsonb_agg(to_jsonb(o)) into v_removed from old_rows o
+        where not exists (select from new_rows n where n.repo = o.repo and n.number = o.number)
+            and not exists (
+                select from new_rows n
+                where regexp_replace(lower(n.repo), '\.git$', '') = regexp_replace(lower(o.repo), '\.git$', '')
+                    and n.number = o.number
+                    and not exists (select from old_rows before where before.repo = n.repo and before.number = n.number)
+                    and (n.url, n.issue_key, n.attribution_title_keys, n.attribution_cited_issues, n.attribution_branch_keys,
+                         n.attribution_commit_keys, n.attribution_body_trailer_keys, n.attribution_commit_trailer_keys,
+                         n.attribution_title_only_keys, n.attribution_head_repo, n.attribution_inputs_stale)
+                        is not distinct from
+                        (o.url, o.issue_key, o.attribution_title_keys, o.attribution_cited_issues, o.attribution_branch_keys,
+                         o.attribution_commit_keys, o.attribution_body_trailer_keys, o.attribution_commit_trailer_keys,
+                         o.attribution_title_only_keys, o.attribution_head_repo, o.attribution_inputs_stale));
+    end if;
+    if v_removed is not null then
+        v_writes := coalesce(v_writes, '[]'::jsonb) || (
+        ` + itemClaimRemovedDeliveriesSQL("v_removed") + `);
+    end if;
+    perform public.maintain_pull_request_item_claims(v_writes, true);
+    return null;
+end $$;
+
+create or replace function public.issue_external_links_item_claims() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_urls text[];
+    v_writes jsonb;
+begin
+    if tg_op = 'INSERT' then
+        select array_agg(distinct lower(l.url)) into v_urls from new_rows l;
+    elsif tg_op = 'DELETE' then
+        select array_agg(distinct lower(l.url)) into v_urls from old_rows l;
+    else
+        select array_agg(distinct lower(l.url)) into v_urls from (
+            (select issue_key, url from new_rows except select issue_key, url from old_rows)
+            union all
+            (select issue_key, url from old_rows except select issue_key, url from new_rows)
+        ) l;
+    end if;
+    with urls as materialized (
+        select u.url, regexp_match(u.url, '` + refs.GitHubItemLinkPattern + `') as part from unnest(v_urls) u(url)
+    ), affected (repo, number) as (
+        select part[1] || '/' || part[2], part[3]::integer from urls where part is not null and length(part[3]) <= 9
+        union
+        select d.repo, d.number from public.delivery_pull_requests d
+        where exists (select from unnest(d.attribution_cited_issues) c(url) join urls on urls.url = lower(c.url))
+        union
+        select i.repo, i.number from public.pull_request_items i
+        where exists (select from jsonb_array_elements_text(i.own_inputs->'inputs'->'CitedIssues') c(url) join urls on urls.url = lower(c.url))
+    )
+    select jsonb_agg(jsonb_build_object('repo', repo, 'number', number)) into v_writes from affected;
+    perform public.maintain_pull_request_item_claims(v_writes);
+    return null;
+end $$;
+
+create or replace function public.refresh_issue_pull_request_item_claims(p_keys text[]) returns void
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_writes jsonb;
+begin
+    if p_keys is null or cardinality(p_keys) = 0 then
+        return;
+    end if;
+    with recursive subtree (key) as (
+        select distinct k from unnest(p_keys) k where k is not null
+        union
+        select i.key from public.issues i join subtree s on i.parent_key = s.key
+    ), direct_urls as (
+        select distinct lower(l.url) as url
+        from public.issue_external_links l join subtree s on s.key = l.issue_key
+    ), affected (repo, number) as (
+        select h.repo, h.number from public.pull_request_heads h
+        where h.issue_key in (select key from subtree)
+            or h.item_claim_issue_keys && (select array_agg(key) from subtree)
+            or h.commit_keys && (select array_agg(key) from subtree)
+            or h.commit_trailer_keys && (select array_agg(key) from subtree)
+        union
+        select d.repo, d.number from public.delivery_pull_requests d
+        where d.issue_key in (select key from subtree)
+            or d.item_claim_issue_keys && (select array_agg(key) from subtree)
+            or d.attribution_title_keys && (select array_agg(key) from subtree)
+            or d.attribution_branch_keys && (select array_agg(key) from subtree)
+            or d.attribution_commit_keys && (select array_agg(key) from subtree)
+            or d.attribution_body_trailer_keys && (select array_agg(key) from subtree)
+            or d.attribution_commit_trailer_keys && (select array_agg(key) from subtree)
+            or d.attribution_title_only_keys && (select array_agg(key) from subtree)
+            or exists (select from unnest(d.attribution_cited_issues) c(u) join direct_urls du on du.url = lower(c.u))
+        union
+        select item.repo, item.number from public.pull_request_items item
+        where item.own_issue_keys && (select array_agg(key) from subtree)
+            or item.item_claim_issue_keys && (select array_agg(key) from subtree)
+            or exists (
+                select from jsonb_each(item.own_inputs->'inputs') field
+                cross join lateral jsonb_array_elements_text(
+                    case when jsonb_typeof(field.value) = 'array' then field.value else '[]'::jsonb end
+                ) value(key)
+                where value.key in (select key from subtree)
+                    or lower(value.key) in (select url from direct_urls)
+            )
+    )
+    select jsonb_agg(jsonb_build_object('repo', repo, 'number', number)) into v_writes from affected;
+    perform public.maintain_pull_request_item_claims(v_writes);
+end $$;
+
+create or replace function public.issues_item_claims() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_keys text[];
+begin
+    if tg_op = 'INSERT' then
+        select array_agg(i.key) into v_keys from new_rows i;
+    elsif tg_op = 'DELETE' then
+        select array_agg(i.key) into v_keys from old_rows i;
+    else
+        select array_agg(distinct i.key) into v_keys from (
+            (select key, project_key, parent_key, repo from new_rows except select key, project_key, parent_key, repo from old_rows)
+            union all
+            (select key, project_key, parent_key, repo from old_rows except select key, project_key, parent_key, repo from new_rows)
+        ) i;
+    end if;
+    perform public.refresh_issue_pull_request_item_claims(v_keys);
+    return null;
+end $$;
+
+create or replace function public.projects_item_claims() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_keys text[];
+begin
+    select array_agg(i.key) into v_keys
+    from new_rows n join old_rows o on o.key = n.key join public.issues i on i.project_key = n.key
+    where n.default_repo is distinct from o.default_repo;
+    perform public.refresh_issue_pull_request_item_claims(v_keys);
+    return null;
+end $$;
+`
+}
+
+type itemClaimTrigger struct {
+	table, function string
+	operations      []string
+}
+
+var itemClaimTriggers = []itemClaimTrigger{
+	{"pull_request_heads", "pull_request_heads_item_claims", []string{"insert", "update", "delete"}},
+	{"pull_request_former_heads", "pull_request_former_heads_item_heads", []string{"insert", "update"}},
+	{"delivery_pull_requests", "delivery_pull_requests_item_claims", []string{"insert", "update", "delete"}},
+	{"issue_external_links", "issue_external_links_item_claims", []string{"insert", "update", "delete"}},
+	{"issues", "issues_item_claims", []string{"insert", "update", "delete"}},
+	{"projects", "projects_item_claims", []string{"update"}},
+}
+
+func itemClaimMarksTriggerDDL() string {
+	var b strings.Builder
+	for _, trigger := range itemClaimTriggers {
+		for _, operation := range trigger.operations {
+			b.WriteString("create trigger " + trigger.function + "_" + operation + " after " + operation + " on public." + trigger.table + " referencing")
+			if operation != "insert" {
+				b.WriteString(" old table as old_rows")
+			}
+			if operation != "delete" {
+				b.WriteString(" new table as new_rows")
+			}
+			b.WriteString("\n    for each statement execute function public." + trigger.function + "();\n")
+		}
+	}
+	return b.String()
+}
+
+func itemClaimMarksTriggerDownSQL() string {
+	var b strings.Builder
+	for _, trigger := range slices.Backward(itemClaimTriggers) {
+		for _, operation := range trigger.operations {
+			b.WriteString("drop trigger if exists " + trigger.function + "_" + operation + " on public." + trigger.table + ";\n")
+		}
+	}
+	return b.String()
+}

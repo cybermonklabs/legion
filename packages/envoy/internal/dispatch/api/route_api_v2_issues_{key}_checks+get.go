@@ -4,13 +4,18 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  declaredRead("GET /api/v1/issues/{key}/results"),
+		OwnerRules: []store.OwnerRule{store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps, store.OwnerStoresPullRequestHeads, store.OwnerReadsRepositoryReferences},
+		Method:     http.MethodGet,
+		Pattern:    "/issues/{key}/checks",
+		Caller:     callerRule{Kind: callerSignedIn},
+		Versions:   onlyV2,
+		Sight:      sightPath,
+		Read:       declaredRead("GET /api/v1/issues/{key}/results"),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +

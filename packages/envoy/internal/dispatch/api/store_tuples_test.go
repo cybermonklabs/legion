@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -305,7 +306,7 @@ func writeAgentNodes(t *testing.T, database *store.Store, person, role, session 
 		graphstore.RoleNode(role, who, at, graphstore.NoEvent),
 		graphstore.SessionNode(session, who, at, graphstore.NoEvent),
 	}
-	arms, params, err := graphstore.WriteArms(1, nodes, nil, []graphstore.Claim{{
+	arms, params, err := graphstore.WriteArms(ctx, 1, nodes, nil, []graphstore.Claim{{
 		FromKind: graphstore.KindPage, FromID: graphstore.RolePageID(role),
 		Kind: graphstore.TuplePartOf, ToKind: graphstore.KindRole, ToID: role,
 		At: at, Who: who, SourceEvent: graphstore.NoEvent,
@@ -364,6 +365,8 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 		}
 		return count
 	}
+	// The index gets a version that the document has no row of, so its texts find no keys to copy.
+	keylesstest.DropConstraints(t, database.Pool)
 	index(900, both, block(both, "kept", keptText), block(both, "dropped", droppedText))
 	before := countNodes()
 	kept := "# Kept\n\n" + keptText + "\n"
@@ -533,7 +536,7 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 		Credential: &model.Credential{Scopes: model.Scopes, Session: proved},
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/X/comments", nil)
-	actor, err := bearerSessionActor(request, brokered, nil)
+	actor, err := (&server{}).bearerSessionActor(request, brokered, nil)
 	if err != nil {
 		t.Fatalf("resolve the broker-issued credential: %v", err)
 	}
@@ -541,7 +544,7 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 		t.Fatalf("the actor records %+v, want an act naming the session the credential proved", actor.Act)
 	}
 	personal := model.Actor{Owner: &owner, Credential: &model.Credential{Scopes: model.Scopes, TokenID: "t-1"}}
-	claimedActor, err := bearerSessionActor(request,
+	claimedActor, err := (&server{}).bearerSessionActor(request,
 		model.Actor{Kind: "session", Owner: personal.Owner, Credential: personal.Credential},
 		&model.Actor{Kind: "session", ID: claimed})
 	if err != nil {

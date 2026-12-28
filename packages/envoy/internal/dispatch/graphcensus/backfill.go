@@ -38,6 +38,10 @@ type BackfillReport struct {
 }
 
 func Backfill(ctx context.Context, database *store.Store, out io.Writer) (BackfillReport, error) {
+	ctx, err := store.OmitMissingGraphSourceLocks(ctx, database)
+	if err != nil {
+		return BackfillReport{}, err
+	}
 	return backfillAt(ctx, database, out, refs.BlockIndexMarkingRule)
 }
 
@@ -58,6 +62,10 @@ func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule 
 }
 
 func BackfillBeforeAskNodes(ctx context.Context, database *store.Store, out io.Writer) (BackfillReport, error) {
+	ctx, err := store.OmitMissingGraphSourceLocks(ctx, database)
+	if err != nil {
+		return BackfillReport{}, err
+	}
 	return backfillBeforeAskNodesAt(ctx, database, out, refs.BlockIndexMarkingRule)
 }
 

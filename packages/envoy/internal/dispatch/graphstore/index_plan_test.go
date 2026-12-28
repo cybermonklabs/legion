@@ -1606,6 +1606,14 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 		},
 		migration: "20261220000107_graph_tuples_current_in.up.sql",
 	},
+	{
+		requiredGraphIndex: requiredGraphIndex{
+			name: "graph_tuples_block_owner", table: "graph_tuples",
+			keys:      `split_part(to_id, '#', 1) collate "c"`,
+			predicate: "to_kind in ('block', 'comment_block', 'ask_block', 'message_block')",
+		},
+		migration: "20261227030100_graph_tuples_block_owner.up.sql",
+	},
 }
 
 // declaredIndex is one create index a migration file holds, with the statement that declares

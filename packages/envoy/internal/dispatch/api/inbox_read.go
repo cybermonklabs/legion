@@ -460,7 +460,7 @@ func (s *server) commitInboxMarks(
 	}
 	appended := make([]model.Event, 0, len(events))
 	for _, event := range events {
-		written, err := s.appendEvent(ctx, tx, event)
+		written, err := s.appendMarkEvent(ctx, tx, event)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -478,7 +478,7 @@ func readInboxReadThreads(
 ) (inboxReadThreads, error) {
 	read := newInboxReadThreads()
 	if scope.wantsReplyThreads() {
-		if err := readInboxReplyRows(ctx, tx, &read, replyThreads,
+		if err := readInboxReplyRows(ctx, tx, &read, priorityStatement(ctx, replyThreads),
 			login, scope.issue, scope.artifact, mark,
 			scope.priorities, scope.priorityNone, scope.projects, scope.types, scope.replyCredential); err != nil {
 			return read, err

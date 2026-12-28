@@ -705,18 +705,29 @@ func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 	}
 }
 
+// TestTheTablesAreThePriorityShape: a workflow node also records who wrote it, since its writer is not the author of the
+// issue that it belongs to. Nothing else differs.
 func TestTheTablesAreThePriorityShape(t *testing.T) {
 	pool := storetest.Open(t).Pool
-	for _, pair := range [][2]string{{"priority_nodes", "workflow_nodes"}, {"priority_tuples", "workflow_tuples"}} {
-		priority, workflow := tableShape(t, pool, pair[0]), tableShape(t, pool, pair[1])
+	for _, pair := range []struct {
+		priority, workflow string
+		own                []string
+	}{
+		{"priority_nodes", "workflow_nodes", []string{
+			"writer_project text YES ", "writer_person text YES ", "writer_recorded boolean YES ", "writer_decides boolean YES ",
+			"writer_project_known boolean YES ", "writer_origin text YES ", "recipient_project text YES ",
+		}},
+		{"priority_tuples", "workflow_tuples", nil},
+	} {
+		priority, workflow := tableShape(t, pool, pair.priority), tableShape(t, pool, pair.workflow)
 		if len(priority.columns) == 0 || len(priority.indexes) == 0 {
-			t.Fatalf("the schema holds no table %s to compare with", pair[0])
+			t.Fatalf("the schema holds no table %s to compare with", pair.priority)
 		}
-		if !slices.Equal(workflow.columns, priority.columns) {
-			t.Errorf("%s carries the columns\n%v\nwant %s's\n%v", pair[1], workflow.columns, pair[0], priority.columns)
+		if want := slices.Concat(priority.columns, pair.own); !slices.Equal(workflow.columns, want) {
+			t.Errorf("%s carries the columns\n%q\nwant %s's and its own\n%q", pair.workflow, workflow.columns, pair.priority, want)
 		}
 		if !slices.Equal(workflow.indexes, priority.indexes) {
-			t.Errorf("%s carries the indexes\n%v\nwant %s's\n%v", pair[1], workflow.indexes, pair[0], priority.indexes)
+			t.Errorf("%s carries the indexes\n%v\nwant %s's\n%v", pair.workflow, workflow.indexes, pair.priority, priority.indexes)
 		}
 	}
 }

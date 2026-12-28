@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -596,6 +597,7 @@ func markRows() []markRow {
 				r.exec(t, `alter table issues disable trigger issues_key_has_project_prefix`)
 			},
 			write: func(t *testing.T, r *marksRig) {
+				keylesstest.DropConstraints(t, r.database.Pool)
 				r.exec(t, `update issues set project_key = $1 where key = 'ACME-2'`, marksOtherProject)
 			},
 			marked: []string{"ACME-2", "ACME-3", "ACME-4"}, unmarked: []string{"ACME-1", "ACME-5", "OTHR-1"},

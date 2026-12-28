@@ -94,6 +94,18 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 		return nil, err
 	}
 	unread := unreadProjectTargets(viewer, names)
+	var hiddenRequesters map[string]model.Actor
+	if viewerHidesRows(ctx) {
+		var approvalIDs []string
+		for _, target := range named {
+			if id := approvalReferenceID(target.Kind, target.ID); id != "" {
+				approvalIDs = append(approvalIDs, id)
+			}
+		}
+		if hiddenRequesters, err = hiddenApprovalReferenceRequesters(ctx, s.deps.Store.Pool, approvalIDs); err != nil {
+			return nil, err
+		}
+	}
 	var unresolved []refs.DocumentBlockAddress
 	var unresolvedAnswers []int
 	for index, target := range named {
@@ -111,6 +123,11 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
+			if requester, hidden := hiddenRequesters[approvalReferenceID(target.Kind, target.ID)]; hidden &&
+				answer.Author != nil && answer.Author.SameAs(requester) {
+				projected := model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+				answer.Author = &projected
+			}
 			continue
 		}
 		if target.Kind == "block" {
@@ -154,7 +171,10 @@ func (s *server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 	if err != nil {
 		return err
 	}
-	footnotes := s.readGraphFootnotes(ctx, node, nil, true, &prefixes)
+	footnotes, err := s.readGraphFootnotes(ctx, node, nil, true, &prefixes)
+	if err != nil {
+		return err
+	}
 	registerGraphText(trees, node, "", &answer.Pin.TextTree, withoutPrefix(node.Pin.Text, prefixes.pin), footnotes.pin)
 	return nil
 }
@@ -284,7 +304,10 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 		}
 	}
 	var budget footnoteDocuments
-	called, placed := calledFootnotes(ctx, s, blocks, drawn, 0, &budget)
+	called, placed, err := calledFootnotes(ctx, s, blocks, drawn, 0, &budget)
+	if err != nil {
+		return err
+	}
 	budget.warnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
 	maps.Copy(prefixes, placed)
 	contents := make(map[refs.Target]string, len(texts))

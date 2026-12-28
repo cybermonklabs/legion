@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -19,6 +20,7 @@ func TestMaintenancePassRepairsMeaningVectorOwner(t *testing.T) {
 		on conflict (kind,id) do update set embedding=excluded.embedding, model=excluded.model, embedded_at=excluded.embedded_at`)
 	seedExec(t, database, "clear creation repair", `delete from meaning_vectors_owner_repairs`)
 	seedExec(t, database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedExec(t, database, "move issue", `update issues set project_key='MVTO' where key='MVFROM-1'`)
 	var oldRows, pending int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key='MVFROM' and kind='issue' and id='MVFROM-1'`).Scan(&oldRows); err != nil || oldRows != 1 {

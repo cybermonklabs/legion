@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -34,20 +33,22 @@ import (
 const maxMessageReplyPreview16 = 160
 
 type createMessageInput struct {
-	Body           string       `json:"body" required:"true"`
-	InReplyTo      *string      `json:"in_reply_to"`
-	InReplyToBlock *string      `json:"in_reply_to_block"`
-	Quote          *string      `json:"quote"`
-	Occurrence     *int         `json:"occurrence"`
-	Target         *string      `json:"target"`
-	Delivery       *string      `json:"delivery"`
-	Urgency        *string      `json:"urgency"`
-	Actor          *model.Actor `json:"actor"`
-	sendRequestKey *string
-	liveView       bool
-	returnPending  bool
-	mentionPeople  *[]string
-	recordWith     func(b *store.WriteBatch, messageID string)
+	Body                string       `json:"body" required:"true"`
+	InReplyTo           *string      `json:"in_reply_to"`
+	InReplyToBlock      *string      `json:"in_reply_to_block"`
+	Quote               *string      `json:"quote"`
+	Occurrence          *int         `json:"occurrence"`
+	Target              *string      `json:"target"`
+	Delivery            *string      `json:"delivery"`
+	Urgency             *string      `json:"urgency"`
+	Actor               *model.Actor `json:"actor"`
+	sendRequestKey      *string
+	liveView            bool
+	returnPending       bool
+	mentionPeople       *[]string
+	recordWith          func(b *store.WriteBatch, messageID string)
+	undeliveredRole     string
+	undeliveredEventIDs []int64
 }
 
 type messageRead struct {
@@ -83,7 +84,7 @@ func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
 func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput) {
 	var err error
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -302,6 +303,21 @@ func (s *server) createStoredMessage(
 	connectedOnly bool,
 	actor model.Actor,
 ) (model.Message, *writeAdvice, error) {
+	target := input.Target
+	if target == nil && input.InReplyTo != nil && actor.Kind == "user" {
+		var err error
+		target, _, err = threadRootDelivery(ctx, s.deps.Store.Pool, *input.InReplyTo)
+		if err != nil {
+			return model.Message{}, nil, err
+		}
+	}
+	if target != nil {
+		var err error
+		ctx, err = s.prepareRecipientCheck(ctx, []string{*target})
+		if err != nil {
+			return model.Message{}, nil, err
+		}
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.Message{}, nil, err
@@ -387,6 +403,17 @@ func (s *server) createStoredMessage(
 			return model.Message{}, nil, err
 		}
 	}
+	var marksAgentRead bool
+	var login string
+	if chosenID == "" && input.InReplyTo != nil && issueKey == nil {
+		login = directPersonLogin(actor)
+		marksAgentRead = login != "" && slices.Contains(directLogins, login)
+		if marksAgentRead {
+			if err := lockPersonMarks(ctx, tx, login, marksBesideTheInbox); err != nil {
+				return model.Message{}, nil, err
+			}
+		}
+	}
 	cites := issueKey != nil
 	var referenceChanges model.ReferenceChanges
 	var indexWrite docs.WriteStep
@@ -407,21 +434,6 @@ func (s *server) createStoredMessage(
 			return model.Message{}, nil, err
 		}
 	}
-	messageNode, err := planMessageNode(ctx, tx, messageID, issueKey, input.InReplyTo, actor, input.Target, createdAt)
-	if err != nil {
-		return model.Message{}, nil, err
-	}
-	var marksAgentRead bool
-	var login string
-	if chosenID == "" && input.InReplyTo != nil && issueKey == nil {
-		login = directPersonLogin(actor)
-		marksAgentRead = login != "" && slices.Contains(directLogins, login)
-		if marksAgentRead {
-			if err := lockPersonMarks(ctx, tx, login, marksBesideTheInbox); err != nil {
-				return model.Message{}, nil, err
-			}
-		}
-	}
 	quote, occurrence := replyQuote(message.ReplyBlock)
 	var event model.Event
 	mention := inbox.MentionWrite{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
@@ -431,6 +443,10 @@ func (s *server) createStoredMessage(
 		if err != nil {
 			return model.Message{}, nil, err
 		}
+	}
+	messageNode, err := planMessageNode(ctx, tx, messageID, issueKey, input.InReplyTo, actor, input.Target, createdAt)
+	if err != nil {
+		return model.Message{}, nil, err
 	}
 	var attempt model.MessageDelivery
 	var intentIDs []string
@@ -444,11 +460,13 @@ func (s *server) createStoredMessage(
 		if block != nil {
 			parentRepair.Queue(b)
 		}
-		graphstore.QueueNodes(b, messageNode)
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
+			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at,
+			                      undelivered_role, undelivered_event_ids)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11, ''), $12)
+		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt,
+			input.undeliveredRole, input.undeliveredEventIDs)
+		graphstore.QueueNodes(b, messageNode)
 		if len(mentionTargets) != 0 {
 			inbox.RecordMentions(b, mention, mentionTargets, nil, mentionedPeople(input.mentionPeople))
 		}
@@ -511,6 +529,11 @@ func (s *server) createStoredMessage(
 		return nil
 	}); err != nil {
 		return model.Message{}, nil, err
+	}
+	if message.Target != nil {
+		if err := s.refuseStoredRecipients(ctx, tx, "messages", message.ID, []string{*message.Target}, "receive this message"); err != nil {
+			return model.Message{}, nil, err
+		}
 	}
 	if message.Target != nil && s.beforeDeliveryCommit != nil {
 		if err := s.beforeDeliveryCommit(ctx, tx, deliveryWrite{
@@ -748,7 +771,7 @@ const messageThreadCTE = `
 			select m.id, m.target, m.in_reply_to from messages m join thread t on m.id = t.in_reply_to
 		)`
 
-func threadRootDelivery(ctx context.Context, tx pgx.Tx, inReplyTo string) (*string, string, error) {
+func threadRootDelivery(ctx context.Context, tx store.Queryer, inReplyTo string) (*string, string, error) {
 	var target *string
 	var delivery *string
 	err := tx.QueryRow(ctx, messageThreadCTE+`
@@ -833,7 +856,7 @@ func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
 	var rootID string
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), messageThreadCTE+`
-		select id::text from thread where in_reply_to is null
+		select id::text from thread top where not exists (select from thread above where above.id = top.in_reply_to)
 	`, id).Scan(&rootID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
@@ -849,12 +872,17 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 				"a direct conversation is read as a session in it: name yours in ?session=")
 			return messageRead{}, false
 		}
-		if !read.hasSession(session) {
+		named, err := s.sessionToRead(r.Context(), session)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return messageRead{}, false
+		}
+		if !read.hasSession(named) {
 			caller, _, ok := s.admittedCaller(w, r)
 			if !ok {
 				return messageRead{}, false
 			}
-			replaced, err := s.threadReplacedSession(r, read, session, caller)
+			replaced, err := s.threadReplacedSession(r, read, named, caller)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return messageRead{}, false
@@ -1036,16 +1064,15 @@ var agentConversationRootsCTE = `
 		targeted as (
 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
 			from messages m
-			where m.in_reply_to is null and m.target = 'session:' || $3::text
+			where m.in_reply_to is null and m.target = 'session:' || $3::text and ` + messageOfListSQL("m", "$4::boolean") + `
 			union
 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
 			from messages m
 			join message_deliveries d on d.message_id = m.id
-			where m.in_reply_to is null and d.session_id = $3::text
+			where m.in_reply_to is null and d.session_id = $5::text and ` + messageOfListSQL("m", "$4::boolean") + `
 		),
 		candidates as (
 			select m.* from targeted m
-			where m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$4") + `
 		),
 		-- One walk down every candidate's replies, not one per candidate. A lateral per root
 		-- estimates at the recursive walk's cost times the number of roots, which put the plan
@@ -1072,6 +1099,10 @@ var agentConversationRootsCTE = `
 			left join (select distinct root_id from unread_direct_replies) unread
 			  on unread.root_id = c.id
 		)`
+
+const conversationSidesScope = "A caller who may not see the session gets only the messages that were sent to its id by writers who " +
+	"could not see it, as for an id that nobody has. The session itself, and a caller who may see it, get the others. " +
+	"A caller from whom nothing is hidden gets both. "
 
 func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
@@ -1104,21 +1135,9 @@ var agentConversationWindow = agentConversationRootsCTE + `,
 var agentConversationPage = agentConversationRootsCTE + `
 	select ` + messageColumns + `, unread
 	from roots
-	where not $5::boolean or unread
+	where not $6::boolean or unread
 	order by moved desc, id desc
-	limit $6 offset $7`
-
-func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error) {
-	caller, _, ok := admittedCallerIn(ctx)
-	if !ok {
-		return nil, errNoAdmittedCaller
-	}
-	viewer, err := access.Resolve(ctx, q, caller)
-	if err != nil {
-		return nil, err
-	}
-	return access.VisibilityArgument(viewer), nil
-}
+	limit $7 offset $8`
 
 func (s *server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -1126,19 +1145,27 @@ func (s *server) agentConversations(ctx context.Context, actor model.Actor, sess
 		return nil, 0, err
 	}
 	defer tx.Rollback(ctx)
-	visibility, err := conversationVisibility(ctx, tx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil {
 		return nil, 0, err
 	}
+	read, err := sessionReadBy(ctx, tx, viewer, session)
+	if err != nil {
+		return nil, 0, err
+	}
+	var seen *bool
+	if !viewerSeesEveryRow(viewer) {
+		seen = new(read == session)
+	}
 	statement := agentConversationWindow
-	args := append(unreadDirectRepliesArgs(actor.ID, &session), visibility)
+	args := append(unreadDirectRepliesArgs(actor.ID, &session), seen, read)
 	var total int
 	if query != nil {
 		statement = agentConversationPage
 		args = append(args, query.Unread, query.Limit, query.Offset)
 		if err := tx.QueryRow(ctx, agentConversationRootsCTE+`
-			select count(*) from roots where not $5::boolean or unread
-		`, args[:5]...).Scan(&total); err != nil {
+			select count(*) from roots where not $6::boolean or unread
+		`, args[:6]...).Scan(&total); err != nil {
 			return nil, 0, fmt.Errorf("count the session's conversations: %w", err)
 		}
 	}

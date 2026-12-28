@@ -69,7 +69,7 @@ func TestADocumentSocketProjectReadLogsDatabaseError(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true})
 	var log bytes.Buffer
-	server := &server{deps: Deps{Store: rig.database, Logger: slog.New(slog.NewJSONHandler(&log, nil))}}
+	server := &server{deps: Deps{System: rig.database, Logger: slog.New(slog.NewJSONHandler(&log, nil))}}
 	request := httptest.NewRequest(http.MethodGet, "/ws/doc/"+rig.private.document, nil)
 	request.SetPathValue("room", rig.private.document)
 	ctx, err := withDocumentSocketCaller(request.Context(), docs.PersonCaller(brokerTestPerson), model.BrowserActor(brokerTestPerson))
@@ -128,7 +128,7 @@ func testDocumentSocketProjectLoss(t *testing.T, write, reissue bool) {
 		return err
 	})
 	accessWrite(t, rig.database, "make the public project private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(context.Background(), tx, rig.deps.Events, brokerTestProject, model.ProjectPrivate, by)
+		_, _, err := access.SetVisibility(context.Background(), tx, rig.deps.Events, brokerTestProject, model.ProjectPrivate, by, noWaitRestriction)
 		return err
 	})
 	if write {

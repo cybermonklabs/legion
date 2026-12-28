@@ -1,6 +1,48 @@
 ---
 title: Backfills
 ---
+### Filling the keys of stored rows
+
+A row of Dispatch belongs to a project or to an owner, which its key columns name.
+A migration adds those columns empty, with a trigger that sets them on each later insert, and one background job of the server fills the rows stored before it (`store.FillKeys`).
+The job starts after boot and holds the lease `key-fill`, so one process fills at a time.
+On a database that already held rows when the job's control row was made, the job starts paused, and an operator starts it with one statement; on a new database it runs at once.
+It keeps to a share of the time and a write-ahead log rate, which `DISPATCH_KEY_FILL_DUTY` and `DISPATCH_KEY_FILL_WAL_BYTES_PER_SECOND` set.
+The [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#key-fill) has the operator's steps, and says what happens while the meaning vector fill runs too.
+It starts each table with batches of 64 blocks.
+A batch has half the connection's current PostgreSQL `deadlock_timeout` to take its progress-row lock, fill its rows and commit.
+The server's `transaction_timeout` bounds that whole span, including time between statements and the commit, rather than giving each statement a new budget.
+Before a statement that fills rows, the batch sets `statement_timeout` to nine tenths of the time that its transaction has left, so an overrun cancels the statement and keeps the connection.
+The fill retries from its committed progress at half the batch size, after a one-second pause.
+The first run of a fill statement on a connection takes longer than the later ones, because the server reads its catalog, plans the statement and compiles the triggers.
+The kept connection holds all that for the next try, so the fill also ends on a server where the first run alone takes longer than the limit.
+Only an overrun between two statements reaches `transaction_timeout`, which closes the connection.
+The batch also waits for a lock for a quarter of `deadlock_timeout` at most, so a row that another transaction holds is told from one that does not fit.
+When one block does not fit, the fill takes it in row-offset parts, narrowing those parts down to one row if needed.
+Each part commits its filled rows and its `stale` and `filled` counts together, while `next_block` stays at the unfinished block.
+After a completed block, the step grows toward 64 blocks only when the transaction used less than half its time limit.
+When one row does not fit in eight tries, the job logs an error that names the row by its primary key and says how long the last try ran, and goes on with each table that takes no keys from that row's table, directly or through another one.
+A write that waits for the row gets it in the pause after the try that it met.
+A row that another transaction holds is no such row: the job tries it again each second, for about a minute, before it does the same.
+The log line lists the tables left out, and the leased job tries them again later.
+`graph_tuples`, the largest table, comes last, so an operator can pause the job once every other table is done and fill this one at another time.
+A walk that found a row to fill is followed by another, and the table is done after a walk that found none.
+Where a row takes keys from another row of its table, as a reply does in a direct thread, the fill carries the keys on to the rows that it has already passed, in transactions of their own, so a long thread needs no walk for each reply.
+What a crash leaves out there, the next walk finds, because it compares each such row with its source.
+
+`key_fills` holds a row for each table: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `started_at`, when a fill first began to write the table; and `done_at`, when the table was done.
+Before the first block of a table, the job commits `started_at` and waits until each transaction of this database that had begun to write by then has ended.
+The server's other databases hold no row of its tables, so their open transactions do not count, but a prepared transaction counts whichever database it is of.
+It holds no lock while it waits, and it waits again after a restart, so a long transaction delays the fill and the fill delays no request.
+A process that stops loses at most one uncommitted batch, and the next one repeats any unfinished block from its beginning.
+To see what is left, run this as the tables' owner:
+
+```sql
+select table_name, next_block, filled, done_at from key_fills order by table_name;
+```
+
+The job logs `dispatch: key fill` with the table, its rows and its block once a minute, and when a table is done.
+
 ### Backfilling the node and tuple store
 
 `envoy-dispatch backfill-graph-store` writes the nodes and tuples of the comments, document blocks and block references written before the store existed — every row of the three projected tables that names no node, since migration `20261109022248` added the columns and filled none of them.
@@ -189,7 +231,7 @@ It migrates the database first, as the other backfills do, and exits 1 when it s
 **The file text extractor** (`api.RunFileTextExtractor`, `store.ExtractFileTexts`) writes the file text of each uploaded file's latest version that no upload wrote (`file_text`, the [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md)): each file of an issue or a project stored before migration `20261224024627`, read once after the deploy, and each version the release before this one inserts during a roll; a file an agent's conversation owns has no file text.
 It runs in every process with no lease, every second, at once again while a batch of 16 rows (`store.FileTextBatch`) comes back full.
 Each batch claims its owed rows in one statement, latest owed first (`owed_at`), so a version inserted during the backfill waits for one batch and the backfill reads the files stored before the migration newest first, by the time their latest version was created, `for update skip locked`, setting `claimed_at`, so no other batch takes them for a minute; then, holding no transaction and no connection, it reads each version's bytes from its row, or from the file store by the row's hash, and writes the result only while the row still owes that version.
-A lease would hold one connection for the whole pass while it waits on the bucket: one of the shared pool's, which every request reads through, or one more of the lease pool's in every process.
+A lease would hold one connection for the whole pass while it waits on the bucket: one of the system pool's, on which each request's caller is resolved, or one more of the lease pool's in every process.
 A row whose bytes it cannot read (no bytes in the row and no file store, an object missing or of the wrong size, a failed read, or a read of the file store past 50 seconds) stays owed, and after its nth failed read it is read again after 2^(n-1) minutes (1, 2, 4 and so on), at most a day (`file_text.failures`, which a new version resets); its first failure is logged at ERROR and each later one at WARN (`dispatch: the file text extractor could not read a file version's bytes; it stays owed and is read again after its backoff`, with `failures`).
 A batch whose claim or write fails is logged at ERROR (`dispatch: a file text extractor batch failed; its claimed rows are claimed again once their claim lapses`).
 

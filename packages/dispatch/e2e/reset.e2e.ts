@@ -148,6 +148,52 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
     expect(await sql(issueCountAndStamp), "before the reset, the issue's count and its stamp").toBe(
       `1/2 at 1, stamped 1 ${taskProgressRule}`
     );
+    const artifactId = await sql(
+      `select id from artifacts where issue_key = '${pairsIssue}' and is_primary`
+    );
+    expect(
+      await sql(`select subject_project from artifacts where id = '${artifactId}'`),
+      "the document whose source the reset removes belongs to the seeded project"
+    ).toBe("RSET");
+    const commentId = await sql(
+      `with written as (
+        insert into comments (artifact_id, author, body)
+          values ('${artifactId}', '{"kind":"user","id":"alice"}', 'Retained reset comment')
+          returning id
+      ) select id from written`
+    );
+    await sql(
+      "begin",
+      `update comments set body = 'Retained reset comment changed' where id = '${commentId}'`
+    );
+    const queued = await sql(
+      `select jsonb_build_object('kind', q.kind, 'item_id', q.item_id, 'project_key', q.project_key,
+          'old_words', q.old_search <> ''::tsvector)
+        from search_term_queue q where q.kind = 'comment' and q.item_id = '${commentId}'
+        order by q.id desc limit 1`
+    );
+    await sql("commit");
+    expect(
+      JSON.parse(queued),
+      "the comment edit queues its old search vector with its project before a worker can drain it"
+    ).toEqual({ kind: "comment", item_id: commentId, project_key: "RSET", old_words: true });
+    const commentSeq = await sql(
+      `select seq from comment_list_marks where artifact_id = '${artifactId}' and comment_id = '${commentId}'`
+    );
+    const documentRevision = await sql(
+      `select sum(weight) from question_document_revisions where artifact_id = '${artifactId}'`
+    );
+    const versionRevision = await sql(
+      `select sum(weight) from question_version_revisions where artifact_id = '${artifactId}' and number = 1`
+    );
+    expect(BigInt(commentSeq), "the seeded comment has a committed deferred mark").toBeGreaterThan(
+      0n
+    );
+    expect(BigInt(documentRevision), "the live document has a revision").toBeGreaterThan(0n);
+    expect(
+      BigInt(versionRevision),
+      "the live document's first version has a revision"
+    ).toBeGreaterThan(0n);
     holder.stdin.write(`select pg_advisory_lock(${key});\n`);
     await expect
       .poll(
@@ -196,6 +242,43 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
 
     await resetDatabase();
 
+    expect(
+      await sql(`select count(*) from artifacts where id = '${artifactId}'`),
+      "the reset removed the document that supplied the retained witnesses"
+    ).toBe("0");
+    expect(
+      await sql(`select count(*) from comments where id = '${commentId}'`),
+      "the reset removed the comment that supplied the retained mark"
+    ).toBe("0");
+    expect(
+      await sql(`select m.seq > ${commentSeq} and m.seq = w.seq
+        from comment_list_marks m join comment_watermarks w using (artifact_id)
+        where m.artifact_id = '${artifactId}' and m.comment_id = '${commentId}'`),
+      "the reset's commit advanced the deleted comment's mark and watermark together"
+    ).toBe("t");
+    expect(
+      await sql(`select m.project_key || ' ' || w.project_key
+        from comment_list_marks m join comment_watermarks w using (artifact_id)
+        where m.artifact_id = '${artifactId}' and m.comment_id = '${commentId}'`),
+      "the deleted comment's mark and its list's watermark keep the project of the deleted document"
+    ).toBe("RSET RSET");
+    expect(
+      JSON.parse(
+        await sql(`select coalesce((select jsonb_build_object('artifact_id', removed.artifact_id,
+            'document', (select bool_and(r.project_key is null and r.owner is not distinct from 'deployment'
+                and r.parties is not distinct from '{}'::text[])
+              and sum(r.weight) > ${documentRevision} and bool_or(r.xid = removed.removed_xid)
+              from question_document_revisions r where r.artifact_id = removed.artifact_id),
+            'version', (select bool_and(r.project_key is null and r.owner is not distinct from 'deployment'
+                and r.parties is not distinct from '{}'::text[]) and sum(r.weight) > ${versionRevision}
+              from question_version_revisions r where r.artifact_id = removed.artifact_id and r.number = 1),
+            'owner', (select bool_and(r.project_key is null and r.owner is not distinct from 'deployment'
+                and r.parties is not distinct from '{}'::text[]) and sum(r.weight) > 0
+              from question_owner_revisions r where r.artifact_id = removed.artifact_id))
+          from question_document_removals removed where removed.artifact_id = '${artifactId}'), 'null'::jsonb)`)
+      ),
+      "the retained document, version and comment-owner revisions have the reset's actual removal as their source"
+    ).toEqual({ artifact_id: artifactId, document: true, version: true, owner: true });
     await expect
       .poll(() => sql(`select count(*) from pg_stat_activity where pid = ${pid}`), {
         message: `the reset ended the abandoned backend ${pid}`,

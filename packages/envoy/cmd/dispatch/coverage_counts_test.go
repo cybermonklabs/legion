@@ -339,6 +339,24 @@ func TestAFilledStartListensBeforeItsRecountEnds(t *testing.T) {
 	requireCoverageIsMains(t, server, database)
 }
 
+// TestAStartThatWritesNodesListensWhileTablesTheyNameNoRowOfAreHeld: the corpus holds issues that no node names, so the
+// start writes their nodes before it listens. Control: a dispatch_lock_graph_inputs that runs each of its lock
+// statements for every input keeps the start from listening.
+func TestAStartThatWritesNodesListensWhileTablesTheyNameNoRowOfAreHeld(t *testing.T) {
+	t.Parallel()
+	database := coverageDatabase(t)
+	coverageHold(t, database, "agent_sessions, check_results, comments, components, handoffs")
+	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process.waitHealthy(t)
+	var written int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from graph_nodes where kind = 'issue' and id like 'COV-%'`).Scan(&written); err != nil {
+		t.Fatalf("count the nodes the start wrote: %v", err)
+	}
+	if written != 3 {
+		t.Fatalf("the start wrote the nodes of %d issues, want 3: it listened without the write this test is about", written)
+	}
+}
+
 const coverageFillTestBackoff = 100 * time.Millisecond
 
 func requireFirstCoverageFillRetry(t *testing.T, process *dispatchProcess) {

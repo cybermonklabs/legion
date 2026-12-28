@@ -46,8 +46,8 @@ func createReferenceAPIProject(t *testing.T, handler http.Handler, key string) {
 
 func createReferenceAPIIssue(t *testing.T, handler http.Handler, project string) model.Issue {
 	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
-		"project": project, "title": "Reference issue",
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": project, "title": "Reference issue", "force": true,
 	}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create reference issue: status=%d body=%s", response.Code, response.Body.String())

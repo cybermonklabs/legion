@@ -396,6 +396,7 @@ func searchTaskOriginColumns(t *testing.T, database *store.Store, statement sent
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	searchTestViewerFromArguments(t, ctx, tx, statement.args)
 	for _, setting := range searchScanSettings(searchKeywordScan, time.Minute) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatal(err)

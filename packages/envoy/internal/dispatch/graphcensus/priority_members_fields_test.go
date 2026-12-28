@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -65,6 +66,7 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedPriorityProject(t, database, "FLD")
 	seedPriorityProject(t, database, "FLDB")
 	execIssues(t, database, "turn the key-prefix guard off, since an issue moves project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)

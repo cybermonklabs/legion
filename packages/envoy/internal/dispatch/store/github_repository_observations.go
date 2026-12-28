@@ -1,0 +1,92 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	GitHubRepositoryObservationDelivery = "github_delivery"
+	GitHubRepositoryObservationREST     = "repository_authority_rest"
+)
+
+var GitHubRepositoryObservationSources = []string{GitHubRepositoryObservationDelivery, GitHubRepositoryObservationREST}
+
+type GitHubRepositoryObservation struct {
+	Source, SourceKey                                 string
+	RepositoryID                                      int64
+	Repository, PreviousRepository, QueriedRepository string
+	Action, Visibility                                string
+	ObservedAt                                        time.Time
+}
+
+// RecordGitHubRepositoryObservation keeps delivery evidence immutable and only extends the read
+// times of an identical REST fact; neither source writes grants or current-name state.
+func RecordGitHubRepositoryObservation(ctx context.Context, tx pgx.Tx, observation GitHubRepositoryObservation) (bool, error) {
+	tag, err := tx.Exec(ctx, `insert into github_repository_observations as o
+		(source,source_key,repository_id,repository,previous_repository,queried_repository,action,visibility,observed_at,last_observed_at)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)
+		on conflict (source,source_key) do update
+		set observed_at = least(o.observed_at,excluded.observed_at),
+		    last_observed_at = greatest(o.last_observed_at,excluded.last_observed_at)
+		where o.source = 'repository_authority_rest'
+			and o.repository_id = excluded.repository_id
+			and o.queried_repository = excluded.queried_repository
+			and o.visibility = excluded.visibility`,
+		observation.Source, observation.SourceKey, observation.RepositoryID, observation.Repository,
+		observation.PreviousRepository, observation.QueriedRepository, observation.Action, observation.Visibility, observation.ObservedAt)
+	if err != nil {
+		return false, fmt.Errorf("record repository identity observation: %w", err)
+	}
+	return tag.RowsAffected() != 0, nil
+}
+
+type RepositoryIdentityCursor struct {
+	Cycle int64
+	After string
+}
+
+func ReadRepositoryIdentityCursor(ctx context.Context, q Queryer) (RepositoryIdentityCursor, error) {
+	var cursor RepositoryIdentityCursor
+	if err := q.QueryRow(ctx, `select cycle,after_repository from github_repository_identity_cursor where singleton`).
+		Scan(&cursor.Cycle, &cursor.After); err != nil {
+		return cursor, fmt.Errorf("read repository identity cursor: %w", err)
+	}
+	return cursor, nil
+}
+
+// CommitRepositoryIdentityBatch advances only the cursor read before the provider calls and
+// records its completed evidence in the same transaction, without holding SQL across those calls.
+func CommitRepositoryIdentityBatch(ctx context.Context, pool *Pool, expected RepositoryIdentityCursor, through string, exhausted bool, observations []GitHubRepositoryObservation) (bool, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var next RepositoryIdentityCursor
+	err = tx.QueryRow(ctx, `update github_repository_identity_cursor
+		set cycle = cycle + case when $4 then 1 else 0 end,
+		    after_repository = case when $4 then '' else $3 end
+		where singleton and cycle = $1 and after_repository = $2
+		returning cycle,after_repository`, expected.Cycle, expected.After, through, exhausted).
+		Scan(&next.Cycle, &next.After)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("advance repository identity cursor: %w", err)
+	}
+	for _, observation := range observations {
+		if _, err := RecordGitHubRepositoryObservation(ctx, tx, observation); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}

@@ -63,12 +63,13 @@ type startupState struct {
 	observer     *accesslog.Observer
 	registration *processes.Registration
 
-	natsClient     *bus.Client
-	presence       *streamPresence
-	agentStream    agentstream.Source
-	agentPublisher api.AgentPublisher
+	natsClient         *bus.Client
+	presence           *streamPresence
+	agentStream        agentstream.Source
+	agentPublisher     api.AgentPublisher
+	stopListenerAccess func()
 
-	database                  *store.Store
+	database, requests        *store.Store
 	mergeWindow               []string
 	approvalCheck             mergewindow.ApprovalCheck
 	mergeableReadSince        time.Time
@@ -194,4 +195,5 @@ type startupWakes struct {
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}
 	keptCounts                                        <-chan struct{}
+	itemClaimMarks                                    <-chan struct{}
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 const conversationSession = "session-0123456789abcdef"
@@ -76,6 +77,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	}
 	citation := decodeBody[model.Comment](t, cited)
 	const fileComment = "00000000-0000-4000-8000-000000000541"
+	keylesstest.DropConstraints(t, database.Pool)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (id, artifact_id, author, body)
 		values ($1, $2, '{"kind":"user","id":"alice"}', 'Zebraquill wording here.')

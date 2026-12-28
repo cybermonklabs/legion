@@ -1751,6 +1751,10 @@ func TestMain(m *testing.M) {
 		serveIAPFixture()
 		os.Exit(0)
 	}
+	if served := os.Getenv(startStoreEnv); served != "" {
+		startWithStore(served)
+		os.Exit(0)
+	}
 	lazyTemplates, set := os.LookupEnv(lazyTemplatesEnv)
 	if set && lazyTemplates != "1" {
 		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
@@ -2703,6 +2707,22 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial
 	}
 	if !strings.Contains(explained.Error(), "deployment's bootstrap") {
 		t.Errorf("explainMigrateError(%v) = %v, want it to name the deployment bootstrap", original, explained)
+	}
+}
+
+func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAReadRolePermissionDenial(t *testing.T) {
+	t.Parallel()
+	pgErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "permission denied to create role",
+		Detail: "Only roles with the CREATEROLE attribute may create roles."}
+	original := fmt.Errorf("apply migration 20261224052013: execute migration: migration 20261224052013_dispatch_reader_columns.up.sql: %w", pgErr)
+	explained := explainMigrateError(original)
+	if !errors.Is(explained, original) {
+		t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
+	}
+	for _, want := range []string{"dispatch_reader", "deployment's bootstrap"} {
+		if !strings.Contains(explained.Error(), want) {
+			t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
+		}
 	}
 }
 

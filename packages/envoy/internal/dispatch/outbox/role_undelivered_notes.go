@@ -150,6 +150,7 @@ func (o *Outbox) postUndeliveredNotes(ctx context.Context, hold fence) (full, fa
 		}
 		messageID, err := deps.PostIssueMessage(ctx, graphWriter, model.SystemMessage{
 			ID: window.messageID(), IssueKey: window.issueKey, Body: undeliveredMessage(window),
+			UndeliveredRole: window.role, UndeliveredEventIDs: window.eventIDs(),
 		})
 		if err != nil {
 			if lostToContextEnd(ctx, err) {

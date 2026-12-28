@@ -30,8 +30,17 @@ func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 			return 0, fmt.Errorf("fill the scope of node %s/%s: %w", scope.Kind, scope.ID, err)
 		}
 	}
+	inputs := store.GraphSourceLockInputs{NodeKinds: kinds, NodeIDs: ids, NodeProjects: projects}
+	for index, scope := range scopes {
+		attribute, value := AttributeProject, scope.Project
+		if projects[index] == nil {
+			attribute, value = AttributeParties, ""
+		}
+		appendSourceTuple(&inputs, scope.Kind, scope.ID, attribute, KindValue, value)
+	}
 	var filled int64
 	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		store.QueueGraphSourceLocks(b, store.OwnerStatesDerivedGraph, inputs)
 		lockScopeNodes(b, kinds, ids)
 		b.Queue("fill the scope of graph nodes", `
 			with filled as (

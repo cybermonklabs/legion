@@ -111,6 +111,12 @@ var (
 )
 
 var (
+	// ConversationOutOfReach is an upload by a limited member to a session that they may not see. It
+	// is refused as one to a session that does not exist, 404 NOT_FOUND, before the body is read.
+	ConversationOutOfReach = Condition{"conversation of a session that a limited member may not see"}
+)
+
+var (
 	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
 	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
 	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
@@ -640,6 +646,7 @@ var (
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
 	FollowerSessionNotToken = Condition{"trimmed follower session ID is not one literal notification address token"}
+	FollowerSessionUnseen   = Condition{"follower session is not visible to the caller and is not the credential's own session"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 
@@ -1083,7 +1090,8 @@ var (
 	PrivateSwitchOff = Condition{"switch to private not available"}
 	// RestrictedMemberOff is a person made a restricted member, refused in every release before
 	// E6b's.
-	RestrictedMemberOff = Condition{"restricted member not available"}
+	RestrictedMemberOff  = Condition{"restricted member not available"}
+	SessionCannotSeeItem = Condition{"receiving session cannot see the item's projects"}
 )
 
 // Conditions specific to the lens write and its whole-chain read.

@@ -457,7 +457,7 @@ func TestClaimSurvivesAFailingLegionLabelWalk(t *testing.T) {
 	live := &liveRegistry{}
 	live.set("session-one")
 	handler, _, _ := claimHandlerOn(t, live, testServerOptions{
-		claimWalkStatement: `select from no_such_relation_for_the_legion_walk`,
+		claimWalkStatement: `select 1 / length(left($1::text, 0)) = 1`,
 		claimWalkBound:     pastTheRun,
 	})
 	key := claimIssueKey(t, handler, "triage")

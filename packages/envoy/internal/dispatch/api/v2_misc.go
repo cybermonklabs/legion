@@ -73,7 +73,7 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[sessionAnswersV2Query](r)
-	now := time.Now().UTC()
+	now := s.clock().Now().UTC()
 	from := now.Add(-sessionAnswersWindow)
 	if query.From != nil {
 		if from, err = sessionAnswersStart("from", *query.From, now); err != nil {
@@ -90,7 +90,12 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, from, query.CommandOutcomes)
+	read, err := s.sessionToRead(r.Context(), session)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, read, from, query.CommandOutcomes)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -201,7 +206,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"the answer's query names the forms it read. project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
 	"actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that "+
-	"item was last written. filters echoes project, [] for none. "+
+	"item was last written. "+hiddenAuthorReadScope+"filters echoes project, [] for none. "+
 	"kind=, repeatable, one of issue, document, comment, ask and message, keeps the rows of the kinds named alone, "+
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+

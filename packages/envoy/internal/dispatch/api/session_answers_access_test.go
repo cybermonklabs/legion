@@ -222,7 +222,7 @@ func makeAnswersProjectPrivate(t *testing.T, f *answersFixture) {
 		if _, _, err := access.SetOwner(t.Context(), tx, f.deps.Events, "ANS", "alice", model.BrowserActor("alice")); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, f.deps.Events, "ANS", model.ProjectPrivate, model.BrowserActor("alice"))
+		_, _, err := access.SetVisibility(t.Context(), tx, f.deps.Events, "ANS", model.ProjectPrivate, model.BrowserActor("alice"), noWaitRestriction)
 		return err
 	})
 }

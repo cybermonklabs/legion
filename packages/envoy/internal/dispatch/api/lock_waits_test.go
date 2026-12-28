@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -50,6 +51,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	`, message); err != nil {
 		t.Fatalf("write an attempt of the message: %v", err)
 	}
+	keylesstest.DropConstraints(t, database.Pool)
 	var comment string
 	if err := database.Pool.QueryRow(ctx, `
 		with artifact as (
@@ -66,6 +68,19 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		returning comment_id::text
 	`).Scan(&comment); err != nil {
 		t.Fatalf("write an attempt of a mention: %v", err)
+	}
+	const agentMarkKey = "lock-wait-agent-mark"
+	if _, err := database.Pool.Exec(ctx, `
+		insert into request_keys (login, idempotency_key, request_digest, method, path, source_relation, source_id, attempt)
+		values ($1, $2, 'digest', 'PATCH', '/api/v2/me/marks/agent/ses_lock_waits', $3, 'ses_lock_waits', 1)
+	`, login, agentMarkKey, agentMarkRecoverySource); err != nil {
+		t.Fatalf("write a request key for agent mark recovery: %v", err)
+	}
+	agentMarkRecoveryLock := func(ctx context.Context, tx pgx.Tx) error {
+		return lockAgentMarkRecoveryKey(ctx, tx, agentMarkRecovery{
+			Login: login, Key: agentMarkKey, Attempt: 1, Digest: "digest",
+			Method: http.MethodPatch, Path: "/api/v2/me/marks/agent/ses_lock_waits", ID: "ses_lock_waits",
+		})
 	}
 	marks := func(mode personMarksLock) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return lockPersonMarks(ctx, tx, login, mode) }
@@ -97,6 +112,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
+		{Name: "an agent mark recovery key (lockAgentMarkRecoveryKey)", Hold: agentMarkRecoveryLock, Wait: agentMarkRecoveryLock},
 		{Name: "a project's issue dependencies (lockProjectIssueDependencies)", Hold: projectDependencies, Wait: projectDependencies},
 		{Name: "the deployment's issue dependencies (lockDeploymentIssueDependencies)", Hold: lockDeploymentIssueDependencies, Wait: lockDeploymentIssueDependencies},
 		{Name: "a GitHub issue link (lockGitHubIssueLinks)", Hold: githubLink, Wait: githubLink},

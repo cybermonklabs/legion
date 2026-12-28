@@ -513,6 +513,15 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 					return
 				}
 			}
+			allowed, authErr := d.delivery.recipientAllows(ctx, send.holder, send.item)
+			if authErr != nil {
+				send.refused(authErr)
+				return
+			}
+			if !allowed {
+				send.noHolder(roles.Resolution{State: roles.Unclaimed})
+				return
+			}
 			window := forwardWindow(ctx, d.client)
 			if window <= 0 {
 				send.windowEnded(inProcess)

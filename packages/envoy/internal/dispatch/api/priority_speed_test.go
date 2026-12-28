@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const speedCustomPlans = 5
@@ -161,7 +162,7 @@ func measureSpeedCorpus(t *testing.T) speedReadings {
 	t.Helper()
 	corpus := seedSpeedCorpus(t)
 	withRelation := listingTextsV1.walk.paged
-	withoutRelation := issueSummaryQuery(false, true, false, listingWalk)
+	withoutRelation := issueSummaryQuery(false, true, false, listingWalk, false)
 	arguments := speedPageArguments(speedCorpusPage, 0)
 
 	assertSpeedPage(t, corpus, withRelation, arguments, true)
@@ -194,7 +195,7 @@ func measureSpeedCorpus(t *testing.T) speedReadings {
 
 func speedPriorityAllocs(t *testing.T, corpus speedCorpusShape, summary bool) float64 {
 	t.Helper()
-	ctx := context.Background()
+	ctx := asRequest(corpus.server)
 	var failed error
 	allocs := testing.AllocsPerRun(speedScanRuns, func() {
 		if _, _, err := corpus.server.readPriorities(ctx, []string{}, summary); err != nil {
@@ -228,7 +229,7 @@ func (g speedPriorityGrowth) perRelation(summary bool) float64 {
 
 func growSpeedPriorities(t *testing.T, corpus speedCorpusShape) speedPriorityGrowth {
 	t.Helper()
-	ctx := context.Background()
+	ctx := asRequest(corpus.server)
 	faults := func() string {
 		body, _, err := corpus.server.readPriorities(ctx, []string{}, false)
 		if err != nil {
@@ -271,14 +272,20 @@ func speedPageArguments(limit, offset int) []any {
 	}
 }
 
+func beginCounting(t *testing.T, served *server, name string) pgx.Tx {
+	t.Helper()
+	tx, err := beginAsRequest(served)
+	if err != nil {
+		t.Fatalf("take a request's connection to count %s: %v", name, err)
+	}
+	return tx
+}
+
 func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, query string, arguments []any, generic bool) speedWork {
 	t.Helper()
-	connection, err := corpus.database.Pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("take a connection to count %s: %v", name, err)
-	}
-	defer connection.Release()
-	work := countSpeedStatement(t, connection.Conn(), name, query, arguments, generic)
+	request := beginCounting(t, corpus.server, name)
+	defer func() { _ = request.Rollback(context.Background()) }()
+	work := countSpeedStatement(t, corpus.database, request.Conn(), name, query, arguments, generic)
 	if work.answered != speedCorpusPage {
 		t.Fatalf("%s answered %.0f rows over %d plan nodes, want the page's %d rows answered: the plan was not read, so nothing was measured",
 			name, work.answered, work.nodes, speedCorpusPage)
@@ -286,7 +293,7 @@ func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, query string, a
 	return work
 }
 
-func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string, arguments []any, generic bool) speedWork {
+func countSpeedStatement(t *testing.T, database *store.Store, connection *pgx.Conn, name, query string, arguments []any, generic bool) speedWork {
 	t.Helper()
 	ctx := context.Background()
 	const analyze = "explain (analyze, buffers, timing off, format json) "
@@ -306,7 +313,7 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 		}()
 		statement, bound = analyze+"execute speed_statement"+speedLiterals(t, arguments), nil
 	}
-	stateBefore := speedCorpusState(t, connection)
+	stateBefore := speedCorpusState(t, database)
 	var plansRead []analyzedNode
 	explain := func() speedWork {
 		var raw []byte
@@ -338,7 +345,7 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 	}
 	explain()
 	first, second := explain(), explain()
-	if stateAfter := speedCorpusState(t, connection); stateAfter != stateBefore {
+	if stateAfter := speedCorpusState(t, database); stateAfter != stateBefore {
 		t.Fatalf("the counted tables changed while %s was counted: %s before and %s after", name, stateBefore, stateAfter)
 	}
 	if second.rows != first.rows || second.answered != first.answered || second.nodes != first.nodes || second.walks != first.walks {
@@ -396,10 +403,10 @@ func nodeBuffers(reads []analyzedNode) string {
 	return strings.Join(out, "; ")
 }
 
-func speedCorpusState(t *testing.T, connection *pgx.Conn) string {
+func speedCorpusState(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var state string
-	if err := connection.QueryRow(context.Background(), speedCorpusStateQuery, speedCountedTables).Scan(&state); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), speedCorpusStateQuery, speedCountedTables).Scan(&state); err != nil {
 		t.Fatalf("read the counted tables' rows and counters: %v", err)
 	}
 	return state
@@ -470,22 +477,25 @@ func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target strin
 		texts[index] = statement.sql
 	}
 	withoutViewerResolve(t, texts)
-	connection, err := corpus.database.Pool.Acquire(ctx)
+	system, err := corpus.database.Pool.Acquire(ctx)
 	if err != nil {
-		t.Fatalf("take a connection to count %s: %v", name, err)
+		t.Fatalf("take a system connection to count %s: %v", name, err)
 	}
-	defer connection.Release()
+	defer system.Release()
+	request := beginCounting(t, corpus.server, name)
+	defer func() { _ = request.Rollback(ctx) }()
 	work := speedRequestWork{name: name, roundTrips: roundTrips}
 	for index, statement := range sent {
 		described := fmt.Sprintf("statement %d of %s (%.60s…)", index+1, name, strings.Join(strings.Fields(statement.sql), " "))
-		resolve := isViewerResolve(statement.sql)
+		connection, resolve := request.Conn(), isViewerResolve(statement.sql)
 		if resolve {
+			connection = system.Conn()
 			described += ", the sight gate's resolve of what the caller sees (access.Resolve)"
 		}
 		work.sent = append(work.sent, described)
-		custom := countSpeedStatement(t, connection.Conn(),
+		custom := countSpeedStatement(t, corpus.database, connection,
 			described+" under the plan made for its arguments", statement.sql, statement.arguments, false)
-		generic := countSpeedStatement(t, connection.Conn(),
+		generic := countSpeedStatement(t, corpus.database, connection,
 			described+" under the generic plan", statement.sql, statement.arguments, true)
 		if resolve {
 			work.resolve = [2]speedWork{custom, generic}
@@ -549,7 +559,7 @@ type speedScan struct {
 
 func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, arguments []any) speedScan {
 	t.Helper()
-	ctx := context.Background()
+	ctx := asRequest(corpus.server)
 	issues, _, err := corpus.server.scanIssuePage(ctx, query, arguments)
 	if err != nil {
 		t.Fatalf("scan a page of the listing: %v", err)
@@ -640,7 +650,7 @@ func speedLiterals(t *testing.T, arguments []any) string {
 
 func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, arguments []any, readsRelation bool) {
 	t.Helper()
-	issues, total, err := corpus.server.scanIssuePage(context.Background(), query, arguments)
+	issues, total, err := corpus.server.scanIssuePage(asRequest(corpus.server), query, arguments)
 	if err != nil {
 		t.Fatalf("read a page of the listing: %v", err)
 	}

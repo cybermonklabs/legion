@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,7 +24,7 @@ func Follow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model.A
 	var result followResult
 	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		var err error
-		followed.Uncaused, err = queueFollow(b, askID, sessionID, who, at, nil, event, func(got followResult) error {
+		followed.Uncaused, err = queueFollow(ctx, b, askID, sessionID, who, at, nil, event, func(got followResult) error {
 			result = got
 			return nil
 		})
@@ -52,7 +53,7 @@ type followResult struct {
 	since         time.Time
 }
 
-func queueFollow(b *store.WriteBatch, askID, sessionID string, who model.Actor, at time.Time, since *time.Time, event int64, read func(followResult) error) (graphstore.Uncaused, error) {
+func queueFollow(ctx context.Context, b *store.WriteBatch, askID, sessionID string, who model.Actor, at time.Time, since *time.Time, event int64, read func(followResult) error) (graphstore.Uncaused, error) {
 	var nodes []graphstore.Node
 	fits := sessionID != "" && graphstore.AddressFits(sessionID)
 	if fits {
@@ -65,15 +66,17 @@ func queueFollow(b *store.WriteBatch, askID, sessionID string, who model.Actor, 
 		err    error
 	)
 	if event == graphstore.NoEvent {
-		arms, params, held, err = graphstore.WriteArmsUncaused(6, nodes, nil, nil)
+		arms, params, held, err = graphstore.WriteArmsUncaused(ctx, 1, nodes, nil, nil)
 	} else {
-		arms, params, err = graphstore.WriteArms(6, nodes, nil, nil)
+		arms, params, err = graphstore.WriteArms(ctx, 1, nodes, nil, nil)
 	}
 	if err != nil {
 		return graphstore.Uncaused{}, fmt.Errorf("follow ask %q: %w", askID, err)
 	}
 	if arms != "" {
-		arms = ",\n" + arms
+		store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
+			b.Queue("record the session that follows", "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
+		})
 	}
 	b.Queue(fmt.Sprintf("follow ask %q", askID), `
 		with followed as (
@@ -86,10 +89,10 @@ func queueFollow(b *store.WriteBatch, askID, sessionID string, who model.Actor, 
 				set node_kind = excluded.node_kind, node_address = excluded.node_address
 				where ask_followers.node_kind is null and excluded.node_kind is not null
 			returning xmax = 0 as added, node_kind is not null as marked, since
-		)`+arms+`
+		)
 		select coalesce((select added from followed), false), coalesce((select marked from followed), false),
 			(select since from followed)`,
-		append([]any{askID, sessionID, graphstore.KindAsk, fits, since}, params...)...).QueryRow(func(row pgx.Row) error {
+		askID, sessionID, graphstore.KindAsk, fits, since).QueryRow(func(row pgx.Row) error {
 		var result followResult
 		var stored *time.Time
 		if err := row.Scan(&result.added, &result.marked, &stored); err != nil {
@@ -169,7 +172,7 @@ func PlanFollowAuthor(ctx context.Context, q store.Queryer, askID string, author
 	return plan, nil
 }
 
-func (p PlannedFollow) Queue(b *store.WriteBatch, event int64) (graphstore.Uncaused, error) {
+func (p PlannedFollow) Queue(ctx context.Context, b *store.WriteBatch, event int64) (graphstore.Uncaused, error) {
 	if p.sessionID == "" {
 		return graphstore.Uncaused{}, nil
 	}
@@ -177,7 +180,7 @@ func (p PlannedFollow) Queue(b *store.WriteBatch, event int64) (graphstore.Uncau
 	if p.dated {
 		since = &p.since
 	}
-	held, err := queueFollow(b, p.askID, p.sessionID, p.who, p.at, since, event, func(got followResult) error {
+	held, err := queueFollow(ctx, b, p.askID, p.sessionID, p.who, p.at, since, event, func(got followResult) error {
 		if got.marked != p.marks || got.marked && !got.since.Equal(p.since) {
 			return fmt.Errorf("follow ask %q: the statement marked the follower row %t at %s, the plan read %t at %s",
 				p.askID, got.marked, got.since, p.marks, p.since)
@@ -284,10 +287,11 @@ func QueueFollowers(b *pgx.Batch, askID string, followers *[]model.AskFollower) 
 	})
 }
 
-const followersStatement = `
-		select session_id, since from ask_followers
-		where ask_id = $1
-		order by since, session_id
+var followersStatement = `
+		select f.session_id, f.since, ` + asof.FollowerActorSQL("f") + `
+		from ask_followers f
+		where f.ask_id = $1
+		order by f.since, f.session_id
 	`
 
 func scanFollowers(rows pgx.Rows, askID string) ([]model.AskFollower, error) {
@@ -295,7 +299,7 @@ func scanFollowers(rows pgx.Rows, askID string) ([]model.AskFollower, error) {
 	followers := []model.AskFollower{}
 	for rows.Next() {
 		var follower model.AskFollower
-		if err := rows.Scan(&follower.SessionID, &follower.Since); err != nil {
+		if err := rows.Scan(&follower.SessionID, &follower.Since, &follower.FollowedBy); err != nil {
 			return nil, fmt.Errorf("scan follower of ask %q: %w", askID, err)
 		}
 		followers = append(followers, follower)

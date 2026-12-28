@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
@@ -22,10 +23,10 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	setVaultVisibility(t, f, model.ProjectPublic)
 	key := strings.TrimPrefix(f.items["VAULT"][0], "issue ")
 	publicKey := strings.TrimPrefix(f.items["OPEN"][0], "issue ")
-	ctx := t.Context()
+	ctx := store.WithSystemWork(t.Context())
 	put := func(key, marker string) string {
 		t.Helper()
-		asked, err := f.served.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "bob"}, "", "Where is it?")
+		asked, err := f.served.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "bob"}, "", "Where is it?")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,8 +85,12 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 	setVaultVisibility(t, f, model.ProjectPublic)
 	host := httptest.NewServer(f.handler)
 	defer host.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(store.WithSystemWork(t.Context()), time.Minute)
 	defer cancel()
+	caller, human, err := f.served.optionalActor(newDispatchRequest(t, http.MethodGet, "/api/v2/going-requests", nil, "bob"))
+	if err != nil || !human {
+		t.Fatalf("resolve bob: human=%t err=%v", human, err)
+	}
 	const opening = "Dispatch holds one item for this."
 	type card struct {
 		item, title string
@@ -95,12 +100,12 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 	start := func(item string) card {
 		t.Helper()
 		kind, id, _ := strings.Cut(item, " ")
-		asked, err := f.served.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "bob"}, "", "What does Dispatch hold?")
+		asked, err := f.served.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "bob"}, "", "What does Dispatch hold?")
 		if err != nil {
 			t.Fatal(err)
 		}
 		c := card{item: item, title: "title-of-" + kind + "-" + id, run: asked.ID}
-		if _, err := f.served.goingBodies(c.run)(ctx, []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
+		if _, err := f.served.goingBodies(c.run, caller)(store.WithSystemWork(ctx), []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
 			t.Fatalf("give %s to the model of run %s: %v", item, c.run, err)
 		}
 		if _, err := appendGoingEvent(ctx, f.database.Pool, c.run, going.Text(opening)); err != nil {

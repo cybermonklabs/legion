@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -17,12 +19,36 @@ import (
 
 var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadInteractionNodes))
 
+type interactionStatements struct {
+	everyRow, bare, viewed string
+}
+
+var interactionNodesStatements = sync.OnceValue(func() interactionStatements {
+	everyRow := `
+		select id, made_by, made_at, state, visibility, project_key, coalesce(attributes->>'` + graphstore.AttributeWords + `', '')
+		from graph_nodes held
+		where kind = $1 and id = any($2) and state <> $3 and ` + VisibleKindRow(graphstore.KindInteraction, "held", "$4")
+	held := everyRow + `
+			and (held.attributes->>'` + graphstore.AttributeSource + `' is distinct from '` + graphstore.SourceGoingRequests + `'
+				or exists (select from (select ` + store.CanonicalUUID("held.id") + ` as id offset 0) run
+					join going_requests r on r.id = run.id
+					where ` + graphstore.AuthorCredentialIsSQL("r.author", "$4")
+	return interactionStatements{
+		everyRow: everyRow,
+		bare: held + `)
+				or not (select public.dispatch_request_role())
+				or ((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project())))`,
+		viewed: held + ` and ` + access.StoredRowReadable("going_requests", "r", "$5") + `))`,
+	}
+})
+
 // loadInteractionNodes resolves interaction nodes: each one run of the command bar
 // (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the
 // run's own uuid and written by the going POST (api's recordGoingRequest). A run stands under no
 // issue and on no node, so it answers no IssueKey and no Parent, and a route of
 // `/issues/{key}/nodes/{id}/…` finds none under any issue; its Project is the project it was asked
-// under, none for a run asked of every project. Its text is the words of the question, which its
+// under, none for a run asked of every project or of one hidden from its person. Its text is the
+// words of the question, which its
 // row carries (graphstore.AttributeWords), so an edge at it shows the head of what was asked, cut
 // at excerptRunes as every edge's excerpt is, and a read of the run's own address answers every
 // word of them as the node's Text (Node, resolvedNode's wholeText), through the same predicate.
@@ -37,11 +63,17 @@ var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadI
 // readable for one hour; then the sweep states its node gone (api's sweepGoingRequests), and every
 // read here answers it as absent.
 func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-	rows, err := q.Query(ctx, `
-		select id, made_by, made_at, state, visibility, project_key, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
-		from graph_nodes held
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4"),
-		graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(who))
+	statements := interactionNodesStatements()
+	statement := statements.bare
+	args := []any{graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(who)}
+	switch {
+	case who.Viewer != nil && who.Viewer.SeesEveryRow():
+		statement = statements.everyRow
+	case who.Viewer != nil:
+		statement = statements.viewed
+		args = append(args, access.VisibilityArgument(*who.Viewer))
+	}
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return fmt.Errorf("load interaction nodes: %w", err)
 	}
@@ -67,26 +99,33 @@ func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor,
 	return rows.Err()
 }
 
-// interactionWithdrawalSequence is the sequence the stream writes the withdrawal of the run whose
-// uuid is run.id at (api's goingWithdrawal): its stored ending's (graphstore.RunEndingSQL), or,
-// where it has stored none, the one its ending takes when the stream stores it
-// (graphstore.RunNextSequenceSQL, through api's endGoingRun).
-var interactionWithdrawalSequence = `coalesce(` + graphstore.RunEndingSQL("run.id") + `, ` + graphstore.RunNextSequenceSQL("run.id") + `)`
+type interactionFrameSelections struct {
+	everyRow, viewed string
+}
 
-// interactionFramesOf is the frames the run's own address answers, over its node's graph_nodes row
-// held and its uuid run.id, with $5 the frame attribute, $6 the withdrawal's name and $7 its
-// payload's JSON (interactionFrames): for a run whose going_requests row is gone
-// (graphstore.RunRowGoneSQL), null, no frame; for a withdrawn run (graphstore.RunWithdrawnSQL),
-// the withdrawal alone, its value written as graphstore.FrameValueSQL writes every frame's; for
-// any other, every frame value its node holds, in sequence, and null where it holds none.
-var interactionFramesOf = `case when ` + graphstore.RunRowGoneSQL("run.id") + ` then null
-		when ` + graphstore.RunWithdrawnSQL("run.id") + `
-		then jsonb_build_array(` + graphstore.FrameValueSQL(interactionWithdrawalSequence, "$6::text", "$7::jsonb") + `::jsonb)
+var interactionFramesSelected = sync.OnceValue(func() interactionFrameSelections {
+	return interactionFrameSelections{
+		everyRow: interactionFramesSQL(graphstore.RunWithdrawnSQL("run.id"),
+			`coalesce(`+graphstore.RunEndingSQL("run.id")+`, `+graphstore.RunNextSequenceSQL("run.id")+`)`),
+		viewed: interactionFramesSQL(`not (`+shortCardSourcesReadable("run.id", "$8", "$9")+`)`, "$10::integer"),
+	}
+})
+
+func interactionFramesSQL(withdrawn, ending string) string {
+	return `(case when ` + graphstore.RunRowGoneSQL("run.id") + ` then null
+		when ` + withdrawn + `
+		then jsonb_build_array(` + graphstore.FrameValueSQL(ending, "$6::text", "$7::jsonb") + `::jsonb)
 		else (select jsonb_agg(frame.to_id::jsonb order by (frame.to_id::jsonb ->> 'sequence')::integer, frame.seq)
 		      from graph_tuples frame
 		      where frame.from_kind = held.kind and frame.from_id = held.id and frame.kind = $5
 		        and frame.to_kind = '` + graphstore.KindValue + `' and frame.asserted)
-		end`
+		end)::text
+		from graph_nodes held
+		cross join lateral (select ` + store.CanonicalUUID("held.id") + ` as id offset 0) run
+		where held.kind = $1 and held.id = $2 and held.state <> $3
+			and held.attributes->>'` + graphstore.AttributeSource + `' is distinct from '` + graphstore.InteractionSourceAgentRun + `'
+			and ` + VisibleKindRow(graphstore.KindInteraction, "held", "$4")
+}
 
 // interactionFrames is the frames of the run whose uuid is id, for who, which a read of the run's
 // own address answers as the node's Frames (Node): its `frame` value tuples
@@ -104,10 +143,11 @@ var interactionFramesOf = `case when ` + graphstore.RunRowGoneSQL("run.id") + ` 
 // post. The withdrawal is encoded as every stored frame is (graphstore.FrameValueSQL over its name
 // and its payload's JSON, graphstore.RunWithdrawalData), at the sequence of the run's stored
 // ending, where the stream writes it; where the run has stored no ending yet, at the sequence the
-// stream's own ending of the run would take (interactionWithdrawalSequence), and the read writes
-// nothing. The row test, the verdict, the ending and the frames are read in one statement, under
+// stream's own ending of the run would take (graphstore.RunNextSequenceSQL), and the read writes
+// nothing. The row test, the verdict and the frames are read in one statement, under
 // the one predicate over the run's row, so a reader the run is not answered to reads no withdrawal
-// either.
+// either. For a reader who does not see every row, a run is withdrawn too while one of its inputs is
+// hidden from them (ShortCardSourcesReadable).
 //
 // A run whose going_requests row is gone answers no frame (graphstore.RunRowGoneSQL). A process of
 // the release before removes that row an hour after the run was asked, and leaves the node live.
@@ -116,18 +156,32 @@ var interactionFramesOf = `case when ` + graphstore.RunRowGoneSQL("run.id") + ` 
 // stored, which may quote a deleted post, is answered. Its node stays live until this build's
 // sweep reads it as rowless (api's goingRowlessRuns) and states it gone.
 func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id string) ([]model.GraphFrame, error) {
+	if who.Viewer == nil {
+		return nil, store.ErrNoViewer
+	}
 	var frames *string
-	err := q.QueryRow(ctx, `
-		select (`+interactionFramesOf+`)::text
-		from graph_nodes held
-		cross join lateral (select `+store.CanonicalUUID("held.id")+` as id) run
-		where held.kind = $1 and held.id = $2 and held.state <> $3
-			and held.attributes->>'`+graphstore.AttributeSource+`' is distinct from '`+graphstore.InteractionSourceAgentRun+`'
-			and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4"),
-		graphstore.KindInteraction, id, graphstore.StateGone, VisibilityArg(who), graphstore.AttributeFrame,
-		graphstore.RunWithdrawal.Name, graphstore.RunWithdrawalData).Scan(&frames)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+	read := func(ctx context.Context, q store.Queryer, selected string, who model.Actor, args ...any) error {
+		err := q.QueryRow(ctx, `
+		select `+selected, append([]any{
+			graphstore.KindInteraction, id, graphstore.StateGone, VisibilityArg(who), graphstore.AttributeFrame,
+			graphstore.RunWithdrawal.Name, graphstore.RunWithdrawalData,
+		}, args...)...).Scan(&frames)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	var err error
+	if who.Viewer.SeesEveryRow() {
+		err = read(ctx, q, interactionFramesSelected().everyRow, who)
+	} else {
+		err = inShortCardSnapshot(ctx, q, who, func(ctx context.Context, q store.Queryer, who model.Actor) error {
+			sources, ending, admitted, err := shortCardEvidence(ctx, q, who, id)
+			if err != nil || !admitted {
+				return err
+			}
+			return read(ctx, q, interactionFramesSelected().viewed, who, sources, access.VisibilityArgument(*who.Viewer), ending)
+		})
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the frames of interaction %s: %w", id, err)

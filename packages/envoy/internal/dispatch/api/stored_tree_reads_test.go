@@ -198,11 +198,11 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 	counter.take()
 
 	response := countedTreesRead(t, handler, "/api/v1/issues/"+issue.Key+"/comments")
-	counted := counter.take()
+	counted := callersStatements(counter.takeBatched())
 	var reads, writes int
 	for _, statement := range counted {
 		switch {
-		case strings.Contains(statement, "from text_trees"):
+		case strings.Contains(statement, "from public.dispatch_read_display_trees("):
 			reads++
 		case strings.Contains(statement, "insert into text_trees"):
 			writes++

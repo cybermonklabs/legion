@@ -22,6 +22,8 @@ func runDispatch(startup *startupState) {
 	if !startup.buildAppContext() {
 		return
 	}
+	startup.stopListenerAccess = startup.startListenerSessionAccess()
+	defer startup.stopListenerAccess()
 	if !startup.registerBeforeLoops() {
 		return
 	}
@@ -31,6 +33,7 @@ func runDispatch(startup *startupState) {
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
 	defer closePrivateProjects()
+	startup.startPrivacyAnswer()
 	stopGitHubLoops := startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()

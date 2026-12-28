@@ -1,6 +1,10 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
@@ -12,5 +16,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:        requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape:       routeShape{Status: http.StatusNoContent},
 		Scope:       scopeDeployment,
+		OwnerRules:  []store.OwnerRule{store.OwnerWritesNewIssueSettings},
 	}
 })

@@ -1,0 +1,5 @@
+kind: Changed
+body: The refusal to restrict a member who owns projects no longer says how many of them its reader does not see.
+time: 2026-12-27T15:05:00Z
+custom:
+  Issue: INFRA-10022

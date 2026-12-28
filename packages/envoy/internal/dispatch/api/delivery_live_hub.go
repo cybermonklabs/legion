@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -38,8 +37,17 @@ type deliverySubscription struct {
 	readerEpoch <-chan struct{}
 }
 
+const restrictedDeliveryViewMessage = "this live view holds deployment-wide delivery rows, so it answers no restricted member"
+
+func callerIsRestricted(caller model.Actor) bool {
+	return caller.Viewer != nil && caller.Viewer.Restricted
+}
+
 func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscription) bool {
 	spec, refusal := parseDeliveryLiveView(frame.View)
+	if refusal == nil && spec.classes().reads == viewReadsDelivery && callerIsRestricted(frame.Caller) {
+		refusal = invalidLiveView(apicode.RestrictedMember.V1Name(), restrictedDeliveryViewMessage)
+	}
 	if refusal == nil && spec.kind == legionBoardView {
 		refusal = spec.seenBy(frame.Visible)
 	}
@@ -91,7 +99,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		view = &deliveryView{spec: spec, subs: map[*deliverySub]struct{}{}}
 		g.views[spec.key] = view
 	}
-	sub := &deliverySub{id: frame.Sub, conn: conn, view: view, caller: frame.Caller, needsSnapshot: held == nil, needsVerdict: true}
+	sub := &deliverySub{id: frame.Sub, conn: conn, view: view, caller: frame.Caller, readerEpoch: frame.readerEpoch, needsSnapshot: held == nil, needsVerdict: true}
 	if held != nil {
 		sub.revs = *held
 	}
@@ -242,6 +250,8 @@ type deliverySub struct {
 	needsSnapshot bool
 	needsVerdict  bool
 	told          bool
+	withheld      bool
+	readerEpoch   <-chan struct{}
 }
 
 type deliveryLiveSpec struct {
@@ -268,14 +278,12 @@ func (spec *deliveryLiveSpec) seenBy(visible []string) *LiveError {
 }
 
 func (spec *deliveryLiveSpec) forReader(reader model.Actor, epoch <-chan struct{}) {
-	spec.reader, spec.readerEpoch = nil, nil
-	viewer := reader.Viewer
-	if viewer == nil || (viewer.Open && !viewer.AnyPrivate) {
+	spec.key, _, _ = strings.Cut(spec.key, "\x00")
+	spec.reader, spec.readerEpoch = &reader, epoch
+	if reader.Viewer == nil || viewerSeesEveryRow(*reader.Viewer) {
 		return
 	}
-	key, _ := json.Marshal(viewer)
-	spec.key += "\x00" + string(key)
-	spec.reader, spec.readerEpoch = &reader, epoch
+	spec.key += "\x00" + socketViewerKey(*reader.Viewer)
 }
 
 type legionSubCheck struct {
@@ -296,7 +304,7 @@ func (view *deliveryView) legionSubsLocked() []legionSubCheck {
 
 func (h *deliveryHub) recheckLegionSubs(ctx context.Context, checks []legionSubCheck) error {
 	for index := range checks {
-		viewer, err := h.server.viewerOf(ctx, checks[index].sub.caller)
+		viewer, err := h.server.resolveSocketViewer(ctx, checks[index].sub.caller)
 		if err != nil {
 			return fmt.Errorf("read the projects a legion view's subscriber sees: %w", err)
 		}
@@ -343,7 +351,7 @@ func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, vi
 		view = &deliveryView{spec: spec, subs: map[*deliverySub]struct{}{}}
 		g.views[spec.key] = view
 	}
-	moved := &deliverySub{id: sub.id, conn: sub.conn, view: view, caller: sub.caller, needsSnapshot: true, needsVerdict: true}
+	moved := &deliverySub{id: sub.id, conn: sub.conn, view: view, caller: reader, readerEpoch: sub.readerEpoch, needsSnapshot: true, needsVerdict: true}
 	view.subs[moved] = struct{}{}
 	g.conns[sub.conn][sub.id] = moved
 	switch {
@@ -407,7 +415,7 @@ func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *delive
 	return &deliveryHub{
 		server: s, clock: clock, lifetime: lifetime,
 		dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return s.deps.Store.Pool.Listener(ctx)
+			return s.deps.System.Pool.Listener(ctx)
 		},
 	}
 }

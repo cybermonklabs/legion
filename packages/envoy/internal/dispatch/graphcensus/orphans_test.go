@@ -190,7 +190,7 @@ func TestTheOrphanSweepLosesNothingOfACreateItRacesWith(t *testing.T) {
 func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	ref, removal := seedOrphan(t, database, "notes-md")
+	ref, _ := seedOrphan(t, database, "notes-md")
 	sweeper := storetest.SingleConnection(t, database)
 	var pid uint32
 	if err := sweeper.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
@@ -206,13 +206,10 @@ func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 		Statement: "select state from graph_nodes where kind = $1 and id = $2 for update",
 		Unlocked:  []string{"graph_tuples"},
 	}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, graphstore.KindArtifact, ref)
+	// A write of the tuple itself would wait for the hold of its node, which it share-locks first.
 	state := lockstep.Hold{Name: ref + "'s gone tuple", Step: lockstep.StepTuple, Taken: true, Statement: "with written as ("}
 	lockstep.Begin(t, database, &state)
-	if err := graphstore.Write(ctx, state.Tx, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindArtifact, FromID: ref, Kind: graphstore.AttributeState,
-		ToKind: graphstore.KindValue, ToID: graphstore.StateGone,
-		At: time.Now().UTC(), Who: SweepActor, SourceEvent: removal, Asserted: true,
-	}}); err != nil {
+	if _, err := state.Tx.Exec(ctx, `lock table graph_tuples in share mode`); err != nil {
 		t.Fatalf("hold %s: %v", state.Name, err)
 	}
 	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project ORPH's row", Step: lockstep.StepEvent},
@@ -252,11 +249,13 @@ func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 		Name: "issue ORPH-1's owner lock", Step: lockstep.StepOwner, Taken: true,
 		Statement: lockstep.OwnerLockStatement,
 	}, store.IssueOwner(orphanIssue))
+	// The lock that a write of a node takes. The source locks of the sweep's write share the row
+	// with it, so the sweep queues at its own write of the node.
 	nodeRow := func(name, kind, id string) *lockstep.Hold {
 		return lockstep.HoldRow(t, database, &lockstep.Hold{
 			Name: name, Step: lockstep.StepNode, Taken: true, Kind: kind, ID: id,
 			Statement: "insert into graph_nodes (",
-		}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, kind, id)
+		}, graphstore.NodeRowLockSQL, kind, id)
 	}
 	findingRow := nodeRow("the finding's node row", refs.BlockNodeKind, finding)
 	lensRow := nodeRow("the lens's node row", graphstore.KindLens, lens)

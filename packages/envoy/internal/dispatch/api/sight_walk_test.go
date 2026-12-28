@@ -41,6 +41,8 @@ func (f *sightFixture) valuesAt(of projectFixture) map[string]string {
 		return f.walkValues
 	case sightSeen:
 		return f.seenValues
+	case f.empty.key:
+		return f.emptyValues
 	}
 	return nil
 }
@@ -52,6 +54,8 @@ func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, b
 	switch key {
 	case "project":
 		return of.key, true
+	case "reader":
+		return sightControl, true
 	case "issue", "key", "parent", "ref":
 		return of.issue, true
 	case "session":
@@ -83,6 +87,9 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 	}
 	path := f.path(route, of, false)
 	calls := []sightCall{{target: path, sent: sent(path)}}
+	if route.Method == http.MethodGet && strings.HasSuffix(route.Pattern, "/me/marks/{kind}/{id}") {
+		calls = relationshipMarkReadCalls(f, route, of)
+	}
 	if row, held := sightStatements[route.ProjectOf]; held && row.kind != "" && route.IDs != nil && route.IDs.Kind == row.kind {
 		short := f.path(route, of, true)
 		calls = append(calls, sightCall{target: short, sent: append(sent(short), sightPrefix(f.value(route, "id", of))), short: true})
@@ -100,7 +107,12 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 		values := sent(path)
 		if parsed, err := url.ParseQuery(query); err == nil {
 			for _, named := range parsed {
-				values = append(values, named...)
+				for _, value := range named {
+					values = append(values, value)
+					if key, reference := strings.CutPrefix(value, "dispatch://"); reference {
+						values = append(values, key)
+					}
+				}
 			}
 		}
 		calls = append(calls, sightCall{target: path + "?" + query, sent: values})
@@ -174,6 +186,11 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 	now := time.Now().UTC().Truncate(time.Second)
 	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}.Encode()
 	switch pattern := route.Pattern; {
+	case pattern == "/api/v1/issues/resolve":
+		return []string{
+			url.Values{"ref": {of.issue}}.Encode(),
+			url.Values{"ref": {"example/sight-" + strings.ToLower(of.key) + "#1"}}.Encode(),
+		}
 	case strings.HasSuffix(pattern, "/changes"):
 		if route.columns {
 			return []string{"version_from=1&version_to=2"}
@@ -201,6 +218,17 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 		return []string{"day=" + sightDesignGateDay}
 	case strings.HasSuffix(pattern, "/workflow-changes"):
 		return []string{"day=" + sightDesignGateDay}
+	case pattern == "/api/v1/agents/known", pattern == "/api/v2/known-sessions",
+		strings.HasSuffix(pattern, "/agents/pods"), strings.HasSuffix(pattern, "/agents/states"):
+		session := "x"
+		if of.key == sightHidden {
+			session = f.hiddenSession
+		}
+		return []string{url.Values{"id": {session}}.Encode()}
+	case pattern == "/api/v1/asks/open", pattern == "/api/v1/near-copy-checks":
+		return []string{url.Values{"project": {of.key}}.Encode()}
+	case pattern == "/api/v1/references", pattern == "/api/v2/references":
+		return []string{url.Values{"to": {"dispatch://" + of.issue}}.Encode()}
 	}
 	return nil
 }
@@ -242,26 +270,13 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 	return held
 }
 
-var sightKnownLeaks = map[string][]string{
-	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
-	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
-	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
-	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-}
+var sightKnownLeaks = map[string][]string{}
 
 var sightBlindExempt = map[string]string{
-	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
-	"GET /api/v2/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
-	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
-	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "the GitHub App's installation on a repository, no project's row",
-	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
-	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, no project's row",
-	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, no project's row",
-	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, no project's row",
-	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
-	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, no project's row",
-	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label on pull requests, no project's row",
+	"GET /api/v1/credential-requests": "a credential request names a machine and the person asked, never a project's row",
+	"GET /api/v2/credential-requests": "a credential request names a machine and the person asked, never a project's row",
+	"GET /api/v2/projects/{key}/exclusion-roster": "one read-only broker service's alone: every person, the control viewer among them, is refused " +
+		"403 SERVICE_CALLER_REQUIRED before anything is read; TestProjectExclusionRosterAdmitsOnlyTheProjectReader holds it",
 	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
@@ -282,12 +297,13 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/projects/{key}/membership": "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every " +
 		"person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; " +
 		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
-	"GET /api/v1/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
-	"GET /api/v2/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
-	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
-		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
-	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
-		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
+	"GET /api/v1/projects/{key}/privacy-state":       "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
+	"GET /api/v2/projects/{key}/privacy-state":       "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
+	"GET /api/v1/people":                             "the directory of people, which TestThePeopleListsAnswerNoLimitedMember holds whole for every full member and closed to a limited one",
+	"GET /api/v1/users":                              "the directory of people, which TestThePeopleListsAnswerNoLimitedMember holds whole for every full member and closed to a limited one",
+	"GET /api/v2/users":                              "the directory of people, which TestThePeopleListsAnswerNoLimitedMember holds whole for every full member and closed to a limited one",
+	"GET /api/v1/agents/{session_id}/stream/history": "the walk has no agent stream; TestSessionTransportHistoryRoutesRespectVisibility has one, with a permitted reader's answer beside the outsider's",
+	"GET /api/v2/agents/{session_id}/stream/history": "the walk has no agent stream; TestSessionTransportHistoryRoutesRespectVisibility has one, with a permitted reader's answer beside the outsider's",
 }
 
 func seedEmptyProject(t *testing.T, rig *brokerTokenRig) projectFixture {
@@ -318,6 +334,73 @@ func (f *sightFixture) asEmpty(body string) string {
 		f.hidden.comment, f.empty.comment, f.hidden.message, f.empty.message, f.hidden.result, f.empty.result,
 		sightHidden, f.empty.key, "Hidden", "Empty",
 	).Replace(body)
+}
+
+// withoutOwnMarkedAgents takes the session ID out of the events of login's own agent marks in an event list. Such an
+// event answers its maker with the login and the session ID that they sent, also where they may not see the session. All
+// else in the event stays, and so does the session ID where the payload holds anything more.
+func withoutOwnMarkedAgents(route apiRoute, login, body string) string {
+	if route.Method != http.MethodGet || route.Pattern != "/api/v1/events/log" && route.Pattern != "/api/v2/events" {
+		return body
+	}
+	var list any
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		return body
+	}
+	events, _ := list.([]any)
+	if page, paged := list.(map[string]any); paged {
+		events, _ = page["items"].([]any)
+	}
+	for _, item := range events {
+		event, _ := item.(map[string]any)
+		actor, _ := event["actor"].(map[string]any)
+		payload, _ := event["payload"].(map[string]any)
+		session, named := payload["session_id"].(string)
+		if named && event["type"] == agentMarkEvent && actor["kind"] == "user" && actor["id"] == login &&
+			reflect.DeepEqual(payload, map[string]any{"login": login, "session_id": session}) {
+			payload["session_id"] = ""
+		}
+	}
+	kept, err := json.Marshal(list)
+	if err != nil {
+		return body
+	}
+	return string(kept)
+}
+
+func (f *sightFixture) withoutAddressCitedInVisibleText(body string) string {
+	var decoded any
+	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+		return body
+	}
+	number := strings.TrimPrefix(f.hidden.issue, sightHidden)
+	cited := strings.NewReplacer(
+		"dispatch://"+f.hidden.issue+"/spec#b-sight-target", "",
+		"dispatch://<mark>"+sightHidden+"</mark>"+number+"/spec#b-sight-target", "",
+	)
+	var walk func(value any) any
+	walk = func(value any) any {
+		switch value := value.(type) {
+		case map[string]any:
+			for key, inner := range value {
+				if text, written := inner.(string); written && slices.Contains([]string{"markdown", "diff", "snippet"}, key) {
+					value[key] = cited.Replace(text)
+					continue
+				}
+				value[key] = walk(inner)
+			}
+		case []any:
+			for index, inner := range value {
+				value[index] = walk(inner)
+			}
+		}
+		return value
+	}
+	encoded, err := json.Marshal(walk(decoded))
+	if err != nil {
+		return body
+	}
+	return string(encoded)
 }
 
 func leakedFields(body string, markers []string, call sightCall) []string {
@@ -357,6 +440,21 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 	}
 	sort.Strings(fields)
 	return fields
+}
+
+func requireKnownGlobalSightPositive(t *testing.T, route apiRoute) bool {
+	t.Helper()
+	switch route.Method + " " + route.Pattern {
+	case "GET /api/v1/settings/delivery", "GET /api/v2/settings/delivery":
+	default:
+		return false
+	}
+	completed := false
+	passed := t.Run("known_global_positive/"+route.Pattern, func(t *testing.T) {
+		requireDeliverySettingsSightPositive(t, route)
+		completed = !t.Skipped()
+	})
+	return passed && completed
 }
 
 // TestTheMountedServerHoldsAHiddenViewerOnEveryRow walks every row the registered server mounts but
@@ -399,6 +497,11 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		seedHiddenReads(t, tour, f)
 		seenChild = createdIssue(t, "file SEEN's child of HIDDEN's issue", f.rig.asPerson(t, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": sightSeen, "title": "Cross-project child", "parent": f.hidden.issue, "force": true})).Key
+		requireTaken(t, "give HIDDEN's issue the priority that its child inherits",
+			f.rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+f.hidden.issue, map[string]any{"priority": 1}), http.StatusOK)
+		seedLaunchPad(t, f.rig.database, sightSeen, 904)
+		requireTaken(t, "show the child in SEEN's architecture",
+			patchComponents(t, f.rig.handler, seenChild, map[string]any{"mode": "explicit", "ids": []string{"pad"}}), http.StatusOK)
 		reportIssue = createdIssue(t, "file HIDDEN's issue for the report walk", f.rig.asPerson(t, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": sightHidden, "title": "Private report for the sight walk", "force": true})).Key
 	})
@@ -412,7 +515,38 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	f.walkValues[receiptReportReadRow+" {receipt}"] = privateReport.ID
 	otherWorker := newReportReadWorker(t, f.rig, sightSeen, sightOutsider)
 	reportMarkers := []string{sightHidden, privateReport.ID, privateReport.Run, privateReport.HandoffID, privateReport.Session, privateReport.Summary, privateReportText}
+	nameHiddenNearCopy(t, f)
 	f.empty = seedEmptyProject(t, f.rig)
+	f.emptyValues = relationshipDeliveryEmptyValues(f)
+	relationshipSightGraphValues(t, f, f.empty, f.emptyValues)
+	relationshipRequireAbsentDocument(t, f)
+	relationshipExternalSetup(t, tour)
+	for _, of := range []projectFixture{f.hidden, f.seen, f.empty} {
+		seedExec(t, f.rig.database, "link the sight walk's external issue reference",
+			`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+			of.issue, "https://github.com/example/sight-"+strings.ToLower(of.key)+"/issues/1")
+	}
+	for _, ref := range []string{f.hidden.issue, "example/sight-hidden#1"} {
+		path := "/api/v1/issues/resolve?ref=" + url.QueryEscape(ref)
+		allowed := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, sightControl)
+		if allowed.Code != http.StatusOK {
+			t.Fatalf("resolve %q as %s: %d %s", ref, sightControl, allowed.Code, allowed.Body.String())
+		}
+		if answer := decodeBody[issueRefResolved](t, allowed); answer.Key != f.hidden.issue {
+			t.Errorf("resolve %q as %s: key %q, want %q", ref, sightControl, answer.Key, f.hidden.issue)
+		}
+		for _, login := range []string{sightRestricted, sightOutsider} {
+			hidden := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, login)
+			missingRef := "example/sight-missing#1"
+			missingPath := "/api/v1/issues/resolve?ref=" + url.QueryEscape(missingRef)
+			missing := dispatchRequest(t, f.rig.handler, http.MethodGet, missingPath, nil, login)
+			if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||
+				!sightSameHeaders(hidden.Header(), sightCall{sent: []string{url.QueryEscape(ref)}}, missing.Header(), sightCall{sent: []string{url.QueryEscape(missingRef)}}) {
+				t.Errorf("resolve %q as %s: hidden %d %s %v, missing %d %s %v; want one missing-reference answer",
+					ref, login, hidden.Code, hidden.Body.String(), hidden.Header(), missing.Code, missing.Body.String(), missing.Header())
+			}
+		}
+	}
 	if searched := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/search-results?q=Hidden+work", nil, sightControl); searched.Code != http.StatusOK {
 		t.Fatalf("search HIDDEN's work as %s: %d %s", sightControl, searched.Code, searched.Body.String())
 	}
@@ -423,7 +557,20 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	unheld := map[string]bool{}
 	checkLeaks := func(route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) {
 		name := route.Method + " " + route.Pattern
-		for _, field := range leakedFields(response.Body.String(), markers, call) {
+		scanned, scanCall, err := relationshipOwnMarkScan(route, call, response.Code, response.Body.Bytes(), f.hiddenSession)
+		if err != nil {
+			t.Errorf("%s (%s) at %s as %s: own-mark scan: %v: %d %.600s", name, route.Sight, call.target, login, err, response.Code, response.Body.String())
+			return
+		}
+		if call.target == route.Pattern+"?"+f.walkValues[relationshipRouteName(route)+" ?"] {
+			if missingCall, echoes := relationshipReferenceEchoMissing(route, call); echoes {
+				if scanned, err = relationshipReferenceEchoScan(route, call, missingCall, response, f.serve(route, missingCall, login)); err != nil {
+					t.Errorf("%s (%s) at %s as %s: %v", name, route.Sight, call.target, login, err)
+					return
+				}
+			}
+		}
+		for _, field := range leakedFields(withoutEchoedProjects(route, scanCall, f.withoutAddressCitedInVisibleText(withoutOwnMarkedAgents(route, login, scanned))), markers, scanCall) {
 			if !slices.Contains(sightKnownLeaks[name], field) {
 				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d %.600s", name,
 					route.Sight, call.target, login, field, response.Code, response.Body.String())
@@ -487,7 +634,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 							name, response.Code, response.Body.String(), missing.Code, missing.Body.String())
 					}
 				case route.Sight == sightPath || route.Sight == sightProjectSettings:
-					// hidden-target check holds (withinSeenTarget), the route's own answer of a
 					missingCall := f.missingCall(route, call)
 					missing := f.serve(route, missingCall, login)
 					hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCall)
@@ -505,7 +651,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		if !read {
 			continue
 		}
-		seen := false
+		seen := requireKnownGlobalSightPositive(t, route)
 		reportPath, signed := reportPaths[name]
 		if signed {
 			delete(reportPaths, name)
@@ -538,7 +684,15 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				}
 				continue
 			}
-			response := f.serve(route, call, sightControl)
+			var response *httptest.ResponseRecorder
+			if relationshipExternalRoute(route) || strings.HasSuffix(route.Pattern, "/ci-verification") {
+				var proof *relationshipExternalProof
+				response, _, proof = relationshipExternalRead(t, tour, route, call, sightControl)
+				seen = seen || proof != nil
+			} else {
+				response = f.serve(route, call, sightControl)
+			}
+			seen = relationshipSightGraphPositive(t, f, route, call, response.Code, response.Body.Bytes()) || seen
 			held := heldMarkers(markers, call, response.Body.String())
 			switch route.Sight {
 			case sightOwn, sightDeployment:

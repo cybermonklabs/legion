@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
@@ -273,6 +274,12 @@ func (r *rig) comment(t *testing.T, target, login, actor string, body map[string
 	return r.call(t, http.MethodPost, target, login, actor, body, http.StatusCreated)["id"].(string)
 }
 
+func withRecipientAccess(deps outbox.Deps) outbox.Deps {
+	deps.RecipientAccessRequired = access.RecipientAccessRequired
+	deps.RecipientMayReadStored = access.RecipientMayReadStored
+	return deps
+}
+
 // publishAll runs the real outbox until every event is published and every delivery intent is
 // settled. The events alone do not say so: an attempt that waited behind a newer one settles after
 // its event is published.
@@ -282,11 +289,11 @@ func (r *rig) publishAll(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		outbox.New(outbox.Deps{
+		outbox.New(withRecipientAccess(outbox.Deps{
 			Store: r.database, Publisher: r.sent, Broker: r.broker, Listen: r.database.Pool.Listener,
 			RoleClaims: heldRoles{}, Sessions: heldRoles{},
 			Intents: r.relay,
-		}).Run(ctx)
+		})).Run(ctx)
 	}()
 	defer func() {
 		cancel()
@@ -604,6 +611,9 @@ func seedHistory(t *testing.T) (*rig, history) {
 	ask := r.call(t, http.MethodPost, "/api/v1/issues/"+askIssue+"/asks", "", "s-asker", map[string]any{
 		"question": "Which region?",
 	}, http.StatusCreated)["id"].(string)
+	if _, err := r.database.Pool.Exec(context.Background(), `insert into agent_sessions (id) values ('s-stay'), ('s-gone'), ('s-late')`); err != nil {
+		t.Fatalf("store the sessions that alice adds as followers: %v", err)
+	}
 	r.call(t, http.MethodPut, "/api/v1/asks/"+ask+"/followers/s-stay", "alice", "", nil, http.StatusNoContent)
 	r.call(t, http.MethodPut, "/api/v1/asks/"+ask+"/followers/s-gone", "alice", "", nil, http.StatusNoContent)
 	r.call(t, http.MethodDelete, "/api/v1/asks/"+ask+"/followers/s-gone", "alice", "", nil, http.StatusNoContent)

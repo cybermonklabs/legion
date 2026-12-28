@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -45,6 +46,8 @@ func newKeptWorld(t *testing.T) *keptWorld {
 	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
+	// The count reads refs, nodes and tuples whatever they name, so the cases write them with the triggers off too.
+	keylesstest.DropConstraints(t, database.Pool)
 	second, err := store.Open(ctx, database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the second process's pool: %v", err)
@@ -61,13 +64,23 @@ func newKeptWorld(t *testing.T) *keptWorld {
 	}
 	w.workers = [2]*KeptCounts{{Pool: w.pools[0]}, {Pool: w.pools[1]}}
 	id := w.ids
-	w.replica(`
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		createReferenceProject(t, tx, "KEPT")
+		createReferenceIssue(t, tx, "KEPT-1", "KEPT")
+		return nil
+	}); err != nil {
+		t.Fatalf("create the world's project and issue: %v", err)
+	}
+	w.write(`
 		insert into asks (id, issue_key, author, question) values
 			($1::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which way?'), ($2::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which other way?'),
 			($3::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which bare way?'), ($4::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which source?');
 		insert into comments (id, issue_key, author, body) values ($5::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A comment.');
 		insert into messages (id, issue_key, author, body) values ($6::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A message.');
 		insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key) values ($8::uuid, 'doc', 'Doc', 'doc', '{}', 'KEPT/doc', 'KEPT');
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values
+			('block', 'KEPT/doc#b2', 'paragraph', 'project', 'live', '{}', now(), '{}', 0),
+			('comment', $7, 'comment', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0);
 		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 			values ($5::uuid, 'b1', 'comment/' || $5 || '#b1', 1, 'paragraph', 's', 'e', 1, now());
 		insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
@@ -86,9 +99,6 @@ func newKeptWorld(t *testing.T) *keptWorld {
 			values ($4::uuid, 'b1', 'ask/' || $4 || '#b1', 'ask', $1, 'mentions');
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
 			values ($8::uuid, 'b1', 'KEPT/doc#b1', 'ask', $1, 'mentions', 1);
-		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values
-			('block', 'KEPT/doc#b2', 'paragraph', 'project', 'live', '{}', now(), '{}', 0),
-			('comment', $7, 'comment', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0);
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('block', 'KEPT/doc#b2', 'mentions', 'ask', $1, now(), '{}', 0, true);
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)

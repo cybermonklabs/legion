@@ -112,7 +112,8 @@ var personNodesQuery = personNodesHeld + `, items as (
 		       h.from_kind as stored_kind, c.edited_at, c.deleted_at, c.deleted_by,
 		       coalesce(i.project_key, a.project_key) as project
 		from held h
-		join comments c on h.from_kind = '` + graphstore.KindComment + `' and h.from_id = c.id::text
+		cross join lateral (select ` + store.CanonicalUUID("h.from_id") + ` as id offset 0) item
+		join comments c on h.from_kind = '` + graphstore.KindComment + `' and c.id = item.id
 		left join issues i on i.key = c.issue_key
 		left join artifacts a on a.id = c.artifact_id
 		where (i.key is not null or a.id is not null)

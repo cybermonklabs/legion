@@ -241,7 +241,7 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 		repo.full, read.started, windowReplayHorizon); err != nil {
 		return read, err
 	}
-	if err := recordWindowQueue(ctx, tx, repo.full, read.started, recorded); err != nil {
+	if err := carryAgainstHeld(ctx, tx, repo.full, recorded); err != nil {
 		return read, err
 	}
 	if err := recordQueueRead(ctx, tx, repo.full, read.started, recorded); err != nil {
@@ -259,9 +259,9 @@ type windowQueueEntry struct {
 	AgainstHeld bool   `json:"against_held,omitempty"`
 }
 
-func recordWindowQueue(ctx context.Context, tx pgx.Tx, repo string, started time.Time, entries []windowQueueEntry) error {
+func carryAgainstHeld(ctx context.Context, tx pgx.Tx, repo string, entries []windowQueueEntry) error {
 	var last []windowQueueEntry
-	if err := tx.QueryRow(ctx, `select entries from merge_window_queues where repo = $1`, repo).Scan(&last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err := tx.QueryRow(ctx, `select entries from merge_bot_queue_reads where repo = $1 and entries is not null order by read_at desc limit 1`, repo).Scan(&last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	var found []int
@@ -294,10 +294,7 @@ func recordWindowQueue(ctx context.Context, tx pgx.Tx, repo string, started time
 			}
 		}
 	}
-	_, err := tx.Exec(ctx, `
-		insert into merge_window_queues (repo, read_at, entries) values ($1, $2, $3)
-		on conflict (repo) do update set read_at = excluded.read_at, entries = excluded.entries`, repo, started, entries)
-	return err
+	return nil
 }
 
 type windowQueueReadGroup struct {
@@ -326,8 +323,8 @@ func recordQueueRead(ctx context.Context, tx pgx.Tx, repo string, started time.T
 		groups[k].Entries = append(groups[k].Entries, windowQueueReadEntry{Number: entry.Number, Head: entry.Head, Position: entry.Position})
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into merge_bot_queue_reads (repo, read_at, groups) values ($1, $2, $3)
-		on conflict (repo, read_at) do update set groups = excluded.groups`, repo, started, groups); err != nil {
+		insert into merge_bot_queue_reads (repo, read_at, groups, entries) values ($1, $2, $3, $4)
+		on conflict (repo, read_at) do update set groups = excluded.groups, entries = excluded.entries`, repo, started, groups, entries); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `delete from merge_bot_queue_reads where repo = $1 and read_at < $2::timestamptz - $3::interval`,

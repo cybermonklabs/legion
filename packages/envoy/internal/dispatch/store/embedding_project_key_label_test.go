@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func openLabelTestStore(t *testing.T) *Store {
@@ -30,6 +32,7 @@ func openLabelTestStore(t *testing.T) *Store {
 func openProjectMoveTestStore(t *testing.T) *Store {
 	t.Helper()
 	database := openLabelTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	if _, err := database.Pool.Exec(context.Background(), `alter table issues disable trigger issues_key_has_project_prefix`); err != nil {
 		t.Fatalf("turn off the key-prefix guard, which refuses the move of an issue's project under its old key: %v", err)
 	}

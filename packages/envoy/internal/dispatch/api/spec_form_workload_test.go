@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type countingQueryer struct {
@@ -31,6 +32,27 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 func (c *countingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	c.statements += batch.Len()
 	return c.q.SendBatch(ctx, batch)
+}
+
+func (c *countingQueryer) WithOwnerReads(ctx context.Context, rule store.OwnerRule, fn func(store.Queryer) error) error {
+	return store.AsOwnerIn(ctx, c.q, rule, func(q store.Queryer) error {
+		return fn(countingOwnerReads{Queryer: q, counter: c})
+	})
+}
+
+type countingOwnerReads struct {
+	store.Queryer
+	counter *countingQueryer
+}
+
+func (c countingOwnerReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	c.counter.statements++
+	return c.Queryer.Query(ctx, sql, args...)
+}
+
+func (c countingOwnerReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	c.counter.statements++
+	return c.Queryer.QueryRow(ctx, sql, args...)
 }
 
 const levelTwoWorkGrowth = 6

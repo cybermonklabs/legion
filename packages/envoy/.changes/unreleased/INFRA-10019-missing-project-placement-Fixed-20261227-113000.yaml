@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A write by a credential that names a project Dispatch does not hold has no project, or the project of the session that wrote it. It stays so if a project of that name is created later, until somebody writes the item again.
+time: 2026-12-27T11:30:00Z
+custom:
+  Issue: INFRA-10019

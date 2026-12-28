@@ -89,6 +89,7 @@ func askHoldsState(ctx context.Context, q store.Queryer, who model.Actor, target
 			"the %s %s is an :::ask block, and an ask holds the question's state, not the block: no ask holds this question yet, so nothing was written",
 			target.kind, target.address)
 	}
+	noteRefusalItem(ctx, refusalItem{Table: "asks", ID: ask.ID})
 	return errorf(apicode.AskHoldsState,
 		"the %s %s is an :::ask block: the ask %s holds the question's state. Write the state on the ask. Nothing was written.",
 		target.kind, target.address, refs.AskRef(ask))
@@ -128,6 +129,7 @@ func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key,
 	if readErr != nil {
 		return model.GraphNode{}, storedEnd{}, fmt.Errorf("read whether %s %s is gone under %s: %w", stored.kind, stored.id, key, readErr)
 	}
+	noteRefusalItem(ctx, refusalItem{Table: "graph_nodes", Kind: stored.kind, ID: stored.id})
 	return model.GraphNode{}, storedEnd{}, nodeGone(kind, id)
 }
 
@@ -368,7 +370,11 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wantsTrees := wantsDisplayTrees(r)
-	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
+	footnotes, err := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read the footnotes of the proposed nodes of %s: %w", key, err))
+		return
+	}
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
 	shapeBuilt(wantsTrees, func(trees *displayTreeReader) {
 		for _, target := range targets {
@@ -385,9 +391,9 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, resolved map[refs.Target]refs.ExcerptedNode, trees bool) map[refs.Target]blockTreeSource {
+func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, resolved map[refs.Target]refs.ExcerptedNode, trees bool) (map[refs.Target]blockTreeSource, error) {
 	if !trees {
-		return nil
+		return nil, nil
 	}
 	var keys []refs.Target
 	var texts map[refs.Target]drawnText
@@ -407,10 +413,13 @@ func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, r
 		texts[target] = drawnText{block: cutFrom, text: node.Excerpt.Text}
 	}
 	if len(keys) == 0 {
-		return nil
+		return nil, nil
 	}
 	var documents footnoteDocuments
-	called, _ := calledFootnotes(ctx, s, keys, texts, 0, &documents)
+	called, _, err := calledFootnotes(ctx, s, keys, texts, 0, &documents)
+	if err != nil {
+		return nil, err
+	}
 	documents.warnUnread("GET /api/v1/issues/{key}/proposed")
-	return called
+	return called, nil
 }

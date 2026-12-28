@@ -2185,10 +2185,12 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	}
 
 	builtTexts := builtV2IssueListTexts(rig.served)
+	hidingTexts := v2TextsForAReaderWhoHidesRows()
 	if part == 0 && len(builtTexts) > 0 {
 		listed := map[string]bool{}
 		for _, row := range inventory {
 			listed[row.name] = true
+			listed[hidingTexts[row.name]] = true
 			if _, ok := builtTexts[row.name]; !ok {
 				t.Errorf("inventory row %q names no text in the /api/v2 builder", row.name)
 			}
@@ -2205,7 +2207,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	checkRow := func(row textRow) {
 		t.Run(row.name, func(t *testing.T) {
 			sawExpectedSQL := false
-			wantSQL := builtTexts[row.name]
+			wantSQL := builtTexts[cmp.Or(hidingTexts[row.name], row.name)]
 			rowCreds := creds
 			if row.ordered || row.refused {
 				rowCreds = orderCreds
@@ -2800,6 +2802,18 @@ func totalIssueRowsWithoutHeapFetches(rep issueScanReport, planKind string) floa
 	return total
 }
 
+func v2TextsForAReaderWhoHidesRows() map[string]string {
+	names := map[string]string{}
+	for key := range v2IssueListBuiltByKey {
+		if key.filters.HidesRows {
+			hiding := key.name()
+			key.filters.HidesRows = false
+			names[key.name()] = hiding
+		}
+	}
+	return names
+}
+
 func builtV2IssueListTexts(served any) map[string]string {
 	if method := reflect.ValueOf(served).MethodByName("V2IssueListTexts"); method.IsValid() {
 		return method.Call(nil)[0].Interface().(map[string]string)
@@ -2922,6 +2936,7 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 		       '{"kind":"user","id":"person-0"}'::jsonb, lpad(u.number::text, 8, '0')
 		from unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[], $7::smallint[])
 		     as u(key, project, number, status, parent, route, priority)
+		where u.key = any($8::text[])
 	`, keys, projects, numbers, statuses, parents, routes, priorities); err != nil {
 		t.Fatalf("write the fixture's issues: %v", err)
 	}
@@ -2967,7 +2982,9 @@ func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []
 		}
 	}
 	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`)
-	exec(insert, arguments...)
+	for batch := range slices.Chunk(keys, 500) {
+		exec(insert, append(slices.Clone(arguments), batch)...)
+	}
 	exec(`set constraints all immediate`)
 	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`)
 	for batch := range slices.Chunk(keys, 500) {
@@ -3280,7 +3297,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 				next.keys(), next.ChangedThrough, next.ChangedComplete, fixture.retro, horizon)
 		}
 
-		statement := changedStatement(t, rep, builtV2IssueListTexts(served), "changed_after_paged")
+		statement := changedStatement(t, rep, builtV2IssueListTexts(served), v2TextsForAReaderWhoHidesRows()["changed_after_paged"])
 		bound := fmt.Sprintf("w.examined < %d", changedAfterBound)
 		unbounded := strings.Replace(statement.sql, bound, "w.examined < 1000000000", 1)
 		if unbounded == statement.sql {
@@ -3502,8 +3519,8 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		}
 		requireExaminedAtMost(t, "ref= behind 1,500", rep, 1)
 		for _, kind := range []string{"custom", "generic"} {
-			if start, read := rep.maxStatementRows(kind, issueScanStart), totalIssueRows(rep, kind); start > 1 || read > 5 {
-				t.Errorf("ref= behind 1,500 (%s): a statement read %.0f rows of its set, %.0f issue rows in all, want the referenced issue's rows alone\n%s",
+			if start, read := rep.maxStatementRows(kind, issueScanStart), totalIssueRows(rep, kind); start > 1 || read > 6 {
+				t.Errorf("ref= behind 1,500 (%s): a statement read %.0f rows of its set, %.0f issue rows in all, want the referenced issue's rows alone, with the read of whether its reader sees it\n%s",
 					kind, start, read, rep.summary())
 			}
 		}
@@ -3725,7 +3742,9 @@ var v2ChildWalks = []string{"priority_descent", "advances_spread", "advances_tai
 // follows the walk rather than the table. It plans every statement of priority=, advances= and
 // advances=&own=true on GET /api/v2/issues over AccessTree, as the member, who sees both projects,
 // and as the outsider, who sees every project but PB, with the fills of priority_members and
-// issue_resolved recorded not done (the walking texts) and done (the stored texts), under
+// issue_resolved recorded not done (the walking texts) and done (the stored texts), and once every
+// project is public with the fills not done (the walk of priority=, which a reader who may not see
+// every issue is not sent), under
 // enable_nestloop = off. Postgres then prices every other join first, so a child lookup it can
 // flatten into a join with the walk's work table reads issues whole, as it chose to on its own at
 // ten times production's issues, where it hashed all 164,710 of them on each level of the walk;
@@ -3745,8 +3764,12 @@ func TestEveryV2WalkReadsEachChildByItsParent(t *testing.T) {
 		t.Fatalf("vacuum and analyze AccessTree: %v", err)
 	}
 	planned := map[string]bool{}
-	for _, done := range []bool{false, true} {
+	for _, phase := range []struct{ done, public bool }{{false, false}, {true, false}, {false, true}} {
+		done := phase.done
 		recordV2ChainFills(t, database, done)
+		if phase.public {
+			seedExec(t, database, "make every project public", `update projects set visibility = 'public'`)
+		}
 		rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
 		for _, reader := range []string{corpus.Member, corpus.Outsider} {
 			for _, query := range []string{"priority=2", "advances=" + corpus.Priorities[0].ID, "advances=" + corpus.Priorities[0].ID + "&own=true"} {
@@ -3765,7 +3788,7 @@ func TestEveryV2WalkReadsEachChildByItsParent(t *testing.T) {
 					}
 					plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.sql, []string{"set local enable_nestloop = off"}, statement.arguments...)
 					for _, walk := range unkeyedChildReads(t, plan, planned) {
-						t.Errorf("%s as %s (fills done %t): %s\n%s", target, reader, done, walk, explaintest.Outline(t, plan))
+						t.Errorf("%s as %s (fills done %t, every project public %t): %s\n%s", target, reader, done, phase.public, walk, explaintest.Outline(t, plan))
 					}
 				}
 			}

@@ -24,6 +24,7 @@ type serverWriteState struct {
 	repeatFoundInFlight                                    func()
 	statusChangeAfterStep                                  func(ctx context.Context, step int)
 	deleteLeavesSettlement                                 bool
+	deployHiddenCheckAfterCompare                          bool
 	slowWrites                                             sync.Map
 	slowWritesArming                                       sync.Mutex
 	newIssueOverride                                       atomic.Pointer[newIssueSettings]

@@ -150,7 +150,7 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 		hold := &lockstep.Hold{
 			Name: "the node row of " + held.Kind + "/" + held.ID, Step: lockstep.StepNode, Taken: true,
 			Kind: held.Kind, ID: held.ID, Statement: seedNodeWrite,
-			Unlocked: []string{"graph_tuples", batch.table},
+			Unlocked: []string{"graph_tuples"}, Unwritten: []string{batch.table},
 		}
 		lockstep.Begin(t, f.database, hold)
 		holdNewSeedLockNode(t, hold.Tx, held)
@@ -159,7 +159,7 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 	lower, upper := node(batch.lower), node(batch.upper)
 	tuples := &lockstep.Hold{
 		Name: "the tuple append", Step: lockstep.StepTuple, Taken: true,
-		Statement: seedTupleAppend, Unlocked: []string{batch.table},
+		Statement: seedTupleAppend, Unwritten: []string{batch.table},
 	}
 	lockstep.Begin(t, f.database, tuples)
 	if _, err := tuples.Tx.Exec(ctx, `lock table graph_tuples in share mode`); err != nil {
@@ -170,6 +170,10 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 		Statement: batch.firstRow,
 	}
 	lockstep.Begin(t, f.database, row)
+	// The held row's own triggers would wait for the hold of graph_tuples.
+	if _, err := row.Tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+		t.Fatalf("hold %s without its triggers: %v", batch.rowLabel, err)
+	}
 	if _, err := row.Tx.Exec(ctx, batch.holdRow, batch.rowArgs...); err != nil {
 		t.Fatalf("hold %s: %v", batch.rowLabel, err)
 	}

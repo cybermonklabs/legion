@@ -301,7 +301,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	t.Helper()
 	database := storetest.Open(t)
 	fakeURL, listener := newFakeListener(t, nil, nil)
-	listenerURL := tourDeliveryListener(t, fakeURL)
+	listenerURL := tourDeliveryListener(t, fakeURL, listener)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
 	githubURL := callerWritesGitHub(t, github)
 	secrets := newTourSecretsBroker(t)
@@ -546,7 +546,7 @@ func (w *callerWorld) privatize(t *testing.T) []string {
 			if _, _, err := access.SetOwner(ctx, tx, w.deps.Events, key, "alice", by); err != nil {
 				return err
 			}
-			_, _, err := access.SetVisibility(ctx, tx, w.deps.Events, key, model.ProjectPrivate, by)
+			_, _, err := access.SetVisibility(ctx, tx, w.deps.Events, key, model.ProjectPrivate, by, noWaitRestriction)
 			return err
 		})
 	}

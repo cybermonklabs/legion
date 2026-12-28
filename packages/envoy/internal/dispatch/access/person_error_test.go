@@ -134,7 +134,7 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 		{"LockForAccessWrite", func(tx pgx.Tx) error { _, err := LockForAccessWrite(ctx, tx, "PRIV", "crew", ""); return err }},
 		{"SetOwner", func(tx pgx.Tx) error { _, _, err := SetOwner(ctx, tx, broker, "PRIV", hiddenEmail, by); return err }},
 		{"SetVisibility", func(tx pgx.Tx) error {
-			_, _, err := SetVisibility(ctx, tx, broker, "PRIV", model.ProjectPublic, by)
+			_, _, err := SetVisibility(ctx, tx, broker, "PRIV", model.ProjectPublic, by, nil)
 			return err
 		}},
 		{"SetSlackChannels", func(tx pgx.Tx) error {
@@ -189,7 +189,7 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 		// A change of the person's kind to restricted, which reads every project they see as a full
 		// member, holds their row and records what they lost, and back to full.
 		{"SetMemberKind to restricted", func(tx pgx.Tx) error {
-			_, err := SetMemberKind(ctx, tx, hiddenEmail, model.MemberRestricted)
+			_, err := SetMemberKind(ctx, tx, hiddenEmail, model.MemberRestricted, noWaitRestriction)
 			return err
 		}},
 		{"SetMemberKind to full", func(tx pgx.Tx) error {
@@ -198,7 +198,7 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			if _, err := tx.(*failAtTx).Tx.Exec(ctx, `update people set member_kind = 'restricted' where email = $1`, hiddenEmail); err != nil {
 				t.Fatalf("make the person restricted: %v", err)
 			}
-			_, err := SetMemberKind(ctx, tx, hiddenEmail, model.MemberFull)
+			_, err := SetMemberKind(ctx, tx, hiddenEmail, model.MemberFull, nil)
 			return err
 		}},
 		// A removal's read before its locks, and the approval lock of the person it takes off, which

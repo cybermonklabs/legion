@@ -670,10 +670,10 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 		settled(t, rig)
 		before := markIDs(marksHeld(t, rig.database, rig.issue))
 		after := lastEventID(t, rig.database)
-		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
+		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 		defer cancel()
 		rig.settler.hooks.afterCompute = func(string) { cancel() }
-		rig.settler.pass(ctx)
+		rig.settler.pass(store.WithSystemWork(ctx))
 		rig.settler.hooks.afterCompute = nil
 		if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
 			t.Fatalf("a settle whose transaction failed published %v, want nothing", eventLines(events))
@@ -1158,7 +1158,7 @@ func TestEventFedCIQueuesAndSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T
 
 	rig.ci.actionsRun(ciJobRepository, eachHeadH1, checkStatesJobB, 902, 902, "queued", "", ciRunStartedAt, "")
 	rig.ci.workflowRun(ciJobRepository, eachHeadH1, 902, ciWorkflowPath, "schedule", 902, 1, ciAttemptStartedAt)
-	recorded, err := rig.settler.evidence.Read(t.Context(), ciJobRepository, eachHeadH1)
+	recorded, err := rig.settler.evidence.Read(store.WithSystemWork(t.Context()), ciJobRepository, eachHeadH1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1338,7 +1338,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 		const formerH5 = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
 		rig.exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
 
-		subjects, err := checkStateSubjects(t.Context(), rig.settler.pool, []delivery.AttributedHead{{
+		subjects, err := checkStateSubjects(store.WithSystemWork(t.Context()), rig.settler.pool, []delivery.AttributedHead{{
 			Repo: ciJobRepository, PullRepo: parent, Number: 70, HeadSHA: eachHeadH3, Open: true,
 		}})
 		if err != nil {

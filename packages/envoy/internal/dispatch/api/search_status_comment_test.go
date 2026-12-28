@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -94,7 +96,13 @@ func TestStatusCommentSearchExclusionAloneKeepsOrdinaryText(t *testing.T) {
 		t.Run(tc.query, func(t *testing.T) {
 			query := keywords(tc.query)
 			query.Set("kind", "comment")
-			response := rig.send(t, scopedToken, http.MethodGet, "/api/v1/search?"+query.Encode(), nil)
+			request := rig.caller.presenting(t, http.MethodGet, "/api/v1/search?"+query.Encode(), scopedToken, nil)
+			if strings.HasPrefix(tc.query, "-") {
+				// Every item without the word matches, so the count reads the whole index and no plan can avoid it.
+				own, _ := storetest.WithOwnRequestStatements(request.Context())
+				request = request.WithContext(own)
+			}
+			response := rig.serve(request)
 			requireTaken(t, "search present comments", response, http.StatusOK)
 			answer := decodeBody[displaymodel.SearchResponse](t, response)
 			if answer.Total != 1 || answer.Reachable != 1 || len(answer.Results) != 1 ||
@@ -102,6 +110,97 @@ func TestStatusCommentSearchExclusionAloneKeepsOrdinaryText(t *testing.T) {
 				t.Fatalf("want the one comment whose visible text meets %q: %s", tc.query, response.Body)
 			}
 		})
+	}
+}
+
+func TestStatusCommentSearchFindsACommentByTheWordsItsReaderSees(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Parent of a status change", nil)
+	hidden := rig.issue(t, privateTestProject, "Child in another project", nil)
+	onParent := storeLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n- "+hidden+" moved from `triage` to `done` (`include_children`)")
+	onHidden := storeLegacyStatusComment(t, rig, hidden, "Dispatch changed the issues below.\n\n- "+parent+" moved from `todo` to `done` (`include_children`)")
+	rig.makePrivate(t)
+
+	for _, tc := range []struct {
+		name, query          string
+		restricted, everyone []string
+	}{
+		{"the hidden issue's key", privateTestProject, nil, []string{onParent}},
+		{"a visible word", "moved", []string{onParent}, []string{onParent, onHidden}},
+		{"an exclusion alone", "-triage", []string{onParent}, []string{onHidden}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := keywords(tc.query)
+			query.Set("kind", "comment")
+			path := "/api/v1/search/results?" + query.Encode()
+			for reader, read := range map[string]struct {
+				response *httptest.ResponseRecorder
+				want     []string
+			}{
+				"a reader of the parent's project alone": {rig.send(t, scopedToken, http.MethodGet, path, nil), tc.restricted},
+				"a reader of both projects":              {rig.asPerson(t, http.MethodGet, path, nil), tc.everyone},
+			} {
+				requireTaken(t, "search as "+reader, read.response, http.StatusOK)
+				answer := decodeBody[displaymodel.SearchResponse](t, read.response)
+				var got []string
+				for _, hit := range answer.Results {
+					got = append(got, hit.ID)
+				}
+				slices.Sort(got)
+				want := slices.Sorted(slices.Values(read.want))
+				if !slices.Equal(got, want) || answer.Total != len(want) || answer.Reachable != len(want) {
+					t.Errorf("%s finds %v, total %d, reachable %d; want %v and as many of each", reader, got, answer.Total, answer.Reachable, want)
+				}
+			}
+		})
+	}
+}
+
+// TestAStatusCommentsHiddenLineGivesItNoMeaning: the vector of a generated comment is made from its stored text, so while
+// a line of it can be hidden the vector neither finds the comment nor lifts it above its place by words. The lift while
+// every project is public is the control.
+func TestAStatusCommentsHiddenLineGivesItNoMeaning(t *testing.T) {
+	t.Parallel()
+	const visibleWord, nearHiddenLine = "moved", "wibbleflorp"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{visibleWord: queryVector(), nearHiddenLine: queryVector()}}
+	rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder})
+	parent := rig.issue(t, brokerTestProject, "Parent of a status change", nil)
+	hidden := rig.issue(t, privateTestProject, "Child in another project", nil)
+	comment := storeLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n- "+hidden+" moved from `triage` to `done` (`include_children`)")
+	embedWindowsAs(t, rig.database, embedder, "comment_block", "comment/"+comment, angledVector(0.9, 2))
+	processAllPending(t, rig.database, embedder)
+
+	search := func(query string) displaymodel.SearchResponse {
+		t.Helper()
+		path := "/api/v1/search/results?" + url.Values{"q": {query}, "kind": {"comment"}}.Encode()
+		response := rig.send(t, scopedToken, http.MethodGet, path, nil)
+		requireTaken(t, "search for "+query, response, http.StatusOK)
+		answer := decodeBody[displaymodel.SearchResponse](t, response)
+		if answer.Degraded != "" {
+			t.Fatalf("the search for %q answered degraded %q, so no meaning was read", query, answer.Degraded)
+		}
+		return answer
+	}
+	rank := func() float64 {
+		t.Helper()
+		return searchHit(t, search(visibleWord), "comment", comment).Rank
+	}
+
+	public := rank()
+	rig.makePrivate(t)
+	private := rank()
+	if found := search(nearHiddenLine); len(found.Results) != 0 {
+		t.Errorf("a question near the hidden line, with no word of the comment, finds %+v, want nothing", found.Results)
+	}
+	seedExec(t, rig.database, "remove the comment's vector", `update embeddings set embedding = null
+		where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, comment)
+	words := rank()
+	if public <= words {
+		t.Fatalf("with every project public the comment ranks %v, and %v by words alone, want higher: its vector gives no meaning at all", public, words)
+	}
+	if private != words {
+		t.Errorf("with the line hidden the comment ranks %v, want %v as by words alone", private, words)
 	}
 }
 
@@ -185,7 +284,7 @@ func TestStatusCommentSearchRanksVisibleTextWithAndWithoutCountIndex(t *testing.
 			p.missingIndexes = form.missing
 			for _, term := range []string{"moved", "issue", "moved -triage", "triage"} {
 				p.text = term
-				response, err := rig.served.runKeywordSearch(withHeldViewer(t.Context(), p.viewer), p, searchStatementBound)
+				response, err := rig.served.runKeywordSearch(rig.served.requestContext(withHeldViewer(t.Context(), p.viewer)), p, searchStatementBound)
 				if err != nil {
 					t.Fatalf("search for %q: %v", term, err)
 				}

@@ -374,6 +374,7 @@ var askScopeScenarios = map[string]askScopeScenario{
 	}},
 	"the follower routes": {producer: "api/ask_followers.go writeAskFollower", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
+		seedStoredSessions(t, f.database, "session-scope-follower")
 		for _, shape := range scopeShapes {
 			target := "/api/v1/asks/" + asks[shape].id + "/followers/session-scope-follower"
 			if followed := dispatchRequest(t, f.handler, http.MethodPut, target, map[string]any{}, "alice"); followed.Code != http.StatusNoContent {

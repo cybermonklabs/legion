@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -93,14 +95,16 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		Reader: caller.ID, Who: caller, Credential: credential, State: query.State,
 		Types: query.Type, Issue: issue,
 		CountsOnly: query.Shape == meInboxShapeCounts, Trees: wantsDisplayTrees(r), RewriteBound: askRewriteBound(),
+		HidesRows: viewerHidesRows(ctx),
 	}
 	if artifact != nil {
 		request.Artifact = *artifact
 	}
+	var person string
 	switch query.WaitingOn {
-	case "", inbox.WaitingOnMe:
-		request.WaitingOn = inbox.WaitingOnMe
-	case inbox.WaitingOnAnyone:
+	case "", "me":
+		request.WaitingOn, person = inbox.WaitingOnMe, caller.ID
+	case "anyone":
 		request.WaitingOn = inbox.WaitingOnAnyone
 	default:
 		mode, login, err := s.inboxAssigneeFilter(ctx, query.WaitingOn, caller)
@@ -112,19 +116,25 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "waiting_on must be me, anyone or a person's email"))
 			return
 		}
-		request.WaitingOn = login
+		request.WaitingOn, person = login, login
 	}
 	var shape readShape
 	if request.CountsOnly {
 		shape.members = append(shape.members, readShapeMember{"shape", meInboxShapeCounts})
 	}
 	noteReadShape(ctx, shape)
-	page, err := inbox.Read(ctx, s.deps.Store.Pool, request)
+	var page inbox.Page
+	var known knownPastWaits
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		page, known, err = s.readMyInboxAtTheCut(ctx, request, person)
+	} else {
+		page, err = inbox.Read(ctx, s.deps.Store.Pool, request)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	body, err := s.shapeMeInbox(ctx, page, request)
+	body, err := s.shapeMeInbox(ctx, page, request, known)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -136,6 +146,46 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeMeInbox(w, r, body)
+}
+
+func (s *server) readMyInboxAtTheCut(ctx context.Context, request inbox.Request, person string) (inbox.Page, knownPastWaits, error) {
+	if _, limited := restrictedPersonViewer(ctx); !limited || request.CountsOnly {
+		page, err := inbox.ReadAtCut(ctx, s.deps.Store.Pool, request)
+		if err != nil || page.Viewer.Open || request.CountsOnly {
+			return page, knownPastWaits{everyone: page.Viewer.Open}, err
+		}
+	}
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return inbox.Page{}, knownPastWaits{}, err
+	}
+	defer tx.Rollback(ctx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return inbox.Page{}, knownPastWaits{}, err
+	}
+	request.HidesRows = viewerHidesRows(ctx)
+	waits, err := readPastWaits(ctx, tx, person)
+	if err != nil {
+		return inbox.Page{}, knownPastWaits{}, err
+	}
+	known, err := readKnownPastWaits(ctx, tx, viewer, waits)
+	if err != nil {
+		return inbox.Page{}, knownPastWaits{}, err
+	}
+	if !viewer.Open && person != "" && person != viewer.Person {
+		request.AskIDs = make([]string, 0, len(waits))
+		for _, wait := range waits {
+			if known.has(wait.ask) {
+				request.AskIDs = append(request.AskIDs, wait.ask)
+			}
+		}
+	}
+	page, err := inbox.ReadAtCut(ctx, tx, request)
+	if err != nil {
+		return inbox.Page{}, knownPastWaits{}, err
+	}
+	return page, known, tx.Commit(ctx)
 }
 
 const meInboxChunkEntries = 32
@@ -197,7 +247,7 @@ func (s *server) writeMeInbox(w http.ResponseWriter, r *http.Request, body meInb
 
 const meInboxDecodeRows = 64
 
-func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbox.Request) (meInbox, error) {
+func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbox.Request, known knownPastWaits) (meInbox, error) {
 	body := meInbox{
 		Items: []meInboxEntry{},
 		Counts: meInboxCounts{
@@ -217,6 +267,10 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	if err != nil {
 		return meInbox{}, err
 	}
+	identity := projectionViewer(ctx)
+	page.Viewer.Person, page.Viewer.Session = identity.Person, identity.Session
+	projectionCtx := withHeldViewer(ctx, page.Viewer)
+	projectApprovalGates(projectionCtx, gates)
 	shapeBuilt(request.Trees, func(reader *displayTreeReader) {
 		for _, gate := range gates {
 			registerApprovalGateTrees(reader, gate)
@@ -237,7 +291,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	threadRanks := make([]*meInboxPriorityRank, len(page.Threads))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		reads, ranks, err := s.decodeInboxAsks(groupCtx, page.Asks, request.RewriteBound)
+		reads, ranks, err := s.decodeInboxAsks(withHeldViewer(groupCtx, page.Viewer), page.Asks, request.RewriteBound)
 		if err != nil {
 			return err
 		}
@@ -254,9 +308,12 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			}
 			reader.primeDisplayTrees(stored)
 		}
-		asks, askRanks = shapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
+		if asks, err = s.shapeInboxAsks(groupCtx, page.Viewer, reads, s.askRouteReachReader(groupCtx), reader); err != nil {
+			return err
+		}
+		askRanks = ranks
 		reader.resolve()
-		return s.inboxAtTheCutUnder(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
+		return s.inboxAtTheCutUnder(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries), known)
 	})
 	group.Go(func() error {
 		shaped := make([]displaymodel.MyReplyRow, len(page.Agents))
@@ -445,7 +502,7 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts
 		parts.followers = append(parts.followers, follower)
 	}
 	if row.Reach.Held() {
-		_, reach, err := scanAskReach(row.Reach)
+		_, reach, err := scanAskReach(ctx, row.Reach)
 		if err != nil {
 			return askThreadParts{}, err
 		}

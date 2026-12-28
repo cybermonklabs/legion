@@ -660,3 +660,83 @@ func TestAViewerThatSeesNoProjectReadsNoItemOfOne(t *testing.T) {
 func seeingProjects(projects ...string) Viewer {
 	return Viewer{Projects: model.Viewer{Open: true, Sees: projects}}
 }
+
+func TestBlockPrefixesUseCanonicalDocumentAddresses(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seed, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seed.Rollback(ctx)
+	createReferenceProject(t, seed, "BPUBLIC")
+	createReferenceProject(t, seed, "BPRIVATE")
+	if _, err := seed.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'BPRIVATE'`); err != nil {
+		t.Fatal(err)
+	}
+	document, refKey := createReferenceArtifact(t, seed, "", "BPUBLIC", "prefixes")
+	_, other := createReferenceArtifact(t, seed, "", "BPUBLIC", "other")
+	for _, block := range []string{"ab12cd34ef", "ab12cd34ff"} {
+		insertPrefixBlock(t, seed, document, document, block, "The block "+block+".", 1)
+	}
+	if err := seed.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	request := storetest.Request(t, database)
+	who := model.Actor{Kind: "user", ID: "alice"}
+	viewer := Viewer{Projects: everyProject}
+	visibility := store.WithViewer(ctx, store.Viewer{Person: "alice", Open: true, Sees: []string{"BPUBLIC"}})
+	check := func(scope Scope, count int) {
+		t.Helper()
+		_, err := ResolvePrefix(visibility, request.Pool, who, "block", scope, "ab12cd34", viewer)
+		var ambiguous *ErrPrefixAmbiguous
+		if count == 0 {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("ResolvePrefix in %s = %v, want no match", scope.Document, err)
+			}
+		} else if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != count {
+			t.Fatalf("ResolvePrefix in %s = %v, want %d candidates", scope.Document, err, count)
+		}
+		short := ShortID{Kind: "block", Scope: scope, Prefix: "ab12cd34"}
+		whole, many, err := ResolvePrefixes(visibility, request.Pool, &who, viewer, []ShortID{short})
+		if err != nil || len(whole) != 0 || many[short] != (count > 1) {
+			t.Fatalf("ResolvePrefixes in %s = %v, %v, %v", scope.Document, whole, many, err)
+		}
+	}
+	check(Scope{Document: refKey}, 2)
+	check(Scope{Document: other}, 0)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into graph_nodes (
+			kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
+			subject_project, target_project_keys, target_owner_required, target_parties,
+			copied_project_keys, copied_owner_required, copied_parties)
+			values ('block', $1, 'block', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0,
+				'BPRIVATE', '{}', false, '{}', '{}', false, '{}')`, refKey+"#ab12cd34ef")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := ResolvePrefix(visibility, request.Pool, who, "block", Scope{Document: refKey}, "ab12cd34", viewer)
+	if err != nil || resolved.ID != "ab12cd34ff" {
+		t.Fatalf("the prefix with one hidden projection = %+v, %v, want ab12cd34ff", resolved, err)
+	}
+	short := ShortID{Kind: "block", Scope: Scope{Document: refKey}, Prefix: "ab12cd34"}
+	whole, many, err := ResolvePrefixes(visibility, request.Pool, &who, viewer, []ShortID{short})
+	if err != nil || len(whole) != 1 || whole[short].ID != "ab12cd34ff" || len(many) != 0 {
+		t.Fatalf("the batched prefix with one hidden projection = %v, %v, %v", whole, many, err)
+	}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update artifacts set subject_project = 'BPRIVATE' where id = $1::uuid`, document)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check(Scope{Document: refKey}, 0)
+}

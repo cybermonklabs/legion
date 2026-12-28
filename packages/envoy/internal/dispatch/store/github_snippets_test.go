@@ -112,11 +112,9 @@ func TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection(t *testing.T) {
 
 func TestGitHubAuthorityDurableProofKeysAndStaleWriters(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	_, reader := githubAuthorityConnection(t, database)
-	cache := GitHubSnippets{Pool: database.Pool}
+	database, cache, ctx, reader := githubSnippetOwnerFixture(t)
 	const repo = "acme/widgets"
-	claim, won, err := cache.Claim(t.Context(), repo, "proof")
+	claim, won, err := cache.Claim(ctx, repo, "proof")
 	if err != nil || !won {
 		t.Fatalf("claim: %v %v", won, err)
 	}
@@ -124,7 +122,7 @@ func TestGitHubAuthorityDurableProofKeysAndStaleWriters(t *testing.T) {
 	result := GitHubPublication{Generation: 0, RepositoryID: 3130,
 		Decision: &githubauthority.Decision{Visibility: githubauthority.Private, DecidedAt: claim.StartedAt},
 		Reader:   &proofKey, Proof: &githubauthority.Proof{Granted: true, MadeAt: claim.StartedAt}}
-	if ok, err := cache.Publish(t.Context(), claim, result); err != nil || !ok {
+	if ok, err := cache.Publish(ctx, claim, result); err != nil || !ok {
 		t.Fatalf("publish: %v %v", ok, err)
 	}
 	for _, change := range []func(*githubauthority.Reader){
@@ -137,7 +135,7 @@ func TestGitHubAuthorityDurableProofKeysAndStaleWriters(t *testing.T) {
 	} {
 		other := reader
 		change(&other)
-		a, err := cache.Authority(t.Context(), repo, other)
+		a, err := cache.Authority(ctx, repo, other)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,7 +143,7 @@ func TestGitHubAuthorityDurableProofKeysAndStaleWriters(t *testing.T) {
 			t.Fatalf("proof shared with wrong key: %+v", other.Key)
 		}
 	}
-	late, won, err := cache.Claim(t.Context(), repo, "late-proof")
+	late, won, err := cache.Claim(ctx, repo, "late-proof")
 	if err != nil || !won {
 		t.Fatalf("late claim: %v %v", won, err)
 	}
@@ -153,11 +151,11 @@ func TestGitHubAuthorityDurableProofKeysAndStaleWriters(t *testing.T) {
 	result.Proof.MadeAt = late.StartedAt
 	githubAuthorityExec(t, database, `update github_repository_generations set generation = 1 where repository = $1`, repo)
 	githubAuthorityExec(t, database, `update github_connections set token_generation = token_generation + 1`)
-	if ok, err := cache.Publish(t.Context(), late, result); err != nil || !ok {
+	if ok, err := cache.Publish(ctx, late, result); err != nil || !ok {
 		t.Fatalf("late publication: %v %v", ok, err)
 	}
 	reader.Key.TokenGeneration++
-	a, err := cache.Authority(t.Context(), repo, reader)
+	a, err := cache.Authority(ctx, repo, reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,31 +165,30 @@ func TestGitHubAuthorityDurableProofKeysAndStaleWriters(t *testing.T) {
 	if verdict, _ := githubauthority.Judge(a.State); verdict == githubauthority.Serve {
 		t.Fatal("stale visibility granted source")
 	}
-	claim, won, err = cache.Claim(t.Context(), repo, "old-connection")
+	claim, won, err = cache.Claim(ctx, repo, "old-connection")
 	if err != nil || !won {
 		t.Fatalf("claim: %v %v", won, err)
 	}
 	result.Generation = 1
 	result.Decision.Generation = 1
 	result.Decision.DecidedAt = claim.StartedAt
-	if ok, err := cache.Publish(t.Context(), claim, result); err != nil || !ok {
+	if ok, err := cache.Publish(ctx, claim, result); err != nil || !ok {
 		t.Fatalf("publication: %v %v", ok, err)
 	}
-	a, err = cache.Authority(t.Context(), repo, reader)
+	a, err = cache.Authority(ctx, repo, reader)
 	if err != nil || a.Proof != nil {
 		t.Fatalf("old token writer supplied a new-token proof: %+v %v", a, err)
 	}
+	requireGitHubSnippetBackingHidden(t, ctx, cache.Pool)
 }
 
 func TestGitHubAuthorityProofPublicationDeletesSupersededAndExpiredProofs(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	_, reader := githubAuthorityConnection(t, database)
-	cache := GitHubSnippets{Pool: database.Pool}
+	database, cache, ctx, reader := githubSnippetOwnerFixture(t)
 	const repo = "acme/widgets"
 	publishProof := func(key string) {
 		t.Helper()
-		claim, won, err := cache.Claim(t.Context(), repo, key)
+		claim, won, err := cache.Claim(ctx, repo, key)
 		if err != nil || !won {
 			t.Fatalf("claim: %v %v", won, err)
 		}
@@ -199,7 +196,7 @@ func TestGitHubAuthorityProofPublicationDeletesSupersededAndExpiredProofs(t *tes
 		result := GitHubPublication{RepositoryID: 3130,
 			Decision: &githubauthority.Decision{Visibility: githubauthority.Private, DecidedAt: claim.StartedAt},
 			Reader:   &proofKey, Proof: &githubauthority.Proof{Granted: true, MadeAt: claim.StartedAt}}
-		if ok, err := cache.Publish(t.Context(), claim, result); err != nil || !ok {
+		if ok, err := cache.Publish(ctx, claim, result); err != nil || !ok {
 			t.Fatalf("publish the proof at token generation %d: %v %v", proofKey.TokenGeneration, ok, err)
 		}
 	}
@@ -231,12 +228,12 @@ func TestGitHubAuthorityProofPublicationDeletesSupersededAndExpiredProofs(t *tes
 	if bobCurrent != 1 {
 		t.Errorf("another reader's current proof is gone: %d left", bobCurrent)
 	}
+	requireGitHubSnippetBackingHidden(t, ctx, cache.Pool)
 }
 
 func TestGitHubAuthorityReadClaimHasOneWinnerAndRejectsReplacementLoser(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	cache := GitHubSnippets{Pool: database.Pool}
+	database, cache, ctx, _ := githubSnippetOwnerFixture(t)
 	const repo = "acme/widgets"
 	var wg sync.WaitGroup
 	type answer struct {
@@ -249,7 +246,7 @@ func TestGitHubAuthorityReadClaimHasOneWinnerAndRejectsReplacementLoser(t *testi
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c, won, err := cache.Claim(t.Context(), repo, "file")
+			c, won, err := cache.Claim(ctx, repo, "file")
 			answers <- answer{c, won, err}
 		}()
 	}
@@ -270,30 +267,30 @@ func TestGitHubAuthorityReadClaimHasOneWinnerAndRejectsReplacementLoser(t *testi
 		t.Fatalf("claim winners = %d, want 1", winners)
 	}
 	githubAuthorityExec(t, database, `update github_read_claims set lease_until = now() where read_key = 'file'`)
-	second, won, err := cache.Claim(t.Context(), repo, "file")
+	second, won, err := cache.Claim(ctx, repo, "file")
 	if err != nil || !won {
 		t.Fatalf("replacement claim: %v %v", won, err)
 	}
 	publication := GitHubPublication{Files: []GitHubFile{{Commit: strings.Repeat("a", 40), Path: "main.go", Content: "new"}}}
-	if ok, err := cache.Publish(t.Context(), second, publication); err != nil || !ok {
+	if ok, err := cache.Publish(ctx, second, publication); err != nil || !ok {
 		t.Fatalf("winner publish: %v %v", ok, err)
 	}
 	publication.Files[0].Content = "old"
-	if ok, err := cache.Publish(t.Context(), first, publication); err != nil || ok {
+	if ok, err := cache.Publish(ctx, first, publication); err != nil || ok {
 		t.Fatalf("dead claimant published: %v %v", ok, err)
 	}
-	file, held, err := cache.File(t.Context(), repo, publication.Files[0].Commit, "main.go")
+	file, held, err := cache.File(ctx, repo, publication.Files[0].Commit, "main.go")
 	if err != nil || !held || file.Content != "new" {
 		t.Fatalf("shared bytes overwritten: %+v %v %v", file, held, err)
 	}
+	requireGitHubSnippetBackingHidden(t, ctx, cache.Pool)
 }
 
 func TestGitHubAuthoritySharedCacheBoundsAndRefLifetime(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	cache := GitHubSnippets{Pool: database.Pool}
+	database, cache, ctx, _ := githubSnippetOwnerFixture(t)
 	const repo = "acme/widgets"
-	claim, won, err := cache.Claim(t.Context(), repo, "bounds")
+	claim, won, err := cache.Claim(ctx, repo, "bounds")
 	if err != nil || !won {
 		t.Fatalf("claim: %v %v", won, err)
 	}
@@ -302,7 +299,7 @@ func TestGitHubAuthoritySharedCacheBoundsAndRefLifetime(t *testing.T) {
 	for i := range files {
 		files[i] = GitHubFile{Commit: strings.Repeat("a", 40), Path: fmt.Sprintf("%d.go", i), Content: strings.Repeat("x", 1<<20)}
 	}
-	if ok, err := cache.Publish(t.Context(), claim, GitHubPublication{Files: files, Blob: "main/0.go", ResolvedAt: at}); err != nil || !ok {
+	if ok, err := cache.Publish(ctx, claim, GitHubPublication{Files: files, Blob: "main/0.go", ResolvedAt: at}); err != nil || !ok {
 		t.Fatalf("publish: %v %v", ok, err)
 	}
 	var charge int64
@@ -312,17 +309,18 @@ func TestGitHubAuthoritySharedCacheBoundsAndRefLifetime(t *testing.T) {
 	if charge > GitHubSnippetFilesBytes {
 		t.Fatalf("shared file cache charge %d exceeds GitHubSnippetFilesBytes, %d", charge, GitHubSnippetFilesBytes)
 	}
-	claim, won, err = cache.Claim(t.Context(), repo, "ref")
+	claim, won, err = cache.Claim(ctx, repo, "ref")
 	if err != nil || !won {
 		t.Fatalf("claim: %v %v", won, err)
 	}
-	if ok, err := cache.Publish(t.Context(), claim, GitHubPublication{Files: []GitHubFile{{Commit: strings.Repeat("b", 40), Path: "new.go", Content: "new"}}, Blob: "main/new.go", ResolvedAt: at}); err != nil || !ok {
+	if ok, err := cache.Publish(ctx, claim, GitHubPublication{Files: []GitHubFile{{Commit: strings.Repeat("b", 40), Path: "new.go", Content: "new"}}, Blob: "main/new.go", ResolvedAt: at}); err != nil || !ok {
 		t.Fatalf("publish ref: %v %v", ok, err)
 	}
-	if _, _, held, err := cache.Ref(t.Context(), repo, "main/new.go", at.Add(GitHubSnippetBranchFresh-time.Nanosecond)); err != nil || !held {
+	if _, _, held, err := cache.Ref(ctx, repo, "main/new.go", at.Add(GitHubSnippetBranchFresh-time.Nanosecond)); err != nil || !held {
 		t.Fatalf("fresh ref lost: %v %v", held, err)
 	}
-	if _, _, held, err := cache.Ref(t.Context(), repo, "main/new.go", at.Add(GitHubSnippetBranchFresh)); err != nil || held {
+	if _, _, held, err := cache.Ref(ctx, repo, "main/new.go", at.Add(GitHubSnippetBranchFresh)); err != nil || held {
 		t.Fatalf("ref valid at equality: %v %v", held, err)
 	}
+	requireGitHubSnippetBackingHidden(t, ctx, cache.Pool)
 }
