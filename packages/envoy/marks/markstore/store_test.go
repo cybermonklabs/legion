@@ -201,7 +201,7 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		require.Equal(t, marks.Absent, standing)
 	})
 
-	t.Run("since gives each mark once, and every one where the numbers fell back", func(t *testing.T) {
+	t.Run("since gives each mark once, and every one where the numbers fell back or the store is new", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		r.make(t, "identity-a", 0)
 		r.set(t, "ses_a", first)
@@ -225,10 +225,15 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		require.Equal(t, owner, ended.Entries[0].Owner)
 		require.Equal(t, "ses_a", ended.Entries[0].Session)
 
-		back, err := r.store.Since(ctx, markstore.Position{Store: "identity-a", Number: 1_000})
-		require.NoError(t, err)
-		require.True(t, back.IsWhole)
-		require.Len(t, back.Entries, 2)
+		for _, from := range []markstore.Position{
+			{Store: "identity-a", Number: 1_000},
+			{Store: "identity-before", Number: news.Next.Number},
+		} {
+			all, err := r.store.Since(ctx, from)
+			require.NoError(t, err)
+			require.True(t, all.IsWhole, "%+v", from)
+			require.Len(t, all.Entries, 2, "%+v", from)
+		}
 	})
 
 	t.Run("a mark that cannot be decoded is unknown, and can be ended", func(t *testing.T) {
