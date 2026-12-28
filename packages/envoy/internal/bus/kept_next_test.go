@@ -50,7 +50,7 @@ func searchesSince(reads []bustest.StoredRead) []bustest.StoredRead {
 func TestNoSearchForALanesNextKeptMessageCrossesAnotherKeptMessage(t *testing.T) {
 	t.Parallel()
 	const between = 10
-	s := newUnreadableStream(t)
+	s := newUnreadableStream(t, answeredToTheGiveUp(t)...)
 	lane := bus.KeptRoleSubject(nextKeptRole)
 	s.storeOne(t, unreadableSubject())
 	ended := s.storeOne(t, lane)
@@ -84,7 +84,7 @@ func TestNoSearchForALanesNextKeptMessageCrossesAnotherKeptMessage(t *testing.T)
 
 func TestALanesOnlyMessageCostsNoWalk(t *testing.T) {
 	t.Parallel()
-	s := newUnreadableStream(t)
+	s := newUnreadableStream(t, answeredToTheGiveUp(t)...)
 	lane := bus.KeptRoleSubject(nextKeptRole)
 	s.storeOtherRoles(t, "earlier", 10)
 	only := s.storeOne(t, lane)
@@ -160,7 +160,7 @@ func TestALaneThatLeavesDuringTheWalkEndsIt(t *testing.T) {
 func TestAWalkThatEndsEarlySaysWhereALaterOneGoesOn(t *testing.T) {
 	t.Parallel()
 	const crossed = 5
-	s := newUnreadableStream(t)
+	s := newUnreadableStream(t, answeredToTheGiveUp(t)...)
 	lane := bus.KeptRoleSubject(nextKeptRole)
 	s.storeOne(t, unreadableSubject())
 	finished := s.storeOne(t, lane)
@@ -345,7 +345,7 @@ func TestASearchUnderTwoLeadersSkipsNoMessageEitherOfThemHolds(t *testing.T) {
 	const relayed, first, second = 0, 1, 2
 	cluster := testnats.StartCluster(t, 3)
 	reads := bustest.StartUnreadableReads(t, cluster.URLs()[relayed])
-	client, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithReplicas(3))
+	client, err := bus.ConnectOwningStream([]string{reads.URL()}, append(answeredToTheGiveUp(t), bus.WithReplicas(3))...)
 	if err != nil {
 		t.Fatalf("connect to the cluster: %v", err)
 	}
@@ -427,7 +427,7 @@ func TestASearchTheLeaderCountsNothingForFindsTheNextMessage(t *testing.T) {
 func TestADamagedNewestMessageHidesNoneBeforeIt(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	client, err := bus.ConnectOwningStream([]string{url}, answeredToTheGiveUp(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

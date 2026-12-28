@@ -1141,7 +1141,7 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 			t.Cleanup(owner.Close)
 			served := form.setUp(t, owner)
 			hold := testnats.StartReplyHold(t, uri)
-			client, err := Connect([]string{hold.URL()}, WithStreamSubjectsRefresh(time.Hour))
+			client, err := Connect([]string{hold.URL()}, WithStreamSubjectsRefresh(time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}

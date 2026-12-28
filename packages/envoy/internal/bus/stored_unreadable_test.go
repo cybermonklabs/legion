@@ -227,7 +227,7 @@ func TestAStoredReadThatCannotReadTheEndAnswersThatError(t *testing.T) {
 		}
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			s := newUnreadableStream(t)
+			s := newUnreadableStream(t, answeredToTheGiveUp(t)...)
 			subject := unreadableSubject()
 			stored := s.store(t, subject, 1)
 			s.reads.Fail(row.kind, subject, -1)
@@ -424,7 +424,8 @@ func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), row.api)
-			client, err := bus.ConnectOwningStream([]string{relay.URL()}, bus.WithKeepInterval(time.Hour))
+			fake := clocktest.New(time.Now())
+			client, err := bus.ConnectOwningStream([]string{relay.URL()}, bus.WithKeepInterval(time.Hour), bus.WithClock(fake))
 			if err != nil {
 				t.Fatalf("connect through the relay: %v", err)
 			}
@@ -434,10 +435,17 @@ func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 				t.Fatalf("store on %s: %v", subject, err)
 			}
 			relay.Arm(1)
-			ctx, cancel := context.WithTimeout(context.Background(), unansweredReadDeadline)
+			ctx, cancel := fake.WithTimeout(testwait.Context(t), unansweredReadDeadline)
 			defer cancel()
 			started := time.Now()
-			err = row.read(ctx, client, subject)
+			answered := make(chan error, 1)
+			go func() { answered <- row.read(ctx, client, subject) }()
+			testwait.UntilBeforeAnswer(t, "the relay to drop the read's first request", "the read", answered, func() (int, bool) {
+				sent := relay.Sent()
+				return sent, sent == 1
+			})
+			fake.Advance(bus.LeaderReadTry)
+			err = testwait.Receive(t, "the read's answer, from the request asked again once its first try had ended", answered)
 			if err != nil {
 				t.Fatalf("the read whose first %s went unanswered answered %v after %s; want the leader's answer to the request asked again, well inside the caller's %s", row.name, err, time.Since(started).Round(time.Millisecond), unansweredReadDeadline)
 			}
@@ -689,7 +697,7 @@ func TestATimeReadDoesNotTakeAMissingNewestTimestampForTheEnd(t *testing.T) {
 	url := testnats.URL(t)
 	gets := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
 	reads := bustest.StartUnreadableReads(t, gets.URL())
-	reader, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithKeepInterval(time.Hour))
+	reader, err := bus.ConnectOwningStream([]string{reads.URL()}, append(answeredToTheGiveUp(t), bus.WithKeepInterval(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect the time reader through its miss relay: %v", err)
 	}

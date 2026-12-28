@@ -72,6 +72,8 @@ var ExpectedStreamMismatch = expectedStreamMismatch
 
 var UnreadableCount = unreadableCount
 
+const LeaderReadTry = leaderReadTry
+
 const UnreadableSubjectLine = unreadableSubjectLine
 
 func WithBeforeRequestFlush(before func()) ConnectOption {
