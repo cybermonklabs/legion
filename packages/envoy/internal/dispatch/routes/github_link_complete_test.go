@@ -16,6 +16,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -359,6 +360,24 @@ func TestAGitHubLinkWhoseSignInEndsBeforeItIsRecordedIsNot(t *testing.T) {
 				t.Errorf("GitHub handed out %d tokens and took %d back, want %d of each", len(exchanged), len(returned), row.exchanged)
 			}
 		})
+	}
+}
+
+// The token of a link that was not kept is given back to GitHub although the link's own time is up,
+// as it is when judging the person a second time took the rest of it.
+//
+// Control: a revocation bounded by the link's context alone is never sent.
+func TestAnUnkeptGitHubTokenIsRevokedPastItsLinksTime(t *testing.T) {
+	t.Parallel()
+	github := &linkGitHub{}
+	server := httptest.NewServer(github)
+	t.Cleanup(server.Close)
+	spent, cancel := context.WithCancel(t.Context())
+	cancel()
+	revokeUnkeptGitHubToken(spent, githuboauth.New(linkClientID, linkClientSecret, server.URL, server.URL), linkGitHubAccess)
+	revoked := github.seen(http.MethodDelete, "/applications/"+linkClientID+"/token")
+	if len(revoked) != 1 || !strings.Contains(revoked[0].body, linkGitHubAccess) {
+		t.Errorf("GitHub was sent the revocations %+v, want the one of the unkept token", revoked)
 	}
 }
 

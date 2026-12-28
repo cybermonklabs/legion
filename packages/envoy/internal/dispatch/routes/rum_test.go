@@ -225,7 +225,6 @@ func TestRUMForwardRejectsWithoutContactingIntake(t *testing.T) {
 	}
 }
 
-// meanwhile is an empty part of a request's body that runs what happens before the next part comes.
 type meanwhile func()
 
 func (happens meanwhile) Read([]byte) (int, error) {

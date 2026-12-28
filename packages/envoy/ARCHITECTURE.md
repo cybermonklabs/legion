@@ -81,7 +81,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).
   The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.
-  Every layer and handler behind the gate reads the caller the gate admitted and resolves only what that caller does not carry, and the code rule `internal/lint/callerreads` holds that: it names each function that may resolve the caller, the gate, a layer before or around it, or the one read of what the admitted caller does not carry, and the functions that may call it.
+  Every layer and handler behind the gate reads the caller the gate admitted and resolves only what that caller does not carry.
+  A write's late body and an open socket or event stream resolve the credential again only to stop once it has ended, and take no caller from that answer.
+  The code rule `internal/lint/callerreads` holds all of that: it names each function that may resolve the caller, the gate, a layer before or around it, or the one read of what the admitted caller does not carry, and the functions that may call it.
   An entry permits only the direct context-key and credential-verifier reads it lists; a call-only entry permits none.
   A v1 agent upload establishes its body's actor before a key can release a kept or recovered success; unrelated form errors do not replace independently established admission.
   An ordinary parser failure keeps the keyed layer's claim, failure storage and replay rules, but never grants actor admission or executes an upload.
@@ -97,7 +99,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A credential that has ended stops what it opened within ten seconds: a socket, an event stream, and a write whose body is still arriving.
   A request's caller is resolved before its body is read, and no limit is set on how long a client takes to send one, so an answer given once would let a revoked credential write for as long as its holder kept a body open.
-  Every write of the route table asks again in the body its handler reads (`internal/dispatch/api/body_drain.go`); a new event stream, and a route outside the table that reads a body, has to ask for itself (`streamCallerStands`, `routes/rum.go`).
+  Every write of the route table asks again in the body its handler reads (`internal/dispatch/api/body_drain.go`); a new event stream, and a route outside the table that reads a body, has to ask for itself (`callerStillResolves`, `routes/rum.go`).
   What was admitted whole and in time runs on: a download, a listing from one snapshot, a run already started.
 
 - A Legion launch has one initial report receipt.

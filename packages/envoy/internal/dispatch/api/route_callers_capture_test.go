@@ -449,6 +449,8 @@ type callerRuleCheck struct {
 
 var callerRuleChecks *callerRuleCheck
 
+const backlinksPattern = "/api/v1/issues/{key}/references"
+
 const passBase = "pass (a): each answer is the base's"
 
 const callerWriteLanes = 4

@@ -123,8 +123,6 @@ func (w *callerWorld) observedAs(mount callerMount, kind capturedCaller) map[aut
 	return map[authCredential]int64{credential: 1}
 }
 
-const backlinksPattern = "/api/v1/issues/{key}/references"
-
 var readsOfANamedNode = []string{"GET /api/v1/references", "GET /api/v2/references", "GET /api/v1/lenses", "GET /api/v2/lenses"}
 
 func (reply callerReply) refusedAs(refusal callerReply) callerReply {

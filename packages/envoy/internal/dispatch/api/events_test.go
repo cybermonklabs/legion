@@ -10,6 +10,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -319,6 +320,19 @@ func TestIssueEventsNameTheBlockersTheyMove(t *testing.T) {
 	patch(map[string]any{"title": "Renamed dependent", "blocked_by": []string{kept.Key, dropped.Key}})
 	if got, want := named("issue.updated", dependent.Key), sorted(kept.Key, dropped.Key, added.Key); !slices.Equal(got, want) {
 		t.Errorf("a retitle that moves blockers names %v, want %v, each once", got, want)
+	}
+}
+
+// A read state of an issue that no row holds is a missing issue, and no failure of the server.
+//
+// Control: the write's plain error of the missing row is answered 500 INTERNAL.
+func TestAReadStateOfAnIssueThatIsNotThereIsNotFound(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestHandlerWithStore(t)
+	createInteractionIssue(t, handler, "TEST", "The one issue", "A spec")
+	answered := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/TEST-404/state", map[string]any{"pinned": true}, "alice")
+	if answered.Code != http.StatusNotFound || responseCode(t, answered) != apicode.IssueNotFound.V1Name() {
+		t.Errorf("the read state of TEST-404: %d %s, want 404 %s", answered.Code, answered.Body, apicode.IssueNotFound.V1Name())
 	}
 }
 

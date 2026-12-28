@@ -16,7 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			WriteNote: "When a run is a second past its ends_at without a terminal frame, the reader attempts to insert the deadline error frame into going_events; the write does nothing if another writer ended the run first."},
 		Description: fmt.Sprintf("One run's answer as server-sent events: each frame is "+
 			"`id:` its sequence, `event:` its name (%s, %s, %s, %s, %s, %s, %s, %s, %s) and `data:` the JSON that "+
-			"frame carries, flushed as it is written, and the stream ends on %s or %s. Its position is the "+
+			"frame carries, flushed as it is written, and the stream ends on %s or %s, or with neither once the "+
+			"credential that opened it no longer resolves. Its position is the "+
 			"Last-Event-ID header: the stream answers the frames after that sequence, so a reader that drops rereads "+
 			"nothing. Any pod serves it, since the frames are rows: a run that stored no ending a second past its "+
 			"ends_at is ended by the reader itself, with the error %s. A run whose window ends while no model call waits on a "+

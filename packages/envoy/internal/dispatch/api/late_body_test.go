@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,20 +20,20 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// revokedWithin is R2's bound: how long a revoked credential may go on working.
 const revokedWithin = 10 * time.Second
 
-// lateBody is a request's body whose end is late: it gives head, runs meanwhile, which is what
-// happens while the rest is on its way, and gives tail.
 type lateBody struct {
 	head, tail *bytes.Reader
 	meanwhile  func()
+	fails      error
 }
+
+func (b *lateBody) Close() error { return nil }
 
 func (b *lateBody) Read(p []byte) (int, error) {
 	if b.head.Len() > 0 {
@@ -42,10 +43,13 @@ func (b *lateBody) Read(p []byte) (int, error) {
 		b.meanwhile = nil
 		meanwhile()
 	}
-	return b.tail.Read(p)
+	n, err := b.tail.Read(p)
+	if b.fails != nil && b.tail.Len() == 0 {
+		err = b.fails
+	}
+	return n, err
 }
 
-// endLate makes the last tail bytes of request's body arrive once meanwhile has returned.
 func endLate(t *testing.T, request *http.Request, tail int, meanwhile func()) *http.Request {
 	t.Helper()
 	sent, err := io.ReadAll(request.Body)
@@ -53,7 +57,7 @@ func endLate(t *testing.T, request *http.Request, tail int, meanwhile func()) *h
 		t.Fatalf("read the %d bytes to send, %d of them late: %v", len(sent), tail, err)
 	}
 	at := len(sent) - tail
-	request.Body = io.NopCloser(&lateBody{head: bytes.NewReader(sent[:at]), tail: bytes.NewReader(sent[at:]), meanwhile: meanwhile})
+	request.Body = &lateBody{head: bytes.NewReader(sent[:at]), tail: bytes.NewReader(sent[at:]), meanwhile: meanwhile}
 	return request
 }
 
@@ -63,8 +67,6 @@ func servedBy(handler http.Handler, request *http.Request) *httptest.ResponseRec
 	return response
 }
 
-// requireAnsweredAsANewRequest holds late, the answer to a write whose credential ended before its
-// body did, to the answer the same credential's next request gets, header and body.
 func requireAnsweredAsANewRequest(t *testing.T, late, next *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	if late.Code != status || responseCode(t, late) != code {
@@ -76,15 +78,6 @@ func requireAnsweredAsANewRequest(t *testing.T, late, next *httptest.ResponseRec
 	}
 }
 
-func rowsCounted(t *testing.T, database *store.Store, query string) int {
-	t.Helper()
-	var rows int
-	if err := database.Pool.QueryRow(context.Background(), query).Scan(&rows); err != nil {
-		t.Fatalf("count the rows of %q: %v", query, err)
-	}
-	return rows
-}
-
 // A write whose body ends after its credential did is refused as that credential's next request is,
 // and writes nothing, whichever credential it is, whatever ended it, and wherever in the body the
 // late bytes fall. Each credential ends on another server process, whose end reaches this one's
@@ -92,8 +85,9 @@ func rowsCounted(t *testing.T, database *store.Store, query string) int {
 // under the same credential, as late but not ended, is written.
 //
 // Controls: a body that asks nothing writes every row's write; one that asks at its end alone
-// writes the uploads, whose last boundary precedes it; and a drain that leaves the answer as the
-// body's reader made it answers 400 INVALID_JSON.
+// writes the uploads, whose last boundary precedes it; one that asks only where a read brought no
+// error or the body's end writes the upload whose last bytes come with another error; and a drain
+// that leaves the answer as the body's reader made it answers 400 INVALID_JSON.
 func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.T) {
 	t.Parallel()
 	pair := newCheckPair(t, 0)
@@ -165,6 +159,7 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 		body    func(*testing.T) (string, []byte)
 		trailer string
 		tail    int
+		fails   error
 		written string
 		code    string
 	}{
@@ -173,6 +168,7 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 		{name: "a comment after its token's revoke", as: revokedToken, path: "/issues/TEST-1/comments", body: comment, tail: 1, written: comments, code: "TOKEN_REVOKED"},
 		{name: "a comment after its token's expiry", as: expiredToken, path: "/issues/TEST-1/comments", body: comment, tail: 1, written: comments, code: "TOKEN_EXPIRED"},
 		{name: "an upload after its token's revoke", as: revokedToken, path: "/issues/TEST-1/artifacts", body: upload, tail: 600, written: files, code: "TOKEN_REVOKED"},
+		{name: "an upload whose last chunk is malformed", as: revokedToken, path: "/issues/TEST-1/artifacts", body: upload, tail: 600, fails: errors.New("malformed chunked encoding"), written: files, code: "TOKEN_REVOKED"},
 	} {
 		for _, version := range []string{"/api/v1", "/api/v2"} {
 			t.Run(row.name+" on "+version, func(t *testing.T) {
@@ -184,17 +180,22 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 					request.Header.Set("Content-Type", contentType)
 					return request
 				}
-				before := rowsCounted(t, pair.database, row.written)
-				live := servedBy(pair.b.handler, endLate(t, write(), row.tail, func() { pair.b.clock.Advance(revokedWithin) }))
-				if live.Code != http.StatusCreated || rowsCounted(t, pair.database, row.written) != before+1 {
+				lateWrite := func(meanwhile func()) *http.Request {
+					request := endLate(t, write(), row.tail, meanwhile)
+					request.Body.(*lateBody).fails = row.fails
+					return request
+				}
+				before := countRows(t, pair.database, row.written)
+				live := servedBy(pair.b.handler, lateWrite(func() { pair.b.clock.Advance(revokedWithin) }))
+				if live.Code != http.StatusCreated || countRows(t, pair.database, row.written) != before+1 {
 					t.Fatalf("the write as late, its credential live: %d %s, want 201 and one more row", live.Code, live.Body)
 				}
 
-				late := servedBy(pair.b.handler, endLate(t, write(), row.tail, func() {
+				late := servedBy(pair.b.handler, lateWrite(func() {
 					caller.end(t)
 					pair.b.clock.Advance(revokedWithin)
 				}))
-				if rows := rowsCounted(t, pair.database, row.written); rows != before+1 {
+				if rows := countRows(t, pair.database, row.written); rows != before+1 {
 					t.Errorf("the write whose credential ended before its body did wrote %d rows, want none", rows-before-1)
 				}
 				requireAnsweredAsANewRequest(t, late, servedBy(pair.b.handler, write()), http.StatusUnauthorized, row.code)
@@ -228,7 +229,7 @@ func TestAKeyedWriteWhoseBodyEndsAfterItsSignInClaimsNoKey(t *testing.T) {
 			if first := servedBy(pair.b.handler, write(finished)); first.Code != http.StatusCreated {
 				t.Fatalf("the keyed write: %d %s, want 201", first.Code, first.Body)
 			}
-			before := rowsCounted(t, pair.database, keys)
+			before := countRows(t, pair.database, keys)
 			for _, key := range []string{finished, refused} {
 				pair.cookie = seedCheckCookie(t, pair.database)
 				late := servedBy(pair.b.handler, endLate(t, write(key), 1, func() {
@@ -239,7 +240,7 @@ func TestAKeyedWriteWhoseBodyEndsAfterItsSignInClaimsNoKey(t *testing.T) {
 					t.Errorf("the write under %q whose body ended after its sign-in: %d %s, want 401 NO_IDENTITY", key, late.Code, late.Body)
 				}
 			}
-			if claimed := rowsCounted(t, pair.database, keys); claimed != before {
+			if claimed := countRows(t, pair.database, keys); claimed != before {
 				t.Errorf("the refused writes left %d keys claimed, want none", claimed-before)
 			}
 			pair.cookie = seedCheckCookie(t, pair.database)
@@ -276,7 +277,7 @@ func TestALegionSettingsDeleteWhoseBodyEndsAfterItsSignInDeletesNothing(t *testi
 			if late.Code != http.StatusUnauthorized || responseCode(t, late) != "NO_IDENTITY" {
 				t.Errorf("the delete whose body ended after its sign-in: %d %s, want 401 NO_IDENTITY", late.Code, late.Body)
 			}
-			if kept := rowsCounted(t, pair.database, settings); kept != 1 {
+			if kept := countRows(t, pair.database, settings); kept != 1 {
 				t.Errorf("%d settings after the refused delete, want the one", kept)
 			}
 		})
@@ -284,31 +285,40 @@ func TestALegionSettingsDeleteWhoseBodyEndsAfterItsSignInDeletesNothing(t *testi
 }
 
 // A broker token's write whose body ends late asks the broker again, without the proof it has spent
-// and for as long as a new request would wait: a token no longer live is refused, a broker that does
-// not answer is an outage and no revocation, and a live token's write is written although the broker
-// takes twice a socket check's bound to answer.
+// and for as long as a new request would wait: a token no longer live is refused, and so is that of
+// a pod its session has left; a broker that does not answer is an outage and no revocation; and a
+// live token's write is written although the broker takes twice a socket check's bound to answer.
 //
-// Controls: the sockets' check in the question's place answers the slow broker's write 500, and
-// VerifyHeld there answers it 401, its proof used already.
+// Controls: the sockets' check in the question's place answers the slow broker's write 500,
+// VerifyHeld there answers it 401, its proof used already, and a question that drops whom the
+// broker names writes the moved session's comment.
 func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 	t.Parallel()
 	const token = "a-token-writing-late"
+	const sandbox, movedTo = "019a0000-1234-7000-8000-000000000003", "019a0000-1234-7000-8000-000000000004"
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		for _, row := range []struct {
 			name   string
 			upload bool
-			late   func(rig *brokerTokenRig, transport *lateBroker)
+			late   func(t *testing.T, rig *brokerTokenRig, transport *lateBroker)
 			status int
 			code   string
 		}{
-			{name: "a comment after the revoke", late: func(rig *brokerTokenRig, _ *lateBroker) {
+			{name: "a comment after the revoke", late: func(_ *testing.T, rig *brokerTokenRig, _ *lateBroker) {
 				rig.broker.Says(token, ciphertoken.Introspection{Active: false})
 			}, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
-			{name: "an upload after the revoke", upload: true, late: func(rig *brokerTokenRig, _ *lateBroker) {
+			{name: "an upload after the revoke", upload: true, late: func(_ *testing.T, rig *brokerTokenRig, _ *lateBroker) {
 				rig.broker.Says(token, ciphertoken.Introspection{Active: false})
 			}, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
-			{name: "a comment while the broker is down", late: func(_ *brokerTokenRig, transport *lateBroker) { transport.down = true }, status: http.StatusServiceUnavailable, code: "BROKER_UNAVAILABLE"},
-			{name: "an upload while the broker is slow", upload: true, late: func(_ *brokerTokenRig, transport *lateBroker) { transport.takes = 2 * defaultCredentialCheck }, status: http.StatusCreated},
+			{name: "a comment after its session moved to another Sandbox", late: func(t *testing.T, rig *brokerTokenRig, _ *lateBroker) {
+				seedExec(t, rig.database, "the session's move", `
+					insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at, consumed_at, generation)
+					values ($1, $2, 'box', $3, now(), now(), now())`, brokerTestSession, brokerTestPerson, movedTo)
+			}, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_A_SESSION"},
+			{name: "a comment while the broker is down", late: func(_ *testing.T, _ *brokerTokenRig, transport *lateBroker) { transport.down = true }, status: http.StatusServiceUnavailable, code: "BROKER_UNAVAILABLE"},
+			{name: "an upload while the broker is slow", upload: true, late: func(_ *testing.T, _ *brokerTokenRig, transport *lateBroker) {
+				transport.takes = 2 * defaultCredentialCheck
+			}, status: http.StatusCreated},
 		} {
 			t.Run(row.name+" on "+version, func(t *testing.T) {
 				t.Parallel()
@@ -318,7 +328,9 @@ func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 					options.Now, options.HTTP = fake.Now, &http.Client{Transport: transport}
 				})
 				caller := newBrokerCaller(t)
-				rig.broker.Says(token, liveNamedToken(caller.jkt))
+				pod := personScopedTokenAnswer(caller.jkt)
+				pod.PersonPod, pod.SandboxUID = true, sandbox
+				rig.broker.Says(token, pod)
 				issue := seedProject(t, rig, brokerTestProject, "Late").issue
 				write := func() *http.Request {
 					return caller.presenting(t, http.MethodPost, version+"/issues/"+issue+"/comments", token, map[string]any{"body": "Sent late."})
@@ -330,13 +342,13 @@ func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 					}
 					tail, written = 600, `select count(*) from artifacts`
 				}
-				before := rowsCounted(t, rig.database, written)
+				before := countRows(t, rig.database, written)
 
 				late := rig.serve(endLate(t, write(), tail, func() {
-					row.late(rig, transport)
+					row.late(t, rig, transport)
 					fake.Advance(revokedWithin)
 				}))
-				rows := rowsCounted(t, rig.database, written) - before
+				rows := countRows(t, rig.database, written) - before
 				if row.status == http.StatusCreated {
 					if late.Code != http.StatusCreated || rows != 1 {
 						t.Fatalf("the live token's write: %d %s and %d rows, want 201 and one", late.Code, late.Body, rows)
@@ -352,8 +364,124 @@ func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 	}
 }
 
-// lateBroker is the way to the broker: down answers nothing, and takes is how long an answer is, on
-// the server's clock and the verifier's.
+type partedBody struct {
+	rest   []byte
+	parts  int
+	before func()
+}
+
+func (b *partedBody) Read(p []byte) (int, error) {
+	if len(b.rest) == 0 {
+		return 0, io.EOF
+	}
+	b.before()
+	n := copy(p, b.rest[:(len(b.rest)+b.parts-1)/b.parts])
+	b.rest, b.parts = b.rest[n:], b.parts-1
+	return n, nil
+}
+
+func (b *partedBody) Close() error { return nil }
+
+// A write's caller is judged again once a second while its body comes, however many reads bring it,
+// and never again in a body that comes at once. Each time is one read of a pod's session's move, the
+// statement that a new request of the pod's token sends too.
+//
+// Controls: a body that asks at every read sends one for each part, prompt or not; and one that
+// measures the second from the request alone sends one for each part after the first second.
+func TestAWritesCallerIsJudgedAgainOnceASecond(t *testing.T) {
+	t.Parallel()
+	const token, parts = "a-pods-token", 35
+	fake := clocktest.New(time.Now())
+	moves := newHeldStatement(t, "select sandbox_uid::text, person, generation, generation_submicro from session_moves")
+	var read atomic.Int64
+	moves.when = func(context.Context, *pgx.Conn) bool { read.Add(1); return false }
+	rig := newBrokerTokenRigOn(t, testServerOptions{clock: fake, tracer: moves}, func(options *ciphertoken.Options) { options.Now = fake.Now })
+	caller := newBrokerCaller(t)
+	pod := personScopedTokenAnswer(caller.jkt)
+	pod.PersonPod, pod.SandboxUID = true, "019a0000-1234-7000-8000-000000000003"
+	rig.broker.Says(token, pod)
+	issue := seedProject(t, rig, brokerTestProject, "Late").issue
+	for _, row := range []struct {
+		name  string
+		every time.Duration
+		want  int64
+	}{
+		{"whose parts come at once", 0, 1},
+		{"whose parts come over three seconds and a half", 100 * time.Millisecond, 4},
+	} {
+		t.Run("an upload "+row.name, func(t *testing.T) {
+			request := caller.presentingUpload(t, "/api/v2/issues/"+issue+"/artifacts", token, "late.txt", "text/plain", bytes.Repeat([]byte("late "), 200))
+			sent, err := io.ReadAll(request.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Body = &partedBody{rest: sent, parts: parts, before: func() { fake.Advance(row.every) }}
+			before := read.Load()
+			if stored := rig.serve(request); stored.Code != http.StatusCreated {
+				t.Fatalf("the upload: %d %s, want 201", stored.Code, stored.Body)
+			}
+			if got := read.Load() - before; got != row.want {
+				t.Errorf("the session's move was read %d times in %d parts of the body, want %d", got, parts, row.want)
+			}
+		})
+	}
+}
+
+type lapsingVerifier struct {
+	ServiceTokenVerifier
+	lapsed atomic.Pointer[string]
+}
+
+func (v *lapsingVerifier) VerifyClaims(ctx context.Context, raw string, into ...any) (string, oidc.Claims, error) {
+	if expired := v.lapsed.Load(); expired != nil {
+		raw = *expired
+	}
+	return v.ServiceTokenVerifier.VerifyClaims(ctx, raw, into...)
+}
+
+// A service account's write whose body ends after its token expired is refused as a new request of
+// that token is, and one as late under a token still valid is written. Its caller is decided outside
+// the layer that reads the body (decideServiceToken), so the request that the late question judges
+// carries the first answer.
+//
+// Control: a question answered by the caller the request carries writes the late assignment.
+func TestAServiceAccountsWriteWhoseBodyEndsAfterItsTokenIsRefused(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	issuer := newServiceTokenIssuer(t)
+	verifier := &lapsingVerifier{ServiceTokenVerifier: issuer.verifier(t)}
+	rig := newBrokerTokenRigOn(t, testServerOptions{clock: fake, oidc: verifier, sessionMoveConsumers: []ServiceSubject{{Subject: sessionMoveWatch}}})
+	seedExec(t, rig.database, "the session's reservation", `
+		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
+		values ($1, 'alice', 'box', '019a0000-1234-7000-8000-000000000003', now() + interval '1 hour')`, brokerTestSession)
+	token := issuer.mintAs(t, sessionMoveWatch)
+	claims := issuer.Claims(sessionMoveWatch, serviceTokenAudience)
+	claims["exp"] = time.Now().Add(-time.Hour).Unix()
+	expired := issuer.Mint(t, issuer.signing, claims)
+	assign := func(sandbox, generation string) *http.Request {
+		request := httptest.NewRequest(http.MethodPost, "/api/v2/session-moves/assign",
+			strings.NewReader(`{"session_id":"`+brokerTestSession+`","sandbox_uid":"`+sandbox+`","person":"alice","generation":"`+generation+`"}`))
+		request.Header = withBearer(token)
+		request.Header.Set("Content-Type", "application/json")
+		return request
+	}
+	const assigned = `select count(*) from session_moves where sandbox_uid = $1::uuid and consumed_at is not null`
+	const first, second = "019a0000-1234-7000-8000-000000000004", "019a0000-1234-7000-8000-000000000005"
+
+	live := rig.serve(endLate(t, assign(first, "2026-12-21T14:25:00Z"), 1, func() { fake.Advance(revokedWithin) }))
+	if live.Code != http.StatusOK || countRows(t, rig.database, assigned, first) != 1 {
+		t.Fatalf("the assignment as late, its token valid: %d %s, want 200 and its row", live.Code, live.Body)
+	}
+	late := rig.serve(endLate(t, assign(second, "2026-12-21T14:26:00Z"), 1, func() {
+		verifier.lapsed.Store(&expired)
+		fake.Advance(revokedWithin)
+	}))
+	if countRows(t, rig.database, assigned, second) != 0 {
+		t.Error("the assignment whose token expired before its body ended was written")
+	}
+	requireAnsweredAsANewRequest(t, late, rig.serve(assign(second, "2026-12-21T14:26:00Z")), http.StatusUnauthorized, "OIDC_TOKEN_INVALID")
+}
+
 type lateBroker struct {
 	clock *clocktest.Fake
 	takes time.Duration

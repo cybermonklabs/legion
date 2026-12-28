@@ -90,29 +90,39 @@ func (s *server) callerStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); presented {
 		return s.brokerTokenCheck(r)
 	}
-	_, _, err := s.optionalActor(r)
-	return err
-}
-
-// callerResolvesAgain is whether r's caller, resolved once before, would resolve now, refused as a
-// new request of the same credential is. A broker token is asked for without its proof, which the
-// first resolution spent, and for as long as a new request waits for the broker: callerStillResolves
-// bounds that wait to a socket's check instead, and closes for a reopen past it.
-func (s *server) callerResolvesAgain(r *http.Request) error {
-	if _, presented := ciphertoken.Presented(r); presented {
-		defer authTimeOf(r.Context()).span()()
-		if _, _, err := s.deps.BrokerTokens.LiveKeptUntil(r.Context(), r); err != nil {
-			return s.verifyRefusal(err)
-		}
-		return nil
-	}
 	_, _, err := s.optionalActor(withoutResolvedCaller(r))
 	return err
 }
 
-// withoutResolvedCaller is r with its caller to be resolved from its credential again.
+func (s *server) callerResolvesAgain(r *http.Request) error {
+	if _, presented := ciphertoken.Presented(r); !presented {
+		return s.callerStillResolves(r)
+	}
+	defer authTimeOf(r.Context()).span()()
+	caller, _, err := s.deps.BrokerTokens.LiveKeptUntil(r.Context(), r)
+	if err != nil {
+		return s.verifyRefusal(err)
+	}
+	return s.refuseMovedSession(r.Context(), caller)
+}
+
 func withoutResolvedCaller(r *http.Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, nil))
+}
+
+func (s *server) refuseMovedSession(ctx context.Context, caller ciphertoken.Caller) error {
+	if !caller.PersonPod || caller.Session == "" {
+		return nil
+	}
+	current, err := currentSessionMove(ctx, s.deps.Store.Pool, caller.Session)
+	if err != nil {
+		return fmt.Errorf("read the session's current Sandbox assignment: %w", err)
+	}
+	if current.sandbox != "" && (caller.SandboxUID != current.sandbox || model.CanonicalLogin(caller.Person) != current.person) {
+		return errorf(apicode.BrokerTokenNotASession,
+			"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
+	}
+	return nil
 }
 
 func (s *server) brokerTokenStillLive(r *http.Request) error {
@@ -171,15 +181,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if err != nil {
 		return model.Actor{}, false, s.verifyRefusal(err)
 	}
-	if caller := verified.Caller; caller.PersonPod && caller.Session != "" {
-		current, err := currentSessionMove(r.Context(), s.deps.Store.Pool, caller.Session)
-		if err != nil {
-			return model.Actor{}, false, fmt.Errorf("read the session's current Sandbox assignment: %w", err)
-		}
-		if current.sandbox != "" && (caller.SandboxUID != current.sandbox || model.CanonicalLogin(caller.Person) != current.person) {
-			return model.Actor{}, false, errorf(apicode.BrokerTokenNotASession,
-				"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
-		}
+	if err := s.refuseMovedSession(r.Context(), verified.Caller); err != nil {
+		return model.Actor{}, false, err
 	}
 	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
 		return model.Actor{}, false, err

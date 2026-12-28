@@ -368,10 +368,13 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		woken, done := s.goingRunEvents.wait(id)
 		defer done()
 		state, frames, err := goingrun.Frames(r.Context(), s.deps.Store.Pool, id, login, after)
-		if err != nil || s.streamCallerStands(r) != nil {
+		if err != nil {
 			return false
 		}
 		for _, frame := range frames {
+			if s.callerStillResolves(r) != nil {
+				return false
+			}
 			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Name, frame.Data); err != nil {
 				return false
 			}
@@ -396,7 +399,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 			case <-check.C:
 				return true
 			case <-callerCheck.C:
-				if s.streamCallerStands(r) != nil {
+				if s.callerStillResolves(r) != nil {
 					return false
 				}
 			case <-idle.C:

@@ -46,8 +46,6 @@ func (s *server) uploadRefusal(err error) error {
 	return err
 }
 
-// drainKeptHeaders are the headers of a replaced answer that say nothing of what its handler
-// answered: the layers outside the handler set them for every answer.
 var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", "Vary", "X-Content-Type-Options", tokenExpiresHeader}
 
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -71,7 +69,6 @@ func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) htt
 			askedContinue:  expectsContinue(r),
 			readFor:        s.readFor,
 			refuse: func(refusal error) {
-				// Set when the token was admitted, and the answer to a refused token names no expiry.
 				w.Header().Del(tokenExpiresHeader)
 				s.writeAuthenticationError(w, r, refusal)
 			},
@@ -79,11 +76,6 @@ func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) htt
 	}
 }
 
-// drainedBody is a write's body as its layers and its handler read it. The request's caller is
-// resolved before the body is read, and nothing bounds how long a client takes to send one, so ask,
-// put after each read that brought bytes or the body's end, judges the caller again. Once it
-// refuses, every later read fails with its refusal, which answers the write in place of whatever its
-// reader made of the failed read (drainingWriter.begin).
 type drainedBody struct {
 	io.ReadCloser
 	ask     func() error
@@ -98,7 +90,7 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 		return 0, b.refusal
 	}
 	n, err := b.receive(p)
-	if err == nil || errors.Is(err, io.EOF) {
+	if n > 0 || err == nil || errors.Is(err, io.EOF) {
 		if b.refusal = b.ask(); b.refusal != nil {
 			return 0, b.refusal
 		}
@@ -116,17 +108,10 @@ func (b *drainedBody) receive(p []byte) (int, error) {
 	return n, err
 }
 
-// drainedRest reads what is left of a body only to be rid of it, so it asks nothing.
 type drainedRest struct{ *drainedBody }
 
 func (b drainedRest) Read(p []byte) (int, error) { return b.receive(p) }
 
-// lateBodyAsk is what r's body asks after each read (drainedBody): whether r's caller still
-// resolves, once CredentialCheck has passed since it last did. A credential's kept answer and that
-// interval together stay under the ten seconds a revoked one may go on working.
-//
-// An approved change of the command bar carries no credential to judge again: its caller is the
-// person who approved it, and its own transaction checks that person's grant (serveGoingWrite).
 func (s *server) lateBodyAsk(r *http.Request) func() error {
 	asked := s.clock().Now()
 	return func() error {
@@ -180,7 +165,6 @@ func (w *drainingWriter) begin(status int) {
 	}
 }
 
-// replace answers the request by write in place of its handler.
 func (w *drainingWriter) replace(write func(), closes bool) {
 	header := w.ResponseWriter.Header()
 	var kept [len(drainKeptHeaders)][]string

@@ -5,7 +5,10 @@
 // gateCallerRule), and the gate carries the caller it admitted to every layer behind it
 // (admittedCallerOf, admittedCaller). A layer behind the gate that resolves the caller again can
 // reach a caller other than the one the gate admitted, and one that decides a caller rule again
-// can answer otherwise than the route's rule did.
+// can answer otherwise than the route's rule did. What outlasts its first answer resolves the same
+// credential again only to stop where it has ended, and takes no caller from it: a write's late body
+// (callerResolvesAgain) and an open socket or event stream (callerStillResolves,
+// documentSocketStillResolves).
 //
 // In a non-test file of the package, a site that resolves the caller is:
 //
@@ -95,7 +98,7 @@ const (
 // itself, as register does with the sockets' check, is listed here. Exempt permits calls alone,
 // never direct reads.
 var Allowed = []Entry{
-	{Function: "server.optionalActor", CalledBy: []string{"server.gateCallerScopes", "server.withResolvedCaller", "server.decideServiceToken", "server.callerStillResolves", "server.callerResolvesAgain", "server.refuseDocumentSocketCredential", "server.pageCallerOf"}, Reads: []string{"resolvedCallerKey", "Deps.Identity"}, Reason: "the resolution itself: the caller decided before the gate where the request carries one (resolvedCallerKey), else the credential it presents (presentedCredential, signInLogin)"},
+	{Function: "server.optionalActor", CalledBy: []string{"server.gateCallerScopes", "server.withResolvedCaller", "server.decideServiceToken", "server.callerStillResolves", "server.refuseDocumentSocketCredential", "server.pageCallerOf"}, Reads: []string{"resolvedCallerKey", "Deps.Identity"}, Reason: "the resolution itself: the caller decided before the gate where the request carries one (resolvedCallerKey), else the credential it presents (presentedCredential, signInLogin)"},
 	{Function: "presentedCredential", CalledBy: []string{"server.optionalActor", "server.decideServiceToken", "server.resolvePersonalToken", "server.refuseDocumentSocketCredential", "NameCredential"}, Reads: []string{"Deps.AgentTokens", "Deps.OIDC"}, Reason: "names the kind of the credential the request presents, the deployment's shared token (Deps.AgentTokens) and a JWT the service-account verifier reads (Deps.OIDC) among them, for the resolution (optionalActor) and the decisions outside the caller gate"},
 	{Function: "NameCredential", Reads: []string{"Deps.Identity"}, Reason: "names, on the request's timer, the credential that a GitHub account link refuses by its kind before anything resolves it (POST /auth/github/start and POST /auth/github/complete, which the routes package serves outside the route table)"},
 	{Function: "server.serviceTokenActor", CalledBy: []string{"server.optionalActor"}, Reads: []string{"Deps.OIDC"}, Reason: "verifies a service-account token (Deps.OIDC) for optionalActor's resolution"},
@@ -131,11 +134,10 @@ var Allowed = []Entry{
 	{Function: "server.socketGate", CalledBy: []string{"server.liveSocketHandler", "server.documentSocketHandler"}, Reason: "builds a socket's caller gate, the gate its rule names or the route table's (gateCallerScopes)"},
 	{Function: "server.asOfGate", CalledBy: []string{"server.routeLayers"}, Reads: []string{"resolvedCallerKey"}, Reason: "on a row whose caller rule admits no credential, where no caller gate runs, it reads the caller decided before it (resolvedCredential), or resolves it and carries it (withResolvedCaller) before it binds a cut"},
 	{Function: "server.liveSocketHandler", CalledBy: []string{"register"}, Reason: "builds the chain of GET /ws/live, mounted beside the route table, with the broker token's decision (decideBrokerToken) outside its gate"},
-	{Function: "server.callerStillResolves", CalledBy: []string{"server.liveSocketHandler", "server.streamCallerStands"}, Reads: []string{"server.brokerTokenCheck"}, Reason: "the check of a live socket and of an event stream, for as long as it is open: it resolves the opening request's credential again (optionalActor)"},
-	{Function: "server.streamCallerStands", CalledBy: []string{"server.whileCallerStands", "server.streamGoingAnswer", "server.streamGoingRunEvents"}, Reason: "an event stream's question, at each pass, whether the credential that opened it still resolves (callerStillResolves); it gives the stream no caller"},
-	{Function: "server.whileCallerStands", CalledBy: []string{"server.streamDefinition", "server.streamAskRewrite"}, Reason: "puts an event stream's question (streamCallerStands) after each read of a model aid's draft"},
-	{Function: "withoutResolvedCaller", CalledBy: []string{"server.callerResolvesAgain", "server.streamCallerStands", "server.documentSocketStillResolves"}, Reads: []string{"resolvedCallerKey"}, Reason: "drops the decided caller (resolvedCallerKey) from the request a later check resolves again"},
-	{Function: "server.callerResolvesAgain", CalledBy: []string{"server.lateBodyAsk"}, Reads: []string{"Deps.BrokerTokens"}, Reason: "judges a write's caller again where its body came late, outside the caller gate: the credential's resolution (optionalActor), or the secrets broker's answer about its token (Deps.BrokerTokens); it gives the write no caller"},
+	{Function: "server.callerStillResolves", CalledBy: []string{"server.liveSocketHandler", "server.whileCallerStands", "server.streamGoingAnswer", "server.streamGoingRunEvents", "server.callerResolvesAgain"}, Reads: []string{"server.brokerTokenCheck"}, Reason: "the check of a live socket and of an event stream, for as long as it is open, and of a late body with no broker-issued token (callerResolvesAgain): it resolves the opening request's credential again (optionalActor); it gives none of them a caller"},
+	{Function: "server.whileCallerStands", CalledBy: []string{"server.streamDefinition", "server.streamAskRewrite"}, Reason: "puts an event stream's question (callerStillResolves) after each read of a model aid's draft"},
+	{Function: "withoutResolvedCaller", CalledBy: []string{"server.callerStillResolves", "server.documentSocketStillResolves"}, Reads: []string{"resolvedCallerKey"}, Reason: "drops the decided caller (resolvedCallerKey) from the request a later check resolves again"},
+	{Function: "server.callerResolvesAgain", CalledBy: []string{"server.lateBodyAsk"}, Reads: []string{"Deps.BrokerTokens"}, Reason: "judges a write's caller again where its body came late, outside the caller gate: the credential's resolution (callerStillResolves), or the secrets broker's answer about its token (Deps.BrokerTokens); it gives the write no caller"},
 	{Function: "server.lateBodyAsk", CalledBy: []string{"server.drainBeforeAnswer"}, Reason: "what a write's body asks where bytes come late (callerResolvesAgain)"},
 	{Function: "server.drainBeforeAnswer", CalledBy: []string{"server.routeLayers"}, Reason: "holds each write's body, outside its caller gate, to a credential that still resolves (lateBodyAsk)"},
 	{Function: "server.documentSocketHandler", CalledBy: []string{"server.mountDocumentSocket"}, Reason: "builds the chain of " + documentSocket + ", with the broker token's decision (decideBrokerToken) outside its gate"},
@@ -191,8 +193,8 @@ var Exempt = []Entry{
 	{Function: "server.snippetReader", Reason: "reads a snippet through the GitHub account linked to the verified principal of the person at a browser the gate admitted (linkedConnection)"},
 	{Function: "server.streamDefinition", Reason: "GET /definitions/{id}/stream, which ends once the credential that opened it no longer resolves (whileCallerStands)"},
 	{Function: "server.streamAskRewrite", Reason: "the stream of a Rewrite's draft, which ends once the credential that opened it no longer resolves (whileCallerStands)"},
-	{Function: "server.streamGoingAnswer", Reason: "the stream of an answer, which ends once the credential that opened it no longer resolves (streamCallerStands)"},
-	{Function: "server.streamGoingRunEvents", Reason: "the stream of a command run's events, which ends once the credential that opened it no longer resolves (streamCallerStands)"},
+	{Function: "server.streamGoingAnswer", Reason: "the stream of an answer, which ends once the credential that opened it no longer resolves (callerStillResolves)"},
+	{Function: "server.streamGoingRunEvents", Reason: "the stream of a command run's events, which ends once the credential that opened it no longer resolves (callerStillResolves)"},
 	{Function: "server.postPushSubscription", Reason: "stores a push subscription under the current browser session of the person at a browser its route's rule admitted (currentBrowserSession)"},
 	{Function: "AgentListener.claimOne", Reason: agentMessage},
 	{Function: "AgentListener.step", Reason: agentMessage},

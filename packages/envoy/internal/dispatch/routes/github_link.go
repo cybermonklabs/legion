@@ -48,6 +48,7 @@ const (
 	githubLinkMaxBody            = 16 << 10
 	githubLinkMaxState           = 2048
 	githubLinkCompletionTimeout  = 2*githuboauth.Timeout + 15*time.Second
+	githubLinkRevokeTimeout      = 10 * time.Second
 	codeGitHubLinkUnconfigured   = "GITHUB_LINK_UNCONFIGURED"
 	codeGitHubLinkStartFailed    = "GITHUB_LINK_START_FAILED"
 	codeGitHubLinkParamsInvalid  = "GITHUB_LINK_PARAMS_INVALID"
@@ -259,7 +260,6 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusServiceUnavailable, "GitHub account linking is not configured on this server", codeGitHubLinkUnconfigured)
 		return
 	}
-	// The form may outlast the sign-in it came with, so its person is judged once it is in.
 	req.Body = http.MaxBytesReader(w, req.Body, githubLinkMaxBody)
 	unreadable := req.ParseForm()
 	email, principal, ok := r.requireLinkPerson(w, req)
@@ -332,8 +332,6 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// requireLinkPerson is the person at a verified browser sign-in whom req links an account to, or
-// writes why there is none.
 func (r *router) requireLinkPerson(w http.ResponseWriter, req *http.Request) (string, auth.Principal, bool) {
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
@@ -383,6 +381,8 @@ func writeGitHubLinkFailure(w http.ResponseWriter, email, what string, err error
 }
 
 func revokeUnkeptGitHubToken(ctx context.Context, client *githuboauth.Client, token string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubLinkRevokeTimeout)
+	defer cancel()
 	if err := client.Revoke(ctx, token); err != nil {
 		slog.Warn("dispatch: GitHub did not revoke the token of a GitHub account link that was not kept", "error", err)
 	}

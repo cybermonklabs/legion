@@ -373,7 +373,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			}
 			state.Withdrawn = !visible
 		}
-		if s.streamCallerStands(r) != nil {
+		if s.callerStillResolves(r) != nil {
 			return
 		}
 		if state.Withdrawn {
@@ -388,7 +388,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, frame := range frames {
-			if err := writeGoingFrame(w, frame); err != nil {
+			if s.callerStillResolves(r) != nil || writeGoingFrame(w, frame) != nil {
 				return
 			}
 			after = frame.Sequence

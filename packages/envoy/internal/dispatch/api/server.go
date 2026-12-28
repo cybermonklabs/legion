@@ -318,7 +318,9 @@ type Deps struct {
 	// registered before the hub runs. Nil is a server that hears none.
 	Notices *pglisten.Hub
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
-	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
+	// (whileCallerResolves), each closing at the first check that refuses the caller, and how long
+	// after its caller last resolved a write's body asks again as more of it comes (lateBodyAsk),
+	// the write refused where the caller no longer resolves. The check
 	// reads the identity cache (IdentityCache) and a broker token's kept answer
 	// (ciphertoken.Verifier.LiveKeptUntil), so a check inside an entry's life costs no statement
 	// and no introspection. How soon a revoked credential's sockets close at
@@ -729,8 +731,8 @@ type DepsInput struct {
 	// caller runs the hub after it builds the server, since a hub takes no registration once it
 	// runs (pglisten.Hub).
 	Notices *pglisten.Hub
-	// CredentialCheck replaces how often the document and live sockets resolve their caller again
-	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
+	// CredentialCheck replaces how often the document and live sockets, and a write's late body,
+	// resolve their caller again (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
 	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, under the test hooks).
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces the five seconds a stored listener answer serves issue reads and
@@ -3505,8 +3507,8 @@ func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, sta
 }
 
 // writeVersionedError is writeError and writeErrorAt for a version given rather than read from a
-// request, which the writer that refuses from inside a ResponseWriter needs: the drain holds
-// no request, and the mount builds it with the route's version (drainingWriter.begin). status is
+// request, which the writer that refuses an oversize body from inside a ResponseWriter needs: the
+// mount builds it with the route's version (drainingWriter.begin). status is
 // the call's status for a code that takes one, and 0 for every other.
 func writeVersionedError(w http.ResponseWriter, version apiVersion, code apicode.Code, status int, message string) {
 	name, answered := renderCode(version, code, status)
