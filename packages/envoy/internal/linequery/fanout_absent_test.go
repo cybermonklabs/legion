@@ -142,6 +142,18 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 			}}}},
 		},
 		{
+			name: "an event line after a lifetime's last kept record does not show that its socket still runs",
+			in: probe([]linequery.Entry{
+				record(closing, 1, -20*time.Second, "process"),
+				record(closing, 2, -10*time.Second, "relay_socket_opened", "session_id", "last-record-before-the-minute", "pairing", 1),
+				closing.line(1, "00:02:00", "envoy.mark", "last_line", 0),
+			}),
+			want: absentRows(start, absentRun{7, 1}),
+			controls: []control{{"read an event line of the copy as a census record", []edit{{
+				"\n    WHERE payload->>'msg' = 'envoy census record'", "",
+			}}}},
+		},
+		{
 			name: "a session goes unseen from 72 hours after a record to its next record",
 			in: probe([]linequery.Entry{
 				reg(twice, 1, -72*time.Hour+30*time.Second, "seen-twice"),
