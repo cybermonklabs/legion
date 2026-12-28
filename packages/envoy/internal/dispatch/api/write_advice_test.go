@@ -280,8 +280,8 @@ func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
 	handler := newTestHandler(t)
 	createAdviceProject(t, handler, "RECORDS")
 	actor := adviceSessionActor("session-records")
-	record := "Accepted for the merge train: theorem-labs/agent-infra#13897 at 0123456789abcdef0123456789abcdef01234567"
-	sha256Record := "Accepted for the merge train: theorem-labs/agent-infra#13897 at 6EF19B41225C5369F1C104D45D8D85EFA9B057B53B14B4B9B939DD74DECC5321"
+	record := "Accepted for the merge train: example-org/sample-project#42 at 0123456789abcdef0123456789abcdef01234567"
+	sha256Record := "Accepted for the merge train: example-org/sample-project#42 at 6EF19B41225C5369F1C104D45D8D85EFA9B057B53B14B4B9B939DD74DECC5321"
 	newPost := func(t *testing.T) func(string) *int {
 		t.Helper()
 		issue := createAdviceIssue(t, handler, "RECORDS", "Count comments", nil)
@@ -352,7 +352,7 @@ func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
 		} else if *got != 13 {
 			t.Fatalf("record mentioned on a later line: count = %d, want 13", *got)
 		}
-		shortRecord := "Accepted for the merge train: theorem-labs/agent-infra#13897 at 01234567"
+		shortRecord := "Accepted for the merge train: example-org/sample-project#42 at 01234567"
 		if got := post(shortRecord); got == nil {
 			t.Fatal("incomplete record: count absent, want 14")
 		} else if *got != 14 {

@@ -12,6 +12,7 @@ Ordinary microVM pods still keep their volumes.
 Changing the selector does not change a live pod.
 The selector applies to its next pod, except when the issue already has a kept checkout volume and `keep_volume` is still true.
 The next pod then uses that checkout and its claim; selecting the issue does not delete or abandon the claim.
+An issue admitted under `codex_issues` keeps its native checkout volume even when its repository is in `virtual.repositories` and `keep_volume` is false, and the loader refuses an issue named in both `codex_issues` and `virtual.issues`.
 Use an issue without a kept checkout volume to try virtual mode without risking existing work.
 
 The loader refuses a `state_dir` whose workspaces it would lay out under `/vws/workspaces`, where every workspace is read as a virtual one:

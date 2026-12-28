@@ -26,6 +26,7 @@ A fact passes through one pipeline:
   A Codex implementation turn ends independently of the phase, which advances only through the daemon's existing handoff route.
   The bridge waits for the phase lifecycle's acknowledgment of each event.
   A failed write, a missing acknowledgment or a lifecycle exit ends the bridge after bounded settlement of any current prompt, so the worker can resume the same native thread.
+  The bridge's error output carries the lifecycle's, whose last line names the cause of an exit.
   Queued turns report numbered provider outcomes through the claim API.
   The supervisor orders them with direct prompt results from the shim and defers wait-expiry or design news while the exact retired assignment can still be restored.
   Wait news names an exact wait.
@@ -183,7 +184,7 @@ A fact passes through one pipeline:
 
 - `internal/core` holds the pure cores, the workflow core (`core/workflow`) and the composed step (`core/daemon`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import no other package of this repository but the commit-id form (`packages/envoy/commitid`), so tests can exercise each step as a function of its state and event.
   `commitid` is a pure leaf, with no clock, I/O or state, so the core reads it rather than keep a copy.
-  Test files are outside that rule, and so is the test helper `core/agentsession/leancopy/leanlink`, whose `leancopy` build imports `internal/testwait`.
+  Test files are outside that rule, and so is the test helper `core/agentsession/leancopy/leanlink`, which imports `internal/testwait`.
 
 - `internal/corerun` is the one runner of the cores and holds no core's rules: it applies each event under its subject's lock, commits the next state with the effects in one transaction and delivers the obligation points, through the one `corerun.Core` interface a core's adapter implements.
 
@@ -284,6 +285,23 @@ A fact passes through one pipeline:
 - A tmux pane's worker shim adopts its detached descendants and stops them before it reports the session ended.
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
   Stopping a run does not save the working copy or change its pull request's place in the merge queue.
+
+- First admission fixes whether an issue uses the exact-issue Codex opt-in.
+  Later selection changes cannot switch an admitted issue's implementer backend.
+  A selection conflict holds restart and ends the round over a confirmed live pod while keeping that pod.
+  If the original pod is gone, terminal or terminating, the owning daemon queues the report of its work before ending the round.
+  A terminal or terminating pod can still have a bound scratch disk.
+  An unread pod status or a failed report write keeps the round open.
+  The first scoped role launch fixes ownership of the retained volume.
+  An incompatible storage class or size blocks recovery while that disk remains retained.
+  If a replacement detects this mismatch before taking the pod, the update round ends and frees its slot for other issues.
+  Automatic updates wait for compatible storage before opening another round.
+  Cleanup of an old tree preserves the scoped disk when the issue has another live home.
+  Task text follows the receiving pod's recorded checkout.
+  For a scoped issue, the daemon waits for the ready owner's verified checkout before saving the first acceptance notice.
+  Before displacing a live pod that needs a new clone, the daemon checks the destination repository cache.
+  This includes replacement for a changed worker stream and relabelling a carried issue for its new tree.
+  A role that needs a different checkout waits for that pod's update round before it starts.
 
 - No pod is released for idle time.
   How a pod and its disk end: [The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md).
