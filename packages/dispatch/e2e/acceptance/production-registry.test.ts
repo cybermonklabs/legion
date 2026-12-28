@@ -4,12 +4,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  type RegistryEvidence,
-  type RegistryPhase,
-  readScenario,
-} from "./production-read-evidence";
+import { readScenario } from "./production-read-evidence";
 import { runId, scenario } from "./production-read-shell.fixture";
+import type { RegistryEvidence, RegistryPhase } from "./production-registry-evidence";
 
 const reader = fileURLToPath(new URL("./production-read.ts", import.meta.url));
 const instance = "caa00000-0000-4000-8000-000000000001";

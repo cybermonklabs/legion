@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import * as os from "node:os";
 import { join } from "node:path";
 import { deploymentEvidence } from "./production-read-evidence";
+import { verifyServedRelease } from "./production-registry-evidence";
 import {
   fixtureRoute,
   fixtureRouteBytes,
@@ -183,6 +184,51 @@ test("production reads the roster with the approved profile and authenticated ac
   });
 });
 
+test("the served release lookup strips credentials before starting GitHub CLI", () => {
+  const checkout = mkdtempSync(join(realOs.tmpdir(), "safe-delete-release-credentials-"));
+  try {
+    const { mergeCommit, s2Tag } = releaseHistory(checkout);
+    writeS2MergeFixture(checkout, mergeCommit);
+    const inherited = {
+      DISPATCH_CHECK_BEARER: "fixture-bearer",
+      DISPATCH_TOKEN: "fixture-cli-token",
+      DISPATCH_TOKEN_FILE: "/fixture/dispatch-token",
+      DISPATCH_CHECK_REGISTRY_DATABASE_URL: "fixture-registry-url",
+      DISPATCH_CHECK_DATABASE_URL: "fixture-check-url",
+      DATABASE_URL: "fixture-database-url",
+    };
+    const gh = join(checkout, "gh");
+    const checks = Object.keys(inherited)
+      .map((name) => `[ -z "\${${name}+x}" ] || exit 90`)
+      .join("\n");
+    writeFileSync(gh, readFileSync(gh, "utf8").replace("#!/bin/sh\n", `#!/bin/sh\n${checks}\n`));
+    expect(() =>
+      verifyServedRelease(
+        {
+          releases: {
+            s1: { tag, digest: image },
+            s2: { tag, digest: image, commit: s2Tag, mergeCommit },
+            served: { commit: s2Tag, digest: image },
+          },
+        },
+        {
+          ...inherited,
+          PATH: checkout,
+          DISPATCH_CHECK_S1_TAG: tag,
+          DISPATCH_CHECK_S1_DIGEST: image,
+          DISPATCH_CHECK_S2_TAG: tag,
+          DISPATCH_CHECK_S2_DIGEST: image,
+          DISPATCH_CHECK_S2_COMMIT: s2Tag,
+          DISPATCH_CHECK_S2_MERGE_COMMIT: mergeCommit,
+        },
+        checkout
+      )
+    ).not.toThrow();
+  } finally {
+    rmSync(checkout, { recursive: true, force: true });
+  }
+});
+
 test("production accepts a served descendant of the S2 merge and still checks every pod", () => {
   const checkout = mkdtempSync(join(realOs.tmpdir(), "safe-delete-release-"));
   try {
@@ -206,21 +252,32 @@ test("production accepts a served descendant of the S2 merge and still checks ev
         pods: [{ name: "dispatch-1", phase: "Running", ready: true, digest: laterImage }],
       },
     };
-    expect(() => deploymentEvidence(evidence, "FIXTURE", "deployment", checkout)).not.toThrow();
+    expect(() => deploymentEvidence(evidence, "FIXTURE", "deployment")).not.toThrow();
+    writeS2MergeFixture(checkout, mergeCommit);
+    const env = {
+      PATH: checkout,
+      DISPATCH_CHECK_S1_TAG: "s1",
+      DISPATCH_CHECK_S1_DIGEST: image,
+      DISPATCH_CHECK_S2_TAG: "s2",
+      DISPATCH_CHECK_S2_DIGEST: image,
+      DISPATCH_CHECK_S2_COMMIT: s2Tag,
+      DISPATCH_CHECK_S2_MERGE_COMMIT: mergeCommit,
+      DISPATCH_CHECK_SERVED_COMMIT: served,
+      DISPATCH_CHECK_SERVED_DIGEST: laterImage,
+    };
+    expect(() => verifyServedRelease(evidence, env, checkout)).not.toThrow();
 
     const old = structuredClone(evidence);
     old.releases.served.commit = old.health.commit = old.health.fleet_commit = before;
     old.health.fleet_pods = old.health.fleet_pods.map((pod) => ({ ...pod, commit: before }));
-    expect(() => deploymentEvidence(old, "FIXTURE", "deployment", checkout)).toThrow(
-      "does not contain the S2 merge"
-    );
+    expect(() => verifyServedRelease(old, env, checkout)).toThrow("does not contain the S2 merge");
 
     const wrongPod = structuredClone(evidence);
     wrongPod.health.fleet_pods = wrongPod.health.fleet_pods.map((pod) => ({
       ...pod,
       commit: s2Tag,
     }));
-    expect(() => deploymentEvidence(wrongPod, "FIXTURE", "deployment", checkout)).toThrow(
+    expect(() => deploymentEvidence(wrongPod, "FIXTURE", "deployment")).toThrow(
       "pod commit does not match"
     );
 
@@ -229,7 +286,7 @@ test("production accepts a served descendant of the S2 merge and still checks ev
       ...pod,
       digest: image,
     }));
-    expect(() => deploymentEvidence(wrongImage, "FIXTURE", "deployment", checkout)).toThrow(
+    expect(() => deploymentEvidence(wrongImage, "FIXTURE", "deployment")).toThrow(
       "image digest does not match"
     );
   } finally {
