@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Auth: authAny,
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Caller: callerRule{Kind: callerSignedIn},
 		Sight: sightPath,
 		Description: "Restore a deleted document {actor?}. This Dispatch does not restore documents yet: every restore is " +
 			"409 RESTORE_NOT_AVAILABLE, a live document's included, and changes no mark, ask, version or event. A " +

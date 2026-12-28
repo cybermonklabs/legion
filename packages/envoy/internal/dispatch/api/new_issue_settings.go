@@ -59,9 +59,6 @@ func (s *server) configuredNewIssue(ctx context.Context, db queryer) (newIssueSe
 }
 
 func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	set, err := s.configuredNewIssue(r.Context(), nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -86,9 +83,6 @@ type newIssueSettingsInput struct {
 }
 
 func (s *server) setNewIssueSettings(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input newIssueSettingsInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)

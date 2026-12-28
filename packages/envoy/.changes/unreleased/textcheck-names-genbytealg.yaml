@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  `TestNoReaderBypassesTheSettingsTable` passes again: it knows pmdoc's overlay generator, `genbytealg`, as test support, so the generator may pass its environment to the `go list` it runs, and no server file may import it.
+custom:
+  Issue: textcheck-names-genbytealg

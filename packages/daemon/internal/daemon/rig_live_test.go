@@ -213,7 +213,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		if opts.dispatchTokenFile != "" {
 			env = append(env, "ENVOY_URL="+r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE="+opts.dispatchTokenFile)
 		}
-		dispatchOpts := scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, env: append(env, opts.dispatchEnv...), binary: dispatchBinary}
+		dispatchOpts := scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, natsSetupURL: r.nats.fixtureURL, env: append(env, opts.dispatchEnv...), binary: dispatchBinary}
 		if dispatchOpts.binary != "" {
 			log, err := os.OpenFile(filepath.Join(r.evidence, "dispatch.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 			if err != nil {

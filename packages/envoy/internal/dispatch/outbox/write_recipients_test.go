@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -131,5 +132,23 @@ func TestWriteRecipientSelectionReadsArchitectScopeOncePerPass(t *testing.T) {
 				t.Errorf("read holder registration %d times for two facts, want 1", reads)
 			}
 		})
+	}
+}
+
+func TestWriteRecipientSelectionListsADispatchFormDestinationAsRouted(t *testing.T) {
+	topic := "notifications.dispatch.issue.T-1.comment.created"
+	var answer model.WriteEventDestinations
+	for _, subject := range []string{
+		topic, contracts.LegacyAgentSubject("s1"), dispatchForm(t, contracts.NoProject, "s2"), dispatchForm(t, "TT", "s3"),
+	} {
+		routedTo(&answer, subject)
+	}
+	want := []model.WriteRecipient{
+		{Kind: "session", ID: "s1", State: "routed"},
+		{Kind: "session", ID: "s2", State: "routed"},
+		{Kind: "session", ID: "s3", State: "routed"},
+	}
+	if !reflect.DeepEqual(answer.Subjects, []string{topic}) || !reflect.DeepEqual(answer.Items, want) {
+		t.Fatalf("the answer lists subjects %v and recipients %+v, want %v and %+v", answer.Subjects, answer.Items, []string{topic}, want)
 	}
 }

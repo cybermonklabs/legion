@@ -60,7 +60,8 @@ func decidePostIntentCopy(
 			where d.comment_id = $1
 			  and d.target = any($3)
 			  and (`+model.MentionSessionSQL("d")+` = $2
-			       or (d.session_id is null and d.target like 'role:%'))
+			       or (d.session_id is null and d.target like 'role:%'
+			           and d.state not in `+model.DeliveryTakenStatesSQL+`))
 			order by d.target, d.attempt desc
 		`, commentID, sessionID, named)
 		if qErr != nil {
@@ -187,8 +188,8 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	sessionID := ""
 	if send.dest.forward != nil {
 		sessionID = send.dest.forward.holder
-	} else if id, ok := strings.CutPrefix(send.dest.subject, contracts.AgentTopicPrefix); ok {
-		sessionID = id
+	} else {
+		sessionID, _ = sessionOfSubject(send.dest.subject)
 	}
 	if sessionID == "" {
 		send.intentDecided = true

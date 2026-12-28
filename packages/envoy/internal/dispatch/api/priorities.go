@@ -112,8 +112,9 @@ func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 		return
 	}
 	var answers []displaymodel.ReferenceTarget
-	actor, _, err := s.optionalActor(r)
-	if err == nil {
+	actor, _, ok := admittedCallerOf(r)
+	err := errNoAdmittedCaller
+	if ok {
 		trees := s.readDisplayTrees(r.Context(), true)
 		if answers, err = s.referenceTargets(r.Context(), actor, actor.Recorded(), distinct, trees); err == nil {
 			trees.resolve()
@@ -177,9 +178,6 @@ func (everyKeyIsAnIssue) Questions() (map[string]text.Ref, error) { return nil, 
 func (everyKeyIsAnIssue) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
 
 func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	projects := make([]string, 0, len(query["project"]))
 	for _, project := range query["project"] {
@@ -397,7 +395,6 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	id := r.PathValue("id")
 	ctx := r.Context()
 	canFeed := patch.Title != nil || input.Rank != nil
-	filled := canFeed && s.priorityMembersFilled(ctx)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -433,7 +430,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	var projects []string
 	if (patch.Title != nil && *patch.Title != stored.Attributes.Title) || (input.Rank != nil && rank != stored.Attributes.Rank) {
-		projects, err = s.priorityMemberProjects(ctx, tx, id, filled)
+		projects, err = priorityMemberProjects(ctx, tx, id)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -573,7 +570,6 @@ func (s *server) deletePriority(w http.ResponseWriter, r *http.Request) {
 func (s *server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	id := r.PathValue("id")
 	ctx := r.Context()
-	filled := s.priorityMembersFilled(ctx)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -589,7 +585,7 @@ func (s *server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor 
 		s.refusePriorityWrite(w, r, id, err)
 		return
 	}
-	projects, err := s.priorityMemberProjects(ctx, tx, id, filled)
+	projects, err := priorityMemberProjects(ctx, tx, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -633,9 +629,6 @@ func priorityEvent(actor model.Actor, id, change string) model.Event {
 
 // id answer (refusePriorityWrite). A priority somebody deleted still answers its history: the
 func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	_, held, err := prioritystore.Read(r.Context(), s.deps.Store.Pool, id)
 	if err != nil {

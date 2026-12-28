@@ -1,10 +1,10 @@
 import { expect } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { hostGate } from "@legion/test-fixtures/host-tools";
-import { createRunJobSteps, postgresFixture } from "./daemon-go-job-steps-fixture";
+import { hostGate } from "@legion/test-fixtures/host-gate";
+import { createRunJobSteps, postgresFixture, stepPrograms } from "./daemon-go-job-steps-fixture";
 
-const stepGate = hostGate({ programs: ["bash", "python3", "jq", "tee", "mkfifo"] });
+const stepGate = hostGate({ programs: stepPrograms });
 const runJobSteps = createRunJobSteps();
 
 for (const [fixtureFault, reason, failStep] of [

@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/search-intake", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/issues/{key}/search-intake", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Post the search capture's first issue message for automatic delivery to the named session. " +
 			"The session must still be configured when Dispatch records the send. Dispatch does not send it if the " +
@@ -25,7 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 				{Status: http.StatusServiceUnavailable, Body: errorBody{}},
 			},
 		},
-		Scope: scopeProject, ProjectOf: projectPathIssue, OAuthScopes: v2PersonScope,
+		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Replay: replayRecovered(s, s.replayIssueMessage),
 		Refusals: messageWriteRefusals(issueMissingRefusal,
 			apicode.Refusal{Condition: apicode.SearchIntakeDestinationMoved, Code: apicode.PreconditionFailed},

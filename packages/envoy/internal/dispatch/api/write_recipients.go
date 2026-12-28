@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -167,14 +166,7 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		}
 		return
 	}
-	recipients := w.server.writeRecipientAudience(w.request.Context(), ids, func() (model.Viewer, error) {
-		ctx := accesslog.Detached(w.request.Context())
-		caller, _, err := w.server.optionalActor(w.request.WithContext(ctx))
-		if err != nil {
-			return model.Viewer{}, err
-		}
-		return w.server.viewerOf(ctx, caller)
-	})
+	recipients := w.server.writeRecipients(w.request.Context(), ids)
 	if !w.capture.complete {
 		recipients.Known = false
 	}
@@ -224,11 +216,11 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 
 func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
 	return s.writeRecipientAudience(ctx, ids, func() (model.Viewer, error) {
-		caller, _ := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
-		if caller.err != nil {
-			return model.Viewer{}, caller.err
+		caller, _, ok := admittedCallerIn(ctx)
+		if !ok {
+			return model.Viewer{}, errNoAdmittedCaller
 		}
-		return s.viewerOf(ctx, caller.actor)
+		return s.viewerOf(ctx, caller)
 	})
 }
 

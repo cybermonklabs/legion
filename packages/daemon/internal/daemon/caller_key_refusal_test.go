@@ -41,7 +41,7 @@ func TestCallerKeyRefusalRetriesTheSameOutboxRow(t *testing.T) {
 	refused := runner.execute(ctx, first)
 	runner.settle(ctx, first, refused)
 
-	keys := publishedKeys(t, listener)
+	keys := replayedPublishKeys(t, listener)
 	if len(keys) != 1 || !strings.HasPrefix(keys[0], "legion-") {
 		t.Fatalf("UNKNOWN: the listener received publishes under keys %q, want the row's one publish under a legion- key, which the listener reserves to the daemon's broker token", keys)
 	}
@@ -63,8 +63,8 @@ func TestCallerKeyRefusalRetriesTheSameOutboxRow(t *testing.T) {
 	if accepted != nil {
 		t.Fatalf("the retry once the listener accepts = %v, want it published", accepted)
 	}
-	if retried := publishedKeys(t, listener); len(retried) != 2 || retried[1] != retried[0] {
-		t.Fatalf("the listener received publishes under keys %q, want the refused publish and its retry under the one key %s", retried, keys[0])
+	if retried := replayedPublishKeys(t, listener); len(retried) != 2 || retried[1] != record.AfterRefusals(keys[0], 1) {
+		t.Fatalf("the listener received publishes under keys %q, want the refused publish under %s and its retry under %s", retried, keys[0], record.AfterRefusals(keys[0], 1))
 	}
 	if _, kept := outboxRowOf(t, pool, id); kept {
 		t.Fatal("the role message's row is still queued after the listener accepted its retry, want it finished")
@@ -80,7 +80,7 @@ func publishFixture(t *testing.T, id string) publishfixture.Response {
 	return fixture.Response
 }
 
-func publishedKeys(t *testing.T, listener *publishfixture.Replay) []string {
+func replayedPublishKeys(t *testing.T, listener *publishfixture.Replay) []string {
 	t.Helper()
 	received := listener.Received()
 	keys := make([]string, len(received))

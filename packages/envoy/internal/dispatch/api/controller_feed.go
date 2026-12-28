@@ -55,15 +55,12 @@ func issueServes(ctx context.Context, q queryer, keys []string) (map[string]map[
 	return serves, rows.Err()
 }
 
-func (s *server) priorityMemberProjects(ctx context.Context, q queryer, priorityID string, filled bool) ([]string, error) {
-	statement := `with recursive ` + priorityStoredMemberTerms
-	if !filled {
-		statement = `with recursive ` + priorityMemberTerms
-	}
-	rows, err := q.Query(ctx, statement+`
-		select distinct i.project_key from members m
-		join issues i on i.key = m.key
-		join priority_nodes p on p.kind = 'priority' and p.id = m.priority and p.state = 'live'`, []string{priorityID})
+func priorityMemberProjects(ctx context.Context, q queryer, priorityID string) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		select distinct i.project_key from priority_members m
+		join issues i on i.key = m.issue_key
+		join priority_nodes p on p.kind = 'priority' and p.id = m.priority_id and p.state = 'live'
+		where m.priority_id = $1`, priorityID)
 	if err != nil {
 		return nil, err
 	}
