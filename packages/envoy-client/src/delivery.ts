@@ -1047,12 +1047,9 @@ function tooLargeRecordNoticeMatches(subject: string, envelope: InboundEnvelope)
   }
   const names = (topic: unknown) => topic === subject || topic === publicForm(subject);
   const payload = parseFrameJSON(envelope.payload);
-  return (
-    names(envelope.topic) &&
-    isObject(payload) &&
-    payload.reason === "too_large" &&
-    names(payload.original_topic)
-  );
+  if (!names(envelope.topic) || !isObject(payload)) return false;
+  const { reason, original_topic: originalTopic } = payload;
+  return reason === "too_large" && names(originalTopic);
 }
 
 export function inboundInterestSubject(raw: string, subject: string): string | undefined {
