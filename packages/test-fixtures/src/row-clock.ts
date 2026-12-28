@@ -110,37 +110,42 @@ export async function spawnWithinAsync(
   options: {
     readonly cwd?: string;
     readonly env?: Record<string, string | undefined>;
-  } = {}
+  } = {},
+  fallback?: string[]
 ): Promise<{ exitCode: number | null; stderr: string }> {
   const running = currentClock();
   const timeout = timeoutOf(wait, running);
-  const child = Bun.spawn(command, {
-    ...options,
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "pipe",
-  });
+  let child: Pick<ReturnType<typeof Bun.spawn>, "kill"> | undefined;
   let killed = false;
   const timer = Number.isFinite(timeout)
     ? setTimeout(() => {
         killed = true;
-        child.kill("SIGKILL");
+        child?.kill("SIGKILL");
       }, timeout)
     : undefined;
-  let exitCode: number | null;
-  let stderr: Uint8Array;
+  const commands = fallback ? [command, fallback] : [command];
   try {
-    let buffer: ArrayBuffer;
-    [exitCode, buffer] = await Promise.all([
-      child.exited,
-      new Response(child.stderr).arrayBuffer(),
-    ]);
-    stderr = new Uint8Array(buffer);
+    for (const argv of commands) {
+      const started = Bun.spawn(argv, {
+        ...options,
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "pipe",
+      });
+      child = started;
+      const [exitCode, buffer] = await Promise.all([
+        started.exited,
+        new Response(started.stderr).arrayBuffer(),
+      ]);
+      if (killed) throw timedOut(wait, running, timeout, new Uint8Array(buffer));
+      if (argv === fallback || exitCode === 0 || exitCode === null || !fallback) {
+        return { exitCode, stderr: new TextDecoder().decode(buffer) };
+      }
+    }
+    throw new Error("removal command did not produce a result");
   } finally {
     clearTimeout(timer);
   }
-  if (!killed) return { exitCode, stderr: new TextDecoder().decode(stderr) };
-  throw timedOut(wait, running, timeout, stderr);
 }
 
 function timeoutOf(wait: Wait, running: Clock | undefined): number {

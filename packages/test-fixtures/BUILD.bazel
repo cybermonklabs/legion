@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 bun_script_test(
@@ -12,6 +12,20 @@ bun_script_test(
         "//packages/test-fixtures/sleep-rule:listed.ts",
     ],
     tools = ["node"],
+)
+
+bun_test(
+    name = "bun_test_temporary_directories",
+    size = "small",
+    srcs = ["src/temporary-directories.test.ts"],
+    bun_args = ["./src/temporary-directories.test.ts"],
+    data = [
+        "test/temporary-directories-fixture.ts",
+        ":srcs",
+    ],
+    install = False,
+    script = None,
+    tmpdir_left_empty = True,
 )
 
 filegroup(

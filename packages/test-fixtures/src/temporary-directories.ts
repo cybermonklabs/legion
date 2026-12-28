@@ -167,8 +167,9 @@ async function removeEvery(directories: readonly string[]): Promise<void> {
         part: `the removal of ${directories.join(", ")}`,
         boundMs: Number.POSITIVE_INFINITY,
       },
-      [process.execPath, REMOVAL_SCRIPT, ...directories],
-      { cwd: import.meta.dir }
+      ["/bin/rm", "-rf", "--", ...directories],
+      { cwd: import.meta.dir },
+      [process.execPath, REMOVAL_SCRIPT, ...directories]
     )
   );
   if (removal.exitCode !== 0) {
