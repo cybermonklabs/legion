@@ -697,7 +697,9 @@ comparison does not use the earlier-binary archive. Both the direct walk and the
 open tab kept across a rollout check the search bar's answer with the stand-in
 model enabled by `DISPATCH_E2E_MODELS=fake`. If the web build emits separate
 chunks for the inherited priority tooltip or the Delivery list, the walk hovers
-the Inbox priority tag or opens the list to load them.
+the Inbox priority tag or opens the list to load them. When the account menu
+loads on demand, both walks press Enter on Dispatch, check that Sign out
+appears, and press Escape to return focus to Dispatch.
 
 Outside Bazel, supply B's web app with this command.
 

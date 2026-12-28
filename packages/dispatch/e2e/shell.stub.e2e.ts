@@ -27,7 +27,7 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
+import { missEntryChunk, openSignOut, pageAssetPath, tabReloads } from "./shell";
 import { stubbed } from "./stub/stub-test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
@@ -279,7 +279,7 @@ test("the sidebar scrolls, so Sign out is reachable with a navigation taller tha
   await page.setViewportSize({ height: 720, width: 1280 });
   await page.goto("/");
 
-  const signOut = page.getByRole("button", { name: "Sign out" });
+  const signOut = await openSignOut(page);
   await expect(signOut).toBeAttached();
   await signOut.scrollIntoViewIfNeeded();
   await expect(signOut).toBeInViewport();
@@ -287,6 +287,8 @@ test("the sidebar scrolls, so Sign out is reachable with a navigation taller tha
   await signOut.focus();
   await expect(signOut).toBeInViewport();
   await expect(signOut).toBeFocused();
+  await signOut.press("Escape");
+  await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeFocused();
   const lastProject = page.getByRole("link", { name: new RegExp(scene.lastProject) });
   await lastProject.scrollIntoViewIfNeeded();
   await expect(lastProject).toBeInViewport();

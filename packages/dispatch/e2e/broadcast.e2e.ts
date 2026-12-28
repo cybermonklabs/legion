@@ -530,6 +530,11 @@ test("opening a broadcast reads the answers it shows, on the badge, every agent'
     const agents = await alice.newPage();
     await agents.goto("/agents");
     await expect(agents.getByText("New replies 3", { exact: true })).toBeVisible();
+    await expect(
+      agents
+        .getByRole("navigation", { name: "Navigation" })
+        .getByRole("link", { name: "Agents New replies 3", exact: true })
+    ).toBeVisible();
     for (const title of ["Tester", "Observer", "Planner"]) {
       await expect(agentRow(agents, title).getByText("New reply 1", { exact: true })).toBeVisible();
     }
@@ -542,9 +547,19 @@ test("opening a broadcast reads the answers it shows, on the badge, every agent'
       await expect(view.getByText(`${session} reporting.`)).toBeVisible();
     }
     await expect(page.getByText(/^New repl/)).toHaveCount(0);
+    await expect(
+      page
+        .getByRole("navigation", { name: "Navigation" })
+        .getByRole("link", { name: "Agents", exact: true })
+    ).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("broadcast-read.png"), fullPage: true });
 
     await expect(agents.getByText(/^New repl/)).toHaveCount(0);
+    await expect(
+      agents
+        .getByRole("navigation", { name: "Navigation" })
+        .getByRole("link", { name: "Agents", exact: true })
+    ).toBeVisible();
     for (const title of ["Tester", "Observer", "Planner"]) {
       await expect(agentRow(agents, title)).toBeVisible();
     }
@@ -583,14 +598,29 @@ test("opening a broadcast leaves unread the answers it does not show, older and 
     const page = await alice.newPage();
     await page.goto("/agents");
     await expect(page.getByText("New replies 5", { exact: true })).toBeVisible();
+    await expect(
+      page
+        .getByRole("navigation", { name: "Navigation" })
+        .getByRole("link", { name: "Agents New replies 5", exact: true })
+    ).toBeVisible();
 
     await page.goto(`/agents/broadcasts/${id}`);
     const view = page.getByRole("region", { name: "Broadcast" });
     await expect(view.getByText("3 of 3 answered")).toBeVisible();
     await expect(page.getByText("New replies 2", { exact: true })).toBeVisible();
+    await expect(
+      page
+        .getByRole("navigation", { name: "Navigation" })
+        .getByRole("link", { name: "Agents New replies 2", exact: true })
+    ).toBeVisible();
 
     await page.goto("/agents");
     await expect(page.getByText("New replies 2", { exact: true })).toBeVisible();
+    await expect(
+      page
+        .getByRole("navigation", { name: "Navigation" })
+        .getByRole("link", { name: "Agents New replies 2", exact: true })
+    ).toBeVisible();
     await expect(agentRow(page, "Planner").getByText("New reply 1", { exact: true })).toBeVisible();
     await expect(agentRow(page, "Tester").getByText("New reply 1", { exact: true })).toBeVisible();
     await expect(agentRow(page, "Observer")).toBeVisible();

@@ -170,12 +170,16 @@ test("sidebar lists Inbox, Pinned, Projects, and Settings with a truthful Inbox 
   const sidebar = renderSidebar();
 
   try {
-    await screen.findByRole("link", { name: /CORE.*Core/ });
-    expect(screen.getByRole("link", { name: "Inbox 2" })).toBeTruthy();
+    await screen.findByRole("link", { name: "Core 3" });
+    const inbox = screen.getByRole("link", { name: "Inbox 2" });
+    expect(inbox.querySelector('[data-slot="attention-mark"]')).toHaveTextContent("2");
+    expect(sidebar.view.container.querySelectorAll('[data-slot="attention-mark"]')).toHaveLength(1);
+    const project = screen.getByRole("link", { name: "Core 3" });
+    expect(project.querySelector('[data-slot="count"]')).toHaveTextContent("3");
     expect(screen.getByRole("heading", { name: "Pinned" })).toBeTruthy();
     expect(screen.getByRole("link", { name: /CORE-1.*Pinned work/ })).toHaveTextContent("1");
     expect(screen.getByRole("heading", { name: "Projects" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: /CORE.*Core/ })).toHaveTextContent("3");
+    expect(screen.getByRole("link", { name: "Core 3" })).toHaveTextContent("3");
     expect(screen.getByRole("link", { name: /OPS.*Operations/ })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
   } finally {
@@ -252,7 +256,7 @@ test("sidebar marks the current project", async () => {
   const sidebar = renderSidebar("/projects/CORE/documents");
 
   try {
-    const core = await screen.findByRole("link", { name: /CORE.*Core/ });
+    const core = await screen.findByRole("link", { name: "Core 3" });
     expect(core).toHaveAttribute("aria-current", "page");
   } finally {
     sidebar.view.unmount();
@@ -267,7 +271,7 @@ test("sidebar never requests the full issue list", async () => {
   const sidebar = renderSidebar();
 
   try {
-    await screen.findByRole("link", { name: /CORE.*Core/ });
+    await screen.findByRole("link", { name: "Core 3" });
     expect(sidebar.listIssues).toHaveBeenCalledTimes(1);
     expect(sidebar.listIssues).toHaveBeenCalledWith({ pinned: true });
     expect(sidebar.getIssue).not.toHaveBeenCalled();
@@ -450,7 +454,7 @@ test("a count read that fails hides no navigation, and the rail draws the Inbox 
   );
 
   try {
-    await screen.findByRole("link", { name: /CORE.*Core/ });
+    await screen.findByRole("link", { name: "Core 3" });
     await waitFor(() => expect(sidebar.getAsksWaitingCount).toHaveBeenCalled());
     await waitFor(() =>
       expect(sidebar.queryClient.getQueryState(asksWaitingCountQuery().queryKey)?.status).toBe(

@@ -1,4 +1,4 @@
-import { Badge, Button, IconButton } from "@legion/design/ui";
+import { Badge, Button, IconButton } from "@legion/design/ui/compact";
 import { useQuery } from "@tanstack/react-query";
 import { type MouseEventHandler, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
