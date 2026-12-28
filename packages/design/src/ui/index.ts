@@ -151,5 +151,13 @@ export {
   type TabsProps,
 } from "./Tabs";
 export { TextButton, type TextButtonProps } from "./TextButton";
+export {
+  ToolbarButton,
+  type ToolbarButtonProps,
+  type ToolbarButtonSize,
+  type ToolbarButtonTone,
+  ToolbarGlyph,
+  type ToolbarGlyphValue,
+} from "./ToolbarButton";
 export { Tooltip, type TooltipProps } from "./Tooltip";
 export { TooltipsOff } from "./TooltipsOff";
