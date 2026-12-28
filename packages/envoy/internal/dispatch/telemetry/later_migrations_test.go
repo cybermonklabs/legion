@@ -1,7 +1,6 @@
 package telemetry_test
 
 import (
-	"strconv"
 	"strings"
 	"testing"
 
@@ -34,50 +33,13 @@ func requireUnknownHoleOfTL2(t *testing.T, store *telemetrytest.Store, when stri
 	}
 }
 
-// applyLaterMigrationsTwice applies each migration from laterMigrationsStart on and then sends its
-// file again, over what it made: the runner records a version after the last statement of its file,
-// so after a statement that failed it sends the whole file again. An earlier file is sent once: a
-// store that has applied it never runs it again, so a changed statement there reaches only a fresh
-// store.
-func applyLaterMigrationsTwice(t *testing.T, store *telemetrytest.Store) {
-	t.Helper()
-	schema := store.Client(telemetrytest.Schema)
-	files, err := telemetry.SchemaFiles.ReadDir("schema")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range files {
-		digits, _, _ := strings.Cut(file.Name(), "_")
-		version, err := strconv.Atoi(digits)
-		if err != nil {
-			t.Fatalf("the version of %s: %v", file.Name(), err)
-		}
-		if version < laterMigrationsStart {
-			continue
-		}
-		if applied, err := telemetry.MigrateBefore(t.Context(), schema, version+1); err != nil || len(applied) != 1 {
-			t.Fatalf("apply %s alone: applied %v, error %v", file.Name(), applied, err)
-		}
-		statements, err := telemetry.Statements(statementFile(t, version))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for index, statement := range statements {
-			if err := schema.Exec(t.Context(), statement); err != nil {
-				t.Fatalf("%s, statement %d of %d, sent again over what the file made: %v\n"+
-					"write it so that it can run again (IF NOT EXISTS, OR REPLACE): after one failed statement the runner sends the whole file again", file.Name(), index+1, len(statements), err)
-			}
-		}
-	}
-}
-
 func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), laterMigrationsStart); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", laterMigrationsStart, err)
 	}
 	t.Logf("this test applies every migration from %d on: when its whole target takes more than 20 s on a calm machine, move laterMigrationsStart to a prepared state with a later cutoff (docs/testing/bazel-test-services.md), "+
-		"once no open pull request holds a migration below it, since no test would send that file twice", laterMigrationsStart)
+		"once no open pull request holds a migration below it, since no test would apply that file over stored rows", laterMigrationsStart)
 	store.GrantReaders(t)
 	store.StartReader(t)
 	exec := func(statements ...string) {
@@ -109,7 +71,7 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 		}
 	}
 
-	applyLaterMigrationsTwice(t, store)
+	store.MigrateSchema(t)
 
 	after := storedRows(t, store)
 	for table, rows := range before {
@@ -134,4 +96,35 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	}
 	requireParsedFieldsEqualTheLiveParse(t, store, "for deliveries after the later migrations")
 	requireParsedFieldsHiddenFromTheReader(t, store)
+}
+
+// TestEachLaterMigrationRunsAgainOverWhatItMade: the runner records a version after the last
+// statement of its file, so after a statement that failed it sends the whole file again. The store
+// holds no row: a second send can repair what the first did wrong to rows, so
+// TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes, which reads them, sends each file once.
+func TestEachLaterMigrationRunsAgainOverWhatItMade(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	schema := store.Client(telemetrytest.Schema)
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range migrations {
+		if migration.Version < laterMigrationsStart {
+			continue
+		}
+		if _, err := telemetry.MigrateBefore(t.Context(), schema, migration.Version+1); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+		statements, err := telemetry.Statements(migration.SQL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for index, statement := range statements {
+			if err := schema.Exec(t.Context(), statement); err != nil {
+				t.Fatalf("%s, statement %d of %d, sent again over what the file made: %v\n"+
+					"write it so that it can run again (IF NOT EXISTS, OR REPLACE): after one failed statement the runner sends the whole file again", migration.Name, index+1, len(statements), err)
+			}
+		}
+	}
 }
