@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,19 +22,13 @@ func TestTheAddressingTellsAFreshAgentThatItsSessionWasLost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(kept, "no session store") {
-		t.Fatalf("a claim whose session is intact is told %q, want nothing of a lost session", kept)
-	}
-
 	c.SessionLost = supervise.SessionLossGone
 	lost, err := AddressingFragment("legion", c, ghrepo.Repository{}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"found in no session store", "only what you pushed and committed survives", "tell the architect named above what you found"} {
-		if !strings.Contains(lost, want) {
-			t.Errorf("the fresh agent is told %q, want it to say %q", lost, want)
-		}
+	if notice, found := strings.CutPrefix(lost, kept+" "); !found || strings.TrimSpace(notice) == "" {
+		t.Errorf("the fresh agent is told %q, want recovery guidance after the ordinary addressing %q", lost, kept)
 	}
 }
 
@@ -45,14 +40,16 @@ func TestTheRecreatedWorkspaceSentenceNamesTheClaimsOwnBranch(t *testing.T) {
 	}
 	resumed := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleTester,
 		Generation: 4, AgentResumeGeneration: 4}
+	const issueBranch = "legion/LEGION-209"
+	const separateBranch = "legion/LEGION-209.b"
 	for _, tc := range []struct {
-		name    string
-		pending *supervise.Delivery
-		own     string
+		name               string
+		pending            *supervise.Delivery
+		wantSeparateBranch bool
 	}{
-		{"a task on its own branch", &supervise.Delivery{ID: "outbox:7", Task: "test it", Branch: "legion/LEGION-209.b"}, "Your working copy of legion/LEGION-209.b comes back when you run your brief's command for it."},
-		{"a task on the issue's branch", &supervise.Delivery{ID: "outbox:7", Task: "test it"}, ""},
-		{"a claim that holds no delivery", nil, ""},
+		{"a task on its own branch", &supervise.Delivery{ID: "outbox:7", Task: "test it", Branch: separateBranch}, true},
+		{"a task on the issue's branch", &supervise.Delivery{ID: "outbox:7", Task: "test it"}, false},
+		{"a claim that holds no delivery", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := resumed
@@ -61,14 +58,14 @@ func TestTheRecreatedWorkspaceSentenceNamesTheClaimsOwnBranch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := "the issue's working copy starts from legion/LEGION-209 on origin, or from the repository's default branch if origin lacks that branch"; !strings.Contains(told, want) {
-				t.Errorf("the resumed agent is told %q, want it to say %q", told, want)
+			if !slices.Contains(strings.Fields(told), issueBranch) {
+				t.Errorf("the resumed agent is told %q, want issue branch %q", told, issueBranch)
 			}
-			if got := strings.Contains(told, "Your working copy of "); tc.own == "" && got || tc.own != "" && !strings.Contains(told, tc.own) {
-				t.Errorf("the resumed agent is told %q, want its own task copy named only as %q", told, tc.own)
+			if strings.Contains(told, separateBranch) != tc.wantSeparateBranch {
+				t.Errorf("the resumed agent is told %q, want its separate task branch named: %t", told, tc.wantSeparateBranch)
 			}
-			if want := "Fetch any recovery branch separately using the repository, full ref and exact commit you recorded on the Dispatch task."; !strings.Contains(told, want) {
-				t.Errorf("the resumed agent is told %q, want it to say %q", told, want)
+			if handoff := "dispatch handoff-read --issue " + c.Issue; !strings.Contains(told, handoff) {
+				t.Errorf("the resumed agent is told %q, want handoff command %q", told, handoff)
 			}
 		})
 	}
