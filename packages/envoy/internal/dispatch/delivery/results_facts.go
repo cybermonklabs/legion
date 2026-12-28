@@ -257,7 +257,7 @@ func StoredOnBranch(ctx context.Context, q store.Queryer, repo, branch, sha stri
 		return OnBranchYes, EarlierRead{}, nil
 	case !read:
 		return OnBranchNone, EarlierRead{}, nil
-	case onBranch == nil && reason != nil && *reason == string(ReadRefused) && tip != nil && (comparedTip == nil || *tip != *comparedTip):
+	case onBranch == nil && reason != nil && *reason == string(ReadRefused) && (tip == nil || comparedTip == nil || *tip != *comparedTip):
 		return OnBranchStale, unreadOf(reason, refusal, failedBy, failure, readAt), nil
 	case onBranch == nil:
 		return OnBranchUnread, unreadOf(reason, refusal, failedBy, failure, readAt), nil
