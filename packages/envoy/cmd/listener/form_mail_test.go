@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -342,4 +343,51 @@ func TestATakeoverReadsAFormerHoldersFormsByFullName(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAPassStopsAtAMessagePastTheEndOfItsNewList holds a pass whose stream loses its newest messages
+// while the pass holds one of them, and then stores another message of the former holder at an
+// earlier place. The pass fails there and does not go on past the end of its new list, so the next
+// sweep takes the other message.
+func TestAPassStopsAtAMessagePastTheEndOfItsNewList(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	reads := bustest.StartUnreadableReads(t, url)
+	rig := newFormMailRig(t, url, reads.URL(), "form-mail-lost-"+id.New()[:8])
+	ctx, cfg := testwait.Context(t), rig.harness.config
+	agent, form := contracts.LegacyAgentSubject(rig.previous), formSubject(t, "INFRA", rig.previous)
+	records, err := rig.owner.TakeoverRecords(ctx, rig.role)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("read the takeover record: %d records, %v", len(records), err)
+	}
+	copied := rig.store(t, form)
+	if cfg.formMail, err = listFormMail(ctx, cfg.client); err != nil {
+		t.Fatalf("list the forms: %v", err)
+	}
+	snap, err := testnats.SnapshotStream(ctx, rig.owner.Conn, bus.Stream)
+	if err != nil {
+		t.Fatalf("take a snapshot of the stream: %v", err)
+	}
+	for range 3 {
+		rig.store(t, contracts.LegacyAgentSubject("ses_another_session"))
+	}
+	rig.store(t, agent)
+	var lost sync.Once
+	stored := make(chan string, 1)
+	reads.Before(func(read bustest.StoredRead) {
+		if read.Kind == bustest.NextRead && read.Subject == form {
+			lost.Do(func() {
+				restoreNotificationStream(t, rig.owner, snap)
+				stored <- rig.store(t, agent)
+			})
+		}
+	})
+
+	if _, err := runTakeoverPass(ctx, cfg, records[0]); err == nil {
+		t.Error("the pass went on past the end of its new list")
+	}
+
+	rig.requireKept(t, "after the pass", copied)
+	sweepOnce(ctx, rig.harness.config)
+	rig.requireKept(t, "after the next sweep", copied, testwait.Receive(t, "the message stored after the loss", stored))
 }
