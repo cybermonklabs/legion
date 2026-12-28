@@ -42,11 +42,6 @@ function tell(event: HostEvent, details: object = {}): void {
   console.log(JSON.stringify({ event, ...details }));
 }
 
-/**
- * The credential that a host builds over its own BrokerTokenClient, since brokerNatsCredential
- * takes no option for the mail paths. With keepsRefusedToken it never drops a token, which is the
- * fault that the library's rule for refusals prevents.
- */
 function hostCredential(
   client: BrokerTokenClient,
   options: { readonly session: string; readonly keepsRefusedToken: boolean }
@@ -111,10 +106,6 @@ function hostCredential(
   };
 }
 
-/**
- * Whether the hub takes a publish on subject. nats.js tells a refusal as a status, and may hand it
- * on only after the flush has ended, so the answer waits for one more turn of the event loop.
- */
 async function publishes(connection: NatsConnection, subject: string): Promise<boolean> {
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   try {

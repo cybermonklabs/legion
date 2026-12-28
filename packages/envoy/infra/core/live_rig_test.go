@@ -242,7 +242,6 @@ type rigServiceEntry struct {
 	kind, entry, user, inbox string
 }
 
-// rigServices are an entry of every kind the auth service admits at the hub, each its own account.
 var rigServices = []rigServiceEntry{
 	{natsgrant.KindDispatch, "dispatch/" + rigDispatch + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
