@@ -52,7 +52,7 @@ func (s *server) holdShortCard(ctx context.Context, cancel context.CancelCauseFu
 	if ctx.Err() != nil {
 		return nil
 	}
-	acquiring, stopAcquiring := context.WithCancelCause(asServer(context.Background()))
+	acquiring, stopAcquiring := context.WithCancelCause(context.Background())
 	defer stopAcquiring(nil)
 	stopCancellation := context.AfterFunc(ctx, func() { stopAcquiring(context.Cause(ctx)) })
 	defer stopCancellation()
@@ -73,7 +73,7 @@ func (s *server) holdShortCard(ctx context.Context, cancel context.CancelCauseFu
 			if ctx.Err() != nil {
 				return nil
 			}
-			hold, err := duty.TryHold(acquiring, s.deps.Store.Pool, "short-card:"+shortCardPerson(request.Author), holder,
+			hold, err := duty.TryHold(acquiring, s.deps.System.Pool, "short-card:"+shortCardPerson(request.Author), holder,
 				duty.HoldOptions{TTL: 15 * time.Second, Renew: 2 * time.Second, Margin: 3 * time.Second})
 			if err != nil {
 				if acquiring.Err() == nil {
