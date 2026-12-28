@@ -25,6 +25,7 @@ type fakeSession struct {
 	capabilities []string
 	stopped      bool
 	crashed      bool
+	outage       bool
 	hold         *sendHold
 }
 
@@ -146,6 +147,11 @@ func (l *queueingListener) writeSend(t *testing.T, w http.ResponseWriter, r *htt
 	if session.hold != nil {
 		session.hold.once.Do(func() { close(session.hold.arrived) })
 		<-session.hold.release
+	}
+	if session.outage {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"service starting"}`))
+		return
 	}
 	answer := map[string]any{
 		"event_id": "envelope-" + target, "recipient": target,

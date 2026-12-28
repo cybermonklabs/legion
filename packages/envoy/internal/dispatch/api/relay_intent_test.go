@@ -36,6 +36,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 		takeover           time.Duration
 		spoil              string
 		spoilsOnceAnswered bool
+		outage             bool
 		relay              func(relay model.RelayFunc, intent model.DeliveryIntent) (model.IntentOutcome, error)
 		answered           func(model.IntentOutcome, error) bool
 		wants              string
@@ -95,6 +96,14 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			wants:    "the intent settled failed",
 		},
 		{
+			name:     "a live session's listener failed its send and it records its retry",
+			target:   "s2",
+			outage:   true,
+			relay:    relayed,
+			answered: retried,
+			wants:    "a retry",
+		},
+		{
 			name:     "its write fails once a live session's listener answered its send",
 			target:   "s2",
 			relay:    cancelledOnceAnswered,
@@ -112,6 +121,11 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			listener := stoppedAndLive(t)
+			if row.outage {
+				session := listener.sessions[row.target]
+				session.outage = true
+				listener.sessions[row.target] = session
+			}
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 				envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: cmp.Or(row.takeover, shortTakeoverWindow),
 			})
