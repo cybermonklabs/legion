@@ -1297,6 +1297,41 @@ describe("claims", () => {
     expect(bench.hears()).toEqual([expect.stringMatching(/^reviewer lost to /)]);
     expect(bench.asked("claim")).toEqual([]);
   });
+
+  test("K19", async () => {
+    for (const mode of ["release", "hand_back"] as const) {
+      const again = await held();
+      again.program.mail.want(REVIEWER);
+      void again.program.mail.release(REVIEWER, mode);
+      const first = newBench();
+      first.start();
+      while (first.asked("claim").length === 0) await first.run(0.001);
+      void first.program.mail.release(REVIEWER, mode);
+      for (const bench of [again, first]) {
+        await bench.run(MINUTE);
+        expect(bench.hears()).toEqual([]);
+        expect(bench.asked("release")).toEqual([`release reviewer ${mode} ${epochOf(bench)}`]);
+      }
+    }
+  });
+
+  test("K20", async () => {
+    for (const isHeld of [true, false]) {
+      const bench = newBench();
+      if (isHeld) bench.service.give("reviewer", OTHER_SESSION);
+      bench.start({ rights: rightsTo("OPS"), roles: [] });
+      await bench.run(1);
+      bench.program.mail.take(REVIEWER, bench.service.role("reviewer").holder?.epoch);
+      await bench.run(HOUR);
+      expect(bench.hears()).toEqual(["reviewer not-allowed"]);
+      bench.forgetAsked().program.signInAgain(rightsTo("ACME"));
+      await bench.run(MINUTE);
+      expect(new Set(bench.asked("claim"))).toEqual(new Set(["claim reviewer soft"]));
+      expect(bench.hears()).toEqual([
+        isHeld ? expect.stringMatching(/^reviewer lost to /) : "reviewer held",
+      ]);
+    }
+  });
 });
 
 describe("rights", () => {
