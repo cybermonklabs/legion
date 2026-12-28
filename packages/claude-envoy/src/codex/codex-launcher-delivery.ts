@@ -116,6 +116,10 @@ export function createLauncherTurnDelivery(
   // before the caller subscribed.
   const endedTurns = new Map<string, LauncherEndReason>()
   const stateListeners: Array<(state: ConversationState) => void> = []
+  // Set when the launcher says "other-conversation": the next open
+  // state from the stream replaces conversationId so the retry uses
+  // the real conversation.  Reset once a state is accepted.
+  let awaitingConversationSwitch = false
 
   const client = createLauncherClient({
     socketPath,
@@ -125,9 +129,23 @@ export function createLauncherTurnDelivery(
   })
 
   // Subscribe to conversation state to track turns and cwd.
+  // Guard: when several threads share the same launcher socket, the
+  // subscription delivers state for EVERY conversation.  Only process
+  // state for OUR conversation (the one whose ID matches our current
+  // conversationId, OR the next one after the launcher signals
+  // "other-conversation").  Without this filter the first foreign
+  // update rewrites conversationId and all subsequent delivers go to
+  // the wrong thread.
   const watcher = client.watchConversation((state) => {
     if (state.state === "open") {
-      conversationId = state.conversation
+      if (state.conversation !== conversationId) {
+        // Accept this conversation only if the launcher told us our
+        // conversation changed (awaitingConversationSwitch).  Otherwise
+        // this is a foreign thread's state — ignore it.
+        if (!awaitingConversationSwitch) return
+        conversationId = state.conversation
+        awaitingConversationSwitch = false
+      }
       if (state.turn !== undefined) {
         currentTurn = state.turn
       } else {
@@ -251,7 +269,13 @@ export function createLauncherTurnDelivery(
             continue
           }
           if (outcome.code === "other-conversation") {
-            warn("launcher: conversation changed, retrying with updated conversation ID")
+            // The launcher says our conversation ID is stale.  Open the
+            // watcher guard so the next state update replaces it, then
+            // retry.  Without this, the guard would filter the
+            // replacement and the loop would spin.
+            awaitingConversationSwitch = true
+            warn("launcher: conversation changed, waiting for updated conversation ID")
+            await delay(NOT_OPEN_RETRY_MS)
             continue
           }
           // v9/v12: "stopped" = person stopped the turn before the model read
