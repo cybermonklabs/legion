@@ -102,7 +102,7 @@ func (s *server) tryIntent(
 			failure: &failure, updateAttempt: true,
 		})
 	case intent.GivesUp():
-		return s.settlePastBoundIntent(ctx, intent, attempt, state, fence)
+		return s.settlePastBoundIntent(ctx, intent, attempt, state, state.claim.claimedAt, fence)
 	}
 
 	send, instead, err := attempt.prepare(ctx, state)
@@ -130,7 +130,7 @@ func (s *server) tryIntent(
 		return model.IntentOutcome{}, err
 	}
 	if !now.Before(state.deadline(intent, attempt.createdAt(), now)) {
-		return s.settlePastBoundIntent(ctx, intent, attempt, state, fence)
+		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
 	}
 	if state.firstTry(intent) == nil {
 		stamped, err := s.stampFirstTry(ctx, intent.ID)
@@ -541,7 +541,8 @@ func (s *server) deferHeldIntent(
 }
 
 func (s *server) settlePastBoundIntent(
-	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, state relayAttemptState, fence model.Fence,
+	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, state relayAttemptState, now time.Time,
+	fence model.Fence,
 ) (model.IntentOutcome, error) {
 	var failure string
 	if intent.LastError != nil && *intent.LastError != "" {
@@ -552,7 +553,7 @@ func (s *server) settlePastBoundIntent(
 	} else {
 		created := attempt.createdAt()
 		bound := model.IntentSendWindow
-		if state.deadline(intent, created, state.claim.claimedAt).Before(intent.WindowBound(created)) {
+		if state.deadline(intent, created, now).Before(intent.WindowBound(created)) {
 			bound = model.IntentMaxRetryAge
 		}
 		triedBefore := state.firstTry(intent) != nil
