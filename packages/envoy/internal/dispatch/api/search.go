@@ -83,16 +83,24 @@ func (scope searchProjectScope) parameter() string {
 	return "$2::text"
 }
 
-func (scope searchProjectScope) searchKeys(function string) string {
+func (scope searchProjectScope) searchKeys(function, key string) string {
 	project := "nullif($2::text, '')"
 	if scope == searchSeveralProjects {
 		project = "null"
 	}
-	return searchKeysOf(function, "q.tsq", project)
+	return searchKeyRows("public."+function+"((select q.tsq from q), "+project+", null)", key)
 }
 
 func searchKeysOf(function, condition, project string) string {
 	return "public." + function + "((select " + condition + " from q), " + project + ", null) matched"
+}
+
+// searchKeyRows gives the keys that a call of a search function finds, through an array. PostgreSQL expects a thousand rows
+// from the function, however few it finds, and reads the whole table that it joins them to. From an array it expects ten,
+// and looks each of them up by its key. For a word that most items hold that costs more than the whole table, so only the
+// related check uses it, which picks no such word (relatedMatchBudget).
+func searchKeyRows(call, key string) string {
+	return "unnest(array(select found." + key + " from " + call + " found(" + key + "))) matched(" + key + ")"
 }
 
 func (scope searchProjectScope) ofReadable(column string) string {
@@ -118,7 +126,7 @@ func buildSearchKeywordLegs(rank func(string) string, window searchWindow, kinds
          i.title as issue_title, i.status as issue_status,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
          false as own, ` + rank("i.search") + ` as r
-    from ` + projects.searchKeys("dispatch_issue_search_keys") + `(key)
+    from ` + projects.searchKeys("dispatch_issue_search_keys", "key") + `
     join issues i on i.key = matched.key, q
    where not (i.key = any(q.own_keys)) and ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
@@ -146,7 +154,7 @@ func buildSearchKeywordLegs(rank func(string) string, window searchWindow, kinds
 			searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
 	}
 	projectStatus := searchStatusProjectFilterSQL(searchViewer) + " and " + searchStatusCommentAuthorSQL("c.author")
-	comment := commentLeg(projects.searchKeys("dispatch_comment_search_keys")+" join comments c on c.id = matched.id", "c.search", "not ("+projectStatus+")") +
+	comment := commentLeg(projects.searchKeys("dispatch_comment_search_keys", "id")+" join comments c on c.id = matched.id", "c.search", "not ("+projectStatus+")") +
 		"\n  union all" + commentLeg(`(select c.*, `+
 		searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("c.body", searchViewer))+` as visible_search
                    from comments c where `+projectStatus+` offset 0) c`,
@@ -157,7 +165,7 @@ func buildSearchKeywordLegs(rank func(string) string, window searchWindow, kinds
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, k.created_at),
          false, ` + rank("k.search") + `
-    from ` + projects.searchKeys("dispatch_ask_search_keys") + `
+    from ` + projects.searchKeys("dispatch_ask_search_keys", "id") + `
     join asks k on k.id = matched.id
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = ` + store.FallbackKey("k.artifact_id", "k.block_artifact_id") + `
@@ -169,7 +177,7 @@ func buildSearchKeywordLegs(rank func(string) string, window searchWindow, kinds
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          false, ` + rank("m.search") + `
-    from ` + projects.searchKeys("dispatch_message_search_keys") + `
+    from ` + projects.searchKeys("dispatch_message_search_keys", "id") + `
     join messages m on m.id = matched.id
     join issues i on i.key = m.issue_key, q
    where ` + projects.ofReadable("i.project_key") +
@@ -227,7 +235,7 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, v.created_at),
          false, ` + rank("v.search") + `
-    from ` + projects.searchKeys("dispatch_document_search_keys") + `
+    from ` + projects.searchKeys("dispatch_document_search_keys", "artifact_id") + `
     join document_search v on v.artifact_id = matched.artifact_id
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key

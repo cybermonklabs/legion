@@ -454,9 +454,9 @@ select l.lexeme, l.tf, quote_literal(l.lexeme),
   left join surfaces sf on sf.lexeme = l.lexeme`
 }
 
-func relatedProbeArm(function, own, joined, other string) string {
+func relatedProbeArm(function, key, own, joined, other string) string {
 	matched := func(most string) string {
-		return "public." + function + "(p.tq, $1, " + most + ") matched\n                " + joined
+		return searchKeyRows("public."+function+"(p.tq, $1, "+most+")", key) + "\n                " + joined
 	}
 	return `(select case when count(*) filter (where ` + other + `) > 0 then true
                       when count(*) < own.` + own + ` + 1 then false
@@ -477,26 +477,26 @@ with ` + relatedReader + `probe as (
 )
 select p.lexeme from probe p cross join own
  where exists (select 1 from public.dispatch_issue_search_keys(p.tq, $1, 2) matched(key) where matched.key <> $3)
-    or ` + relatedProbeArm("dispatch_document_search_keys", "documents",
+    or ` + relatedProbeArm("dispatch_document_search_keys", "artifact_id", "documents",
 	`left join artifacts a on a.id = matched.artifact_id`,
 	`a.kind = 'doc' and a.project_key = $1
                   and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
                   and a.issue_key is distinct from $3 and a.id is distinct from $4::uuid`) + `
-    or ` + relatedProbeArm("dispatch_comment_search_keys", "comments",
+    or ` + relatedProbeArm("dispatch_comment_search_keys", "id", "comments",
 	`join comments c on c.id = matched.id
                 left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
                 left join artifacts a on a.id = c.artifact_id`,
 	`coalesce(i.project_key, a.project_key) = $1
                   and c.issue_key is distinct from $3 and ($4::uuid is null or c.artifact_id is distinct from $4::uuid)`) + `
     or exists (select from status_texts s where s.search @@ p.tq)
-    or ` + relatedProbeArm("dispatch_ask_search_keys", "asks",
+    or ` + relatedProbeArm("dispatch_ask_search_keys", "id", "asks",
 	`join asks k on k.id = matched.id
                 left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
                 left join artifacts a on a.id = `+store.FallbackKey("k.artifact_id", "k.block_artifact_id"),
 	`coalesce(i.project_key, a.project_key) = $1
                   and k.issue_key is distinct from $3
                   and ($4::uuid is null or coalesce(k.artifact_id, k.block_artifact_id) is distinct from $4::uuid)`) + `
-    or ` + relatedProbeArm("dispatch_message_search_keys", "messages",
+    or ` + relatedProbeArm("dispatch_message_search_keys", "id", "messages",
 	`join messages m on m.id = matched.id
                 left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true`,
 	`i.project_key = $1 and m.issue_key <> $3`)
