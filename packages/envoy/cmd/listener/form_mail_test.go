@@ -573,7 +573,12 @@ func (rig *formMailRig) expiredHandover(t *testing.T) bus.StoredTakeoverRecord {
 	if err := rig.owner.WriteHandoverRecord(ctx, subject, record); err != nil {
 		t.Fatalf("write the hand-over record: %v", err)
 	}
-	records, err := rig.owner.TakeoverRecords(ctx, rig.role)
+	return rig.recordOn(t, subject)
+}
+
+func (rig *formMailRig) recordOn(t *testing.T, subject string) bus.StoredTakeoverRecord {
+	t.Helper()
+	records, err := rig.owner.TakeoverRecords(testwait.Context(t), rig.role)
 	if err != nil {
 		t.Fatalf("read the takeover records: %v", err)
 	}
@@ -837,10 +842,10 @@ func TestAHandoversLastPassCopiesTheMailBeforeAnUnreadableMessage(t *testing.T) 
 		}
 	})
 
-	result, err := runTakeoverPass(testwait.Context(t), rig.harness.config, stored)
+	_, err := runTakeoverPass(testwait.Context(t), rig.harness.config, stored)
 
-	if !errors.Is(err, bus.ErrUnreadableSubject) || result.record.Record.Finished {
-		t.Errorf("the last pass before an unreadable message left %+v, %v; want its record unfinished and the unreadable message named", result.record.Record, err)
+	if left := rig.recordOn(t, stored.Subject).Record; !errors.Is(err, bus.ErrUnreadableSubject) || left.Finished {
+		t.Errorf("the last pass before an unreadable message left %+v, %v; want its record unfinished and the unreadable message named", left, err)
 	}
 	rig.requireKept(t, "after the pass", want)
 }
@@ -859,13 +864,16 @@ func TestAHandoversLastPassFailsWhereItsNewestMessageCannotBeRead(t *testing.T) 
 	former.end.Store(stored.Sequence - 1)
 	former.infos.Misdirect(0, 1, former.inbox+".info")
 
-	result, err := runTakeoverPass(testwait.Context(t), rig.harness.config, stored)
+	_, err := runTakeoverPass(testwait.Context(t), rig.harness.config, stored)
 
-	if !errors.Is(err, bus.ErrStreamWentBack) || result.record.Record.Finished {
-		t.Errorf("the pass whose newest message a former leader answered left %+v, %v; want a failure and its record unfinished", result.record.Record, err)
+	if left := rig.recordOn(t, stored.Subject).Record; !errors.Is(err, bus.ErrStreamWentBack) || left.Finished {
+		t.Errorf("the pass whose newest message a former leader answered left %+v, %v; want a failure and its record unfinished", left, err)
 	}
 	rig.requireKept(t, "after the pass")
 	sweepOnce(testwait.Context(t), rig.harness.config)
+	if left := rig.recordOn(t, stored.Subject).Record; !left.Finished {
+		t.Errorf("the next sweep left the hand-over's record at %+v; want its last pass through and the record finished", left)
+	}
 	rig.requireKept(t, "after the next sweep", want)
 }
 
