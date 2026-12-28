@@ -1,0 +1,45 @@
+diff --git a/packages/dispatch/web/src/features/doc/ProofDocument.tsx b/packages/dispatch/web/src/features/doc/ProofDocument.tsx
+index 349b6da5cef..bfc8ee28ba2 100644
+--- a/packages/dispatch/web/src/features/doc/ProofDocument.tsx
++++ b/packages/dispatch/web/src/features/doc/ProofDocument.tsx
+@@ -1493,20 +1493,26 @@ export function ProofDocument({
+           {askBlockHosts.map((host) => {
+             const blockId = String(host.node.attrs.blockId);
+             const selected = selectedDecision?.blockId === blockId ? selectedDecision : undefined;
+-            return (
+-              <InboxOpenPaintScope key={host.key} threadId={selected?.threadId}>
+-                <AskBlockCard
+-                  ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
+-                  footer={selected?.footer ?? keptDecisionFooters?.get(blockId)}
+-                  host={host}
+-                  inBody={false}
+-                  inboxResult={selected?.threadId}
+-                  onAnswered={blockAnswered}
+-                  owner={blockOwner}
+-                  readOnly={blocksReadOnly}
+-                  rowResolution={isClosed}
+-                  served={servedAsks.get(blockId)}
+-                />
++            const card = (
++              <AskBlockCard
++                ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
++                footer={selected?.footer ?? keptDecisionFooters?.get(blockId)}
++                host={host}
++                inBody={false}
++                inboxResult={selected?.threadId}
++                key={host.key}
++                onAnswered={blockAnswered}
++                owner={blockOwner}
++                readOnly={blocksReadOnly}
++                rowResolution={isClosed}
++                served={servedAsks.get(blockId)}
++              />
++            );
++            return selected === undefined ? (
++              card
++            ) : (
++              <InboxOpenPaintScope key={host.key} threadId={selected.threadId}>
++                {card}
+               </InboxOpenPaintScope>
+             );
+           })}

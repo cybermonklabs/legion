@@ -1,0 +1,40 @@
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+index 7d4e734c1dd..ce895a17b45 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+@@ -33,7 +33,7 @@ import {
+   untimedRead,
+   useInboxOpenRead,
+ } from "./inbox-open-timing";
+-import { type InboxListRow, rowId } from "./list-row";
++import type { InboxListRow } from "./list-row";
+ 
+ export function useInboxAskRead(threadId: string) {
+   const options = inboxAskQuery(threadId);
+@@ -253,7 +253,7 @@ export function startInboxRowRead(
+   client: QueryClient,
+   row: InboxListRow | undefined,
+   open: InboxOpenTiming | undefined,
+-  selected: RefObject<string | undefined>
++  _selected: RefObject<string | undefined>
+ ): void {
+   if (row === undefined) return;
+   if (row.kind === "ask") {
+@@ -276,15 +276,8 @@ export function startInboxRowRead(
+       }
+     });
+   };
+-  const startAskRead = (askId: string, opensDocument: boolean) => {
+-    const id = rowId(row);
+-    start(DISPATCH_TIMING_GET_ROUTES.ask, (read) =>
+-      inboxAskQuery(askId, read, ({ ask }) => {
+-        if (opensDocument && selected.current === id && ask.id === askId && isDecisionAsk(ask)) {
+-          startDecisionDocumentReads(client, ask);
+-        }
+-      })
+-    );
++  const startAskRead = (askId: string, _opensDocument: boolean) => {
++    start(DISPATCH_TIMING_GET_ROUTES.ask, (read) => inboxAskQuery(askId, read));
+   };
+   if (row.kind === "answered") {
+     const { id, thread: dismissed } = row.answered;
