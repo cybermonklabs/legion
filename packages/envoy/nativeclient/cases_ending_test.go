@@ -1019,3 +1019,29 @@ func TestARefusedGoodbyeGoesOnceBesideAnOpenHeartbeat(t *testing.T) {
 		}
 	})
 }
+
+func TestTheEndReleasesNoRoleThatTheHostWantsAgain(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbRelease && n == 1 {
+				return &treatment{loseRequest: true}
+			}
+			return nil
+		}
+		r.start(t)
+		after(10 * time.Second)
+		r.Release(reviewer)
+		after(time.Second)
+		tenureClaim(t, r, reviewer, false)
+		after(time.Second)
+		r.End(context.Background())
+		if n := len(r.svc.sent(native.RoleCallVerbRelease, reviewer)); n != 1 {
+			t.Errorf("%d releases went out, want only the one from before the host asked for the role again", n)
+		}
+		if l := r.svc.leaseOf(reviewer); l.free {
+			t.Errorf("after the end the lease is %+v, and the host wants the role", l)
+		}
+	})
+}

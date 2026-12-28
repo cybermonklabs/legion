@@ -28,8 +28,8 @@ func (r Role) String() string { return r.Project + "." + r.Name }
 // waits for the answer.
 //
 // Tell tells the host what became of a role or of the session, and returns at once. It does not wait for the
-// answers to items that the host has. While one about the session itself does not return, the session sends no
-// heartbeat.
+// answers to items that the host has. Words about the session itself can come from two goroutines at once.
+// While WordHeartbeatRefused or WordNoRights does not return, the session sends no heartbeat.
 type Host interface {
 	Give(ctx context.Context, item Item, answer func(Answer) (putOffs uint64)) error
 	Tell(Word)

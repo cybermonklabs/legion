@@ -279,7 +279,7 @@ func playEverySecondScript(t *testing.T, first int) {
 					for tries := 1; *everyCall && out.Missed && tries < 20; tries++ {
 						out = rolemailruns.Play(t, runs, run, 10*time.Second, startRunsClient)
 					}
-					if *everyCall && out.Missed {
+					if *everyCall && out.Missed && len(out.Broken) == 1 {
 						t.Skip("the call that the fault is for did not go out in 20 plays")
 					}
 					if len(out.Broken) > 0 {

@@ -76,7 +76,7 @@ type holder struct {
 	reading *call
 	ends    map[string]*call
 	pauses  map[string]pause
-	silent  map[string]silence
+	silent  map[string]time.Time
 
 	readWanted bool
 	fromStart  bool
@@ -104,7 +104,7 @@ type lastCall struct {
 
 func newHolder(s *Session, role Role) *holder {
 	h := &holder{
-		s: s, role: role, awake: make(chan struct{}, 1), ends: map[string]*call{}, pauses: map[string]pause{}, silent: map[string]silence{},
+		s: s, role: role, awake: make(chan struct{}, 1), ends: map[string]*call{}, pauses: map[string]pause{}, silent: map[string]time.Time{},
 		releaseMode: native.RoleReleaseModeRelease,
 		doneSince:   map[string]bool{}, newer: map[string]bool{}, previous: s.cfg.PreviousSession,
 	}
@@ -185,6 +185,10 @@ func (h *holder) step() (next time.Time) {
 	}
 	if h.link != nil {
 		if h.askLoss && !h.force && h.losing == nil && !now.Before(h.freeAt()) {
+			if c := h.asking; c != nil && (c.why == routine || c.why == atHeartbeat) && c.verb == native.RoleCallVerbRead {
+				c.stop()
+				h.asking = nil
+			}
 			h.askLoss, h.losing = false, h.begin(h.newAsk(afterLoss), now)
 		}
 		if h.mayAsk() {
@@ -218,7 +222,7 @@ func (h *holder) step() (next time.Time) {
 		if h.askLoss && !h.force && h.losing == nil {
 			sooner(h.freeAt())
 		}
-		if h.mayAsk() && h.claimDue && h.wanted && !h.ending {
+		if h.claimDue && h.wanted && !h.ending && (h.mayAsk() || now.Before(h.claimAt)) {
 			sooner(h.claimAt)
 		}
 		if h.mayAsk() && h.releasing != 0 {
@@ -444,7 +448,8 @@ func (h *holder) drop() {
 
 func (h *holder) letGo() {
 	h.suspend()
-	h.held, h.leaseless, h.releasing = false, false, 0
+	h.releaseEnds()
+	h.held, h.leaseless = false, false
 	delete(h.silent, native.RoleCallVerbCatchup)
 }
 
@@ -457,7 +462,7 @@ func (h *holder) dropEnds() {
 
 func (h *holder) lose(holder *native.RoleLeaseHolder) {
 	h.drop()
-	h.releasing = 0
+	h.releaseEnds()
 	if !h.asked || !h.claimDue && !h.claims() {
 		h.knowsHolder()
 	}
@@ -471,6 +476,9 @@ func (h *holder) lost(holder *native.RoleLeaseHolder) {
 	}
 	h.wanted = h.asked
 	h.claimDue = h.claimDue && h.wanted
+	if !h.wanted {
+		clear(h.silent)
+	}
 	h.tell(Word{Kind: WordLost, Holder: holder})
 }
 
@@ -496,8 +504,14 @@ func (h *holder) release(epoch uint64, by time.Time) {
 	h.releasing, h.releaseBy = epoch, by
 }
 
+func (h *holder) releaseEnds() {
+	h.releasing, h.releasesOut = 0, 0
+	delete(h.silent, native.RoleCallVerbRelease)
+}
+
 func (h *holder) keep() {
-	h.releasing, h.releaseMode = 0, native.RoleReleaseModeRelease
+	h.releaseEnds()
+	h.releaseMode = native.RoleReleaseModeRelease
 	if h.hasLease() {
 		h.flow()
 	}
@@ -506,7 +520,7 @@ func (h *holder) keep() {
 func (h *holder) superseded(now time.Time) {
 	h.dead = max(h.dead, h.epoch)
 	h.drop()
-	h.releasing = 0
+	h.releaseEnds()
 	if !h.wanted {
 		return
 	}

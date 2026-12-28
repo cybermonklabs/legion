@@ -43,8 +43,6 @@ type call struct {
 
 type pause struct{ since, until time.Time }
 
-type silence struct{ since, went time.Time }
-
 func (c *call) stop() {
 	if c.cancel != nil {
 		c.cancel()
@@ -71,9 +69,7 @@ func (h *holder) due(c *call) time.Time {
 }
 
 func (h *holder) begin(c *call, now time.Time) *call {
-	if h.stillSilent(c.key, now) {
-		c.since = h.silent[c.key].since
-	}
+	c.since = h.silent[c.key]
 	if p := h.pauses[c.key]; p.until.After(now) {
 		c.since, c.paused = p.since, true
 	}
@@ -83,11 +79,6 @@ func (h *holder) begin(c *call, now time.Time) *call {
 func (h *holder) pause(c *call, until, now time.Time) {
 	maps.DeleteFunc(h.pauses, func(_ string, p pause) bool { return !p.until.After(now) })
 	h.pauses[c.key] = pause{since: c.since, until: until}
-}
-
-func (h *holder) stillSilent(key string, now time.Time) bool {
-	s, silent := h.silent[key]
-	return silent && (key != native.RoleCallVerbRead || now.Sub(s.went) <= h.s.times.RepeatMost*5/4)
 }
 
 func (h *holder) send(c *call, now time.Time) {
@@ -113,7 +104,7 @@ func (h *holder) send(c *call, now time.Time) {
 	}
 	c.went = now
 	if c.key == c.verb {
-		h.silent[c.key] = silence{since: c.since, went: now}
+		h.silent[c.key] = c.since
 	}
 	if c == h.reading {
 		h.pushedNow = false
@@ -166,7 +157,7 @@ func (h *holder) needless(c *call) bool {
 	case native.RoleCallVerbRead:
 		return h.releasing != 0 || h.outlived(c) || c.why != beforeForce && h.force || c.why != afterLoss && c.why != beforeForce && h.claimIsDue()
 	case native.RoleCallVerbRelease:
-		return h.releasing == 0 || h.held && h.wanted && !h.forbidden && !h.ending && h.releasesOut == 0
+		return h.releasing == 0 || h.held && h.wanted && !h.forbidden && (h.ending || h.releasesOut == 0)
 	}
 	return false
 }
@@ -188,7 +179,6 @@ func (h *holder) forget(c *call) {
 	case h.asking:
 		h.asking = nil
 		if c.verb == native.RoleCallVerbRelease && h.releasing != 0 {
-			delete(h.silent, c.key)
 			h.keep()
 		}
 	}
@@ -365,9 +355,11 @@ func (h *holder) newRelease() *call {
 		read: afterRelease,
 		react: func(verdict) {
 			h.asking = nil
-			h.releasing = 0
+			h.releaseEnds()
 			if h.wanted {
 				h.releaseMode = native.RoleReleaseModeRelease
+			} else {
+				clear(h.silent)
 			}
 			if h.held && h.epoch == epoch {
 				h.drop()

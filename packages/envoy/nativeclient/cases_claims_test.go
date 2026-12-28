@@ -2334,18 +2334,18 @@ func TestAnOldSilenceIsForgotten(t *testing.T) {
 		silent = true
 		r.svc.take(reviewer)
 		r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
-		after(20 * time.Minute)
+		after(3 * time.Minute)
 		silent = false
 		tenureClaim(t, r, reviewer, true)
 		after(time.Second)
 		wantHeld(t, r, reviewer, r.svc.leaseOf(reviewer).epoch)
 		if words := wordsOf(r, reviewer, nativeclient.WordStill); len(words) != 0 {
-			t.Errorf("one read had no answer 20 minutes ago, and now the host heard %+v", words)
+			t.Errorf("the read after a loss had no answer three minutes ago, and now the host heard %+v", words)
 		}
 	})
 }
 
-func TestAClaimWaitsForAReleaseThatIsOut(t *testing.T) {
+func TestCase_K5_TheReleaseArrivesLate(t *testing.T) {
 	t.Parallel()
 	const verb = native.RoleCallVerbRelease
 	for _, run := range []struct {
@@ -2354,10 +2354,12 @@ func TestAClaimWaitsForAReleaseThatIsOut(t *testing.T) {
 		second  *treatment
 		breaks  bool
 		byForce bool
+		back    bool
 	}{
 		{name: "its answer comes with the second try", late: 6 * time.Second},
 		{name: "its answer comes with the second try, and the claim is by force", late: 6 * time.Second, byForce: true},
 		{name: "the connection breaks", late: 6 * time.Second, breaks: true},
+		{name: "the host handed the role back", late: 6 * time.Second, back: true},
 		{name: "the second try is told to wait", late: 9 * time.Second, second: &treatment{answer: unavailable(verb, time.Minute)}},
 	} {
 		t.Run(run.name, func(t *testing.T) {
@@ -2375,8 +2377,12 @@ func TestAClaimWaitsForAReleaseThatIsOut(t *testing.T) {
 				r.start(t)
 				after(5 * time.Second)
 				old := r.svc.leaseOf(reviewer).epoch
-				r.Release(reviewer)
-				r.svc.await(verb, reviewer, 1, 10*time.Millisecond)
+				if run.back {
+					r.HandBack(reviewer)
+				} else {
+					r.Release(reviewer)
+				}
+				first := r.svc.await(verb, reviewer, 1, 10*time.Millisecond)
 				after(time.Second)
 				if run.breaks {
 					pushReconnect(r)
@@ -2389,6 +2395,11 @@ func TestAClaimWaitsForAReleaseThatIsOut(t *testing.T) {
 				}
 				wantHeld(t, r, reviewer, l.epoch)
 				wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordHeld)
+				for _, q := range r.svc.sent(verb, reviewer) {
+					if q.release.Mode != first.release.Mode {
+						t.Errorf("the release goes again as %q, and it was %q", q.release.Mode, first.release.Mode)
+					}
+				}
 			})
 		})
 	}
@@ -2432,4 +2443,109 @@ func TestASecondReleaseLeavesNoLease(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestASilentReleaseHidesNoLaterSilence(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name string
+		ends func(r *rig)
+	}{
+		{"the role is lost", func(r *rig) {
+			r.svc.take(reviewer)
+			r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+		}},
+		{"the release is answered", func(*rig) {}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(*given) *nativeclient.Answer { return nil }
+				r.svc.store(reviewer, "one")
+				silent := native.RoleCallVerbRelease
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == silent {
+						return &treatment{loseRequest: true}
+					}
+					return nil
+				}
+				r.start(t)
+				after(10 * time.Second)
+				r.Release(reviewer)
+				after(140 * time.Second)
+				run.ends(r)
+				after(lag)
+				r.svc.with(func() { silent = "" })
+				after(3 * time.Minute)
+				tenureClaim(t, r, reviewer, true)
+				after(time.Minute)
+				wantHeld(t, r, reviewer, r.svc.leaseOf(reviewer).epoch)
+				before := len(wordsOf(r, reviewer, nativeclient.WordStill))
+				r.svc.with(func() { silent = native.RoleCallVerbCatchup })
+				r.svc.lose(nil)
+				after(3 * time.Minute)
+				if before != 1 || len(wordsOf(r, reviewer, nativeclient.WordStill)) != 2 {
+					t.Errorf("the host heard %d times that the silent release stands still, and %d times after three minutes without mail, want 1 and 2", before, len(wordsOf(r, reviewer, nativeclient.WordStill)))
+				}
+			})
+		})
+	}
+}
+
+func TestAClaimThatIsDueSoonGoesBesideAWaitingLook(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.store(reviewer, "one")
+		r.svc.store(reviewer, "two")
+		r.svc.treat = func(q request, _ int) *treatment {
+			if q.Verb == native.RoleCallVerbRead {
+				return &treatment{answer: unavailable(q.Verb, 10*time.Minute)}
+			}
+			return nil
+		}
+		begun := time.Now()
+		r.start(t)
+		for _, at := range []time.Duration{time.Minute, 88 * time.Second} {
+			after(time.Until(begun.Add(at)))
+			r.svc.with(func() { delete(r.svc.leases, reviewer) })
+			r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+		}
+		after(8 * time.Second)
+		if n := len(r.svc.sent(native.RoleCallVerbRead, reviewer)); n != 1 {
+			t.Fatalf("%d looks went out, want the one of the heartbeat", n)
+		}
+		if l := r.svc.leaseOf(reviewer); !tenureMine(l) {
+			t.Errorf("eight seconds after the service said that nobody has the role the lease is %+v, want this process", l)
+		}
+	})
+}
+
+func TestTheReadAfterALossEndsAnOlderLook(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.store(reviewer, "one")
+		r.svc.treat = func(q request, n int) *treatment {
+			switch {
+			case q.Verb == native.RoleCallVerbRead && n == 1:
+				return &treatment{loseRequest: true}
+			case q.Verb == native.RoleCallVerbRead && n == 2:
+				return &treatment{delay: 5*time.Second - 60*time.Millisecond, answer: leaseAnswer(native.RoleLeaseRead{
+					Result: native.LeaseResultLease, HolderEpoch: 5000, Holder: (&lease{session: otherSession, process: "other"}).holder(),
+				})}
+			}
+			return nil
+		}
+		r.start(t)
+		after(80 * time.Second)
+		r.svc.await(native.RoleCallVerbRead, reviewer, 2, 10*time.Millisecond)
+		after(2 * time.Second)
+		r.svc.with(func() { r.svc.grant(reviewer, mySession, "other") })
+		r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+		after(10 * time.Second)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordPending)
+	})
 }

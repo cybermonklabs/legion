@@ -115,11 +115,11 @@ func (h *holder) watch(now time.Time) {
 	case h.link == nil && h.wanted && !h.forbidden:
 		since = h.waitsForAConnection()
 	}
-	if mail := h.silent[native.RoleCallVerbCatchup].since; !mail.IsZero() && !noRights && (since.IsZero() || mail.Before(since)) {
+	if mail := h.silent[native.RoleCallVerbCatchup]; !mail.IsZero() && !noRights && (since.IsZero() || mail.Before(since)) {
 		since, key, waitsFor = mail, native.RoleCallVerbCatchup, "an answer to "+native.RoleCallVerbCatchup
 	}
 	still := over(since)
-	if h.still.service && (!h.movedAt.After(h.still.at) || h.stillSilent(h.still.key, now)) {
+	if h.still.service && (!h.movedAt.After(h.still.at) || !h.silent[h.still.key].IsZero()) {
 		still = true
 	}
 	if still != h.still.service && !noRights {
