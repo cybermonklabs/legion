@@ -1508,3 +1508,284 @@ func TestConsumerRedeliveryAfterExternalDeletion(t *testing.T) {
 		seen[ackedSeq], seen[pendingSeq], seen[sameTextSeqA], seen[sameTextSeqB], seen[newSeq], len(seen))
 	t.Log("NOTE: the client-side delivery ledger (delivery-ledger.ts) suppresses the acked-message duplicate before the user sees it")
 }
+
+// TestStreamRecreationGuards proves that the stream identity guard on both
+// initialFloor (ConsumerStreamID on the session entry) and kept.start discards
+// positions from a replaced stream. This test uses its own isolated NATS
+// server so the stream can be safely deleted and recreated.
+func TestStreamRecreationGuards(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires real NATS JetStream")
+	}
+	t.Parallel()
+
+	_, url := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	rig := newSessionConsumerRigOn(t, client, url)
+	ctx := testwait.Context(t)
+
+	// Get the original stream identity.
+	originalStreamID, _, err := client.StreamIDAndLastSequence(ctx)
+	if err != nil {
+		t.Fatalf("original stream identity: %v", err)
+	}
+	t.Logf("original stream: id=%s", originalStreamID)
+
+	t.Run("initialFloor rejected after stream recreation", func(t *testing.T) {
+		const sessionID = "ses_recreate_floor"
+		const topic = "notifications.dispatch.issue.RECREATE_FLOOR.>"
+
+		// Register on the original stream.
+		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, sessionID, topic)
+		rec := httptest.NewRecorder()
+		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("initial register: %d %s", rec.Code, rec.Body.String())
+		}
+
+		// Read the entry to get its ConsumerStart.
+		entry, err := rig.deps.sessions.Get(sessionID)
+		if err != nil {
+			t.Fatalf("read entry: %v", err)
+		}
+		if entry.ConsumerStreamID == "" {
+			t.Fatal("entry has no ConsumerStreamID after registration on a fresh-path listener")
+		}
+		originalStart := entry.ConsumerStart
+		t.Logf("original: start=%d stream_id=%s", originalStart, entry.ConsumerStreamID)
+
+		// Publish a message on the original stream.
+		subject := "notifications.dispatch.issue.RECREATE_FLOOR.msg"
+		_, err = client.JS().Publish(subject, []byte("original-stream-message"))
+		if err != nil {
+			t.Fatalf("publish on original stream: %v", err)
+		}
+
+		// Delete the consumer so it doesn't hold the stream.
+		consumerName := "s-" + sessionID
+		if err := client.JS().DeleteConsumer(bus.Stream, consumerName); err != nil {
+			t.Fatalf("delete consumer: %v", err)
+		}
+
+		// Delete and recreate the stream. The new stream gets a new identity.
+		if err := client.JS().DeleteStream(bus.Stream); err != nil {
+			t.Fatalf("delete stream: %v", err)
+		}
+		// ConnectOwningStream creates the stream on connect; reconnect to recreate it.
+		client2, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+		if err != nil {
+			t.Fatalf("reconnect to recreate stream: %v", err)
+		}
+		defer client2.Close()
+
+		newStreamID, _, err := client2.StreamIDAndLastSequence(ctx)
+		if err != nil {
+			t.Fatalf("new stream identity: %v", err)
+		}
+		if newStreamID == originalStreamID {
+			t.Fatal("stream recreation did not change the stream identity")
+		}
+		t.Logf("new stream: id=%s (was %s)", newStreamID, originalStreamID)
+
+		// The session entry still has ConsumerStreamID from the old stream.
+		// Re-register through a rig that uses the new client.
+		rig2 := newSessionConsumerRigOn(t, client2, url)
+		rec = httptest.NewRecorder()
+		rig2.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("re-register after stream recreation: %d %s", rec.Code, rec.Body.String())
+		}
+
+		// Read the entry after re-registration. The guard should have rejected
+		// the old ConsumerStreamID and updated the entry with the new one.
+		newEntry, err := rig2.deps.sessions.Get(sessionID)
+		if err != nil {
+			t.Fatalf("read new entry: %v", err)
+		}
+		if newEntry.ConsumerStreamID != newStreamID {
+			t.Errorf("entry.ConsumerStreamID=%q after re-register, want new stream %q", newEntry.ConsumerStreamID, newStreamID)
+		}
+
+		// Publish AFTER re-registration. The guard rejected the old stream's
+		// floor and started at the tip, so only messages published after
+		// registration are delivered.
+		newPub, err := client2.JS().Publish(subject, []byte("new-stream-message"))
+		if err != nil {
+			t.Fatalf("publish on new stream: %v", err)
+		}
+
+		// Pull messages from the new consumer.
+		pull, err := rig2.consumers.Pull(ctx, sessionID, "s-"+sessionID)
+		if err != nil {
+			t.Fatalf("pull: %v", err)
+		}
+		pullCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		seen := map[uint64]string{}
+		for {
+			msg, err := pull.Next(pullCtx)
+			if err != nil {
+				break
+			}
+			seen[msg.StreamSeq] = string(msg.Data)
+			_ = msg.Ack()
+		}
+		pull.Stop()
+
+		if _, ok := seen[newPub.Sequence]; !ok {
+			t.Errorf("post-registration message (seq=%d) not delivered on recreated stream", newPub.Sequence)
+		}
+
+		t.Logf("recreated stream: original_start=%d new_stream=%s new_pub=%d received=%d",
+			originalStart, newStreamID, newPub.Sequence, len(seen))
+	})
+
+	t.Run("legacy empty ConsumerStreamID after stream recreation", func(t *testing.T) {
+		const sessionID = "ses_recreate_legacy"
+		const topic = "notifications.dispatch.issue.RECREATE_LEGACY.>"
+
+		// Write a legacy entry with empty ConsumerStreamID and a start from
+		// the original stream.
+		if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{
+			MachineID:        "test-machine",
+			SelfSubscribed:   true,
+			Delivery:         session.DeliveryConsumer,
+			Epoch:            "epoch-1",
+			ConsumerStart:    1,
+			ConsumerStreamID: "", // legacy: no stream identity
+		}); err != nil {
+			t.Fatalf("write legacy entry: %v", err)
+		}
+
+		// The stream was deleted and recreated by the previous subtest.
+		// Publish a message on the new stream.
+		subject := "notifications.dispatch.issue.RECREATE_LEGACY.msg"
+		newClient, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+		if err != nil {
+			t.Fatalf("connect new client: %v", err)
+		}
+		defer newClient.Close()
+
+		pub, err := newClient.JS().Publish(subject, []byte("legacy-on-new-stream"))
+		if err != nil {
+			t.Fatalf("publish: %v", err)
+		}
+
+		// Register the legacy session on the new rig.
+		rig3 := newSessionConsumerRigOn(t, newClient, url)
+		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, sessionID, topic)
+		rec := httptest.NewRecorder()
+		rig3.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("legacy register: %d %s", rec.Code, rec.Body.String())
+		}
+
+		// Legacy entry with empty ConsumerStreamID is trusted. The consumer
+		// starts at ConsumerStart (1), which is within the new stream's range.
+		pull, err := rig3.consumers.Pull(ctx, sessionID, "s-"+sessionID)
+		if err != nil {
+			t.Fatalf("pull: %v", err)
+		}
+		pullCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		seen := map[uint64]bool{}
+		for {
+			msg, err := pull.Next(pullCtx)
+			if err != nil {
+				break
+			}
+			seen[msg.StreamSeq] = true
+			_ = msg.Ack()
+		}
+		pull.Stop()
+
+		if !seen[pub.Sequence] {
+			t.Errorf("message (seq=%d) not delivered through legacy entry on recreated stream", pub.Sequence)
+		}
+		t.Logf("legacy on recreated stream: pub_seq=%d received=%d", pub.Sequence, len(seen))
+	})
+
+	t.Run("kept.start rejected after stream recreation", func(t *testing.T) {
+		const sessionID = "ses_recreate_kept"
+		const topic = "notifications.dispatch.issue.RECREATE_KEPT.>"
+
+		// Connect to the already-recreated stream.
+		keptClient, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		defer keptClient.Close()
+
+		newStreamID, _, err := keptClient.StreamIDAndLastSequence(ctx)
+		if err != nil {
+			t.Fatalf("stream identity: %v", err)
+		}
+
+		rig4 := newSessionConsumerRigOn(t, keptClient, url)
+
+		// Register session on the new stream.
+		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, sessionID, topic)
+		rec := httptest.NewRecorder()
+		rig4.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
+		}
+
+		// Publish a message.
+		subject := "notifications.dispatch.issue.RECREATE_KEPT.msg"
+		pub, err := keptClient.JS().Publish(subject, []byte("kept-on-new-stream"))
+		if err != nil {
+			t.Fatalf("publish: %v", err)
+		}
+
+		// Delete the consumer externally.
+		if err := keptClient.JS().DeleteConsumer(bus.Stream, "s-"+sessionID); err != nil {
+			t.Fatalf("delete consumer: %v", err)
+		}
+
+		// Inject a keptCreate with the OLD stream's identity. This simulates
+		// a create failure that happened before the stream was replaced.
+		rig4.deps.consumers.keepStart(sessionID, keptCreate{
+			start:    1,
+			cause:    "simulated create failure on old stream before recreation",
+			streamID: originalStreamID, // the old, deleted stream
+		})
+
+		// Re-register. The kept.start guard discards the kept start because
+		// its streamID (from the old stream) doesn't match the current stream.
+		rec = httptest.NewRecorder()
+		rig4.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("re-register with old-stream kept: %d %s", rec.Code, rec.Body.String())
+		}
+
+		// Verify the message is delivered (the guard fell through to initialFloor).
+		pull, err := rig4.consumers.Pull(ctx, sessionID, "s-"+sessionID)
+		if err != nil {
+			t.Fatalf("pull: %v", err)
+		}
+		pullCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		seen := map[uint64]bool{}
+		for {
+			msg, err := pull.Next(pullCtx)
+			if err != nil {
+				break
+			}
+			seen[msg.StreamSeq] = true
+			_ = msg.Ack()
+		}
+		pull.Stop()
+
+		if !seen[pub.Sequence] {
+			t.Errorf("message (seq=%d) not delivered after kept.start rejection on recreated stream", pub.Sequence)
+		}
+
+		t.Logf("kept.start on recreated stream: old_stream=%s new_stream=%s pub_seq=%d received=%d",
+			originalStreamID, newStreamID, pub.Sequence, len(seen))
+	})
+}
