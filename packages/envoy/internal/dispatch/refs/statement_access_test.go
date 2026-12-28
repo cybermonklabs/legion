@@ -203,7 +203,7 @@ var ruleProbedTables = []string{
 
 var ruleAliases = []string{
 	"source_document", "source_block", "source_component", "source_result", "source_item",
-	"owner_issue", "owner_document", "source_node", "clause_issue", "message_node", "hidden_node",
+	"owner_document", "source_node", "clause_issue", "message_node", "hidden_node",
 }
 
 var ownRowRuleAliases = []string{"source_node", "message_node"}
@@ -272,6 +272,29 @@ func unkeyedRead(tb testing.TB, keys *explaintest.IndexKeys, node explaintest.No
 		return read + " under `" + node.IndexCond + "`: names nothing of the index's first key column"
 	}
 	return ""
+}
+
+func TestAnItemsRuleReadsItsProjectFromItsIssuesKeyWithNoReadOfTheIssue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	argument := access.VisibilityArgument(model.Viewer{Person: "bob", Open: true, Sees: []string{"PUB"}, AnyPrivate: true})
+	for _, item := range []ItemKind{ItemAsk, ItemComment, ItemMessage} {
+		for _, kind := range []string{string(item), item.BlockKind()} {
+			statement := explaintest.Statement{
+				SQL:  "select " + nodeRegistry[kind].access("$1::text", false, func() string { return "$2" }),
+				Args: []any{accessPublicComment, argument},
+			}
+			for _, mode := range explaintest.PlanCacheModes {
+				plan := explaintest.ExplainAfter(t, ctx, database.Pool, nil, statement, mode, "json")
+				for _, node := range explaintest.Nodes(t, plan) {
+					if node.Relation == "issues" {
+						t.Errorf("the %s rule under %s reads issues once for each %s it holds to a reader\n%s", kind, mode, kind, explaintest.Outline(t, plan))
+					}
+				}
+			}
+		}
+	}
 }
 
 // TestTheHeldReferencesStatementsReadEachRuleByItsKey reads the plan of every statement a held
