@@ -82,7 +82,7 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 		return nil
 	}
 	moved := ask.Approval.Document(artifactID)
-	if moved == nil || moved.Version == version.Number {
+	if moved == nil || moved.QueryRevision != nil || moved.Version == version.Number {
 		return nil
 	}
 	if keptEditor != nil && moved.Version < version.Number-1 {

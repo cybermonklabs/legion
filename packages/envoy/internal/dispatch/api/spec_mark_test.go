@@ -34,6 +34,12 @@ func markAs(t *testing.T, r settleRig, as sender, status int, code string) {
 func TestTheMarkWaitsForEveryBuildToHoldTheHeadLock(t *testing.T) {
 	t.Parallel()
 	r := newSettleRig(t)
+	path := "/api/v1/issues/" + r.issue.Key
+	verification := uploadDocument(t, r.handler, path, "verification.md", "Do not lose the verification.\n")
+	plan := uploadDocument(t, r.handler, path, "plan.md", "Do not lose the plan.\n")
+	if verification.Artifact.ID == "" || plan.Artifact.ID == "" || verification.Artifact.ID == plan.Artifact.ID {
+		t.Fatal("expected two distinct legacy documents")
+	}
 	markAs(t, r, r.asAlice, http.StatusServiceUnavailable, "BUILDS_ROLLING")
 	announceSpecWriter(t, r, "new")
 	addSpecWriter(t, r, "new", true)
@@ -48,6 +54,13 @@ func TestTheMarkWaitsForEveryBuildToHoldTheHeadLock(t *testing.T) {
 		response := r.asAlice(http.MethodGet, "/api/"+version+"/issues/"+r.issue.Key, nil)
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"requirements_as_nodes":true`) {
 			t.Fatalf("%s issue lost the mark: %d %s", version, response.Code, response.Body)
+		}
+		issue := decodeBody[struct {
+			Verification string `json:"verification_artifact_id"`
+			Plan         string `json:"plan_artifact_id"`
+		}](t, response)
+		if issue.Verification != verification.Artifact.ID || issue.Plan != plan.Artifact.ID {
+			t.Fatalf("%s changed the document IDs after marking: %+v", version, issue)
 		}
 	}
 	var count int
@@ -240,6 +253,7 @@ func TestAnApprovalBindsTheSnapshotThePersonReviewed(t *testing.T) {
 	if !strings.Contains(ask.Question, before.Digest) {
 		t.Errorf("approval request lacks the reviewed digest: %s", ask.Question)
 	}
+	uploadDocument(t, r.handler, "/api/v1/issues/"+r.issue.Key, "spec.md", "Later memo words.\n")
 	requireTaken(t, "settle after the request", r.asAlice(http.MethodPost, statePath(r.issue.Key, proposal.Address, "settle"), nil), http.StatusOK)
 	answered := r.asAlice(http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{"selected": []string{"Approve"}})
 	requireTaken(t, "approve what the request showed", answered, http.StatusOK)
@@ -401,5 +415,50 @@ func TestAnUnregisteredWriterCannotChangeAMarkedRequirement(t *testing.T) {
 	}
 	if after := currentSpecification(t, r); after.Digest != before.Digest || after.Revision != before.Revision || len(after.Requirements) != 1 || after.Requirements[0].Text != "Before the mark" {
 		t.Fatalf("the rollback writer changed the reviewed answer: %d -> %d, %+v", before.Revision, after.Revision, after.Requirements)
+	}
+}
+
+func TestTheFirstMarkFencesAnOldWriterJoiningBeforeCommit(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	ctx := t.Context()
+	announceSpecWriter(t, r, "new")
+	addSpecWriter(t, r, "new", true)
+	createConversationNode(t, r, r.asAlice, requirementFrom(conversationSource(t, r, true)))
+	hold, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(ctx)
+	var revision int64
+	if err := hold.QueryRow(ctx, `select revision from spec_query_heads where issue_key=$1 for update`, r.issue.Key).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan int, 1)
+	go func() {
+		answered <- r.asAlice(http.MethodPost, "/api/v2/issues/"+r.issue.Key+"/requirements-as-nodes", map[string]any{}).Code
+	}()
+	testwait.UntilBeforeAnswer(t, "the mark to hold the registry and wait for the issue head", "mark", answered, func() (bool, bool) {
+		var blocked bool
+		err := hold.QueryRow(ctx, `select exists (select from pg_locks where locktype='advisory' and granted
+			and pg_backend_pid()=any(pg_blocking_pids(pid)) and classid=1146114639 and objid=1129465159 and objsubid=1)`).Scan(&blocked)
+		return blocked, err == nil && blocked
+	})
+	const old = `insert into server_processes (instance,commit,signing_keys,owner_lock_protocol)
+		values (gen_random_uuid(),'old','{fingerprint}',$1)`
+	_, err = r.database.Pool.Exec(ctx, old, store.OwnerLockProtocol)
+	var refused *pgconn.PgError
+	if !errors.As(err, &refused) || refused.Code != "GX012" {
+		t.Fatalf("a registration slipped between the check and the mark: %v", err)
+	}
+	if err := hold.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "first mark", answered); got != http.StatusOK {
+		t.Fatalf("mark after refusing the racing writer: %d", got)
+	}
+	_, err = r.database.Pool.Exec(ctx, old, store.OwnerLockProtocol)
+	if !errors.As(err, &refused) || refused.Code != "23514" || !strings.Contains(refused.Message, "spec-query-heads") {
+		t.Fatalf("old admission after the first mark committed: %v", err)
 	}
 }
