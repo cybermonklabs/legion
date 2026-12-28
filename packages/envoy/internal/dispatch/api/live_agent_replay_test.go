@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -135,7 +136,7 @@ func newReplayRig(t *testing.T) *replayRig {
 func dialReplayAgentStream(t *testing.T, url string) *natsgo.Conn {
 	t.Helper()
 	emptyEnv := func(string) (string, bool) { return "", false }
-	conn, err := bus.Dial("dispatch-agent-stream", []string{url}, emptyEnv, bus.WithConnectInBackground())
+	conn, err := bus.Dial("dispatch-agent-stream", []string{url}, emptyEnv, bus.WithConnectInBackground(), bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
 	}

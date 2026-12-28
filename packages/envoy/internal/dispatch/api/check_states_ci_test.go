@@ -509,7 +509,7 @@ func newCheckStatesIntakeRig(t *testing.T, verification string) *checkStatesInta
 	t.Helper()
 	rig := newCheckStatesRig(t, verification)
 	_, uri := testnats.Start(t)
-	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("listener-publisher"))
+	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("listener-publisher"), bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}
@@ -543,8 +543,9 @@ func (r *checkStatesIntakeRig) runIntake(t *testing.T) {
 		t.Fatalf("reserve the intakes' callers of the lease pool: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	intakeLog := bustest.Logger(t)
 	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{r.uri}, bus.WithName(name))
+		return bus.Connect([]string{r.uri}, bus.WithName(name), bus.WithLogger(intakeLog))
 	}, r.database.Pool, leases, r.served.deps.GitHub, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil, nil)
 	if err != nil {
 		cancel()
@@ -2112,7 +2113,7 @@ func newCISettlementRig(t *testing.T, verification string) *ciSettlementRig {
 func newCISettlementRigWith(t *testing.T, verification string, options checkStatesRigOptions) *ciSettlementRig {
 	t.Helper()
 	rig := newCheckStatesRigWith(t, verification, options)
-	publisher, err := bus.ConnectOwningStream([]string{rig.listener.uri}, bus.WithName("listener-publisher"))
+	publisher, err := bus.ConnectOwningStream([]string{rig.listener.uri}, bus.WithName("listener-publisher"), bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}
@@ -3691,8 +3692,9 @@ func (r *ciSettlementRig) runWatchOnly(t *testing.T, url string) (clients func()
 	var mu sync.Mutex
 	var connected []*bus.Client
 	ctx, cancel := context.WithCancel(context.Background())
+	intakeLog := bustest.Logger(t)
 	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		client, err := bus.Connect([]string{url}, bus.WithName(name))
+		client, err := bus.Connect([]string{url}, bus.WithName(name), bus.WithLogger(intakeLog))
 		if err == nil {
 			mu.Lock()
 			connected = append(connected, client)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -46,7 +47,9 @@ func storeBoardTimelines(t *testing.T, eventStore *telemetrytest.Store, now time
 
 func newBoardNumbersRig(t *testing.T) http.Handler {
 	t.Helper()
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	options := telemetrytest.EnvOptions()
+	options.Logger = bustest.Logger(t)
+	eventStore := telemetrytest.Start(t, options)
 	eventStore.Migrate(t)
 	eventStore.GrantReaders(t)
 	now := time.Now().UTC()

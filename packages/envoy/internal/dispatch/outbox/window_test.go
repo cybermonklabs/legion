@@ -313,7 +313,7 @@ func TestABacklogPublishedAcrossANATSOutageKeepsItsOrder(t *testing.T) {
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, url)
-	client, err := bus.Connect([]string{proxy.URL()}, bus.WithPromptReconnect())
+	client, err := bus.Connect([]string{proxy.URL()}, bus.WithPromptReconnect(), bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -355,7 +355,7 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 	ctx := context.Background()
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url})
+	client, err := bus.Connect([]string{url}, bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -507,7 +507,7 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, url)
 	client, err := bus.Connect([]string{proxy.URL()}, bus.WithPromptReconnect(),
-		bus.WithPublishAcknowledgementClock(clocktest.New(time.Time{})))
+		bus.WithPublishAcknowledgementClock(clocktest.New(time.Time{})), bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -557,7 +557,7 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	const issues, count = 2, 10
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url})
+	client, err := bus.Connect([]string{url}, bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}

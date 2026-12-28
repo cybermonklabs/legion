@@ -76,7 +76,7 @@ func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 	t.Helper()
 	cieventstest.ActivateLongAgo(t, pool)
 	_, uri := testnats.Start(t)
-	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("listener-publisher"))
+	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("listener-publisher"), bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}
@@ -89,8 +89,9 @@ func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	intakeLog := bustest.Logger(t)
 	stop, err := delivery.StartDedicatedCIIntake(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{uri}, bus.WithName(name))
+		return bus.Connect([]string{uri}, bus.WithName(name), bus.WithLogger(intakeLog))
 	}, pool, storetest.RawLeases(t, pool), nil, delivery.CIWindow{})
 	if err != nil {
 		cancel()

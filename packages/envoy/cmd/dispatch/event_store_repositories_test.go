@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -110,7 +111,9 @@ func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, 
 }
 
 func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing.T) {
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	options := telemetrytest.EnvOptions()
+	options.Logger = bustest.Logger(t)
+	eventStore := telemetrytest.Start(t, options)
 	eventStore.GrantReaders(t)
 	eventStore.StartReader(t)
 	ctx := t.Context()
@@ -240,7 +243,9 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 const repositoryNamedAfterBootHiddenWithin = 15 * time.Second
 
 func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *testing.T) {
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	options := telemetrytest.EnvOptions()
+	options.Logger = bustest.Logger(t)
+	eventStore := telemetrytest.Start(t, options)
 	ctx := t.Context()
 	databaseURL := telemetrytest.DispatchDatabaseURL(t)
 	database, err := store.Open(ctx, databaseURL)

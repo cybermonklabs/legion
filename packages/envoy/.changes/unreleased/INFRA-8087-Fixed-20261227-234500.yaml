@@ -4,7 +4,9 @@ body: |-
   connection closed" lines, which it writes after `Close` returns, into a later test that replaced
   the process's default logger and reads every record. `bustest.Logger` gives a test a logger over a
   buffer it owns, printed when the test fails; `bustest`'s clients and stream provisioning use it,
-  `testnatsstream.Settings` takes a logger, and every client the `cmd/dispatch` tests open passes it.
+  `testnatsstream.Settings` and `telemetrytest.Options` take a logger, and every client that the
+  tests of `cmd/dispatch`, `internal/dispatch/api`, `internal/dispatch/architecture` and
+  `internal/dispatch/outbox` open passes it.
   `ci-backfill`, the `ci-lane` control commands and `redeliver-webhooks` take their client's logger
   from their caller; the deployed commands pass none and keep the default logger.
 time: 2026-12-27T23:45:00Z

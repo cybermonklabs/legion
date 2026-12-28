@@ -43,7 +43,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	row.proxy = testnats.StartProxy(t, url)
-	direct, err := bus.Connect([]string{url})
+	direct, err := bus.Connect([]string{url}, bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the row's own NATS client: %v", err)
 	}

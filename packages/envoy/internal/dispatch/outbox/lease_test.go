@@ -263,7 +263,7 @@ func startProcess(t *testing.T, name string, database *store.Store, url string, 
 // can be nil.
 func startProcessWith(t *testing.T, name string, database *store.Store, url string, counter *sendCounter, with func(*bus.Client, *Deps), set func(*Outbox), options ...bus.ConnectOption) *process {
 	t.Helper()
-	client, err := bus.Connect([]string{url}, options...)
+	client, err := bus.Connect([]string{url}, append([]bus.ConnectOption{bus.WithLogger(bustest.Logger(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect %s's NATS client: %v", name, err)
 	}
@@ -404,7 +404,7 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	holdClock := clocktest.New(time.Time{})
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url}, bus.WithWindowClock(holdClock))
+	client, err := bus.Connect([]string{url}, bus.WithWindowClock(holdClock), bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
@@ -995,7 +995,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	waitFor(t, "the holder taking the publisher hold", holder.outbox.Publishing)
 	stagePublisherHold(t, database, holder.outbox.instance)
 
-	client, err := bus.Connect([]string{url})
+	client, err := bus.Connect([]string{url}, bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the standby's NATS client: %v", err)
 	}
@@ -1187,7 +1187,7 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	renewals := steppingClock{clocktest.New(time.Time{})}
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url}, bus.WithWindowClock(renewals))
+	client, err := bus.Connect([]string{url}, bus.WithWindowClock(renewals), bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}

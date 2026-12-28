@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -40,6 +41,7 @@ const eventStoreFirstPendingVersion = "20261224013000"
 func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.WithoutCI = true
+	options.Logger = bustest.Logger(t)
 	store := telemetrytest.Start(t, options)
 	databaseURL := telemetrytest.DispatchDatabaseURL(t)
 	settings := map[string]string{

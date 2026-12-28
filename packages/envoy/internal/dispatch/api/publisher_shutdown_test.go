@@ -38,7 +38,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 			hold := testnats.StartHandshakeHold(t, url)
 			publisher, err := bus.Connect([]string{hold.URL()}, bus.WithConnectInBackground(),
-				bus.WithSilentCutDetection(), bus.WithPublishAcknowledgementClock(clocktest.Held()))
+				bus.WithSilentCutDetection(), bus.WithPublishAcknowledgementClock(clocktest.Held()), bus.WithLogger(bustest.Logger(t)))
 			if err != nil {
 				t.Fatalf("connect the publisher: %v", err)
 			}

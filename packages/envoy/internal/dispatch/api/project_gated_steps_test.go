@@ -334,7 +334,7 @@ func TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep(t *testing.T)
 func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	broker, err := bus.ConnectOwningStream([]string{uri})
+	broker, err := bus.ConnectOwningStream([]string{uri}, bus.WithLogger(bustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the project event publisher: %v", err)
 	}
