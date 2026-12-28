@@ -1,0 +1,5 @@
+./internal/dispatch/mergewindow	TestAVerdictHoldsThePullRequestsThatItsLineNames	5m
+./internal/dispatch/mergebot/mergebotstore	TestADepartureKeepsThePullRequestsThatItsTestNames	5m
+./internal/dispatch/mergebot/mergebotstore	TestTheNoticeOfAnUnknownUnitNamesItsOtherMembers	5m
+./internal/dispatch/mergebot/mergebotstore	TestAGroupKeepsWhatItsVerdictsName	5m
+./internal/dispatch/api	TestThePullRequestsThatAMergeBotTextNamesChangeNoAnswerAndNoNotice	5m
