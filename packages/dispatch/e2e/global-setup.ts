@@ -209,7 +209,12 @@ async function startBrowserStacks(config: FullConfig) {
 
 let stacksStarted: Promise<void> | undefined;
 
+let teardownBegan = false;
+
 export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
+  if (teardownBegan) {
+    throw new Error(`${named}: the run's teardown has begun, so it starts no stack`);
+  }
   const starting = startBrowserStacks(config);
   stacksStarted = starting.then(
     () => {},
@@ -239,12 +244,14 @@ export async function browserStacksReady(): Promise<void> {
   await stacksStarting;
 }
 
-export async function browserStacksSettled(): Promise<void> {
+export async function closeBrowserStackStarts(): Promise<void> {
+  teardownBegan = true;
   await stacksStarted;
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
   console.error(`startup phase ${Date.now() / 1000} Playwright loaded its config`);
+  teardownBegan = false;
   buildChromiumNetlinkLibrary();
   console.error(`startup phase ${Date.now() / 1000} Chromium network shim ready`);
   const stub = stubSelection({
