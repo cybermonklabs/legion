@@ -59,8 +59,42 @@ func (s *mergeStateSubscribers) Sessions(p mergestate.PullRequest) []string {
 			collect(mergestate.PullRequest{Owner: former[0], Repo: former[1], Number: p.Number})
 		}
 	}
+	// The subject index and NamesPullRequest keep a topic's own spelling, but GitHub matches names
+	// without letter case: a session subscribed to cybermonklabs/legion#6058, or to a former name in
+	// another case than the configured rename, subscribes to GitHub's CyberMonkLabs/Legion#6058 too.
+	// A registry that cannot list keeps the index's answer.
+	if interests, err := registry.List(); err == nil {
+		for _, interest := range interests {
+			if interest.Stopped {
+				continue
+			}
+			if slices.ContainsFunc(interest.Topics, func(topic string) bool {
+				named, ok := mergestate.NamesPullRequest(topic)
+				if !ok || named.Number != want.Number {
+					return false
+				}
+				if current, ok := s.current(named.Owner, named.Repo); ok {
+					named.Owner, named.Repo = current[0], current[1]
+				}
+				return strings.EqualFold(named.Owner, want.Owner) && strings.EqualFold(named.Repo, want.Repo)
+			}) {
+				sessions = append(sessions, interest.SessionID)
+			}
+		}
+	}
 	slices.Sort(sessions)
 	return slices.Compact(sessions)
+}
+
+// current is the current name of a repository a rename configures under the former owner and
+// repo, matched without letter case (the alias keys keep the rename's spelling).
+func (s *mergeStateSubscribers) current(owner, repo string) ([2]string, bool) {
+	for former, current := range s.aliases {
+		if strings.EqualFold(former[0], owner) && strings.EqualFold(former[1], repo) {
+			return current, true
+		}
+	}
+	return [2]string{}, false
 }
 
 func (s *mergeStateSubscribers) Subscriptions() ([]mergestate.Subscription, error) {
@@ -83,7 +117,7 @@ func (s *mergeStateSubscribers) Subscriptions() ([]mergestate.Subscription, erro
 			if !ok {
 				continue
 			}
-			if current, ok := s.aliases[[2]string{p.Owner, p.Repo}]; ok {
+			if current, ok := s.current(p.Owner, p.Repo); ok {
 				p.Owner, p.Repo = current[0], current[1]
 			}
 			p.TopicOnly = true
