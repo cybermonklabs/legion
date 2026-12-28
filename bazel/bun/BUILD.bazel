@@ -55,4 +55,15 @@ harness_test(
     data = ["runner.sh"],
 )
 
+harness_test(
+    name = "tmpdir_test",
+    size = "small",
+    src = "tmpdir.test.sh",
+    data = [
+        "runner.sh",
+        "@bun",
+    ],
+    env = {"BUN_TMPDIR_TEST_BUN": "$(rlocationpath @bun//:bun)"},
+)
+
 all_files()
