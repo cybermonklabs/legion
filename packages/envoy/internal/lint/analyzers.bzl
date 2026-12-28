@@ -40,6 +40,7 @@ CODE_RULES = [
     "projectionwrites",
     "querykeys",
     "regexguard",
+    "restrictionwriters",
     "revieworder",
     "reviewwrite",
     "revisionfence",
