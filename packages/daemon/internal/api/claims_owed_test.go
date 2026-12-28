@@ -835,8 +835,8 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 		t.Fatalf("finish the queued start of the child architect: %v", err)
 	}
 
-	if err := machine.Handle(h.ctx, supervise.RequestSpawn{Claim: childArchitect.token}); err != nil {
-		t.Fatalf("start the stopped child architect again: %v", err)
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(childArchitect.token)+"/retry", nil); recorder.Code != http.StatusAccepted {
+		t.Fatalf("the operator's retry of the stopped child architect = %d, want 202; body %s", recorder.Code, recorder.Body)
 	}
 	failBySessionConflict(t, h, childArchitect.token)
 	if state := h.stored(childArchitect.token).State; state != supervise.StateFailed {
