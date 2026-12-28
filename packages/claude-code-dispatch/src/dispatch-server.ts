@@ -18,10 +18,11 @@
  *   reads the durable state file, so the cache is correct from the first
  *   event.
  *
- *   No retained requests: the production Claude Code path does not use
- *   UserTurnAcceptance. The idempotency of Dispatch HTTP acceptance is
- *   guarded by Dispatch's own 409 response and by the durable handled
- *   set on the envoy side.
+ *   Retained acceptance: a file-backed UserTurnAcceptance stores the
+ *   first-handling proof and timing in CLAUDE_PLUGIN_DATA/retained-acceptance/.
+ *   On process restart after an interrupted HTTP acceptance, the retained
+ *   request file lets acceptUserTurn retry with the same proof/timing.
+ *   After successful acceptance or withdrawal, the file is removed.
  *
  *   checkRecipient validates the session, generation and conversation
  *   after every awaited I/O call, using per-event state so a concurrent
@@ -36,6 +37,8 @@
  *   after a delay. The stale callback guard captures the generation at
  *   subscribe time and rejects events from prior generations.
  */
+import { readFile, writeFile, mkdir } from "node:fs/promises"
+import { join } from "node:path"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import {
@@ -58,6 +61,8 @@ import { version as packageVersion } from "../package.json" with {
 }
 import {
   acceptUserTurn,
+  type UserTurnAcceptance,
+  type RetainedUserTurnRequest,
   type UserTurnRefusal,
 } from "@legion/pi-shared/accept-user-turn"
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
@@ -77,7 +82,7 @@ import {
   HOST_ABI_METHODS,
   renderFromEvent,
 } from "@legion/pi-shared/person-turn-event"
-import { configuredValue } from "./claude-session"
+import { configuredValue, pluginStateDirectory } from "./claude-session"
 
 const DISPATCH_INSTRUCTIONS =
   "For Dispatch work, including asks, run `dispatch` in Bash. Run `dispatch --help` to find a command. " +
@@ -147,6 +152,68 @@ async function createDispatchClient(
     deadlineMs: timeoutMs,
     userAgent: DISPATCH_USER_AGENT,
   })
+}
+
+/**
+ * File-backed UserTurnAcceptance for the dispatch plugin.
+ *
+ * When acceptUserTurn handles a new delivery, it calls request(delivery, create).
+ * The create callback builds a RetainedUserTurnRequest with the first-handling
+ * proof and timing. This implementation stores that request in a JSON file so it
+ * survives process restart.
+ *
+ * On restart, if handled(key) returns true (from durable envoy state) but the
+ * HTTP acceptance was interrupted, request(delivery) returns the stored request
+ * so acceptUserTurn can retry with the same proof/timing.
+ *
+ * After successful acceptance or withdrawal, forget(delivery) removes the file.
+ */
+function fileBackedRetained(stateDir: string): UserTurnAcceptance {
+  const retainedDir = join(stateDir, "retained-acceptance")
+
+  function filePath(delivery: DispatchDelivery): string {
+    return join(retainedDir, `${delivery.id}_${delivery.attempt}.json`)
+  }
+
+  return {
+    async request(
+      delivery: DispatchDelivery,
+      create?: () => RetainedUserTurnRequest,
+    ): Promise<RetainedUserTurnRequest | undefined> {
+      const path = filePath(delivery)
+      // Try to read an existing retained request (from a prior interrupted attempt).
+      try {
+        const data = await readFile(path, "utf8")
+        const parsed = JSON.parse(data) as RetainedUserTurnRequest
+        if (typeof parsed.key === "string") return parsed
+      } catch {
+        // File does not exist or is corrupt — fall through.
+      }
+      // No existing request. If no create callback, return undefined.
+      if (create === undefined) return undefined
+      // Create a new request and persist it.
+      const request = create()
+      try {
+        await mkdir(retainedDir, { recursive: true })
+        await writeFile(path, JSON.stringify(request), "utf8")
+      } catch {
+        // Best-effort persistence. If the write fails, the request is
+        // still returned (the current attempt proceeds), but a restart
+        // will not find it. Dispatch's HTTP 409 guards against double
+        // acceptance.
+      }
+      return request
+    },
+    async forget(delivery: DispatchDelivery): Promise<void> {
+      const path = filePath(delivery)
+      try {
+        const { unlink } = await import("node:fs/promises")
+        await unlink(path)
+      } catch {
+        // Best-effort cleanup.
+      }
+    },
+  }
 }
 
 export async function runDispatchServer(): Promise<void> {
@@ -227,6 +294,21 @@ export async function runDispatchServer(): Promise<void> {
       // The next attempt will query the envoy again. Dispatch's HTTP
       // 409 prevents double acceptance.
     }
+  }
+
+  // ---- Retained acceptance (file-backed) ----
+  // On process restart after an interrupted HTTP acceptance, the retained
+  // request file lets acceptUserTurn retry with the same first-handling
+  // proof and timing. Without this, handled(key) returns true (from
+  // durable envoy state), request is undefined, and the turn is lost.
+  let retained: UserTurnAcceptance | undefined
+  try {
+    const stateDir = pluginStateDirectory()
+    retained = fileBackedRetained(stateDir)
+  } catch {
+    // CLAUDE_PLUGIN_DATA not set — no retained acceptance. Dispatch 409
+    // is the fallback duplicate guard.
+    process.stderr.write("dispatch: CLAUDE_PLUGIN_DATA unset; retained acceptance disabled\n")
   }
 
   // ---- Subscriber state ----
@@ -373,9 +455,9 @@ export async function runDispatchServer(): Promise<void> {
       throw error
     }
 
-    // Run the full acceptance policy with synchronous handled() (pre-fetched)
-    // and async handle() that delegates to envoy's durable UserTurnState.
-    // No retained requests: production Claude Code path does not use them.
+    // Run the full acceptance policy with synchronous handled() (pre-fetched),
+    // async handle() that delegates to envoy's durable UserTurnState, and
+    // file-backed retained acceptance for interrupted HTTP accept retry.
     let result: Awaited<ReturnType<typeof acceptUserTurn>>
     try {
       result = await acceptUserTurn({
@@ -386,6 +468,7 @@ export async function runDispatchServer(): Promise<void> {
         dispatch: (ms) => createDispatchClient(session, ms),
         actorId: session,
         checkRecipient,
+        retained,
         warn: (refusal: UserTurnRefusal) => {
           const { delivery, reason } = refusal
           process.stderr.write(

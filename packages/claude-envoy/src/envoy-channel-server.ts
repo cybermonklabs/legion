@@ -4040,12 +4040,21 @@ export async function runEnvoyChannelServer(): Promise<void> {
 
           const messageId = rendered.delivery.id
 
+          // Commands (body starts with "/") and btw turns bypass the
+          // subscriber entirely. Commands are routed through the
+          // existing prepare() path which calls acceptUserTurn, runs
+          // the command via runTyped, and settles via startCommand.
+          // btw turns are answered by runBtw in prepare(). Neither
+          // path needs the subscriber's acceptance gate.
+          if (rendered.delivery.body.startsWith("/") || rendered.delivery.mode === "btw") {
+            return "fallthrough"
+          }
+
           // Claim first-handling proof once on the envoy side.
           // This cannot cross a process boundary (it's a closure on
           // the NATS consumer frame). The proof is sent with the event
           // so the subscriber can pass it to Dispatch in the HTTP call.
           const firstHandling = frame.claimFirstHandling?.()
-
           // Dispatch gate: deliver the person-turn event to the subscriber
           // and consume the typed disposition.
           //
@@ -4163,37 +4172,12 @@ export async function runEnvoyChannelServer(): Promise<void> {
           }
 
           // ---- Mode routing ----
-          // The accepted mode determines how the body reaches the session.
-          // Commands (body starts with "/") are routed through the envoy's
-          // UserTurnState for queueCommand/startCommand tracking. Plain turns
-          // go through TurnDelivery to the launcher. btw mode is never accepted
-          // by the subscriber (isUserTurnCandidate rejects it), so the gate
-          // returns "fallthrough" and the normal routing path handles it.
+          // Commands and btw bypass the subscriber (early return above).
+          // Only aside/steer turns reach this point. The accepted mode,
+          // body and conversation from the disposition are authoritative.
           const resolvedMode = acceptedMode ?? rendered.delivery.mode
           const resolvedConversation = acceptedConversation ?? watcherConversation
           const resolvedBody = acceptedBody ?? rendered.content
-
-          // Command routing: when the accepted body starts with "/" and the
-          // envoy's routing state is available, record the command in the
-          // durable UserTurnState. The command answer is posted as a Dispatch
-          // reply by the envoy's routing infrastructure.
-          if (resolvedBody.startsWith("/") && vars.routing !== undefined) {
-            const attemptKey = handledAttemptKey(messageId, rendered.delivery.attempt)
-            const { state } = vars.routing
-            const commandReceipt = state.command(attemptKey)
-            if (commandReceipt === "started" || commandReceipt === "answered") {
-              // Command already started or answered — do not re-run.
-              return "done"
-            }
-            await state.queueCommand(attemptKey)
-            // Fall through to the normal routing path so the router's
-            // prepare() can run the command via runTyped/startCommand.
-            // The handled check in prepare() will see the key as handled
-            // (the subscriber already called handle()), and the command
-            // check at state.command(key) will find "queued", so prepare
-            // routes it through the command settlement path.
-            return "fallthrough"
-          }
 
           // Plain turn: TurnDelivery sends the accepted body to the launcher.
           const { promise, resolve } = Promise.withResolvers<"done" | "nak" | "fallthrough">()
