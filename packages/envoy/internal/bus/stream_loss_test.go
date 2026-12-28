@@ -1,7 +1,9 @@
 package bus
 
 import (
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -28,6 +30,39 @@ func TestStreamLossMemoryChecksAnOlderMessageAfterANewerPulledMessageIsIntact(t 
 	_, record := lastRecordAt(t, r.owner, r.first.id)
 	if losses, ok := record["losses"].([]any); !ok || len(losses) != 1 {
 		t.Fatalf("the record holds %v; want the loss of the older remembered message, despite the newer intact pulled message", record)
+	}
+}
+
+func TestStreamLossMemoryOverItsCapDropsItsOldestMessagesButTheOneReadNext(t *testing.T) {
+	t.Parallel()
+	stored := func(second int) storedEnd { return storedEnd{seq: uint64(second), time: time.Unix(int64(second), 0)} }
+	l := &streamLosses{streamID: "stream", unchecked: []storedEnd{stored(1), stored(2), stored(3)}}
+	var want []uint64
+	for second := 4; len(l.pulled) < rememberedMost-1; second++ {
+		l.pulled, want = append(l.pulled, stored(second)), append(want, uint64(second))
+	}
+	l.take("stream", stored(100))
+	var kept []uint64
+	for _, message := range l.unchecked[1:] {
+		kept = append(kept, message.seq)
+	}
+	slices.Sort(kept)
+	if l.unchecked[0].seq != 1 || !slices.Equal(kept, want) {
+		t.Fatalf("the memory holds %d and then %v, want 1, the one that is read next, and then the newest %v", l.unchecked[0].seq, kept, want)
+	}
+}
+
+func TestStreamLossMemoryIsEmptiedByAnotherStreamAndNotByTheFirstOneRead(t *testing.T) {
+	t.Parallel()
+	stored := func(seq uint64) storedEnd { return storedEnd{seq: seq, time: time.Unix(int64(seq), 0)} }
+	l := &streamLosses{pulled: []storedEnd{stored(7)}}
+	l.take("stream", stored(9))
+	if !slices.Equal(l.unchecked, []storedEnd{stored(7)}) {
+		t.Fatalf("after the first read of the stream the memory checks %v, want the message pulled before it, at 7", l.unchecked)
+	}
+	l.take("another stream", stored(2))
+	if len(l.unchecked) != 0 || !slices.Equal(l.pulled, []storedEnd{stored(2)}) {
+		t.Fatalf("after the read of another stream the memory checks %v and holds %v, want none of the first stream's messages", l.unchecked, l.pulled)
 	}
 }
 

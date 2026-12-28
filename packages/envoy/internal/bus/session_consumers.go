@@ -557,7 +557,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
-		s.holdStart(name, heldStart{Seq: startSeq, StreamEnd: streamEnd, Created: info.Created})
+		s.holdStart(name, startSeq, streamEnd, info.Created)
 		if ctx.Err() == nil {
 			var release context.CancelFunc
 			ctx, release = untilOwnDeadline(ctx, s.client.ownClock())
@@ -827,21 +827,20 @@ func (s *SessionConsumers) pendingStart(name string) (uint64, bool) {
 }
 
 func (s *SessionConsumers) setPendingStart(name string, start uint64) {
-	s.holdStart(name, heldStart{Seq: start, StreamEnd: max(start, 1) - 1})
+	s.holdStart(name, start, max(start, 1)-1, time.Time{})
 }
 
-func (s *SessionConsumers) holdStart(name string, held heldStart) {
+func (s *SessionConsumers) holdStart(name string, start, streamEnd uint64, created time.Time) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
-	if held.Seq == 0 {
+	if start == 0 {
 		delete(s.pending, name)
 		return
 	}
 	if s.pending == nil {
 		s.pending = map[string]heldStart{}
 	}
-	held.ID = id.New()
-	s.pending[name] = held
+	s.pending[name] = heldStart{ID: id.New(), Seq: start, StreamEnd: streamEnd, Created: created}
 }
 
 type ConsumerPosition struct {

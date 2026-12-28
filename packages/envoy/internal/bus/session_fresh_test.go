@@ -314,6 +314,41 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 	}
 }
 
+func TestAFreshRestartOfAConsumerPastTheEndReportsWhatItPassesOver(t *testing.T) {
+	t.Parallel()
+	const (
+		session = "ses_fresh_narrowing_past_end"
+		dropped = "notifications.team.fresh-narrowing-past-end"
+	)
+	for name, waiting := range map[string]bool{"no pull request waits": false, "a pull request waits": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			owner, consumers, store := freshSessionConsumersOnStream(t)
+			s := pastEndSession{id: session, agent: contracts.LegacyAgentSubject(session), owner: owner}
+			s.filters = []string{s.agent, dropped}
+			first := publishStored(t, owner, dropped, "one")
+			publishStored(t, owner, dropped, "two")
+			s.leaveFreshConsumerPastTheEnd(t, consumers, store)
+			restart := consumers.RestartAtFloor
+			if waiting {
+				leavePullRequestWaiting(t, owner, consumers, selectionRecord(t, store, session).Current)
+				restart = consumers.RestartAtFloorDroppingRequests
+			}
+			var reports []map[string]uint64
+			consumers.SetNarrowed(func(_ string, passedOver map[string]uint64, _ bool) {
+				reports = append(reports, maps.Clone(passedOver))
+			})
+			start, err := restart(testwait.Context(t), session, []string{s.agent})
+			if err != nil || !start.Created || start.StartSeq != first {
+				t.Fatalf("the restart = %+v, %v; want the consumer made again at the stream's first message %d", start, err, first)
+			}
+			if len(reports) != 1 || !maps.Equal(reports[0], map[string]uint64{dropped: 2}) {
+				t.Fatalf("the narrowed hook heard %v, want one report of the two messages on %s", reports, dropped)
+			}
+		})
+	}
+}
+
 func pullSessionNamed(t *testing.T, consumers *SessionConsumers, sessionID, name string) *SessionPull {
 	t.Helper()
 	var pull *SessionPull

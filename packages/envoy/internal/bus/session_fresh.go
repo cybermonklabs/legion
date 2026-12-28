@@ -249,17 +249,18 @@ func (s *SessionConsumers) judgeFreshStart(ctx context.Context, sessionID string
 	if source.present == seq {
 		return s.judge(read, past, seq)
 	}
+	if source.dated.seq == seq {
+		return s.judge(read, past, seq, source.dated)
+	}
 	oldest := s.judge(read, past, seq, datedStart{seq: seq})
 	if !oldest.lost {
 		return oldest
 	}
-	last, own := s.lastRecordWithin(ctx, sessionID, read.id), datedStart{seq: seq}
-	if source.asked == seq {
-		own.created = noLossCounts
-	} else if last.sequence > 0 && last.Floor+1 == seq {
-		own = last.start()
+	last := s.lastRecordWithin(ctx, sessionID, read.id)
+	if source.asked == seq || last.Floor+1 == seq {
+		return s.judge(read, past, seq, last.start())
 	}
-	return s.judge(read, past, seq, own, last.start())
+	return s.judge(read, past, seq, datedStart{seq: seq}, last.start())
 }
 
 func (s *SessionConsumers) freshConfig(name, sessionID string, startSeq uint64, filters []string) jetstream.ConsumerConfig {
@@ -276,6 +277,7 @@ func (s *SessionConsumers) freshConfig(name, sessionID string, startSeq uint64, 
 type loweredStart struct {
 	lowered                      bool
 	asked, floor, start, present uint64
+	dated                        datedStart
 }
 
 func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStopped bool, lowered *loweredStart) func(context.Context) (consumernames.Start, error) {
@@ -414,9 +416,10 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 	}
 	var result SessionConsumerStart
 	var judged judgedEnd
-	create := s.freshCreate(sessionID, filters, &result, &loweredStart{}, &judged)
+	var source loweredStart
+	create := s.freshCreate(sessionID, filters, &result, &source, &judged)
 	for conflicts := 0; ; {
-		judged = judgedEnd{}
+		judged, source = judgedEnd{}, loweredStart{}
 		stream := s.joinStreamRead()
 		sel, err := s.fresh.names.SelectExisting(ctx, sessionID, create)
 		if err := s.freshAnswer(sessionID, err); err != nil {
@@ -429,32 +432,30 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.published(ctx, sel, result, filters)
 		}
 		name, info := sel.Record.Current, sel.Info
+		startSeq := ackFloor(info) + 1
+		source.dated = datedStart{startSeq, info.Created}
 		cause := s.recreateBeforeKeep(info, filters, dropRequests)
 		if cause == "" {
-			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
+			start, why, found, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 			if err != nil || why == "" {
 				start.Name = name
 				return start, err
 			}
-			if cause = why; past != nil {
-				judged = *past
+			if cause = why; found != nil {
+				judged = *found
 			}
 		} else {
 			state, err := s.checkedState(ctx, stream, callsAfterAFreshReplace)
 			if err != nil {
 				return SessionConsumerStart{}, err
 			}
-			position := ackFloor(info) + 1
-			state, past, err := s.pastStreamEnd(ctx, sessionID, state, position)
+			state, past, err := s.pastStreamEnd(ctx, sessionID, state, startSeq)
 			if err != nil {
 				return SessionConsumerStart{}, err
 			}
-			if found := s.judge(state, past, position, datedStart{position, info.Created}); found.lost || past {
-				judged = found
-			}
+			judged = s.judge(state, past, startSeq, source.dated)
 		}
 		s.logRecreate(sessionID, info, cause)
-		startSeq := ackFloor(info) + 1
 		counted := cmp.Or(judged.start, startSeq)
 		if judged.lost {
 			startSeq = judged.start

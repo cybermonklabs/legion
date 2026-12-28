@@ -109,6 +109,7 @@ const (
 	runReplacedNewEpoch        runReplacedCause = "new_epoch"
 	runReplacedResumedAfterEnd runReplacedCause = "resumed_after_end"
 	runReplacedReturning       runReplacedCause = "returning"
+	runReplacedStreamLoss      runReplacedCause = "stream_loss"
 )
 
 type relayForgetCause string
@@ -124,7 +125,7 @@ const relayCauseOther = "other"
 
 var (
 	relayStartCauses  = []string{string(relayStartBinding), string(relayStartRegistration), string(relayStartCache)}
-	runReplacedCauses = []string{string(runReplacedNewEpoch), string(runReplacedResumedAfterEnd), string(runReplacedReturning)}
+	runReplacedCauses = []string{string(runReplacedNewEpoch), string(runReplacedResumedAfterEnd), string(runReplacedReturning), string(runReplacedStreamLoss)}
 	relayForgetCauses = []string{string(relayForgetPause), string(relayForgetPullEnd), string(relayForgetHandOver), string(relayForgetOther)}
 )
 

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"math"
 	"slices"
 	"sync"
 	"time"
@@ -24,12 +23,12 @@ const (
 	rememberedMost  = 65
 	lossRestartsFor = 10 * time.Minute
 
-	callsAfterAKeep         = 17
+	callsAfterAKeep         = 16
 	callsAfterAFreshStart   = 14
-	callsAfterAFreshReplace = 12
+	callsAfterAFreshReplace = 10
 )
 
-var noLossCounts = time.Unix(math.MaxInt32<<8, 0)
+var noLossCounts = time.Unix(1<<40, 0)
 
 type streamLoss struct {
 	at    time.Time
@@ -76,13 +75,17 @@ func (s *SessionConsumers) rememberPulled(seq uint64, stored time.Time) {
 func (l *streamLosses) take(streamID string, end storedEnd) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.streamID != streamID {
-		l.streamID, l.unchecked, l.pulled, l.known, l.dropped = streamID, nil, l.pulled[:0], nil, time.Time{}
+	if l.streamID != "" && l.streamID != streamID {
+		l.unchecked, l.pulled, l.known, l.dropped = nil, l.pulled[:0], nil, time.Time{}
 	}
+	l.streamID = streamID
 	for _, message := range slices.Backward(l.pulled) {
 		l.unchecked = append(l.unchecked, message)
 	}
-	l.unchecked = l.unchecked[:min(len(l.unchecked), rememberedMost)]
+	if len(l.unchecked) > rememberedMost {
+		slices.SortFunc(l.unchecked[1:], func(a, b storedEnd) int { return b.time.Compare(a.time) })
+		l.unchecked = l.unchecked[:rememberedMost]
+	}
 	if l.pulled = l.pulled[:0]; end.seq > 0 {
 		l.pulled = append(l.pulled, end)
 	}
@@ -191,15 +194,20 @@ func (s *SessionConsumers) learnLoss(ctx context.Context, at time.Time) error {
 	} else {
 		l.known = append(slices.DeleteFunc(l.known, func(loss streamLoss) bool { return now.Sub(loss.at) >= lossLife }), streamLoss{at: at, first: first})
 		slices.SortFunc(l.known, func(a, b streamLoss) int { return a.at.Compare(b.at) })
-		s.logger.Warn("the stream lost its newest messages", slog.Time("lost_message_stored_at", at), slog.Uint64("first_seq_after_loss", first.seq), slog.String("stream_id", l.streamID))
 	}
-	if len(l.known) > lossesMost {
+	forgets := len(l.known) > lossesMost
+	if forgets {
 		l.dropped = l.known[0].at
 		l.known = slices.Delete(l.known, 0, 1)
-		s.logger.Warn("the listener forgets the oldest of the stream's losses, since it keeps no more", slog.Time("lost_message_stored_at", l.dropped), slog.String("stream_id", l.streamID))
 	}
 	learned := l.learned
 	l.mu.Unlock()
+	if known < 0 {
+		s.logger.Warn("the stream lost its newest messages", slog.Time("lost_message_stored_at", at), slog.Uint64("first_seq_after_loss", first.seq), slog.String("stream_id", l.streamID))
+	}
+	if forgets {
+		s.logger.Warn("the listener forgets the oldest of the stream's losses, since it keeps no more", slog.Time("lost_message_stored_at", l.dropped), slog.String("stream_id", l.streamID))
+	}
 	if learned != nil && first.seq != 0 && now.Sub(first.time) <= lossRestartsFor {
 		learned(first.time)
 	}

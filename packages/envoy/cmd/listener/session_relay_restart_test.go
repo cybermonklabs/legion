@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -548,4 +549,41 @@ func TestARegistrationAtAnotherListenerAfterACutRestartDeliversTheUnseenMessage(
 		t.Fatalf("the registration at the next listener answered %s, want its consumer to start at %d, at or below the message the session was not handed", answer.raw, first.Delivery.ConsumerStart)
 	}
 	requireFrames(t, standIn.receive(t, 2), unseen, later)
+}
+
+func TestALossLearnedSoonAfterItRestartsTheRelaysOfOlderConsumers(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRig(t)
+	relayed := func(sessionID string) (*sessionStandIn, contracts.Envelope, uint64, *relayRun) {
+		t.Helper()
+		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		item, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+		requireFrames(t, standIn.receive(t, 1), item)
+		awaitAcked(t, rig.consumers, sessionID, seq)
+		return standIn, item, seq, rig.ownerOf(t, sessionID)
+	}
+	older, first, firstSeq, _ := relayed("ses_loss_older")
+	lost := rig.sessionConsumer(t, "ses_loss_older").Created
+	newer, _, _, kept := relayed("ses_loss_newer")
+
+	record, err := json.Marshal(map[string]any{"floor": firstSeq, "stream_id": rig.streamID(t), "losses": []string{lost.UTC().Format(time.RFC3339Nano)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.harness.client.JS().Publish(bus.SessionResumeSubject("ses_loss_other"), record); err != nil {
+		t.Fatalf("store the record that names the loss: %v", err)
+	}
+	if _, err := rig.deps.consumers.consumers.StreamID(testwait.Context(t)); err != nil {
+		t.Fatalf("the listener's read of the stream: %v", err)
+	}
+
+	requireFrames(t, older.receive(t, 1), first)
+	if start := rig.startSeq(t, "ses_loss_older"); start != firstSeq {
+		t.Errorf("the consumer older than the loss was made again at %d, want %d, the first message stored after the loss", start, firstSeq)
+	}
+	rig.noneThroughMarker(t, newer, "ses_loss_newer")
+	if owner := rig.ownerOf(t, "ses_loss_newer"); owner != kept {
+		t.Errorf("the relay of the consumer made after the loss runs as %s, want the run %s it had: the loss is older than its consumer", owner.id, kept.id)
+	}
 }
