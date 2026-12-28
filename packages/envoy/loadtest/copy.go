@@ -8,7 +8,8 @@ const copySchema = 1
 
 const (
 	copyKeyRule = "replica r in 1..m-1 of issue P-n is P-(n + r*N_P), N_P the project's next_number - 1; " +
-		"a project document's slug gets -r<r>, a stored session's id -r<r>"
+		"a project document's slug gets -r<r>; a session's id gets -r<r> in a replica's session columns, actors, agent topics and " +
+		"session: targets, except a Legion daemon's legion-daemon:<P>, which every replica names as its source does"
 	copyIDRule = "replica r of uuid id is md5(id || ':' || r)::uuid; every event gets a new id from events_id_seq in its source order, its per-issue seq kept"
 )
 

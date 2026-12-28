@@ -14,6 +14,15 @@ const copyOwedWhy = "; an owed queue: the copy saves its rows before its first w
 	"rows and one for each replica of each source, by the replica's id, and none of the rows its own scrub and replica writes owe through the triggers " +
 	"(restoreOwedQueues), so the copy owes production's backlog at the multiple"
 
+const copyCheckActorWhy = "the server's record of one check of a write; actor_kind and actor_id name the write's writer, a session's id where actor_kind is session, " +
+	"which a replica keeps through ids as its source holds it: no other column of the row names a session and no read joins actor_id to one"
+
+const (
+	copySessionReplicaWhere = `loadtest_copy.ses(t."session_id", $1) <> t."session_id"`
+	copySessionReplicaWhy   = "a session's rows, which each replica holds under its own session id; a Legion daemon's legion-daemon:<P> is the " +
+		"one id every replica names as its source does (loadtest_copy.ses), and the table has no key to fold a replica's row into its source's, so the daemon's rows stay once"
+)
+
 type copyTableRule struct {
 	Table             copyRuleKind
 	ProjectKeyCol     string
@@ -21,6 +30,9 @@ type copyTableRule struct {
 	KeyCols           []string
 	UUIDCols          []string
 	IDCols            []string
+	ActorCols         []string
+	TopicCols         []string
+	TargetCols        []string
 	EventIDCols       []string
 	NoEventIDCols     map[string]string
 	TextCols          []string
@@ -221,7 +233,8 @@ var copyRules = map[string]copyTableRule{
 	"workflow_nodes": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"id"},
-		IDCols:       []string{"attributes", "made_by"},
+		IDCols:       []string{"attributes"},
+		ActorCols:    []string{"made_by"},
 		MetaTextCols: []string{"kind", "supertag", "visibility", "state"},
 		EventIDCols:  []string{"source_event"},
 		PKCols:       []string{"kind", "id"},
@@ -233,7 +246,8 @@ var copyRules = map[string]copyTableRule{
 	},
 	"workflow_tuples": {
 		Table:         copyRuleReplicate,
-		IDCols:        []string{"from_id", "to_id", "who"},
+		IDCols:        []string{"from_id", "to_id"},
+		ActorCols:     []string{"who"},
 		MetaTextCols:  []string{"from_kind", "kind", "to_kind"},
 		EventIDCols:   []string{"source_event"},
 		PKCols:        []string{"seq"},
@@ -246,7 +260,8 @@ var copyRules = map[string]copyTableRule{
 		IssueKeyCol:  "issue_key",
 		KeyCols:      []string{"issue_key"},
 		UUIDCols:     []string{"run_id", "binding_id"},
-		MetaTextCols: []string{"task", "kind", "session", "execution_model"},
+		IDCols:       []string{"session"},
+		MetaTextCols: []string{"task", "kind", "execution_model"},
 		PKCols:       []string{"issue_key", "run_id", "launch"},
 		NoEventIDCols: map[string]string{
 			"launch":   "the run's launch number, counted within the run",
@@ -1271,12 +1286,12 @@ var copyRules = map[string]copyTableRule{
 		NoEventIDCols: map[string]string{"last_event_at_seq": "issues.last_event_at_seq of the member issue, an issue's event seq, which the triggers copy from the issue"},
 	},
 	"issue_sessions": {
-		Table:        copyRuleReplicate,
-		IssueKeyCol:  "issue_key",
-		KeyCols:      []string{"issue_key"},
-		MetaTextCols: []string{"session_id"},
-		PKCols:       []string{"issue_key", "session_id"},
-		KeptBy:       "events_issue_sessions_inserted",
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		IDCols:      []string{"session_id"},
+		PKCols:      []string{"issue_key", "session_id"},
+		KeptBy:      "events_issue_sessions_inserted",
 	},
 	"issue_resolved": {
 		Table:       copyRuleReplicate,
@@ -1371,12 +1386,16 @@ var copyRules = map[string]copyTableRule{
 		ProjectKeyCol: "project_key",
 		KeyCols:       []string{"project_key"},
 		IDCols:        []string{"session_id"},
+		ReplicaWhere:  copySessionReplicaWhere,
+		Why:           copySessionReplicaWhy,
 	},
 	"session_reached_projects": {
 		Table:         copyRuleReplicate,
 		ProjectKeyCol: "project_key",
 		KeyCols:       []string{"project_key"},
 		IDCols:        []string{"session_id"},
+		ReplicaWhere:  copySessionReplicaWhere,
+		Why:           copySessionReplicaWhy,
 	},
 	"document_indexed_versions": {
 		Table:    copyRuleReplicate,
@@ -1417,9 +1436,9 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols: []string{"body_sha256"},
 	},
 	"doc_closed_edit_sources": {
-		Table:        copyRuleReplicate,
-		UUIDCols:     []string{"artifact_id"},
-		MetaTextCols: []string{"last_actor"},
+		Table:     copyRuleReplicate,
+		UUIDCols:  []string{"artifact_id"},
+		ActorCols: []string{"last_actor"},
 	},
 
 	"issues": {
@@ -1429,7 +1448,9 @@ var copyRules = map[string]copyTableRule{
 		KeyCols:       []string{"key", "project_key", "parent_key"},
 		TextCols:      []string{"title", "labels"},
 		RepoCols:      []string{"repo"},
-		MetaTextCols:  []string{"status", "route", "created_by", "search", "rank", "assignee", "claimed_by", "title_lexemes"},
+		TargetCols:    []string{"route"},
+		ActorCols:     []string{"created_by", "claimed_by"},
+		MetaTextCols:  []string{"status", "search", "rank", "assignee", "title_lexemes"},
 		PKCols:        []string{"key"},
 		PrivateScrubWhere: `(t.project_key = any($1::text[]) or exists (
 			select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.key and gn.visibility = 'author'
@@ -1485,11 +1506,11 @@ var copyRules = map[string]copyTableRule{
 		PKCols:       []string{"issue", "step"},
 	},
 	"design_gate_publications": {
-		Table:        copyRuleReplicate,
-		IssueKeyCol:  "issue",
-		KeyCols:      []string{"issue"},
-		MetaTextCols: []string{"published_by"},
-		PKCols:       []string{"issue"},
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue",
+		KeyCols:     []string{"issue"},
+		ActorCols:   []string{"published_by"},
+		PKCols:      []string{"issue"},
 	},
 	"design_gate_changes": {
 		Table:       copyRuleReplicate,
@@ -1505,7 +1526,8 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:      []string{"id"},
 		IDCols:        []string{"slug", "session_id"},
 		TextCols:      []string{"name"},
-		MetaTextCols:  []string{"kind", "created_by", "role"},
+		ActorCols:     []string{"created_by"},
+		MetaTextCols:  []string{"kind", "role"},
 		PKCols:        []string{"id"},
 		PrivateScrubWhere: `(
 			t.project_key = any($1::text[])
@@ -1518,7 +1540,8 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"id", "artifact_id", "renamed_by_delete", "accepted_from"},
 		TextCols:     []string{"markdown", "content", "summary"},
-		MetaTextCols: []string{"sha256", "authors", "search", "doc_update_row", "document_token"},
+		ActorCols:    []string{"authors"},
+		MetaTextCols: []string{"sha256", "search", "doc_update_row", "document_token"},
 		KeptCols:     map[string]copyKeptField{"mime": {Why: "a version's media type, which the upload parses (mime.ParseMediaType); its parameters are the uploader's words", MediaType: true}},
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `exists (
@@ -1559,7 +1582,8 @@ var copyRules = map[string]copyTableRule{
 		KeyCols:      []string{"parent_issue_key"},
 		UUIDCols:     []string{"id", "artifact_id", "ask_id"},
 		TextCols:     []string{"reason"},
-		MetaTextCols: []string{"state", "actor", "kind", "content_sha256", "content_sha256_source"},
+		ActorCols:    []string{"actor"},
+		MetaTextCols: []string{"state", "kind", "content_sha256", "content_sha256_source"},
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `exists (
 			select 1 from artifacts a left join issues i on i.key = a.issue_key
@@ -1596,10 +1620,10 @@ var copyRules = map[string]copyTableRule{
 		NoEventIDCols: map[string]string{"ceiling": "the version of the document room's own update log the checkpoint folds the updates through"},
 	},
 	"doc_ask_block_authors": {
-		Table:        copyRuleReplicate,
-		UUIDCols:     []string{"artifact_id"},
-		IDCols:       []string{"block_id"},
-		MetaTextCols: []string{"actor"},
+		Table:     copyRuleReplicate,
+		UUIDCols:  []string{"artifact_id"},
+		IDCols:    []string{"block_id"},
+		ActorCols: []string{"actor"},
 	},
 	"decision_keeps": {
 		Table:        copyRuleReplicate,
@@ -1607,6 +1631,8 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"block_id"},
 		MetaTextCols: []string{"text_sha256", "kept_by"},
 		PKCols:       []string{"artifact_id", "block_id"},
+		Why: "a person's keep of a decision; kept_by is the keeper's login as model.CanonicalLogin writes it from the actor's id, kept as written: " +
+			"no other column of the row names a session and no read joins kept_by to one",
 	},
 	"document_blocks": {
 		OwnTimes:     true,
@@ -1659,7 +1685,8 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"id", "reply_to", "ask_id", "artifact_id", "answers"},
 		IDCols:       []string{"replies_to_block", "node_address"},
 		TextCols:     []string{"body", "anchor", "suggestion", "replies_to_quote"},
-		MetaTextCols: []string{"author", "search", "resolved_by", "turn", "node_kind", "deleted_by"},
+		ActorCols:    []string{"author", "resolved_by", "deleted_by"},
+		MetaTextCols: []string{"search", "turn", "node_kind"},
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
 			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
@@ -1711,9 +1738,11 @@ var copyRules = map[string]copyTableRule{
 	"comment_deliveries": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"comment_id", "reply_id"},
-		IDCols:       []string{"target", "session_id", "envelope_id"},
+		IDCols:       []string{"session_id", "envelope_id"},
+		TargetCols:   []string{"target"},
 		TextCols:     []string{"error", "resolve_error"},
-		MetaTextCols: []string{"delivery", "state", "requested_by"},
+		ActorCols:    []string{"requested_by"},
+		MetaTextCols: []string{"delivery", "state"},
 		PKCols:       []string{"comment_id", "target", "attempt"},
 		PrivateScrubWhere: `exists (
 			select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
@@ -1729,13 +1758,16 @@ var copyRules = map[string]copyTableRule{
 		Table:       copyRuleReplicate,
 		UUIDCols:    []string{"comment_id"},
 		EventIDCols: []string{"event_id"},
-		IDCols:      []string{"destination", "session_id", "target"},
+		IDCols:      []string{"session_id"},
+		TopicCols:   []string{"destination"},
+		TargetCols:  []string{"target"},
 		PKCols:      []string{"comment_id", "destination"},
 	},
 	"comment_mentions": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"comment_id"},
-		IDCols:       []string{"target", "resolved_session_id"},
+		IDCols:       []string{"resolved_session_id"},
+		TargetCols:   []string{"target"},
 		MetaTextCols: []string{"delivery"},
 		PKCols:       []string{"comment_id", "target"},
 	},
@@ -1752,8 +1784,11 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"id", "artifact_id", "block_artifact_id", "handed_back_reply_id"},
 		IDCols:       []string{"block_id", "node_address"},
 		TextCols:     []string{"question", "options", "anchor", "answer", "resolution", "approval"},
-		MetaTextCols: []string{"author", "urgency", "state", "kind", "search", "asked_of", "asked_of_by", "node_kind"},
+		ActorCols:    []string{"author"},
+		MetaTextCols: []string{"urgency", "state", "kind", "search", "asked_of", "asked_of_by", "node_kind"},
 		PKCols:       []string{"id"},
+		Why: "an answer's act (answer.act.session) and a resolution's actor (resolution.actor) sit in TextCols, which a replica maps through ids, " +
+			"and keep the session they name: the answers read takes the answer's user and the decline's actor, each a person, and no read joins either to a session",
 		PrivateScrubWhere: `(
 			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
 			or exists (select 1 from artifacts a where a.id = t.artifact_id and a.project_key = any($1::text[]))
@@ -1770,7 +1805,8 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"ask_id"},
 		IDCols:       []string{"block_id", "node_id"},
 		TextCols:     []string{"excerpt"},
-		MetaTextCols: []string{"type", "text_sha256", "made_by"},
+		ActorCols:    []string{"made_by"},
+		MetaTextCols: []string{"type", "text_sha256"},
 		PKCols:       []string{"ask_id", "block_id"},
 		PrivateScrubWhere: `exists (
 			select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
@@ -1814,20 +1850,22 @@ var copyRules = map[string]copyTableRule{
 	"item_person_mentions": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"comment_id", "ask_id", "message_id"},
-		MetaTextCols: []string{"login", "writer"},
+		MetaTextCols: []string{"login"},
+		ActorCols:    []string{"writer"},
 		Why: "each person a comment, ask or message named (migration 20261223075556), replicated with its " +
-			"item as comment_mentions and ask_followers are; login is the named person's login and writer " +
-			"the item's writer as an actor (inbox/mentions.go), kept as the logins of user_issue_state and " +
-			"the actors of comments.author are",
+			"item as comment_mentions and ask_followers are; login is the named person's login, kept as the logins " +
+			"of user_issue_state are, and writer the item's writer as an actor (inbox/mentions.go), mapped as comments.author is",
 	},
 	"messages": {
 		Table:        copyRuleReplicate,
 		IssueKeyCol:  "issue_key",
 		KeyCols:      []string{"issue_key"},
 		UUIDCols:     []string{"id", "in_reply_to", "broadcast_id"},
-		IDCols:       []string{"target", "replies_to_block"},
+		IDCols:       []string{"replies_to_block"},
+		TargetCols:   []string{"target"},
 		TextCols:     []string{"body", "replies_to_quote"},
-		MetaTextCols: []string{"author", "search", "deleted_by"},
+		ActorCols:    []string{"author", "deleted_by"},
+		MetaTextCols: []string{"search"},
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
 			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
@@ -1864,7 +1902,8 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"message_id", "reply_id"},
 		IDCols:       []string{"session_id", "envelope_id"},
 		TextCols:     []string{"error"},
-		MetaTextCols: []string{"delivery", "state", "requested_by", "accepted_as", "urgency", "connected_only", "command_outcome"},
+		ActorCols:    []string{"requested_by"},
+		MetaTextCols: []string{"delivery", "state", "accepted_as", "urgency", "connected_only", "command_outcome"},
 		PKCols:       []string{"message_id", "attempt"},
 		PrivateScrubWhere: `exists (
 			select 1 from messages m left join issues i on i.key = m.issue_key
@@ -1877,11 +1916,11 @@ var copyRules = map[string]copyTableRule{
 			"as production's would after a restart, and their sends reach only the copy's listener",
 	},
 	"post_body_history": {
-		Table:        copyRuleReplicate,
-		UUIDCols:     []string{"comment_id", "message_id"},
-		TextCols:     []string{"body"},
-		MetaTextCols: []string{"edited_by"},
-		PKCols:       []string{"id"},
+		Table:     copyRuleReplicate,
+		UUIDCols:  []string{"comment_id", "message_id"},
+		TextCols:  []string{"body"},
+		ActorCols: []string{"edited_by"},
+		PKCols:    []string{"id"},
 		PrivateScrubWhere: `(
 			exists (
 				select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
@@ -1900,15 +1939,15 @@ var copyRules = map[string]copyTableRule{
 		)`,
 	},
 	"handoffs": {
-		Table:        copyRuleReplicate,
-		IssueKeyCol:  "issue_key",
-		KeyCols:      []string{"issue_key"},
-		UUIDCols:     []string{"id"},
-		TextCols:     []string{"body"},
-		MetaTextCols: []string{"author"},
-		KeptCols:     map[string]copyKeptField{"phase": copyPhaseKept},
-		IDCols:       []string{"step_session"},
-		PKCols:       []string{"id"},
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"id"},
+		TextCols:    []string{"body"},
+		ActorCols:   []string{"author"},
+		KeptCols:    map[string]copyKeptField{"phase": copyPhaseKept},
+		IDCols:      []string{"step_session"},
+		PKCols:      []string{"id"},
 		PrivateScrubWhere: `(
 			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
 			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
@@ -1923,8 +1962,14 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:      []string{"artifact_id"},
 		EventIDCols:   []string{"id"},
 		TextCols:      []string{"payload", "publish_error"},
-		MetaTextCols:  []string{"type", "actor", "published_destinations", "refused_destinations"},
+		ActorCols:     []string{"actor"},
+		TopicCols:     []string{"published_destinations", "refused_destinations"},
+		MetaTextCols:  []string{"type"},
 		PKCols:        []string{"id"},
+		Why: "a replica's actor and its agent topics name the replica's session; its payload keeps the sessions it names but in " +
+			"issue.role_holders_changed and step.recorded (columnExpr): the answers read and issue_sessions take a session from the actor " +
+			"and the topics alone, and graphcensus' recordedSessions, which reads ask.opened's author and the session_id of " +
+			"ask.follower_added and comment.delivery, is a store census no replay read runs",
 		PrivateScrubWhere: `(
 			t.project_key = any($1::text[])
 			or exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
@@ -1964,7 +2009,8 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"check_block_id", "session"},
 		TextCols:     []string{"run", "observed", "negative_control", "screenshots", "check_subject", "check_program"},
 		RepoCols:     []string{"commit_repo"},
-		MetaTextCols: []string{"check_sha256", "surface", "commit_sha", "carried_from", "verdict", "actor"},
+		ActorCols:    []string{"actor"},
+		MetaTextCols: []string{"check_sha256", "surface", "commit_sha", "carried_from", "verdict"},
 		KeptCols:     map[string]copyKeptField{"role": copyRoleKept},
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
@@ -1977,12 +2023,12 @@ var copyRules = map[string]copyTableRule{
 		},
 	},
 	"check_result_retractions": {
-		Table:        copyRuleReplicate,
-		UUIDCols:     []string{"result_id"},
-		IDCols:       []string{"session"},
-		TextCols:     []string{"reason"},
-		MetaTextCols: []string{"actor"},
-		PKCols:       []string{"result_id"},
+		Table:     copyRuleReplicate,
+		UUIDCols:  []string{"result_id"},
+		IDCols:    []string{"session"},
+		TextCols:  []string{"reason"},
+		ActorCols: []string{"actor"},
+		PKCols:    []string{"result_id"},
 		PrivateScrubWhere: `exists (
 			select 1 from check_results cr join issues i on i.key = cr.issue_key
 			where cr.id = t.result_id and (
@@ -2046,7 +2092,9 @@ var copyRules = map[string]copyTableRule{
 		IDCols:            []string{"id"},
 		EventIDCols:       []string{"source_event"},
 		TextCols:          []string{"attributes"},
-		MetaTextCols:      []string{"kind", "supertag", "visibility", "state", "made_by", "parties"},
+		ActorCols:         []string{"made_by"},
+		TargetCols:        []string{"parties"},
+		MetaTextCols:      []string{"kind", "supertag", "visibility", "state"},
 		PKCols:            []string{"kind", "id"},
 		ReplicaWhere:      `t.kind <> 'interaction'`,
 		PrivateScrubWhere: `(t.project_key = any($1::text[]) or t.visibility = 'author')`,
@@ -2058,7 +2106,8 @@ var copyRules = map[string]copyTableRule{
 		Table:         copyRuleReplicate,
 		IDCols:        []string{"from_id", "to_id"},
 		EventIDCols:   []string{"source_event", "legacy_source_seq"},
-		MetaTextCols:  []string{"from_kind", "kind", "to_kind", "who"},
+		ActorCols:     []string{"who"},
+		MetaTextCols:  []string{"from_kind", "kind", "to_kind"},
 		PKCols:        []string{"seq"},
 		ValueTuplesOf: "graph_nodes",
 		ReplicaWhere:  `t.from_kind <> 'interaction'`,
@@ -2067,7 +2116,8 @@ var copyRules = map[string]copyTableRule{
 		Table:         copyRuleReplicate,
 		IDCols:        []string{"from_id", "to_id"},
 		EventIDCols:   []string{"source_event"},
-		MetaTextCols:  []string{"from_kind", "kind", "to_kind", "who"},
+		ActorCols:     []string{"who"},
+		MetaTextCols:  []string{"from_kind", "kind", "to_kind"},
 		PKCols:        []string{"seq"},
 		ValueTuplesOf: "priority_nodes",
 	},
@@ -2149,6 +2199,8 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		IDCols:       []string{"session_id"},
 		MetaTextCols: []string{"login"},
+		ReplicaWhere: copySessionReplicaWhere,
+		Why:          copySessionReplicaWhy,
 	},
 	"user_agent_pin": {
 		Table:        copyRuleReplicate,
@@ -2211,6 +2263,7 @@ var copyRules = map[string]copyTableRule{
 		TextCols:      []string{"title", "spec", "candidates"},
 		MetaTextCols:  []string{"actor_kind", "outcome", "reason", "spec_sha256", "build_commit", "read_stage"},
 		PKCols:        []string{"id"},
+		Why:           copyCheckActorWhy,
 	},
 	"related_checks": {
 		Table:         copyRuleReplicate,
@@ -2222,6 +2275,7 @@ var copyRules = map[string]copyTableRule{
 		TextCols:      []string{"terms"},
 		MetaTextCols:  []string{"source_kind", "actor_kind", "outcome", "search", "reason"},
 		PKCols:        []string{"id"},
+		Why:           copyCheckActorWhy,
 	},
 	"write_suggestions": {
 		Table:        copyRuleReplicate,
@@ -2232,6 +2286,7 @@ var copyRules = map[string]copyTableRule{
 		TextCols:     []string{"outcome_detail"},
 		MetaTextCols: []string{"source_kind", "actor_kind", "role", "suggested_kind", "outcome"},
 		PKCols:       []string{"id"},
+		Why:          copyCheckActorWhy,
 		PrivateScrubWhere: `(
 			exists (select 1 from issues i where i.key in (t.source_issue_key, t.suggested_issue_key) and i.project_key = any($1::text[]))
 			or exists (select 1 from artifacts a where a.id = t.source_artifact_id and a.project_key = any($1::text[]))
@@ -2292,7 +2347,7 @@ var copyRules = map[string]copyTableRule{
 	"artifact_deletions": {
 		Table:         copyRuleReplicate,
 		UUIDCols:      []string{"artifact_id"},
-		MetaTextCols:  []string{"deleted_by"},
+		ActorCols:     []string{"deleted_by"},
 		PKCols:        []string{"artifact_id"},
 		Why:           "a document's deletion, keyed by the document, which each replica of the document holds as its source does",
 		NoEventIDCols: map[string]string{"delete_count": "how many times the document was deleted, a count"},
