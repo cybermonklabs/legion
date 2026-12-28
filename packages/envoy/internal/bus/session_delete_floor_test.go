@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -846,25 +847,35 @@ func TestAStreamThatIsMadeAgainBetweenTwoReadsIsNamedByItsNewIdentity(t *testing
 			if err != nil {
 				t.Fatalf("read the stream's configuration: %v", err)
 			}
-			makeAgain := func() {
-				if err := owner.JS().DeleteStream(Stream); err != nil {
-					t.Errorf("delete the stream: %v", err)
+			const identity = "the stream made again"
+			again := deployed.Config
+			again.Metadata = maps.Clone(again.Metadata)
+			again.Metadata[StreamIDMetadataKey] = identity
+			makeAgain := func() error {
+				js := owner.JS()
+				if err := js.DeleteStream(Stream); err != nil {
+					return err
 				}
-				if _, err := owner.JS().AddStream(&deployed.Config); err != nil {
-					t.Errorf("make the stream again: %v", err)
+				if _, err := js.AddStream(&again); err != nil {
+					return err
 				}
 				for range tc.messages {
-					publishStored(t, owner, s.agent, "stored since")
+					if _, err := js.Publish(s.agent, []byte("stored since")); err != nil {
+						return err
+					}
 				}
-				if !tc.signsOff {
-					s.storeRecord(t, owner, map[string]any{"floor": 1, "stream_id": streamIDOf(t, other), "ends": "another listener's position", "ends_at": tc.messages})
+				if tc.signsOff {
+					return nil
 				}
+				_, err := js.Publish(SessionResumeSubject(session), fmt.Appendf(nil, `{"floor":1,"stream_id":%q,"ends":"another listener's position","ends_at":%d}`, identity, tc.messages))
+				return err
 			}
+			var made error
 			reads := 0
 			how := pacedCall{limit: restartTimeLimit, each: 10 * time.Millisecond, pause: pastEndRereadMost, silent: func(subject string) bool {
 				if subject == streamInfoSubject {
 					if reads++; reads == 2 {
-						makeAgain()
+						made = makeAgain()
 					}
 				}
 				return false
@@ -877,6 +888,9 @@ func TestAStreamThatIsMadeAgainBetweenTwoReadsIsNamedByItsNewIdentity(t *testing
 				start, err := consumers.Ensure(ctx, session, s.filters, kept)
 				return start.StartSeq, err
 			})
+			if made != nil {
+				t.Fatalf("make the stream again: %v", made)
+			}
 			if called.err != nil || reads < 2 {
 				t.Fatalf("the call = %d, %v after the requests %q; want the stream read again", called.value, called.err, called.asked)
 			}
@@ -891,8 +905,8 @@ func TestAStreamThatIsMadeAgainBetweenTwoReadsIsNamedByItsNewIdentity(t *testing
 				return
 			}
 			_, record := lastRecordAt(t, owner, session)
-			if record["stream_id"] != streamIDOf(t, other) || record["floor"] != float64(0) {
-				t.Errorf("the last record is %v, want the floor 0 of the stream as it is now, %s", record, streamIDOf(t, other))
+			if record["stream_id"] != identity || record["floor"] != float64(0) {
+				t.Errorf("the last record is %v, want the floor 0 of %q", record, identity)
 			}
 			requireMark(t, record, true)
 		})
