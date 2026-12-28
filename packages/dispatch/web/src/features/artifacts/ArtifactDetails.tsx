@@ -104,9 +104,14 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
   const [after, setAfter] = useState<number | undefined>();
   const beforeVersion = before ?? beforeDefault;
   const afterVersion = after ?? afterDefault;
-  const enabled = compareOpen && artifact.kind === "doc";
-  const beforeContent = useVersionText(artifact.id, beforeVersion, { enabled });
-  const afterContent = useVersionText(artifact.id, afterVersion, { enabled });
+  const isDocument = artifact.kind === "doc";
+  const enabled = compareOpen && isDocument;
+  const beforeContent = useVersionText(artifact.id, isDocument ? beforeVersion : undefined, {
+    enabled,
+  });
+  const afterContent = useVersionText(artifact.id, isDocument ? afterVersion : undefined, {
+    enabled,
+  });
   const beforeBlob = versions.find((version) => version.number === beforeVersion);
   const afterBlob = versions.find((version) => version.number === afterVersion);
   const compared = comparedTexts(beforeContent, afterContent);
@@ -146,7 +151,7 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                 <span className={`w-full break-all text-xs ${textMutedOnSurface}`}>
                   <Timestamp at={version.created_at} />
                   {version.size === undefined ? null : ` · ${formatArtifactBytes(version.size)}`}
-                  {artifact.kind === "doc" ? null : ` · SHA-256 ${version.sha256 ?? "unavailable"}`}
+                  {isDocument ? null : ` · SHA-256 ${version.sha256 ?? "unavailable"}`}
                 </span>
               </li>
             ))}
@@ -185,7 +190,7 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                   versions={versions}
                 />
               </div>
-              {artifact.kind === "doc" ? (
+              {isDocument ? (
                 compared === "failed" ? (
                   <p className={`text-sm ${dangerText}`}>Could not load versions to compare.</p>
                 ) : compared === "loading" ? (

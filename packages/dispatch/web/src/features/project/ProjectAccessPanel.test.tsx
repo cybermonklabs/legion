@@ -63,6 +63,47 @@ test("Private project keeps the focus, and the page, when the read after it gets
   }
 });
 
+test("the project's access keeps its controls, a typed address and the focus when the read of the reader's rights gets no answer, and gives way when Dispatch refuses it", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const getProjectAccess = spyOn(api, "getProjectAccess").mockResolvedValue(publicAccess);
+  const queryClient = appQueryClient();
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <ProjectAccessPanel project="CORE" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  await screen.findByRole("switch", { name: "Private project" });
+  const box = await typeEmail(user, "Email to add");
+  const getMe = spyOn(api, "getMe").mockRejectedValue(noAnswer());
+  try {
+    getProjectAccess.mockRejectedValue(noAnswer());
+    await act(() => queryClient.invalidateQueries());
+    await afterFrameAndTasks();
+    expectKept("the project access", box, "Email to add");
+    expect(box).toHaveValue("bob@example.com");
+    expect(screen.getByRole("switch", { name: "Private project" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
+    screen.getByRole("button", { name: "Remove guest@example.com" });
+
+    getMe.mockRejectedValue(new ApiError(403, { error: "not yours" }));
+    await act(() => queryClient.invalidateQueries({ exact: true, queryKey: ["me"] }));
+    await afterFrameAndTasks();
+    expect(screen.queryByRole("switch", { name: "Private project" })).toBeNull();
+    expect(screen.queryByText("guest@example.com")).toBeNull();
+    screen.getByText("Could not check project access permissions.");
+  } finally {
+    cleanup();
+    queryClient.clear();
+    stopFocusFixup();
+    getProjectAccess.mockRestore();
+    getMe.mockRestore();
+  }
+});
+
 const savedBefore = new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
 
 const enterOn = async (user: UserEvent, control: HTMLElement) => {

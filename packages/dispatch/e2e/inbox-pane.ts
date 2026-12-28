@@ -107,10 +107,7 @@ export async function headControls(page: Page): Promise<Locator> {
     const strip = item.locator("[data-inbox-reading-bar]");
     const place = await settledState("the reading view's strip", [
       ["away", item.locator("[data-inbox-reading-bar][data-inbox-strip-hidden]")],
-      [
-        "shown",
-        item.locator("[data-inbox-reading-bar]:not([data-inbox-strip-hidden])"),
-      ],
+      ["shown", item.locator("[data-inbox-reading-bar]:not([data-inbox-strip-hidden])")],
     ]);
     if (place === "away") {
       await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -8));

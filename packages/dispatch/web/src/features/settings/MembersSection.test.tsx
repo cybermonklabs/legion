@@ -1,11 +1,13 @@
-import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
+import { userOnFakeClock } from "../../__tests__/user";
 import { api, notOfferedYetError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Member } from "../../api/types";
@@ -110,6 +112,79 @@ test("the members go when Dispatch refuses a later read of them, and stay gone w
   await readAgain();
   expect(screen.queryByText(EMAIL)).not.toBeInTheDocument();
   screen.getByText("You cannot read this");
+});
+
+test("the members go when Dispatch refuses a read of them after a release's older server said that it has no such list, and a later such answer does not bring them back", async () => {
+  renderMembers();
+  await memberKind();
+  listMembers.mockRejectedValue(notOfferedYetError());
+  await readAgain();
+  screen.getByText(EMAIL);
+
+  for (const answer of [refusal(), notOfferedYetError()]) {
+    listMembers.mockRejectedValue(answer);
+    await readAgain();
+    expect(screen.queryByText(EMAIL)).not.toBeInTheDocument();
+    screen.getByText("You cannot read this");
+  }
+});
+
+const turnPage = async (name: string) => {
+  const page = Promise.withResolvers<typeof PAGE>();
+  listMembers.mockClear();
+  listMembers.mockReturnValue(page.promise);
+  const button = screen.getByRole("button", { name });
+  await pressHeld(userEvent.setup(), button, {
+    name,
+    sent: () => listMembers.mock.calls.length,
+  });
+  expect(button).toHaveTextContent("Loading members…");
+  expect(screen.getAllByRole("button", { name: "Loading members…" })).toEqual([button]);
+  return { button, page };
+};
+
+test("Next members and Previous members say that they load, send one read for two presses, and keep the focus once the page is there", async () => {
+  listMembers.mockResolvedValue({ ...PAGE, total: 250 });
+  renderMembers();
+  await memberKind();
+  const next = await turnPage("Next members");
+  await act(async () => next.page.resolve({ ...PAGE, offset: 100, total: 250 }));
+  await screen.findByText("Page 2");
+  await afterFrameAndTasks();
+  expect(next.button).toHaveTextContent("Next members");
+  expect(next.button).not.toHaveAttribute("aria-disabled");
+  expect(next.button).toHaveFocus();
+
+  await act(async () => next.button.click());
+  await screen.findByText("Page 3");
+  client.removeQueries({ queryKey: ["members", 100, 100] });
+  const previous = await turnPage("Previous members");
+  await act(async () => previous.page.resolve({ ...PAGE, offset: 100, total: 250 }));
+  await waitFor(() => expect(previous.button).toHaveTextContent("Previous members"));
+  expect(previous.button).toHaveFocus();
+});
+
+test("Next members keeps the focus through a read that is out for more than a minute, and hands it to the error's Retry when that read fails", async () => {
+  listMembers.mockResolvedValue({ ...PAGE, total: 250 });
+  renderMembers();
+  await memberKind();
+  const page = Promise.withResolvers<typeof PAGE>();
+  listMembers.mockReturnValue(page.promise);
+  const button = screen.getByRole("button", { name: "Next members" });
+  act(() => button.focus());
+  jest.useFakeTimers();
+  try {
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(90_000, 5_000);
+  } finally {
+    jest.useRealTimers();
+  }
+  expect(button).toHaveFocus();
+  await act(async () => page.reject(noAnswer()));
+  await screen.findByRole("button", { name: "Retry" });
+  await afterFrameAndTasks();
+  expectReplaced("Dispatch is starting");
+  expect(button).not.toBeInTheDocument();
 });
 
 test("a member's kind hands the focus to the error's Retry when Dispatch refuses the read after it", async () => {

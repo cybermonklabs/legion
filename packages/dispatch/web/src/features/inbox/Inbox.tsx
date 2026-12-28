@@ -247,9 +247,9 @@ import {
 } from "./own-send-landing";
 import { PaneDivider } from "./PaneDivider";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
-import { PANE_READER_MOVE } from "./pane-placement";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
+import { PANE_READER_MOVE } from "./pane-placement";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";

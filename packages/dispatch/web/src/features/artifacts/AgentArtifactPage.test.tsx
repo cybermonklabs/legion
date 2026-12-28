@@ -76,3 +76,48 @@ test("a refused read takes the artifact, and its name off the tab, until a read 
     getAgentArtifact.mockRestore();
   }
 });
+
+test("a text file whose read is asked again shows its text, also where the list of versions was opened meanwhile", async () => {
+  const written = { authors: [], created_at: "2026-12-01T00:00:00Z", named: false, summary: null };
+  const getAgentArtifact = spyOn(api, "getAgentArtifact").mockResolvedValue({
+    ...artifact,
+    kind: "file",
+    name: "notes.txt",
+    versions: [1, 2].map((number) => ({ ...written, mime: "text/plain", number, size: 5 })),
+  });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: graphNode({ id: "artifact-1", kind: "artifact" }),
+  });
+  const first = Promise.withResolvers<never>();
+  const getArtifactVersion = spyOn(api, "getArtifactVersion")
+    .mockResolvedValue({
+      blob: new Blob(["hello"], { type: "text/plain" }),
+      mime: "text/plain",
+      version: 2,
+    })
+    .mockReturnValueOnce(first.promise);
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retryDelay: 1, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = render(
+    <MemoryRouter initialEntries={["/agents/ses-1/artifacts/shot-png"]}>
+      <QueryClientProvider client={queryClient}>
+        <AgentArtifactPage />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const all = await screen.findByRole("button", { name: "Show all versions" });
+    await waitFor(() => expect(getArtifactVersion).toHaveBeenCalledTimes(1));
+    act(() => all.click());
+    await act(async () => first.reject(noAnswer()));
+    expect(await screen.findByText("hello")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    getReferences.mockRestore();
+    getAgentArtifact.mockRestore();
+    getArtifactVersion.mockRestore();
+  }
+});

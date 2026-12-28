@@ -1269,59 +1269,59 @@ const REFUSED_DOCUMENT =
 const reviewAsk = () =>
   approvalAsk(undefined, { options: [{ label: "Approve" }, { label: "Request changes" }] });
 
-test("the card of an approval whose document Dispatch refuses sends no answer by pointer, by key or by its Retry, says why in sight, and still asks back", async () => {
-  const user = userEvent.setup();
-  const ask = reviewAsk();
-  const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());
-  const askBack = answerIssueComments().mockResolvedValue(
-    postedComment("CORE-1", ask.id, "Which version?")
-  );
-  const getAsk = mockAskReads([ask]);
-  getArtifact.mockRejectedValue(noAnswer());
-  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const { view } = renderPane({ ask, client });
-  try {
-    await user.click(await screen.findByRole("radio", { name: "Approve" }));
-    await user.click(screen.getByRole("button", { name: "Answer" }));
-    const retry = await screen.findByRole("button", { name: "Retry" });
-    expect(answerAsk).toHaveBeenCalledTimes(1);
-
-    getArtifact.mockRejectedValue(refusal());
-    await act(() =>
-      client.refetchQueries({ exact: true, queryKey: ["artifact", ask.approval?.artifact_id] })
+test.each([
+  ["Dispatch refuses", refusal, REFUSED_DOCUMENT],
+  [
+    "could not be loaded",
+    noAnswer,
+    "The text of this request could not be loaded. You can approve it once it is shown here.",
+  ],
+] as const)(
+  "the card of an approval whose document %s sends no answer by pointer or by key, says why in sight, and still asks back",
+  async (_, error, words) => {
+    const user = userEvent.setup();
+    const ask = reviewAsk();
+    const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());
+    const askBack = answerIssueComments().mockResolvedValue(
+      postedComment("CORE-1", ask.id, "Which version?")
     );
-    const answer = screen.getByRole("button", { name: "Answer" });
-    expect(
-      screen.getAllByText(REFUSED_DOCUMENT).filter((words) => words.closest(".sr-only") === null)
-    ).toHaveLength(1);
-    for (const button of [answer, retry]) {
-      expect(button).toHaveAccessibleDescription(REFUSED_DOCUMENT);
-      await user.click(button);
-      act(() => button.focus());
+    const getAsk = mockAskReads([ask]);
+    getArtifact.mockRejectedValue(error());
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { view } = renderPane({ ask, client });
+    try {
+      await user.click(await screen.findByRole("radio", { name: "Approve" }));
+      const answer = screen.getByRole("button", { name: "Answer" });
+      expect(answer).toHaveAccessibleDescription(words);
+      expect(
+        screen.getAllByText(words).filter((shown) => shown.closest(".sr-only") === null)
+      ).toHaveLength(1);
+      await user.click(answer);
+      act(() => answer.focus());
       await user.keyboard("{Enter}");
-      expect(button).toHaveFocus();
-    }
-    await user.click(screen.getByRole("radio", { name: "Request changes" }));
-    const box = screen.getByRole("textbox", { name: /Reason/ });
-    await user.click(box);
-    await user.paste("Which version?");
-    await user.keyboard("{Control>}{Enter}{/Control}");
-    expect(answerAsk).toHaveBeenCalledTimes(1);
+      expect(answer).toHaveFocus();
+      await user.click(screen.getByRole("radio", { name: "Request changes" }));
+      const box = screen.getByRole("textbox", { name: /Reason/ });
+      await user.click(box);
+      await user.paste("Which version?");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      expect(answerAsk).not.toHaveBeenCalled();
 
-    await user.click(screen.getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: /^Ask back/ }));
-    await waitFor(() => expect(askBack).toHaveBeenCalledTimes(1));
-    expect(askBack.mock.calls[0]?.[1]).toMatchObject({ ask_id: ask.id, body: "Which version?" });
-    expect(answerAsk).toHaveBeenCalledTimes(1);
-  } finally {
-    act(() => writesOf(client).clear());
-    view.unmount();
-    client.clear();
-    answerAsk.mockRestore();
-    askBack.mockRestore();
-    getAsk.mockRestore();
+      await user.click(screen.getByRole("button", { name: "More actions" }));
+      await user.click(await screen.findByRole("menuitem", { name: /^Ask back/ }));
+      await waitFor(() => expect(askBack).toHaveBeenCalledTimes(1));
+      expect(askBack.mock.calls[0]?.[1]).toMatchObject({ ask_id: ask.id, body: "Which version?" });
+      expect(answerAsk).not.toHaveBeenCalled();
+    } finally {
+      act(() => writesOf(client).clear());
+      view.unmount();
+      client.clear();
+      answerAsk.mockRestore();
+      askBack.mockRestore();
+      getAsk.mockRestore();
+    }
   }
-});
+);
 
 test("the Retry of an approval's answer kept through a reload sends nothing while Dispatch refuses its document", async () => {
   const user = userEvent.setup();
@@ -1353,23 +1353,34 @@ test("the Retry of an approval's answer kept through a reload sends nothing whil
   }
 });
 
-test("guard: the card of an approval whose document could not be loaded, with no refusal, still sends Approve", async () => {
+test("Retry of an approval's document that never loaded brings its text and a live Approve, and keeps the focus in the pane", async () => {
+  await warmMarkdownRenderer();
   const user = userEvent.setup();
-  const ask = reviewAsk();
-  const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const stopFixup = emulateChromiumFocusFixup();
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
   getArtifact.mockRejectedValue(noAnswer());
-  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const { view } = renderPane({ ask, client });
+  defaultGetArtifactVersion.mockResolvedValue(versionText(4, "# Spec\n"));
+  const client = neverStale();
+  const { view } = renderPane({ ask: approvalAsk(), client, inMain: true });
   try {
-    await user.click(await screen.findByRole("radio", { name: "Approve" }));
-    expect(screen.queryByText(REFUSED_DOCUMENT)).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Answer" }));
+    const alert = (await screen.findByText("Could not load spec.md.")).closest("[role=alert]");
+    const retry = within(alert as HTMLElement).getByRole("button", { name: "Retry" });
+    const again = Promise.withResolvers<Artifact>();
+    getArtifact.mockClear();
+    getArtifact.mockReturnValue(again.promise);
+    await pressHeld(user, retry, { name: "Retry", sent: () => getArtifact.mock.calls.length });
+    await act(async () => again.resolve(phoneSpec("awaiting")));
+    await screen.findByRole("region", { name: "Document version 4" });
+    await afterFrameAndTasks();
+    expect(retry).not.toBeInTheDocument();
+    expect(globalThis.document.activeElement).toHaveAccessibleName("Reply");
+    await user.click(await approveOnceShown());
     expect(answerAsk).toHaveBeenCalledTimes(1);
-    expect(answerAsk.mock.calls[0]?.[1].selected).toEqual(["Approve"]);
   } finally {
     act(() => writesOf(client).clear());
     view.unmount();
     client.clear();
+    stopFixup();
     answerAsk.mockRestore();
   }
 });
@@ -1451,7 +1462,7 @@ test.each([
 
 const HELD = {
   loading:
-    /^This request is for a newer version than the text shown here\. That version is loading/,
+    /^This request is for a newer version than the text shown here\. That version is loading now, and you can approve/,
   notRefreshed: /^This request is for a newer version than the text shown here, which could not/,
   textFailed: /^The text of this request could not be loaded\./,
   textLoading: /^The text of this request is still loading\./,
@@ -1583,6 +1594,7 @@ test("an approval sends nothing while its pane waits for the earlier version tha
   const { view } = renderPane({
     ask: approvalAsk(EARLIER_APPROVAL),
     client,
+    createEditor: recordMarks("# Plan\n", []),
     seed: (seeded) =>
       seedDocument(
         seeded,
@@ -1635,6 +1647,53 @@ test("an approval sends nothing until the pane has drawn the text that it has re
     view.unmount();
     client.clear();
     answerAsk.mockRestore();
+  }
+});
+
+test("Request changes sends nothing while the request names a newer version than the pane draws, also from its open dialog", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const review = answerArtifactReviews().mockImplementation(() => new Promise<never>(() => {}));
+  defaultGetArtifactVersion.mockImplementation(async (_id: string, number: number) =>
+    versionText(number, "# Spec\n")
+  );
+  const newer = Promise.withResolvers<Artifact>();
+  getArtifact.mockReturnValue(newer.promise);
+  const client = neverStale();
+  const { rerender, view } = renderPane({
+    ask: approvalAsk(),
+    client,
+    seed: (seeded) => seedPhoneSpec(seeded, "awaiting"),
+  });
+  const words =
+    "This request is for a newer version than the text shown here. That version is loading now, and you can review it once it is shown here.";
+  try {
+    await screen.findByRole("region", { name: "Document version 4" });
+    const open = screen.getByRole("button", { name: "Request changes" });
+    await user.click(open);
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    await user.type(within(dialog).getByRole("textbox"), "Name the rollback step.");
+    const base = approvalAsk();
+    if (base.approval === undefined) throw new Error("the ask carries no approval");
+    rerender({ ...base, approval: { ...base.approval, requested_version: 5, version: 5 } });
+
+    const send = within(dialog).getByRole("button", { name: "Request changes" });
+    expect(send).toHaveAccessibleDescription(words);
+    await user.click(send);
+    expect(review).not.toHaveBeenCalled();
+    expect(open).toHaveAccessibleDescription(words);
+
+    await act(async () =>
+      newer.resolve({ ...phoneSpec("awaiting"), versions: [version(4), version(5)] })
+    );
+    await screen.findByRole("region", { name: "Document version 5" });
+    await user.click(send);
+    expect(review).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+    review.mockRestore();
   }
 });
 

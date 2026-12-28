@@ -5,11 +5,15 @@ import { borderDefault } from "../theme/shell-classes";
 import { type ControlSize, controlPadding } from "./control-names";
 import { heldPress } from "./held-press";
 
+export function stepButtonClass(size: ControlSize = "comfortable"): string {
+  return `rounded-lg border text-sm refused:opacity-40 ${controlPadding[size]} ${borderDefault} ${surfaceMutedHoverBg}`;
+}
+
 export function StepButton({
   ariaDisabled,
   children,
   onClick,
-  size = "comfortable",
+  size,
 }: {
   readonly ariaDisabled: boolean;
   readonly children: ReactNode;
@@ -17,11 +21,7 @@ export function StepButton({
   readonly size?: ControlSize;
 }): ReactNode {
   return (
-    <button
-      className={`rounded-lg border text-sm refused:opacity-40 ${controlPadding[size]} ${borderDefault} ${surfaceMutedHoverBg}`}
-      {...heldPress(ariaDisabled, onClick)}
-      type="button"
-    >
+    <button className={stepButtonClass(size)} {...heldPress(ariaDisabled, onClick)} type="button">
       {children}
     </button>
   );

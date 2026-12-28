@@ -1302,6 +1302,39 @@ test("an answer that failed for another reason offers a Retry that sends it agai
   }
 });
 
+test("the Retry of an answer that failed sends nothing once the card's document can no longer be read", async () => {
+  const user = userEvent.setup();
+  const input = ask({ options: [{ label: "Approve" }] });
+  const answerAsk = answerAskAnswers().mockRejectedValue(new Error("offline"));
+  const client = new QueryClient();
+  const words = "This document can no longer be read.";
+  const card = (documentRefusal: string | null) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AskCard ask={input} documentRefusal={documentRefusal} getAskThread={emptyThread(input)} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(card(null));
+  try {
+    await user.click(await view.findByRole("radio", { name: "Approve" }));
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    const retry = await view.findByRole("button", { name: "Retry" });
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+
+    view.rerender(card(words));
+    expect(retry).toHaveAccessibleDescription(words);
+    await user.click(retry);
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    expect(retry).toHaveFocus();
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
 test("an approval-kind ask names the reason Request changes needs, focuses its field, and says why Answer is dead", async () => {
   const user = userEvent.setup();
   const submitted: AnswerAskInput[] = [];

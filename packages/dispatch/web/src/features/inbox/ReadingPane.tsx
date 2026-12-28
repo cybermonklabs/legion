@@ -36,6 +36,7 @@ import { textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { useThreadOrder } from "../threads/thread-order";
 import {
+  APPROVAL_REQUEST_WORDS,
   RequestAwaits,
   requestDocumentsApproved,
   useRequestDocuments,
@@ -323,7 +324,9 @@ function ApprovalBody({
       return (
         <QuestionCard
           ask={ask}
-          documentRefusal={refused.length > 0 ? DOCUMENT_UNREADABLE : null}
+          documentRefusal={
+            refused.length > 0 ? DOCUMENT_UNREADABLE : APPROVAL_REQUEST_WORDS.text_failed
+          }
           onAnswered={onAnswered}
         />
       );
@@ -415,14 +418,18 @@ function ApprovalBody({
       }
       scroller={scroller}
     >
-      {refused.length === 0 ? null : (
+      {refused.length > 0 ? (
         <div className="mb-3">
           <PageError
             message={`Could not load ${refused.map(({ document }) => document.name).join(" and ")}.`}
             reads={refused.map(({ read }) => read)}
           />
         </div>
-      )}
+      ) : artifactRead.replaced ? (
+        <div className="mb-3">
+          <PageError message={`Could not load ${approval.name}.`} reads={[artifactRead]} />
+        </div>
+      ) : null}
       {body()}
     </PaneFrame>
   );

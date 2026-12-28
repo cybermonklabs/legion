@@ -25,6 +25,7 @@ import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import {
   ApprovalRequestReview,
+  asksNewer,
   requestDocumentsApproved,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
@@ -191,6 +192,7 @@ export function ReadingPaneHead({
       <ApprovalChip
         approve={false}
         artifact={lead}
+        newer={asksNewer(lead, requestDocuments)}
         onReviewFailed={() => reviews?.failed(ask.id)}
         onReviewSent={() => reviews?.sent(ask.id)}
         onReviewed={() => onAnswered(ask.id)}

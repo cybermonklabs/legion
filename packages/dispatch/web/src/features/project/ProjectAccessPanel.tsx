@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { ApiError, api, apiErrorMessage } from "../../api/client";
-import { readFailed, usePageRead } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { meQuery, projectAccessQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { ProjectAccess } from "../../api/types";
@@ -13,7 +13,6 @@ import {
 } from "../../components/focus-place";
 import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { PageError } from "../../components/PageError";
-import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
 import {
@@ -93,9 +92,11 @@ export function ProjectAccessPanel({
   const drawn = !read.replaced && access.data !== undefined;
   useDocumentTitle(`${project} access · Dispatch`, standalone && drawn);
   const me = useQuery({ ...meQuery(), enabled: drawn });
-  const full = me.isSuccess && me.data.kind === "user" && me.data.member_kind === "full";
-  const owner = full && drawn && me.data.person === access.data.owner;
-  const canEdit = owner || (full && me.data.admin === true);
+  const rights = usePageRead(meQuery().queryKey, me);
+  const caller = rights.replaced ? undefined : me.data;
+  const full = caller?.kind === "user" && caller.member_kind === "full";
+  const owner = full && drawn && caller.person === access.data.owner;
+  const canEdit = owner || (full && caller.admin === true);
   const accessHeading = useRef<HTMLHeadingElement>(null);
   const peopleHeading = useRef<HTMLHeadingElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -158,21 +159,22 @@ export function ProjectAccessPanel({
   const isPrivate = record.visibility === "private";
   const refusal = change.error;
   const unavailable = refusal instanceof ApiError && refusal.code === "PRIVATE_SWITCH_UNAVAILABLE";
-  const restricted = me.data?.member_kind === "restricted";
-  const person = me.data?.person;
+  const restricted = caller?.member_kind === "restricted";
+  const person = caller?.person;
   const listedPeople = record.people ?? [];
   const listedOwner = restricted ? record.owner.trim().toLowerCase() : record.owner;
-  const people = !me.isSuccess
-    ? []
-    : restricted
-      ? listedPeople.filter((email) => email === person || email === listedOwner)
-      : listedPeople;
-  const showFullList = me.isSuccess && !restricted;
+  const people =
+    caller === undefined
+      ? []
+      : restricted
+        ? listedPeople.filter((email) => email === person || email === listedOwner)
+        : listedPeople;
+  const showFullList = caller !== undefined && !restricted;
   const groups = record.groups ?? [];
   const notSignedIn = showFullList ? new Set(record.not_signed_in) : undefined;
   return (
     <div className="max-w-2xl space-y-6" ref={panel}>
-      <RefreshFailed reads={[read]} what="the project access" />
+      <RefreshFailed reads={[read, rights]} what="the project access" />
       <section aria-labelledby="project-access-heading" className="space-y-2">
         {standalone ? (
           <h1
@@ -224,12 +226,8 @@ export function ProjectAccessPanel({
           <span>Visibility: {isPrivate ? "Private" : "Public"}</span>
         </div>
       </section>
-      {readFailed(me) ? (
-        <QueryError
-          message="Could not check project access permissions."
-          onRetry={() => void me.refetch()}
-          reads={[me]}
-        />
+      {rights.replaced ? (
+        <PageError message="Could not check project access permissions." reads={[rights]} />
       ) : null}
       {refusal === null ? null : (
         <p className={`${wrap} text-sm ${dangerText}`} role="alert">

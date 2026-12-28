@@ -85,6 +85,8 @@ const REVIEW_WORDS = Object.freeze({
   failed: "Could not record your review.",
   late: stillSendingText("review", "made"),
   made: "made",
+  newer:
+    "This request is for a newer version than the text shown here. That version is loading now, and you can review it once it is shown here.",
   request_changes_anew: "Request changes sends a new review.",
   may_be_old:
     "Could not refresh this document, so it may have a newer version. You can review it once it refreshes.",
@@ -391,6 +393,7 @@ type ApprovalChipLook =
 export type ApprovalChipProps = ApprovalChipLook & {
   actionsDocument?: string;
   approve?: boolean;
+  newer?: boolean;
   artifact: Pick<Artifact, "approval" | "id" | "issue_key" | "name" | "project" | "slug">;
   showActions?: boolean;
   layout?: "contents" | "inline";
@@ -417,6 +420,7 @@ export function ApprovalChip({
   onReviewFailed,
   onReviewSent,
   onReviewed,
+  newer = false,
   read,
   size = "default",
   variant = "list",
@@ -443,7 +447,9 @@ export function ApprovalChip({
       ? REVIEW_WORDS.may_be_old
       : documentRead === "refused"
         ? DOCUMENT_UNREADABLE
-        : null;
+        : newer
+          ? REVIEW_WORDS.newer
+          : null;
   const refusalId = useId();
   const refusalProps = refusal === null ? {} : { "aria-describedby": refusalId };
   const tooltips = useTooltips();
@@ -742,7 +748,11 @@ export function ApprovalChip({
       {}
       {drawsActions && refusal !== null ? (
         <p
-          className={`basis-full min-w-0 text-xs ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
+          className={
+            refusal === REVIEW_WORDS.newer
+              ? "sr-only"
+              : `basis-full min-w-0 text-xs ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`
+          }
           id={refusalId}
         >
           {refusal}

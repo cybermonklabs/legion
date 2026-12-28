@@ -53,6 +53,8 @@ Each concern goes through one module (paths under `web/src/`):
   A version that Dispatch keeps as a file has no text to draw and counts as drawn; an answer that is neither a text nor marked as an attachment, such as a proxy's page, is no file and a failed read.
   Where the pane itself says that the text is loading or could not be loaded, the reason beside the Inbox's Approve is for a screen reader alone.
   The request comes with the Inbox's list, which can be read again without the document, so a request that names a newer version asks for its document once.
+  Until the pane draws that version, Request changes sends nothing either, because Dispatch records it at the version of the request.
+  Where the document's first read fails, the pane draws the request's card, which sends no answer and still asks back.
   Once Dispatch refuses the document, none of them sends anything until it can be read again, and once it refuses any document of an approval request, the Inbox's Approve does not.
   Three ways to answer an approval request do not read its document, so they still send, and Dispatch refuses a reader who lost access: Retry in the corner notice of a kept answer, the request's card in the Inbox drawer, and the card of a request opened from a reply thread.
   Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`).
@@ -60,9 +62,10 @@ Each concern goes through one module (paths under `web/src/`):
   With a refused issue, document or agent file go its name in the browser tab, and with an issue or document everything of it in the margin, but not the reader's unsent words (`useMarginItems`).
   Where the app reads one item under two keys, as an issue in its short and its whole form, a refusal of either read stands for both; `api/other-reads.ts` names each such pair.
   A refused attempt counts once its own read has ended with no answer, so one that a retry answers, or whose read is cancelled, takes no page away; a read that began before the refusal and answers after it counts as an answer.
+  The first refusal stands until an answer, except that an older server's word that it has no such route yet gives way to a later refusal.
   `api/access-rule.test.ts` holds the states over random sequences of reads, and `components/PageError.test.tsx` where the focus goes.
   Outside the rule are the places that give way to their error at any failed read:
-  the delivery settings form, the collaborators, the subscribers of an issue, a document or a question, the broadcasts, the Verification tab, a plan's tasks on the Plan tab, a document's reviews, a deleted document, related items, a pull request's checks, a component's children, a priority's history, a handoff in a conversation, an agent's card on the Agents page and the sidebar.
+  the delivery settings form, the margin's comments, the requirement coverage on the old Spec tab, the list of people, the collaborators, the subscribers of an issue, a document or a question, the broadcasts, the Verification tab, a plan's tasks on the Plan tab, a document's reviews, a deleted document, related items, a pull request's checks, a component's children, a priority's history, a handoff in a conversation, an agent's card on the Agents page and the sidebar.
   So is a read that only adds to a page, which keeps its data silently (`standsFailed` in `features/refs/reference-target.ts`).
 
 - The error that takes a page's place is `components/PageError.tsx`, or the issue page's `IssueLoadError.tsx`: its Retry or way back takes the focus that went with the page while the reader's press lasts (`takeFocusOfReplaced` in `components/focus-place.ts`).
@@ -90,7 +93,8 @@ Each concern goes through one module (paths under `web/src/`):
   So does a write that no press starts by itself, as it begins: a box that saves once typing rests, a list that saves as it closes, and a file that arrives after the reader chose it.
   An action that a held control accepts after the reader left its press starts a press of its own (`armAcceptedPress` and `armAcceptedHandOff` in `components/focus-place.ts`), and one while the reader stays joins the live press; a focus that only comes back starts none.
   A Priority pick on a Board with lanes, from its write on, or a move on the Board follows its card until each drawn column that the card can leave or join has answered a read begun after the write ended; a pick then also follows it through the pages that the lane reads by itself (`features/project/board-answers.ts`).
-  Escape out of the card, or a press or a focus outside it, ends both; a focus on any control of the card does not, and the same control has the focus when the card is drawn again.
+  Escape out of the card, or a press or a focus outside it, ends both; a focus on any control of the card does not.
+  From the draw of the move on, the same control has the focus when the card is drawn again; while the check before a move is out, the card itself gets it.
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
 
 - A button that starts a read is `useReadButton` (`components/read-button.ts`), directly or through `QueryError`, `DetailsErrorLine` or `FailedReadLine`: it is held, with its busy words, while one of its reads is out, also while a read waits for the network, when `isFetching` is false.

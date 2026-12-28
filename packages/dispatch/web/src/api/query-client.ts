@@ -330,7 +330,9 @@ function noteRead(cache: QueryCache, event: QueryCacheNotifyEvent): void {
 }
 
 function noteFailure(query: Query, failed: FailedRead): void {
-  if (failedReads.get(query)?.refused !== true) failedReads.set(query, failed);
+  const standing = failedReads.get(query);
+  if (standing?.refused === true && !(failed.refused && isNotOfferedYet(standing.error))) return;
+  failedReads.set(query, failed);
 }
 
 function failureOf(query: Query): FailedRead | undefined {

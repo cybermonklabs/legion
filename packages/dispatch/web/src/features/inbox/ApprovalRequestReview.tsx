@@ -42,7 +42,7 @@ import { ownerReadKeys } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
-const APPROVAL_REQUEST_WORDS = Object.freeze({
+export const APPROVAL_REQUEST_WORDS = Object.freeze({
   approve: "Approve",
   approved: "Approved",
   approving: "Approving…",
@@ -106,12 +106,24 @@ export function useRequestDocuments(
   });
 }
 
-function useNewerThan(drawn: number | undefined, lead: RequestDocument | undefined): boolean {
+function leadOf(
+  artifact: Artifact,
+  documents: readonly RequestDocument[]
+): RequestDocument | undefined {
+  return documents.find(({ document }) => document.artifact_id === artifact.id);
+}
+
+export function asksNewer(artifact: Artifact, documents: readonly RequestDocument[]): boolean {
+  const lead = leadOf(artifact, documents);
+  const drawn = versionsNewestFirst(artifact.versions)[0]?.number;
+  return lead !== undefined && drawn !== undefined && lead.document.version > drawn;
+}
+
+function useReadOfNewer(newer: boolean, lead: RequestDocument | undefined): void {
   const queryClient = useQueryClient();
   const asked = useRef("");
-  const newer = lead !== undefined && drawn !== undefined && lead.document.version > drawn;
   const missing =
-    newer && lead.read.kind === "current" && !readOut(lead.read)
+    newer && lead !== undefined && lead.read.kind === "current" && !readOut(lead.read)
       ? `${lead.document.artifact_id} ${lead.document.version}`
       : undefined;
   const artifactId = lead?.document.artifact_id ?? "";
@@ -120,7 +132,6 @@ function useNewerThan(drawn: number | undefined, lead: RequestDocument | undefin
     asked.current = missing;
     void queryClient.refetchQueries({ exact: true, ...artifactQueryOptions(artifactId) });
   }, [artifactId, missing, queryClient]);
-  return newer;
 }
 
 type HeldApproval =
@@ -313,9 +324,9 @@ export function ApprovalRequestReview({
       ? undefined
       : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
   const pending = approve.isPending || approve.keptPending;
-  const lead = documents.find(({ document }) => document.artifact_id === artifact.id);
-  const drawnVersion = versionsNewestFirst(artifact.versions)[0]?.number;
-  const newer = useNewerThan(drawnVersion, lead);
+  const lead = leadOf(artifact, documents);
+  const newer = asksNewer(artifact, documents);
+  useReadOfNewer(newer, lead);
   const held = heldBecause(documents, lead, text, newer);
   const readRefusal = held === null ? null : APPROVAL_REQUEST_WORDS[held];
   const refusalId = useId();
