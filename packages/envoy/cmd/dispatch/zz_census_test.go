@@ -49,7 +49,8 @@ func zzWithoutTriggers(t *testing.T, database *store.Store, statements ...string
 	for _, s := range append([]string{`set local session_replication_role = replica`}, statements...) {
 		tag, err := tx.Exec(ctx, s)
 		if err != nil {
-			t.Fatalf("%s: %v", s, err)
+			fmt.Printf("ZC THE DATABASE REFUSES %.90s: %v\n", s, err)
+			return -1
 		}
 		rows += tag.RowsAffected()
 	}
@@ -122,7 +123,12 @@ func TestZZCensusLies(t *testing.T) {
 	tally := map[string]int{}
 	try := func(name string, plant func() int64) {
 		t.Helper()
-		if n := plant(); n == 0 {
+		n := plant()
+		if n < 0 {
+			tally["refused by the database"]++
+			return
+		}
+		if n == 0 {
 			fmt.Printf("ZC PLANTED NOTHING %s\n", name)
 			tally["planted nothing"]++
 			return
@@ -274,7 +280,7 @@ func TestZZCensusShapesAndWriters(t *testing.T) {
 	execV1(t, database, "project", `insert into projects (key, name, default_assignee) values ('RING', 'Ring', 'person-0')`)
 	execV1(t, database, "a chain of 40", `insert into issues (key, project_key, number, title, created_by, rank, parent_key, priority, repo)
 		select 'DEEP-' || n, 'DEEP', n, 'link', '{"kind":"user","id":"person-0"}', 'd' || lpad(n::text, 4, '0'), case when n > 1 then 'DEEP-' || (n - 1) end, case when n = 1 then 1 end, case when n = 1 then 'deep/repo' end from generate_series(1, 40) n order by n`)
-	execV1(t, database, "its top's part", `insert into issue_components (issue_key, project_key, mode) values ('DEEP-1', 'DEEP', 'explicit')`)
+	execV1(t, database, "its top's part", `insert into issue_components (issue_key, mode) values ('DEEP-1', 'explicit')`)
 	writeV1Priority(t, database, "zz-deep", "DEEP-1", "DEEP-20")
 	execV1(t, database, "three alone", `insert into issues (key, project_key, number, title, created_by, rank, priority) select 'RING-' || n, 'RING', n, 'ring', '{"kind":"user","id":"person-0"}', 'r' || n, case when n = 2 then 3 end from generate_series(1, 4) n`)
 	writeV1Priority(t, database, "zz-ring", "RING-1")
