@@ -320,13 +320,16 @@ func orNoneHeld(value string) string {
 }
 
 // OwedHoldLaunch is a claim whose newest hold a consumption took while the claim, queued, has
-// not launched since: the consumption committed and the launch it lets out was not made. Stale
-// is the reason the claim's issue no longer stands as the consumption found it, so the launch is
-// not owed; nil when it stands.
+// not launched since: the consumption committed and the launch it lets out was not made. Hold is
+// that hold and Generation the claim generation it captured. Stale is the reason the claim's
+// issue no longer stands as the consumption found it, so the launch is not owed; nil when it
+// stands.
 type OwedHoldLaunch struct {
-	Token claim.Token
-	By    HoldClass
-	Stale error
+	Token      claim.Token
+	By         HoldClass
+	Hold       int64
+	Generation int64
+	Stale      error
 }
 
 // OwedHoldLaunches reads each claim that a hold's consumption owes a launch: its newest hold is
@@ -360,7 +363,7 @@ func OwedHoldLaunches(ctx context.Context, pool TxPool, stands func(issuePhase, 
 			if err != nil {
 				return err
 			}
-			launch := OwedHoldLaunch{Token: hold.Token, By: HoldClass(c.by)}
+			launch := OwedHoldLaunch{Token: hold.Token, By: HoldClass(c.by), Hold: hold.ID, Generation: hold.ClaimGeneration}
 			if err := holdIssueStands(ctx, tx, hold, stands); err != nil {
 				var stale *HoldStaleError
 				if !errors.As(err, &stale) {

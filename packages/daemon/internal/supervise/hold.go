@@ -2,6 +2,8 @@ package supervise
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
@@ -11,13 +13,21 @@ import (
 // starts once in its kept session, as the resume of the release before started it; By names who
 // consumed the hold. Owed marks a let-out a boot makes for a consumption an earlier daemon
 // committed and whose claim has not launched since: the machine read no standing hold, and the
-// queued worker starts as the consumption would have started it. The let-out releases no stop
-// (Claim.StopFenced): a stop that fences the claim refuses its launch.
+// queued worker starts as the consumption would have started it. Hold names the consumed hold and
+// Generation the claim generation it captured; every launch raises the generation, so an owed
+// let-out of a claim at another generation launches nothing and answers ErrHoldLaunchMade. The
+// let-out releases no stop (Claim.StopFenced): a stop that fences the claim refuses its launch.
 type ConsumeHold struct {
-	Claim claim.Token
-	By    Asker
-	Owed  bool
+	Claim      claim.Token
+	By         Asker
+	Owed       bool
+	Hold       int64
+	Generation uint64
 }
+
+// ErrHoldLaunchMade answers an owed let-out of a claim that launched after its hold was consumed:
+// the launch that consumption owed was made, so the let-out launches nothing.
+var ErrHoldLaunchMade = errors.New("the claim launched after its hold was consumed, so the launch that consumption owed was made")
 
 func (m *Machine) holdHeldTry(ctx context.Context, l launchTry, class string) error {
 	m.stopLetGo(ctx, "the claim's hold to be consumed")
@@ -32,6 +42,10 @@ func (m *Machine) holdHeldTry(ctx context.Context, l launchTry, class string) er
 
 func consumeHold(m *Machine, ctx context.Context, ev Event) error {
 	consume := ev.(ConsumeHold)
+	if consume.Owed && m.claim.Generation != consume.Generation {
+		return fmt.Errorf("the hold %d captured generation %d and the claim is at generation %d: %w",
+			consume.Hold, consume.Generation, m.claim.Generation, ErrHoldLaunchMade)
+	}
 	consumed := m.claim.Held != "" || consume.Owed
 	m.claim.Held = ""
 	waiting := m.wake

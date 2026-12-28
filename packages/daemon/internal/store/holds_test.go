@@ -174,6 +174,44 @@ func TestAnOperatorConsumesAClaimHoldOnceAndASecondConsumptionAnswersTheFirst(t 
 	}
 }
 
+func TestTheLaunchAConsumedHoldOwesNamesTheHoldAndTheGenerationItCaptured(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		moved []string
+		owed  bool
+	}{
+		{name: "the claim has not launched since the consumption", owed: true},
+		{name: "control: the claim launched since the consumption",
+			moved: []string{`update claims set generation = 4 where token = 'legion-test-test-7-implementer'`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			seedConsumableHolds(t, st)
+			taken, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
+				Token: operatorHeld, By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-1", IssueStands: issueStands})
+			if err != nil || !taken.Consumed {
+				t.Fatalf("the consumption = %+v, %v, want it consumed", taken, err)
+			}
+			execAll(t, st, tc.moved...)
+
+			owed, err := OwedHoldLaunches(t.Context(), st.Pool(), issueStands)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var want []OwedHoldLaunch
+			if tc.owed {
+				want = []OwedHoldLaunch{{Token: operatorHeld, By: HoldByOperator, Hold: taken.Hold.ID, Generation: 3}}
+			}
+			if !slices.Equal(owed, want) {
+				t.Fatalf("the launches consumed holds owe = %+v, want %+v", owed, want)
+			}
+		})
+	}
+}
+
 var secondConversion = []string{
 	`update upgrade_cutover set state = 'reversed', state_at = now() where state <> 'reversed'`,
 	`insert into upgrade_cutover (state, recorded_versions, admission_contract) values ('converted', '{}', 'legion-upgrade-repair-1')`,

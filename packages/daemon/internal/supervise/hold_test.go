@@ -336,3 +336,38 @@ func TestAConsumedHoldLaunchesNothingForAStartItsIssueHasLeft(t *testing.T) {
 		})
 	}
 }
+
+func TestAnOwedLetOutLaunchesNothingForAClaimThatLaunchedAfterTheConsumption(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		launch bool
+	}{
+		{name: "the claim launched and was stopped back to queued before the let-out", launch: true},
+		{name: "control: no launch since"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := heldAtGeneration3(t, "", StateQueued, false)
+			read := h.store.load(h.token)
+			if tc.launch {
+				h.must(RequestSpawn{Claim: h.token})
+				h.wantStarts(h.token, 1)
+				if err := h.handle(RequestStop{Claim: h.token, By: AskedByOperator, Asked: true}); err != nil {
+					t.Fatalf("the operator's stop answered %v", err)
+				}
+				if got := h.store.load(h.token); got.State != StateQueued || got.Generation == read.Generation {
+					t.Fatalf("after the launch and the stop the store holds the claim %s at generation %d, want it queued past generation %d",
+						got.State, got.Generation, read.Generation)
+				}
+			}
+
+			err := h.handle(ConsumeHold{Claim: h.token, By: AskedByOperator, Owed: true, Hold: 1, Generation: read.Generation})
+
+			h.wantStarts(h.token, 1)
+			if tc.launch != errors.Is(err, ErrHoldLaunchMade) || !tc.launch && err != nil {
+				t.Fatalf("the owed let-out answered %v, want ErrHoldLaunchMade=%t", err, tc.launch)
+			}
+		})
+	}
+}
