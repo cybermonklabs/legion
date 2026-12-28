@@ -643,7 +643,7 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			verdict := edgeFrameVerdict(nil, payloadSession, projects, tc.subject, tc.data)
+			verdict := edgeFrameVerdict(nil, projects, storedScope(payloadSession, tc.subject, tc.data))
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
 					tc.subject, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
