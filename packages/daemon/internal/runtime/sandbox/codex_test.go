@@ -300,7 +300,16 @@ func TestCodexSandboxResumesInPlaceAndAcrossPodRecreationOnItsKeptDisk(t *testin
 			}
 		}
 		if replaced {
-			g.recreatePod(loc.Sandbox.Name, oldPod)
+			recreated := g.recreatePod(loc.Sandbox.Name, oldPod)
+			// The recreated pod's launchers bind their role Secrets to it at their hello, as a live
+			// pod's launchers do (LauncherResolver's bindAtHello, and
+			// TestAPodTheControllerRecreatedIsBoundAtItsLaunchersHello); the rig's recreatePod connects
+			// its sessions without a hello, so this says one. One hello binds every role's Secret, and it
+			// is said as a role the resume does not start, so the implementer's session stays the one
+			// the rig serves.
+			if handler, _, reason := g.r.LauncherResolver()(rigLauncherHello(g, loc.Sandbox.Name, recreated, claim.RoleTester)); handler == nil {
+				t.Fatalf("the tester launcher of the recreated pod %s was refused: %s", recreated, reason)
+			}
 		}
 		spec = nextGeneration(spec, spec.Generation+1)
 		spec.ResumeSessionID = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
