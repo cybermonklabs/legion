@@ -991,8 +991,34 @@ func (e *Engine) stopReaches(ctx context.Context, tx pgx.Tx, issues ...record.Is
 			row = &found
 		}
 		reaches[issue.Key] = record.StopShownStatus(issue, row) != record.DoneStatus
+		if reaches[issue.Key] && parkedHere(issue) {
+			through, err := e.parkedIntermediate(ctx, tx, issue)
+			if err != nil {
+				return nil, err
+			}
+			reaches[issue.Key] = !through
+		}
 	}
 	return reaches, nil
+}
+
+// parkedHere says whether this daemon records the issue parked out of the workflow (backlog, icebox
+// or triage) after its run ended, and not closed.
+func parkedHere(issue record.Issue) bool {
+	return issue.Phase == phase.Done && issue.Status != record.DoneStatus && record.OutOfWorkflow(issue.Status)
+}
+
+// parkedIntermediate says whether a parked issue stands between a stop and recorded issues beneath
+// it. A stop passes through such an inactive intermediate and leaves it as it stands, its state and
+// any earlier stop kept, since a new mark changes how it can resume. A parked issue with nothing
+// recorded beneath it is still held by the stop until its own todo.
+func (e *Engine) parkedIntermediate(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	roots, err := e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key)
+	if err != nil || len(roots) > 0 {
+		return len(roots) > 0, err
+	}
+	members, err := e.treeMembers(ctx, tx, issue)
+	return len(record.Beneath(issue, members)) > 0, err
 }
 
 // stopEligibleForRelease says whether a stop marks and releases an issue it reaches: one no other
@@ -1246,14 +1272,25 @@ func (e *Engine) stopTrees(ctx context.Context, tx pgx.Tx, trees []treeStop, sta
 
 // stopReached takes a stop that an issue of another project named. Unlike a verification park,
 // this stop also leaves the issue's run. A named issue this daemon does not record is not an error
-// and not a retry: the stop reaches the recorded trees beneath it (stopBeneathUnrecorded).
+// and not a retry, and the stop walks beneath it to nothing: what is open there has its own notice.
 func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopReached) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if issue == nil {
-		return intake.Result{}, e.stopBeneathUnrecorded(ctx, tx, fact)
+		// Each open issue beneath an unrecorded recipient takes its own notice of the stop (TREE option
+		// B), so the receiver walks beneath none: a replay would stop work opened there since the stop.
+		e.logOnCommit(ctx, "workflow: a stop names an issue this project does not record",
+			"issue", fact.Issue, "by", fact.By, "cause", string(fact.Cause))
+		return intake.Result{}, nil
+	}
+	if parkedHere(*issue) {
+		// An inactive intermediate keeps its state and any earlier stop, and the stop does not walk
+		// beneath it: each open issue beneath takes its own notice of the stop (TREE option B).
+		if through, err := e.parkedIntermediate(ctx, tx, *issue); err != nil || through {
+			return intake.Result{}, err
+		}
 	}
 	held := issue.StoppedBy != ""
 	if !held {
@@ -1269,52 +1306,24 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 	if err != nil || !claimed {
 		return intake.Result{}, err
 	}
-	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause, BySeq: fact.BySeq}
 	if held {
-		in.LeaveStatus = receivedLeave(fact.Cause)
-		marked, _, err := e.applyStop(ctx, tx, *issue, in)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		e.logOnCommit(ctx, "workflow: a stop of another project's issue reached one that a stop already holds; it keeps that stop, and the stop reaches what runs beneath it",
-			"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "heldBy", issue.StoppedBy, "cause", string(fact.Cause), "stopped", len(marked))
+		// The recipient keeps the stop that holds it; this stop's claim there makes a replay after its
+		// own todo apply nothing. The stop walks beneath it to nothing: each open issue beneath takes
+		// its own notice of the stop (TREE option B), and a walk on a replay would stop work opened
+		// there since.
+		e.logOnCommit(ctx, "workflow: a stop of another project's issue reached one that a stop already holds; it keeps that stop",
+			"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "heldBy", issue.StoppedBy, "cause", string(fact.Cause))
 		return intake.Result{}, nil
 	}
-	if issue.Phase == phase.Done && record.OutOfWorkflow(issue.Status) {
+	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause, BySeq: fact.BySeq}
+	if issue.Phase == phase.Done {
+		// No run of the recipient is under way here (at done, parked, or back at todo before its
+		// admission), so the stop leaves nothing: it marks the recipient and, where nothing held it,
+		// ends its sessions by claim, which also ends any run its own move started since an earlier stop.
 		_, err := e.ApplyStop(ctx, tx, *issue, in)
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.stopLeaving(ctx, tx, *issue, receivedLeave(fact.Cause), fact.By, in)
-}
-
-func (e *Engine) stopBeneathUnrecorded(ctx context.Context, tx pgx.Tx, fact intake.StopReached) error {
-	roots, err := e.store.RootsBeneath(ctx, tx, e.cfg.Project, fact.Issue)
-	if err != nil {
-		return err
-	}
-	if len(roots) == 0 {
-		e.logOnCommit(ctx, "workflow: a stop names an issue this project does not record",
-			"issue", fact.Issue, "by", fact.By, "cause", string(fact.Cause))
-		return nil
-	}
-	if fact.BySeq <= 0 {
-		return unsequencedStop(fact)
-	}
-	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause, BySeq: fact.BySeq}
-	trees, keys, err := e.treeStops(ctx, tx, roots, in)
-	if err != nil {
-		return err
-	}
-	marked, err := e.store.MarkStopped(ctx, tx, keys, fact.By)
-	if err != nil {
-		return err
-	}
-	if err := e.stopTrees(ctx, tx, trees, receivedLeave(fact.Cause), fact.By); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: a stop that names an issue this project does not record reached the trees beneath it",
-		"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "cause", string(fact.Cause), "roots", len(trees), "stopped", len(marked))
-	return nil
 }
 
 func (e *Engine) claimStop(ctx context.Context, tx pgx.Tx, fact intake.StopReached, key string) (bool, error) {

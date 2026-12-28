@@ -30,9 +30,9 @@ import (
 // TestOnlyTheParkDispatchNamesForTheManagingParentHoldsWhatIsBeneathTheChild; verificationPark by
 // TestOnlyTheControllersParkOfAVerifyingIssueKeepsItInVerificationStopped; and stopReached by
 // TestAStopOfAnotherProjectWithNoOrAnOlderSourceSequenceChangesNothing, whose refused arms stop at
-// stopReached's sequence gate, before its stopLeaving and ApplyStop doors. stopBeneathUnrecorded's
-// MarkStopped is shown by TestAStopFromAnotherProjectWalksBeneathARecipientItDoesNotStop
-// (stop_reached_replay_test.go), which refuses its replay and its stop with no source sequence.
+// stopReached's sequence gate, before its stopLeaving and ApplyStop doors. A stop naming an issue
+// this project does not record marks nothing (TestAStopFromAnotherProjectWalksBeneathNoRecipientItDoesNotLeave,
+// stop_reached_replay_test.go): each open issue beneath takes its own notice.
 //
 // This is the stop part of E6's (f4630431) workflow/close_judge_doors_test.go:272-279 and its
 // planted control at :355-377. The rest of that census classified the writes of done for the
@@ -54,8 +54,6 @@ var authorizedStopDoors = map[string]int{
 
 	"stopReached: stopLeaving(receivedLeave(fact.Cause))": 1, // a stop another project supplied, fenced per source sequence
 	"stopReached: ApplyStop":                              1, // an issue at done here that Dispatch shows open is marked, not left again
-	"stopReached: applyStop":                              1, // an issue a stop already holds keeps that stop; this stop reaches what runs beneath it
-	"stopBeneathUnrecorded: MarkStopped":                  1, // a stop naming an issue this project does not record marks the trees beneath it
 }
 
 func TestTheStopDoorsAreTheAuthorizedOnes(t *testing.T) {
