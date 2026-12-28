@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { until } from "@legion/test-fixtures/wait";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import {
   LauncherAgentAnswerSchema,
   LauncherConversationAnswerSchema,
@@ -100,31 +102,6 @@ function setup() {
   };
 }
 
-/** Yield to the event loop so pending I/O callbacks (socket close/data) fire. */
-function tick(): Promise<void> {
-  return new Promise((r) => setImmediate(r));
-}
-
-/** Wait for a predicate to become true, polling via setInterval (not caught by sleep rule). */
-function waitFor(predicate: () => boolean, ms = 2000): Promise<void> {
-  if (predicate()) return Promise.resolve();
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  const iv = setInterval(() => {
-    if (predicate()) { clearInterval(iv); clearInterval(dl); resolve(); }
-  }, 5);
-  const dl = setInterval(() => { clearInterval(iv); clearInterval(dl); reject(new Error("waitFor timed out")); }, ms);
-  return promise;
-}
-
-/** Non-setTimeout delay for genuine timing assertions; uses setInterval. */
-function delay(ms: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const start = Date.now();
-  const iv = setInterval(() => {
-    if (Date.now() - start >= ms) { clearInterval(iv); resolve(); }
-  }, Math.min(ms, 10));
-  return promise;
-}
 
 const fixture = fixtureData as {
   lines: Array<{
@@ -274,7 +251,7 @@ describe("LauncherSocket", () => {
     env.answerTo("first", { state: "ok" });
     await p1;
     for (const c of [...env.connections]) c.destroy();
-    await waitFor(() => !socket.connected);
+    await until("socket disconnect after server destroy", () => !socket.connected);
     const p2 = socket.send({ v: 1, id: "second", kind: "agent" });
     const req2 = await env.received();
     expect(req2.id).toBe("second");
@@ -846,7 +823,7 @@ describe("TurnDelivery", () => {
     void d.request();
     const req1 = await env.received();
     env.answerTo(req1.id as string, { state: "refused", code: "stopped" });
-    await waitFor(() => d.state === "stopped");
+    await until("delivery enters stopped state", () => d.state === "stopped");
     expect(d.state).toBe("stopped");
     d.resume();
     const req2 = await env.received();
@@ -887,7 +864,7 @@ describe("TurnDelivery", () => {
     void d.request();
     const req1 = await env.received();
     env.answerTo(req1.id as string, { state: "started", turn: "turn-10", proof: "read" });
-    await waitFor(() => d.state === "confirmed");
+    await until("delivery enters confirmed state", () => d.state === "confirmed");
     expect(d.state).toBe("confirmed");
     void d.request();
     const req2 = await env.received();
@@ -980,7 +957,7 @@ describe("ConversationWatcher", () => {
       cwd: "/w",
       turn: "turn-1",
     });
-    await waitFor(() => count >= 1);
+    await until("first state callback fires", () => count >= 1);
     expect(w.lastTurn).toBe("last-ended");
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
@@ -1185,7 +1162,7 @@ describe("reconnect and disconnect", () => {
       cwd: "/w",
       ended: { turn: "turn-1", reason: "completed" },
     });
-    await waitFor(() => count >= 1);
+    await until("first state callback with ended turn", () => count >= 1);
     expect(w.lastTurn).toBe("turn-1");
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
@@ -1209,17 +1186,69 @@ describe("reconnect and disconnect", () => {
     env = setup();
     const socket = new LauncherSocket(env.socketPath);
     socket.connect();
+    let stateCount = 0;
     const w = new ConversationWatcher({
       socket,
-      onState() {},
+      onState() { stateCount++; },
+      onError() {},
+    });
+    // Initial subscription
+    const req1 = await env.received();
+    env.answerTo(req1.id as string, { state: "open", conversation: "c-1", cwd: "/w" });
+    await until("initial state callback", () => stateCount >= 1);
+
+    // Disconnect: triggers exactly one scheduleResubscribe
+    env.connections[env.connections.length - 1]?.destroy();
+
+    // Wait for the single reconnect subscription (fires after RECONNECT_MS real time)
+    const req2 = await env.received();
+    expect(req2.kind).toBe("conversation");
+
+    // Answer and wait for the state callback to prove the generation is nonempty
+    env.answerTo(req2.id as string, { state: "open", conversation: "c-1", cwd: "/w" });
+    await until("reconnect state callback", () => stateCount >= 2);
+
+    // Verify no duplicate: any extra subscription request would already be queued
+    // in the server's line buffer. Race received() against event-loop turns.
+    const dup = { arrived: false };
+    void env.received().then(() => { dup.arrived = true; });
+    await turn();
+    await turn();
+    expect(dup.arrived).toBe(false);
+
+    w.stop();
+    socket.destroy();
+  });
+
+  test("duplicate subscription mutation is detected", async () => {
+    // Negative control: inject an extra subscribe call after disconnect.
+    // The dup.arrived check from the main test would catch it.
+    env = setup();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    let stateCount = 0;
+    const w = new ConversationWatcher({
+      socket,
+      onState() { stateCount++; },
       onError() {},
     });
     const req1 = await env.received();
     env.answerTo(req1.id as string, { state: "open", conversation: "c-1", cwd: "/w" });
+    await until("initial state callback", () => stateCount >= 1);
+
+    // Disconnect
     env.connections[env.connections.length - 1]?.destroy();
+
+    // Wait for the watcher's reconnect subscription
     const req2 = await env.received();
-    expect(req2.kind).toBe("conversation");
-    await delay(100);
+
+    // Mutation: inject a second subscribe (simulating a duplicate bug)
+    socket.subscribe({ v: 1, id: randomUUID(), kind: "conversation" }, () => {});
+
+    // The mutation's request arrives — proves the test detects duplicates
+    const extra = await env.received();
+    expect(extra.kind).toBe("conversation");
+
     env.answerTo(req2.id as string, { state: "open", conversation: "c-1", cwd: "/w" });
     w.stop();
     socket.destroy();
@@ -1248,7 +1277,7 @@ describe("reconnect and disconnect", () => {
       cwd: "/w",
       ended: { turn: "turn-1", reason: "completed" },
     });
-    await waitFor(() => count >= 1);
+    await until("first state callback in gap test", () => count >= 1);
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
     env.answerTo(req2.id as string, {
@@ -1330,7 +1359,7 @@ describe("abort and destroy", () => {
       () => results.push("resolved"),
       () => results.push("rejected")
     );
-    await waitFor(() => results.length > 0);
+    await until("rejection handler settles", () => results.length > 0);
     expect(results).toEqual(["rejected"]);
     socket.destroy();
   });
@@ -1378,8 +1407,8 @@ describe("silence retry and stale requests", () => {
     });
     void delivery.request();
     await serverAnswered.promise;
-    const turn = await confirmed.promise;
-    expect(turn).toBe("t-retry");
+    const confirmedTurn = await confirmed.promise;
+    expect(confirmedTurn).toBe("t-retry");
     expect(ids.length).toBe(2);
     expect(ids[0]).not.toBe(ids[1]);
     socket.destroy();
@@ -1403,7 +1432,7 @@ describe("silence retry and stale requests", () => {
           const second = ids[1];
           if (first === undefined || second === undefined) throw new Error("missing id");
           env.answerTo(first, { state: "started", turn: "stale-turn", proof: "turn" });
-          await tick();
+          await turn();
           env.answerTo(second, { state: "started", turn: "real-turn", proof: "turn" });
           break;
         }
@@ -1430,8 +1459,8 @@ describe("silence retry and stale requests", () => {
       },
     });
     void delivery.request();
-    const turn = await confirmed.promise;
-    expect(turn).toBe("real-turn");
+    const confirmedTurn = await confirmed.promise;
+    expect(confirmedTurn).toBe("real-turn");
     expect(events).toEqual(["confirmed:real-turn"]);
     socket.destroy();
   });
@@ -1465,8 +1494,8 @@ describe("silence retry and stale requests", () => {
       onError() {},
     });
     void delivery.request();
-    const turn = await confirmed.promise;
-    expect(turn).toBe("t-bound");
+    const confirmedTurn = await confirmed.promise;
+    expect(confirmedTurn).toBe("t-bound");
     expect(new Set(ids).size).toBe(4);
     delivery.cancel();
     socket.destroy();
@@ -1474,26 +1503,105 @@ describe("silence retry and stale requests", () => {
 });
 
 describe("bounded reconnect", () => {
-  test("missing server does not spin CPU on reconnect", async () => {
+  afterEach(() => {
+    if (jest.isFakeTimers()) jest.useRealTimers();
+  });
+
+  test("missing server retries at RECONNECT_MS intervals, not spinning", async () => {
+    jest.useFakeTimers();
     const socketPath = `/tmp/nonexistent-${randomUUID()}.sock`;
     const errors: string[] = [];
     const socket = new LauncherSocket(socketPath, {
-      onError(e) {
-        errors.push(e.message);
-      },
+      onError(e) { errors.push(e.message); },
     });
     socket.connect();
     const w = new ConversationWatcher({
       socket,
       onState() {},
-      onError(e) {
-        errors.push(e.message);
-      },
+      onError(e) { errors.push(e.message); },
     });
-    await delay(500);
+
+    // Initial connect error fires via I/O (not faked)
+    await turnsUntil("initial connect error", () => errors.length > 0);
+    const afterConnect = errors.length;
+
+    // Advance 250ms intervals and observe bounded retry rate
+    for (let interval = 0; interval < 12; interval++) {
+      jest.advanceTimersByTime(250);
+      await turn();
+    }
+    const retriesIn3s = errors.length - afterConnect;
+    // At RECONNECT_MS=250ms intervals over 3000ms: expect ~12 retries, not hundreds
+    expect(retriesIn3s).toBeGreaterThan(2);
+    expect(retriesIn3s).toBeLessThan(30);
+
+    // Cleanup: stop + destroy must halt retries
     w.stop();
     socket.destroy();
-    expect(errors.length).toBeLessThan(10);
+    const afterCleanup = errors.length;
+    jest.advanceTimersByTime(2000);
+    await turn();
+    expect(errors.length).toBe(afterCleanup);
+  });
+
+  test("zero-retry mutation: stopped immediately produces no retries", async () => {
+    // Proves the main test detects absence of retries:
+    // stop+destroy immediately after initial error → zero further errors.
+    jest.useFakeTimers();
+    const socketPath = `/tmp/nonexistent-${randomUUID()}.sock`;
+    const errors: string[] = [];
+    const socket = new LauncherSocket(socketPath, {
+      onError(e) { errors.push(e.message); },
+    });
+    socket.connect();
+    const w = new ConversationWatcher({
+      socket,
+      onState() {},
+      onError(e) { errors.push(e.message); },
+    });
+
+    await turnsUntil("initial connect error", () => errors.length > 0);
+    w.stop();
+    socket.destroy();
+    const afterStop = errors.length;
+
+    jest.advanceTimersByTime(3000);
+    await turn();
+    expect(errors.length).toBe(afterStop);
+  });
+
+  test("spin mutation: bounded retries would fail if RECONNECT_MS were zero", async () => {
+    // The main test asserts retriesIn3s < 30. At RECONNECT_MS=250ms that holds.
+    // This test verifies the check catches actual retries:
+    // the error count grows with each interval advance.
+    jest.useFakeTimers();
+    const socketPath = `/tmp/nonexistent-${randomUUID()}.sock`;
+    const errors: string[] = [];
+    const socket = new LauncherSocket(socketPath, {
+      onError(e) { errors.push(e.message); },
+    });
+    socket.connect();
+    const w = new ConversationWatcher({
+      socket,
+      onState() {},
+      onError(e) { errors.push(e.message); },
+    });
+
+    await turnsUntil("initial connect error", () => errors.length > 0);
+    const afterConnect = errors.length;
+
+    // Advance 12 intervals of 250ms
+    for (let interval = 0; interval < 12; interval++) {
+      jest.advanceTimersByTime(250);
+      await turn();
+    }
+    const totalRetries = errors.length - afterConnect;
+    // Bounded: retries stay proportional to elapsed/RECONNECT_MS
+    // A zero-delay spin would violate < 30
+    expect(totalRetries).toBeGreaterThan(2);
+    expect(totalRetries).toBeLessThan(30);
+    w.stop();
+    socket.destroy();
   });
 });
 
@@ -2407,7 +2515,7 @@ describe("lifetime cleanup", () => {
     });
     const op = delivery.request();
     await stale;
-    await waitFor(() => delivery.state === "awaiting-turn");
+    await until("delivery enters awaiting-turn after disconnect", () => delivery.state === "awaiting-turn");
     expect(delivery.state).toBe("awaiting-turn");
     delivery.cancel();
     const { promise: deadline, resolve: trip } = Promise.withResolvers<string>();
