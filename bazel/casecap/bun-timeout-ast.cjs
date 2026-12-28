@@ -1,5 +1,6 @@
 // One syntax-tree pass for every source read by bun_timeouts.py. The compiler comes
 // from the repository's pinned Bazel target, not a globally installed parser.
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const ts = require(process.argv[2]);
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -201,6 +202,37 @@ function scan(file, text) {
 
   // `dirty` says that an enclosing describe's name is one the code computes, so no name under
   // it is the literal registration of a case.
+  const digest = (text) => createHash("sha256").update(text).digest("hex");
+  function contextOf(node) {
+    const parts = [];
+    for (let at = node.parent; at && !ts.isSourceFile(at); at = at.parent) {
+      const head = ts.isCallExpression(at)
+        ? at.expression
+        : ts.isIfStatement(at) ||
+            ts.isWhileStatement(at) ||
+            ts.isDoStatement(at) ||
+            ts.isSwitchStatement(at) ||
+            ts.isForOfStatement(at) ||
+            ts.isForInStatement(at) ||
+            ts.isCaseClause(at)
+          ? at.expression
+          : ts.isConditionalExpression(at)
+            ? at.condition
+            : ts.isBinaryExpression(at)
+              ? at.operatorToken
+              : ts.isFunctionDeclaration(at) ||
+                  ts.isVariableDeclaration(at) ||
+                  ts.isPropertyAssignment(at) ||
+                  ts.isMethodDeclaration(at)
+                ? at.name
+                : undefined;
+      const header = ts.isForStatement(at)
+        ? [at.initializer, at.condition, at.incrementor].map((part) => part?.getText(source) ?? "").join(";")
+        : (head?.getText(source) ?? "");
+      parts.push(`${ts.SyntaxKind[at.kind]}:${header}`);
+    }
+    return digest(parts.join("\n"));
+  }
   function inspect(node, scopes = [], dirty = false) {
     if (!ts.isCallExpression(node))
       return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
@@ -327,6 +359,9 @@ function scan(file, text) {
       preloadMode: kind === "default" ? preloadMode(node) : null,
       map: kind === "hook" ? hookMap(operand) : null,
       line: lineOf(node),
+      text: digest(node.getText(source)),
+      context: contextOf(node),
+      topLevel: ts.isExpressionStatement(node.parent) && ts.isSourceFile(node.parent.parent),
     });
     node.arguments.forEach((arg) => {
       inspect(arg, scopes, dirty);
