@@ -592,7 +592,7 @@ func TestAnOlderAcceptWaitsForItsRecordUntilASecondBeforeItsSessionGivesUp(t *te
 	}{
 		{name: "it says ten seconds, and the record is read before they end", prefer: []string{"wait=10"}, end: 9 * time.Second, early: true},
 		{name: "it says ten seconds", prefer: []string{"wait=10"}, end: 9 * time.Second, refused: true},
-		{name: "it says more than any session waits", prefer: []string{recipientPreference + ", Wait=600"}, v2: true, end: contracts.UserTurnAcceptLongest - time.Second, refused: true},
+		{name: "it says more than any session waits", prefer: []string{RecipientPreference + ", Wait=600"}, v2: true, end: contracts.UserTurnAcceptLongest - time.Second, refused: true},
 		{name: "it says nothing", end: bodyTook + DirectSendReceiptWait},
 		{name: "it says what cannot be read", prefer: []string{"wait=soon"}, v2: true, end: bodyTook + DirectSendReceiptWait},
 	} {
