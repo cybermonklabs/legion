@@ -9,6 +9,8 @@ Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
 `cachedLocally` and `executionInfo.cachedRemotely` distinguish cached results from tests that executed.
 Cached reports describe the earlier execution, not a test run on this pull request.
+`pressure.txt` has a row every 5 seconds: for how many microseconds since the machine started some or all programs had waited for a processor, the disk or memory, and how many KiB the disk had read and written.
+The difference of two rows shows whether a slow test had to wait for the machine.
 
 The artifact puts `test.log` and `test.xml` for failed attempts under `failed-tests/` and available XML reports for passing attempts under `test-reports/`.
 For a local run, Bazel writes these files under the directory reported by `bazel info bazel-testlogs`.

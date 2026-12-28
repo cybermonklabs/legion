@@ -5,12 +5,32 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 BEP_DIR=${BEP_DIR:-${RUNNER_TEMP:?}/bazel-bep}
 state=$RUNNER_TEMP/ci-build-and-test
 
+# A test that waits for the disk or for a processor leaves no trace of it. Each value counts from the
+# start of the machine, so two rows give any window. The time is that of cache-access.jsonl.
+pressure_row() {
+  local row=$EPOCHSECONDS resource line name value
+  for resource in cpu io memory; do
+    while read -r line; do row+=" ${line##*total=}"; done < "/proc/pressure/$resource"
+  done
+  while read -r name value; do
+    case $name in pgpgin | pgpgout) row+=" $value" ;; esac
+  done < /proc/vmstat
+  echo "$row"
+}
+
 ci_bazel_prepare() {
   local deadline_seconds=$1
   ci_bazel_binary=$(type -P bazel)
   mkdir -p "$BEP_DIR" "$state"
   "$script_dir/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
   ci_bazel_deadline=$((SECONDS + deadline_seconds))
+  # A kernel without pressure figures, as in a gVisor pod, has no such file.
+  if [[ -r /proc/pressure/io ]]; then
+    echo 'time cpu_some_us cpu_full_us io_some_us io_full_us memory_some_us memory_full_us disk_read_kib disk_written_kib' \
+      > "$BEP_DIR/pressure.txt"
+    pressure_row >> "$BEP_DIR/pressure.txt"
+    while sleep 5 && kill -0 "$$"; do pressure_row; done < /dev/null >> "$BEP_DIR/pressure.txt" 2> /dev/null &
+  fi
 }
 
 ci_bazel_run() {
