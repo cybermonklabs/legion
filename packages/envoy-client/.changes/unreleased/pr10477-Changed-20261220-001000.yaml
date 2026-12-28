@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  The CI-results live stack reads Dispatch access records through the shared structured-log
+  reader; broker records keep their own format.
+time: 2026-12-20T00:10:00Z
+custom:
+  Issue: pr10477
