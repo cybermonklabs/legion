@@ -27,6 +27,7 @@ const (
 	authEdgeListener
 	authSignIn
 	authOperator
+	authSessionMove
 )
 
 // caller is who server.authenticate proved a request came from. Which field is set follows from
@@ -63,6 +64,9 @@ type caller struct {
 	// operator is the account of the NATS writer hold's operator, the operator entry of
 	// BROKER_NATS_SERVICES whose platform token authenticated the request.
 	operator string
+	// path is the operator or the move tool, whose platform token authenticated a request for a
+	// session's mail path.
+	path pathCaller
 	// edge is the edge-listener entry of BROKER_NATS_SERVICES whose account the identity token
 	// that authenticated the request names: the projects it may ask about.
 	edge EdgeListener
@@ -402,6 +406,21 @@ func operatorAuth(h func(*server, http.ResponseWriter, *http.Request, string)) r
 	}}
 }
 
+// sessionMoveAuth is a route of a session's mail path, for its two callers: the operator entry of
+// BROKER_NATS_SERVICES and each session-move entry, the move tool's, presenting its own platform
+// token (Authorization: Bearer) for the NATS audience, checked as operatorAuth's is, with no
+// signature of the request. Any other token, a session's own among them, is 403 not_operator, before
+// the address, the query or the body of the request is judged, so its caller learns nothing of them.
+// A token whose check reached no verdict because its issuer could not be read is no refusal: 503
+// issuer_unavailable with Retry-After. Every route of the class spends its source address's
+// DefaultAccountLimit bucket first (authenticate). The handler is given the caller's account, which
+// the change it makes is recorded under, and whether it is the operator.
+func sessionMoveAuth(h func(*server, http.ResponseWriter, *http.Request, pathCaller)) routeHandler {
+	return routeHandler{auth: authSessionMove, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
+		h(s, w, r, who.path)
+	}}
+}
+
 type apiRoute struct {
 	Method  string
 	Pattern string
@@ -469,9 +488,10 @@ func routes() []apiRoute {
 		// Read one of the broker's access tokens back (RFC 7662): whether it is live and, when it
 		// is, the session, the person and the projects it carries, and the key it is bound to. A
 		// token whose entry BROKER_EXCHANGE_INTROSPECTORS binds is live to the accounts it names
-		// alone. Mounted only when the broker runs its OAuth provider. Its declared
-		// readsTokensBack power selects the separate introspection bucket, once per request before
-		// verification.
+		// alone. With envoy_path=stored in the form, the answer also names the mail path of the
+		// token's session as it is stored now. Mounted only when the broker runs its OAuth
+		// provider. Its declared readsTokensBack power selects the separate introspection bucket,
+		// once per request before verification.
 		{http.MethodPost, "/v1/oauth/introspect", introspectorAuth(readsTokensBack, (*server).introspect)},
 		// Read up to 50,000 access tokens in one primary statement, then ask the hold gate once
 		// per distinct person. Results preserve every input position, including duplicates,
@@ -975,5 +995,33 @@ func routes() []apiRoute {
 		{http.MethodPut, "/v1/nats-hold/cutover", operatorAuth((*server).putNATSHoldCutover)},
 		// List every family's cutover row, each with its signature.
 		{http.MethodGet, "/v1/nats-hold/cutover", operatorAuth((*server).readNATSHoldCutovers)},
+		// Read one session's mail path: the path the broker stores for it, legacy or native, or none
+		// without one, what the session's program last said that it can run, and each change of the
+		// path, with its own from_path_ends and from_path_ended. {session} is the session's id,
+		// percent-encoded, and its capitals count.
+		{http.MethodGet, "/v1/nats/sessions/{session}/path", sessionMoveAuth((*server).readSessionPath)},
+		// Change one session's mail path for the move that the body's transfer names, from the path it
+		// expects to the one it wants. The same request again changes nothing and answers the first
+		// change and its times, with the path as it is now, before any refusal is considered; so a
+		// caller without an answer sends it again until it has one, and one that waits for
+		// from_path_ended sends it until that is true. Else the first of these that fits is the answer:
+		// 400 invalid for a field that is missing, unknown or senseless, 403 not_operator for the move
+		// tool's from any, 404 no_path, 409 other_path, change_open, transfer_used, program_too_old or
+		// not_offered, each with the session's path and its newest change. not_offered refuses no
+		// change to native under the transfer that made the session's change to legacy. from none with
+		// to legacy and no transfer stores a path only where the session has none and its newest change
+		// is not to native, records no change, and answers the path the session then has. from any is
+		// the operator's after a restore of the broker's database, and only while the broker's setting
+		// says that the restore is not finished: it stores the path whatever was stored, and a transfer
+		// with a place above the session's newest one records it as that move's change. A store that
+		// cannot be read is 503 try_again with Retry-After.
+		{http.MethodPut, "/v1/nats/sessions/{session}/path", sessionMoveAuth((*server).changeSessionPath)},
+		// List each session whose mail path changed at or after ?changed_since= (RFC 3339, by the
+		// database's clock), one page by session id, each with its path now and its newest change; one
+		// that went there and back is in it, and one that began on native is not. ?after= is the next
+		// of the page before, and the last page has none. A change that is being made is waited for, at
+		// most 2 seconds, so none is missed; a wait that runs out and a store that cannot be read are
+		// 503 try_again with Retry-After, never an empty list.
+		{http.MethodGet, "/v1/nats/sessions", sessionMoveAuth((*server).readChangedSessions)},
 	}
 }

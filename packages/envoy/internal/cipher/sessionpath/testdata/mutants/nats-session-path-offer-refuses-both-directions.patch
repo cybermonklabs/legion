@@ -1,0 +1,14 @@
+# nats-session-path-offer-refuses-both-directions: a stack that does not offer native refuses the way back too.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheWayBackAndItsUndoNeedNoOffer
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -189,7 +189,7 @@
+ 		return RefusedTransferUsed
+ 	case !row.actor && !slices.Contains(row.programs, Path(r.To)):
+ 		return RefusedProgramTooOld
+-	case Path(r.To) == Native && !rules.Offers(r.Session) && !transfer.back:
++	case !rules.Offers(r.Session) && !transfer.back:
+ 		return RefusedNotOffered
+ 	}
+ 	return ""

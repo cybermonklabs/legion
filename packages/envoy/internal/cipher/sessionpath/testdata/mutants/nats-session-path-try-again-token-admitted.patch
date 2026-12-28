@@ -1,0 +1,14 @@
+# nats-session-path-try-again-token-admitted: a token that says try_again counts as one without a told path.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestATokenThatSaysTryAgainIsNeverAdmitted
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -258,7 +258,7 @@
+ 	if rules.Offer == Restoring {
+ 		return Admission{}, &Refused{Code: RefusedTryAgain}, nil
+ 	}
+-	if l.Told.Path == "" && l.Told.Problem != "" || l.Told.Path != "" && !l.Told.Path.Known() {
++	if l.Told.Path != "" && !l.Told.Path.Known() {
+ 		return Admission{}, &Refused{Code: RefusedGetNewToken}, nil
+ 	}
+ 	programs := knownOf(l.Programs)

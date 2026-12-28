@@ -36,6 +36,8 @@ var storedSessionColumns = []struct{ table, column, row string }{
 	{"pod_session_registrars", "session_name", `concat('registered=', ` + utcText("registered_at") + `)`},
 	{"result_grants", "session", `concat('id=', id, ' expires=', ` + utcText("expires_at") + `, ' created=', ` + utcText("created_at") + `)`},
 	{"approve_grants", "session", `concat('id=', id, ' credential=', credential_id, ' expires=', ` + utcText("expires_at") + `, ' created=', ` + utcText("created_at") + `)`},
+	{"session_paths", "session", `concat('path=', path, ' used=', ` + utcText("used_at") + `)`},
+	{"session_path_changes", "session", `concat('place=', place, ' transfer=', transfer, ' at=', ` + utcText("at") + `)`},
 }
 
 const (

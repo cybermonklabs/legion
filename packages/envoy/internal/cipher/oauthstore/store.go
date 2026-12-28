@@ -46,8 +46,10 @@ var sweepBatch = 1000
 var sweepMaxBatches = 10
 
 // selects its batch by primary key through 0016's, 0018's, 0021's, 0042's or 0070's *_expires
-// index, 0046's approve_grants_expires or 0052's result_grants_expires, on the predicate it sweeps
-// by, oldest first, so a table of mostly live rows is never read whole.
+// index, 0046's approve_grants_expires, 0052's result_grants_expires or 0073's
+// session_paths_legacy_used, on the predicate it sweeps by, oldest first, so a table of mostly live
+// rows is never read whole. The session paths repeat that predicate on the row that they delete: a
+// connection can renew its path while the sweep waits for the row.
 var sweepStatements = []struct{ what, sql string }{
 	{"device codes", `delete from oauth_device_codes where signature in (select signature from oauth_device_codes
 		where expires_at < now() - interval '1 hour' order by expires_at limit $1)`},
@@ -71,6 +73,9 @@ var sweepStatements = []struct{ what, sql string }{
 		where expires_at <= now() order by expires_at limit $1)`},
 	{"approve grants", `delete from approve_grants where id in (select id from approve_grants
 		where expires_at <= now() order by expires_at limit $1)`},
+	{"session paths", `delete from session_paths where session in (select session from session_paths
+		where path = 'legacy' and used_at <= now() - interval '31 days' order by used_at limit $1)
+		and path = 'legacy' and used_at <= now() - interval '31 days'`},
 }
 
 const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_tokens
@@ -535,6 +540,31 @@ func (s *Store) CreateAccessTokenSession(ctx context.Context, signature string, 
 		}
 		return s.insertAccessToken(ctx, signature, request, signer)
 	})
+}
+
+// SetAccessTokenClaims writes the claims of request's session in place of the ones that the stored
+// token of signature holds, and changes nothing else of its row.
+func (s *Store) SetAccessTokenClaims(ctx context.Context, signature string, request oauth2.Requester) error {
+	session, err := sessionOf(request)
+	if err != nil {
+		return err
+	}
+	claims, err := json.Marshal(session.Extra)
+	if err != nil {
+		return fmt.Errorf("encode the token's claims: %w", err)
+	}
+	table := "oauth_access_tokens"
+	if NarrowedRequest(request) {
+		table = "oauth_narrowed_access_tokens"
+	}
+	tag, err := s.db(ctx).Exec(ctx, `update `+table+` set request = jsonb_set(request, '{session,extra}', $2) where signature = $1`, signature, claims)
+	if err != nil {
+		return fmt.Errorf("store the token's claims: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("store the token's claims: no row holds the token")
+	}
+	return nil
 }
 
 func NarrowedRequest(request oauth2.Requester) bool {

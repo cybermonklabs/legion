@@ -1,0 +1,18 @@
+# nats-session-path-refusals-swapped: a session on another path is refused with change_open while another move is open.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestEachRefusalOfAChangeInTheOrderOfItsTable/other-path-over-change-open
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -181,10 +181,10 @@
+ 	switch {
+ 	case path == "":
+ 		return RefusedNoPath
++	case newest != nil && newest.Transfer != r.Transfer && !newest.FromPathEnded:
++		return RefusedChangeOpen
+ 	case path != Path(r.From):
+ 		return RefusedOtherPath
+-	case newest != nil && newest.Transfer != r.Transfer && !newest.FromPathEnded:
+-		return RefusedChangeOpen
+ 	case transfer.elsewhere:
+ 		return RefusedTransferUsed
+ 	case !row.actor && !slices.Contains(row.programs, Path(r.To)):

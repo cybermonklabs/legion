@@ -19,6 +19,10 @@ import (
 )
 
 func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
+	return p.introspectAs(ctx, token, reader, false)
+}
+
+func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, storedPath bool) (oauthwire.Introspection, error) {
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
 		return oauthwire.Introspection{}, err
@@ -26,6 +30,9 @@ func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identi
 	answer, err := p.introspect(ctx, token, reader)
 	if err != nil || !answer.Active {
 		return answer, err
+	}
+	if storedPath {
+		answer = p.withStoredPath(ctx, answer)
 	}
 	return withValidity(answer, p.validityNow()), nil
 }
@@ -183,6 +190,11 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 			answer.AccountIssuer, answer.AccountSubject = claims.AccountIssuer, claims.AccountSubject
 		}
 		answer.CredentialCreatedAt = claims.CredentialCreatedAt
+	}
+	answer.Path = oauthwire.SessionPath{Path: claims.Path, Problem: claims.PathProblem, Programs: claims.Programs}
+	answer.Records = oauthwire.TokenRecords{
+		Request: request.GetID(), Credential: claims.CredentialID, SignIn: claims.PersonSignInID,
+		Registration: claims.Registration, Binding: claims.BindingID,
 	}
 	person := answer.Person
 	if person == "" {

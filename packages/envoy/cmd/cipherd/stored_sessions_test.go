@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -61,6 +62,37 @@ func TestCountUnusableStoredSessionsCountsOnlyNamesTheRuleRefuses(t *testing.T) 
 	}
 	if n, err := countUnusable(t, db); err != nil || n != 2 {
 		t.Fatalf("readUnusableStoredSessions(the name in two columns) counts %d, %v; want 2", n, err)
+	}
+}
+
+func TestTheStoredSessionCensusReadsTheSessionPaths(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t).Pool
+	const invalid = "session\u202eb"
+	if _, err := db.Exec(t.Context(), `with path as (
+		insert into session_paths (session, path, link, set_at, used_at) values ($1, 'legacy', repeat('ab', 32), '2026-01-02T03:04:05Z', '2026-01-03T03:04:05Z')
+	)
+	insert into session_path_changes (session, place, transfer, from_path, to_path, link, at, from_path_ends, changed_by)
+		values ($1, 2, repeat('cd', 16), 'native', 'legacy', repeat('ab', 32), '2026-01-02T03:04:05Z', '2026-01-02T03:16:05Z', 'example-operator')`, invalid); err != nil {
+		t.Fatal(err)
+	}
+	_, refused, err := countUnusableStoredSessions(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]string{}
+	for _, r := range refused {
+		d, err := describeUnusableStoredSession(t.Context(), db, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows[d.table+"."+d.column] = strings.Join(d.rows, ", ")
+	}
+	if want := map[string]string{
+		"session_paths.session":        "path=legacy used=2026-01-03T03:04:05Z",
+		"session_path_changes.session": "place=2 transfer=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd at=2026-01-02T03:04:05Z",
+	}; !maps.Equal(rows, want) {
+		t.Fatalf("the census describes %v, want %v", rows, want)
 	}
 }
 

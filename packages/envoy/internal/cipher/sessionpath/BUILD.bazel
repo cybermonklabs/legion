@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sessionpath",
+    srcs = [
+        "change.go",
+        "sessionpath.go",
+        "store.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/sessionpath",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "sessionpath_test",
+    size = "small",
+    srcs = [
+        "change_test.go",
+        "concurrent_test.go",
+        "store_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":sessionpath"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cipher/oauthstore",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testpool",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

@@ -1,0 +1,16 @@
+# nats-session-path-second-first-connection-overwrites: of two first connections that were told different paths, the second one overwrites the first one's path.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTwoFirstConnectionsToldDifferentPathsStoreOne/new
+# must fail: TestTwoFirstConnectionsToldDifferentPathsStoreOne/lapsed
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -326,8 +326,7 @@
+ 	tag, err := s.Pool.Exec(ctx, `insert into `+s.table("session_paths")+` as p (session, path, link, set_at, used_at, holder, programs, actor)
+ 		values ($1, $2, $3, clock_timestamp(), clock_timestamp(), nullif($4, ''), $5, $6)
+ 		on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at, used_at = excluded.used_at,
+-			holder = excluded.holder, programs = excluded.programs, actor = excluded.actor
+-		where not `+counts, l.Session, path, link, l.Holder, programs, l.Actor)
++			holder = excluded.holder, programs = excluded.programs, actor = excluded.actor`, l.Session, path, link, l.Holder, programs, l.Actor)
+ 	if err != nil {
+ 		return false, fmt.Errorf("sessionpath: store a session's first path: %w", err)
+ 	}

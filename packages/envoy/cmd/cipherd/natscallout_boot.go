@@ -61,13 +61,13 @@ func holdRoutes(cfg config.Config, st *store.Store, schema string, services []co
 	return hold
 }
 
-func openHoldPool(st *store.Store, size int) (*pgxpool.Pool, error) {
+func openPool(st *store.Store, use string, size int) (*pgxpool.Pool, error) {
 	cfg := st.Pool.Config().Copy()
 	cfg.MaxConns = int32(size)
 	cfg.MinConns, cfg.MinIdleConns = 0, 0
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
-		return nil, fmt.Errorf("open the hold read's connection pool: %w", err)
+		return nil, fmt.Errorf("open the connection pool of %s: %w", use, err)
 	}
 	return pool, nil
 }

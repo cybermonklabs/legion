@@ -1,0 +1,639 @@
+package sessionpath
+
+import (
+	"encoding/hex"
+	"net/url"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/testpool"
+)
+
+const owner = "person:example-owner"
+
+var (
+	both    = []Path{Legacy, Native}
+	offered = Rules{Offer: Offered}
+)
+
+func fixture(t *testing.T) Store {
+	t.Helper()
+	dsn := storetest.URL(t)
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("the test database's URL does not parse")
+	}
+	pool, err := testpool.NewPool(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return Store{Pool: pool, Schema: parsed.Query().Get("search_path")}
+}
+
+func exec(t *testing.T, s Store, sql string, args ...any) {
+	t.Helper()
+	if _, err := s.Pool.Exec(t.Context(), sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func scan(t *testing.T, s Store, into any, sql string, args ...any) {
+	t.Helper()
+	if err := s.Pool.QueryRow(t.Context(), sql, args...).Scan(into); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func tell(t *testing.T, s Store, rules Rules, r TokenRequest) Told {
+	t.Helper()
+	told, err := s.Tell(t.Context(), rules, r)
+	if err != nil {
+		t.Fatalf("Tell(%+v): %v", r, err)
+	}
+	return told
+}
+
+func admit(t *testing.T, s Store, rules Rules, l Login) Admission {
+	t.Helper()
+	admitted, refused, err := s.Admit(t.Context(), rules, l)
+	if err != nil || refused != nil {
+		t.Fatalf("Admit(%+v) = refused %+v, %v; want it admitted", l, refused, err)
+	}
+	checkLink(t, admitted.Link)
+	return admitted
+}
+
+func refuseLogin(t *testing.T, s Store, rules Rules, l Login, want string) {
+	t.Helper()
+	admitted, refused, err := s.Admit(t.Context(), rules, l)
+	if err != nil || refused == nil || refused.Code != want {
+		t.Fatalf("Admit(%+v) = %+v, refused %+v, %v; want it refused with %s", l, admitted, refused, err, want)
+	}
+}
+
+func connect(t *testing.T, s Store, session string, path Path) Admission {
+	t.Helper()
+	return admit(t, s, offered, Login{Session: session, Holder: owner, Told: Told{Path: path}, Programs: both})
+}
+
+func away(t *testing.T, s Store, session, span string) {
+	t.Helper()
+	exec(t, s, `update session_paths set used_at = clock_timestamp() - $2::text::interval where session = $1`, session, span)
+}
+
+func stored(t *testing.T, s Store, session, want string) {
+	t.Helper()
+	got, err := s.Stored(t.Context(), offered, session)
+	if err != nil || got != want {
+		t.Fatalf("Stored(%q) = %q, %v; want %q", session, got, err, want)
+	}
+}
+
+func read(t *testing.T, s Store, session string) State {
+	t.Helper()
+	state, err := s.Read(t.Context(), session)
+	if err != nil {
+		t.Fatalf("Read(%q): %v", session, err)
+	}
+	return state
+}
+
+func checkLink(t *testing.T, link string) {
+	t.Helper()
+	raw, err := hex.DecodeString(link)
+	if err != nil || len(raw) != 32 || strings.ToLower(link) != link {
+		t.Fatalf("the path's id is %q; want 32 bytes in lower-case hex", link)
+	}
+}
+
+func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
+	s := fixture(t)
+	type program struct {
+		runs  []Path
+		actor bool
+	}
+	programs := map[string]program{
+		"released":        {},
+		"legacy-alone":    {runs: []Path{Legacy}},
+		"both":            {runs: both},
+		"an-unknown-word": {runs: []Path{"example-later", Native}},
+		"actor":           {actor: true},
+	}
+	settings := map[string]Rules{
+		"unset":                {},
+		"closed-new-native":    {NewSessions: Native},
+		"offered-new-unset":    {Offer: Offered},
+		"offered-new-legacy":   {Offer: Offered, NewSessions: Legacy},
+		"offered-new-native":   {Offer: Offered, NewSessions: Native},
+		"named-new-native":     {Offer: Offered, OfferedTo: []string{"example-named"}, NewSessions: Native},
+		"not-offered-explicit": {Offer: NotOffered, NewSessions: Legacy},
+	}
+	native := map[string]bool{
+		"offered-new-native/both":            true,
+		"offered-new-native/an-unknown-word": true,
+		"offered-new-unset/actor":            true,
+		"offered-new-legacy/actor":           true,
+		"offered-new-native/actor":           true,
+	}
+	for setting, rules := range settings {
+		t.Run(setting, func(t *testing.T) {
+			for name, p := range programs {
+				t.Run(name, func(t *testing.T) {
+					row := setting + "/" + name
+					want, wantTold := Legacy, Told{Path: Legacy}
+					if native[row] {
+						want, wantTold = Native, Told{Path: Native}
+					}
+					if name == "released" {
+						wantTold = Told{}
+					}
+					request := TokenRequest{Session: row, Holder: owner, Programs: p.runs, Actor: p.actor}
+					told := tell(t, s, rules, request)
+					if told != wantTold {
+						t.Fatalf("Tell = %+v, want %+v", told, wantTold)
+					}
+					stored(t, s, row, StoredNone)
+					login := Login{Session: row, Holder: owner, Told: told, Programs: p.runs, Actor: p.actor}
+					first := admit(t, s, rules, login)
+					if first.Path != want || first.TwoSubscribes {
+						t.Fatalf("the first connection = %+v, want all of %s", first, want)
+					}
+					later := Rules{Offer: Offered, NewSessions: Native}
+					if native[row] || p.actor {
+						later = Rules{}
+					}
+					login.Told = tell(t, s, later, request)
+					if second := admit(t, s, later, login); second != first {
+						t.Fatalf("after both settings changed the second connection = %+v, want %+v", second, first)
+					}
+					stored(t, s, row, string(want))
+				})
+			}
+		})
+	}
+}
+
+func TestATokenFromBeforeTheOfferStoresThePathThatItSays(t *testing.T) {
+	s := fixture(t)
+	request := TokenRequest{Session: "Example-Session", Holder: owner, Programs: both}
+	told := tell(t, s, Rules{}, request)
+	got := admit(t, s, Rules{Offer: Offered, NewSessions: Native}, Login{Session: request.Session, Holder: owner, Told: told, Programs: both})
+	if got.Path != Legacy {
+		t.Fatalf("the first connection = %+v, want legacy", got)
+	}
+	stored(t, s, "Example-Session", "legacy")
+	stored(t, s, "example-session", StoredNone)
+}
+
+func TestOnlyARequestThatNamesProgramsChangesThem(t *testing.T) {
+	s := fixture(t)
+	admit(t, s, offered, Login{Session: "example-session", Holder: owner})
+	if got := read(t, s, "example-session").Programs; !reflect.DeepEqual(got, []Path{Legacy}) {
+		t.Fatalf("a released program's connection stored the programs %v, want legacy alone", got)
+	}
+	tell(t, s, offered, TokenRequest{Session: "example-session", Holder: owner, Programs: []Path{Legacy, "example-later", Native}})
+	tell(t, s, offered, TokenRequest{Session: "example-session", Holder: owner})
+	if got := read(t, s, "example-session").Programs; !reflect.DeepEqual(got, both) {
+		t.Fatalf("after a second token without the fields the programs are %v, want %v", got, both)
+	}
+	move(t, s, offered, change("example-session", 1, Legacy, Native))
+}
+
+func TestAPathThatCannotBeToldRefusesUntilItCanBeRead(t *testing.T) {
+	for name, row := range map[string]struct{ spoil, mend string }{
+		"no-table":        {`alter table session_paths rename to session_paths_away`, `alter table session_paths_away rename to session_paths`},
+		"no-change-table": {`alter table session_path_changes rename to session_path_changes_away`, `alter table session_path_changes_away rename to session_path_changes`},
+		"unknown-word": {`insert into session_paths (session, path, link, set_at, used_at)
+			select session, 'example-later', repeat('ab', 32), now(), now() from unnest(array['example-program', 'example-released']) session`,
+			`update session_paths set path = case session when 'example-program' then 'native' else 'legacy' end`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fixture(t)
+			rules := Rules{Offer: Offered, NewSessions: Native}
+			request := TokenRequest{Session: "example-program", Holder: owner, Programs: both}
+			exec(t, s, row.spoil)
+			if told, err := s.Tell(t.Context(), rules, request); err == nil || told != (Told{Problem: TryAgain}) {
+				t.Fatalf("Tell = %+v, %v; want try_again and an error", told, err)
+			}
+			for _, l := range []Login{
+				{Session: "example-program", Holder: owner, Told: Told{Path: Legacy}, Programs: both},
+				{Session: "example-program", Holder: owner, Told: Told{Path: Native}, Programs: both},
+				{Session: "example-released", Holder: owner},
+			} {
+				if admitted, refused, err := s.Admit(t.Context(), rules, l); err == nil || refused == nil || refused.Code != RefusedTryAgain {
+					t.Fatalf("Admit(%+v) = %+v, refused %+v, %v; want try_again and an error", l, admitted, refused, err)
+				}
+			}
+			if got, err := s.Stored(t.Context(), rules, "example-program"); err == nil || got != StoredUnknown {
+				t.Fatalf("Stored = %q, %v; want %q and an error", got, err, StoredUnknown)
+			}
+			if state, err := s.Read(t.Context(), "example-program"); err == nil {
+				t.Fatalf("Read = %+v, want an error", state)
+			}
+			if changed, refused, err := s.Change(t.Context(), offered, change("example-program", 1, Legacy, Native)); err == nil {
+				t.Fatalf("Change = %+v, refused %+v; want an error", changed, refused)
+			}
+			exec(t, s, row.mend)
+			told := tell(t, s, rules, request)
+			if told != (Told{Path: Native}) {
+				t.Fatalf("once the path can be read Tell = %+v, want native", told)
+			}
+			admit(t, s, rules, Login{Session: "example-program", Holder: owner, Told: told, Programs: both})
+			if got := admit(t, s, rules, Login{Session: "example-released", Holder: owner}); got.Path != Legacy {
+				t.Fatalf("a released client's token = %+v, want legacy", got)
+			}
+		})
+	}
+}
+
+func TestATokenThatSaysTryAgainIsNeverAdmitted(t *testing.T) {
+	s := fixture(t)
+	login := Login{Session: "example-session", Holder: owner, Told: Told{Problem: TryAgain}, Programs: both}
+	refuseLogin(t, s, offered, login, RefusedGetNewToken)
+	stored(t, s, "example-session", StoredNone)
+	connect(t, s, "example-session", Legacy)
+	refuseLogin(t, s, offered, login, RefusedGetNewToken)
+	refuseLogin(t, s, offered, Login{Session: "example-session", Holder: owner, Told: Told{Path: "example-later"}, Programs: both}, RefusedGetNewToken)
+}
+
+func TestAProgramThatCannotRunNativeGetsTheTwoSubscribesThere(t *testing.T) {
+	s := fixture(t)
+	native := connect(t, s, "example-session", Native)
+	request := TokenRequest{Session: "example-session", Holder: owner, Programs: []Path{Legacy}}
+	told := tell(t, s, offered, request)
+	if told != (Told{Path: Native, Problem: ProgramTooOld}) {
+		t.Fatalf("Tell = %+v, want native and program_too_old", told)
+	}
+	for name, l := range map[string]Login{
+		"told":     {Session: "example-session", Holder: owner, Told: told, Programs: []Path{Legacy}},
+		"released": {Session: "example-session", Holder: owner},
+	} {
+		if got := admit(t, s, offered, l); got != (Admission{Path: Native, Link: native.Link, TwoSubscribes: true}) {
+			t.Fatalf("%s: Admit = %+v, want the two subscribes on native", name, got)
+		}
+	}
+	stored(t, s, "example-session", "native")
+	if got := connect(t, s, "example-session", Native); got != native {
+		t.Fatalf("a program that can run native = %+v, want %+v", got, native)
+	}
+	refuseLogin(t, s, offered, Login{Session: "example-new", Holder: owner, Told: told, Programs: []Path{Legacy}}, RefusedGetNewToken)
+	stored(t, s, "example-new", StoredNone)
+}
+
+func TestALoginIsAdmittedOnlyOnThePathThatItWasTold(t *testing.T) {
+	s := fixture(t)
+	connect(t, s, "example-session", Legacy)
+	refuseLogin(t, s, offered, Login{Session: "example-session", Holder: owner, Told: Told{Path: Native}, Programs: both}, RefusedGetNewToken)
+	move(t, s, offered, change("example-session", 1, Legacy, Native))
+	refuseLogin(t, s, offered, Login{Session: "example-session", Holder: owner, Told: Told{Path: Legacy}, Programs: both}, RefusedGetNewToken)
+	if told := tell(t, s, offered, TokenRequest{Session: "example-session", Holder: owner, Programs: both}); told != (Told{Path: Native}) {
+		t.Fatalf("the next token says %+v, want native", told)
+	}
+	connect(t, s, "example-session", Native)
+}
+
+func TestAnActorIsRefusedOnLegacyWhereNativeIsOffered(t *testing.T) {
+	s := fixture(t)
+	request := TokenRequest{Session: "example-actor", Holder: "service:example-actor", Actor: true}
+	login := func(told Told) Login {
+		return Login{Session: request.Session, Holder: request.Holder, Told: told, Actor: true}
+	}
+	before := tell(t, s, Rules{}, request)
+	if before != (Told{Path: Legacy}) {
+		t.Fatalf("before the offer Tell = %+v, want legacy", before)
+	}
+	admit(t, s, Rules{}, login(before))
+	admit(t, s, Rules{}, login(Told{}))
+	told := tell(t, s, offered, request)
+	if told != (Told{Path: Native, Problem: NotMoved}) {
+		t.Fatalf("after the offer Tell = %+v, want native and not_moved", told)
+	}
+	refuseLogin(t, s, offered, login(told), RefusedNotMoved)
+	refuseLogin(t, s, offered, login(before), RefusedGetNewToken)
+	refuseLogin(t, s, offered, login(Told{}), RefusedGetNewToken)
+	move(t, s, offered, change("example-actor", 1, Legacy, Native))
+	if got := admit(t, s, offered, login(told)); got.Path != Native || got.TwoSubscribes {
+		t.Fatalf("the same token after the move = %+v, want all of native", got)
+	}
+	for name, rules := range map[string]Rules{"offered": offered, "no longer offered": {}} {
+		if got := tell(t, s, rules, request); got != (Told{Path: Native}) {
+			t.Fatalf("%s: Tell = %+v, want native", name, got)
+		}
+		admit(t, s, rules, login(Told{Path: Native}))
+		refuseLogin(t, s, rules, login(Told{}), RefusedGetNewToken)
+	}
+}
+
+func TestANewActorsTokenFromBeforeTheOfferStoresNoPath(t *testing.T) {
+	s := fixture(t)
+	for _, told := range []Told{{Path: Legacy}, {}} {
+		refuseLogin(t, s, offered, Login{Session: "example-actor", Told: told, Actor: true}, RefusedGetNewToken)
+	}
+	stored(t, s, "example-actor", StoredNone)
+}
+
+func TestAnActorIsMovedWhateverItsProgramSaid(t *testing.T) {
+	s := fixture(t)
+	for i, row := range []struct {
+		name string
+		says []Path
+	}{{"nothing", nil}, {"legacy-alone", []Path{Legacy}}} {
+		t.Run(row.name, func(t *testing.T) {
+			move(t, s, Rules{}, ChangeRequest{Session: row.name, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true})
+			refuseChange(t, s, offered, change(row.name, i+1, Legacy, Native), RefusedProgramTooOld)
+			tell(t, s, offered, TokenRequest{Session: row.name, Holder: "service:example-actor", Programs: row.says, Actor: true})
+			refuseChange(t, s, Rules{}, change(row.name, i+1, Legacy, Native), RefusedNotOffered)
+			move(t, s, offered, change(row.name, i+1, Legacy, Native))
+			if got := read(t, s, row.name).Programs; !reflect.DeepEqual(got, row.says) {
+				t.Fatalf("the stored programs are %v, want what the program said, %v", got, row.says)
+			}
+		})
+	}
+	t.Run("a-login", func(t *testing.T) {
+		admit(t, s, Rules{}, Login{Session: "example-login", Told: Told{Path: Legacy}, Programs: []Path{Legacy}, Actor: true})
+		tell(t, s, offered, TokenRequest{Session: "example-login", Programs: []Path{Legacy}})
+		move(t, s, offered, change("example-login", 9, Legacy, Native))
+	})
+}
+
+func TestALegacyPathLapsesAfter31DaysAndANativeOneNever(t *testing.T) {
+	opened := Rules{Offer: Offered, NewSessions: Native}
+	t.Run("legacy-away-32-days", func(t *testing.T) {
+		s := fixture(t)
+		first := connect(t, s, "example-session", Legacy)
+		away(t, s, "example-session", "30 days")
+		stored(t, s, "example-session", "legacy")
+		away(t, s, "example-session", "32 days")
+		stored(t, s, "example-session", StoredNone)
+		if told := tell(t, s, opened, TokenRequest{Session: "example-session", Holder: owner, Programs: both}); told != (Told{Path: Native}) {
+			t.Fatalf("Tell = %+v, want the path of a new session, native", told)
+		}
+		if got := connect(t, s, "example-session", Native); got.Link == first.Link {
+			t.Fatal("the new path kept the id of the lapsed one")
+		}
+		stored(t, s, "example-session", "native")
+	})
+	t.Run("legacy-connected-daily", func(t *testing.T) {
+		s := fixture(t)
+		first := connect(t, s, "example-session", Legacy)
+		for day := range 40 {
+			exec(t, s, `update session_paths set used_at = used_at - interval '25 hours'`)
+			if got := connect(t, s, "example-session", Legacy); got != first {
+				t.Fatalf("day %d: %+v, want the same path, %+v", day, got, first)
+			}
+		}
+		stored(t, s, "example-session", "legacy")
+		var before, after time.Time
+		away(t, s, "example-session", "23 hours")
+		scan(t, s, &before, `select used_at from session_paths`)
+		connect(t, s, "example-session", Legacy)
+		scan(t, s, &after, `select used_at from session_paths`)
+		if !after.Equal(before) {
+			t.Fatalf("a connection within a day renewed the time of use from %s to %s", before, after)
+		}
+	})
+	t.Run("native-away-40-days", func(t *testing.T) {
+		s := fixture(t)
+		first := connect(t, s, "example-session", Native)
+		away(t, s, "example-session", "40 days")
+		stored(t, s, "example-session", "native")
+		if got := connect(t, s, "example-session", Native); got != first {
+			t.Fatalf("Admit = %+v, want %+v", got, first)
+		}
+	})
+	t.Run("deleted-after-a-change-to-native", func(t *testing.T) {
+		s := fixture(t)
+		connect(t, s, "example-session", Legacy)
+		moved := move(t, s, offered, change("example-session", 1, Legacy, Native))
+		exec(t, s, `delete from session_paths`)
+		stored(t, s, "example-session", "native")
+		if told := tell(t, s, Rules{}, TokenRequest{Session: "example-session", Holder: owner, Programs: both}); told != (Told{Path: Native}) {
+			t.Fatalf("Tell = %+v, want native", told)
+		}
+		refuseLogin(t, s, offered, Login{Session: "example-session", Holder: owner, Told: Told{Path: Legacy}, Programs: both}, RefusedGetNewToken)
+		if got := connect(t, s, "example-session", Native); got.Link != moved.Change.Link {
+			t.Fatalf("the path's id is %s, want the change's, %s", got.Link, moved.Change.Link)
+		}
+	})
+	t.Run("moved-back-and-lapsed", func(t *testing.T) {
+		s := fixture(t)
+		connect(t, s, "example-session", Legacy)
+		move(t, s, offered, change("example-session", 1, Legacy, Native))
+		move(t, s, offered, change("example-session", 1, Native, Legacy))
+		stored(t, s, "example-session", "legacy")
+		away(t, s, "example-session", "32 days")
+		stored(t, s, "example-session", StoredNone)
+		if told := tell(t, s, opened, TokenRequest{Session: "example-session", Holder: owner, Programs: both}); told != (Told{Path: Native}) {
+			t.Fatalf("Tell = %+v, want the path of a new session, native", told)
+		}
+	})
+}
+
+func TestTheSweepLeavesEveryPathThatCounts(t *testing.T) {
+	s := fixture(t)
+	for session, path := range map[string]Path{"example-lapsed": Legacy, "example-live": Legacy, "example-native": Native} {
+		connect(t, s, session, path)
+	}
+	away(t, s, "example-lapsed", "32 days")
+	away(t, s, "example-live", "30 days")
+	away(t, s, "example-native", "40 days")
+	if err := oauthstore.New(s.Pool).Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	scan(t, s, &left, `select array_agg(session order by session) from session_paths`)
+	if want := []string{"example-live", "example-native"}; !reflect.DeepEqual(left, want) {
+		t.Fatalf("the sweep left %v, want %v", left, want)
+	}
+}
+
+func TestTheOperatorsStepStoresLegacyOnlyWhereNoPathCounts(t *testing.T) {
+	s := fixture(t)
+	connect(t, s, "example-legacy", Legacy)
+	connect(t, s, "example-native", Native)
+	connect(t, s, "example-lapsed", Legacy)
+	away(t, s, "example-lapsed", "32 days")
+	connect(t, s, "example-moved", Legacy)
+	move(t, s, offered, change("example-moved", 1, Legacy, Native))
+	exec(t, s, `delete from session_paths where session = 'example-moved'`)
+	connect(t, s, "example-moved-back", Legacy)
+	move(t, s, offered, change("example-moved-back", 2, Legacy, Native))
+	move(t, s, offered, change("example-moved-back", 2, Native, Legacy))
+	exec(t, s, `delete from session_paths where session = 'example-moved-back'`)
+	for session, want := range map[string]Path{
+		"example-unknown": Legacy, "example-legacy": Legacy, "example-native": Native,
+		"example-lapsed": Legacy, "example-moved": Native, "example-moved-back": Legacy,
+	} {
+		t.Run(session, func(t *testing.T) {
+			changes := read(t, s, session).Changes
+			var link string
+			for turn := range 2 {
+				got := move(t, s, Rules{}, ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true})
+				if !reflect.DeepEqual(got, Changed{Path: string(want)}) {
+					t.Fatalf("step %d = %+v, want %s and no change", turn+1, got, want)
+				}
+				stored(t, s, session, string(want))
+				if session == "example-moved" {
+					continue
+				}
+				last := link
+				scan(t, s, &link, `select link from session_paths where session = $1`, session)
+				checkLink(t, link)
+				if turn == 1 && link != last {
+					t.Fatal("the second step stored the path again")
+				}
+			}
+			if got := read(t, s, session).Changes; !reflect.DeepEqual(got, changes) {
+				t.Fatalf("the step changed the record from %+v to %+v", changes, got)
+			}
+		})
+	}
+}
+
+func TestASuccessorStartsWhereTheSessionThatItReplacesIs(t *testing.T) {
+	s := fixture(t)
+	const other = "person:example-other"
+	connect(t, s, "example-native", Native)
+	connect(t, s, "example-legacy", Legacy)
+	admit(t, s, offered, Login{Session: "example-others", Holder: other, Told: Told{Path: Native}, Programs: both})
+	admit(t, s, offered, Login{Session: "example-others-legacy", Holder: other, Told: Told{Path: Legacy}, Programs: both})
+	move(t, s, Rules{}, ChangeRequest{Session: "example-stepped", From: FromNone, To: string(Legacy), By: "example-operator", Operator: true})
+	tell(t, s, offered, TokenRequest{Session: "example-stepped", Holder: owner, Programs: both})
+	move(t, s, offered, change("example-stepped", 1, Legacy, Native))
+	exec(t, s, `insert into oauth_session_bindings (session, principal, expires_at) values ('example-native', 'account:example-shared-machine', now() + interval '1 day')`)
+	names := func(before int) []string {
+		var out []string
+		for i := range before {
+			out = append(out, "example-never-connected-"+string(rune('a'+i)))
+		}
+		return append(out, "example-native")
+	}
+	for _, row := range []struct {
+		name     string
+		replaces []string
+		holder   string
+		programs []Path
+		rules    Rules
+		want     Path
+	}{
+		{"same-person", names(0), owner, both, offered, Native},
+		{"same-person-by-another-sign-in", names(0), HolderOf("example-owner", "example-service"), both, offered, Native},
+		{"behind-one-that-never-connected", names(1), owner, both, offered, Native},
+		{"behind-another-persons", []string{"example-others", "example-native"}, owner, both, offered, Native},
+		{"behind-another-persons-on-legacy", []string{"example-others-legacy", "example-native"}, owner, both, offered, Native},
+		{"behind-a-newer-one-on-legacy", []string{"example-legacy", "example-native"}, owner, both, offered, Legacy},
+		{"the-sixteenth-name", names(15), owner, both, offered, Native},
+		{"the-seventeenth-name", names(16), owner, both, offered, Legacy},
+		{"after-the-operators-step", []string{"example-stepped"}, owner, both, offered, Native},
+		{"no-longer-offered", names(0), owner, both, Rules{}, Native},
+		{"a-program-that-cannot-run-it", names(0), owner, []Path{Legacy}, offered, Legacy},
+		{"another-person", names(0), other, both, offered, Legacy},
+		{"an-unknown-session", []string{"example-unknown"}, other, both, offered, Legacy},
+		{"a-request-without-a-person", names(0), "", both, offered, Legacy},
+		{"legacy-and-the-setting-at-native", []string{"example-legacy"}, owner, both, Rules{Offer: Offered, NewSessions: Native}, Native},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			request := TokenRequest{Session: "successor-" + row.name, Holder: row.holder, Programs: row.programs, Replaces: row.replaces}
+			for range 2 {
+				if told := tell(t, s, row.rules, request); told != (Told{Path: row.want}) {
+					t.Fatalf("Tell = %+v, want %s", told, row.want)
+				}
+			}
+			stored(t, s, request.Session, StoredNone)
+			got := admit(t, s, row.rules, Login{Session: request.Session, Holder: row.holder, Told: Told{Path: row.want}, Programs: row.programs})
+			if got.Path != row.want || got.TwoSubscribes {
+				t.Fatalf("Admit = %+v, want all of %s", got, row.want)
+			}
+		})
+	}
+}
+
+func TestASuccessorReadsNoPathOfAnotherPersonsSession(t *testing.T) {
+	s := fixture(t)
+	connect(t, s, "example-session", Native)
+	exec(t, s, `update session_paths set path = 'example-later'`)
+	request := TokenRequest{Session: "example-successor", Holder: "person:example-other", Programs: both, Replaces: []string{"example-session"}}
+	if told := tell(t, s, offered, request); told != (Told{Path: Legacy}) {
+		t.Fatalf("Tell = %+v, want the answer for an unknown name, legacy", told)
+	}
+	request.Holder = owner
+	if told, err := s.Tell(t.Context(), offered, request); err == nil || told != (Told{Problem: TryAgain}) {
+		t.Fatalf("for its own person Tell = %+v, %v; want try_again and an error", told, err)
+	}
+}
+
+func TestAnOfferHoldsForTheSessionsThatItNames(t *testing.T) {
+	s := fixture(t)
+	rules := Rules{Offer: Offered, OfferedTo: []string{"example-first", "Example-Named"}}
+	connect(t, s, "Example-Named", Legacy)
+	connect(t, s, "example-named", Legacy)
+	move(t, s, rules, change("Example-Named", 1, Legacy, Native))
+	refuseChange(t, s, rules, change("example-named", 2, Legacy, Native), RefusedNotOffered)
+	for range 2 {
+		told := tell(t, s, rules, TokenRequest{Session: "example-actor", Holder: "service:example-actor", Actor: true})
+		if told != (Told{Path: Legacy}) {
+			t.Fatalf("an actor that the offer does not name is told %+v, want legacy", told)
+		}
+		admit(t, s, rules, Login{Session: "example-actor", Holder: "service:example-actor", Told: told, Actor: true})
+	}
+	told := tell(t, s, rules, TokenRequest{Session: "example-successor", Holder: owner, Programs: both, Replaces: []string{"Example-Named"}})
+	if told != (Told{Path: Native}) {
+		t.Fatalf("a successor of the named session is told %+v, want native", told)
+	}
+}
+
+func TestARestoreAdmitsNobodyAndStillLearnsOfEachSession(t *testing.T) {
+	s := fixture(t)
+	restoring := Rules{Offer: Restoring, OfferedTo: []string{"example-session"}, NewSessions: Native}
+	step := func(session string) {
+		move(t, s, restoring, ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true})
+	}
+	step("example-session")
+	step("example-actor")
+	step("example-released")
+	for _, row := range []struct {
+		request TokenRequest
+		want    Told
+	}{
+		{TokenRequest{Session: "example-session", Holder: owner, Programs: both}, Told{Problem: TryAgain}},
+		{TokenRequest{Session: "example-new", Holder: owner, Programs: both}, Told{Problem: TryAgain}},
+		{TokenRequest{Session: "example-actor", Holder: owner, Actor: true}, Told{Problem: TryAgain}},
+		{TokenRequest{Session: "example-released", Holder: owner}, Told{}},
+	} {
+		if told := tell(t, s, restoring, row.request); told != row.want {
+			t.Fatalf("Tell(%+v) = %+v, want %+v", row.request, told, row.want)
+		}
+		for _, told := range []Told{{}, {Path: Legacy}, {Path: Native}, {Problem: TryAgain}} {
+			refuseLogin(t, s, restoring, Login{Session: row.request.Session, Holder: owner, Told: told, Programs: row.request.Programs, Actor: row.request.Actor}, RefusedTryAgain)
+		}
+		if got, err := s.Stored(t.Context(), restoring, row.request.Session); err != nil || got != StoredUnknown {
+			t.Fatalf("Stored(%s) = %q, %v; want %q", row.request.Session, got, err, StoredUnknown)
+		}
+	}
+	stored(t, s, "example-new", StoredNone)
+	if got := read(t, s, "example-session"); got.Path != "legacy" || !reflect.DeepEqual(got.Programs, both) {
+		t.Fatalf("Read = %+v, want legacy and what the program said", got)
+	}
+	var known int
+	scan(t, s, &known, `select count(*) from session_paths where holder = $1`, owner)
+	if known != 3 {
+		t.Fatalf("%d sessions have their person, want 3", known)
+	}
+}
+
+func TestTheDatabaseHasOneKeyForTheLabels(t *testing.T) {
+	s := fixture(t)
+	var sizes []int
+	scan(t, s, &sizes, `select array_agg(octet_length(key)) from connection_label_key`)
+	if !reflect.DeepEqual(sizes, []int{32}) {
+		t.Fatalf("the keys have the sizes %v, want one of 32 bytes", sizes)
+	}
+	if _, err := s.Pool.Exec(t.Context(), `insert into connection_label_key (id, key) values (true, sha256('example'))`); err == nil {
+		t.Fatal("the database took a second key")
+	}
+}

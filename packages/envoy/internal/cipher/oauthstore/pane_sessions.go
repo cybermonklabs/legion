@@ -137,25 +137,25 @@ func (s *Store) writePaneSession(ctx context.Context, machine, session, jkt stri
 }
 
 // PaneSessionRegistered answers the thumbprint of the key the machine machine's live, unreleased
-// registration of session is bound to, or "" when there is none. The exchange admits a trade of
-// that machine naming session only when this is the key the trade's DPoP proof presented
-// (oauth.Provider's pane admission). A name exchange.ValidSession refuses is one the registration
-// route never wrote a row of, so it is answered "" without a query, which also keeps a NUL byte,
-// which Postgres refuses in text, out of it.
-func (s *Store) PaneSessionRegistered(ctx context.Context, machine, session string) (string, error) {
+// registration of session is bound to, or "" when there is none, and the generation of the write
+// that last set the registration. The exchange admits a trade of that machine naming session only
+// when this is the key the trade's DPoP proof presented (oauth.Provider's pane admission). A name
+// exchange.ValidSession refuses is one the registration route never wrote a row of, so it is
+// answered "" without a query, which also keeps a NUL byte, which Postgres refuses in text, out of
+// it.
+func (s *Store) PaneSessionRegistered(ctx context.Context, machine, session string) (jkt string, generation int64, err error) {
 	if !exchange.ValidSession(session) {
-		return "", nil
+		return "", 0, nil
 	}
-	var bound string
-	err := s.db(ctx).QueryRow(ctx, `select jkt from oauth_pane_sessions
-		where machine = $1 and session = $2 and expires_at > now() and released_at is null`, machine, session).Scan(&bound)
+	err = s.db(ctx).QueryRow(ctx, `select jkt, generation from oauth_pane_sessions
+		where machine = $1 and session = $2 and expires_at > now() and released_at is null`, machine, session).Scan(&jkt, &generation)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return "", nil
+		return "", 0, nil
 	case err != nil:
-		return "", fmt.Errorf("read the pane's session registration: %w", err)
+		return "", 0, fmt.Errorf("read the pane's session registration: %w", err)
 	}
-	return bound, nil
+	return jkt, generation, nil
 }
 
 // ReleasePaneSession marks released the machine machine's live registration of session when its

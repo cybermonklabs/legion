@@ -423,7 +423,11 @@ keeper drops it (`BrokerNatsCredential.refused`, here and in the token client) a
 another. Refusals are counted per token (`tokenGeneration`), and a drop is made once per session
 until the connection is back (`tokenSession`), so a session switched to has its revoked token
 dropped in its turn, and an auth service that is away costs each session one trade for the
-outage. `followNatsCredential(connection, credential,
+outage. The hub refuses a token whose answer named the problem `try_again` for as long as it lives,
+since the auth service could not tell the session's mail path. Refusals of such a token drop
+nothing: the token client trades again 30 s after it (`PATH_ASK_EVERY_MS`), the keeper reconnects
+only with a token without that problem, and a first dial takes the token again before each redial.
+`followNatsCredential(connection, credential,
 boundMs?)` is a session switch's: it takes the token of the session the name reads now and, where
 that is not the token the connection presented, reconnects and returns only once the connection
 is back admitted with it, so a caller subscribes the new session's subjects after it, never
@@ -1894,6 +1898,7 @@ such error quotes the value.
 When `AGENT_SECRETS_MACHINE_IDENTITY=token-file`, the session runtime, not the client, obtains the tokens.
 Set `AGENT_SECRETS_SESSION` to the session name, `AGENT_SECRETS_KEY_DIR` to the directory holding its `key.pem`, and `CIPHER_TOKEN_FILE` to the default token file.
 Each file contains one JSON object with `access_token`, `token_type` set to `DPoP`, `expires_at` as an RFC 3339 timestamp, and `session` matching `AGENT_SECRETS_SESSION`.
+It also holds `envoy_path` and `envoy_path_problem` where the broker's answer named them, so the session's mail path goes with the token.
 The runtime replaces each file by rename.
 The default file must not be named `read.json` or `read-as-of-<cut>.json`; those basenames are reserved for restricted credentials.
 

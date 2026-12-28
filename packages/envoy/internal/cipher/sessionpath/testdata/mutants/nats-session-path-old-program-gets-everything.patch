@@ -1,0 +1,14 @@
+# nats-session-path-old-program-gets-everything: a program that cannot run native gets the rights of a program that can.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAProgramThatCannotRunNativeGetsTheTwoSubscribesThere
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -298,7 +298,7 @@
+ 			return Admission{}, &Refused{Code: RefusedTryAgain}, err
+ 		}
+ 		if kept {
+-			return Admission{Path: path, Link: link, TwoSubscribes: path == Native && !able}, nil, nil
++			return Admission{Path: path, Link: link, TwoSubscribes: false}, nil, nil
+ 		}
+ 	}
+ }

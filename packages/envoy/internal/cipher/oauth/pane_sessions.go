@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"authelia.com/provider/oauth2"
@@ -189,34 +190,35 @@ func (p *Provider) ReleasePaneSession(ctx context.Context, machine, session stri
 // A trade proved with a key other than the registration's also logs a WARN line naming M, S and
 // both thumbprints, since that refusal is the one the key exists to make. The one other refusal is
 // of a request for projects the entry does not give, refused as the entry's own trade refuses it.
-// A store failure is a server error.
-func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, presented string, projects []string) (exchange.Claims, error) {
+// A store failure is a server error. Beside the claims it answers the registration that admitted the
+// trade, as oauthwire.Claims.Registration spells it.
+func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, presented string, projects []string) (exchange.Claims, string, error) {
 	form := request.GetRequestForm()
 	machine, session := form.Get("subject_token"), form.Get(oauthwire.FormSession)
 	refused := oauth2.ErrInvalidGrant.WithHint("No live pane session registration admits this trade's session for this machine and the key this trade proved: a pane trades only under the session its box's daemon registered for its key.")
 	if presented == "" || machine == "" || !exchange.ValidSession(session) || exchange.DaemonNamed(session) || p.isActorPilot(machine) {
-		return exchange.Claims{}, refused
+		return exchange.Claims{}, "", refused
 	}
-	bound, err := p.store.PaneSessionRegistered(ctx, machine, session)
+	bound, generation, err := p.store.PaneSessionRegistered(ctx, machine, session)
 	switch {
 	case err != nil:
-		return exchange.Claims{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		return exchange.Claims{}, "", oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	case bound == "":
-		return exchange.Claims{}, refused
+		return exchange.Claims{}, "", refused
 	case bound != presented:
 		slog.Warn("broker: the token exchange refused a pane's trade proved with a key other than the one its registration is bound to",
 			"machine", machine, "session", session, "bound_thumbprint", bound, "presented_thumbprint", presented)
-		return exchange.Claims{}, refused
+		return exchange.Claims{}, "", refused
 	}
 	listing, listed := p.exchange.Registry.Policy().Listed(machine)
 	if !paneEntry(listing, listed) || listing.Session == session {
-		return exchange.Claims{}, refused
+		return exchange.Claims{}, "", refused
 	}
 	claims := exchange.Claims{Session: session, Principal: machine}
 	if err := claims.Grant(machine, machine, listing.Person, listing.Project, listing.Job, projects); err != nil {
-		return exchange.Claims{}, oauth2.ErrInvalidRequest.WithHintf("The pane's trade was refused: %s.", err).WithWrap(err).WithDebugError(err)
+		return exchange.Claims{}, "", oauth2.ErrInvalidRequest.WithHintf("The pane's trade was refused: %s.", err).WithWrap(err).WithDebugError(err)
 	}
-	return claims, nil
+	return claims, machine + "/" + strconv.FormatInt(generation, 10), nil
 }
 
 // paneEntry reports whether listing, the exchange entry of a pane registrar's machine, is one whose

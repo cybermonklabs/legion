@@ -1,0 +1,19 @@
+# nats-session-path-setting-read-at-each-connection: each connection of a session gets the path that the settings give a new one, not the stored path.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestANewSessionKeepsThePathThatItsFirstTokenTold/offered-new-native/both
+# must fail: TestANewSessionKeepsThePathThatItsFirstTokenTold/unset/both
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -278,6 +278,12 @@
+ 				return Admission{}, &Refused{Code: RefusedTryAgain}, err
+ 			}
+ 			path, link = withoutARow(newest)
++		}
++		if found {
++			path = Legacy
++			if able && rules.Offers(l.Session) && rules.NewSessions == Native {
++				path = Native
++			}
+ 		}
+ 		if code := refusedLogin(l, path, able, rules.Offers(l.Session)); code != "" {
+ 			return Admission{}, &Refused{Code: code}, nil

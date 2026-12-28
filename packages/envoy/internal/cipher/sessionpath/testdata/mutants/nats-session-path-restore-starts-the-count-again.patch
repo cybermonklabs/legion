@@ -1,0 +1,15 @@
+# nats-session-path-restore-starts-the-count-again: a restored change gets the place 1 and not the one that the request names.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAfterARestoreEachRequestSetsThePathThatItNames/a-move-that-only-its-list-names
+# must fail: TestAfterARestoreEachRequestSetsThePathThatItNames/there-and-back
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -120,7 +120,7 @@
+ 	case newest != nil && r.Place <= newest.Place:
+ 		return stands, nil, false, nil
+ 	}
+-	next.Place, next.From, next.FromPathEnds = r.Place, Legacy, now
++	next.Place, next.From, next.FromPathEnds = 1, Legacy, now
+ 	if to == Legacy {
+ 		next.From = Native
+ 	}

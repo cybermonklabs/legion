@@ -279,7 +279,10 @@ function errorCode(error: unknown): string | undefined {
 interface BrokerDialRefusals {
   readonly refused: (
     code: string | undefined
-  ) => { readonly waitMs: number; readonly dropped: boolean } | undefined;
+  ) =>
+    | { readonly waitMs: number; readonly dropped: boolean; readonly asksAgain: boolean }
+    | undefined;
+  readonly askAgain: (boundMs: number) => Promise<void>;
   readonly admitted: (dialedAt: number) => void;
 }
 
@@ -294,11 +297,20 @@ function brokerDialRefusals(
     refused: (code) => {
       if (code === undefined || AUTHORIZATION_REFUSALS[code] !== true) return undefined;
       refusals += 1;
-      const dropped = !broker.file && broker.refused(code)?.dropped === true;
+      const refusal = broker.file ? undefined : broker.refused(code);
+      const dropped = refusal?.dropped === true;
       if (dropped && !broker.file) {
         void broker.renew(AbortSignal.timeout(TRADE_DEADLINE_MS)).catch(() => {});
       }
-      return { waitMs: brokerRedialWaitMs(refusals, random), dropped };
+      return {
+        waitMs: brokerRedialWaitMs(refusals, random),
+        dropped,
+        asksAgain: refusal?.asksAgain === true,
+      };
+    },
+    askAgain: async (boundMs) => {
+      if (broker.file) return;
+      await broker.renew(AbortSignal.timeout(Math.min(TRADE_DEADLINE_MS, boundMs))).catch(() => {});
     },
     admitted: (dialedAt) => broker.admitted(dialedAt),
   };
@@ -360,6 +372,9 @@ export async function connectNats(
       }
       hooks.onRetry?.(error, waitMs, attempt);
       await wait(waitMs);
+      if (refusal?.asksAgain === true) {
+        await brokerRefusals?.askAgain(Math.max(0, plan.budgetMs - elapsed()));
+      }
       if (plan.budgetMs - elapsed() < NATS_MIN_REDIAL_BOUND_MS) throw error;
       if (refusal === undefined) delayMs = Math.min(delayMs * 2, plan.maxDelayMs);
     }

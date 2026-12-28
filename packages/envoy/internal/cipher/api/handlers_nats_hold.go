@@ -58,45 +58,63 @@ type NATSHold struct {
 	RowFloor *signedrecord.Floor
 }
 
-// longestOperatorToken is the longest life the operator's token may have from its issue, the bound
-// the auth service holds every service's platform token to (natscallout's longestServiceToken): a
-// token login's, beside the proof clock skew. The operator's commands mint ten minutes.
+// longestOperatorToken is the longest life the operator's or the move tool's token may have from its
+// issue, the bound the auth service holds every service's platform token to (natscallout's
+// longestServiceToken): a token login's, beside the proof clock skew. The operator's commands mint
+// ten minutes.
 const longestOperatorToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
 // operatorCaller authenticates the operator's own platform token for authenticate, the one
-// credential operatorAuth's routes take: verified as the auth service verifies a service's, no
-// longer lived than an hour from its issue and not expired, naming the operator entry's account
-// and signed by an issuer that entry names. Anything else is 403 not_operator, whatever was wrong
-// with it, so a caller learns nothing of the operator's identity from the refusal, and none
-// repeats the token. A token whose check reached no verdict because its issuer's key set could not
-// be read, or its discovery document has not been read, is no refusal: 503 issuer_unavailable with
-// Retry-After (noteIssuerUnavailable), which says nothing of the operator either.
+// credential operatorAuth's routes take: a platform token that platformCaller takes, naming the
+// operator entry's account and signed by an issuer that entry names. Anything else is 403
+// not_operator, whatever was wrong with it, so a caller learns nothing of the operator's identity
+// from the refusal.
 func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	hold := s.deps.NATSHold
 	if hold.OperatorToken == nil || hold.OperatorAccount.Address == "" {
 		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "this broker admits no operator: BROKER_NATS_SERVICES lists no operator entry, or no NATS audience verifies its token", nil)
 		return caller{}, false
 	}
-	verified, err := hold.OperatorToken(r.Context(), bearer(r))
-	switch {
-	case errors.Is(err, oidc.ErrIssuerUnavailable):
-		noteIssuerUnavailable(w, "verify the operator's platform token", err)
-		writeHoldRefusal(w, http.StatusServiceUnavailable, "issuer_unavailable", "the broker could not check the caller's token, because its issuer's discovery document or key set could not be read: send it again after Retry-After", nil)
+	verified, ok := platformCaller(w, r, hold.OperatorToken)
+	if !ok {
 		return caller{}, false
-	case err != nil:
-		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token does not verify as a platform token of the NATS audiences", nil)
-		return caller{}, false
-	case verified.IssuedAt.IsZero() || verified.Expiry.Sub(verified.IssuedAt) > longestOperatorToken:
-		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token names no issue time or lives longer than an hour from it", nil)
-		return caller{}, false
-	case !verified.Expiry.After(time.Now()):
-		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token has expired", nil)
-		return caller{}, false
-	case verified.Account != hold.OperatorAccount || !oidc.NamesIssuer(hold.OperatorIssuers, verified.Issuer):
+	}
+	if !hold.namesOperator(verified) {
 		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token names an account other than the operator entry's", nil)
 		return caller{}, false
 	}
 	return caller{operator: verified.Account.Address}, true
+}
+
+func (h NATSHold) namesOperator(c identity.Caller) bool {
+	return h.OperatorAccount.Address != "" && c.Account == h.OperatorAccount && oidc.NamesIssuer(h.OperatorIssuers, c.Issuer)
+}
+
+// platformCaller verifies r's bearer with verify as the auth service verifies a service's platform
+// token, no longer lived than an hour from its issue and not expired, and answers the caller it
+// names, which its own caller holds to an entry of BROKER_NATS_SERVICES. Anything else is 403
+// not_operator, and no refusal repeats the token. A token whose check reached no verdict because its
+// issuer's key set could not be read, or its discovery document has not been read, is no refusal:
+// 503 issuer_unavailable with Retry-After (noteIssuerUnavailable), which says nothing of the entries
+// either.
+func platformCaller(w http.ResponseWriter, r *http.Request, verify func(ctx context.Context, raw string) (identity.Caller, error)) (identity.Caller, bool) {
+	verified, err := verify(r.Context(), bearer(r))
+	switch {
+	case errors.Is(err, oidc.ErrIssuerUnavailable):
+		noteIssuerUnavailable(w, "verify the caller's platform token", err)
+		writeHoldRefusal(w, http.StatusServiceUnavailable, "issuer_unavailable", "the broker could not check the caller's token, because its issuer's discovery document or key set could not be read: send it again after Retry-After", nil)
+		return identity.Caller{}, false
+	case err != nil:
+		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token does not verify as a platform token of the NATS audiences", nil)
+		return identity.Caller{}, false
+	case verified.IssuedAt.IsZero() || verified.Expiry.Sub(verified.IssuedAt) > longestOperatorToken:
+		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token names no issue time or lives longer than an hour from it", nil)
+		return identity.Caller{}, false
+	case !verified.Expiry.After(time.Now()):
+		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token has expired", nil)
+		return identity.Caller{}, false
+	}
+	return verified, true
 }
 
 // holdStore is the store of the hold's tables the routes write.
@@ -201,11 +219,9 @@ func (s *server) writeHoldConflict(w http.ResponseWriter, status int, code, mess
 	writeHoldRefusal(w, status, code, message, conflict)
 }
 
-// readHoldBody decodes r's body into v as readJSON does, at most maxJSONBodyBytes (413
-// too_large), no field v does not declare and nothing after the value (400 bad_request),
-// answering in the hold routes' refusal, whose message names the field and the kind of failure
-// (holdBodyFault), never a value the body holds.
-func readHoldBody(w http.ResponseWriter, r *http.Request, v any) bool {
+// decodeHoldBody decodes r's body into v as readJSON does: at most maxJSONBodyBytes, no field v does
+// not declare and nothing after the value.
+func decodeHoldBody(w http.ResponseWriter, r *http.Request, v any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -213,6 +229,14 @@ func readHoldBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	if err == nil && decoder.More() {
 		err = errors.New("body must contain one JSON value")
 	}
+	return err
+}
+
+// readHoldBody is decodeHoldBody answering in the hold routes' refusal, 413 too_large or 400
+// bad_request, whose message names the field and the kind of failure (holdBodyFault), never a value
+// the body holds.
+func readHoldBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	err := decodeHoldBody(w, r, v)
 	var tooLarge *http.MaxBytesError
 	switch {
 	case err == nil:

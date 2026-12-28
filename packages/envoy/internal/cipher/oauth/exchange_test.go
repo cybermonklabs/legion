@@ -397,6 +397,8 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 	}
 }
 
+// introspected is token's answer without the records behind the token, which no reader over HTTP is
+// answered and TestEachSignInNamesTheRecordsBehindIt holds.
 func (f *exchangeFixture) introspected(t *testing.T, token string) oauthwire.Introspection {
 	t.Helper()
 	sent := time.Now()
@@ -406,6 +408,7 @@ func (f *exchangeFixture) introspected(t *testing.T, token string) oauthwire.Int
 		t.Fatalf("Introspect: %v", err)
 	}
 	ciphertest.RequireValidFor(t, answer, sent, received)
+	answer.Records = oauthwire.TokenRecords{}
 	return answer
 }
 

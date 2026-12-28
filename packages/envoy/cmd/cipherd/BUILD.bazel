@@ -1,4 +1,5 @@
 load("//bazel:controls.bzl", "go_control_run_test")  # keep
+load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags cipher_test_time_unit
@@ -119,6 +120,21 @@ go_binary(
     x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster": "on"},
 )
 
+_NATIVE_GRANT_BUILD = "test.native.SESSION.>,_INBOX.>"
+
+# keep
+go_binary(
+    name = "cipherd_test_native",
+    testonly = True,
+    embed = [":cipherd_lib"],
+    gotags = ["cipher_test_time_unit"],
+    x_defs = {
+        "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
+        "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "7s",
+        "main.nativeGrantBuild": _NATIVE_GRANT_BUILD,
+    },
+)
+
 # keep
 go_binary(
     name = "cipherd_test_uppercase_off",
@@ -140,6 +156,23 @@ go_binary(
 _WEBSOCKET_BOUND = "TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds"
 
 _HOLDER_BOUND = "TestARevocationStopsEveryHolderWithinTenSeconds"
+
+_TYPESCRIPT_HOST = "TestATypeScriptHostComesBackOnItsSessionsPathByItself"
+
+_CIPHERD_NATIVE_BINARY = {
+    "binaries": [{
+        "flags": [
+            "-tags",
+            "cipher_test_time_unit",
+            "-ldflags",
+            "-X main.nativeGrantBuild=" + _NATIVE_GRANT_BUILD +
+            " -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
+            " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=7s",
+        ],
+        "path": "$(rlocationpath :cipherd_test_native)",
+    }],
+    "command": "cipherd-test-native",
+}
 
 _CIPHERD_BINARIES = [
     {
@@ -196,6 +229,7 @@ _CIPHERD_BINARIES = [
         ],
         "command": "cipherd-test-time-unit",
     },
+    _CIPHERD_NATIVE_BINARY,
 ]
 
 # keep
@@ -329,12 +363,14 @@ go_test(
         "-test.skip",
         anchored([
             _HOLDER_BOUND,
+            _TYPESCRIPT_HOST,
             _WEBSOCKET_BOUND,
         ] + _CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS + _CIPHERD_JUDGE_SERVING_S1_TESTS),
     ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         ":cipherd",  # keep
+        ":cipherd_test_native",  # keep
         ":cipherd_test_time_unit",  # keep
         ":cipherd_test_time_unit_in_cluster",  # keep
         ":cipherd_test_uppercase_off",  # keep
@@ -651,4 +687,46 @@ go_test_part(
         anchored([_HOLDER_BOUND]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
+)
+
+# keep
+bun_build(
+    name = "session_path_host_bundle",
+    srcs = [
+        "//packages/cipher-client:srcs",
+        "//packages/envoy-client:srcs",
+        "//scripts:e2e/session-path-host.ts",
+    ],
+    command = [
+        "bun",
+        "build",
+        "scripts/e2e/session-path-host.ts",
+        "--target=bun",
+        "--format=esm",
+        "--outfile=bundle/session-path-host.js",
+    ],
+    directory = ".",
+    out_dir = "bundle",
+)
+
+# keep
+go_test_part(
+    name = "cipherd_typescript_host_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored([_TYPESCRIPT_HOST]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    data = [
+        ":cipherd_test_native",
+        ":session_path_host_bundle",
+        "//packages/envoy/internal/cipher/store:files_migrations_any",
+    ],
+    env = {
+        "CIPHERD_SESSION_PATH_HOST": "$(rlocationpath :session_path_host_bundle)",
+        "ENVOY_TEST_BINARIES": json.encode([_CIPHERD_NATIVE_BINARY]),
+    },
+    tools = ["bun"],
 )
