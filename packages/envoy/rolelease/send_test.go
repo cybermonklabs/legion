@@ -166,6 +166,7 @@ func TestWhatElseDecidesASend(t *testing.T) {
 	}
 }
 
+// ReadHolder hides no holder from a daemon either.
 func TestASendersAnswerNamesAHolderThatItSees(t *testing.T) {
 	named := &rolelease.AnswerHolder{Session: "s1", Process: "p1", State: native.HolderUnresponsive, Epoch: oldEpoch}
 	elsewhere := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("CORE") })
@@ -176,7 +177,8 @@ func TestASendersAnswerNamesAHolderThatItSees(t *testing.T) {
 	}{
 		{"lapsed", sending(t, facts(heldBy(), seen(time.Hour)), fromDaemon), named},
 		{"stopped", sending(t, facts(heldBy(), seen(time.Hour)), fromSession, connectedOnly), named},
-		{"lapsed, of another project", sending(t, facts(elsewhere, seen(time.Hour)), fromDaemon), nil},
+		{"lapsed, of another project", sending(t, facts(elsewhere, seen(time.Hour)), fromDaemon), named},
+		{"stopped, of another project", sending(t, facts(elsewhere, seen(time.Hour)), fromSession, connectedOnly), nil},
 		{"stored", sending(t, facts(heldBy(), seen(time.Hour)), fromSession), nil},
 		{"unclaimed", sending(t, facts(leaseless()), fromDaemon), nil},
 		{"lapsed, and stored before", sending(t, facts(heldBy(), seen(time.Hour)), fromDaemon, alreadyThere), nil},
