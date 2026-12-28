@@ -80,13 +80,13 @@ func (s *server) projectKeyedSessions(ctx context.Context, body []byte) ([]byte,
 		}
 		sessions[index] = holder.Session
 	}
-	seen, err := s.sessionsInList(ctx, sessions, viewer)
+	sees, err := shownSessionsTo(ctx, s.deps.Store.Pool, viewer, sessions)
 	if err != nil {
 		return nil, false, err
 	}
 	visible := make([]json.RawMessage, 0, len(holders))
 	for index, encoded := range holders {
-		if seen[sessions[index]] {
+		if sees(sessions[index]) {
 			visible = append(visible, encoded)
 		}
 	}

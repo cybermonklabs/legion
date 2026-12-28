@@ -57,6 +57,7 @@ var eventKeyReads = []eventKeyRead{
         from public.events t
        where t.actor->>'kind' = 'session' and t.actor->>'id' = s.id
          and (%s)
+         and ` + ownerNamesAgentSQL("t.actor", "s.id") + `
        order by t.created_at desc
        limit 1
     ) newest`},
@@ -66,6 +67,7 @@ var eventKeyReads = []eventKeyRead{
 	{"dispatch_session_write_event_keys", "written_on text, session_id text, after_id bigint, left_out_comments text[], most integer", "text, text, bigint, text[], integer", eventsWhere(`t.actor->>'kind' = 'session' and t.type in ('message.created', 'comment.created', 'ask.opened') and t.issue_key is not null
      and t.issue_key = written_on
      and t.actor->>'id' = session_id
+     and `+ownerNamesAgentSQL("t.actor", "session_id")+`
      and t.id > after_id
      and (t.type <> 'comment.created' or not coalesce(split_part(t.payload->>'body', E'\n', 1) ~ any(left_out_comments), false))`) + `
    order by t.id desc

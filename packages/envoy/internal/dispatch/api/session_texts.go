@@ -6,26 +6,48 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *server) shownSessions(ctx context.Context, ids []string) (func(id string) bool, error) {
-	everyOne := func(string) bool { return true }
 	if len(ids) == 0 {
-		return everyOne, nil
+		return everySession, nil
 	}
 	viewer, err := s.requestViewer(asof.WithoutCut(ctx))
 	if err != nil {
 		return nil, err
 	}
+	return shownSessionsTo(ctx, s.deps.Store.Pool, viewer, ids)
+}
+
+func everySession(string) bool { return true }
+
+// shownSessionsTo is whether viewer reads the id of a session in a field that holds the id alone. Such a field names no
+// owner, so a limited member's own sessions are those that the list of sessions shows them.
+func shownSessionsTo(ctx context.Context, q store.Queryer, viewer model.Viewer, ids []string) (func(id string) bool, error) {
+	if len(ids) == 0 || viewerSeesEveryRow(viewer) {
+		return everySession, nil
+	}
+	ctx = asof.WithoutCut(ctx)
+	var own map[string]bool
+	if !viewer.Open {
+		var err error
+		if own, _, err = sessionRows(ctx, q, ids, viewer); err != nil {
+			return nil, err
+		}
+	}
+	agentOf := func(id string) contracts.DispatchWorkflowActor {
+		return contracts.DispatchWorkflowActor{Kind: "session", ID: id, ReaderOwns: own[id]}
+	}
 	named := make([]contracts.DispatchWorkflowActor, len(ids))
 	for index, id := range ids {
-		named[index] = contracts.DispatchWorkflowActor{Kind: "session", ID: id}
+		named[index] = agentOf(id)
 	}
-	hides, err := hiddenAgents(ctx, s.deps.Store.Pool, viewer, named)
+	hides, err := hiddenAgents(ctx, q, viewer, named)
 	if err != nil {
 		return nil, err
 	}
-	return func(id string) bool { return !hides(contracts.DispatchWorkflowActor{Kind: "session", ID: id}) }, nil
+	return func(id string) bool { return !hides(agentOf(id)) }, nil
 }
 
 func (s *server) hideStepSessions(ctx context.Context, tasks []model.StepTask) error {

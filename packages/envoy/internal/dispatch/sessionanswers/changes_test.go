@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -61,8 +62,8 @@ func (f *answersFixture) position(t *testing.T) Position {
 	return position
 }
 
-func serverReader(_ context.Context, _ pgx.Tx, session string) (model.Viewer, string, error) {
-	return *model.ServerViewer, session, nil
+func serverReader(_ context.Context, _ pgx.Tx, session string) (model.Viewer, Judge, string, error) {
+	return *model.ServerViewer, nil, session, nil
 }
 
 // changesSince is session's after read from after up to the newest event, over the week an after
@@ -80,7 +81,7 @@ func (f *answersFixture) changesSince(t *testing.T, session string, after Positi
 // id: what an after read must name an item it touched as.
 func (f *answersFixture) rendered(t *testing.T, session string) map[model.SessionAnswerRef]model.SessionAnswer {
 	t.Helper()
-	items, err := List(context.Background(), f.database.Pool, *model.ServerViewer, session, time.Now().Add(-7*24*time.Hour), false)
+	items, err := List(context.Background(), f.database.Pool, *model.ServerViewer, nil, session, time.Now().Add(-7*24*time.Hour), false)
 	if err != nil {
 		t.Fatalf("list %s's answers: %v", session, err)
 	}
@@ -167,6 +168,42 @@ func TestAnAfterReadNamesARetractedAnswerRemoved(t *testing.T) {
 	slices.SortFunc(want, compareRefs)
 	if !slices.Equal(change.Removed, want) {
 		t.Fatalf("the after read names %v removed, want the two retracted answers %v", change.Removed, want)
+	}
+}
+
+// TestAnAfterReadNamesNoItemThatNothingExplains: a judge finds nothing that explains two touched items to the caller, the
+// answer that a retraction removed and an edited comment.
+func TestAnAfterReadNamesNoItemThatNothingExplains(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	unexplained := []model.SessionAnswerRef{
+		{Kind: model.SessionAnswerKindAnswer, ID: f.items.answered.ID},
+		{Kind: model.SessionAnswerKindComment, ID: f.items.onIssue.ID},
+	}
+	judged := func(_ context.Context, _ pgx.Tx, session string) (model.Viewer, Judge, string, error) {
+		return *model.ServerViewer, func(_ context.Context, _ store.Queryer, refs []model.SessionAnswerRef) (map[model.SessionAnswerRef]Tie, error) {
+			ties := map[model.SessionAnswerRef]Tie{}
+			for _, ref := range refs {
+				ties[ref] = Tie{Unexplained: slices.Contains(unexplained, ref)}
+			}
+			return ties, nil
+		}, session, nil
+	}
+	cursor := f.position(t)
+	at := time.Now()
+	f.retract(f.items.answered, at, agentTopic(answersReader))
+	f.editComment(f.items.onIssue, "The queue needs two indexes.", at, agentTopic(answersReader))
+	f.send()
+
+	if all := f.changesSince(t, answersReader, cursor); len(all.Changed) != 1 || len(all.Removed) != 1 {
+		t.Fatalf("without a judge the after read names %v changed and %v removed, want one of each", all.Changed, all.Removed)
+	}
+	change, err := Changes(t.Context(), f.database.Pool, judged, answersReader, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(change.Changed) != 0 || len(change.Removed) != 0 {
+		t.Errorf("the after read names %v changed and %v removed, want neither item", change.Changed, change.Removed)
 	}
 }
 

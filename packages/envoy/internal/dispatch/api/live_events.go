@@ -279,7 +279,7 @@ func (d *socketEventDelivery) eventReader(viewer model.Viewer, count int, eventA
 
 func liveEventNeedsProjection(event model.Event) bool {
 	if contracts.IsDispatchChildEvent(event.Type) || contracts.ProjectableDispatchEvent(event.Type).Needed() || event.Type == model.CheckStateChangedEventType ||
-		projectOwnEvents[event.Type] || followerEvents[event.Type] || event.Actor.Kind == "session" {
+		projectOwnEvents[event.Type] || followerEvents[event.Type] || event.Actor.Kind == "session" || event.Actor.Act != nil {
 		return true
 	}
 	payload, ok := event.Payload.(json.RawMessage)

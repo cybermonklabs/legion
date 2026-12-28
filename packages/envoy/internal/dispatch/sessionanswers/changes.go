@@ -332,14 +332,15 @@ var (
 // Reader gives who makes an after read and the session that its statements read for them, both as tx has them, the
 // snapshot of the read. The next position is past every event of that snapshot, so a change that an older view of the
 // caller hid would never reach a caller who has just gained its project.
-type Reader func(ctx context.Context, tx pgx.Tx, session string) (viewer model.Viewer, read string, err error)
+type Reader func(ctx context.Context, tx pgx.Tx, session string) (viewer model.Viewer, judge Judge, read string, err error)
 
 // Changes is session's after read: what changed in its answers since the read that took the
 // position after, up to horizon upTo, an event id at or below which every event is final. Each item
 // an event after after.ID names (touchedQuery), and each item of an event at or below it that the
 // outbox published to the session after that read, is rendered as List renders it with since as
 // the window's start: rendered, it is Changed; not rendered but reached by the session through one
-// of List's sources, it is Removed. An item a change reached through no event that names it - the
+// of List's sources, it is Removed. An item that nothing the caller sees explains (Tie) is neither,
+// since Removed would name it to them. An item a change reached through no event that names it - the
 // title of its issue, the name of its document - keeps what the session last read until the
 // session reads its whole list again. A horizon below after.ID, a process whose horizon is behind
 // the one that answered the cursor, reads up to after.ID: every event at or below it was final
@@ -361,7 +362,7 @@ func Changes(ctx context.Context, pool *store.Pool, reader Reader, session strin
 		if change.Next, err = PositionAt(ctx, tx, upTo); err != nil {
 			return err
 		}
-		viewer, read, err := reader(ctx, tx, session)
+		viewer, judge, read, err := reader(ctx, tx, session)
 		if err != nil {
 			return err
 		}
@@ -372,7 +373,7 @@ func Changes(ctx context.Context, pool *store.Pool, reader Reader, session strin
 		if touched.empty() {
 			return nil
 		}
-		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, read, since, touched, commandOutcomes)
+		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, judge, read, since, touched, commandOutcomes)
 		return err
 	})
 	if err != nil {
@@ -482,7 +483,7 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position,
 // runs, and for every run after them where it prices the generic plan dearer than the plans made
 // for the values. With the generic plan a connection plans each statement once. That plan reads
 // the touched items by their ids (TestAnAfterReadRendersTheTouchedItemsByTheirIDs).
-func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session string, since time.Time, touched touchedItems, commandOutcomes bool) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
+func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, judge Judge, session string, since time.Time, touched touchedItems, commandOutcomes bool) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
 	render, reach := renderQuery, reachQuery
 	if commandOutcomes {
 		render, reach = commandRenderQuery, commandReachQuery
@@ -494,12 +495,10 @@ func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session 
 	}
 	batch := &pgx.Batch{}
 	batch.Queue(`select set_config('plan_cache_mode', 'force_generic_plan', true)`)
-	var items []model.SessionAnswer
+	var rendered []listedRow
 	batch.Queue(render, arguments...).Query(func(rows pgx.Rows) error {
 		var err error
-		items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SessionAnswer, error) {
-			return scan(row, session)
-		})
+		rendered, err = pgx.CollectRows(rows, scan)
 		return err
 	})
 	var reachedRefs []model.SessionAnswerRef
@@ -511,9 +510,10 @@ func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session 
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, nil, fmt.Errorf("render the touched items: %w", err)
 	}
-	named := make(map[model.SessionAnswerRef]bool, len(items)+len(reachedRefs))
-	for _, item := range items {
-		named[model.SessionAnswerRef{Kind: item.Kind, ID: item.ID}] = true
+	refs := refsOf(rendered)
+	named := make(map[model.SessionAnswerRef]bool, len(refs)+len(reachedRefs))
+	for _, ref := range refs {
+		named[ref] = true
 	}
 	var removed []model.SessionAnswerRef
 	for _, ref := range reachedRefs {
@@ -522,6 +522,15 @@ func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session 
 			removed = append(removed, ref)
 		}
 	}
+	ties, err := judge.ties(ctx, tx, slices.Concat(refs, removed))
+	if err != nil {
+		return nil, nil, err
+	}
+	items, err := itemsOf(rendered, session, ties)
+	if err != nil {
+		return nil, nil, fmt.Errorf("render the touched items: %w", err)
+	}
+	removed = slices.DeleteFunc(removed, func(ref model.SessionAnswerRef) bool { return ties[ref].Unexplained })
 	slices.SortFunc(removed, compareRefs)
 	return items, removed, nil
 }
