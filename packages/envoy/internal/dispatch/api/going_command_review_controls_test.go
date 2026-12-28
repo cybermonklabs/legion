@@ -562,6 +562,56 @@ func TestAKeyedReversalWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 	}
 }
 
+func TestAReversalWhoseKeyAnotherAttemptTookSaysSo(t *testing.T) {
+	t.Parallel()
+	const key = "reverse-under-a-lost-key"
+	w := newCommandWitness(t)
+	first := createTestIssue(t, w.alice, commandWitnessProject, "First chart")
+	second := w.newChild(t, "Second chart", first)
+	path, client := w.propose(t, "Publish both charts",
+		e4Rename(t, first, "First public chart"), e4Rename(t, second, "Second public chart"))
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve both rows",
+		w.review(t, path, plan, commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0, 1})
+	reversed := func() int64 {
+		t.Helper()
+		return countRows(t, w.db, `select count(*) from going_plan_landings where run_id = $1::uuid and reversal is not null`, plan.Run)
+	}
+
+	canonical := w.server.goingWrites
+	taken := http.NewServeMux()
+	taken.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+		if reversed() == 1 {
+			seedExec(t, w.db, "another attempt takes the key over, and stops", `update request_keys
+				set attempt = attempt + 1, leased_at = now() - interval '2 minutes' where idempotency_key = $1`, key)
+		}
+		canonical.ServeHTTP(rw, r)
+	})
+	w.server.goingWrites = taken
+	send := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+		req.Header.Set(contracts.IdempotencyKeyHeader, key)
+		res := httptest.NewRecorder()
+		w.alice.ServeHTTP(res, req)
+		return res
+	}
+	lost := send()
+	w.server.goingWrites = canonical
+	if code, _ := refusalOf(t, lost); lost.Code != http.StatusConflict || code != apicode.KeyInFlight.Name() {
+		t.Fatalf("the reversal that lost its key: HTTP %d %s, want 409 %s", lost.Code, lost.Body, apicode.KeyInFlight.Name())
+	}
+	if got := reversed(); got != 1 {
+		t.Fatalf("the reversal that lost its key after one row left %d rows reversed, want 1", got)
+	}
+	again := send()
+	if again.Code != http.StatusOK || replayed(again) {
+		t.Fatalf("the same reversal sent again under its key: HTTP %d %s (replayed=%t), want 200 run", again.Code, again.Body, replayed(again))
+	}
+	e4IssueTitle(t, w.alice, first, "", "First chart")
+	e4IssueTitle(t, w.alice, second, "", "Second chart")
+}
+
 func TestAKeyedReversalOfAnItemThatKeepsChangingIsRefusedAndKept(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
