@@ -11,7 +11,7 @@ The package's [README](../README.md) ("Dispatch") says how a write carries its `
 
 ## A refusal
 
-A non-2xx answer is a `DispatchServiceError`.
+A non-2xx answer is a `DispatchServiceError`, unless it leaves a write's outcome unknown, as [A write whose outcome is unknown](#a-write-whose-outcome-is-unknown) and [An answer to a copy Bun sent again](#an-answer-to-a-copy-bun-sent-again) say.
 Dispatch's own refusal is JSON with a string `error`.
 The error's message is that text, under its `code`, or under `HTTP_<status>` when Dispatch set no code, and `fromDispatch` is true.
 
@@ -34,9 +34,10 @@ What asking again can do depends on the status (`gatewayAdvice`).
 A status that cannot clear gets the same answer until someone fixes the Dispatch URL, or whatever answers in its place.
 A 5xx, a 408 or a 429 can clear.
 A `GET` that a gateway answered so may succeed when the client asks it again.
-So may a write that a gateway answered 408 or 429.
-A gateway sends its own timeout or rate limit before it forwards anything (`mayHaveReachedDispatch` is false).
-A write that a gateway answered 5xx may or may not have reached Dispatch.
+So may a write that a gateway answered 429, or 2xx with a page in place of Dispatch's JSON.
+A gateway sends its own rate limit before it forwards anything (`mayHaveReachedDispatch` is false).
+A write that a gateway answered 5xx or 408 may or may not have reached Dispatch, since a gateway can time a request out after it forwarded it.
+So may a PUT or a DELETE, whatever the gateway's status, since Bun may have sent an earlier copy of it that reached Dispatch (`sentAgainByBun`; see [An answer to a copy Bun sent again](#an-answer-to-a-copy-bun-sent-again)).
 The advice is then to check whether it took effect before you send it again.
 A caller that knows more about its own request can give its own advice from the error's `answer`, `advice`, `transient` and `mayHaveReachedDispatch`.
 The close path of `dispatch issue-update` does so.
@@ -66,6 +67,12 @@ The client sends a person's review straight to Dispatch when the box sign-in's t
 For every other box sign-in, the client names Cipher's proxy itself (`reviewArtifact`, `via`) if the broker serves the approve capability.
 Otherwise the broker refuses the placeholder trade, and the client sends no review.
 The refusal names `agent-secrets login --approve` and confirmation in Dispatch.
+How the client names Cipher's proxy for a review depends on the Bun that runs it (`reviewProxyFor`), since Bun reads `NO_PROXY` and `no_proxy` for a proxy the request names only from 1.3.9.
+From Bun 1.4.3, it names the proxy as an object with `respectNoProxy: false`, so the review goes through the proxy whatever `NO_PROXY` or `no_proxy` holds.
+From Bun 1.3.9 to 1.4.2, which have no such option and send a request straight to a host that `NO_PROXY` covers, it names the proxy as a string.
+When `no_proxy`, or else `NO_PROXY`, holds anything there, a review that finds Dispatch unreachable says that this Bun may have sent it around Cipher's proxy, names the variable and its value, and names neither the proxy's route nor the broker as the cause (`unreachableThroughProxy`).
+The client still sends that review: it cannot tell whether the value covers Dispatch's host as Bun reads it.
+Before Bun 1.3.9, it names the proxy as a string, the one form Bun before 1.3.4 reads, and Bun sends the review through it whatever either variable holds.
 The proxy can refuse the write itself, and then the write reached no service and stored nothing.
 Every write reads the proxy's own answers by one rule (`proxyOwnAnswer`, `proxyEvent`), whichever names the proxy: before any byte of the write left the proxy, an outage (`outage`: a 408, a 429 or a 5xx) is asked again, and every other status ends the write at once.
 
@@ -89,6 +96,8 @@ Every other status of it ends the write at once.
 
 Neither error is a `DispatchServiceError`, and `writeOutcomeUnknown` is false for both.
 Where an earlier attempt of the same write may have reached Dispatch, the write ends as a `DispatchWriteUnsettledError`, as for any answer that proves nothing of that attempt.
+For a PUT or a DELETE, the proxy's own answer proves nothing of an earlier copy, even with `Cipher-Proxy-Forwarded: false`: Bun may have sent such a copy through a tunnel that then reset, and the proxy may have forwarded it (`sentAgainByBun`).
+So a keyed PUT or DELETE reads that answer as an `AirlockOutcomeUnknownError` and asks again under its key, and an unkeyed one ends as a `DispatchWriteUnsettledError`.
 
 An answer that the proxy gives itself after the request may have reached Dispatch carries `Cipher-Proxy-Forwarded: unknown` and a `Cipher-Proxy-Code`: the proxy's connection to Dispatch broke after the write was sent (`502 UPSTREAM_UNREACHABLE`), or the write's grant ended while Dispatch held the call (`407 GRANT_NOT_LIVE`).
 The write loop reads it as an answer after the write went out (`proxy-unsettled`, `AirlockOutcomeUnknownError`, with the status, the code and the redacted words): the write may have landed, so it asks again under its key, and ends as a `DispatchWriteUnsettledError` when no answer settles it.
@@ -155,11 +164,64 @@ Only a POST or a PATCH reads them as reaching nothing.
 A request that Dispatch's check of its broker token turned away before any handler ran reached nothing too.
 Those answers are `429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE` and `503 PROOF_STORE_UNAVAILABLE` (`tokenNotChecked`).
 Dispatch's own `503 CHECK_STATES_UNSETTLED` is no unknown outcome either: it is a test handoff's definite refusal, which recorded nothing, and Dispatch's keyed layer stores it as the key's answer (`isStoredKeyAnswer`).
-So `writeOutcomeUnknown` answers false for it, on a keyed write and on `sendRoute`'s unkeyed one alike, and `#send` throws it as the `DispatchServiceError` it is, not as a `DispatchWriteUnsettledError`.
+So `writeOutcomeUnknown` answers false for it, on a keyed write and on `sendRoute`'s unkeyed one alike.
 Dispatch's own `503 TRANSACTION_TIMEOUT` is no unknown outcome either: the bound of one server transaction stopped the write before its commit, so it wrote nothing (`storedNothing`).
-`#send` throws it as the `DispatchServiceError` it is, and `writeOutcomeUnknown` answers false for it; the keyed layer keeps it under no key, so a keyed write asks again under its key after it.
-A write that ends unsettled on it, or on `503 TRANSACTION_OUTCOME_UNKNOWN`, whose bound ended while its commit ran, says so, and that sending it again is safe, under its key where it carried one (`boundEnding`).
+`writeOutcomeUnknown` answers false for it; the keyed layer keeps it under no key, so a keyed write asks again under its key after it.
+For an unkeyed `POST` or `PATCH`, `#send` throws either 503 as the `DispatchServiceError` it is, not as a `DispatchWriteUnsettledError`.
+For an unkeyed `PUT` or `DELETE`, it throws either as the `last` of a `DispatchWriteUnsettledError`, since an earlier copy of the request may have reached Dispatch, as the next section says.
+A write that ends unsettled on either, or on `503 TRANSACTION_OUTCOME_UNKNOWN`, whose bound ended while its commit ran, says so, and that sending it again is safe, under its key where it carried one (`boundEnding`).
+An unkeyed `PUT` or `DELETE` gets no such words, since they speak of one copy only.
 A refusal carries its `Retry-After` as `retryAfterMs`.
+
+## An answer to a copy Bun sent again
+
+Bun 1.4 sends a `PUT` or a `DELETE` again on a new connection when a kept-alive one closes before the answer, and Bun 1.4.4 sends one again through a new tunnel when a reused proxy tunnel resets before the answer (`sentAgainByBun`).
+So the answer that the client reads may be Dispatch's answer to a second copy, after an earlier copy reached Dispatch and took effect.
+The client cannot see whether Bun sent a second copy.
+An answer settles an unkeyed `PUT` or `DELETE` only where Dispatch gives it to every copy of the request alike, whatever an earlier copy did (`sameForEveryCopy`).
+
+These answers settle it:
+
+- A 2xx that is Dispatch's answer, as for any write.
+
+- Dispatch's refusal with status 400, 401, 403, 405, 413, 415 or 422 (`SAME_FOR_EVERY_COPY`).
+  Each judges the request as sent: its form, its credential, the caller's right to it, its method, its size, its content type or its values.
+
+- Dispatch's refusal with one of these codes, at the status shown (`SAME_CODE_FOR_EVERY_COPY`).
+  `SOURCE_ACCESS` (409): the GitHub App cannot read the source's repository or its branch.
+  `PROJECT_NOT_FOUND` (404): the caller sees no such project, and no setting write deletes one.
+  `ASK_THREAD` (409): the comment is in an ask's thread, which following it does not change.
+  `NOT_AN_ISSUE_MESSAGE` (409): the message is in a conversation with no issue, which a delete does not change.
+  `ARTIFACT_NOT_UNTOUCHED` (409): the document holds, or is named by, what a removal never adds.
+  `COMMENT_NOT_FOUND` and `MESSAGE_NOT_FOUND` (404): the `/api/v2` routes give them for a post with no row, or one the caller does not see, and no request of the client that can get them removes the row or changes who sees it.
+
+- Dispatch's `404 NOT_FOUND` to a `DELETE` of `/api/v1/comments/{id}` or `/api/v1/messages/{id}`.
+  Those routes give it for a post with no row, or one the caller does not see.
+  A delete keeps the post's row and marks it deleted, and no server statement deletes a comment's or a message's row.
+  So a second copy of a delete that landed gets `409 POST_DELETED`, which leaves the write unsettled, and never a not-found answer.
+
+- A no-route answer (`isNoRoute`), which a server without the route gives to every copy.
+
+Every other answer leaves the write unsettled.
+That holds for a 404, a 409, a 410 or a 412 with any other code, since an earlier copy's change can cause each.
+A `404 ARTIFACT_NOT_FOUND` or `404 NOT_FOUND` to an artifact's removal is one: a removal leaves no row, so the second copy of a removal that landed finds none.
+It holds for a 429 too, the end of the waits after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL` among them, and for every 5xx, `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT` among them.
+It holds for a non-2xx answer that did not come from Dispatch: a page in Dispatch's place, a redirect, or an answer of the airlock proxy.
+The write ends as a `DispatchWriteUnsettledError` with that answer as `last`.
+Its message says that Bun may have sent an earlier copy on a kept-alive connection that then closed, that the copy may have reached Dispatch, and to check whether the write took effect before you send it again.
+A 2xx page in Dispatch's place is a `DispatchGatewayError` with `mayHaveReachedDispatch` set, and its advice says the same.
+A code that the list does not name leaves the write unsettled.
+
+A keyed `PUT` or `DELETE` reads its answers by the write table, with one change (`#sendWrite`).
+Every answer that the table does not settle on leaves the write in "may have landed", whatever state the table names, but for a no-route answer.
+So such a write ends as a `DispatchWriteUnsettledError` unless a later attempt under its key gets an answer that the table settles on.
+The airlock proxy's own answer to a `PUT` or a `DELETE` proves nothing of an earlier copy, even with `Cipher-Proxy-Forwarded: false`.
+A keyed one reads it as an `AirlockOutcomeUnknownError`, and an unkeyed one ends as a `DispatchWriteUnsettledError`.
+
+A `POST` or a `PATCH` is never sent again by Bun, so none of this applies to it.
+The reservation of a session move, a `POST` to `/api/v2/session-moves`, is sent once, and its answer's body is never read.
+When its connection reached nothing, or the airlock proxy refused its tunnel, its error says that the reservation was not made.
+When it got no answer after its request may have gone out, its error says that it may have taken effect.
 
 ## A write that landed with its answer gone
 

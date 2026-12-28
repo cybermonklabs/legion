@@ -76,7 +76,7 @@ const NO_WAIT: DispatchWriteRetry = {
   pause: async () => {},
   now: () => 0,
 };
-const ATTEMPTS = DISPATCH_WRITE_RETRY.pausesMs.length + 1;
+const ATTEMPTS = 5;
 
 function resettingDispatch(certificate: Certificate): {
   readonly port: number;

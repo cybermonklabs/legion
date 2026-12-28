@@ -330,32 +330,19 @@ const DELETED_COMMENT_READS =
   "reply written before the delete keep the preview of it they carried, and the document's " +
   "events written before the delete keep the name an accepted suggestion gave its version.";
 
-async function throughDelete<T>(
-  context: CommandContext,
-  call: Promise<T>,
-  post: { readonly kind: "comment" | "message"; readonly id: string }
-): Promise<T> {
-  try {
-    return await throughPostCorrections(context.input.tool, context.configUrl, call, post);
-  } catch (error) {
-    if (dispatchAnswered(error, 409) && error.code === "DELETE_CONTENDED") {
-      throw refusalWithCode(
-        error,
-        `${post.kind} ${post.id} stands: run the same dispatch delete-${post.kind} command again`
-      );
-    }
-    throw error;
-  }
-}
-
 export async function deleteCommentCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input } = context;
   const reference = stringArg(args, "comment");
   const { id, document } = await resolveCommentArgument(input.tool, reference, client);
-  const comment = await throughDelete(context, client.deleteComment(id, actor), {
-    kind: "comment",
-    id,
-  });
+  const comment = await throughPostCorrections(
+    input.tool,
+    context.configUrl,
+    client.deleteComment(id, actor),
+    {
+      kind: "comment",
+      id,
+    }
+  );
   const { label, details } = await commentOwnerResult(client, comment, document);
   return withWriteRecipients(
     {
@@ -400,10 +387,12 @@ export async function deleteMessageCommand(context: CommandContext): Promise<Dis
     client,
     hostSession
   );
-  const message = await throughDelete(context, client.deleteMessage(id, actor), {
-    kind: "message",
-    id,
-  });
+  const message = await throughPostCorrections(
+    context.input.tool,
+    context.configUrl,
+    client.deleteMessage(id, actor),
+    { kind: "message", id }
+  );
   const issue = messageIssueKey(message);
   return withWriteRecipients(
     {

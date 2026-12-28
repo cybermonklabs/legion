@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The descriptions of `dispatch_delete_comment` and `dispatch_delete_message` now say, after `DELETE_CONTENDED`, to read the comment or the message and to run the same command again only if it is not deleted, in place of saying that nothing changed. The `dispatch` command may have sent the delete more than once, since Bun sends a DELETE again on a new connection when a kept-alive one closes before the answer, and an earlier copy may have taken effect.
+time: 2026-12-28T22:08:07Z
+custom:
+  Issue: INFRA-9398

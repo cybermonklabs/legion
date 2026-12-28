@@ -9,7 +9,7 @@ var tool_dispatch_delete_message = dispatchToolEntry{
 	next: &tool_dispatch_send_to_agent,
 	tool: DispatchTool{
 		Name:        "dispatch_delete_message",
-		Description: "Delete an issue message you wrote, even on a closed issue. To correct the wording instead, use dispatch edit-message. The thread keeps the message ID and replies. Reads, including history, show the deletion and omit the body and block text. Deletion does not erase stored bodies. Earlier events may still show previews of the deleted text. Search stops matching it. Dispatch marks pending sends as failed. If you get DELETE_CONTENDED, nothing changed. Run the same command again.",
+		Description: "Delete an issue message you wrote, even on a closed issue. To correct the wording instead, use dispatch edit-message. The thread keeps the message ID and replies. Reads, including history, show the deletion and omit the body and block text. Deletion does not erase stored bodies. Earlier events may still show previews of the deleted text. Search stops matching it. Dispatch marks pending sends as failed. If you get DELETE_CONTENDED, read the message. If it is not deleted, run the same command again.",
 		Arguments: []ToolField{
 			{Name: "message", Kind: ToolFieldString, Required: true, Description: "Message id (uuid), or a dispatch://KEY/message/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner."},
 		},

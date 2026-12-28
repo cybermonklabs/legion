@@ -815,9 +815,10 @@ cannot tell which. So `inboundUnavailable` sorts it once into the kind `github_w
 `inboundUnavailableNoticeText` words it as "Envoy GitHub topics withheld", which says both cases,
 not as a session that receives nothing. Each host looks up the words of its own lines by the kind.
 
-A POST each attempt of which met a name that did not resolve, a connection nothing took or a TLS
-handshake that refused the listener's certificate throws `EnvoyUnreachedError`, with the message such
-a call has always had: the listener saw none of it, since a request goes out only after its handshake.
+A POST each attempt of which met a name that did not resolve, a connection nothing took, a CONNECT
+the proxy refused (Bun's `ERR_PROXY_TUNNEL`) or a TLS handshake that refused the listener's
+certificate throws `EnvoyUnreachedError`, with the message such a call has always had: the listener
+saw none of it, since a request goes out only after its tunnel and its handshake.
 A GET, HEAD, PUT or DELETE never counts as unreached: Bun 1.4 sends such a request again on a new
 connection when a kept-alive one closes before the answer, so a refused retry can follow a request
 the listener read.
@@ -1252,9 +1253,12 @@ front of Dispatch can answer 408 after it forwarded the write) or `409 KEY_IN_FL
 for silence (an upload's included), failed in transport after it went out (a reset after Dispatch
 read it), its answer's body broke off or was ended by the deadline or the caller's stop, or it was
 ended by either while it was in flight. A POST or a PATCH whose connection was refused, whose name
-did not resolve, or whose TLS handshake refused Dispatch's certificate, and any request answered 429,
-reached nothing. A PUT or a DELETE never counts as reaching nothing on a transport error, since Bun
-1.4 sends it again on a new connection when a kept-alive one closes before the answer.
+did not resolve, whose proxy tunnel the proxy refused (`ERR_PROXY_TUNNEL`) or whose TLS handshake
+refused Dispatch's certificate, or that was answered 429, reached nothing. A PUT or a DELETE never
+counts as reaching nothing on a transport error, since Bun 1.4 sends it again on a new connection
+when a kept-alive one closes before the answer. For the same reason, every answer to a keyed PUT or
+DELETE that the table does not settle on, a 429 among them, leaves it may have landed, but for a
+no-route answer ([`docs/write-answers.md`](docs/write-answers.md#an-answer-to-a-copy-bun-sent-again)).
 Every answer's body is read inside its attempt, so a 2xx settles only once its body is read whole.
 From "may have landed", only a 2xx Dispatch wrote, read whole (not an empty,
 untyped or non-JSON one; a bodiless 204 or 205 is one; not one that names no key back or another
@@ -1400,10 +1404,12 @@ answers the same until the Dispatch URL, or whatever
 answers in its place, is fixed. A 5xx, 408 or 429 may clear: a GET may succeed on a retry.
 So may the unkeyed `deliveryRank` and `deliveryRankAcross` POSTs or a keyed POST whose route stores nothing
 (the markdown round trip, the related search, a result's dry run), and so
-may a write answered 429, the gateway's own rate limit, which it sends before it forwards anything
-(`mayHaveReachedDispatch` false); a write answered 5xx or 408 may or may not have reached Dispatch,
-since a gateway can time a request out after it forwarded it, so the advice is to check whether it
-took effect before retrying. A write the gateway answered so on its last attempt ends
+may a POST or a PATCH answered 429, the gateway's own rate limit, which it sends before it forwards
+anything (`mayHaveReachedDispatch` false); a write answered 5xx or 408 may or may not have reached
+Dispatch, since a gateway can time a request out after it forwarded it, and so may a PUT or a DELETE
+whatever the gateway answered, since Bun may have sent an earlier copy of it that reached Dispatch
+(`sentAgainByBun`), so the advice is to check whether it took effect before retrying. A write the
+gateway answered so on its last attempt ends
 `DispatchWriteUnsettledError`, as the write table above says. The error's `answer`,
 `advice`, `transient` and `mayHaveReachedDispatch` let a caller that knows more about its own
 request, such as `dispatch issue-update`'s close path, give its own advice instead. The executor
@@ -1414,9 +1420,11 @@ Dispatch's own rule reads it) or not JSON, but for a bodiless 204 or 205: every 
 reads as JSON answers JSON (`WriteJSON`), so such a read is a `DispatchGatewayError` too, naming
 the body the same way, and a retry may succeed, since a proxy or a captive portal in the way can
 be got past. Before, its text was handed back as the route's answer, and `dispatch open-asks` read a
-portal's page as no asks at all. Such a 2xx reaches that advice only for a read, an unkeyed `PUT`
-or a `DELETE`: a keyed write's 2xx is read by its own table
-(`write-outcome.ts`), which says the write may have landed. A 2xx such a read gets that carries
+portal's page as no asks at all. Such a 2xx reaches that advice only for a read. To an unkeyed `PUT`
+or a `DELETE`, it is a `DispatchGatewayError` with `mayHaveReachedDispatch` set, whose advice is to
+check whether the write took effect, since Bun may have sent an earlier copy of it; a keyed write's
+2xx is read by its own table (`write-outcome.ts`), which says the write may have landed. A 2xx such
+a read gets that carries
 `Content-Disposition: attachment` is a stored file's bytes, as Dispatch serves a file's version and
 each version a document keeps from the file it was before a Markdown upload made it one, whatever
 their type: it is refused with a plain `Error` before its body is read, never parsed and never
@@ -1468,12 +1476,21 @@ its `503 CHECK_STATES_UNSETTLED`, a test
 handoff's definite refusal that recorded nothing and that the keyed layer stores as a key's answer
 (`isStoredKeyAnswer`), and its `503 TRANSACTION_TIMEOUT`, a write the bound of one server
 transaction stopped before its commit, which wrote nothing (`storedNothing`), each thrown as the
-`DispatchServiceError` it is. The unsettled write's
-message says to check whether it took effect before retrying it, with no words of a key. A body
-lost so names the request and the status
+`DispatchServiceError` it is to a POST or a PATCH. A PUT or a DELETE is unsettled on every other
+answer too, since Bun may have sent an earlier copy of it that reached Dispatch: only a 2xx of
+Dispatch's or a refusal that Dispatch gives every copy of the request alike settles it
+(`sameForEveryCopy`; [`docs/write-answers.md`](docs/write-answers.md), "An answer to a copy Bun
+sent again"). So each of those four 503s, a 404, 409, 410 or 412 whose code that list does not
+name, a 429 (the last one after the waits above among them), a gateway's page and the airlock
+proxy's own answer leave it unsettled. The unsettled write's message says to check whether it took
+effect before retrying it, with no words of a key; for a PUT or a DELETE, it also says that Bun may
+have sent an earlier copy on a kept-alive connection that then closed, and it does not say what one
+of the two 503s of a transaction's bound means (`boundEnding`), since those words speak of one copy
+only. A body lost so names the request and the status
 ("lost the body of its <status> answer (<the failure's class>)"), as a keyed write's does. A
-gateway's 5xx to it stays a `DispatchGatewayError`, whose advice already says the write may or may
-not have reached Dispatch, and its caller's cancellation in flight is thrown as it is. A transport
+gateway's 5xx to a POST or a PATCH stays a `DispatchGatewayError`, whose advice already says the
+write may or may not have reached Dispatch; to a PUT or a DELETE, it is the unsettled write's
+`last`. Its caller's cancellation in flight is thrown as it is. A transport
 failure that reached no server, such as a refused connection or a CONNECT the airlock proxy refused
 (`AirlockTunnelRefusedError`), is thrown as it is for a POST or a PATCH; for a PUT or a DELETE it
 is unsettled too, since Bun 1.4.4 sends such a request again on a new connection when a reused one

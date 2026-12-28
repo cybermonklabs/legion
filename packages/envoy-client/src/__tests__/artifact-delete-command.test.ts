@@ -412,9 +412,10 @@ describe("dispatch artifact-delete", () => {
 
     expect(code).not.toBe(0);
     expect(stdout).toContain("ARTIFACT_NOT_UNTOUCHED: artifact spec (spec.md) is not untouched");
+    expect(stdout).not.toContain("may or may not have taken effect");
   });
 
-  test("a delete stopped before its commit prints Dispatch's refusal and is sent once", async () => {
+  test("a delete stopped before its commit prints Dispatch's refusal, says it may have taken effect, and is sent once", async () => {
     const stopped =
       "the request ran past the 5s bound of one server transaction and was stopped before its commit, so nothing was written, and sending it again is safe";
     deleteAnswer = () =>
@@ -430,13 +431,13 @@ describe("dispatch artifact-delete", () => {
 
     expect(code).not.toBe(0);
     expect(stdout).toContain(`TRANSACTION_TIMEOUT: ${stopped}`);
-    expect(stdout).not.toContain("may or may not have taken effect");
+    expect(stdout).toContain("may or may not have taken effect");
     expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
       "DELETE /api/v1/artifacts/design-2",
     ]);
   });
 
-  test("a delete whose commit's answer was lost says the outcome is unknown and that sending it again is safe", async () => {
+  test("a delete whose commit's answer was lost says it may or may not have taken effect, and is sent once", async () => {
     deleteAnswer = () =>
       Response.json(
         {
@@ -456,9 +457,8 @@ describe("dispatch artifact-delete", () => {
 
     expect(code).not.toBe(0);
     expect(stdout).toContain("TRANSACTION_OUTCOME_UNKNOWN: ");
-    expect(stdout).toContain("outcome is unknown");
-    expect(stdout).toContain("sending it again is safe");
-    expect(stdout).not.toContain("may or may not have taken effect");
+    expect(stdout).toContain("may or may not have taken effect");
+    expect(stdout).not.toContain("sending it again is safe");
     expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
       "DELETE /api/v1/artifacts/design-2",
     ]);

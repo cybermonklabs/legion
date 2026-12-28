@@ -8,6 +8,7 @@ import {
   DispatchServiceError,
   DispatchUnreachableError,
   DispatchWriteUnsettledError,
+  isNoRoute,
   writeOutcomeUnknown,
 } from "../dispatch-http";
 import { fetchFailed, messageFor, reachedNothing } from "../errors";
@@ -99,7 +100,7 @@ describe("reachedNothing", () => {
   test.each(["GET", "HEAD", "PUT", "DELETE", "OPTIONS"])(
     "Bun sends a request of method %s again after its kept-alive connection closed, so a failure on the new connection can follow a request the server read",
     async (method) => {
-      const server = keptAliveThenRefusing();
+      const server = keptAliveThen("refused");
       try {
         expect(await (await fetch(server.url)).text()).toBe("ok");
         const error = await fetch(server.url, {
@@ -118,7 +119,7 @@ describe("reachedNothing", () => {
   test.each(["POST", "PATCH"])(
     "Bun does not send a request of method %s again after its kept-alive connection closed: it reports the reset",
     async (method) => {
-      const server = keptAliveThenRefusing();
+      const server = keptAliveThen("refused");
       try {
         expect(await (await fetch(server.url)).text()).toBe("ok");
         const error = await fetch(server.url, { method, body: "{}" }).catch(
@@ -134,7 +135,7 @@ describe("reachedNothing", () => {
   );
 
   test("a delete Dispatch read on a kept-alive connection, then refused on a new one, is unsettled and says to check it", async () => {
-    const server = keptAliveThenRefusing();
+    const server = keptAliveThen("refused");
     try {
       expect(await (await fetch(server.url)).text()).toBe("ok");
       const client = new DispatchClient(server.origin, bearerCredential("secret"));
@@ -155,7 +156,7 @@ describe("reachedNothing", () => {
   });
 
   test("a POST to a port nothing listens on reached no server", async () => {
-    const server = keptAliveThenRefusing();
+    const server = keptAliveThen("refused");
     try {
       server.close();
       const error = await fetch(server.url, { method: "POST", body: "{}" }).catch(
@@ -168,9 +169,298 @@ describe("reachedNothing", () => {
       server.stop();
     }
   });
+
+  test("a session move reservation to a port nothing listens on says nothing reached Dispatch, not that it may have taken effect", async () => {
+    const server = keptAliveThen("refused");
+    try {
+      server.close();
+      const client = new DispatchClient(server.origin, bearerCredential("secret"));
+      const error = await client
+        .sendRoute("POST", "/api/v2/session-moves", '{"sandbox_uid":"sandbox-1"}')
+        .catch((caught: unknown) => caught);
+      expect(server.read).toEqual([]);
+      const message = (error as Error).message;
+      expect(message).toContain("ECONNREFUSED");
+      expect(message).toContain("Nothing reached Dispatch");
+      expect(message).not.toContain("may have taken effect");
+      expect(message).not.toContain("sandbox-1");
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("a session move reservation whose tunnel the proxy refused says it was not made, not that it may have taken effect", async () => {
+    const tunnelRefused = Object.assign(
+      new Error("Proxy refused to open a tunnel: 407 Proxy Authentication Required"),
+      { code: "ERR_PROXY_TUNNEL" }
+    );
+    const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), (() =>
+      Promise.reject(tunnelRefused)) as unknown as typeof fetch);
+    const error = await client
+      .sendRoute("POST", "/api/v2/session-moves", '{"sandbox_uid":"sandbox-1"}')
+      .catch((caught: unknown) => caught);
+    const message = (error as Error).message;
+    expect(message).toStartWith("Dispatch session move reservation was not made: ");
+    expect(message).toContain("407 Proxy Authentication Required");
+    expect(message).not.toContain("may have taken effect");
+    expect(message).not.toContain("sandbox-1");
+  });
 });
 
-function keptAliveThenRefusing(): {
+describe("an answer to the copy Bun sent again after its kept-alive connection closed", () => {
+  const DELETE = "DELETE /api/v1/comments/comment-1 HTTP/1.1";
+  const actor = { kind: "session", id: "session-1" } as const;
+
+  async function afterResend(
+    answer: string,
+    send: (client: DispatchClient) => Promise<unknown> = (client) =>
+      client.deleteComment("comment-1", actor)
+  ): Promise<{
+    readonly read: readonly string[];
+    readonly error: unknown;
+  }> {
+    const server = keptAliveThen({ answer });
+    try {
+      expect(await (await fetch(server.url)).text()).toBe("ok");
+      const client = new DispatchClient(server.origin, bearerCredential("secret"), fetch, {
+        retryNoRoute: false,
+      });
+      const error = await send(client).then(
+        () => undefined,
+        (caught: unknown) => caught
+      );
+      return { read: [...server.read], error };
+    } finally {
+      server.stop();
+    }
+  }
+
+  const refusalAnswer = (status: string, code: string, error: string): string =>
+    rawAnswer(status, { "Content-Type": "application/json" }, JSON.stringify({ code, error }));
+
+  test("a plain-text 429 to a delete leaves it unsettled, never that it did not reach Dispatch", async () => {
+    const { read, error } = await afterResend(
+      rawAnswer("429 Too Many Requests", { "Content-Type": "text/plain" }, "slow down")
+    );
+    expect(read).toEqual(["GET /write HTTP/1.1", DELETE, DELETE]);
+    expect(writeOutcomeUnknown(error)).toBe(true);
+    expect((error as Error).message).toContain("429");
+    expect((error as Error).message).not.toContain("did not reach Dispatch");
+  });
+
+  test.each(["ARTIFACT_NOT_FOUND", "NOT_FOUND"])(
+    "Dispatch's 404 %s to an artifact's removal may follow the first copy's removal, which leaves no row, so the removal may have taken effect",
+    async (code) => {
+      const removal = "DELETE /api/v1/artifacts/artifact-1 HTTP/1.1";
+      const { read, error } = await afterResend(
+        refusalAnswer("404 Not Found", code, "artifact not found"),
+        (client) => client.deleteArtifact("artifact-1", actor)
+      );
+      expect(read).toEqual(["GET /write HTTP/1.1", removal, removal]);
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(writeOutcomeUnknown(error)).toBe(true);
+      expect((error as Error).message).toContain(`${code}: artifact not found`);
+      expect((error as Error).message).toContain("may or may not have taken effect");
+    }
+  );
+
+  test.each([
+    [
+      "comment",
+      "DELETE /api/v1/comments/comment-1 HTTP/1.1",
+      (client: DispatchClient) => client.deleteComment("comment-1", actor),
+    ],
+    [
+      "message",
+      "DELETE /api/v1/messages/message-1 HTTP/1.1",
+      (client: DispatchClient) => client.deleteMessage("message-1", actor),
+    ],
+  ] as const)(
+    "Dispatch's 404 NOT_FOUND to the delete of a %s is its refusal, since a delete keeps the post's row",
+    async (kind, line, send) => {
+      const { read, error } = await afterResend(
+        refusalAnswer("404 Not Found", "NOT_FOUND", `${kind} not found`),
+        send
+      );
+      expect(read).toEqual(["GET /write HTTP/1.1", line, line]);
+      expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(error).toBeInstanceOf(DispatchServiceError);
+      expect([
+        (error as DispatchServiceError).code,
+        (error as DispatchServiceError).status,
+      ]).toEqual(["NOT_FOUND", 404]);
+      expect(writeOutcomeUnknown(error)).toBe(false);
+    }
+  );
+
+  test("Dispatch's 403 to a delete is its refusal, since every copy of the request gets it alike", async () => {
+    const { read, error } = await afterResend(
+      rawAnswer(
+        "403 Forbidden",
+        { "Content-Type": "application/json" },
+        JSON.stringify({ code: "NOT_AUTHOR", error: "only the author may delete this comment" })
+      )
+    );
+    expect(read).toEqual(["GET /write HTTP/1.1", DELETE, DELETE]);
+    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect([(error as DispatchServiceError).code, (error as DispatchServiceError).status]).toEqual([
+      "NOT_AUTHOR",
+      403,
+    ]);
+    expect(writeOutcomeUnknown(error)).toBe(false);
+  });
+
+  test.each([
+    [
+      "SOURCE_ACCESS",
+      "409 Conflict",
+      "PUT /api/v1/projects/CORE/architecture-sources/acme/infra HTTP/1.1",
+      (client: DispatchClient) =>
+        client.sendRoute(
+          "PUT",
+          "/api/v1/projects/CORE/architecture-sources/acme/infra",
+          JSON.stringify({ branch: "main", actor })
+        ),
+    ],
+    [
+      "PROJECT_NOT_FOUND",
+      "404 Not Found",
+      "PUT /api/v1/projects/NOPE/default-repository HTTP/1.1",
+      (client: DispatchClient) =>
+        client.sendRoute(
+          "PUT",
+          "/api/v1/projects/NOPE/default-repository",
+          JSON.stringify({ repo: "acme/infra", actor })
+        ),
+    ],
+    [
+      "ASK_THREAD",
+      "409 Conflict",
+      "PUT /api/v1/comments/comment-1/followers/session-1 HTTP/1.1",
+      (client: DispatchClient) => client.followCommentThread("comment-1", "session-1", actor),
+    ],
+    [
+      "NOT_AN_ISSUE_MESSAGE",
+      "409 Conflict",
+      "DELETE /api/v1/messages/message-1 HTTP/1.1",
+      (client: DispatchClient) => client.deleteMessage("message-1", actor),
+    ],
+    [
+      "ARTIFACT_NOT_UNTOUCHED",
+      "409 Conflict",
+      "DELETE /api/v1/artifacts/artifact-1 HTTP/1.1",
+      (client: DispatchClient) => client.deleteArtifact("artifact-1", actor),
+    ],
+    [
+      "COMMENT_NOT_FOUND",
+      "404 Not Found",
+      "DELETE /api/v2/comments/comment-1 HTTP/1.1",
+      (client: DispatchClient) =>
+        client.sendRoute("DELETE", "/api/v2/comments/comment-1", JSON.stringify({ actor })),
+    ],
+    [
+      "MESSAGE_NOT_FOUND",
+      "404 Not Found",
+      "DELETE /api/v2/messages/message-1 HTTP/1.1",
+      (client: DispatchClient) =>
+        client.sendRoute("DELETE", "/api/v2/messages/message-1", JSON.stringify({ actor })),
+    ],
+  ] as const)(
+    "Dispatch's %s, which no earlier copy's effect can cause, is its refusal",
+    async (code, status, line, send) => {
+      const { read, error } = await afterResend(
+        refusalAnswer(status, code, "refused for every copy"),
+        send
+      );
+      expect(read).toEqual(["GET /write HTTP/1.1", line, line]);
+      expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(error).toBeInstanceOf(DispatchServiceError);
+      expect([
+        (error as DispatchServiceError).code,
+        (error as DispatchServiceError).status,
+      ]).toEqual([code, Number(status.slice(0, 3))]);
+      expect(writeOutcomeUnknown(error)).toBe(false);
+    }
+  );
+
+  test("Dispatch's 409 with a code no list names leaves a delete unsettled", async () => {
+    const { read, error } = await afterResend(
+      refusalAnswer("409 Conflict", "POST_DELETED", "the comment is deleted")
+    );
+    expect(read).toEqual(["GET /write HTTP/1.1", DELETE, DELETE]);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect((error as DispatchWriteUnsettledError).last).toMatchObject({
+      code: "POST_DELETED",
+      status: 409,
+    });
+    expect(writeOutcomeUnknown(error)).toBe(true);
+  });
+
+  test("a 200 page in Dispatch's place says the delete may have reached Dispatch, since an earlier copy may have", async () => {
+    const { read, error } = await afterResend(
+      rawAnswer("200 OK", { "Content-Type": "text/html" }, "<html>portal</html>")
+    );
+    expect(read).toEqual(["GET /write HTTP/1.1", DELETE, DELETE]);
+    expect(error).toBeInstanceOf(DispatchGatewayError);
+    expect(error).toMatchObject({ mayHaveReachedDispatch: true });
+    expect(writeOutcomeUnknown(error)).toBe(true);
+    expect((error as Error).message).toContain(
+      "the write may or may not have reached Dispatch: check whether it took effect before retrying it"
+    );
+  });
+
+  test("a no-route answer to a delete is its refusal, since a server without the route gives it to every copy", async () => {
+    const { read, error } = await afterResend(
+      refusalAnswer("404 Not Found", "NOT_FOUND", "no route for DELETE /api/v1/comments/comment-1")
+    );
+    expect(read).toEqual(["GET /write HTTP/1.1", DELETE, DELETE]);
+    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(isNoRoute(error)).toBe(true);
+    expect(writeOutcomeUnknown(error)).toBe(false);
+  });
+
+  test("the proxy's own 407 to a keyed PUT leaves it unsettled, never that the proxy sent nothing on", async () => {
+    const server = keptAliveThen({
+      answer: rawAnswer(
+        "407 Proxy Authentication Required",
+        {
+          "Content-Type": "text/plain",
+          "Cipher-Proxy-Forwarded": "false",
+          "Cipher-Proxy-Code": "GRANT_NOT_LIVE",
+        },
+        "the grant is not live"
+      ),
+    });
+    try {
+      expect(await (await fetch(server.url)).text()).toBe("ok");
+      const client = new DispatchClient(server.origin, bearerCredential("secret"));
+      const error = await client.acceptCommentDelivery("comment-1", 1, { actor }).then(
+        () => undefined,
+        (caught: unknown) => caught
+      );
+      const put = "PUT /api/v2/comments/comment-1/deliveries/1/state HTTP/1.1";
+      expect(server.read).toEqual(["GET /write HTTP/1.1", put, put]);
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(writeOutcomeUnknown(error)).toBe(true);
+      expect((error as Error).message).toContain("GRANT_NOT_LIVE");
+      expect((error as Error).message).not.toContain("sent nothing on");
+    } finally {
+      server.stop();
+    }
+  });
+});
+
+function rawAnswer(
+  status: string,
+  headers: Readonly<Record<string, string>>,
+  body: string
+): string {
+  const lines = Object.entries({ ...headers, "Content-Length": String(Buffer.byteLength(body)) });
+  return `HTTP/1.1 ${status}\r\n${lines.map(([name, value]) => `${name}: ${value}\r\n`).join("")}\r\n${body}`;
+}
+
+function keptAliveThen(newConnection: "refused" | { readonly answer: string }): {
   readonly origin: string;
   readonly url: string;
   readonly read: string[];
@@ -180,10 +470,13 @@ function keptAliveThenRefusing(): {
   const restore = captureEnvironment(["no_proxy", "NO_PROXY"]);
   process.env.no_proxy = "*";
   const read: string[] = [];
-  const listener = Bun.listen({
+  const listener = Bun.listen<{ readonly first: boolean }>({
     hostname: "127.0.0.1",
     port: 0,
     socket: {
+      open(socket) {
+        socket.data = { first: read.length === 0 };
+      },
       data(socket, chunk) {
         const line = requestLine(chunk);
         if (line === undefined) return;
@@ -192,8 +485,12 @@ function keptAliveThenRefusing(): {
           socket.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
           return;
         }
-        listener.stop();
-        socket.end();
+        if (socket.data.first) {
+          if (newConnection === "refused") listener.stop();
+          socket.end();
+          return;
+        }
+        if (newConnection !== "refused") socket.write(newConnection.answer);
       },
     },
   });

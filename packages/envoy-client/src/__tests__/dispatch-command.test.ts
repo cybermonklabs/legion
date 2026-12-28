@@ -22,6 +22,7 @@ import {
 import { hostlessTools } from "../dispatch-commands/table";
 import { executeDispatchTool } from "../dispatch-execute";
 import { NotUtf8Error } from "../dispatch-file-text";
+import { writeOutcomeUnknown } from "../dispatch-http";
 import {
   architectureSource,
   projectBody,
@@ -953,10 +954,12 @@ describe("a bare - given to a text flag", () => {
     for (const spec of dispatchToolSpecs) {
       const command = commandName(spec.name);
       const rows = new Map(
-        commandHelp(spec.name).split("\n").flatMap((line) => {
-          const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
-          return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
-        })
+        commandHelp(spec.name)
+          .split("\n")
+          .flatMap((line) => {
+            const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
+            return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
+          })
       );
       let checked = 0;
       for (const [fileFlag, placeholder] of rows) {
@@ -1701,35 +1704,83 @@ describe("architecture source listing and config writes", () => {
     }
   });
 
-  test("a refusal of add or remove keeps the server's code and status, and prints the code before its message", async () => {
-    for (const [args, status, code, error] of [
-      [
-        {
-          action: "set",
-          project: "CORE",
-          setting: "architecture-sources/acme/infra",
-          value: "main",
-        },
-        409,
-        "SOURCE_ACCESS",
-        "the GitHub App cannot read acme/infra",
-      ],
-      [
-        { action: "unset", project: "CORE", setting: "architecture-sources/acme/infra" },
-        404,
-        "SOURCE_NOT_FOUND",
-        "no architecture source acme/infra configured for CORE",
-      ],
-    ] as const) {
-      const { result } = run("dispatch_config", args, () =>
-        Response.json({ code, error }, { status })
+  test("a refusal of add keeps the server's code and status, and prints the code before its message", async () => {
+    const [status, code, error] = [409, "SOURCE_ACCESS", "the GitHub App cannot read acme/infra"];
+    const { result } = run(
+      "dispatch_config",
+      { action: "set", project: "CORE", setting: "architecture-sources/acme/infra", value: "main" },
+      () => Response.json({ code, error }, { status })
+    );
+
+    await expect(result).rejects.toMatchObject({ code, status, message: `${code}: ${error}` });
+  });
+
+  test("a remove answered 404 SOURCE_NOT_FOUND says that it may have taken effect", async () => {
+    const error = "no architecture source acme/infra configured for CORE";
+    const { result } = run(
+      "dispatch_config",
+      { action: "unset", project: "CORE", setting: "architecture-sources/acme/infra" },
+      () => Response.json({ code: "SOURCE_NOT_FOUND", error }, { status: 404 })
+    );
+
+    const said = await result.then(
+      () => "",
+      (caught: unknown) => (caught as Error).message
+    );
+    expect(said).toContain(`SOURCE_NOT_FOUND: ${error} (its only attempt)`);
+    expect(said).toContain("may or may not have taken effect");
+  });
+
+  test.each([
+    [
+      "a set",
+      { action: "set", project: "CORE", setting: "architecture-sources/acme/infra", value: "main" },
+      "PUT",
+    ],
+    [
+      "an unset",
+      { action: "unset", project: "CORE", setting: "architecture-sources/acme/infra" },
+      "DELETE",
+    ],
+  ] as const)(
+    "%s answered by a page in Dispatch's place says the write may have taken effect",
+    async (_action, args, method) => {
+      const { result, requests } = run(
+        "dispatch_config",
+        args,
+        () => new Response("<html>portal</html>", { headers: { "Content-Type": "text/html" } })
       );
 
-      await expect(result, code).rejects.toMatchObject({
-        code,
-        status,
-        message: `${code}: ${error}`,
-      });
+      const said = await result.then(
+        () => "",
+        (caught: unknown) => (caught as Error).message
+      );
+      expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
+        `${method} /api/v1/projects/CORE/architecture-sources/acme/infra`,
+      ]);
+      expect(said).toBe(
+        "Dispatch returned an unexpected response (200); the write may have taken effect. Read the setting before retrying."
+      );
     }
+  );
+});
+
+describe("a claim release answered by a page in Dispatch's place", () => {
+  test("keeps that the release may have reached Dispatch", async () => {
+    const { result, requests } = run(
+      "dispatch_claim",
+      { issue: "LEGION-2", release: true },
+      () => new Response("<html>portal</html>", { headers: { "Content-Type": "text/html" } })
+    );
+
+    const error = await result.then(
+      () => undefined,
+      (caught: unknown) => caught
+    );
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
+      "DELETE /api/v1/issues/LEGION-2/claim",
+    ]);
+    expect(writeOutcomeUnknown(error)).toBe(true);
+    expect((error as Error).message).toContain("the write may or may not have reached Dispatch");
   });
 });

@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
+import { createConnection } from "node:net";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type StubProxyAnswer, startStubProxy } from "../../test/stub-proxy";
@@ -8,7 +9,10 @@ import {
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   DispatchServiceError,
+  DispatchUnreachableError,
   type DispatchWriteRetry,
+  reviewProxyFor,
+  unreachableThroughProxy,
 } from "../dispatch-http";
 
 const PROXY_VARIABLES = [
@@ -162,3 +166,121 @@ test.serial(
     });
   }
 );
+
+test.serial(
+  "under NO_PROXY=* no_proxy=*, a review whose broker proxy refuses the connection names that refusal, and the connection it tried was the proxy's",
+  async () => {
+    const closed = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    const proxyUrl = `http://127.0.0.1:${closed.port}`;
+    closed.stop(true);
+    const route: ApproveRoute = {
+      placeholder: `agent-secrets-placeholder-approve-${"B".repeat(32)}`,
+      proxyPassword: fixtureSecret("airlock"),
+      proxyUrl,
+      caCertificate: AUTHORITY,
+      hosts: ["dispatch.example"],
+    };
+    const ended = await withProxyVariables({ NO_PROXY: "*", no_proxy: "*" }, () =>
+      new DispatchClient("https://dispatch.example", credential(route), fetch, {
+        writeRetry: NO_WAIT,
+      })
+        .reviewArtifact("artifact-1", 3, { state: "approved" })
+        .then(
+          () => null,
+          (error: unknown) => error
+        )
+    );
+    expect(ended).toBeInstanceOf(DispatchUnreachableError);
+    expect(ended).toMatchObject({ reachedNothing: true, failure: "ECONNREFUSED" });
+    expect((ended as Error).message).toBe(
+      `Dispatch at https://dispatch.example, through Cipher's proxy at ${proxyUrl}, is unreachable: ECONNREFUSED. The proxy is the secrets broker's. The review can be sent again once the broker answers.`
+    );
+  }
+);
+
+describe("the proxy option of a review on the Bun that runs it", () => {
+  const route: ApproveRoute = {
+    placeholder: `agent-secrets-placeholder-approve-${"B".repeat(32)}`,
+    proxyPassword: "proxy-password",
+    proxyUrl: "http://127.0.0.1:3128",
+    caCertificate: AUTHORITY,
+    hosts: ["dispatch.example"],
+  };
+  const named = "http://agent:proxy-password@127.0.0.1:3128/";
+
+  test.each([
+    ["1.3.3", { NO_PROXY: "*", no_proxy: "*" }, { proxy: named }],
+    ["1.3.8", { NO_PROXY: "*", no_proxy: "*" }, { proxy: named }],
+    ["1.4.2", {}, { proxy: named }],
+    ["1.4.2", { NO_PROXY: "*" }, { proxy: named, bypass: { variable: "NO_PROXY", value: "*" } }],
+    [
+      "1.4.2",
+      { no_proxy: "localhost", NO_PROXY: "*" },
+      { proxy: named, bypass: { variable: "no_proxy", value: "localhost" } },
+    ],
+    [
+      "1.4.2",
+      { no_proxy: "", NO_PROXY: ".example" },
+      { proxy: named, bypass: { variable: "NO_PROXY", value: ".example" } },
+    ],
+    ["1.4.3", { NO_PROXY: "*", no_proxy: "*" }, { proxy: { url: named, respectNoProxy: false } }],
+    ["1.4.4", { NO_PROXY: "*", no_proxy: "*" }, { proxy: { url: named, respectNoProxy: false } }],
+  ] as const)("Bun %s with %o", (bun, env, chosen) => {
+    expect(reviewProxyFor(route, bun, env)).toEqual(chosen);
+  });
+
+  test("an unreachable review that this Bun may have sent around the proxy does not claim the proxy's route or the broker", () => {
+    const failure = new DispatchUnreachableError(
+      "unreachable",
+      true,
+      "UNABLE_TO_VERIFY_LEAF_SIGNATURE"
+    );
+    const said = unreachableThroughProxy(
+      "https://dispatch.example",
+      { proxy: named, bypass: { variable: "NO_PROXY", value: "*" } },
+      "1.4.2",
+      failure,
+      "nothing-sent"
+    );
+    expect(said).toMatchObject({
+      reachedNothing: true,
+      failure: "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    });
+    expect(said.message).toBe(
+      'Dispatch at https://dispatch.example is unreachable: UNABLE_TO_VERIFY_LEAF_SIGNATURE. Bun 1.4.2 sends a request straight to a host that NO_PROXY covers, even one that names a proxy, and NO_PROXY holds "*", so this review may not have gone through Cipher\'s proxy at http://127.0.0.1:3128. Bun 1.4.3 or later sends it through that proxy whatever NO_PROXY holds. Nothing reached Dispatch.'
+    );
+  });
+});
+
+test("later data on a held socket does not count the same CONNECT twice", async () => {
+  const held = Promise.withResolvers<void>();
+  const proxy = startStubProxy((connect) => {
+    if (connect === 1) {
+      held.resolve();
+      return "hold";
+    }
+    return { status: 407, reason: "Proxy Authentication Required", code: "GRANT_NOT_LIVE" };
+  });
+  const address = new URL(proxy.url);
+  const socket = createConnection({ host: address.hostname, port: Number(address.port) });
+  const reply = (async () => {
+    let response = "";
+    for await (const chunk of socket) response += String(chunk);
+    return response.split("\r\n")[0];
+  })();
+  const send = (async () => {
+    socket.write("CONNECT dispatch.example:443 HTTP/1.1\r\n\r\n");
+    await held.promise;
+    socket.write("GET / HTTP/1.1\r\n\r\n");
+  })();
+  try {
+    const [status] = await Promise.all([reply, send]);
+    expect({ status, connects: proxy.connects }).toEqual({
+      status: "HTTP/1.1 405 Method Not Allowed",
+      connects: ["dispatch.example:443"],
+    });
+  } finally {
+    socket.destroy();
+    proxy.stop();
+  }
+});

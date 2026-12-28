@@ -1245,8 +1245,10 @@ describe("DispatchClient's writes", () => {
       scripted([refusal(503, "BROKER_UNAVAILABLE", "the secrets broker cannot be reached")])
         .fetchImpl
     );
-    expect(unchecked).not.toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(unchecked).toEqual(expect.objectContaining({ code: "BROKER_UNAVAILABLE", status: 503 }));
+    expect(unchecked).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect((unchecked as DispatchWriteUnsettledError).last).toEqual(
+      expect.objectContaining({ code: "BROKER_UNAVAILABLE", status: 503 })
+    );
 
     const bound = new AbortController();
     const hung = scripted([
@@ -1270,13 +1272,19 @@ describe("DispatchClient's writes", () => {
     expect(failed.sent).toHaveLength(1);
 
     const gateway = await follow(scripted([page(502, "Bad Gateway")]).fetchImpl);
-    expect(gateway).toBeInstanceOf(DispatchGatewayError);
-    expect(gateway).toMatchObject({ mayHaveReachedDispatch: true });
+    expect(gateway).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect((gateway as DispatchWriteUnsettledError).last).toBeInstanceOf(DispatchGatewayError);
+    expect((gateway as DispatchWriteUnsettledError).last).toMatchObject({
+      mayHaveReachedDispatch: true,
+    });
     const refusedAsk = await follow(
       scripted([refusal(409, "ASK_RESOLVED", "the ask is resolved")]).fetchImpl
     );
-    expect(refusedAsk).toBeInstanceOf(DispatchServiceError);
-    expect(refusedAsk).toMatchObject({ code: "ASK_RESOLVED", status: 409 });
+    expect(refusedAsk).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect((refusedAsk as DispatchWriteUnsettledError).last).toMatchObject({
+      code: "ASK_RESOLVED",
+      status: 409,
+    });
 
     const controller = new AbortController();
     const cancelled = scripted([
@@ -1733,7 +1741,7 @@ describe("DispatchClient's writes", () => {
 
     expect(error).toBeInstanceOf(TradeRetryingError);
     expect(sent).toHaveLength(0);
-    expect(writes().length).toBe(DISPATCH_WRITE_RETRY.pausesMs.length + 1);
+    expect(writes().length).toBe(5);
     expect(clock()).toBeLessThanOrEqual(DISPATCH_WRITE_RETRY.withinMs);
   });
 
@@ -1810,7 +1818,7 @@ describe("DispatchClient's writes", () => {
     expect((error as DispatchWriteUnsettledError).key).toBe(
       sent[0]?.headers["Idempotency-Key"] as string
     );
-    expect(sent.length).toBe(DISPATCH_WRITE_RETRY.pausesMs.length + 1);
+    expect(sent.length).toBe(5);
     expect(new Set(sent.map((request) => request.headers["Idempotency-Key"])).size).toBe(1);
   });
 

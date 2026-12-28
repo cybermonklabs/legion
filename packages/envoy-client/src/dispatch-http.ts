@@ -293,17 +293,16 @@ export class DispatchServiceError extends Error {
 export class DispatchGatewayError extends DispatchServiceError {
   override readonly fromDispatch = false;
   readonly transient: boolean;
-  readonly mayHaveReachedDispatch: boolean;
 
   constructor(
     status: number,
     readonly answer: string,
     readonly advice: string,
-    message = `${answer}, so ${advice}.`
+    message = `${answer}, so ${advice}.`,
+    readonly mayHaveReachedDispatch = mayHaveReachedServer(status)
   ) {
     super(`HTTP_${status}`, status, message);
     this.transient = gatewayClears(status);
-    this.mayHaveReachedDispatch = mayHaveReachedServer(status);
   }
 }
 
@@ -333,6 +332,41 @@ function proxyEvent(status: number, left: boolean): WriteEvent {
   return outage(status) ? "proxy-failed" : "proxy-refused";
 }
 
+const SAME_FOR_EVERY_COPY: ReadonlySet<number> = new Set([400, 401, 403, 405, 413, 415, 422]);
+
+const SAME_CODE_FOR_EVERY_COPY: Readonly<Partial<Record<string, number>>> = {
+  SOURCE_ACCESS: 409,
+  PROJECT_NOT_FOUND: 404,
+  ASK_THREAD: 409,
+  NOT_AN_ISSUE_MESSAGE: 409,
+  ARTIFACT_NOT_UNTOUCHED: 409,
+  COMMENT_NOT_FOUND: 404,
+  MESSAGE_NOT_FOUND: 404,
+};
+
+const POST_DELETE_ROUTE = /\/api\/v1\/(?:comments|messages)\/[^/]+$/;
+
+function sameForEveryCopy(
+  method: string,
+  url: string,
+  answer: Response,
+  refusal: unknown
+): refusal is DispatchServiceError {
+  return (
+    refusal instanceof DispatchServiceError &&
+    refusal.fromDispatch &&
+    proxyOwnAnswer(answer) === undefined &&
+    (SAME_FOR_EVERY_COPY.has(refusal.status) ||
+      (Object.hasOwn(SAME_CODE_FOR_EVERY_COPY, refusal.code) &&
+        SAME_CODE_FOR_EVERY_COPY[refusal.code] === refusal.status) ||
+      (method === "DELETE" &&
+        refusal.code === "NOT_FOUND" &&
+        refusal.status === 404 &&
+        POST_DELETE_ROUTE.test(new URL(url).pathname)) ||
+      isNoRoute(refusal))
+  );
+}
+
 export const CREDENTIAL_ECHOED = "CREDENTIAL_ECHOED";
 
 export class DispatchCredentialEchoError extends DispatchServiceError {
@@ -356,14 +390,17 @@ export class DispatchWriteUnsettledError extends Error {
     readonly attempts: number,
     readonly key: string | undefined,
     unanswered?: string,
-    readonly running?: WriteRunning
+    readonly running?: WriteRunning,
+    resent = false
   ) {
     let answer: string;
     let why =
       (last instanceof DispatchServiceError && mayHaveReachedServer(last.status)) ||
       last instanceof DispatchProxyRefusalError
         ? "an attempt of the write may have reached Dispatch"
-        : "an earlier attempt of the write may have reached Dispatch";
+        : resent
+          ? "Bun may have sent an earlier copy of it on a kept-alive connection that then closed, and that copy may have reached Dispatch"
+          : "an earlier attempt of the write may have reached Dispatch";
     if (last instanceof DispatchGatewayError) {
       answer = last.answer;
       if (last.status < 300) why = "the write may have reached Dispatch behind what answered it";
@@ -386,7 +423,7 @@ export class DispatchWriteUnsettledError extends Error {
         : ". Dispatch finishes an attempt it received whatever this command does, so read the " +
           "write back before you send it again: a new command sends it under a new key.";
     const bound =
-      last instanceof DispatchServiceError && last.fromDispatch
+      last instanceof DispatchServiceError && last.fromDispatch && !(resent && key === undefined)
         ? boundEnding(last.code, attempts, key)
         : undefined;
     super(
@@ -934,13 +971,71 @@ export function approveRouteProxy(route: ApproveRoute): ApproveRouteProxy {
   return { url: proxy.toString(), respectNoProxy: false };
 }
 
-interface ProxyTransport {
-  readonly credential: RequestCredential;
-  readonly init: { readonly proxy: ApproveRouteProxy; readonly tls: { readonly ca: string } };
+const NO_PROXY_ON_NAMED_PROXY_SINCE = "1.3.9";
+
+const RESPECT_NO_PROXY_SINCE = "1.4.3";
+
+export interface NoProxyBypass {
+  readonly variable: "no_proxy" | "NO_PROXY";
+  readonly value: string;
 }
 
-function originOf(url: string): string {
-  const parsed = new URL(url);
+export interface ReviewProxy {
+  readonly proxy: string | ApproveRouteProxy;
+  readonly bypass?: NoProxyBypass | undefined;
+}
+
+export function reviewProxyFor(
+  route: ApproveRoute,
+  bun: string,
+  env: Readonly<Record<string, string | undefined>>
+): ReviewProxy {
+  const proxy = approveRouteProxy(route);
+  if (Bun.semver.order(bun, RESPECT_NO_PROXY_SINCE) >= 0) return { proxy };
+  if (Bun.semver.order(bun, NO_PROXY_ON_NAMED_PROXY_SINCE) < 0) return { proxy: proxy.url };
+  const lower = env.no_proxy ?? "";
+  const bypass: NoProxyBypass =
+    lower === ""
+      ? { variable: "NO_PROXY", value: env.NO_PROXY ?? "" }
+      : { variable: "no_proxy", value: lower };
+  return bypass.value === "" ? { proxy: proxy.url } : { proxy: proxy.url, bypass };
+}
+
+export function unreachableThroughProxy(
+  dispatch: string,
+  chosen: ReviewProxy,
+  bun: string,
+  failure: DispatchUnreachableError,
+  state: WriteState
+): DispatchUnreachableError {
+  const proxy = originOf(chosen.proxy);
+  const { bypass } = chosen;
+  const message =
+    bypass === undefined
+      ? `Dispatch at ${dispatch}, through Cipher's proxy at ${proxy}, is unreachable: ${failure.failure}. The proxy is the secrets broker's.${
+          state !== "nothing-sent"
+            ? ""
+            : certificateRefused(failure.failure)
+              ? " Nothing reached Dispatch."
+              : " The review can be sent again once the broker answers."
+        }`
+      : `Dispatch at ${dispatch} is unreachable: ${failure.failure}. Bun ${bun} sends a request straight to a host that NO_PROXY covers, even one that names a proxy, and ${bypass.variable} holds ${JSON.stringify(bypass.value)}, so this review may not have gone through Cipher's proxy at ${proxy}. Bun ${RESPECT_NO_PROXY_SINCE} or later sends it through that proxy whatever NO_PROXY holds.${
+          state === "nothing-sent" ? " Nothing reached Dispatch." : ""
+        }`;
+  return new DispatchUnreachableError(message, failure.reachedNothing, failure.failure);
+}
+
+interface ProxyTransport {
+  readonly credential: RequestCredential;
+  readonly init: {
+    readonly proxy: string | ApproveRouteProxy;
+    readonly tls: { readonly ca: string };
+  };
+  readonly bypass?: NoProxyBypass | undefined;
+}
+
+function originOf(proxy: string | ApproveRouteProxy): string {
+  const parsed = new URL(typeof proxy === "string" ? proxy : proxy.url);
   return `${parsed.protocol}//${parsed.host}`;
 }
 
@@ -1205,13 +1300,16 @@ function whyNotAnArray(answer: unknown): string {
 
 const GATEWAY_PAGE = "which looks like a proxy or gateway page rather than Dispatch's own answer";
 
-function gatewayAdvice(writes: boolean, status: number): string {
+function gatewayAdvice(writes: boolean, status: number, resent: boolean): string {
   if (!gatewayClears(status)) {
     return "a retry gets the same answer until the Dispatch URL, or whatever answers in its place, is fixed";
   }
-  if (!writes || (status >= 200 && status < 300)) return "a retry may succeed";
-  return mayHaveReachedServer(status)
-    ? "the write may or may not have reached Dispatch: check whether it took effect before retrying it"
+  if (!writes) return "a retry may succeed";
+  if (resent || mayHaveReachedServer(status)) {
+    return "the write may or may not have reached Dispatch: check whether it took effect before retrying it";
+  }
+  return status >= 200 && status < 300
+    ? "a retry may succeed"
     : "the write did not reach Dispatch, and a retry may succeed";
 }
 
@@ -2079,7 +2177,7 @@ export class DispatchClient {
         `a person's review goes through Cipher's proxy, which reaches https://${route.hosts.join(" and https://")} alone, and the Dispatch URL is ${urlForText(this.#baseUrl, DISPATCH_URL_SETTING)}, so no review was sent`
       );
     }
-    const proxy = approveRouteProxy(route);
+    const { proxy, bypass } = reviewProxyFor(route, Bun.version, process.env);
     const proxyBasic = Buffer.from(`${APPROVE_PROXY_USER}:${route.proxyPassword}`).toString(
       "base64"
     );
@@ -2091,7 +2189,7 @@ export class DispatchClient {
       headers: () => ({ Authorization: `DPoP ${route.placeholder}` }),
       secret: () => route.placeholder,
     };
-    return { credential, init: { proxy, tls: { ca: route.caCertificate } } };
+    return { credential, init: { proxy, tls: { ca: route.caCertificate } }, bypass };
   }
 
   async recordResult(
@@ -3322,7 +3420,15 @@ export class DispatchClient {
           undefined,
           false
         ));
-      } catch {
+      } catch (error) {
+        if (error instanceof DispatchUnreachableError && error.reachedNothing) {
+          throw new Error(
+            `Dispatch session move reservation was not made: ${error.message} Nothing reached Dispatch.`
+          );
+        }
+        if (error instanceof AirlockTunnelRefusedError) {
+          throw new Error(`Dispatch session move reservation was not made: ${error.message}.`);
+        }
         throw new Error(
           "Dispatch session move reservation got no HTTP response; it may have taken effect"
         );
@@ -3415,6 +3521,11 @@ export class DispatchClient {
     headers?: Readonly<Record<string, string>>
   ): Promise<SentRequest> {
     const earlierPresentations: Readonly<Record<string, string>>[] = [];
+    const resent = writes && sentAgainByBun(method);
+    const unsettled = (refusal: Error, attempts: number): Error =>
+      resent
+        ? new DispatchWriteUnsettledError(refusal, attempts, undefined, undefined, undefined, true)
+        : refusal;
     let toldStale = false;
     let current: SentRequest;
     for (let attempt = 1; ; attempt++) {
@@ -3439,14 +3550,17 @@ export class DispatchClient {
         `${refusal.error}; Dispatch refused ${attempt === 1 ? "1 attempt" : `${attempt} attempts`} ` +
         `with ${answer.status} ${refusal.code}`;
       if (attempt > WAIT_OUT_RETRIES) {
-        throw refusalError(
-          answer,
-          refusal,
-          asked > 0
-            ? `${refused}, waiting out its Retry-After between them, so wait ${seconds} s ` +
-                "(Retry-After) and try again"
-            : `${refused}, waiting between them, and the last asked for no wait the client ` +
-                `could use, so wait ${seconds} s and try again`
+        throw unsettled(
+          refusalError(
+            answer,
+            refusal,
+            asked > 0
+              ? `${refused}, waiting out its Retry-After between them, so wait ${seconds} s ` +
+                  "(Retry-After) and try again"
+              : `${refused}, waiting between them, and the last asked for no wait the client ` +
+                  `could use, so wait ${seconds} s and try again`
+          ),
+          attempt
         );
       }
       const pastDeadline =
@@ -3456,7 +3570,7 @@ export class DispatchClient {
           : `${refused}, and waiting ${seconds} s, as it asked for no wait the client could ` +
             `use, would pass the client's deadline, so wait ${seconds} s and try again`;
       if (performance.now() + wait + WAIT_OUT_SEND_RESERVE_MS >= this.#deadlineAt) {
-        throw refusalError(answer, refusal, pastDeadline);
+        throw unsettled(refusalError(answer, refusal, pastDeadline), attempt);
       }
       try {
         await (this.writeRetry.pause ?? pauseFor)(
@@ -3465,11 +3579,20 @@ export class DispatchClient {
         );
       } catch (error) {
         if (signal?.aborted !== true && stoppedEvent(this.#signal, false, error) === "deadline") {
-          throw refusalError(answer, refusal, pastDeadline);
+          throw unsettled(refusalError(answer, refusal, pastDeadline), attempt);
         }
         throw error;
       }
       earlierPresentations.push(sent.presented);
+    }
+    if (resent && !current.answer.ok) {
+      const refusal: unknown = await this.#response(method, url, current.answer, writes).catch(
+        (error: unknown) => error
+      );
+      if (!(refusal instanceof Error) || sameForEveryCopy(method, url, current.answer, refusal)) {
+        throw refusal;
+      }
+      throw unsettled(refusal, 1);
     }
     if (!writes || !mayHaveReachedServer(current.answer.status)) return current;
     const refusal: unknown = await this.#response(method, url, current.answer, writes).catch(
@@ -3573,6 +3696,7 @@ export class DispatchClient {
     let limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
     const { key, progress } = write;
     const stores = rowStores(write.row);
+    const resent = stores && sentAgainByBun(method);
     const credential = via?.credential ?? this.#credential;
     const headers: Record<string, string> = {
       Accept: accept,
@@ -3714,7 +3838,10 @@ export class DispatchClient {
     let event = last.event;
     for (;;) {
       const step = writeStep(state, event, stores);
-      state = step.state;
+      state =
+        resent && last.answer !== undefined && last.event !== "no-route" && step.action !== "settle"
+          ? "may-have-landed"
+          : step.state;
       if ((event === "silence" || event === "in-flight") && !upload) {
         if (!stores) {
           inFlight = true;
@@ -3964,6 +4091,7 @@ export class DispatchClient {
     via: ProxyTransport | undefined
   ): Promise<unknown> {
     const { request, progress } = write;
+    const resent = rowStores(write.row) && sentAgainByBun(method);
     if (
       answer?.response.status === 409 &&
       answer.code === IDEMPOTENCY_KEY_COMMITTED &&
@@ -3975,7 +4103,7 @@ export class DispatchClient {
     if (answer?.proxy !== undefined) {
       own =
         via === undefined
-          ? this.#airlockAnswer(answer, answer.proxy)
+          ? this.#airlockAnswer(answer, answer.proxy, resent)
           : this.#proxyRefusal(
               request,
               via,
@@ -3996,7 +4124,13 @@ export class DispatchClient {
         event
       );
     } else if (via !== undefined && failure instanceof DispatchUnreachableError) {
-      own = this.#proxyUnreachable(via, failure, state);
+      own = unreachableThroughProxy(
+        urlForText(this.#baseUrl, DISPATCH_URL_SETTING),
+        { proxy: via.init.proxy, bypass: via.bypass },
+        Bun.version,
+        failure,
+        state
+      );
     } else if (answer?.response.ok === true) {
       if (!answer.echoed || !rowStores(write.row)) {
         return this.#missingWriteAnswer(method, url, answer.response, write, answer.text);
@@ -4026,24 +4160,13 @@ export class DispatchClient {
       running !== undefined || answer === undefined || answer.proxy !== undefined
         ? unansweredClause(event, request, last, running)
         : undefined;
-    return new DispatchWriteUnsettledError(last, progress.sent, write.key, unanswered, running);
-  }
-
-  #proxyUnreachable(
-    via: ProxyTransport,
-    failure: DispatchUnreachableError,
-    state: WriteState
-  ): DispatchUnreachableError {
-    const again =
-      state !== "nothing-sent"
-        ? ""
-        : certificateRefused(failure.failure)
-          ? " Nothing reached Dispatch."
-          : " The review can be sent again once the broker answers.";
-    return new DispatchUnreachableError(
-      `Dispatch at ${urlForText(this.#baseUrl, DISPATCH_URL_SETTING)}, through Cipher's proxy at ${originOf(via.init.proxy.url)}, is unreachable: ${failure.failure}. The proxy is the secrets broker's.${again}`,
-      failure.reachedNothing,
-      failure.failure
+    return new DispatchWriteUnsettledError(
+      last,
+      progress.sent,
+      write.key,
+      unanswered,
+      running,
+      resent
     );
   }
 
@@ -4057,7 +4180,7 @@ export class DispatchClient {
     event: WriteEvent
   ): DispatchProxyRefusalError {
     const said = excerpt(text, this.#sent.with(this.token));
-    const by = `${request} was answered ${status} ${code} by Cipher's proxy at ${originOf(via.init.proxy.url)}${said === "" ? "" : ` (${JSON.stringify(said)})`}`;
+    const by = `${request} was answered ${status} ${code} by Cipher's proxy at ${originOf(via.init.proxy)}${said === "" ? "" : ` (${JSON.stringify(said)})`}`;
     const message =
       state !== "nothing-sent"
         ? event === "proxy-unsettled"
@@ -4069,10 +4192,10 @@ export class DispatchClient {
     return new DispatchProxyRefusalError(code, status, message);
   }
 
-  #airlockAnswer(answer: WriteAnswer, proxy: ProxyOwnAnswer): Error {
+  #airlockAnswer(answer: WriteAnswer, proxy: ProxyOwnAnswer, resent: boolean): Error {
     const body = excerpt(answer.text, this.#sent.with(this.token));
     const { status } = answer.response;
-    return proxy.left
+    return proxy.left || resent
       ? new AirlockOutcomeUnknownError(status, proxy.code, body)
       : new AirlockRefusedError(status, proxy.code, body);
   }
@@ -4179,10 +4302,13 @@ export class DispatchClient {
     const redirected =
       target === undefined ? "" : ` (a redirect to ${target}, which this client does not follow)`;
     const request = `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`;
+    const resent = writes && sentAgainByBun(method);
     return new DispatchGatewayError(
       response.status,
       `${request} answered ${response.status}${reason}${redirected} with ${body}, ${caller.also ?? ""}${GATEWAY_PAGE}`,
-      caller.advice ?? gatewayAdvice(writes, response.status)
+      caller.advice ?? gatewayAdvice(writes, response.status, resent),
+      undefined,
+      resent || mayHaveReachedServer(response.status)
     );
   }
 }

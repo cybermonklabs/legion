@@ -26,7 +26,8 @@ export function refusalWithCode(error: unknown, ...clauses: string[]): unknown {
       error.status,
       error.answer,
       error.advice,
-      `${error.code}: ${told}`
+      `${error.code}: ${told}`,
+      error.mayHaveReachedDispatch
     );
   }
   if (!(error instanceof DispatchServiceError)) return error;

@@ -1955,13 +1955,14 @@ test("a take whose check before its first send throws sends nothing", async () =
   expect(requests).toEqual([]);
 });
 
-for (const [name, noRoute, answered, take] of [
+for (const [name, noRoute, answered, take, resendable] of [
   [
     "a direct message's take",
     "no route for POST /api/v1/messages/post-1/deliveries/1/accept",
     { message_id: "post-1", body: "Ship it.", delivery: "steer" },
     (client: DispatchClient, check: () => void) =>
       client.acceptMessageDelivery("post-1", 1, { actor }, check),
+    false,
   ],
   [
     "a direct post's take",
@@ -1969,8 +1970,10 @@ for (const [name, noRoute, answered, take] of [
     { comment_id: "post-1", body: "Ship it.", delivery: "steer" },
     (client: DispatchClient, check: () => void) =>
       client.acceptCommentDelivery("post-1", 1, { actor }, check),
+    true,
   ],
 ] as const) {
+  const overloaded = () => refusal(429, "OVERLOADED", "1");
   const closing = (first: () => Response) => {
     let open = true;
     let sent = 0;
@@ -1997,7 +2000,7 @@ for (const [name, noRoute, answered, take] of [
   test(`${name} checks its recipient again after a wait, so a session that closed meanwhile takes nothing`, async () => {
     for (const first of [
       () => jsonResponse({ code: "NOT_FOUND", error: noRoute }, 404),
-      () => refusal(429, "OVERLOADED", "1"),
+      ...(resendable ? [] : [overloaded]),
     ]) {
       const { taking, sent } = closing(first);
       await expect(taking).rejects.toThrow("the session closed");
@@ -2007,11 +2010,16 @@ for (const [name, noRoute, answered, take] of [
 
   // If this test fails because it is brittle, delete it.
   test(`${name} that may be stored is sent to its end, so a session that closed meanwhile learns it took the post`, async () => {
-    const { taking, sent } = closing(() => {
-      throw new TypeError("The socket connection was closed unexpectedly");
-    });
-    expect((await taking) as unknown).toEqual(answered);
-    expect(sent()).toBe(2);
+    for (const first of [
+      () => {
+        throw new TypeError("The socket connection was closed unexpectedly");
+      },
+      ...(resendable ? [overloaded] : []),
+    ]) {
+      const { taking, sent } = closing(first);
+      expect((await taking) as unknown).toEqual(answered);
+      expect(sent()).toBe(2);
+    }
   });
 }
 
@@ -2769,24 +2777,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([]);
   });
 
-  test("a DELETE answered 503 TRANSACTION_TIMEOUT is not sent again and ends as Dispatch's refusal", async () => {
-    const { fetchImpl, requests } = fakeFetch([refusal(503, TRANSACTION_TIMEOUT)]);
-    const { state, writeRetry } = fakeClock();
-
-    const error = await retryClient(fetchImpl, writeRetry)
-      .deleteArtifact("doc-1", actor)
-      .then(
-        () => undefined,
-        (caught: unknown) => caught
-      );
-    expect(error).toBeInstanceOf(DispatchServiceError);
-    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(error).toMatchObject({ code: TRANSACTION_TIMEOUT, status: 503, fromDispatch: true });
-    expect(writeOutcomeUnknown(error)).toBe(false);
-    expect(requests).toHaveLength(1);
-    expect(state.waits).toEqual([]);
-  });
-
   test.each([
     {
       code: TRANSACTION_TIMEOUT,
@@ -2825,9 +2815,14 @@ describe("DispatchClient waits out Retry-After", () => {
 
   test.each([
     {
+      code: TRANSACTION_TIMEOUT,
+      says: ["may or may not have taken effect"],
+      saysNot: ["wrote nothing", "is safe"],
+    },
+    {
       code: TRANSACTION_OUTCOME_UNKNOWN,
-      says: ["outcome is unknown", "sending it again is safe"],
-      saysNot: ["may or may not have taken effect", "Idempotency-Key"],
+      says: ["may or may not have taken effect"],
+      saysNot: ["is safe", "Idempotency-Key"],
     },
     { code: "DATABASE_BUSY", says: ["may or may not have taken effect"], saysNot: ["is safe"] },
   ])(

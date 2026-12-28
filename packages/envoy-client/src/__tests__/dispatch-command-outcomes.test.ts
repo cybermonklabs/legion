@@ -266,15 +266,18 @@ describe("Dispatch command outcomes on a real connection", () => {
     expect(error).toMatchObject({ key: undefined });
   });
 
-  test("a refused unkeyed PUT is not retried", async () => {
+  test("a refused unkeyed PUT is not retried, and a 409 no list names leaves it unsettled", async () => {
     const dispatch = await dispatchOn(true, (request) => (request === ASK_READ ? askRead : closed));
 
     const error = await follow(dispatch.url);
 
     expect(dispatch.requests).toEqual([ASK_READ, FOLLOW]);
-    expect(error).toBeInstanceOf(DispatchServiceError);
-    expect(error).toMatchObject({ code: "ISSUE_CLOSED", status: 409 });
-    expect(writeOutcomeUnknown(error)).toBe(false);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect((error as DispatchWriteUnsettledError).last).toMatchObject({
+      code: "ISSUE_CLOSED",
+      status: 409,
+    });
+    expect(writeOutcomeUnknown(error)).toBe(true);
   });
 
   for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {

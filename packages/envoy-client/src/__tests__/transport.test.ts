@@ -16,6 +16,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-role.json";
 import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-interests.json";
 import { delivered } from "../../test/delivered";
+import { startStubProxy } from "../../test/stub-proxy";
 import { consumerDelivery } from "../../test/subscribe-answer";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import { type ConsumerDeliveryOptions, createConsumerDelivery } from "../consumer-delivery";
@@ -2761,6 +2762,34 @@ describe("EnvoyClient", () => {
       );
     }
   );
+
+  test("a send whose every CONNECT the proxy refuses reached no listener: it is refused, not unconfirmed, and says nothing of a missing credential", async () => {
+    const proxy = startStubProxy(() => ({
+      status: 407,
+      reason: "Proxy Authentication Required",
+      code: "GRANT_NOT_LIVE",
+    }));
+    const notices: string[] = [];
+    try {
+      const client = createEnvoyClient({
+        baseUrl: "https://listener.example",
+        fetch: (input, init) =>
+          fetch(input, { ...init, proxy: { url: proxy.url, respectNoProxy: false } }),
+        retryDelayMs: 0,
+        noCredential: "no credential is configured",
+        withoutCredential: (why) => () => notices.push(why),
+      });
+      const error = await client
+        .send({ sourceSessionID: "ses_source", targetSessionID: "ses_target", message: "hello" })
+        .catch((caught: unknown) => caught);
+      expect(proxy.connects).toEqual(["listener.example:443", "listener.example:443"]);
+      expect(error).not.toBeInstanceOf(EnvoySendUnconfirmedError);
+      expect(error).toBeInstanceOf(EnvoyUnreachedError);
+      expect(notices).toEqual([]);
+    } finally {
+      proxy.stop();
+    }
+  });
 
   test("a send whose 2xx answer does not parse is not confirmed delivered", async () => {
     const recorded = recordFetch([new Response("{", { status: 200 })]);

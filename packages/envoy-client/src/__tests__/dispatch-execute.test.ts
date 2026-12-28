@@ -22341,7 +22341,7 @@ for (const [tool, args, kind, id] of [
   ["dispatch_delete_comment", { comment: correctedComment }, "comment", correctedComment],
   ["dispatch_delete_message", { message: correctedMessage }, "message", correctedMessage],
 ] as const) {
-  test(`a contended ${tool} says nothing was written and to run the command again`, async () => {
+  test(`a contended ${tool} may follow an earlier copy of the delete, so it says to check whether it took effect`, async () => {
     const refusal =
       "a send of this post moved while the delete was being written; nothing was written, and the same delete can be sent again";
     const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
@@ -22350,21 +22350,25 @@ for (const [tool, args, kind, id] of [
         headers: { "Content-Type": "application/json", "Retry-After": "1" },
       });
 
-    await expect(
-      executeDispatchTool({
-        tool,
-        args,
-        cwd: "/workspace",
-        host: "omp",
-        sessionId: "session-42",
-        config,
-        env: {},
-        exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as typeof fetch,
-      })
-    ).rejects.toThrow(
-      `DELETE_CONTENDED: ${refusal}; ${kind} ${id} stands: run the same dispatch delete-${kind} command again`
+    const error = await executeDispatchTool({
+      tool,
+      args,
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-42",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    }).then(
+      () => undefined,
+      (caught: unknown) => caught
     );
+    const said = (error as Error).message;
+    expect(said).toBe(
+      `DELETE_CONTENDED: ${refusal} (its only attempt), and Bun may have sent an earlier copy of it on a kept-alive connection that then closed, and that copy may have reached Dispatch, so it may or may not have taken effect: check whether it did before retrying it.`
+    );
+    expect(said).not.toContain(`${kind} ${id} stands`);
   });
 }
 
