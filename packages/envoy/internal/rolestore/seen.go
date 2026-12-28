@@ -15,8 +15,8 @@ const trustSeen = 50 * time.Minute
 
 var errOlder = errors.New("the leader names an older lease than this process has seen")
 
-// SeenLeases is the newest good lease of each role that one process has read at the leader, over all its
-// connections. A server that searches wrongly can name an older record of a key, or none, and says nothing of it.
+// SeenLeases is the newest good lease of each role that one process has read at the leader or written, over all
+// its connections. A server that searches wrongly can name an older record of a key, or none, and says nothing of it.
 // A deletion leaves nothing behind, so a lease that is not there any more has to show by itself that it may be
 // gone (rolelease.Lease.MayBeGone). A lease that this release cannot decode is not remembered.
 //
@@ -132,20 +132,13 @@ func (s *SeenLeases) followedAt(at time.Time) {
 
 type losses struct{ small, rest, restored time.Time }
 
-func latest(a, b time.Time) time.Time {
-	if b.After(a) {
-		return b
-	}
-	return a
-}
-
 func (s *SeenLeases) note(groups roleservice.Groups) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := losses{
-		small:    latest(s.losses.small, groups.Small.LeasesLostAt),
-		rest:     latest(s.losses.rest, groups.Rest.LeasesLostAt),
-		restored: latest(s.losses.restored, latest(groups.Small.RestoredAt, groups.Rest.RestoredAt)),
+		small:    rolelease.Latest(s.losses.small, groups.Small.LeasesLostAt),
+		rest:     rolelease.Latest(s.losses.rest, groups.Rest.LeasesLostAt),
+		restored: rolelease.Latest(s.losses.restored, rolelease.Latest(groups.Small.RestoredAt, groups.Rest.RestoredAt)),
 	}
 	if s.noted && now != s.losses {
 		s.forget()

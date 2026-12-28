@@ -70,8 +70,7 @@ func (e *Engine) tidyKey(ctx context.Context, group Group, role rolelease.Role) 
 			return markedRole{}, err
 		}
 		landed := true
-		key, do := rolelease.TidyKey(f.Facts)
-		switch do {
+		switch key, do := rolelease.TidyKey(f.Facts); do {
 		case rolelease.Write:
 			value, err := rolelease.EncodeSuspendedRole(key)
 			if err != nil {
@@ -88,10 +87,9 @@ func (e *Engine) tidyKey(ctx context.Context, group Group, role rolelease.Role) 
 		if !landed {
 			continue
 		}
-		tidied := markedRole{role: role, read: true, mark: f.Mark.Stands}
+		tidied := markedRole{role: role, read: true, kept: f.Kept()}
 		if holder := f.Named(); holder != nil {
 			tidied.holder = *holder
-			tidied.keyed = do != rolelease.Delete && key.Session == holder.Session
 		}
 		return tidied, nil
 	}

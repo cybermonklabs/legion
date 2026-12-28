@@ -132,6 +132,7 @@ The service does not start on a stream with other subjects, without that metadat
 While one of them has no leader, a send, a page and a receipt hear `unavailable` for the roles whose mail lies there.
 A claim and the question who holds the role need no mail, and every other role is served.
 A minute pass does its work for the others and is not whole.
+Until a pass is whole again, the ages of the unread messages rise and never fall, so an alert can go on for a message that has ended.
 After a loss or a restore of one stream, set `restored_at` in the record of both groups: every holder then hears of a gap, also one whose mail lies in another stream.
 
 ## Which side serves a role
@@ -279,10 +280,10 @@ The service answers each mark that stands under `roles.<owner>.<session>` in the
 | Answer | When | What the owner does |
 | --- | --- | --- |
 | `none` | No message waits that the session may see, and no role of it can get lost while it sleeps | It freezes the agent, if fan-out answers `none` too |
-| `waits`, with a time | A message waits, the value of a mark that had `none` cannot be read or decoded any more, a group of roles leaves this service's side, or the mail was restored after the mark was set | It starts the agent |
+| `waits`, with a time | A message waits, the value of a mark that had `none` cannot be read or decoded any more, a group of roles leaves this service's side, the mail was restored after the mark was set, or the session claims a role under another owner or none after the answer was `none` | It starts the agent |
 | No answer to this mark | The service cannot tell: a store does not answer, the leases were lost less than 5 minutes ago, or a role of the session names another owner or none | It leaves the agent awake, and looks again |
 
-An owner hears of no mail that waits at a role under another owner: such a role only keeps it from the answer `none`.
+An owner hears of no mail that waits at a role under another owner: such a role only keeps it from the answer `none`, or ends it.
 `waits` stays until the mark ends, also once the message has ended.
 The bucket keeps older values of a key: the newest one counts.
 
@@ -375,9 +376,12 @@ The engine has these series, and each replica reports its own:
 ### An older lease
 
 A damaged NATS server can name an older lease of a role than the newest, or none.
-Each process remembers the newest lease of each role that it has read, also when it changes its connections.
+Each process remembers the newest lease of each role that it has read or written, also when it changes its connections.
 Where the leader names none, a process believes it only if the lease that it remembers may have been deleted: released 72 hours ago, its holder gone for 30 days, or older than the noted loss.
 Where the leader names an older one, every act on that role hears `unavailable`, the log says `the leader names an older lease than this process has seen`, and no owner of a suspended agent hears that nothing waits.
+
+If one replica alone answers `unavailable` for a role and the others serve it, restart that replica: it remembers a number that the lease does not have.
+Else no replica can serve the role:
 
 1. Let each of the other servers lead the stream `KV_envoy_role_leases` in turn.
    The errors end once a server leads that holds the newest lease.

@@ -78,6 +78,15 @@ func (s *passScene) claimsOn(e *roleservice.Engine, by rolelease.Caller, role, m
 	return e.Claim(s.Context(), by, native.RoleClaimRequest{Role: role, Project: "ACME", ClientInstanceID: "p", Mode: mode})
 }
 
+func (s *passScene) claimsUnder(owner, role string) {
+	s.Helper()
+	by := agent("ses_a")
+	by.Owner = owner
+	if got := s.claimsOn(s.engine, by, role, native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld {
+		s.Fatalf("the claim of %s under owner %q = %+v", role, owner, got)
+	}
+}
+
 func (s *passScene) releases(role, session, mode string, epoch uint64) {
 	s.Helper()
 	ask := native.RoleReleaseRequest{Mode: mode, HeldRole: native.HeldRole{Role: role, Project: "ACME", HolderEpoch: epoch}}

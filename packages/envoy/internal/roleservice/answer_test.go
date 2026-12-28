@@ -2,6 +2,7 @@ package roleservice_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -81,11 +82,7 @@ func TestWhatAPassTellsTheOwnerOfAMark(t *testing.T) {
 	reclaims := func(owner string) func(s *passScene) {
 		return func(s *passScene) {
 			suspendedAgent(s)
-			by := agent("ses_a")
-			by.Owner = owner
-			if got := s.engine.Claim(s.Context(), by, native.RoleClaimRequest{Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: native.RoleClaimModeSoft}); got.Result != native.RoleClaimResultHeld {
-				s.Fatalf("the claim under owner %q = %+v", owner, got)
-			}
+			s.claimsUnder(owner, "reviewer")
 		}
 	}
 	for _, row := range []struct {
@@ -125,6 +122,8 @@ func TestWhatAPassTellsTheOwnerOfAMark(t *testing.T) {
 		{"a lease that names no owner", reclaims(""), "", false},
 		{"a lease that names another owner", reclaims("owner-2"), "", false},
 		{"mail waits at a role that names another owner", func(s *passScene) { reclaims("owner-2")(s); s.stores("reviewer", "m1") }, "", false},
+		{"nothing waited, and the session claims a role under another owner", func(s *passScene) { s.quiet(); s.claimsUnder("owner-2", "tester") }, "waits", false},
+		{"nothing waited, and the session claims a role under no owner", func(s *passScene) { s.quiet(); s.claimsUnder("", "tester") }, "waits", false},
 		{"a lease that cannot be decoded", func(s *passScene) { suspendedAgent(s); put(s.T, &s.world.Leases, "ACME.tester", "{}") }, "", true},
 		{"a key that cannot be decoded", func(s *passScene) { suspendedAgent(s); put(s.T, &s.world.Links, "suspended.ACME.tester", "{}") }, "", true},
 		{"the leases were lost 299 s ago", serves(func(g *roleservice.Groups) { g.Small.LeasesLostAt = start.Add(-2*time.Hour - 239*time.Second) }), "", false},
@@ -354,6 +353,63 @@ func TestAClaimIsNotHeldWithoutTheKeyThatAMarkMayWant(t *testing.T) {
 		s.claims("tester", "ses_a", native.RoleClaimModeSoft)
 		if !record(t, &s.world.Links, "suspended.ACME.tester").Found {
 			t.Errorf("over at read %d: the repeat is held, and the role has no key", last)
+		}
+	}
+}
+
+// A pass has looked for mail and is about to write that nothing waits, when a call finds what the pass did not see. The
+// call cannot read the mark any more, from its first, second or third read on.
+func TestADoubtBesideAPassStopsItsAnswer(t *testing.T) {
+	older, err := native.EncodeAnswer(native.Answer{ID: randomID("mark-0"), State: native.AnswerStateWaits, Since: start})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := func(want string) func(s *passScene, e *roleservice.Engine) {
+		return func(s *passScene, e *roleservice.Engine) {
+			if got := s.claimsOn(e, agent("ses_a"), "tester", native.RoleClaimModeSoft); got.Result != want {
+				s.Errorf("the claim hears %+v, want %s", got, want)
+			}
+		}
+	}
+	sends := func(s *passScene, e *roleservice.Engine) { s.sendsThrough(e, "m1", rolelease.SendStored) }
+	for _, row := range []struct {
+		what  string
+		calls func(s *passScene, e *roleservice.Engine)
+		last  int
+		want  string
+	}{
+		{"a claim of one more role", claims(native.RoleClaimResultHeld), 1, ""},
+		{"a claim of one more role", claims(native.RoleClaimResultUnavailable), 2, ""},
+		{"a claim that has written the key", claims(native.RoleClaimResultHeld), 3, native.AnswerStateNone},
+		{"a send", sends, 1, native.AnswerStateWaits},
+		{"a send", sends, 2, native.AnswerStateWaits},
+		{"a send", sends, 3, native.AnswerStateWaits},
+	} {
+		for _, stands := range []string{"", string(older)} {
+			t.Run(fmt.Sprintf("%s without read %d, and %q stands", row.what, row.last, stands), func(t *testing.T) {
+				s := newPassScene(t)
+				suspendedAgent(s)
+				if stands != "" {
+					put(t, &s.world.Links, answerOfA, stands)
+				}
+				reads := 0
+				call := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+					if call.Name == "Marks.Read" {
+						if reads++; reads >= row.last {
+							return rolemailbox.ErrTryAgain
+						}
+					}
+					return do()
+				}))
+				pass := s.on(storetest.Around(s.world.Stores(), during("Mail.Subjects "+acme("reviewer").Mailbox(), func() { row.calls(s, call) })))
+				if err := pass.Pass(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if reads < row.last {
+					t.Fatalf("the call reads the mark %d times", reads)
+				}
+				s.hears("after the pass", row.want)
+			})
 		}
 	}
 }

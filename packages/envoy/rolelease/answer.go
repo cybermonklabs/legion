@@ -1,6 +1,7 @@
 package rolelease
 
 import (
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -30,25 +31,27 @@ type MarkedRole struct {
 
 // AnswerInput is the suspend mark that an owner set, with what the stores say about the roles of its session.
 // Given is the answer that stands. Served is false while a group is not with the service, or may be about to leave
-// it. Whole says that Roles has every role of the session, and that nothing was told since they were read. The two
-// times are the last ones of both groups.
+// it. Whole says that Roles has every role of the session, and that nothing was told since they were read. Fresh says
+// that a call has just written what Roles says, so a pass may be about to answer without it. The two times are the
+// last ones of both groups.
 type AnswerInput struct {
 	Owner        string
 	Mark         Mark
 	Given        *native.Answer
 	Roles        []MarkedRole
 	Whole        bool
+	Fresh        bool
 	Served       bool
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
 	Now          time.Time
 }
 
-func (in AnswerInput) mail() (waits Answer, since time.Time, kept bool) {
+func (in AnswerInput) mail() (waits Answer, since time.Time, kept, foreign bool) {
 	waits, kept = No, in.Whole
 	for _, r := range in.Roles {
 		if r.Owner != in.Owner {
-			kept = false
+			kept, foreign = false, true
 			continue
 		}
 		kept = kept && r.Kept
@@ -59,7 +62,11 @@ func (in AnswerInput) mail() (waits Answer, since time.Time, kept bool) {
 			waits = Unknown
 		}
 	}
-	return waits, since, kept
+	return waits, since, kept, foreign
+}
+
+func (in AnswerInput) doubtful(r MarkedRole) bool {
+	return !r.Kept || r.Waits == Yes && in.Mark.Stands == Unknown
 }
 
 // AnswerMark says what to do with the answer to a mark, and gives the answer to write. The owner freezes the
@@ -67,14 +74,25 @@ func (in AnswerInput) mail() (waits Answer, since time.Time, kept bool) {
 // long as its mark, since the owner may have been away when the message came and when it ended.
 //
 // A role that names another owner, or none, is a doubt: its owner alone may learn that mail waits there, and the
-// agent must not sleep beside it.
+// agent must not sleep beside it. So it ends "nothing waits", whether mail waits there or not.
 //
 // A mark that nobody can read may still have its agent frozen. Mail then goes into the answer that stands,
-// under the id that it names. If that is the answer to no mark, it is written once more, so that a pass that read
-// it before the mail cannot write "nothing waits" over it. A spoiled mark starts the agent also without mail, since
-// it would else sleep on beside an old answer.
+// under the id that it names. A spoiled mark starts the agent also without mail, since it would else sleep on
+// beside an old answer.
+//
+// A call writes the answer that stands once more if it leaves a doubt: a role that a loss of the leases would take
+// from the session, or mail beside a mark that nobody can read. A pass that looked before then loses its write, and
+// cannot say "nothing waits".
 func AnswerMark(in AnswerInput) (native.Answer, Tidy) {
-	waits, since, kept := in.mail()
+	next, do := in.answer()
+	if do == Keep && in.Fresh && in.Given != nil && slices.ContainsFunc(in.Roles, in.doubtful) {
+		return *in.Given, Write
+	}
+	return next, do
+}
+
+func (in AnswerInput) answer() (native.Answer, Tidy) {
+	waits, since, kept, foreign := in.mail()
 	id := in.Mark.ID
 	switch {
 	case in.Mark.Stands == No && in.Given != nil:
@@ -86,12 +104,10 @@ func AnswerMark(in AnswerInput) (native.Answer, Tidy) {
 	}
 	given := in.Given != nil && in.Given.ID == id
 	switch {
-	case given && id == NoMark && waits == Yes:
-		return *in.Given, Write
 	case given && in.Given.State == native.AnswerStateWaits:
 		return *in.Given, Keep
 	case waits == Yes:
-	case !in.Served, in.Mark.Spoiled:
+	case !in.Served, in.Mark.Spoiled, given && foreign:
 		since = in.Now
 	case in.Mark.Stands == Yes && in.Mark.SetAt.Before(in.RestoredAt.Add(clocksApart)):
 		since = in.RestoredAt

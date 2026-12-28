@@ -24,7 +24,8 @@ type ender struct {
 
 func (e *Engine) ender(role rolelease.Role) rolemailbox.Ender { return ender{e, role} }
 
-// Tell stores the notice for the sender, then notes the end in the outcome.
+// Tell stores the notice for the sender, then notes the end in the outcome. An older release can have stored a text
+// that this one does not take, and its sender is told all the same.
 func (e ender) Tell(ctx context.Context, c rolemailbox.Copy, how rolemailbox.End) error {
 	record, err := copyRecord(c)
 	if err != nil {

@@ -464,7 +464,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
   A leader can also name an older lease than the newest, or none.
-  So each process remembers the newest good lease of each role that it has read, over all its connections (`rolestore.SeenLeases`), and an older one is unknown.
+  So each process remembers the newest good lease of each role that it has read or written, over all its connections (`rolestore.SeenLeases`), and an older one is unknown.
   A deletion leaves nothing behind, so a lease that is not there any more counts as deleted only if the last one that was seen shows that it may be (`rolelease.Lease.MayBeGone`).
   Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
 
@@ -508,6 +508,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A mark whose value cannot be read or decoded turns `none` into `waits`: its agent would else sleep on beside an old answer.
   `none` rests on four things: each role of the session has a key that would keep it after a loss of the leases, each names the owner of the mark, both groups are on the service's side and not about to leave it, and no leases were lost within one live window.
   `waits` rests on the mail of the roles that name this owner alone: the time in it would else tell one owner when mail came for another one's agent.
+  So a role that names another owner ends a `none` without a word of mail: nobody else would wake the agent for it.
 
 - Whoever writes such an answer reads the old one first, then looks for mail, and writes over the revision that it read.
   A send and a claim store their record first and judge the answer again after it.
@@ -516,6 +517,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A claim under a mark that stands is `held` only once the role has its key.
   The owner may have heard `none` for the session's other roles, and nobody would look at this one before the next pass.
   With a mark that nobody can read the claim is `held` without the key only if the owner has no `none`, so an outage of the marks stops no other agent.
+  A claim or a send that leaves such a doubt writes the answer that stands once more before it returns, so a pass that looked before it loses its write of `none`.
 
 - Whoever writes a suspended role's key reads it before the lease, and a claim or a release, which judge by it, read it after.
   So a claim that comes between the two reads of a pass makes the pass's write fail, and an act does not miss a key that took a lost lease's place.

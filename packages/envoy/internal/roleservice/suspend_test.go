@@ -255,6 +255,21 @@ func TestAClaimWithoutItsKeyIsNotHeld(t *testing.T) {
 			t.Errorf("after a loss of the leases the soft claim of another session hears %+v", got)
 		}
 	})
+	t.Run("the key stands, and the claim adds a project", func(t *testing.T) {
+		s := newPassScene(t)
+		s.quiet()
+		more := agent("ses_a")
+		more.Projects = []string{"ACME", "CORE"}
+		if got := s.claimsOn(outage(s), more, "reviewer", native.RoleClaimModeSoft); got.Result != native.RoleClaimResultUnavailable {
+			t.Errorf("beside a key with the old projects the claim hears %+v", got)
+		}
+		if got := s.claimsOn(s.world.Engine(), more, "reviewer", native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld || !slices.Equal(keyOf(s).Sees.Projects, more.Projects) {
+			t.Errorf("the claim repeated with an answer hears %+v, and the key is %+v", got, keyOf(s))
+		}
+		if got := s.claimsOn(outage(s), more, "reviewer", native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld {
+			t.Errorf("beside a key that says what the lease says the claim hears %+v", got)
+		}
+	})
 	t.Run("the owner has heard nothing", func(t *testing.T) {
 		s := newPassScene(t)
 		suspendedAgent(s)

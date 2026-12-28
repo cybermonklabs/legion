@@ -28,7 +28,7 @@ const (
 func TidyLease(f Facts, mailWaits bool) (Lease, Tidy) {
 	l := f.Lease
 	if l.Holder == nil {
-		last := latest(l.ReleasedAt, l.GapAt)
+		last := Latest(l.ReleasedAt, l.GapAt)
 		if !last.IsZero() && f.Now.Sub(last) >= CopyAge {
 			return l, Delete
 		}
@@ -55,16 +55,17 @@ func TidyLease(f Facts, mailWaits bool) (Lease, Tidy) {
 // older than a loss of the leases that somebody has noted, or its time came to an end (TidyLease). TidyLease
 // itself cannot say so afterwards, since the holder's presence, its mark and its mail can have changed by then.
 func (l Lease) MayBeGone(now, lostAt time.Time) bool {
-	since, ends, age := latest(l.ReleasedAt, l.GapAt), latest(l.ReleasedAt, l.GapAt), CopyAge
+	since, ends, age := Latest(l.ReleasedAt, l.GapAt), Latest(l.ReleasedAt, l.GapAt), CopyAge
 	if l.Holder != nil {
-		since, ends, age = latest(l.Holder.ClaimedAt, l.Holder.HandedBackAt), l.GoneAt, linkAge
+		since, ends, age = Latest(l.Holder.ClaimedAt, l.Holder.HandedBackAt), l.GoneAt, linkAge
 	} else if l.Epoch > 0 {
-		since = latest(since, time.UnixMicro(int64(l.Epoch)))
+		since = Latest(since, time.UnixMicro(int64(l.Epoch)))
 	}
 	return !since.After(lostAt.Add(tidyClocks)) || !ends.IsZero() && now.Sub(ends) >= age-tidyClocks
 }
 
-func latest(a, b time.Time) time.Time {
+// Latest is the later one of two times.
+func Latest(a, b time.Time) time.Time {
 	if b.After(a) {
 		return b
 	}

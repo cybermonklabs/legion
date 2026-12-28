@@ -26,7 +26,6 @@ type memoryScene struct {
 	olderRevision uint64
 }
 
-// newMemoryScene has the older lease in the store.
 func newMemoryScene(t *testing.T, r *rig) *memoryScene {
 	r.empty(t, leasesStream)
 	s := &memoryScene{T: t, rig: r, seen: rolestore.NewSeenLeases(time.Now)}
@@ -44,7 +43,6 @@ func newMemoryScene(t *testing.T, r *rig) *memoryScene {
 	return s
 }
 
-// opens opens the stores on one more connection of the same process.
 func (s *memoryScene) opens(url string) roleservice.Stores {
 	s.Helper()
 	stores, end, err := rolestore.Open(testwait.Context(s.T), s.client(s.T, url), s.conn, s.seen, nil, nil, slog.New(slog.DiscardHandler))
@@ -113,7 +111,6 @@ func TestWhatAProcessKnowsOfALease(t *testing.T) {
 		got := testwait.Receive(t, "the read to end", ended)
 		s.refuses(got.record, got.err)
 	})
-	// The bucket is made anew after the note, so a lease that was read before it must not stand against an empty one.
 	t.Run("one that was asked for before a noted loss is forgotten", func(t *testing.T) {
 		s := newMemoryScene(t, r)
 		s.notes(time.Time{})

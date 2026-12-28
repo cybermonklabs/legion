@@ -212,6 +212,33 @@ func TestAGapLosesNoOtherWriteOfTheLease(t *testing.T) {
 	}
 }
 
+func TestTheSenderOfATextThatThisReleaseRefusesIsTold(t *testing.T) {
+	s := plainScene(t)
+	s.send(sender, "m-1", nil)
+	subject := s.world.Mail.Stored()[0]
+	c, err := s.world.Mail.Read(t.Context(), subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const older = `{"event_id":"e-1","payload":"hello"}`
+	if native.StatedEnvelope([]byte(older)) != nil {
+		t.Fatalf("this release takes %s", older)
+	}
+	if err := s.world.Mail.End(t.Context(), subject, c.Sequence); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.world.Mail.Put(t.Context(), subject, c.Meta, []byte(older)); err != nil {
+		t.Fatal(err)
+	}
+	s.world.Pass(72 * time.Hour)
+	if err := s.engine.Pass(t.Context()); err != nil || waiting(t, s) != 0 || len(notices(s)) != 1 {
+		t.Fatalf("Pass = %v with %d copies left and %d notices, want none and one", err, waiting(t, s), len(notices(s)))
+	}
+	if letter := string(notices(s)[0].Body); !strings.Contains(letter, "e-1") {
+		t.Errorf("the letter does not name the message: %s", letter)
+	}
+}
+
 // Nobody can say who sent it, so it stays, and an alarm is raised by its count. A pass that failed for it
 // would fail each minute, and hide every other failure.
 func TestACopyThatCannotBeDecodedFailsNoPass(t *testing.T) {

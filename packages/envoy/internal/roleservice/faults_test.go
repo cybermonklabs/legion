@@ -144,6 +144,15 @@ func theActs() []actRow {
 					s.fails("the suspended role has no key after the pass")
 				}
 			}},
+		{name: "the pass that deletes a message outside every mailbox", before: func(s *scene) {
+			s.holds(agent(sessionA))
+			s.world.Mail.Aim("notifications.agent.ses_1")
+		}, act: ends, want: "done",
+			after: func(s *scene) {
+				if left := s.world.Mail.Stored(); len(left) != 0 {
+					s.fails("after the pass the mailboxes' streams hold %q", left)
+				}
+			}},
 		{name: "who holds the role", before: holds(sessionA), act: func(s *scene) any {
 			answer, err := s.engine.ReadHolder(s.Context(), agent(sessionA), native.RoleLeaseReadRequest{Role: "reviewer", Project: "ACME"})
 			if err != nil {
@@ -193,7 +202,6 @@ func TestEveryStoreFaultOfEveryAct(t *testing.T) {
 						s.revive()
 						landed := holderOf(t, s.world).Session != sessionS
 						s.world.Leases.Lose()
-						// Without a record the next epoch is the clock's, and the clock of a scene stands still.
 						s.world.Pass(time.Second)
 						if got := s.claim(agent("ses_third"), native.RoleClaimModeSoft, ""); landed && got.Result != native.RoleClaimResultHeld {
 							s.fails("the release landed, and a third session's soft claim = %+v, want held", got)

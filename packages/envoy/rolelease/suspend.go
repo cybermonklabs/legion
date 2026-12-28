@@ -37,12 +37,7 @@ func SuspendedKey(role Role) string { return suspendedPrefix + role.Key() }
 // names somebody else or nobody, or one live window after the mark has ended.
 func TidyKey(f Facts) (SuspendedRole, Tidy) {
 	if h := f.Named(); h != nil && f.Mark.Stands == Yes {
-		want := SuspendedRole{
-			Role: f.Lease.Role, Session: h.Session, Process: h.Process, Principal: h.Principal, Owner: h.Owner, Sees: h.Sees, Epoch: f.Lease.Epoch, Mark: f.Mark.ID,
-		}
-		if f.Lease.None() {
-			want.Epoch = f.Key.Epoch
-		}
+		want := f.keyOf(*h, f.Mark.ID)
 		if f.Key != nil && reflect.DeepEqual(*f.Key, want) {
 			return want, Keep
 		}
@@ -59,6 +54,21 @@ func TidyKey(f Facts) (SuspendedRole, Tidy) {
 		return noted, Write
 	}
 	return *f.Key, Keep
+}
+
+func (f Facts) keyOf(h Holder, mark string) SuspendedRole {
+	epoch := f.Lease.Epoch
+	if f.Lease.None() {
+		epoch = f.Key.Epoch
+	}
+	return SuspendedRole{Role: f.Lease.Role, Session: h.Session, Process: h.Process, Principal: h.Principal, Owner: h.Owner, Sees: h.Sees, Epoch: epoch, Mark: mark}
+}
+
+// Kept says that a loss of the leases would leave the role with its holder: its mark stands, so TidyKey has given it
+// a key, or its key says what the lease says, under whichever mark, and no end of that mark was noted.
+func (f Facts) Kept() bool {
+	h := f.Named()
+	return h != nil && (f.Mark.Stands == Yes || f.Key != nil && reflect.DeepEqual(*f.Key, f.keyOf(*h, f.Key.Mark)))
 }
 
 type suspendedWire struct {
