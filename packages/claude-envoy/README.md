@@ -163,7 +163,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   data directory, so a resume delivers nothing again (up
   to 20,000 messages in 72 hours); a crash between handing a message over and recording it
   can deliver it twice, never lose it. A message that fails three times is replaced by one notice
-  naming it. A registration the listener can give no consumer is refused by name, and the server
+  naming it. In Codex, a message that arrives while the server still reads the session's
+  transcript is no failure: it comes again until the read has ended.
+  A registration the listener can give no consumer is refused by name, and the server
   says once, on stderr and as a notice to the session, that Envoy inbound is unavailable, and asks
   again at every heartbeat. When a registration is accepted after that, it says once on stderr that
   the session receives again, and tells the session once, as a notice, that Envoy inbound is
