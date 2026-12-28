@@ -181,7 +181,7 @@ export interface CIResultsStack {
   readonly person: string;
   readonly resultSession: string;
   readonly resultPrincipal: string;
-  jobEnv(run: JobRun): Record<string, string>;
+  jobEnv(run: JobRun): Promise<Record<string, string>>;
   jobCommand(argv: readonly string[]): string[];
   setFiles(sha: string, dir: string): void;
   results(commit: string): Promise<StoredResult[]>;
@@ -528,7 +528,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       person: PERSON,
       resultSession: RESULT_SESSION,
       resultPrincipal: RESULT_PRINCIPAL,
-      jobEnv(run: JobRun): Record<string, string> {
+      async jobEnv(run: JobRun): Promise<Record<string, string>> {
         const push = `${run.ref}@${run.sha}`;
         const runId = runIds.get(push) ?? 1000 + runIds.size;
         runIds.set(push, runId);
@@ -543,6 +543,12 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
           checkRunId: run.checkRunId,
           checkRunName: run.job,
           forged: run.forged === true,
+        });
+        await server.recordActionsCheckRun({
+          id: run.checkRunId,
+          repository: REPOSITORY,
+          sha: run.sha,
+          name: run.job,
         });
         return {
           DISPATCH_URL: DISPATCH_PUBLIC_URL,
@@ -676,8 +682,8 @@ async function wholeStack(): Promise<void> {
       runAttempt: 1,
       checkRunId: 1,
     };
-    const job = stack.jobEnv(run);
-    const forged = stack.jobEnv({ ...run, checkRunId: 2, forged: true });
+    const job = await stack.jobEnv(run);
+    const forged = await stack.jobEnv({ ...run, checkRunId: 2, forged: true });
     const result = `${shellWord(stack.agentSecrets)} result-grant -- ${CLI} result --project ${stack.project} --verdict pass`;
     console.log("# One job of a push run of local-org/local-repo at the commit below:");
     for (const [name, value] of Object.entries(job)) console.log(`export ${name}='${value}'`);

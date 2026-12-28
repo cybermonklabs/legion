@@ -59,6 +59,14 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		if evaluator, reconcile := windowLoops(t, process); evaluator || reconcile {
 			t.Fatalf("with no repository named, merge-window evaluator running = %t, reconcile running = %t; want neither", evaluator, reconcile)
 		}
+		testwait.Eventually(t, "the delivery reconcile to complete a pass", func() bool {
+			return strings.Contains(process.Output.String(), "dispatch delivery: delivery is not configured")
+		})
+		for _, request := range github.requests(false) {
+			if strings.Contains(request, "/actions/workflows/.github/workflows/ci-results") && strings.HasSuffix(request, "/runs") {
+				t.Errorf("delivery reconcile listed a retired CI-results workflow: %s", request)
+			}
+		}
 		process.Terminate(t)
 		process.WaitExit(t, "the server to finish processing with no repository configured")
 		if got := github.requests(true); len(got) != 0 {

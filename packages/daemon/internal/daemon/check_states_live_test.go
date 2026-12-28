@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -189,11 +190,19 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	if r.pane != nil {
 		r.awaitStatesTesterPane()
 	}
-	r.github.awaitReconcileToken(time.Time{}, statesWait)
-	r.note("the stand-in of GitHub was sent the CI-results repair's listing of the CI-results runs")
+	r.awaitDeliveryPass()
 	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, delivery reconcile pass every %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
 		r.listener.base, statesCIBucket, statesRecordLifetime, r.dispatch.base, natsURL, statesReconcileInterval, r.github.url, r.cfg.DispatchURL)
 	return r
+}
+
+func (r *statesProof) awaitDeliveryPass() {
+	r.t.Helper()
+	if !testwait.Holds(statesWait, 200*time.Millisecond, func() bool {
+		return strings.Contains(r.dispatch.output.String(), "dispatch delivery: delivery is not configured")
+	}) {
+		r.t.Fatalf("Dispatch did not complete a delivery reconcile pass:\n%s", r.dispatch.output.String())
+	}
 }
 
 func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, env []string) *handoffDispatch {

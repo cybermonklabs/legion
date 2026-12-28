@@ -51,9 +51,6 @@ type Reconcile struct {
 	ciRepair          *cievents.RepairStep
 	atStart           bool
 	interval          time.Duration
-	ciResults         *CIResultsRepair
-	PassTimeout       time.Duration
-	PassDeadline      clock.Deadline
 	gitHubReads       githubreads.Recorder
 	mergedHeadRecords CIRecords
 	clock             reconcileClock
@@ -211,7 +208,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
-	r.repairCIResults(ctx, now)
 	r.runCIRepair(caller)
 	var replayErr error
 	logEarlyFailures := func() {

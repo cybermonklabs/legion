@@ -456,7 +456,6 @@ func callerReadsGitHub(t *testing.T, drive string) string {
 func callerWritesGitHub(t *testing.T, tour *tourGitHub) string {
 	t.Helper()
 	results := &specGitHub{
-		checkRuns: map[int64]specCheckRunAnswer{specResultsCheckRun: {name: "go-checks", headSHA: specResultsCommit}},
 		files:     map[string]map[string]string{specResultsCommit: specResultsFiles},
 		workflows: map[string]map[string]string{specResultsCommit: {specResultsWorkflowPath: specResultsWorkflow}},
 	}

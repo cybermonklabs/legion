@@ -30,7 +30,15 @@ export interface DispatchStack {
   readonly url: string;
   readonly token: string;
   readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T>;
+  recordActionsCheckRun(run: ActionsCheckRun): Promise<void>;
   stop(): Promise<void>;
+}
+
+interface ActionsCheckRun {
+  readonly id: string | number;
+  readonly repository: string;
+  readonly sha: string;
+  readonly name: string;
 }
 
 export function useDispatchStackDirectory(): string {
@@ -199,16 +207,31 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         return response.ok;
       })
     );
+    const withDatabase = async <T>(use: (connection: SQL) => Promise<T>): Promise<T> => {
+      const connection = new SQL(database.url);
+      try {
+        return await use(connection);
+      } finally {
+        await connection.close();
+      }
+    };
     return {
       url,
       token,
-      async readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T> {
-        const connection = new SQL(database.url);
-        try {
-          return await read(connection);
-        } finally {
-          await connection.close();
-        }
+      readDatabase: withDatabase,
+      async recordActionsCheckRun(run: ActionsCheckRun): Promise<void> {
+        await withDatabase(
+          (connection) => connection`
+            insert into ci_check_runs (
+              check_run_id, repository_id, repo, head_sha, name, app_id, app_slug,
+              check_suite_id, status, html_url, first_stored_at, last_message_at,
+              stream_seq, stream_epoch, delivery
+            ) values (
+              ${run.id}, 0, ${run.repository}, ${run.sha}, ${run.name}, 15368,
+              'github-actions', ${run.id}, 'in_progress', '', now(), now(), 1, 0, 'actions-fixture'
+            )
+            on conflict (check_run_id) do nothing`
+        );
       },
       stop,
     };

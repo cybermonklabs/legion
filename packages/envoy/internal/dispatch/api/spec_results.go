@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
@@ -73,19 +75,22 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reader := specresults.NewRepository(s.deps.GitHub, run.Repository)
-	checkRun, err := s.specReads.CheckRun(ctx, reader, run.CheckRun)
+	name, headSHA, err := cievents.ReadCheckRunIdentity(ctx, s.deps.Store.Pool, run.Repository, run.CheckRun)
 	if err != nil {
-		s.writeHandlerError(w, r, githubReadRefusal(err, fmt.Sprintf("check run %d of %s", run.CheckRun, run.Repository),
-			"as it refuses a check run the App cannot see or that does not exist, so this token's run is not proven",
-			apicode.CheckRunNotShown, apicode.CheckRunUnreadable))
+		if !errors.Is(err, pgx.ErrNoRows) {
+			s.logHandlerError(r, slog.LevelWarn, "dispatch: cannot read the recorded check run", err)
+		}
+		writeError(w, r, apicode.CheckRunUnreadable, fmt.Sprintf(
+			"Dispatch does not have a readable record of check run %d of %s. Submit the result again.", run.CheckRun, run.Repository))
 		return
 	}
-	if checkRun.HeadSHA != run.SHA {
-		writeError(w, r, apicode.CheckRunNotTheRuns, specresults.CheckRunCommitRefusal(
-			checkRun.HeadSHA, fmt.Sprintf("check run %d", run.CheckRun), "this token's run", run.SHA))
+	if headSHA != run.SHA {
+		writeError(w, r, apicode.CheckRunNotTheRuns, fmt.Sprintf(
+			"Dispatch recorded commit %s for check run %d, and this token's run tested commit %s: the check run is no job of this run",
+			headSHA, run.CheckRun, run.SHA))
 		return
 	}
+	reader := specresults.NewRepository(s.deps.GitHub, run.Repository)
 	files, err := s.specReads.FilesAt(ctx, reader, run.SHA)
 	if err != nil {
 		s.writeHandlerError(w, r, githubUnanswered(fmt.Sprintf("%s of %s at %s", specresults.Dir, run.Repository, run.SHA), apicode.FilesUnreadable, err))
@@ -101,6 +106,7 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 			"the spec files of %s at %s hold no check with the id %q, and a result is for a check that the files hold", run.Repository, run.SHA, input.Check))
 		return
 	}
+	checkRun := githubapp.CheckRun{ID: run.CheckRun, Name: name, HeadSHA: headSHA}
 	job, leg, err := s.specReads.JobOfCheckRun(ctx, reader, run, checkRun, input.Check, check)
 	if err != nil {
 		s.writeHandlerError(w, r, jobRefusal(err))
@@ -176,7 +182,6 @@ func jobRefusal(err error) error {
 	return err
 }
 
-// (readSpecCheckResults). A results token never reaches this read (refuseLimitedToken): it is
 func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	commit, check := query.Get("commit"), query.Get("check")

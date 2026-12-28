@@ -147,7 +147,7 @@ describe.skipIf(!dispatchStackEnabled)(
             PATH: SHELL_PATH,
             HOME: cliState,
             DISPATCH_STATE_DIR: cliState,
-            ...running().jobEnv(run),
+            ...(await running().jobEnv(run)),
             ...bunCacheOff,
           },
           stdout: "pipe",

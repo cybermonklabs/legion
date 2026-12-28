@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -122,7 +121,6 @@ type statesGitHub struct {
 	mu       sync.Mutex
 	logged   []statesGitHubRequest
 	minted   int
-	listings []time.Time
 	runs     map[string][]statesRun
 	pulls    map[statesPullKey]statesPull
 	branches map[string]string
@@ -241,24 +239,11 @@ func (g *statesGitHub) makerLocked(token, agent, path string) string {
 	case !strings.HasPrefix(token, statesMintPrefix):
 		return statesMakerNobody
 	case statesCIResultsListing.MatchString(path):
-		g.listings = append(g.listings, time.Now())
 		return statesMakerReconcile
 	case statesCIEvidence.MatchString(path):
 		return statesMakerSettlement
 	}
 	return statesMakerIntake
-}
-
-func (g *statesGitHub) awaitReconcileToken(since time.Time, within time.Duration) {
-	g.t.Helper()
-	if !testwait.Holds(within, 200*time.Millisecond, func() bool {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		return slices.ContainsFunc(g.listings, func(at time.Time) bool { return !at.Before(since) })
-	}) {
-		g.t.Fatalf("the stand-in of GitHub saw no listing of the CI-results runs within %s, so no pass of Dispatch's CI-results repair has run: %s",
-			within, g.summary(since))
-	}
 }
 
 func (g *statesGitHub) since(from time.Time) []statesLoggedRequest {
