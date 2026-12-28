@@ -29,6 +29,11 @@ Analysis refuses one whose tags, services or env differ from the test it runs; t
 Those controls and both checks are manual, so CI runs none of them; the tests they run also run unmutated in `//packages/envoy/cmd/cipherd`'s standing test targets.
 The startup-aggregate controls' message matches a failure whatever caused it, so read the run's output to tell the mutant's aggregate end from the end of the test's parent.
 
+A control builds again only this repository's own packages.
+Third-party packages, the standard library and the build's own Go tools are the ones that a build without the control makes.
+`_MAIN_IMPORTPATHS` in [`rules_go-control-patch-config.patch`](../../../bazel/patches/rules_go-control-patch-config.patch) tells the two apart by import path, so a new Go module with another prefix needs a line there.
+Without it, a control that reaches its library through that module fails: with `the test passed against the mutant`, with `package conflict error` at the link, or in rules_go's analysis.
+
 ## The controls with a test
 
 | Driver | Controls | Tests |
