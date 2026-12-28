@@ -104,6 +104,10 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 				t.Errorf("%s %s: its declaration states %s %#v, and the table mounts %#v", mounted.Method, mounted.Pattern, field.Name, states, mounts)
 			}
 		}
+		if mounts := slices.Contains(mounted.Refusals, refPrefixAmbiguousRefusal); mounts != declaration.ResolvesQueryIDPrefix {
+			t.Errorf("%s %s: its declaration states ResolvesQueryIDPrefix %t, and the table mounts its refusal: %t",
+				mounted.Method, mounted.Pattern, declaration.ResolvesQueryIDPrefix, mounts)
+		}
 	}
 	for _, declaration := range packageRegistries().declarations() {
 		mounted := []apiRoute{v1Route(served, declaration)}
