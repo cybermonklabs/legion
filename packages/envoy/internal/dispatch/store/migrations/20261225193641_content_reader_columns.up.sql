@@ -7,7 +7,7 @@ begin
     grant select ("project_key") on "public"."answer_agreements" to dispatch_reader;
     grant select ("project_key") on "public"."architecture_snapshots" to dispatch_reader;
     grant select ("project_key") on "public"."architecture_sources" to dispatch_reader;
-    grant select ("project_key", "owner", "parties") on "public"."artifact_deletions" to dispatch_reader;
+    grant select ("subject_project", "owner", "parties") on "public"."artifact_deletions" to dispatch_reader;
     grant select ("project_key", "owner", "parties") on "public"."artifact_retirements" to dispatch_reader;
     grant select ("project_key", "owner", "parties", "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project") on "public"."artifact_reviews" to dispatch_reader;
     grant select ("project_key", "owner", "parties") on "public"."artifact_version_counts" to dispatch_reader;
@@ -98,7 +98,6 @@ begin
     grant select ("project") on "public"."legion_observations" to dispatch_reader;
     grant select ("project") on "public"."legion_reads" to dispatch_reader;
     grant select ("project") on "public"."legion_settings" to dispatch_reader;
-    grant select ("project_key") on "public"."meaning_vectors" to dispatch_reader;
     grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."message_block_state" to dispatch_reader;
     grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."message_blocks" to dispatch_reader;
     grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."message_deliveries" to dispatch_reader;
@@ -128,9 +127,6 @@ begin
     grant select ("project_key", "owner", "parties") on "public"."route_roster" to dispatch_reader;
     grant select ("project_key") on "public"."search_coverage_issues" to dispatch_reader;
     grant select ("subject_project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."search_items" to dispatch_reader;
-    grant select ("project_key", "owner", "parties") on "public"."search_term_queue" to dispatch_reader;
-    grant select ("project_key") on "public"."search_term_stats" to dispatch_reader;
-    grant select ("project_key") on "public"."search_term_totals" to dispatch_reader;
     grant select ("project_key") on "public"."search_text_versions" to dispatch_reader;
     grant select ("project_key") on "public"."search_text_versions_spec" to dispatch_reader;
     grant select ("project_key", "owner", "parties") on "public"."session_owners" to dispatch_reader;
@@ -147,7 +143,7 @@ begin
     grant select ("project_key", "owner", "parties", "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project") on "public"."user_document_reads" to dispatch_reader;
     grant select ("project_key") on "public"."user_issue_state" to dispatch_reader;
     grant select ("subject_project", "owner", "parties") on "public"."user_threads" to dispatch_reader;
-    grant select ("project", "owner", "parties") on "public"."word_questions" to dispatch_reader;
+    grant select ("project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."word_questions" to dispatch_reader;
     grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."write_suggestions" to dispatch_reader;
   end if;
 end

@@ -173,7 +173,6 @@ const (
 // module-relative file and then by location: a function, a package-level value, or value.field
 // (site). Each claim is checked from the source (the package doc says how and how far).
 var HelperSites = map[string][]string{
-	"cmd/dispatch-seed/term_statistics.go":                           {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
 	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
 	"internal/dispatch/api/agent_artifacts.go":                       {"lockAgentArtifacts"},
 	"internal/dispatch/api/going.go":                                 {"recordGoingSources"},
@@ -243,6 +242,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
+	"internal/dispatch/store/policy_switch.go":  {"LockRestriction"},
 	"internal/dispatch/store/pool.go":           {"TakeGraphQLSlot"},
 	"internal/dispatch/store/search_items.go":   {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
 	"internal/dispatch/store/session_use.go":    {"firstUseLock", "lockFirstUse"},
@@ -469,6 +469,9 @@ var Exemptions = map[string]map[string][]exemption{
 		"signIn":     {{"select coalesce(sub, ''), signin_epoch from people", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/search_items.go": {
 		"fillBM25CountsBatch": {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/session_places.go": {
+		"placeFoundSessions": {{"with held as materialized ( select session.id, named.project from public.agent_sessions session", lockInsideALargerStatement}},
+		"placeSessionsIn":    {{"with held as materialized ( select session.id, named.project from public.agent_sessions session", lockInsideALargerStatement}}},
 	"internal/dispatch/store/session_tuples.go": {
 		"StepSessionTuples": {{"from public.session_tuple_marks where session_id = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/text_tree_partitions.go": {

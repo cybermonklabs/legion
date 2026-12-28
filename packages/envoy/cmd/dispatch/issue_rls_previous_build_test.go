@@ -256,7 +256,7 @@ func issueRLSConfinement(t *testing.T, database *store.Store, project, hiddenPro
 		t.Fatalf("closed request role reads %d rows (%v), want none", count, err)
 	}
 	_, err = request.Pool.Exec(closed, `insert into issues (key, project_key, number, title, rank, created_by)
-		select $1, key, 999998, 'must not be inserted', 'x', '{"kind":"user","id":"alice"}'::jsonb from public.projects where key = $2`, project+"-999998", project)
+		values ($1, $2, 999998, 'must not be inserted', 'x', '{"kind":"user","id":"alice"}')`, project+"-999998", project)
 	if !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Fatalf("closed request INSERT = %v, want row-security 42501", err)
 	}

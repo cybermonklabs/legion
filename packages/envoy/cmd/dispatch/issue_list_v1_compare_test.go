@@ -801,6 +801,12 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	}
 	f := readV1Fixture(t, database, corpus)
 	roster := startV1Roster(t, f.sessionRoutes)
+	role := store.OpenRole
+	if corpus.PrivateProject != "" {
+		role = store.RequestRole
+	}
+	requests := storetest.RequestAsReleased(t, database)
+	storetest.RequireRoleOf(t, requests, profile.String()+", before the servers boot", role)
 	pair := startV1ListPair(t, database.Pool.Config().ConnString(), baseServer, roster, corpus.PinnedBy)
 	var tally v1Tally
 	requireV1ReasonTrees(t, pair, database, corpus.LargestProject, finalKey, finalReason, &tally)
@@ -845,6 +851,7 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	before := v1StreamedAnswers(pair.head)
 	pair.compareAllLists(t, down, &tally)
 	roster.down.Store(false)
+	storetest.RequireRoleOf(t, requests, profile.String()+", after the reads", role)
 	t.Logf("%s: the head streamed %d of its comparison answers (their request lines carry stream_fetches)", profile, streamed+v1StreamedAnswers(pair.head)-before)
 	tally.report(t, "c-v1-same over "+profile.String())
 }
@@ -1095,6 +1102,8 @@ func compareV1Scale(t *testing.T, baseServer string, issues int) {
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
+	requests := storetest.RequestAsReleased(t, database)
+	storetest.RequireRoleOf(t, requests, profile.String()+", before the servers boot", store.OpenRole)
 	pair := startV1ListPair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, v1SessionRoutes(t, database)), corpus.PinnedBy)
 	var tally v1Tally
 	requireV1ReasonTrees(t, pair, database, corpus.LargestProject, finalKey, finalReason, &tally)
@@ -1104,6 +1113,7 @@ func compareV1Scale(t *testing.T, baseServer string, issues int) {
 	}, &tally)
 	t.Logf("%s: %d corpus projects, %d seeded issues, 2 named cases and the cold-final-reason read, fixed Now %s",
 		profile, len(corpus.Projects), corpus.Issues, v1CompareNow)
+	storetest.RequireRoleOf(t, requests, profile.String()+", after the reads", store.OpenRole)
 	t.Logf("%s: the head streamed %d of its answers (their request lines carry stream_fetches)", profile, v1StreamedAnswers(pair.head))
 	tally.report(t, "c-v1-same over "+profile.String())
 }

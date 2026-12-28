@@ -166,10 +166,10 @@ type Options struct {
 // subject it wrote. It migrates the database with store.Migrate, the way cmd/dispatch's own
 // subcommands do (openMigrated), rather than by booting a server, whose loops would write to the
 // data set it is building, and then builds the search indexes and drops the retired indexes as a
-// server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
-// measurement needs: the "before" side migrates from the release before this one and seeds with
-// this tool, and that release's schema may hold no search_items or none of the indexes this
-// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex).
+// server's boot does. --no-migrate leaves all three to the caller, for a database that another commit migrated. Its
+// schema may hold none of the indexes this release builds (TestSeedWithoutMigratingBuildsNoSearchIndex), but it must have
+// the functions that a save of this build calls. The schema of an earlier release lacks them and is refused before the
+// first row: the dispatch-seed of that release fills it.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -205,6 +205,8 @@ func Seed(ctx context.Context, options Options) error {
 		if _, err := database.RetireIndexes(ctx); err != nil {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
+	} else if err := refuseEarlierSchema(ctx, database); err != nil {
+		return err
 	}
 	_, err = seed(ctx, database, s, out)
 	return err
@@ -286,4 +288,21 @@ func schemaCarriesTable(ctx context.Context, database *store.Store, table string
 		return false, fmt.Errorf("look for the %s table: %w", table, err)
 	}
 	return present, nil
+}
+
+// documentSaveFunction is the newest function of the schema that saving a document calls, so a schema that has it has
+// each earlier one.
+const documentSaveFunction = "dispatch_embedding_window_keys"
+
+func refuseEarlierSchema(ctx context.Context, database *store.Store) error {
+	var present bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_proc where pronamespace = 'public'::regnamespace and proname = $1)`,
+		documentSaveFunction).Scan(&present); err != nil {
+		return fmt.Errorf("look for the function %s: %w", documentSaveFunction, err)
+	}
+	if present {
+		return nil
+	}
+	return fmt.Errorf("the database has no function %s, which saving a document calls, so an earlier release migrated it or nobody did; "+
+		"fill it with the dispatch-seed of the release that migrated it, or leave out --no-migrate", documentSaveFunction)
 }

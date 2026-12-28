@@ -28,9 +28,12 @@ A scale outside that range is refused with exit status 2 before any row is writt
 Each count rounds separately and small runs keep the minimum rows needed by their fixture.
 In the default profile, `--scale 0.01` seeds about 200 issues.
 The command migrates the database itself with `(*store.Store).Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
-`--no-migrate` skips that step, and with it the search index build and the drop of the indexes this release retires that follow it, for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.
+`--no-migrate` skips that step, and with it the search index build and the drop of the indexes this release retires that follow it, for a database that another commit migrated.
+That schema must have the functions that saving a document calls.
+The schema of an earlier release lacks them, and the command refuses it with exit status 1 before any row is written.
+So in a before-and-after measurement across two commits, fill the "before" database with the `dispatch-seed` of the commit that migrated it.
 Seed replies inherit their parent's owner and ask thread.
-The writer stores the comment each reply answers when `comments.answers` is present, and can seed the schema before that column with `--no-migrate`.
+The writer stores the comment that each reply answers.
 It refuses a database that already holds a `projects` or an `issues` row, naming what it found:
 it writes fixed keys, so a second run over the same rows would fail halfway through.
 
@@ -50,10 +53,8 @@ The other filler events take types the keyword fill passes over (`child.added`, 
 It ends with one full `search_term_stats` build for every project, so no measured related-terms pass is a first-use full build, and with `vacuum (analyze)`, not `analyze`:
 a freshly loaded table has no all-visible pages, so the planner avoids an index-only scan on it however good the statistics are.
 
-That build is the one the database's own schema carries, read once from the catalogue rather than by running a build and catching its error, which could not tell a missing column from a real failure:
-a database holding `search_term_totals.snapshot` (migration `20261101182515_search_term_totals_snapshot`) is built by the server's own pass (`api.RefreshEverySearchTermStats`, which the command's `buildEverySearchTermStats` calls), so the row carries the snapshot that makes the first measured pass a step pass;
-a database migrated from an older commit, which is what `--no-migrate` seeds for the "before" side of a two-commit measurement, is built by that release's four statements, which write `items` and `refreshed_at` alone.
-Either way the step fails the command when it built fewer projects than the seed wrote.
+That build is the server's own pass (`api.RefreshEverySearchTermStats`), so each project's totals carry the snapshot that makes the first measured pass a step pass.
+The step fails the command when it built fewer projects than the seed wrote.
 
 The seed also delivers the words of a person to agent sessions, so the agents' answers read (`GET /api/v1/agents/{session_id}/answers`, `sessionanswers.List`) has items to list.
 A delivery is an event of one of the five types that this read lists: `ask.answered`, `comment.created`, `message.created`, `message.answered`, and `ask.resolved` for a decline.
@@ -123,7 +124,7 @@ The ranking counts every row with the issue's key, including ask replies, and br
 The hub's spec cites issues in two private projects; the restricted test reader can see the spec and only one of those projects.
 
 Use a fresh, disposable Postgres for a full seed; the default profile's size and runtime measurements above do not apply.
-With `--no-migrate`, use a schema that already includes project access.
+With `--no-migrate`, use a schema that this release has migrated.
 From the repository root, run the reduced profile test against a private test Postgres:
 
 ```sh

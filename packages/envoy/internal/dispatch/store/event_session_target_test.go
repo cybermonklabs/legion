@@ -32,7 +32,8 @@ func openEventSessionTargetStore(t *testing.T) *Store {
 	}
 	changeRow(t, database, `drop policy if exists dispatch_row_security on public.events;
 		drop policy if exists dispatch_other_roles on public.events;
-		drop policy if exists dispatch_own_agent_mark_read on public.events;`+policies)
+		drop policy if exists dispatch_own_agent_mark_read on public.events;
+		drop policy if exists dispatch_open_role on public.events;`+policies)
 	plant(t, database, "projects", map[string]any{"key": "EVENTHOME"})
 	plant(t, database, "projects", map[string]any{"key": "EVENTPRIV", "visibility": "private", "owner": "alice"})
 	return database

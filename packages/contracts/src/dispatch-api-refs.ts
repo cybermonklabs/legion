@@ -27,6 +27,9 @@ export const referenceChangesFields = /* @__PURE__ */ lazySchema("referenceChang
   references_changed: z.array(ChangedReferenceSchema).optional(),
   references_changed_truncated: z.boolean().optional(),
   references_changed_truncated_kinds: z.array(changedReferenceFields.kind).optional(),
+  references_changed_truncated_projects: z
+    .record(z.string(), z.record(z.string(), z.number()))
+    .optional(),
 }));
 
 export const ReferenceChangesPayloadSchema = /* @__PURE__ */ lazySchema(

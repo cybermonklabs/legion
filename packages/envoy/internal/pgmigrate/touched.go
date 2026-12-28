@@ -32,7 +32,7 @@ var touchedTablePatterns = []struct {
 	{regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?([\w."]+)(?:\s+(?:as\s+)?[\w"]+)?\s+set\b`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\bdelete\s+from\s+(?:only\s+)?([\w."]+)`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)`), writesRows, nil},
-	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, nil},
+	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?((?:only\s+)?[\w."]+(?:\s*,\s*(?:only\s+)?[\w."]+)*)`), 0, nil},
 	{regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`), 0, nil},
 }
 
@@ -134,6 +134,8 @@ func indexMatches(code string) []string {
 	return out
 }
 
+var onlyBeforeName = regexp.MustCompile(`(?i)^only\s+`)
+
 func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []string {
 	var names []string
 	for _, match := range pattern.FindAllStringSubmatch(code, -1) {
@@ -142,7 +144,7 @@ func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []str
 			continue
 		}
 		for _, raw := range raws {
-			name := normalizeMatchedName(strings.TrimSpace(raw))
+			name := normalizeMatchedName(onlyBeforeName.ReplaceAllString(strings.TrimSpace(raw), ""))
 			if name != "" {
 				names = append(names, name)
 			}
