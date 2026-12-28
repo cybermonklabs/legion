@@ -12,7 +12,7 @@ import (
 
 const savedStartPullVersion = 20261211171401
 const savedStartPullRelease = "the release that keeps a saved start's pull-request selection"
-const resumedGoalSpecVersion = 20261228095428
+const resumedGoalSpecVersion = 20261228201023
 
 const savedStartRows = `select 'issue ' || (to_jsonb(i) - array['children_wait_pull_known', 'children_wait_pull_repo', 'children_wait_pull_number'])::text
 	from issues i
