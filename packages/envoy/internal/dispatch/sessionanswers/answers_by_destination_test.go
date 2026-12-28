@@ -592,7 +592,7 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 	}
 	for _, scan := range explaintest.BitmapHeapScans(t, plan, "events") {
 		indexedRead := len(scan.BitmapIndexScans) > 0 && !slices.ContainsFunc(scan.BitmapIndexScans, func(index explaintest.Node) bool {
-			return index.Index != askPayloadIndex && !isReceiptLookup(index)
+			return index.Index != askPayloadIndex && !isReceiptLookup(index) && !isMovedReceiptLookup(index)
 		})
 		if !indexedRead && !isFailedReceiptScan(scan.Bitmap) {
 			t.Errorf("%s reads events by a Bitmap Heap Scan through %s, want a probe of %s by the row's event, or an indexed read by ask or session actor:\n%s",
