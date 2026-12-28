@@ -48,7 +48,9 @@ func TestLegionGhQuotaReceiptsFromChildRelay(t *testing.T) {
 	}{
 		{name: "actual 82 percent", path: acme, auth: acmeToken, fixture: "101", status: 200, used: 82, remaining: 18},
 		{name: "304 served as cached 200", path: acme, auth: acmeToken, isCacheHit: true, status: 200, used: 82, remaining: 18},
-		{name: "primary on other installation", path: other, auth: otherToken, fixture: "202", status: 403, used: 100, class: "primary", requestID: refusalID},
+		// The refusal rule: a top-level non-rate message comes first, whatever X-RateLimit-Remaining
+		// says, so this 403 is no rate refusal; its receipt still names GitHub's request id.
+		{name: "permission 403 with no request remaining on other installation", path: other, auth: otherToken, fixture: "202", status: 403, used: 100, requestID: refusalID},
 		{name: "secondary from compressed body alone", path: acme, auth: acmeToken, fixture: "101", status: 403, used: 83, remaining: 17, class: "secondary", gzipBody: true},
 		{name: "permission 403 still reports budget, not a refusal", path: acme, auth: acmeToken, fixture: "101", status: 403, used: 84, remaining: 16},
 		{name: "429 without budget fields", path: acme, auth: acmeToken, fixture: "101", status: 429, class: "secondary", noBudget: true},
@@ -146,12 +148,18 @@ func TestLegionGhGraphQLQuotaReceiptsFromChildRelay(t *testing.T) {
 		{name: "primary typed error", body: primary, class: "primary", noBudget: true},
 		{name: "primary typed forbidden", body: primary, class: "primary", status: http.StatusForbidden},
 		{name: "typed too many requests", body: primary, class: "primary", status: http.StatusTooManyRequests},
-		{name: "forbidden permission with GraphQL errors", body: `{"errors":[{"type":"FORBIDDEN"}]}`, status: http.StatusForbidden},
-		{name: "truncated forbidden typed error", body: strings.TrimSuffix(primary, "}"), status: http.StatusForbidden, unknown: true},
+		// The refusal rule: only a non-rate message, not an error type, makes a 403 non-rate, and with
+		// no limit in its headers or its body the refusal is unclassified.
+		{name: "forbidden typed error with no message", body: `{"errors":[{"type":"FORBIDDEN"}]}`, class: "unclassified", status: http.StatusForbidden},
+		// The refusal rule: a body not read whole is a gap, classed by its headers alone; a 403 whose
+		// headers name no limit is unclassified.
+		{name: "truncated forbidden typed error", body: strings.TrimSuffix(primary, "}"), class: "unclassified", status: http.StatusForbidden, unknown: true},
 		{name: "provider secondary wording", body: secondary, class: "secondary"},
 		{name: "served despite Retry-After", body: `{"data":{"viewer":{"login":"` + private + `"}}}`, retryAfter: true},
 		{name: "nested data and permission text", body: `{"data":{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration for repository 'secondary rate limit'.","extensions":{"type":"RATE_LIMITED"}}]}`},
-		{name: "exact provider field names and type", body: `{"Errors":[{"type":"RATE_LIMITED"}],"errors":[{"Type":"RATE_LIMITED"},{"type":"rate_limited"}],"message":"You have exceeded a secondary rate limit."}`},
+		// The refusal rule: an error with neither type nor message is no GraphQL envelope, so the body
+		// is a gap.
+		{name: "exact provider field names and type", body: `{"Errors":[{"type":"RATE_LIMITED"}],"errors":[{"Type":"RATE_LIMITED"},{"type":"rate_limited"}],"message":"You have exceeded a secondary rate limit."}`, unknown: true},
 		{name: "gzip stays encoded", body: primary, class: "primary", coding: "gzip"},
 		{name: "gzip ends during trailer", body: primary, coding: "gzip", truncated: true, unknown: true},
 		{name: "unsupported content encoding", body: primary, coding: "br", unknown: true, noBudget: true},
@@ -289,7 +297,9 @@ func TestLegionGhGraphQLQuotaStreamsDataBeforeLateRefusal(t *testing.T) {
 		t.Fatalf("got %d quota receipts, want one late GraphQL refusal", len(receipts))
 	}
 	want := ghQuotaFixtureSample("101", http.StatusOK, 99, 1, reset)
-	want["msg"], want["class"], want["resource"] = "github_quota_refusal", "primary", "graphql"
+	// The refusal rule: a RATE_LIMITED error that names no limit is unclassified; only
+	// X-RateLimit-Remaining 0 or a documented message names the primary limit.
+	want["msg"], want["class"], want["resource"] = "github_quota_refusal", "unclassified", "graphql"
 	wantQuotaReceipt(t, receipts[0], want)
 }
 
@@ -305,7 +315,8 @@ func TestLegionGhQuotaStreamsHTTPRefusalsWithoutReadingAhead(t *testing.T) {
 		{"permission", `Resource not accessible by integration"}`, "", http.StatusForbidden, 14},
 		{"permission quoting a repository name", `Resource not accessible by integration for repository 'secondary rate limit'."}`, "", http.StatusForbidden, 14},
 		{"secondary", `You have exceeded a secondary rate limit."}`, "secondary", http.StatusForbidden, 14},
-		{"secondary wins over exhausted primary", `You have exceeded a secondary rate limit."}`, "secondary", http.StatusTooManyRequests, 0},
+		// The refusal rule's class order: X-RateLimit-Remaining 0 is primary before any wording.
+		{"exhausted primary wins over secondary wording", `You have exceeded a secondary rate limit."}`, "primary", http.StatusTooManyRequests, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env, proxy := ghRelayRig(t)
@@ -367,9 +378,11 @@ func TestLegionGhQuotaInspectsConcatenatedGzipRefusal(t *testing.T) {
 	}{
 		{"rate refusal", refusal, "secondary", false, 0, gzip.DefaultCompression},
 		{"permission only", `Resource not accessible by integration"}`, "", false, 0, gzip.DefaultCompression},
-		{"truncated refusal", refusal, "", true, 0, gzip.DefaultCompression},
-		{"decoded limit before broken trailer", refusal, "", true, beyondBound, gzip.DefaultCompression},
-		{"wire limit before broken trailer", refusal, "", true, beyondBound, gzip.NoCompression},
+		// The refusal rule: a body not read whole is a gap, classed by its headers alone; a 403 whose
+		// headers name no limit is unclassified.
+		{"truncated refusal", refusal, "unclassified", true, 0, gzip.DefaultCompression},
+		{"decoded limit before broken trailer", refusal, "unclassified", true, beyondBound, gzip.DefaultCompression},
+		{"wire limit before broken trailer", refusal, "unclassified", true, beyondBound, gzip.NoCompression},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env, proxy := ghRelayRig(t)

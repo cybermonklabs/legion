@@ -3,9 +3,7 @@ package githubrate
 import (
 	"bytes"
 	"cmp"
-	"compress/gzip"
 	"context"
-	json "encoding/json/v2"
 	"io"
 	"log/slog"
 	"math"
@@ -244,112 +242,45 @@ func isRuleRefusalStatus(status int) bool {
 }
 
 func (q *QuotaObserver) recorder(answer QuotaResponse, header http.Header) func(ruleReading) {
+	return observeReading(answer, header, q.recordObservation)
+}
+
+// observeReading hands observe the answer as the refusal rule read it (ruleReading): the rule's
+// kind, the kind of a refusal of no rate, GitHub's request id where the answer refused, and whether
+// the body the rule needed was read whole. Every reader that writes a refusal from the rule's reading
+// hands it on so: the quota observer, LogRefusal and the old daemon's relay.
+func observeReading(answer QuotaResponse, header http.Header, observe func(QuotaResponse, bool)) func(ruleReading) {
 	return func(result ruleReading) {
 		answer.Kind, answer.NonRate = result.kind, result.nonRate
 		if result.kind != NoLimit || result.nonRate != "" {
 			answer.RequestID = quotaRequestID(header)
 		}
-		q.recordObservation(answer, result.inspected)
+		observe(answer, result.inspected)
 	}
 }
 
-// ObserveHTTPQuotaResponse reads one answer for the old Legion daemon's GitHub relay
-// (packages/daemon), its only caller, by the classification that daemon keeps until it is
-// deleted. Every other process reads answers by the refusal rule (ReadAnswer, LogRefusal,
-// QuotaObserver).
+// ObserveHTTPQuotaResponse reads one of GitHub's answers to a REST call for the old Legion daemon's
+// GitHub relay (packages/daemon), its only caller, by the refusal rule, as ReadAnswer, LogRefusal and
+// QuotaObserver read theirs: observe gets the answer's window, the rule's kind (Kind), the kind of a
+// refusal of no rate (NonRate), GitHub's request id where the answer refused, and whether the body
+// the rule needed was read whole. An answer of a status the rule does not read
+// (isRuleRefusalStatus) is observed at once, as is one whose body the rule leaves unread (a 401's).
+// Any other body passes on unchanged, the rule reads it as it passes, and observe is called once,
+// when it ends or is closed.
 func ObserveHTTPQuotaResponse(installation, path string, response *http.Response, at time.Time, observe func(QuotaResponse, bool)) {
 	if response == nil || response.StatusCode == http.StatusNotModified {
 		return
 	}
 	answer := quotaResponseHeaders(installation, path, response, at)
-	status := response.StatusCode
-	if status != http.StatusForbidden && status != http.StatusTooManyRequests {
+	if !isRuleRefusalStatus(answer.Status) {
 		observe(answer, true)
 		return
 	}
-	observeHTTPQuotaBody(response, answer, false, observe)
+	readRefusal(response, false, observeReading(answer, response.Header, observe))
 }
 
 type quotaBodySnapshotter interface {
 	QuotaBodySnapshot() (body []byte, complete bool)
-}
-
-func observeHTTPQuotaBody(response *http.Response, answer QuotaResponse, graphQL bool, observe func(QuotaResponse, bool)) {
-	kind := quotaLimitFromHeaders(answer.Status, response.Header)
-	requestID := quotaRequestID(response.Header)
-	if kind != NoLimit {
-		answer.Kind, answer.RequestID = kind, requestID
-	}
-	if response.Body == http.NoBody || !graphQL && !refusalNeedsBody(response) {
-		observe(answer, true)
-		return
-	}
-	compressed, supported := quotaBodyEncoding(response.Header)
-	if response.Body == nil || !supported {
-		observe(answer, false)
-		return
-	}
-	finish := func(result quotaBodyResult) {
-		observed := answer
-		if result.kind != NoLimit {
-			observed.Kind, observed.RequestID = result.kind, requestID
-		}
-		observe(observed, result.inspected)
-	}
-	if buffered, ok := response.Body.(quotaBodySnapshotter); ok {
-		body, complete := buffered.QuotaBodySnapshot()
-		switch {
-		case !complete || len(body) > limitPeek:
-			finish(quotaBodyResult{kind, false})
-		case compressed:
-			finish(readHTTPQuota(bytes.NewReader(body), true, kind, graphQL))
-		default:
-			finish(classifyHTTPQuotaBody(kind, body, graphQL))
-		}
-		return
-	}
-	observeQuotaBody(response, func(reader io.Reader) quotaBodyResult {
-		return readHTTPQuota(reader, compressed, kind, graphQL)
-	}, finish)
-}
-
-func readHTTPQuota(reader io.Reader, compressed bool, kind LimitKind, graphQL bool) quotaBodyResult {
-	wire := &io.LimitedReader{R: reader, N: limitPeek + 1}
-	reader = wire
-	if compressed {
-		gz, err := gzip.NewReader(wire)
-		if err != nil {
-			return quotaBodyResult{kind, false}
-		}
-		defer gz.Close()
-		reader = gz
-	}
-	body, err := io.ReadAll(io.LimitReader(reader, limitPeek+1))
-	if err != nil || wire.N == 0 || len(body) > limitPeek {
-		return quotaBodyResult{kind, false}
-	}
-	return classifyHTTPQuotaBody(kind, body, graphQL)
-}
-
-func classifyHTTPQuotaBody(kind LimitKind, body []byte, graphQL bool) quotaBodyResult {
-	if graphQL {
-		return classifyGraphQLQuotaFailure(kind, body)
-	}
-	var reply struct {
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal(body, &reply); err != nil || reply.Message == "" {
-		return quotaBodyResult{kind, false}
-	}
-	return quotaBodyResult{quotaKindFromMessage(kind, reply.Message), true}
-}
-
-func quotaKindFromMessage(kind LimitKind, message string) LimitKind {
-	if isSecondaryRefusalMessage(message) ||
-		kind == NoLimit && hasRefusalPrefix(message, "API rate limit exceeded") {
-		return SecondaryLimit
-	}
-	return kind
 }
 
 func quotaResponseHeaders(installation, path string, response *http.Response, at time.Time) QuotaResponse {
@@ -503,13 +434,6 @@ func (q *QuotaObserver) Snapshot() QuotaSnapshot {
 	return snapshot
 }
 
-// refusalNeedsBody is whether the old daemon's reader (observeHTTPQuotaBody) reads an answer's
-// body to classify it: a 403's, and a 429's with no request remaining.
-func refusalNeedsBody(response *http.Response) bool {
-	return response.StatusCode == http.StatusForbidden ||
-		(response.StatusCode == http.StatusTooManyRequests && response.Header.Get("X-RateLimit-Remaining") == "0")
-}
-
 func quotaRequestID(header http.Header) string {
 	if id := header.Get("X-GitHub-Request-Id"); safeQuotaRequestID(id) {
 		return id
@@ -581,13 +505,9 @@ func LogRefusal(log *slog.Logger, installation, app, path string, status int, he
 	response := &http.Response{StatusCode: status, Header: header, Body: snapshotBody(body, complete)}
 	answer := quotaResponseHeaders(installation, path, response, at)
 	answer.App = app
-	readRefusal(response, false, func(result ruleReading) {
-		answer.Kind, answer.NonRate = result.kind, result.nonRate
-		if result.kind != NoLimit || result.nonRate != "" {
-			answer.RequestID = quotaRequestID(header)
-		}
-		logObservation(log, answer, result.inspected)
-	})
+	readRefusal(response, false, observeReading(answer, header, func(answer QuotaResponse, inspected bool) {
+		logObservation(log, answer, inspected)
+	}))
 }
 
 func logObservation(log *slog.Logger, answer QuotaResponse, inspected bool) {
