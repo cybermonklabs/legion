@@ -1,10 +1,20 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { goOutputSync } from "@legion/test-fixtures/go-command";
-import { buildAskOracle } from "./ask-oracle";
-import { buildDispatchBlocks } from "./dispatch-blocks";
-import { BUILD_ENVIRONMENT, environmentOf } from "./dispatch-blocks-environment";
-import { selectParserBuild } from "./dispatch-blocks-glue";
+import { ASK_ORACLE_ARGS, type AskOracleForm, askOracleSources } from "./ask-oracle";
+import { dispatchBlocksBuild } from "./dispatch-blocks";
+import { BUILD_ENVIRONMENT, environmentOf, envoyImportPrefix } from "./dispatch-blocks-environment";
 import { REPOSITORY_BUILD, repositoryBuilds, servedBuilds } from "./served-checkout";
 
 const READ_PACKAGES = ["api", "docs", "pmdoc", "model"].map((name) =>
@@ -17,13 +27,46 @@ if (out === undefined || served.length === 0) {
   process.exit(2);
 }
 
-function buildRepository(output: string, module: string): void {
-  const builds = repositoryBuilds(output);
-  mkdirSync(path.dirname(builds.parser), { recursive: true });
-  const selection = selectParserBuild(module, REPOSITORY_BUILD);
-  buildDispatchBlocks(module, REPOSITORY_BUILD, builds.parser, selection);
-  buildAskOracle(module, builds.askOracleNodes, "nodes");
-  console.log("served-parsers.ts: built this checkout");
+interface PlannedSource {
+  readonly at: string;
+  readonly name: string;
+  readonly text: string;
+}
+
+function plan(program: string, sources: readonly PlannedSource[], args: readonly string[]): void {
+  const directory = `${program}.build`;
+  const inModule = path.join(".served-parsers", path.basename(directory));
+  const replace: Record<string, string> = {};
+  mkdirSync(path.join(directory, "files"), { recursive: true });
+  for (const { at, name, text } of sources) {
+    const file = path.join("files", name);
+    writeFileSync(path.join(directory, file), text, { flag: "wx" });
+    replace[at] = path.join(inModule, file);
+  }
+  writeFileSync(path.join(directory, "overlay.json"), JSON.stringify({ Replace: replace }));
+  writeFileSync(path.join(directory, "args"), args.map((arg) => `${arg}\n`).join(""));
+}
+
+function planParser(module: string, commit: string, program: string): void {
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "served-parsers-overlay-"));
+  try {
+    const { replace, args } = dispatchBlocksBuild(module, commit, scratch);
+    const sources = Object.entries(replace).map(([at, source]) => ({
+      at: path.relative(module, at),
+      name: path.basename(source),
+      text: readFileSync(source, "utf8"),
+    }));
+    plan(program, sources, args);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function planAskOracle(module: string, program: string, form: AskOracleForm): void {
+  const sources = Object.entries(askOracleSources(form, envoyImportPrefix(module))).map(
+    ([at, text]) => ({ at, name: path.basename(at), text })
+  );
+  plan(program, sources, ASK_ORACLE_ARGS);
 }
 
 for (const pair of served) {
@@ -63,15 +106,14 @@ for (const pair of served) {
     process.exit(2);
   }
   if (repository) {
-    buildRepository(out, module);
+    const builds = repositoryBuilds(out);
+    planParser(module, REPOSITORY_BUILD, builds.parser);
+    planAskOracle(module, builds.askOracleNodes, "nodes");
     continue;
   }
   const builds = servedBuilds(out, commit);
-  for (const program of [builds.parser, builds.askOracle]) {
-    mkdirSync(path.dirname(program), { recursive: true });
-  }
-  buildDispatchBlocks(module, commit, builds.parser);
-  buildAskOracle(module, builds.askOracle, "attributes");
+  planParser(module, commit, builds.parser);
+  planAskOracle(module, builds.askOracle, "attributes");
   const kept = path.join(builds.checkout, "packages", "envoy");
   mkdirSync(kept, { recursive: true });
   const keptModule = path.join(builds.checkout, path.relative(sourceRoot, moduleFile));
@@ -84,5 +126,4 @@ for (const pair of served) {
       copyFileSync(path.join(module, relative, name), path.join(kept, relative, name));
     }
   }
-  console.log(`served-parsers.ts: built ${commit}`);
 }

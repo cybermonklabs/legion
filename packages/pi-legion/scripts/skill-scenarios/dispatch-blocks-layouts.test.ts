@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { goOutputSync } from "@legion/test-fixtures/go-command";
@@ -185,12 +185,13 @@ function servedShellFixture() {
   writeFileSync(
     path.join(installed, "index.js"),
     [
-      "export function build(source, binary) {",
-      '  const result = Bun.spawnSync(["go", "build", "-trimpath", "-buildvcs=false", "-o", binary, "./cmd/layout-probe"], {',
-      '    cwd: source + "/packages/envoy",',
-      '    stdin: "ignore", stdout: "inherit", stderr: "inherit",',
-      "  });",
-      "  if (result.exitCode !== 0) process.exit(result.exitCode);",
+      'import { mkdirSync, writeFileSync } from "node:fs";',
+      'import path from "node:path";',
+      "export function plan(out, name) {",
+      '  const build = path.join(out, name, "layout-probe.build");',
+      '  mkdirSync(path.join(build, "files"), { recursive: true });',
+      '  writeFileSync(path.join(build, "overlay.json"), \'{"Replace":{}}\');',
+      '  writeFileSync(path.join(build, "args"), "-trimpath\\n-buildvcs=false\\n./cmd/layout-probe\\n");',
       "}",
       "",
     ].join("\n")
@@ -198,13 +199,9 @@ function servedShellFixture() {
   writeFileSync(
     path.join(scripts, "served-parsers.ts"),
     [
-      'import path from "node:path";',
-      'import { build } from "layout-probe";',
+      'import { plan } from "layout-probe";',
       "const [out, ...entries] = process.argv.slice(2);",
-      "for (const entry of entries) {",
-      '  const [name, source] = entry.split("=");',
-      "  build(source, path.join(out, name));",
-      "}",
+      'for (const entry of entries) plan(out, entry.split("=")[0]);',
       "",
     ].join("\n")
   );
@@ -221,13 +218,17 @@ function servedShellFixture() {
   mkdirSync(proxy);
   const go = Bun.which("go");
   if (go === null) throw new Error("the served parser fixture needs Go");
+  const listing = () => {
+    const files = path.join(directory, "files");
+    writeFileSync(files, `${readdirSync(checkout).join("\n")}\n`);
+    return files;
+  };
   return {
     checkout,
-    run(...entries: string[]) {
-      const listing = path.join(directory, "files");
-      writeFileSync(listing, `${readdirSync(checkout).join("\n")}\n`);
+    built: path.join(checkout, "built"),
+    plan(...entries: string[]) {
       return spawnWithin(
-        { part: "running the served parser shell fixture", boundMs: 60_000 },
+        { part: "running the served parsers' plan action", boundMs: 60_000 },
         [
           "bash",
           path.join(import.meta.dir, "served-parsers.sh"),
@@ -235,9 +236,26 @@ function servedShellFixture() {
           BUN_CHECKOUT,
           archive,
           go,
+          "plan",
+          listing(),
+          ...entries,
+        ],
+        { cwd: checkout, env: { PATH: process.env.PATH } }
+      );
+    },
+    build(...entries: string[]) {
+      return spawnWithin(
+        { part: "running the served parsers' build action", boundMs: 60_000 },
+        [
+          "bash",
+          path.join(import.meta.dir, "served-parsers-build.sh"),
+          go,
           proxy,
-          "out",
-          listing,
+          "plan",
+          "built",
+          listing(),
+          "",
+          "",
           ...entries,
         ],
         { cwd: checkout, env: { PATH: process.env.PATH } }
@@ -290,9 +308,11 @@ for (const layout of [
         [...GO_MOD.slice(2), "", "use ./packages/envoy", ""].join("\n")
       );
     }
-    const result = fixture.run("repository");
+    const planned = fixture.plan("repository");
+    expect(planned.exitCode, planned.stderr.toString()).toBe(0);
+    const result = fixture.build("repository=");
     expect(result.exitCode, result.stderr.toString()).toBe(0);
-    const binary = path.join(fixture.checkout, "out/repository");
+    const binary = path.join(fixture.built, "repository/layout-probe");
     const identity = goOutputSync(["version", "-m", binary], { cwd: fixture.checkout });
     expect(identity).toContain(`\tpath\t${layout.packagePath}\n`);
     const called = spawnWithin(
@@ -317,9 +337,11 @@ test("the served parser repository action refuses a present broken workspace", (
     path.join(fixture.checkout, "go.work"),
     [...GO_MOD.slice(2), "", "use ./missing-module", ""].join("\n")
   );
-  const result = fixture.run("repository");
+  const planned = fixture.plan("repository");
+  expect(planned.exitCode, planned.stderr.toString()).toBe(0);
+  const result = fixture.build("repository=");
   expect(result.exitCode).toBe(1);
-  expect(readdirSync(path.join(fixture.checkout, "out"))).toEqual([]);
+  expect(existsSync(path.join(fixture.built, "repository/layout-probe"))).toBe(false);
 });
 
 test("the served parser action builds matching historical module bytes without a workspace", () => {
@@ -334,9 +356,11 @@ test("the served parser action builds matching historical module bytes without a
     path.join(fixture.checkout, "go.work"),
     [...GO_MOD.slice(2), "", "use ./missing-module", ""].join("\n")
   );
-  const result = fixture.run(`${PINNED_SERVED_COMMIT}=${source}=${pinned}`);
+  const planned = fixture.plan(`${PINNED_SERVED_COMMIT}=${source}=${pinned}`);
+  expect(planned.exitCode, planned.stderr.toString()).toBe(0);
+  const result = fixture.build(`${PINNED_SERVED_COMMIT}=${source}`);
   expect(result.exitCode, result.stderr.toString()).toBe(0);
-  const binary = path.join(fixture.checkout, "out", PINNED_SERVED_COMMIT);
+  const binary = path.join(fixture.built, PINNED_SERVED_COMMIT, "layout-probe");
   const called = spawnWithin(
     { part: "running the selected served module's Go binary", boundMs: 60_000 },
     [binary],
@@ -347,7 +371,7 @@ test("the served parser action builds matching historical module bytes without a
 });
 
 for (const mismatched of ["go.mod", "go.sum"]) {
-  test(`served parser builds refuse changed historical ${mismatched} bytes`, () => {
+  test(`served parser plans refuse changed historical ${mismatched} bytes`, () => {
     const fixture = servedShellFixture();
     const source = path.join(fresh(), "source");
     const envoy = path.join(source, "packages/envoy");
@@ -359,9 +383,9 @@ for (const mismatched of ["go.mod", "go.sum"]) {
       path.join(pinned, mismatched),
       `${readFileSync(path.join(envoy, mismatched), "utf8")}\n`
     );
-    const result = fixture.run(`${PINNED_SERVED_COMMIT}=${source}=${pinned}`);
+    const result = fixture.plan(`${PINNED_SERVED_COMMIT}=${source}=${pinned}`);
     expect(result.exitCode).toBe(1);
     expect(result.stdout.toString()).toBe("");
-    expect(readdirSync(path.join(fixture.checkout, "out"))).toEqual([]);
+    expect(readdirSync(path.join(fixture.checkout, "plan"))).toEqual([]);
   });
 }
