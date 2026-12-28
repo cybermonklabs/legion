@@ -279,7 +279,7 @@ func (s *RepairStep) endClaimLease(ctx context.Context, o lanerepair.Object, epo
 // since it writes claimed_through alone.
 const timeOlderClaims = `update ci_receipt_debts set claimed_at = clock_timestamp(), lease_through = claimed_through
 	where raw_stream = $1 and claimed_through > 0 and claimed_through > answered_through
-		and (claimed_at is null or lease_through is distinct from claimed_through)`
+		and claimed_at is null`
 
 // lapsedClaims are the claims whose lease lapsed, each with the earliest time of its receipts, the
 // longest lapsed first.
