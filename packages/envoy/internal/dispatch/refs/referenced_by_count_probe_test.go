@@ -82,12 +82,10 @@ func TestTheReferencedByCountReadsEachBlockLinkByItsBlock(t *testing.T) {
 }
 
 // The count reads each counted block's row of document_blocks once, for the test that its loader
-// answers a node and for the document's project both (referencedByBlockTest): over the probe
-// fixture (seedBlockRefProbe), counted for alice, who reads PROBE, whose access rule holds each
-// source, the plan's reads of document_blocks run at most once for each of the 1,700 blocks that
-// mention PROBE-1, in the plan Postgres builds for the statement's values and in its generic plan.
-// With the access rule a case of its own beside the test (readableBlock), each block's row is read
-// twice.
+// answers a node (referencedByBlockTest): over the probe fixture (seedBlockRefProbe), counted for
+// alice, who reads PROBE, whose access rule holds each source, the plan's reads of document_blocks
+// run at most once for each of the 1,700 blocks that mention PROBE-1, in the plan Postgres builds
+// for the statement's values and in its generic plan.
 func TestTheCountReadsEachBlocksRowOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

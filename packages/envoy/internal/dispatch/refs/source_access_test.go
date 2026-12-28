@@ -111,7 +111,9 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 
 	covered := map[string]bool{}
 	for name, viewer := range accessReaders {
-		rows, err := readEdgeRows(ctx, database.Pool, privateAuthor, Query{Direction: "in", Kind: "issue", ID: "ACME-1", list: checkRead(viewer, nil)})
+		reader := privateAuthor
+		reader.Viewer = &viewer
+		rows, err := readEdgeRows(ctx, database.Pool, reader, Query{Direction: "in", Kind: "issue", ID: "ACME-1", list: checkRead(nil)})
 		if err != nil {
 			t.Fatalf("read the edges into ACME-1 for %s: %v", name, err)
 		}
@@ -125,7 +127,7 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 	}
 	for _, kind := range nodeKinds {
 		if nodeRegistry[kind].access == nil {
-			t.Errorf("sourceReadable has no arm for the source kind %s, which nodeRegistry resolves: give its entry an access rule (asSource)", kind)
+			t.Errorf("sourceReadable has no arm for the source kind %s, which nodeRegistry resolves: give its entry an access rule (withAccess)", kind)
 		}
 	}
 	citing := []string{graphstore.KindIssue, graphstore.KindArtifact, BlockNodeKind, graphstore.KindLens, graphstore.KindConstraint}

@@ -46,7 +46,7 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 		want := slices.DeleteFunc(slices.Clone(nodeKinds), func(kind string) bool { return slices.Contains(writesNoLink, kind) })
 		if tested := registryKinds(func(entry nodeKind) bool { return entry.countTest != nil }); !slices.Equal(tested, want) {
 			t.Errorf("the count tests that a source resolves to a node for the kinds %v; want %v, the kinds nodeRegistry resolves but %v: "+
-				"give each of them the test of its loader (asSource)", tested, want, writesNoLink)
+				"give each of them the test of its loader (withCountTest)", tested, want, writesNoLink)
 		}
 	})
 }
@@ -79,7 +79,7 @@ func TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHo
 		referencedByCountSeed{"every arm", armsFixture.database, armsFixture.issue, nil},
 		referencedByCountSeed{"rows a node read decides", countFixture.database, countFixture.issue, nil})
 	t.Run("the count seed's sources that resolve to no node", func(t *testing.T) {
-		rows, err := readEdgeRows(ctx, countFixture.database.Pool, privateReader, Query{Direction: "in", Kind: "issue", ID: countFixture.issue})
+		rows, err := readEdgeRows(ctx, countFixture.database.Pool, referencedByAllBob.actor(), Query{Direction: "in", Kind: "issue", ID: countFixture.issue})
 		if err != nil {
 			t.Fatalf("read the statement's rows: %v", err)
 		}

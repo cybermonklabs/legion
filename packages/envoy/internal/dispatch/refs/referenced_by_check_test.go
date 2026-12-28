@@ -51,7 +51,7 @@ func TestTheCheckOfEverySourceKindAnswersTheWholeReadsRows(t *testing.T) {
 func checkedRows(t *testing.T, ctx context.Context, fixture referencedByArmsFixture, query ReferencedByQuery, only []inEdgeKey) []string {
 	t.Helper()
 	edges, err := resolveEdges(ctx, fixture.database.Pool, referencedByBob.actor(), Query{
-		Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue, list: checkRead(query.Viewer, only),
+		Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue, list: checkRead(only),
 	})
 	if err != nil {
 		t.Fatalf("read the rows of %d named edges: %v", len(only), err)
@@ -74,7 +74,7 @@ func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedBlockRefProbe(t, ctx, database.Pool)
-	viewer := model.Viewer{Person: "alice", Open: true, Sees: []string{"PROBE"}}
+	who := model.Actor{Kind: "user", ID: "alice", Viewer: &model.Viewer{Person: "alice", Open: true, Sees: []string{"PROBE"}}}
 	candidates, err := readReferencedByCandidates(ctx, database.Pool, candidatesStatement(), "PROBE-1")
 	if err != nil {
 		t.Fatalf("read the candidates: %v", err)
@@ -85,7 +85,11 @@ func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 			keys = append(keys, candidate.key)
 		}
 	}
-	sql, args, _, err := edgeRowsStatement(model.Actor{Kind: "user", ID: "alice"}, Query{Direction: "in", Kind: "issue", ID: "PROBE-1", list: checkRead(viewer, keys)})
+	argument, err := readerAccess(who)
+	if err != nil {
+		t.Fatalf("read the reader's access: %v", err)
+	}
+	sql, args, err := edgeRowsStatement(who, argument, Query{Direction: "in", Kind: "issue", ID: "PROBE-1", list: checkRead(keys)})
 	if err != nil {
 		t.Fatalf("write the check's statement: %v", err)
 	}

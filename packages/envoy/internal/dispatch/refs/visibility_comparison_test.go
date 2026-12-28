@@ -380,7 +380,7 @@ func TestRunInteractionVisibilityUsesPersonScopeAndShortAnswersUseTheWholeCreden
 				id   string
 				want bool
 			}{{run, tc.run}, {short, tc.short}} {
-				_, found, err := Node(ctx, tx, tc.reader, graphstore.KindInteraction, test.id, true)
+				_, found, err := Node(ctx, tx, recordedReader(t, tx, tc.reader), graphstore.KindInteraction, test.id, true)
 				if err != nil || found != test.want {
 					t.Errorf("load %s: found %t (%v), want %t", test.id, found, err, test.want)
 				}

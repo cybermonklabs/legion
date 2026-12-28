@@ -102,49 +102,45 @@ type ReferencedByPage struct {
 	More    bool
 }
 
-// ReferencedByIssue is query's issue as Node reads it for who, and whether the list has one to
-// read: false for an issue that does not exist, that who may not see, or of a project the reader
-// may not read (query.Viewer), each answered alike, as the whole read answers an issue that does
-// not exist.
+// ReferencedByIssue is query's issue as Node reads it for who, with query.Viewer as who's viewer,
+// and whether the list has one to read: false for an issue that does not exist, that who may not
+// see, or that the viewer may not read (nodeKind.access), each answered alike, as the whole read
+// answers an issue that does not exist.
 func ReferencedByIssue(ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery) (model.GraphNode, bool, error) {
-	node, found, err := Node(ctx, q, who, "issue", query.Issue, true)
-	if err != nil || !found || !query.readsProject(node.Project) {
-		return model.GraphNode{}, false, err
-	}
-	return node, true, nil
+	return Node(ctx, q, query.reading(who), "issue", query.Issue, true)
 }
 
 // ReferencedByIssueReadable is whether ReferencedByIssue finds query's issue, read from the issue's
-// row alone and loading no node: the issue's own predicate (VisibleKind) for who, and its project
-// among those the reader may read (query.Viewer).
+// row alone and loading no node: the issue's own predicate (VisibleKind) for who, and the issue's
+// access rule (nodeKind.access) for query.Viewer, as the issue's loader holds them.
 func ReferencedByIssueReadable(ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery) (bool, error) {
-	var project string
-	err := q.QueryRow(ctx, referencedByIssueRowStatement(), query.Issue, VisibilityArg(who)).Scan(&project)
+	args := []any{query.Issue, VisibilityArg(who)}
+	readable, err := heldAccess(&args, query.reading(who), graphstore.KindIssue, "i.key", false)
+	if err != nil {
+		return false, err
+	}
+	var found bool
+	err = q.QueryRow(ctx, referencedByIssueRowStatement()+readable, args...).Scan(&found)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("read whether the issue %s is readable: %w", query.Issue, err)
 	}
-	return query.readsProject(project), nil
+	return found, nil
 }
 
 var referencedByIssueRowStatement = sync.OnceValue(func() string {
-	return `select i.project_key from issues i where i.key = $1 and ` + VisibleKind(graphstore.KindIssue, "i.key", "$2")
+	return `select true from issues i where i.key = $1 and ` + VisibleKind(graphstore.KindIssue, "i.key", "$2")
 })
-
-func (query ReferencedByQuery) readsProject(project string) bool {
-	return query.Viewer.All || slices.Contains(query.Viewer.Sees, project)
-}
 
 type listRead struct {
 	checked bool
-	viewer  model.Viewer
 	keys    []inEdgeKey
 }
 
-func checkRead(viewer model.Viewer, keys []inEdgeKey) listRead {
-	return listRead{checked: true, viewer: viewer, keys: keys}
+func checkRead(keys []inEdgeKey) listRead {
+	return listRead{checked: true, keys: keys}
 }
 
 func (query ReferencedByQuery) reading(who model.Actor) model.Actor {
@@ -156,9 +152,10 @@ func (query ReferencedByQuery) reading(who model.Actor) model.Actor {
 // for who. A surface that is neither ReferencedByHeader nor ReferencedByDetails, a query that
 // names no issue, a negative offset and a limit below one are refused. The issue is read first
 // (ReferencedByIssue), and an issue the list has none of answers a page with no node and no row
-// having read none of its links. A row is the reader's where the reader may read its source, by
-// the access rule of the source's kind (edgeSourceReadable): a document block's is its document's
-// (readableBlock). Every node it reads is read with query.Viewer as who's viewer.
+// having read none of its links. A row is the reader's where the whole read answers it for
+// query.Viewer: its statement holds each source to the access rule of its kind (sourceReadable),
+// and each loader holds the node it reads to it too. Every node it reads is read with query.Viewer
+// as who's viewer.
 func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery, offset, limit int) (ReferencedByPage, error) {
 	if offset < 0 || limit < 1 {
 		return ReferencedByPage{}, fmt.Errorf("read the referenced by rows of %s: offset %d and limit %d must be at least 0 and 1", query.Issue, offset, limit)
@@ -208,9 +205,10 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, quer
 // itself, so a caller tests it first (ReferencedByIssueReadable); for an issue it does not find,
 // the count is of rows no page holds. It is one statement, which reads no node
 // (referencedByCountStatement): the rows of the whole read's own statement that the surface
-// lists, held to the reader's access rule, counted, each decided from the row's kind and its
-// source's kind and id where a page decides it from the node the row resolves to (resolveEdges,
-// ReferencedByQuery.lists), a document block's from its document's project (referencedByBlockTest).
+// lists, held to the access rule of each source's kind as that statement holds them for
+// query.Viewer (sourceReadable), counted, each decided from the row's kind and its source's kind
+// and id where a page decides it from the node the row resolves to (resolveEdges,
+// ReferencedByQuery.lists, nodeKind.countTest).
 // Every row of that statement is a candidate of the walk the pages take, so the count reads no
 // candidates.
 //
@@ -257,13 +255,15 @@ func ReferencedByCount(ctx context.Context, q BatchQueryer, who model.Actor, que
 }
 
 func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (string, []any, error) {
-	rows, args, seen, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue})
+	argument, err := readerAccess(who)
 	if err != nil {
 		return "", nil, err
 	}
-	bind := binder(&args)
-	condition := query.counted().condition(bind, seen, readerArgument(bind, query.Viewer))
-	return `select count(*) from (` + rows + `) as e where ` + condition, args, nil
+	rows, args, err := edgeRowsStatement(who, argument, Query{Direction: "in", Kind: "issue", ID: query.Issue})
+	if err != nil {
+		return "", nil, err
+	}
+	return `select count(*) from (` + rows + `) as e where ` + query.counted().condition(binder(&args)), args, nil
 }
 
 // ReferencedByFootnoteDocuments is the uuids of the first max documents, in today's order, among
@@ -300,7 +300,7 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q BatchQueryer, who mode
 		}
 		start, batch = end, min(2*batch, referencedByMostChecks)
 		checked := whole
-		checked.list = checkRead(query.Viewer, only)
+		checked.list = checkRead(only)
 		edges, err := Edges(ctx, q, who, checked)
 		if err != nil {
 			return nil, err
@@ -507,7 +507,7 @@ func (query ReferencedByQuery) counted() *countedRows {
 	return counted
 }
 
-func (c *countedRows) condition(bind func(value any) string, seen string, viewer func() string) string {
+func (c *countedRows) condition(bind func(value any) string) string {
 	var tested []string
 	for _, kind := range c.sourceKinds {
 		if nodeRegistry[kind].countTest != nil {
@@ -528,11 +528,64 @@ func (c *countedRows) condition(bind func(value any) string, seen string, viewer
 	condition.WriteString(`e.kind = any(` + bind(slices.Sorted(maps.Keys(c.edgeKinds.held))) + `) and case e.other_kind`)
 	for _, kind := range tested {
 		condition.WriteString(`
-			when '` + kind + `' then ` + nodeRegistry[kind].countTest(own, seen, viewer))
+			when '` + kind + `' then ` + nodeRegistry[kind].countTest(own))
 	}
 	condition.WriteString(`
 			else false end`)
 	return condition.String()
+}
+
+type sourceNodeTest func(own func() string) string
+
+func referencedByIssueTest(func() string) string {
+	return `exists (select 1 from issues x where x.key = e.other_id)`
+}
+
+func referencedByArtifactTest(func() string) string {
+	return `exists (select 1 from artifacts x where x.id::text = e.other_id)`
+}
+
+func referencedByBlockTest(func() string) string {
+	return `exists (select 1 from document_blocks x join artifacts source_document on source_document.id = x.artifact_id
+			where x.node_id = e.other_id and ` + loaderAdmits("x", "source_document", "e.other_id") + `)`
+}
+
+func loaderAdmits(block, document, address string) string {
+	return `not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = ` + block + `.artifact_id and deletion.deleted_at is not null)
+			and ` + document + `.ref_key = split_part(` + address + `, '#', 1)`
+}
+
+func referencedByItemTest(kind ItemKind) sourceNodeTest {
+	tables, _ := kind.tables()
+	return func(own func() string) string {
+		test := `exists (select 1 from ` + tables.items + ` x where x.id::text = e.other_id`
+		if issue := own(); issue != "" {
+			test += ` and x.issue_key is distinct from ` + issue
+		}
+		return test + `)`
+	}
+}
+
+func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
+	tables, _ := kind.tables()
+	return func(own func() string) string {
+		where := ""
+		if kind == ItemMessage {
+			where = ` and t.issue_key is not null`
+		}
+		if issue := own(); issue != "" {
+			where += ` and t.issue_key is distinct from ` + issue
+		}
+		return `exists (select 1 from ` + tables.blocks + ` x join ` + tables.items + ` t on t.id = x.` + tables.item +
+			` where x.node_id = e.other_id and x.position is not null` + where + ` offset 0)`
+	}
+}
+
+func referencedByStoreNodeTest(kind string) sourceNodeTest {
+	return func(func() string) string {
+		return `exists (select 1 from graph_nodes x where x.kind = '` + StoredKindOf(kind) + `' and x.id = e.other_id and x.state <> '` +
+			graphstore.StateGone + `')`
+	}
 }
 
 type referencedByWalk struct {
@@ -700,7 +753,7 @@ func (w *referencedByWalk) check(places []int) error {
 		w.checked[at] = true
 	}
 	edges, err := resolveEdges(w.ctx, w.q, w.who, Query{
-		Origins: w.query.Origins, Direction: "in", Kind: "issue", ID: w.query.Issue, list: checkRead(w.query.Viewer, only),
+		Origins: w.query.Origins, Direction: "in", Kind: "issue", ID: w.query.Issue, list: checkRead(only),
 	})
 	if err != nil {
 		return err

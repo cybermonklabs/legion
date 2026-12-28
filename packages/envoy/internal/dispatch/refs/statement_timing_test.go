@@ -197,7 +197,7 @@ type timedEdgesRead struct {
 func (read timedEdgesRead) sides(t *testing.T, runner *benchtime.Runner) (benchtime.Statement, benchtime.Statement) {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: runner.Conn()}
-	if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, read.query); err != nil {
+	if _, err := readEdgeRows(context.Background(), recorder, model.ServerReader, read.query); err != nil {
 		t.Fatalf("%s: read the head's statement: %v", read.name, err)
 	}
 	if len(recorder.statements) != 1 {
@@ -335,10 +335,10 @@ func (loader timedLoader) render(t *testing.T, runner *benchtime.Runner, ids []s
 
 func (loader timedLoader) wants(ids []string) []any {
 	if loader.kind == BlockNodeKind {
-		_, want := blockNodesAddressed(ids, model.Actor{})
+		_, want := blockNodesAddressed(ids, model.ServerReader)
 		return want
 	}
-	return []any{ids, VisibilityArg(model.Actor{})}
+	return []any{ids, VisibilityArg(model.ServerReader)}
 }
 
 type loaderList struct {

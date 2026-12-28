@@ -1057,7 +1057,7 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 	`, archive); err != nil {
 		t.Fatalf("delete the retired document: %v", err)
 	}
-	deleted, found, err := Node(ctx, tx, model.Actor{}, "artifact", archiveKey, true)
+	deleted, found, err := Node(ctx, tx, model.ServerReader, "artifact", archiveKey, true)
 	if err != nil {
 		t.Fatalf("read the deleted retired document's address: %v", err)
 	}
@@ -1071,7 +1071,7 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 	`, archive); err != nil {
 		t.Fatalf("restore the retired document: %v", err)
 	}
-	restored, found, err := Node(ctx, tx, model.Actor{}, "artifact", archiveKey, true)
+	restored, found, err := Node(ctx, tx, model.ServerReader, "artifact", archiveKey, true)
 	if err != nil {
 		t.Fatalf("read the restored retired document's address: %v", err)
 	}
