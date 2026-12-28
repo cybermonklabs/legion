@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The public package `natscred` reads the four NATS credential variables into a `Credential`
+  (`EnvironmentCredential`), and `Credential.Option` holds the one rule for them, which
+  `FromEnvironment` now calls. What a process accepts and what it refuses do not change. A
+  `Credential` prints as the names of the variables it was read from, in a format verb and in a log
+  line of either form, never as a seed or a file's path.
+  `envoybus.ConnectPrivateProjects` takes the credential that its caller read, and
+  `envoybus.ConnectsAsStaticUser` is gone: use `natscred.EnvironmentCredential(lookup).StaticUser()`.
+
+  To go back, revert the later parts of this change first, then this one.
+time: 2026-12-20T00:11:00Z
+custom:
+    Issue: pr10477
