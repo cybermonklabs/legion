@@ -256,6 +256,7 @@ async function startParent(
   const written: unknown[] = [];
   const cards: string[] = [];
   const wakes: string[] = [];
+  const intervals: (() => void)[] = [];
   const state = {
     wake: async (): Promise<void> => {
       throw new Error(LOST_HISTORY);
@@ -278,6 +279,9 @@ async function startParent(
     },
     isIdle: () => true,
     hasPendingMessages: () => false,
+    setInterval: (callback: () => void) => {
+      intervals.push(callback);
+    },
   } satisfies SessionContext & Record<string, unknown>;
   await envoyExtension({
     ...fixture.pi,
@@ -323,6 +327,9 @@ async function startParent(
     context,
     fixture,
     state,
+    beat: () => {
+      for (const callback of intervals) callback();
+    },
     wakes,
     entries,
     cards,
@@ -970,6 +977,75 @@ describe("mail for a task subagent that has ended", () => {
       listener.send("ses_peer", "and now?");
       await clock.steps(1_000, 500);
       expect(back.got).toHaveLength(1);
+      expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "a message that came while the notice of an earlier one waits for the parent's turn goes to its subagent as soon as that comes back",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await parkedSubagent(clock, listener, files);
+      const turn = Promise.withResolvers<void>();
+      parent.state.turn = turn.promise;
+      listener.send("ses_peer", "are you there?");
+      await clock.steps(30_500, 500);
+      listener.send("ses_peer", "and now?");
+      await clock.steps(2_000, 500);
+
+      const back = await parent.startChild();
+      await clock.steps(10_000, 500);
+      expect(parent.cards).toEqual([]);
+      expect(back.got).toHaveLength(1);
+      expect(back.got[0]).toContain("and now?");
+
+      turn.resolve();
+      await clock.steps(180_000, 1_000);
+      expect(parent.texts()).toEqual(["are you there?"]);
+      expect(back.got).toHaveLength(1);
+      expect(settledSeqs(listener)).toEqual([1, 2]);
+      expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "a subagent that stays live over a session switch and back gets the mail that waited",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const child = await parent.startChild();
+      expect(await child.address()).toBe(ADDRESS);
+
+      await parent.switchTo(otherSession(files), "new");
+      listener.send("ses_peer", "are you there?");
+      await clock.steps(5_000, 500);
+      await parent.switchTo(parent.context, "resume");
+      await clock.steps(180_000, 1_000);
+      expect(parent.cards).toEqual([]);
+      expect(child.got).toHaveLength(1);
+      expect(settledSeqs(listener)).toEqual([1]);
+      expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "a subagent that comes back after a restart before its parent is connected gets the mail that waited",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const first = await parkedSubagent(clock, listener, files);
+      listener.send("ses_peer", "are you there?");
+      await clock.steps(10_000, 500);
+      const left = await first.end("killed");
+      testAgentRoster().splice(0);
+      natsState.failConnects = 1;
+      const second = await startParent(clock, listener, files, left);
+      expect(natsState.controls.get(RELAY)?.active()).not.toBe(true);
+      const back = await second.startChild();
+      second.beat();
+      await clock.steps(180_000, 1_000);
+      expect(second.cards).toEqual([]);
+      expect(back.got).toHaveLength(1);
+      expect(settledSeqs(listener)).toEqual([1]);
       expect(listener.registered()).toBe(true);
     })
   );

@@ -132,6 +132,7 @@ interface SubagentMail {
   readonly name: string;
   readonly waiting: Map<string, SubagentMessage>;
   readonly held: Map<string, SubagentDelivery[]>;
+  card: ReadonlySet<string>;
   ended: boolean;
   told: boolean;
   refusedUntil: number;
@@ -199,15 +200,9 @@ export class EndedSubagentMail {
       return;
     }
     this.#mail.delete(topic);
-    if (mail.step === "telling") {
-      this.#toldAfterReturn.add(mail);
-      return;
-    }
-    this.#stop(mail);
-    if (mail.waiting.size === 0) return;
-    const { waiting } = this.#mailOf(topic, mail.name);
-    for (const [key, message] of mail.waiting) waiting.set(key, message);
-    for (const { refuse } of [...mail.held.values()].flat()) refuse();
+    if (mail.step === "telling") this.#toldAfterReturn.add(mail);
+    else this.#stop(mail);
+    this.#handOver(mail);
   }
 
   clear(): void {
@@ -228,6 +223,7 @@ export class EndedSubagentMail {
         name,
         waiting: new Map(),
         held: new Map(),
+        card: new Set(),
         ended: false,
         told: false,
         refusedUntil: 0,
@@ -263,8 +259,7 @@ export class EndedSubagentMail {
       own?.ended === true
         ? own
         : [...this.#toldAfterReturn].find(
-            (told) =>
-              told.topic === topic && told.step === "telling" && told.waiting.has(message.key)
+            (told) => told.topic === topic && told.waiting.has(message.key)
           );
     if (mail === undefined) return false;
     this.#hold(mail, delivery);
@@ -327,6 +322,16 @@ export class EndedSubagentMail {
     mail.held.delete(key);
   }
 
+  #handOver(mail: SubagentMail): void {
+    for (const [key, message] of mail.waiting) {
+      if (mail.card.has(key)) continue;
+      this.#mailOf(mail.topic, mail.name).waiting.set(key, message);
+      for (const { refuse } of mail.held.get(key) ?? []) refuse();
+      mail.waiting.delete(key);
+      mail.held.delete(key);
+    }
+  }
+
   #endOnceWritten(mail: SubagentMail): void {
     if (mail.ended) return;
     mail.endsOnceWritten = mail.writing > 0;
@@ -352,6 +357,7 @@ export class EndedSubagentMail {
       if (this.#delivered(message)) this.#answer(mail, message);
     }
     const messages = [...mail.waiting.values()];
+    mail.card = new Set(messages.map(({ key }) => key));
     let stands = true;
     if (messages.length > 0) {
       const notice = endedSubagentNotice({
@@ -364,10 +370,13 @@ export class EndedSubagentMail {
       mail.told ||= stands;
     }
     if (stands) for (const message of messages) this.#answer(mail, message);
+    mail.card = new Set();
     mail.step = undefined;
-    if (mail.waiting.size > 0) this.#gather(mail, stands ? undefined : SUBAGENT_LIMIT_MS);
-    else if (this.#mail.get(mail.topic) === mail) this.#awaitQuiet(mail);
-    else this.#toldAfterReturn.delete(mail);
+    if (this.#mail.get(mail.topic) !== mail) {
+      this.#toldAfterReturn.delete(mail);
+      this.#handOver(mail);
+    } else if (mail.waiting.size > 0) this.#gather(mail, stands ? undefined : SUBAGENT_LIMIT_MS);
+    else this.#awaitQuiet(mail);
   }
 
   #awaitQuiet(mail: SubagentMail): void {

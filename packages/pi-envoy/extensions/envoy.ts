@@ -1047,6 +1047,7 @@ interface EnvoyExtensionLater {
   makeSubagentTopicRelay: (parentID: string) => SubagentTopicRelay;
   releaseSubagentInterests: (parentID: string, topics: readonly string[]) => Promise<void>;
   releaseEndedSubagent: (topic: string) => void;
+  nameDirectSubagent: (route: DirectSubagent) => void;
   subagentWrites: Map<string, { written: () => void; close: () => void }>;
   carriesSession: (reason: SessionSwitchReason | undefined) => boolean;
   armAskAwarenessForPersonInput: (
@@ -4500,6 +4501,7 @@ function installDelivery(
   const followed = new Set<string>();
   const subagentTargets = new Set<SubagentTopicTarget>();
   const directSubagents = new Map<string, DirectSubagent>();
+  const attachedSubagents = new Map<string, SubagentTopicTarget>();
   const parentFollowSince = new Map<string, number>();
   later.parentFollowSince = parentFollowSince;
   const pendingSubagentRemovals = new Set<string>();
@@ -5058,14 +5060,16 @@ function installDelivery(
       const address = topic.slice(agentPrefix.length);
       const parts = taskSubagentParts(address);
       if (parts?.parent !== id) continue;
-      directSubagents.set(topic, {
-        target: undefined,
+      const route: DirectSubagent = {
+        target: attachedSubagents.get(parts.child),
         childID: parts.child,
         agentID: undefined,
         sessionFile: undefined,
         opening: undefined,
-      });
-      subagentMail.end(topic, address);
+      };
+      directSubagents.set(topic, route);
+      if (route.target === undefined) subagentMail.end(topic, address);
+      else later.nameDirectSubagent(route);
     }
     return {
       sessionID: id,
@@ -5214,6 +5218,7 @@ function installDelivery(
     followed,
     subagentTargets,
     directSubagents,
+    attachedSubagents,
     subagentMail,
     parentFollowSince,
     pendingSubagentRemovals,
@@ -8018,6 +8023,7 @@ function installSubagentRelays(
     delivered,
     subagentTargets,
     directSubagents,
+    attachedSubagents,
     subagentMail,
     pendingSubagentRemovals,
     childRemovalsOnWire,
@@ -8079,6 +8085,14 @@ function installSubagentRelays(
         releaseInTurn(parentID, topic, child);
       }
     });
+  };
+  later.nameDirectSubagent = (route) => {
+    if (route.agentID !== undefined) return;
+    const ref = subagentRef(route.childID);
+    if (ref === undefined) return;
+    route.agentID = ref.id;
+    route.sessionFile = ref.sessionFile;
+    watchDirectSubagents(vars.sessionID);
   };
 
   const directAddressError = "Envoy could not register the task subagent's direct reply address";
@@ -8143,6 +8157,7 @@ function installSubagentRelays(
       return child.opening;
     },
     attachDirect: (target, childID) => {
+      attachedSubagents.set(childID, target);
       if (vars.shuttingDown || !sessionOpen(vars.sessionID)) return;
       const address = taskSubagentAddress(vars.sessionID, childID);
       if (address === undefined) return;
@@ -8150,15 +8165,11 @@ function installSubagentRelays(
       const child = directSubagents.get(topic);
       if (child === undefined) return;
       child.target = target;
-      if (child.agentID === undefined) {
-        const ref = subagentRef(childID);
-        child.agentID = ref?.id;
-        child.sessionFile = ref?.sessionFile;
-        if (ref !== undefined) watchDirectSubagents(vars.sessionID);
-      }
+      later.nameDirectSubagent(child);
       subagentMail.back(topic);
     },
     detachDirect: async (target, childID) => {
+      if (attachedSubagents.get(childID) === target) attachedSubagents.delete(childID);
       const parentID = vars.sessionID;
       const address = taskSubagentAddress(parentID, childID);
       if (address === undefined) return;
