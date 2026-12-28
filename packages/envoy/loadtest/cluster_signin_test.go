@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,13 +20,15 @@ var copySignInSettings = []struct{ name, value, why string }{
 	{"DISPATCH_SIGNIN_DOMAIN", "example.com", "the run's Workspace domain, the one cluster.sh starts loadgen stub-identity for (standins.sh SIGN_IN_DOMAIN)"},
 }
 
-var manifestHostAliases = regexp.MustCompile(`(?m)^\s+hostAliases:\n\s+- ip: (\S+)\n\s+hostnames: \[([^\]]*)\]$`)
+var manifestHostAlias = regexp.MustCompile(`(?m)^\s+- ip: (\S+)\n\s+hostnames: \[([^\]]*)\]$`)
 
 // TestTheCopySignsPeopleInWithGoogleAtTheStandIn: the copy's Dispatch and its migrate Job set
 // production's sign-in settings (copySignInSettings) and no header identity; the Dispatch pods
 // alone, of every manifest of the copy, resolve the host of the issuer to the stand-in's Service,
-// whose port 443 is the issuer URL's and reaches the stand-in; and the runner and the drive, whose
-// people sign in there, name the stand-in at its own port and trust the certificate it writes.
+// whose port 443 is the issuer URL's and reaches the stand-in, and the one other host alias, on
+// the Dispatch pods and the migrate Job, is the stub embedder's; and the runner and the drive,
+// whose people sign in there, name the stand-in at its own port and trust the certificate it
+// writes.
 func TestTheCopySignsPeopleInWithGoogleAtTheStandIn(t *testing.T) {
 	t.Parallel()
 	for _, manifest := range []string{"dispatch.yaml", "dispatch-migrate.yaml"} {
@@ -50,7 +53,10 @@ func TestTheCopySignsPeopleInWithGoogleAtTheStandIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var aliased []string
+	issuerAlias := [2]string{`"__SIGN_IN_ISSUER_IP__"`, issuer.Hostname()}
+	stubEmbedAlias := [2]string{`"__STUB_EMBED_IP__"`, `"__STUB_EMBED_ALIAS__"`}
+	want := map[string][][2]string{"dispatch.yaml": {issuerAlias, stubEmbedAlias}, "dispatch-migrate.yaml": {stubEmbedAlias}}
+	aliases := map[string][][2]string{}
 	for _, path := range manifests {
 		body, err := os.ReadFile(path)
 		if err != nil {
@@ -59,14 +65,14 @@ func TestTheCopySignsPeopleInWithGoogleAtTheStandIn(t *testing.T) {
 		if !strings.Contains(string(body), "hostAliases:") {
 			continue
 		}
-		aliased = append(aliased, filepath.Base(path))
-		entries := manifestHostAliases.FindAllStringSubmatch(string(body), -1)
-		if len(entries) != 1 || entries[0][1] != `"__SIGN_IN_ISSUER_IP__"` || strings.TrimSpace(entries[0][2]) != issuer.Hostname() {
-			t.Errorf("%s's host aliases are %q, want the one entry resolving %s to the stand-in's cluster IP (__SIGN_IN_ISSUER_IP__)", filepath.Base(path), entries, issuer.Hostname())
+		name := filepath.Base(path)
+		aliases[name] = nil
+		for _, entry := range manifestHostAlias.FindAllStringSubmatch(string(body), -1) {
+			aliases[name] = append(aliases[name], [2]string{entry[1], strings.TrimSpace(entry[2])})
 		}
 	}
-	if !slices.Equal(aliased, []string{"dispatch.yaml"}) {
-		t.Errorf("the manifests holding host aliases are %v, want dispatch.yaml's Dispatch pods alone", aliased)
+	if !maps.EqualFunc(aliases, want, slices.Equal) {
+		t.Errorf("the manifests' host aliases are %q, want %q: the issuer's host resolved to the stand-in's cluster IP on dispatch.yaml's Dispatch pods alone, and the stub embedder's host to Service stub-embed's on the Dispatch pods and the migrate Job", aliases, want)
 	}
 
 	service, err := os.ReadFile(filepath.Join("cluster", "manifests", "stub-identity.yaml"))
