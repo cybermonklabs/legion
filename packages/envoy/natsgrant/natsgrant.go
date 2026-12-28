@@ -144,6 +144,15 @@ func EdgeInboxPrefix(machineID string) string {
 	return edgeInboxPrefix + bus.ListenerSpelling(machineID)
 }
 
+// DispatchReplyPrefix is the reply prefix of the Dispatch whose user holds Dispatch(machineID):
+// ReplyRoot.dispatch.<machine id>, the machine id in the listener's spelling (bus.ListenerSpelling),
+// so a dotted id, such as a fully qualified host name, is one subject token. Dispatch's grant
+// subscribes every subject under it, and no other grant's allow entry reaches its outbox token
+// (<prefix>.outbox).
+func DispatchReplyPrefix(machineID string) string {
+	return ReplyRoot + ".dispatch." + bus.ListenerSpelling(machineID)
+}
+
 func EdgeRelayReplyPrefix(machineID string) string {
 	return bus.RelayReplyPrefix + bus.ListenerSpelling(machineID)
 }
@@ -280,9 +289,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     for its session (bus.SessionConsumerName). A NATS wildcard matches a whole token and a
 //     consumer name is one token, so no permission can hold these calls to the edge's own
 //     consumers: the edge can create, update (a create with the update action), delete, read,
-//     pull, pause and reset any consumer of the stream, every other listener's durable,
-//     Dispatch's and every session's consumer among them, and so take another listener's push
-//     deliveries.
+//     pull, pause and reset any consumer of the stream, every session's consumer among them, and
+//     so take the push deliveries of a listener that no inventory names. The auth service issues
+//     the grant through ProtectedConsumers.Deny, which takes away those calls, the read apart, on
+//     each protected consumer unless the owner list keeps them. A hub adds no such deny to a copy.
 //   - nats-server checks a push consumer's deliver subject against no permission: 2.15.4, which
 //     the clustered hub runs, checks only that it is not reserved, which refuses one under
 //     $JS.API. (consumer.go:840 at v2.15.4), and that the stream does not carry it, and it
@@ -521,7 +531,8 @@ func DispatchReservedDurables() []string {
 // so that start is refused the read of the first other consumer it lists, and returns the
 // refusal), and last the control store's two leader reads (DispatchControlReads), allows with no
 // deny beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: every
-// session's agent stream frames and the document-room subjects.
+// session's agent stream frames, the document-room subjects, and every subject under Dispatch's
+// reply prefix (DispatchReplyPrefix).
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
 // ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
@@ -539,18 +550,15 @@ func DispatchReservedDurables() []string {
 // (keptNoticesPublish) comes with the listener grant, for the listener beside envoy-dispatch.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane), the CI lane
-// (ciLane) and GitHub's lane (githubLane) taken off, then the listener's resume lane (resumeLane).
-// So both stream barriers, which the listener grant names, and the resume lane are all it denies.
-// It allows Dispatch's lane, since envoy-dispatch's outbox publishes every event there as this
-// user. It allows the CI lane, which Dispatch never publishes, because the deployment repository's
-// pin mover moves the broker, whose auth service answers Dispatch with this grant, only to a
-// release whose Dispatch grant still contains the grant of every Dispatch build that may serve,
-// and the Dispatch release in production holds a grant with no deny of the CI lane: this grant
-// keeps the lane open until Dispatch's server pin passes this release. No session connects as this
-// user, so no session publishes on the CI lane through it. It holds no subscribe deny: its
-// subscribe reaches no subject of the CI lane, and the pin mover's rule above holds the broker at
-// a release before one whose Dispatch grant adds a subscribe deny, until Dispatch's server and
-// listener pins pass it, so add one only after they have.
+// (ciLane), GitHub's lane (githubLane) and both stream barriers taken off, then the listener's
+// resume lane (resumeLane), which is all it denies. It allows Dispatch's lane, since
+// envoy-dispatch's outbox publishes every event there as this user.
+//
+// The auth service issues this grant, and a hub renders it, with the protected families' denies
+// (FamilyDeny), which refuse both barriers. A deployment's pin rule compares this function's output
+// (cmd/dispatch-grant) across releases, so a deny that Dispatch's grant gains goes there and not
+// here. For the same reason this grant allows the CI lane, which Dispatch never publishes. No
+// session connects as this user, so no session publishes on that lane through it.
 //
 // Dispatch publishes CI repair and replay messages on GitHub's lane. NATS applies a deny before
 // an allow, so the whole lane must come off the deny for those messages to reach the stream.
@@ -574,7 +582,7 @@ func DispatchReservedDurables() []string {
 // whose permissions a deployment writes itself (the hub components' permissions input)
 // has the deployment's grant and is outside this rule.
 func Dispatch(machineID string) Permissions {
-	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
+	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier)
 	listener = publishing(listener, githubLane)
 	publish := listener.Publish
 	publish = append(publish, bus.DirectSendOriginSubject)
@@ -629,7 +637,7 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, DispatchControlReads()...)
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", DispatchReplyPrefix(machineID)+".>"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
 }
@@ -698,7 +706,7 @@ func Host(machineID string) Permissions {
 	return built(Permissions{
 		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
 		Subscribe:     union(subscribe, outside),
-		PublishDeny:   union(listener.PublishDeny, agent.PublishDeny),
+		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()),
 		SubscribeDeny: listener.SubscribeDeny,
 	})
 }
@@ -745,6 +753,8 @@ func JSRead() Permissions {
 
 const ProofFrontierInbox = "_INBOX_proof_frontier"
 
+const proofFrontierDurablePrefix = "proof-frontier-dispatch-"
+
 func ProofFrontier(projects []string) (Permissions, error) {
 	if len(projects) == 0 {
 		return Permissions{}, errors.New("natsgrant: proof-frontier requires at least one project key")
@@ -753,13 +763,14 @@ func ProofFrontier(projects []string) (Permissions, error) {
 		return Permissions{}, fmt.Errorf("natsgrant: the proof-frontier projects %q are no list of project keys: %w", projects, err)
 	}
 
-	const durablePrefix = bus.Stream + ".proof-frontier-dispatch-"
-	publish := make([]string, 0, 3*len(projects))
+	const durablePrefix = bus.Stream + "." + proofFrontierDurablePrefix
+	publish := make([]string, 0, 4*len(projects))
 	for _, project := range projects {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+durablePrefix+project,
 			jsAPI+"CONSUMER.MSG.NEXT."+durablePrefix+project,
 			jsAck+durablePrefix+project+".>",
+			jsAPI+"CONSUMER.CREATE."+durablePrefix+project+"."+contracts.DispatchIssueTopicPrefix+project+".>",
 		)
 	}
 	return built(Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}), nil

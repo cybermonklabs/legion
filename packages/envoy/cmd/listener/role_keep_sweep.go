@@ -148,7 +148,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		}
 		cfg.keptIndex.publish(walk, base, through, throughAt, sweep.stream)
 	}
-	taken := takenRoles(ctx, cfg)
+	taken := takenRoles(ctx, &cfg)
 	lanes := walk.roleLanes()
 	roleNames := make([]string, 0, len(lanes)+len(taken))
 	for role := range lanes {
@@ -229,7 +229,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 }
 
 func handOverTakenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
-	taken := takenRoles(ctx, cfg)
+	taken := takenRoles(ctx, &cfg)
 	roleNames := make([]string, 0, len(taken))
 	for role := range taken {
 		roleNames = append(roleNames, role)
@@ -1148,8 +1148,8 @@ func sweptRoleHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	return waiting, err
 }
 
-func takenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig) map[string][]bus.StoredTakeoverRecord {
-	records, err := passRecords(ctx, cfg, "")
+func takenRoles(ctx context.Context, cfg *listenerDeliveryHandlerConfig) map[string][]bus.StoredTakeoverRecord {
+	records, err := passRecords(ctx, *cfg, "")
 	if err != nil && ctx.Err() == nil {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the takeover records",
 			slog.String("error", err.Error()))
@@ -1162,6 +1162,14 @@ func takenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig) map[stri
 		if !stored.Record.Finished {
 			taken[stored.Record.Role] = append(taken[stored.Record.Role], stored)
 		}
+	}
+	if len(taken) != 0 {
+		mail, err := listFormMail(ctx, cfg.client)
+		if err != nil && ctx.Err() == nil {
+			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not list the per-session forms that hold a message, so its takeover passes read each form",
+				slog.String("error", err.Error()))
+		}
+		cfg.formMail = mail
 	}
 	return taken
 }
@@ -1187,7 +1195,7 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		wakes = wakes || laneWakes
 	}
 	if wakes {
-		publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, cfg.wakesWithoutProject, role, now)
+		cfg.wakeStore.publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, cfg.wakesWithoutProject, role, now)
 	}
 }
 

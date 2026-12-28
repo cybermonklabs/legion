@@ -127,13 +127,13 @@ func serviceGrantRefusal(u User) (field, entry string, wide bool) {
 }
 
 func (a Authorization) CalloutLines() string {
-	block, tail := a.calloutParts()
+	block, tail, _ := a.calloutParts()
 	return block + tail
 }
 
-func (a Authorization) calloutParts() (block, tail string) {
+func (a Authorization) calloutParts() (block, tail, timeout string) {
 	if a.Callout == nil {
-		return "", ""
+		return "", "", ""
 	}
 	tail = calloutPingLines
 	account := ""
@@ -144,7 +144,7 @@ func (a Authorization) calloutParts() (block, tail string) {
 	case a.PrivateProjects:
 		tail += privateProjectsTagLines
 	}
-	return a.Callout.block(a.Users, account), tail
+	return a.Callout.block(a.Users, account), tail, "  timeout: 2\n"
 }
 
 func (c AuthCallout) block(users []User, account string) string {

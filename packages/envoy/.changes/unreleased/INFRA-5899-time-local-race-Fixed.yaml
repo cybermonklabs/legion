@@ -1,5 +1,0 @@
-kind: Fixed
-body: |-
-  The Dispatch GitHub rate event test uses a fixed offset on the timestamps it gives the publisher. It still checks that the published timestamps are in UTC, without changing the process time zone while NATS reads it.
-custom:
-  Issue: INFRA-5899
