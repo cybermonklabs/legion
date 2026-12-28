@@ -21,6 +21,16 @@ const RepairCaller = "ci_repair"
 // CIRepairReadsPerPass bounds requests, including credentials and redirects, in one loss pass.
 const CIRepairReadsPerPass = 100
 
+// CIRepairClaimLease is how long a receipt's claim holds its object for a read the repair has not
+// ended: the claim commits before the object request goes out, and a process that stops between
+// the two, or before it publishes the answer, ends nothing. Each pass first looks for the answer of
+// each claim older than this whose read did not end, and releases the claim where the broker holds
+// none, so its receipts are owed again. A read ends when the repair releases its claim, or when the
+// broker has stored GitHub's answer, other than a server error, so an object GitHub answers with 404
+// is not read again every lease; a read whose answer proves neither its boundary nor its object, or
+// is a server error, does not end, so its object is read again once the claim lapses.
+const CIRepairClaimLease = 30 * time.Minute
+
 // RepairStep reads the objects named by unapplied receipts only when their raw
 // copies are proved lost. Delivery reconciliation runs it under its existing
 // lease; the CI intake applies the answers.
@@ -28,7 +38,18 @@ type RepairStep struct {
 	Pool         *store.Pool
 	Publisher    *lanerepair.Publisher
 	ReadsPerPass int
-	Logger       *slog.Logger
+	// ClaimLease, where positive, replaces CIRepairClaimLease.
+	ClaimLease time.Duration
+	// AnswerClockSkew, where positive, replaces receiptAnswerClockSkew.
+	AnswerClockSkew time.Duration
+	Logger          *slog.Logger
+
+	mu sync.Mutex
+	// searches is where each lapsed claim's answer search goes on in the next pass (searchStoredAnswer).
+	searches map[answerSearchKey]answerSearch
+	// stopAfterStore, set by a test alone, is asked after the broker stored a read's answer: where it
+	// answers true, the read ends there and does nothing more, as a process that stops then would.
+	stopAfterStore func() bool
 }
 
 func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, logger *slog.Logger) *RepairStep {
@@ -42,12 +63,18 @@ func (s *RepairStep) log() *slog.Logger {
 	return slog.Default()
 }
 
+// Run runs one pass, whose reads end at deadline. The pass first releases the claims whose lease
+// lapsed and whose read's answer the broker does not hold (releaseLapsedClaims), then reads under
+// CIRepairReadsPerPass requests, token requests and redirects included.
 func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if s == nil || s.Pool == nil || s.Publisher == nil {
 		return
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	if err := s.releaseLapsedClaims(ctx); err != nil {
+		s.log().Error("dispatch ci loss recovery: release lapsed claims", "error", err)
+	}
 	if err := s.recoverLoss(githubreads.WithBudget(ctx, s.readsPerPass())); err != nil {
 		s.log().Error("dispatch ci loss recovery: pass failed", "error", err)
 	}
