@@ -2534,10 +2534,10 @@ func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw 
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused. While any service-account list has an entry, a verified token
-// is accepted only on that list's routes (serviceSubjectLists). Dispatch records the actor's
-// subject alone, so a named issuer's token must match a listed issuer and subject even when the
-// lists are empty: two trusted clusters can run accounts of one name.
+// reads its token as refused. While any service-account list has an entry, a verified token is
+// accepted only on a route whose caller kind names the list that holds it (callerKindFacts.services).
+// Dispatch records the actor's subject alone, so a named issuer's token must match a listed issuer
+// and subject even when the lists are empty: two trusted clusters can run accounts of one name.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, extra, err := verifyServiceToken(r.Context(), s.deps.OIDC, token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {

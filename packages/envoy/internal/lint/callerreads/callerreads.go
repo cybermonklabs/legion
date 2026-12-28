@@ -196,11 +196,13 @@ var Exempt = []Entry{
 // RuleDecisions are the functions of package api that decide a caller rule, each with the
 // functions that may call it: the gate that decides the rule, so no handler decides it again.
 var RuleDecisions = []Entry{
-	{Function: "listsServiceAccount", CalledBy: []string{"callerKindFactsOf", "server.holdToSightClass"}, Reason: "callerProjectRepositoryReader, callerAccessAccount and callerSessionMoveConsumer (a service-account token DISPATCH_PROJECT_REPOSITORY_READERS, DISPATCH_ACCESS_ACCOUNTS or DISPATCH_SESSION_MOVE_CONSUMERS lists), and the sight gate's reach of the membership answer for the second"},
+	{Function: "outsideServiceList", CalledBy: []string{"server.gateCallerRule", "server.gateCallerRuleLate"}, Reason: "callerProjectRepositoryReader, callerAccessAccount, callerSessionMoveConsumer and callerPrivacyStore (a service-account token DISPATCH_PROJECT_REPOSITORY_READERS, DISPATCH_ACCESS_ACCOUNTS, DISPATCH_SESSION_MOVE_CONSUMERS or DISPATCH_PRIVACY_STORES lists)"},
+	{Function: "listsServiceAccount", CalledBy: []string{"server.holdToSightClass"}, Reason: "the sight gate's reach of the membership answer for callerAccessAccount (a service-account token DISPATCH_ACCESS_ACCOUNTS lists)"},
+	{Function: "serviceSubjectOf", CalledBy: []string{"listsServiceAccount", "outsideServiceList", "server.privacyStoreOf"}, Reason: "the account that a verified service-account token proves, which each decision by a service list looks up"},
 	{Function: "provesBoxSession", CalledBy: []string{"callerKindFactsOf"}, Reason: "callerBoxSession (a session's own box sign-in token)"},
 	{Function: "provesServiceAlone", CalledBy: []string{"callerKindFactsOf"}, Reason: "callerServiceAlone (a verified service-account token, or the broker token of an account entry that names no person and no project)"},
 	{Function: "readsExclusionRoster", CalledBy: []string{"callerKindFactsOf"}, Reason: "callerExclusionRosterReader (the read-only broker token of the service DISPATCH_EXCLUSION_ROSTER_READERS names for the project)"},
-	{Function: "server.privacyStoreOf", CalledBy: []string{"callerKindFactsOf", "server.holdToSightClass"}, Reason: "callerPrivacyStore (a service account DISPATCH_PRIVACY_STORES lists, on an acknowledgement for the {store} it names), and the sight gate's reach of a privacy store"},
+	{Function: "server.privacyStoreOf", CalledBy: []string{"callerKindFactsOf", "server.holdToSightClass"}, Reason: "callerPrivacyStore on an acknowledgement (the {store} that DISPATCH_PRIVACY_STORES gives its service account), and the sight gate's reach of a privacy store"},
 	{Function: "refusesAllButAnAdmin", CalledBy: []string{"callerKindFactsOf"}, Reason: "callerAdmin and callerAdminApprove (an administrator on their own sign-in)"},
 }
 

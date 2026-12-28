@@ -59,6 +59,8 @@ const (
 	CallerReportDaemon
 )
 
+type callerRefusal func(s *server, r *http.Request, actor model.Actor, human bool) bool
+
 type callerKindFacts struct {
 	auth               string
 	scopes             routeScopeSet
@@ -67,9 +69,9 @@ type callerKindFacts struct {
 	code               apicode.Code
 	message            string
 	refuse             func(s *server, w http.ResponseWriter, r *http.Request, rule callerRule)
-	scopeRefuses       func(s *server, r *http.Request, actor model.Actor, human bool) bool
-	refuses            func(s *server, r *http.Request, actor model.Actor, human bool) bool
-	lateRefuses        func(s *server, r *http.Request, actor model.Actor, human bool) bool
+	scopeRefuses       callerRefusal
+	refuses            callerRefusal
+	lateRefuses        callerRefusal
 	lateGate           func(s *server, route apiRoute, next http.HandlerFunc) http.HandlerFunc
 	socketGate         func(s *server, next http.HandlerFunc) http.HandlerFunc
 	browserLate        bool
@@ -78,6 +80,9 @@ type callerKindFacts struct {
 	path               string
 	record             bool
 	services           serviceList
+
+	refusesUnlisted     bool
+	lateRefusesUnlisted bool
 }
 
 func callerKindFactsOf(kind CallerKind) callerKindFacts {
@@ -123,18 +128,12 @@ func callerKindFactsOf(kind CallerKind) callerKindFacts {
 			lateGate: (*server).gatePathSession}
 	case callerAccessAccount:
 		return callerKindFacts{auth: "bearer", code: apicode.AccessAccountRequired, browserLate: true,
-			services: serviceListAccessAccounts,
-			message:  "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers",
-			lateRefuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
-				return !listsServiceAccount(actor, s.deps.AccessAccounts)
-			}}
+			services: serviceListAccessAccounts, lateRefusesUnlisted: true,
+			message: "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers"}
 	case callerProjectRepositoryReader:
 		return callerKindFacts{auth: "any", code: apicode.ProjectRepositoryReaderRequired,
-			services: serviceListProjectRepositoryReaders,
-			message:  "only a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories",
-			refuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
-				return !listsServiceAccount(actor, s.deps.ProjectRepositoryReaders)
-			}}
+			services: serviceListProjectRepositoryReaders, refusesUnlisted: true,
+			message: "only a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories"}
 	case callerServiceAlone:
 		return callerKindFacts{auth: "any", code: apicode.ServiceCallerRequired,
 			message: "only a verified service-account token, or the broker token of an account entry that names no person and no project, reads the covered repositories",
@@ -196,11 +195,8 @@ func callerKindFactsOf(kind CallerKind) callerKindFacts {
 			}}
 	case callerSessionMoveConsumer:
 		return callerKindFacts{auth: "any", code: apicode.SessionMoveConsumerRequired,
-			services: serviceListSessionMoveConsumers,
-			message:  "only a verified service-account token listed in DISPATCH_SESSION_MOVE_CONSUMERS can record or read a session move assignment",
-			lateRefuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
-				return !listsServiceAccount(actor, s.deps.SessionMoveConsumers)
-			}}
+			services: serviceListSessionMoveConsumers, lateRefusesUnlisted: true,
+			message: "only a verified service-account token listed in DISPATCH_SESSION_MOVE_CONSUMERS can record or read a session move assignment"}
 	case callerBrowserSignIn:
 		return callerKindFacts{auth: "browser", code: apicode.BrowserSignInRequired,
 			message:      "sign in to Dispatch in a browser to use this route",
@@ -220,10 +216,10 @@ func callerKindFactsOf(kind CallerKind) callerKindFacts {
 			}}
 	case callerPrivacyStore:
 		return callerKindFacts{auth: "any", code: apicode.PrivacyStoreRequired, message: privacyStoreMessage,
-			services: serviceListPrivacyStores,
+			services: serviceListPrivacyStores, lateRefusesUnlisted: true,
 			lateRefuses: func(s *server, r *http.Request, actor model.Actor, _ bool) bool {
-				listed, named := s.privacyStoreOf(actor), r.PathValue(projectPrivacyStorePath)
-				return listed == "" || (named != "" && named != listed)
+				named := r.PathValue(projectPrivacyStorePath)
+				return named != "" && named != s.privacyStoreOf(actor)
 			}}
 	case callerReportSession:
 		return callerKindFacts{auth: "bearer", code: apicode.RunReportForbidden, browserLate: true,
@@ -236,20 +232,32 @@ func callerKindFactsOf(kind CallerKind) callerKindFacts {
 }
 
 func (facts callerKindFacts) lacks() string {
-	refuses := facts.scopeRefuses != nil || facts.refuses != nil || facts.lateRefuses != nil || facts.lateGate != nil || facts.socketGate != nil
+	refusesUnlisted := facts.refusesUnlisted || facts.lateRefusesUnlisted
+	refuses := refusesUnlisted || facts.scopeRefuses != nil || facts.refuses != nil || facts.lateRefuses != nil || facts.lateGate != nil || facts.socketGate != nil
 	switch {
 	case facts.auth == "":
 		return "states no auth, which the route indexes name"
 	case refuses && facts.code.IsZero() && facts.refuse == nil:
 		return "refuses a caller and states no code to refuse it with"
 	case !facts.code.IsZero() && !refuses:
-		return "states a code, " + facts.code.Name() + ", and no part of the caller gate that gives it (scopeRefuses, refuses, lateRefuses, lateGate, socketGate)"
+		return "states a code, " + facts.code.Name() + ", and no part of the caller gate that gives it (scopeRefuses, refuses, refusesUnlisted, lateRefuses, lateRefusesUnlisted, lateGate, socketGate)"
 	case !facts.code.IsZero() && facts.refuse == nil && facts.message == "":
 		return "states a code, " + facts.code.Name() + ", and no message to write it with"
-	case facts.browserLate && facts.lateRefuses == nil && facts.lateGate == nil:
+	case facts.browserLate && facts.lateRefuses == nil && !facts.lateRefusesUnlisted && facts.lateGate == nil:
 		return "marks browserLate and states no late part to refuse a browser in"
+	case refusesUnlisted && facts.services == serviceListNone:
+		return "refuses every account its service list does not name and names no list (services), so it refuses the accounts it is for too"
+	case facts.services != serviceListNone && !refusesUnlisted:
+		return "names a service list (services) and refuses no account outside it (refusesUnlisted, lateRefusesUnlisted)"
 	}
 	return ""
+}
+
+func outsideServiceList(services serviceList, refuses callerRefusal) callerRefusal {
+	return func(s *server, r *http.Request, actor model.Actor, human bool) bool {
+		subject, proved := serviceSubjectOf(actor)
+		return !proved || !s.serviceSubjectLists()[services].names(subject) || refuses != nil && refuses(s, r, actor, human)
+	}
 }
 
 func refusesAPersonsPod(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
@@ -456,13 +464,17 @@ func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.Hand
 			next(w, r)
 		}
 	}
-	if facts.refuses == nil {
+	refuses := facts.refuses
+	if facts.refusesUnlisted {
+		refuses = outsideServiceList(facts.services, refuses)
+	}
+	if refuses == nil {
 		return next
 	}
-	return s.refusingGate(route, facts.refuses, next)
+	return s.refusingGate(route, refuses, next)
 }
 
-func (s *server) refusingGate(route apiRoute, refuses func(s *server, r *http.Request, actor model.Actor, human bool) bool, next http.HandlerFunc) http.HandlerFunc {
+func (s *server) refusingGate(route apiRoute, refuses callerRefusal, next http.HandlerFunc) http.HandlerFunc {
 	rule, cacheControl := route.Caller, route.CacheControl
 	return func(w http.ResponseWriter, r *http.Request) {
 		actor, human, ok := s.admittedCaller(w, r)

@@ -44,10 +44,11 @@ var (
 )
 
 func (s *server) privacyStoreOf(caller model.Actor) string {
-	if caller.Service == nil || caller.Owner != nil || caller.Credential == nil || !caller.Credential.ServiceAccount {
+	subject, proved := serviceSubjectOf(caller)
+	if !proved {
 		return ""
 	}
-	return s.deps.PrivacyStores[ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service}]
+	return s.deps.PrivacyStores[subject]
 }
 
 const privacyStoreMessage = "only a listed privacy store can read privacy state or acknowledge for its own store"

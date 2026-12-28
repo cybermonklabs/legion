@@ -200,7 +200,8 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 // declares to the facts the router reads of it (callerKindFacts.lacks), which register refuses a
 // kind without (callerRuleRefusals), and lacks to name each fact a kind's facts leave out: the auth
 // the route indexes name, a code for a kind that refuses a caller, a part of the gate that gives a
-// code the kind states, and the message it is written with.
+// code the kind states, the message it is written with, the service list of a kind that refuses an
+// account outside its list, and the part of the gate that holds a caller to a list the kind names.
 func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 	t.Parallel()
 	names := map[string]CallerKind{}
@@ -242,6 +243,9 @@ func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 		{"a test of the caller and no code", callerKindFacts{auth: "any", refuses: refuses}},
 		{"a code and no part of the gate that gives it", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused"}},
 		{"a code and no message", callerKindFacts{auth: "any", code: apicode.ProjectScope, refuses: refuses}},
+		{"a refusal of every account outside its service list and no list", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused", refusesUnlisted: true}},
+		{"a late refusal of every account outside its service list and no list", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused", lateRefusesUnlisted: true}},
+		{"a service list and no refusal of an account outside it", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused", refuses: refuses, services: serviceListPrivacyStores}},
 	} {
 		if lack := partial.facts.lacks(); lack == "" {
 			t.Errorf("facts with %s lack nothing, want the fact they leave out named", partial.why)
@@ -846,5 +850,6 @@ func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.A
 
 func refusalIsLate(rule callerRule, holdsPerson bool) bool {
 	facts := callerKindFactsOf(rule.Kind)
-	return (facts.lateRefuses != nil || facts.lateGate != nil) && (facts.refuses == nil || !holdsPerson)
+	early, late := facts.refuses != nil || facts.refusesUnlisted, facts.lateRefuses != nil || facts.lateRefusesUnlisted || facts.lateGate != nil
+	return late && (!early || !holdsPerson)
 }

@@ -64,8 +64,11 @@ func servesServiceToken(served serviceList, lists serviceSubjectLists, issuer, s
 	if !lists.anySubject() && !list.heldWhenEmpty {
 		return issuer == ""
 	}
-	pair := ServiceSubject{Issuer: issuer, Subject: subject}
-	return slices.Contains(list.entries, pair) || list.stores[pair] != ""
+	return list.names(ServiceSubject{Issuer: issuer, Subject: subject})
+}
+
+func (list serviceSubjectList) names(subject ServiceSubject) bool {
+	return slices.Contains(list.entries, subject) || list.stores[subject] != ""
 }
 
 func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
@@ -130,9 +133,14 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
 }
 
-func listsServiceAccount(caller model.Actor, subjects []ServiceSubject) bool {
+func serviceSubjectOf(caller model.Actor) (subject ServiceSubject, proved bool) {
 	if caller.Service == nil || caller.Owner != nil || caller.Credential == nil || !caller.Credential.ServiceAccount {
-		return false
+		return ServiceSubject{}, false
 	}
-	return slices.Contains(subjects, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
+	return ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service}, true
+}
+
+func listsServiceAccount(caller model.Actor, subjects []ServiceSubject) bool {
+	subject, proved := serviceSubjectOf(caller)
+	return proved && slices.Contains(subjects, subject)
 }
