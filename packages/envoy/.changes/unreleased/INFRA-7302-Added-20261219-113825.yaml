@@ -7,7 +7,7 @@ body: |-
   project's rows at or before its cursor. The migration lists every project with its cursor at the
   start and reads no row of `search_items`; a project created later is kept from its first row.
   The walk (`api.RunSearchWordCountsFill`, lease `search-word-counts-fill`) fills the listed
-  projects in one pass over `search_items` once the search items fill is done, in batches under
+  projects in one pass over `search_items`, in batches under
   the search items lock sized against a 150 ms hold, and runs again whenever a project is listed,
   as `store.RecountSearchWordCounts` lists one again. A statement that would take a project's
   counts below zero, counts a write made without the triggers left wrong, does not fail: the

@@ -53,6 +53,10 @@ var Anchors = []Anchor{
 	{"G3", "envoy/internal/dispatch/api/reviews.go", "func (s *server) listArtifactReviews("},
 	{"G3", "envoy/internal/dispatch/api/v2_documents.go", "func (s *server) listArtifactReviewsV2("},
 	{"G3", "envoy/internal/dispatch/api/artifacts.go", "var latestArtifactVersionsStatement ="},
+	{"G3", "envoy/internal/dispatch/workflowstore/people.go", "type WorkflowPeople struct {"},
+	{"G3", "envoy/internal/dispatch/workflowstore/people.go", "type WorkflowApproval struct {"},
+	{"G3", "envoy/internal/dispatch/workflowstore/people.go", "func workflowApprovalsOf("},
+	{"G3", "envoy/internal/dispatch/api/workflow_tasks.go", "type issueWorkflowSnapshot struct {"},
 	{"G4", "envoy/internal/dispatch/api/display_trees.go", "type artifactReviewRead struct {"},
 	{"G4", "envoy/internal/dispatch/displaymodel/approvals.go", "type ArtifactApprovalWithTree struct {"},
 	{"G4", "envoy/internal/dispatch/api/display_trees.go", "type artifactRead struct {"},
@@ -122,6 +126,7 @@ var Anchors = []Anchor{
 	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "func readNewestDesignReview("},
 	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "func readParentApprovalBasis("},
 	{"G24", "envoy/internal/dispatch/docs/approval_review.go", "func (l *Ledger) PlanParentReview("},
+	{"G24", "envoy/internal/dispatch/workflowstore/reviewbasis/sql.go", "const CurrentParentSQL ="},
 	{"C9", "envoy/internal/dispatch/api/openapi.go", "additionalProperties"},
 	{"T12", "envoy/cmd/listener/edge_frames.go", "contracts.DispatchPayloadIsEvent(payload)"},
 }
