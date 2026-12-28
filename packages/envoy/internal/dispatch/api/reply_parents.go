@@ -22,29 +22,41 @@ const (
 	quotedUUIDSize = len(`"00000000-0000-0000-0000-000000000000"`)
 )
 
-var postMembers = [...][]byte{[]byte(`"in_reply_to"`), []byte(`"reply_id"`), []byte(`"broadcast_id"`)}
+// postMembers are the members that name a post. Where there is no post, an optional member is left out (model.AskRewriteEdit)
+// and any other is null. A hidden post is written in the same way, so that nothing tells of it.
+var postMembers = [...]struct {
+	name     []byte
+	optional bool
+}{
+	{name: []byte(`"in_reply_to"`)},
+	{name: []byte(`"reply_id"`)},
+	{name: []byte(`"broadcast_id"`)},
+	{name: []byte(`"question_message"`), optional: true},
+}
 
 type namedPost struct {
 	id         string
 	start, end int
+	member     int
+	optional   bool
 }
 
 func namedPosts(encoded []byte) []namedPost {
 	var named []namedPost
-	for _, name := range postMembers {
+	for _, member := range postMembers {
 		for at := 0; ; {
-			found := bytes.Index(encoded[at:], name)
+			found := bytes.Index(encoded[at:], member.name)
 			if found < 0 {
 				break
 			}
 			start := at + found
-			at = start + len(name)
+			at = start + len(member.name)
 			if start > 0 && encoded[start-1] == '\\' {
 				continue
 			}
-			value, member := bytes.CutPrefix(bytes.TrimLeft(encoded[at:], jsonSpace), []byte(":"))
+			value, isMember := bytes.CutPrefix(bytes.TrimLeft(encoded[at:], jsonSpace), []byte(":"))
 			value = bytes.TrimLeft(value, jsonSpace)
-			if !member || len(value) < quotedUUIDSize || value[0] != '"' || value[quotedUUIDSize-1] != '"' {
+			if !isMember || len(value) < quotedUUIDSize || value[0] != '"' || value[quotedUUIDSize-1] != '"' {
 				continue
 			}
 			id, err := uuid.ParseBytes(value[1 : quotedUUIDSize-1])
@@ -52,7 +64,7 @@ func namedPosts(encoded []byte) []namedPost {
 				continue
 			}
 			at = len(encoded) - len(value) + quotedUUIDSize
-			named = append(named, namedPost{id: id.String(), start: at - quotedUUIDSize, end: at})
+			named = append(named, namedPost{id: id.String(), start: at - quotedUUIDSize, end: at, member: start, optional: member.optional})
 		}
 	}
 	slices.SortFunc(named, func(a, b namedPost) int { return cmp.Compare(a.start, b.start) })
@@ -66,6 +78,11 @@ func blankPosts(encoded []byte, named []namedPost, readable map[string]bool) ([]
 		if readable[post.id] {
 			continue
 		}
+		if post.optional {
+			start, end := withItsComma(encoded, post.member, post.end)
+			shown, at = append(shown, encoded[at:start]...), end
+			continue
+		}
 		shown = append(append(shown, encoded[at:post.start]...), "null"...)
 		at = post.end
 	}
@@ -73,6 +90,18 @@ func blankPosts(encoded []byte, named []namedPost, readable map[string]bool) ([]
 		return encoded, false
 	}
 	return append(shown, encoded[at:]...), true
+}
+
+// withItsComma widens the member at start to end by the comma that parts it from the member before it, or from the one
+// after it where it is the first.
+func withItsComma(encoded []byte, start, end int) (int, int) {
+	if before := bytes.TrimRight(encoded[:start], jsonSpace); bytes.HasSuffix(before, []byte(",")) {
+		return len(before) - 1, end
+	}
+	if after, parted := bytes.CutPrefix(bytes.TrimLeft(encoded[end:], jsonSpace), []byte(",")); parted {
+		return start, len(encoded) - len(bytes.TrimLeft(after, jsonSpace))
+	}
+	return start, end
 }
 
 func (s *server) hideNamedPosts(ctx context.Context, encoded []byte) ([]byte, bool, error) {
