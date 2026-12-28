@@ -3592,6 +3592,7 @@ function installDeliveryOpening(
       userTopics.add(topic)
       followedTopics.follow(topic)
     }
+    void ledger.followedChanged()
     try {
       await releaseAtListener(released, exactShortKeys, state.unreleasedShortKeys)
     } catch (error) {

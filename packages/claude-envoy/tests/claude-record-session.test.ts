@@ -303,6 +303,34 @@ test.each([
   }
 })
 
+test("a follow that only the listener's row still names is saved at the start, and outlives that row", async () => {
+  const topic = "notifications.team.deploys"
+  const pod = await launcherPod()
+  const stateDirectory = scratch()
+  const registeredOver = async (row: string[]): Promise<readonly string[]> => {
+    const registered = Promise.withResolvers<readonly string[]>()
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(FIRST, "/tmp"), stateDirectory, {
+        hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper: pod.keeper },
+        client: recordingClient([], {
+          getInterest: async (sessionID) => ({ ...noInterest(sessionID), topics: row }),
+          subscribe: async (input) => {
+            registered.resolve(input.topics)
+            return noInterest(input.sessionID)
+          },
+        }),
+      }),
+    )
+    try {
+      return await registered.promise
+    } finally {
+      await session.shutdown()
+    }
+  }
+  expect(await registeredOver([legacyAgentSubject(FIRST), topic])).toContain(topic)
+  expect(await registeredOver([])).toContain(topic)
+})
+
 test("a frame is answered done only after its completion is saved off the pod", async () => {
   const pod = await launcherPod()
   const completing = Promise.withResolvers<void>()
