@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A session no longer skips messages that it never confirmed in two cases in which its consumer was
+  deleted. In the first, a sign-off was tried again, or two listeners signed the session off at once;
+  the floor that they leave behind is now the lowest one. In the second, a listener was killed in a
+  relay restart that deletes the consumer, because a pull request waits or the topics changed; the
+  restart now stores the floor before the delete, and an orderly stop waits for the create.
+  `packages/envoy/ARCHITECTURE.md` lists the cases that stay. A session can get messages again that
+  it has already confirmed: after such a kill, after a registration at another listener before the
+  create, or where its consumer is lost later without a sign-off. The records on
+  `notifications.envoy.resume.<session id>` carry three new fields, `ends`, `ends_at` and
+  `from_first`; an older listener ignores them.
+time: 2026-12-27T20:15:01Z
+custom:
+  Issue: INFRA-9932

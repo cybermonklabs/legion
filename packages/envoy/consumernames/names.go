@@ -44,7 +44,7 @@ type Config struct {
 	Adopt                func(ctx context.Context, logical string, info *jetstream.ConsumerInfo) error
 	Floor                func(*jetstream.ConsumerInfo) uint64
 	StreamID             func(ctx context.Context) (string, error)
-	RecordFloor          func(ctx context.Context, logical string, floor uint64) (uint64, error)
+	RecordFloor          func(ctx context.Context, logical string, floor uint64, created time.Time) (uint64, error)
 	MissingRecord        func(ctx context.Context, logical string) error
 	Owner                string
 	Observe              func(Operation, Outcome)

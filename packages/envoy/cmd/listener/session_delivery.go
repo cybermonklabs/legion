@@ -518,9 +518,9 @@ const (
 // consumer when it looked, or the read failed - and the start is the record's own. A record
 // naming no start leaves the start to the consumer call, which then creates the consumer at the
 // first message the stream holds for the session (bus.SessionConsumers.Ensure). The start this
-// passes is a caller's start to that call, so a create lowers it to the floor the session's
-// resume record holds plus one when that is lower and that resume record names the stream's
-// identity, and clamps a start past the sequence after the stream's last to the stream's first
+// passes is a caller's start to that call, so a create lowers it to the lowest floor that counts
+// among the session's resume records plus one when that is lower and the last of them names the
+// stream's identity, and clamps a start past the sequence after the stream's last to the stream's first
 // sequence, so a start an earlier build or a restored stream left on the session's entry past
 // the stream's end creates no consumer past it.
 //
@@ -665,16 +665,16 @@ func versionPart(version string, i int) (int, bool) {
 // none, unless its client reads its relay subject unasked (readsUnaskedRelay), and one that this
 // listener can give none. The consumer is created at the sequence after its
 // resume point's seq when that point carries a seq, 0 included (which gives sequence 1), and names
-// the stream's current identity. The consumer call lowers that start to the floor the session's
-// resume record holds plus one when that is lower and the record names the same identity, and
-// clamps a start past the sequence after the stream's last to the stream's first sequence: a
+// the stream's current identity. The consumer call lowers that start to the lowest floor that counts
+// among the session's resume records plus one when that is lower and the last of them names the same
+// identity, and clamps a start past the sequence after the stream's last to the stream's first sequence: a
 // resume point above what the session's last delete recorded creates the consumer at that record,
 // which hands the session everything stored since, and one past the stream's end, with no record
 // to lower it, creates it at the stream's first sequence, which hands it every message the stream
 // holds on its filters (bus.SessionConsumers.Ensure). The answer's consumer_start and the session
 // entry's start are the start the consumer was created at (bus.SessionConsumerStart.StartSeq), the
 // lowered or clamped one included. A registration with no resume point, or one with no seq or
-// naming another identity, starts at the resume record's floor plus one when the record matches
+// naming another identity, starts at that lowest floor plus one when the last record matches
 // this stream. Without that record, a session whose stored row was stopped starts at the stream's
 // first sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message
 // the stream holds on one of the session's own subjects, or at the stream's end if it holds none
@@ -745,7 +745,7 @@ func versionPart(version string, i int) (int, bool) {
 // bound (land). While it is in flight, a registration of the session makes no consumer call and
 // answers with that same start, and the gap that start and its own resume point give (resumeGap),
 // so no second create is sent. A create that failed after its registration was answered is made
-// again by the next registration, at the start that one was answered (keptCreate). d is the
+// again by the next registration, at the start that one was answered or lower (keptCreate). d is the
 // listener's stores, which the landing's repair reads; nil, only a test's, waits for the create as
 // the fresh naming mode does.
 func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, topics []string, wasStopped bool, told *session.ToldResumePoint) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
@@ -866,13 +866,13 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	}
 	outcome, refusal := m.sendCreate(ctx, d, body.SessionID, streamID, epoch, gap, toldResume, create)
 	if refusal != nil {
-		if kept.start > 0 {
-			m.keepStart(body.SessionID, keptCreate{start: create.Start.StartSeq, cause: refusal.Error})
+		if kept.start.Seq > 0 {
+			m.keepStart(body.SessionID, keptCreate{start: create.Kept, cause: refusal.Error})
 		}
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
-	if kept.start > 0 {
-		outcome.warnings = append(outcome.warnings, kept.warning(body.SessionID))
+	if kept.start.Seq > 0 {
+		outcome.warnings = append(outcome.warnings, kept.warning(body.SessionID, outcome.consumerStart))
 	}
 	return outcome, nil, unlock
 }
@@ -929,18 +929,20 @@ type consumerCreate struct {
 
 // keptCreate is the start a create of a session's consumer was fixed at, and its registration
 // answered, when that create failed after the answer (land), and the failure. The session's next
-// registration creates the consumer at that start (bus.SessionConsumers.Prepare's kept), so the
-// session is never started later than it was told, and its answer warns of the failure.
+// registration creates the consumer at that start, or lower where a record of the session that was
+// stored since says so (bus.SessionConsumers.Prepare's kept), so the session is never started later
+// than it was told, and its answer warns of the failure.
 type keptCreate struct {
-	start uint64
+	start bus.KeptStart
 	cause string
 }
 
 // warning is the answer's warning to sessionID's next registration that the create of its
-// consumer failed after its last registration was answered, and why.
-func (k keptCreate) warning(sessionID string) string {
-	return fmt.Sprintf("the create of the consumer of %s failed after its last registration was answered (%s); this registration creates it again from stream sequence %d, the start that registration was answered",
-		sessionID, k.cause, k.start)
+// consumer failed after its last registration was answered, and why, with the start of the create
+// that this registration makes.
+func (k keptCreate) warning(sessionID string, startSeq uint64) string {
+	return fmt.Sprintf("the create of the consumer of %s failed after its last registration was answered (%s); this registration creates it again from stream sequence %d",
+		sessionID, k.cause, startSeq)
 }
 
 func (m *sessionDelivery) inFlight(sessionID string) *consumerCreate {
@@ -1074,7 +1076,7 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 			if m.kept == nil {
 				m.kept = make(map[string]keptCreate)
 			}
-			m.kept[sessionID] = keptCreate{start: creating.start.StartSeq, cause: err.Error()}
+			m.kept[sessionID] = keptCreate{start: create.Kept, cause: err.Error()}
 		}
 	}
 	close(creating.done)
@@ -1090,7 +1092,7 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 // land is the landing of a create whose registration answered before it ended (runCreate). A
 // create that failed is logged at WARN, naming the session, the start its registration was
 // answered and the cause; runCreate kept that start, and the session's next registration creates
-// the consumer there and says why (keptCreate). A create that landed is repaired as a
+// the consumer there or lower and says why (keptCreate). A create that landed is repaired as a
 // registration's confirm repairs its consumer (repairRegistered), under the session's lock and on
 // a bound of its own (createBound): the registrations made while it was in flight
 // skipped their confirm (registerPass), since that repair would have sent a second create. The
@@ -1101,7 +1103,7 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 // registration was answered.
 func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *consumerCreate) {
 	if creating.err != nil {
-		m.logger.Warn("session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered",
+		m.logger.Warn("session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered, or lower",
 			slog.String("session_id", sessionID), slog.Uint64("consumer_start", creating.start.StartSeq), slog.String("error", creating.err.Error()))
 		return
 	}
