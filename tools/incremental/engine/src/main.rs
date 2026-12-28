@@ -504,7 +504,9 @@ fn seen(by: Observer) -> &'static str {
 }
 
 fn because(why: &Why) -> String {
-    let is_whole = |question: &Question| matches!(question, Question::Variables(()) | Question::Arguments(()));
+    // A fact of the machine is a list of short values, and which of them moved is what a reader needs to see.
+    let is_whole =
+        |question: &Question| matches!(question, Question::Variables(()) | Question::Arguments(()) | Question::Host(_));
     let short = |question: &Question, answer: &Answer, text: &Option<String>| match (text, answer) {
         (Some(text), _) => text.clone(),
         (_, Answer::Found(text)) if text.chars().count() > 20 && !is_whole(question) => {
@@ -603,5 +605,21 @@ fn main() -> ExitCode {
             eprintln!("incremental: {error}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::because;
+    use incremental::message::{Answer, Question, Why};
+
+    #[test]
+    fn a_fact_of_the_machine_that_changed_is_shown_whole() {
+        let (then, now) = ("-1 -1, 8192 8192, -1 -1, nice 0", "-1 -1, 8192 8192, -1 -1, nice 5");
+        let found = |text: &str| Answer::Found(text.to_owned());
+        let question = Question::Host("limits".to_owned());
+        let why = Why::Changed { question, then: found(then), now: found(now), then_text: None, now_text: None };
+        let said = because(&why);
+        assert!(said.contains(then) && said.contains(now), "{said}");
     }
 }
