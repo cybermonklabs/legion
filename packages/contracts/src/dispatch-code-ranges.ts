@@ -135,6 +135,16 @@ export const DISPATCH_CODE_RANGES: readonly DispatchCodeRangeRow[] = [
     code: ["~~~\nx\n", "`z`"],
   },
   {
+    name: "an indented line after a `:::` line whose attributes open no block",
+    body: ":::note{a=b}\n    x `y`",
+    code: ["`y`"],
+  },
+  {
+    name: "a fence that closing colons do not end after a `:::` line that opens no block",
+    body: ":::note{a=b}\n~~~\nx\n:::\n`z`",
+    code: ["~~~\nx\n:::\n`z`"],
+  },
+  {
     name: "a code span in each of two cells of a table",
     body: "| h | i |\n|---|---|\n| `y` | x `z` |\n",
     code: ["`y`", "`z`"],
