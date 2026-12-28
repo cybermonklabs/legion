@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -178,7 +179,16 @@ func scheduleTimelineRefresh(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
+// storedAndLive reads TL's stored timeline and the live views it stores.
 func storedAndLive(t *testing.T, store *telemetrytest.Store) (stored, live string) {
+	t.Helper()
+	return storedAndLiveAfter(t, store, func() {})
+}
+
+// storedAndLiveAfter runs write, then reads TL's stored timeline, and reads the live views while
+// write runs. Each of the eight reads is its own statement, run at once with the others. write may
+// write the stored rows and the change marks alone: no live view reads either.
+func storedAndLiveAfter(t *testing.T, store *telemetrytest.Store, write func()) (stored, live string) {
 	t.Helper()
 	const visits = "SELECT issue_key, count(), sum(cityHash64(stage, visit, vid, started_at, start_record, ended_at, end_record, session, return_row, " +
 		"returned_to_stage, working_source, attempt)) FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
@@ -198,15 +208,36 @@ func storedAndLive(t *testing.T, store *telemetrytest.Store) (stored, live strin
 		"p.approved_at AS approved_at, p.queued_at AS queued_at, p.merged_at AS merged_at, p.closed_at AS closed_at, p.code_owner_wait_s AS code_owner_wait_s, " +
 		"p.queue_wait_s AS queue_wait_s, p.awaiting_approval_since AS awaiting_approval_since, p.in_queue_since AS in_queue_since, " +
 		"p.queue_removals AS queue_removals, p.queue_stays AS queue_stays FROM events.issue_timeline_rows FINAL ARRAY JOIN pull_requests AS p)"
-	stored = strings.Join([]string{store.Query(t, telemetrytest.Admin, fmt.Sprintf(visits, storedVisits)),
-		store.Query(t, telemetrytest.Admin, fmt.Sprintf(segments, "events.issue_timeline")),
-		store.Query(t, telemetrytest.Admin, fmt.Sprintf(spans, storedSpans)),
-		store.Query(t, telemetrytest.Admin, fmt.Sprintf(pulls, storedPulls))}, "\n--\n")
-	live = strings.Join([]string{store.Query(t, telemetrytest.Admin, fmt.Sprintf(visits, "events.stage_visits")),
-		store.Query(t, telemetrytest.Admin, fmt.Sprintf(segments, "events.issue_intervals")),
-		store.Query(t, telemetrytest.Admin, fmt.Sprintf(spans, "events.issue_state_spans")),
-		store.Query(t, telemetrytest.Admin, fmt.Sprintf(pulls, "events.issue_pull_requests"))}, "\n--\n")
-	return stored, live
+	lives := startReads(t, store, fmt.Sprintf(visits, "events.stage_visits"), fmt.Sprintf(segments, "events.issue_intervals"),
+		fmt.Sprintf(spans, "events.issue_state_spans"), fmt.Sprintf(pulls, "events.issue_pull_requests"))
+	write()
+	stored = strings.Join(startReads(t, store, fmt.Sprintf(visits, storedVisits), fmt.Sprintf(segments, "events.issue_timeline"),
+		fmt.Sprintf(spans, storedSpans), fmt.Sprintf(pulls, storedPulls))(), "\n--\n")
+	return stored, strings.Join(lives(), "\n--\n")
+}
+
+// startReads runs each statement as the admin at once, and gives a function that waits for their
+// answers, in the statements' order, and fails the test if one failed.
+func startReads(t *testing.T, store *telemetrytest.Store, statements ...string) func() []string {
+	t.Helper()
+	answers, errs := make([]string, len(statements)), make([]error, len(statements))
+	var reads sync.WaitGroup
+	for i, statement := range statements {
+		reads.Go(func() {
+			answer, err := store.Client(telemetrytest.Admin).Query(t.Context(), statement+" FORMAT TabSeparated")
+			answers[i], errs[i] = strings.TrimSuffix(answer, "\n"), err
+		})
+	}
+	return func() []string {
+		t.Helper()
+		reads.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("%s as %s: %v", statements[i], telemetrytest.Admin.User, err)
+			}
+		}
+		return answers
+	}
 }
 
 func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
@@ -229,8 +260,7 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 		f.publish = nil
 		publish()
 		f.send(store)
-		refreshTimeline(t, store)
-		stored, live := storedAndLive(t, store)
+		stored, live := storedAndLiveAfter(t, store, func() { refreshTimeline(t, store) })
 		switch {
 		case control && stored == live:
 			t.Errorf("control: TL's stored visits and segments equal the live views' after %s", what)
@@ -243,8 +273,7 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 		// This fixture fits in one batch. Check the repaired rows rather than
 		// recomputing them until the marks age out. The next step clears them.
 		markAllTimelineIssues(t, store)
-		refreshTimeline(t, store)
-		if stored, live := storedAndLive(t, store); stored != live {
+		if stored, live := storedAndLiveAfter(t, store, func() { refreshTimeline(t, store) }); stored != live {
 			t.Errorf("TL's stored timeline differs from the live views after repairing %s:\nstored %s\n  live %s", feed, stored, live)
 		}
 	}
@@ -382,13 +411,13 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 		"VALUES (now64(3, 'UTC') - INTERVAL 11 MINUTE, 'TL', 'TL-5')"); err != nil {
 		t.Fatal(err)
 	}
-	refreshTimeline(t, store)
-	if stored, live := storedAndLive(t, store); stored == live {
+	if stored, live := storedAndLiveAfter(t, store, func() { refreshTimeline(t, store) }); stored == live {
 		t.Errorf("control: TL's stored visits and segments equal the live views' after the refresh, though TL-5's change row came behind its mark")
 	}
-	reconcileTimeline(t, store)
-	refreshTimeline(t, store)
-	if stored, live := storedAndLive(t, store); stored != live {
+	if stored, live := storedAndLiveAfter(t, store, func() {
+		reconcileTimeline(t, store)
+		refreshTimeline(t, store)
+	}); stored != live {
 		t.Errorf("TL's stored visits and segments differ from the live views' after the reconcile:\nstored %s\n  live %s", stored, live)
 	}
 

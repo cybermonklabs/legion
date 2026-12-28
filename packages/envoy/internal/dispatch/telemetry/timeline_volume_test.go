@@ -87,6 +87,9 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 			}
 		}
 	})
+	// Move the fill's marks an hour back, so they are past the refresh's 10-second margin without a
+	// wait. TestTimelineRefreshKeepsFullBatchMemoryBounded keeps the wait on the server's clock.
+	backdateTimelineChanges(t, store)
 	fill := measureTimelineVolumeRefreshes(t, store)
 
 	quietBound := func() int {
@@ -132,8 +135,7 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	if stored, live := storedAndLive(t, store); stored == live {
 		t.Errorf("control: TL's stored visits and segments equal the live views' after a new visit of TL-2 no refresh stored")
 	}
-	refreshTimeline(t, store)
-	if stored, live := storedAndLive(t, store); stored != live {
+	if stored, live := storedAndLiveAfter(t, store, func() { refreshTimeline(t, store) }); stored != live {
 		t.Errorf("TL's stored visits and segments differ from the live views' after the refresh:\nstored %s\n  live %s", stored, live)
 	}
 
