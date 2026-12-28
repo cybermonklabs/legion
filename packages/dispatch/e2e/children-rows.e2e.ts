@@ -498,9 +498,13 @@ for (const newPage of [false, true]) {
       title: "Child leaving a parent whose ancestors are hidden",
     });
     expect(
-      await sql(
-        "update projects set owner = 'alice', visibility = 'private' where key = 'VAULT' returning key"
-      )
+      await sql(`
+        with hidden as (
+          update projects set owner = 'alice', visibility = 'private'
+          where key = 'VAULT' returning key
+        )
+        select key from hidden
+      `)
     ).toBe("VAULT");
     await signIn(page.context(), "bob");
     expect((await page.request.get(`/api/v2/issues/${privateRoot.key}`)).status()).toBe(404);
