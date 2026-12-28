@@ -1,13 +1,13 @@
 """The build-tag sets a derived vet of a Go module runs under.
 
-This file alone reads @legion_vet_tags, so only the packages that call vet_tag_sets are reanalysed
-when a build constraint or a package's declared tags change.
+This file alone reads @legion_vet_tags, so only the module roots that call vet_tag_sets are
+reanalysed when a build constraint or a package's declared tags change.
 """
 
 load("@legion_vet_tags//:vet_tags.bzl", "VET_TAG_SETS")
 
-def vet_tag_sets(module = None):
-    """The build-tag sets a derived vet of a Go module runs under: the calling package by default.
+def vet_tag_sets():
+    """The build-tag sets a derived vet of the calling Go module runs under.
 
     Each package declares the tags its own Go files are built under, as `# gazelle:build_tags
     <tag>`, which Gazelle needs to put those files in a target, and
@@ -19,7 +19,7 @@ def vet_tag_sets(module = None):
     the module shares. `<name>_tag_sets` checks these sets against what `go list` compiles
     (bazel/go/vet.bzl, bazel/go/go_build_tags.py).
     """
-    module = module or native.package_name()
+    module = native.package_name()
     sets = VET_TAG_SETS.get(module)
     if sets == None:
         fail("//%s: @legion_vet_tags has no build-tag matrix for this module; it holds %s" %
