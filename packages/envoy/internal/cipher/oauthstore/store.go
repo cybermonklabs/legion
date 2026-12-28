@@ -68,9 +68,6 @@ var sweepStatements = []struct{ what, sql string }{
 		where expires_at <= now() order by expires_at limit $1)`},
 	{"approve grants", `delete from approve_grants where id in (select id from approve_grants
 		where expires_at <= now() order by expires_at limit $1)`},
-	{"session paths", `delete from session_paths where session in (select session from session_paths
-		where path = 'legacy' and used_at <= now() - interval '31 days' order by used_at limit $1)
-		and path = 'legacy' and used_at <= now() - interval '31 days'`},
 }
 
 const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_tokens

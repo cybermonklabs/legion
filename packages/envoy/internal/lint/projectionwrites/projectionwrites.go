@@ -138,6 +138,7 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/cipher/sessionpath/change.go", "sessionpath.Store.storeWhereNone"}, Verb: "insert into", Table: `s.table("session_paths")`},
 	{Function: Function{"internal/cipher/sessionpath/store.go", "sessionpath.Store.note"}, Verb: "update", Table: `s.table("session_paths")`},
 	{Function: Function{"internal/cipher/sessionpath/store.go", "sessionpath.Store.storeFirst"}, Verb: "insert into", Table: `s.table("session_paths")`},
+	{Function: Function{"internal/cipher/sessionpath/store.go", "sessionpath.Store.Sweep"}, Verb: "delete from", Table: `s.table("session_paths")`},
 }
 
 // CommentsRowWriters are the functions whose statements make or unmake a comments row or set a
