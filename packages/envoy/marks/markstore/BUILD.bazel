@@ -29,6 +29,7 @@ go_library(
 
 go_test(
     name = "markstore_test",
+    size = "small",  # keep
     srcs = [
         "export_test.go",
         "owner_test.go",

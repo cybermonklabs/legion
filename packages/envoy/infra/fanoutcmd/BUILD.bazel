@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "fanoutcmd_test",
+    size = "small",  # keep
     srcs = ["marks_test.go"],
     deps = [
         ":fanoutcmd",
