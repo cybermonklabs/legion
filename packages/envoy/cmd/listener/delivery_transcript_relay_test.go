@@ -303,7 +303,7 @@ func TestDeliveryTranscriptServerRedelivery(t *testing.T) {
 		}},
 		{"a stored message that claims to be a notice", func(t *testing.T, in *transcriptInput) {
 			transcriptSilentRedelivery(t, in, "ses_corpus_claimed", func(rig *relayRig, own string) uint64 {
-				data, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: 1, Subject: own, Data: []byte("{}")}, "a-stream", 0, 0, 1<<20, transcriptIssuedAt)
+				data, _, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: 1, Subject: own, Data: []byte("{}")}, "a-stream", 0, 0, transcriptIssuedAt).fitting(1 << 20)
 				if err != nil {
 					t.Fatalf("build the claimed notice: %v", err)
 				}
@@ -461,7 +461,7 @@ func TestDeliveryTranscriptRelaySocketNotices(t *testing.T) {
 		}},
 		{"a claimed notice of a message the stream does not hold", func(t *testing.T, in *transcriptInput) {
 			socket := newTranscriptSocket(t, session)
-			data, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: 999999, Subject: own, Data: []byte("{}")}, "a-stream", 0, 0, 1<<20, transcriptIssuedAt)
+			data, _, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: 999999, Subject: own, Data: []byte("{}")}, "a-stream", 0, 0, transcriptIssuedAt).fitting(1 << 20)
 			if err != nil {
 				t.Fatalf("build the claimed notice: %v", err)
 			}

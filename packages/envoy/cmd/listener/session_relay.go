@@ -298,12 +298,13 @@ type relayRefusal struct {
 }
 
 type relayRefused struct {
-	owner      *relayRun
-	firstNak   time.Time
-	naks       int
-	delivered  uint64
-	classes    uint8
-	lastActive time.Time
+	owner              *relayRun
+	firstNak           time.Time
+	naks               int
+	delivered          uint64
+	classes            uint8
+	noticeNotCanonical bool
+	lastActive         time.Time
 }
 
 const (
@@ -348,7 +349,13 @@ func makeRefusalRoom(refusals map[relayRefusal]relayRefused) (relayRefusal, rela
 	return stalest, evicted, true
 }
 
-func (m *sessionRelays) noteRefusalLocked(frame *relayFrame, now time.Time) (relayRefusal, relayRefused, bool) {
+func (m *sessionRelays) edgeRefusedNotice(sessionID, streamID string, seq uint64) bool {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	return m.refusals[sessionID][relayRefusal{streamID: streamID, seq: seq}].noticeNotCanonical
+}
+
+func (m *sessionRelays) noteRefusalLocked(frame *relayFrame, now time.Time, noticeNotCanonical bool) (relayRefusal, relayRefused, bool) {
 	refusals := m.sessionRefusalsLocked(frame.run.sessionID)
 	key := relayRefusal{streamID: frame.streamID, seq: frame.streamSeq}
 	refused, noted := refusals[key]
@@ -362,6 +369,7 @@ func (m *sessionRelays) noteRefusalLocked(frame *relayFrame, now time.Time) (rel
 		refused.firstNak = now
 	}
 	refused.naks++
+	refused.noticeNotCanonical = refused.noticeNotCanonical || noticeNotCanonical
 	refused.delivered = frame.delivered
 	refused.lastActive = now
 	if relayRunAtLeastAsNew(frame.run, refused.owner) {
@@ -2726,6 +2734,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
 	countedWithheld, reason := relayAnswerOf(msg)
+	noticeNotCanonical := countedWithheld && reason == withheldNoticeNotCanonical
 	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) &&
 		(countedWithheld || msg.Header.Get(relayHeaderWithheld) == "true")
 	var (
@@ -2832,7 +2841,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	switch reply {
 	case bus.RelayReplyNak:
 		notedAt = m.clk().Now()
-		evicted = m.evictedLineLocked(m.noteRefusalLocked(frame, notedAt))
+		evicted = m.evictedLineLocked(m.noteRefusalLocked(frame, notedAt, noticeNotCanonical))
 	case bus.RelayReplyDone:
 		if takenKey, takenRefused, takenLine = m.takeRefusalLocked(frame); takenLine && takenRefused.naks > 0 {
 			takenAt = m.clk().Now()
