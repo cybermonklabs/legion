@@ -51,6 +51,8 @@ var statesInstallationGrant = map[string]string{
 
 var statesCIResultsListing = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)ci-results(-push)?\.yaml/runs$`)
 
+var statesCIResultsWorkflow = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)ci-results(-push)?\.yaml$`)
+
 var statesCIEvidence = regexp.MustCompile(`^/repos/[^/]+/[^/]+/(commits/[^/]+/(check-runs|check-suites|status|statuses)|statuses/[^/]+|check-runs/[^/]+|check-suites/[^/]+(/check-runs)?)$`)
 
 var statesCommitRead = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/commits/([^/]+)/(check-runs|check-suites|status|statuses)$`)
@@ -188,7 +190,7 @@ func (g *statesGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	windowRequest := g.window != nil && maker != statesMakerDaemon &&
 		(path == "/graphql" || strings.HasPrefix(path, "/repos/acme/legion/") ||
 			strings.HasPrefix(path, "/repos/acme/infra/") || path == "/repos/acme/legion" || path == "/repos/acme/infra") &&
-		!strings.HasSuffix(path, "/installation") && !statesCIResultsListing.MatchString(path)
+		!strings.HasSuffix(path, "/installation") && !statesCIResultsListing.MatchString(path) && !statesCIResultsWorkflow.MatchString(path)
 	if !handled && windowRequest {
 		recorder := httptest.NewRecorder()
 		req.Body = io.NopCloser(bytes.NewReader(body))
@@ -242,6 +244,8 @@ func (g *statesGitHub) makerLocked(token, agent, path string) string {
 		return statesMakerNobody
 	case statesCIResultsListing.MatchString(path):
 		g.listings = append(g.listings, time.Now())
+		return statesMakerReconcile
+	case statesCIResultsWorkflow.MatchString(path):
 		return statesMakerReconcile
 	case statesCIEvidence.MatchString(path):
 		return statesMakerSettlement
@@ -424,6 +428,9 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 		core := map[string]any{"limit": statesRateLimit, "remaining": statesRateLimit - 1, "used": 1,
 			"reset": time.Now().Add(time.Hour).Unix()}
 		return http.StatusOK, map[string]any{"resources": map[string]any{"core": core}, "rate": core}
+	}
+	if statesCIResultsWorkflow.MatchString(path) {
+		return http.StatusOK, map[string]any{"state": "active"}
 	}
 	if statesCIResultsListing.MatchString(path) {
 		return http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}}
