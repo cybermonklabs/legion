@@ -141,16 +141,11 @@ func (s *Store) stopVerify(key string, generation uint64, hash, claimID string, 
 			return false, nil
 		}
 		stopEpisode(state)
-		state.VerifyRetryAt = s.stopRetryAt(now, state.LastEventAt, state.VerifyStops)
+		if s.ttl <= 0 || now-state.LastEventAt < s.ttl.Milliseconds() {
+			state.VerifyRetryAt = now + verifyBackoffAfter(state.VerifyStops).Milliseconds()
+		}
 		return true, nil
 	})
-}
-
-func (s *Store) stopRetryAt(now, lastEventAt int64, stops int) int64 {
-	if s.ttl > 0 && now-lastEventAt >= s.ttl.Milliseconds() {
-		return 0
-	}
-	return now + verifyBackoffAfter(stops).Milliseconds()
 }
 
 func stopEpisode(state *State) {
@@ -188,7 +183,7 @@ func IsStreamChanged(err error) bool {
 func (w *Writer) checkStream(ctx context.Context, kv bus.KeyValue, stream int64) (bus.StreamState, error) {
 	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	state, err := underLock(read, kv, func() (bus.StreamState, error) { return kv.ReadStreamState(read) })
+	state, err := kv.ReadStreamState(read)
 	if err != nil {
 		return bus.StreamState{}, err
 	}
@@ -360,8 +355,6 @@ type verifyWait struct {
 	timeouts   int
 	heldAt     int64
 	retryAt    int64
-	givingUp   string
-	gaveUpAt   int64
 }
 
 func waitFor(state State, now int64) verifyWait {
@@ -418,9 +411,6 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 	st, cached := z.store.cached(key)
 	if !cached || !claimHeldFor(st, wait) {
 		z.dropWait(ctx, key, wait)
-		if cached && z.store.stopLanded(st, wait) {
-			logGaveUp(logger, st, wait, now, wait.givingUp)
-		}
 		return
 	}
 	retaken := false
@@ -443,13 +433,10 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		return
 	}
 	if !st.ready {
+		z.dropWait(ctx, key, wait)
 		if _, err := z.store.ReleaseClaim(key, wait.generation, wait.claimID, wait.claimedAt); err != nil {
 			logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", st.SHA))
-			wait.retryAt = now + authorizationRetry.Milliseconds()
-			z.keepWait(key, wait)
-			return
 		}
-		z.dropWait(ctx, key, wait)
 		return
 	}
 	wait.retryAt = 0
@@ -529,27 +516,17 @@ func (z *summarizer) giveUp(ctx context.Context, logger *logging.Logger, key str
 	stopped, marked, err := z.store.stopVerify(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt, now)
 	if err != nil {
 		logger.Warn("checks verify give-up not written", slog.String("sha", st.SHA), slog.String("error", err.Error()))
-		wait.retryAt, wait.givingUp, wait.gaveUpAt = now+authorizationRetry.Milliseconds(), reason, now
+		wait.retryAt = now + authorizationRetry.Milliseconds()
 		z.keepWait(key, wait)
 		return
 	}
 	z.dropWait(ctx, key, wait)
-	left := cachedOf(stopped, 0, z.store.verdictApp)
-	if !marked && !z.store.stopLanded(left, wait) {
+	if !marked {
 		return
 	}
-	logGaveUp(logger, left, wait, now, reason)
-}
-
-func (s *Store) stopLanded(st cachedRecord, wait verifyWait) bool {
-	return wait.givingUp != "" && st.Claim == nil && st.Generation == wait.generation+1 && st.stopped && st.Hash() == wait.hash &&
-		st.VerifyRetryAt == s.stopRetryAt(wait.gaveUpAt, st.LastEventAt, st.VerifyStops)
-}
-
-func logGaveUp(logger *logging.Logger, st cachedRecord, wait verifyWait, now int64, reason string) {
 	next := "at its next observation"
-	if st.VerifyRetryAt != 0 {
-		next = "in " + (time.Duration(st.VerifyRetryAt-now) * time.Millisecond).String() + " or at its next observation"
+	if stopped.VerifyRetryAt != 0 {
+		next = "in " + (time.Duration(stopped.VerifyRetryAt-now) * time.Millisecond).String() + " or at its next observation"
 	}
 	logger.Error("checks verify gave up; the head is not announced until Dispatch answers a later episode",
 		slog.String("owner", st.Owner),
@@ -560,7 +537,7 @@ func logGaveUp(logger *logging.Logger, st cachedRecord, wait verifyWait, now int
 		slog.Uint64("request", wait.requested),
 		slog.Uint64("verified", st.VerifiedRev),
 		slog.String("waited", (time.Duration(now-wait.since)*time.Millisecond).String()),
-		slog.Int("given_up", st.VerifyStops),
+		slog.Int("given_up", stopped.VerifyStops),
 		slog.String("next_episode", next))
 }
 

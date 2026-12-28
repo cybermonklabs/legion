@@ -77,16 +77,6 @@ func suiteGaps(st State, verdictApp string) []suiteGap {
 	return gaps
 }
 
-func shortOfItsReRun(st State) bool {
-	runs := suiteRuns(st, "")
-	for id, suite := range st.Suites {
-		if n := newestAttemptOf(st, id, runs[id]); n > 1 && suite.Status == "completed" && heldInAttempt(st, id, n, runs[id]) < suite.LatestRuns {
-			return true
-		}
-	}
-	return false
-}
-
 func suiteRuns(st State, verdictApp string) map[string][]Check {
 	runs := map[string][]Check{}
 	seen := map[checkRunID]bool{}

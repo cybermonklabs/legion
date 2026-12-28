@@ -109,28 +109,16 @@ func (r *ClientReader) bind() (*Reader, error) {
 		return nil, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")
 	}
 	conn, js := r.client.Connection(), r.client.JS()
-	if reader := r.boundTo(conn); reader != nil {
-		return reader, nil
-	}
-	reader, err := OpenReader(conn, js, r.opts...)
-	if err != nil {
-		return nil, err
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.conn != conn {
+	if r.reader == nil || r.conn != conn {
+		reader, err := OpenReader(conn, js, r.opts...)
+		if err != nil {
+			return nil, err
+		}
 		r.conn, r.reader = conn, reader
 	}
 	return r.reader, nil
-}
-
-func (r *ClientReader) boundTo(conn *nats.Conn) *Reader {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.conn != conn {
-		return nil
-	}
-	return r.reader
 }
 
 func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {

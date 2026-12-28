@@ -20,7 +20,6 @@ type cachedRecord struct {
 	Claim            *SettlementClaim
 	VerifiedRev      uint64
 	VerifyRetryAt    int64
-	VerifyStops      int
 	VerifyHeldRev    uint64
 	VerifyHeldStream int64
 	VerifyHeldAt     int64
@@ -43,7 +42,6 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		Claim:            st.Claim,
 		VerifiedRev:      st.VerifiedRev,
 		VerifyRetryAt:    st.VerifyRetryAt,
-		VerifyStops:      st.VerifyStops,
 		VerifyHeldRev:    st.VerifyHeldRev,
 		VerifyHeldStream: st.VerifyHeldStream,
 		VerifyHeldAt:     st.VerifyHeldAt,
