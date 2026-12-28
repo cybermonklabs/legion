@@ -20,7 +20,7 @@ const RoleStorageInbox = ReplyRoot + ".role-storage.service.roleleases"
 // identity takes no call: those come on the role service's other sign-in.
 //
 // It names every stream, and every read is one that the stream's leader answers. It names nothing of
-// fan-out's state bucket: a stored-message get there would also read the key of the wakes.
+// fan-out's state bucket: a stored-message get there would also read every session's projects.
 //
 // The one consumer is the watch on the leases. Role mail is the prefix without the hold's barrier,
 // which the held operator alone stores. The last two entries reach no stream: the push to a session,

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `marks` holds the rules on a suspended session's mark: what one reading of the store says (`Judge`),
+  when mail waits (`Waits`), which owners set marks (`ParseOwners`, for `ENVOY_MARK_OWNERS`) and under
+  which projects a suspended session is shown (`Viewers`). `marks/markstore` reads and writes the
+  store `envoy_session_marks`: `Store` for a program that may read it at its leader (`Read`, `Since`,
+  `Set`, `End`, `SetComplete`), and `Owner` for an owner, which reads and writes its own keys alone.
+  `Reader` reads an owner's answers in the two other stores. `topology.SessionMarks` declares the store
+  with a limit of 240 MiB, and `topology.OwnerReaders` the three readers of an owner. Nothing sets a
+  mark yet.
+time: 2026-12-28T01:30:00Z
+custom:
+  Issue: INFRA-9512

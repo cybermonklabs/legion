@@ -1,0 +1,169 @@
+//go:build natslive
+
+package fanoutcmd_test
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/fanoutcmd"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/marks/markstore"
+	"github.com/sjawhar/envoy/topology"
+)
+
+const stream = "KV_" + native.MarksBucket
+
+type hub struct {
+	url, seedFile string
+	store         *markstore.Store
+}
+
+func startHub(t *testing.T) hub {
+	t.Helper()
+	user, err := nkeys.CreateUser()
+	require.NoError(t, err)
+	public, err := user.PublicKey()
+	require.NoError(t, err)
+	seed, err := user.Seed()
+	require.NoError(t, err)
+	h := hub{url: testnats.StartNkeyAuthorized(t, public), seedFile: filepath.Join(t.TempDir(), "seed")}
+	require.NoError(t, os.WriteFile(h.seedFile, seed, 0o600))
+	conn, err := testnats.ConnectSeed(t, h.url, string(seed), nats.ReconnectBufSize(-1))
+	require.NoError(t, err)
+	js, err := conn.JetStream()
+	require.NoError(t, err)
+	row, err := topology.SessionMarks("the-store")
+	require.NoError(t, err)
+	row.Stream.Replicas = 1
+	_, err = js.AddStream(row.Stream)
+	require.NoError(t, err)
+	h.store, err = markstore.New(conn, "fanoutcmd_test", nil)
+	require.NoError(t, err)
+	return h
+}
+
+func (h hub) run(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	var out, errs bytes.Buffer
+	args = append([]string{"marks", args[0], "--servers", h.url, "--seed-file", h.seedFile}, args[1:]...)
+	code = fanoutcmd.Command(testwait.Context(t), args, &out, &errs)
+	return code, out.String(), errs.String()
+}
+
+func (h hub) mark(t *testing.T, owner, session, id string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	reading, err := h.store.Read(ctx, owner, session)
+	require.NoError(t, err)
+	_, err = h.store.Set(ctx, reading, native.Mark{State: native.MarkStateStands, ID: id, At: time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC), Host: "a-host", Title: "a title"})
+	require.NoError(t, err)
+}
+
+func (h hub) standing(t *testing.T, owner, session string) (marks.Standing, native.Mark) {
+	t.Helper()
+	reading, err := h.store.Read(testwait.Context(t), owner, session)
+	require.NoError(t, err)
+	return reading.Judge(marks.Owners{owner: {}})
+}
+
+func TestMarksEndEndsTheMarkThatItShows(t *testing.T) {
+	h := startHub(t)
+	h.mark(t, "alpha", "ses_a", "11111111111111111111111111111111")
+
+	code, stdout, stderr := h.run(t, "end", "alpha", "ses_a")
+	require.Equal(t, 0, code, stderr)
+	require.Contains(t, stdout, `read: mark.alpha.ses_a, stands since 2026-12-28T01:00:00Z on host "a-host": "a title"`)
+	require.Contains(t, stdout, "the store holds: mark.alpha.ses_a, ended at ")
+	standing, mark := h.standing(t, "alpha", "ses_a")
+	require.Equal(t, marks.Ended, standing)
+	require.Equal(t, native.MarkEndOperator, mark.Reason)
+
+	code, stdout, _ = h.run(t, "end", "alpha", "ses_a")
+	require.Equal(t, 0, code)
+	require.Contains(t, stdout, "nothing to end")
+}
+
+func TestMarksEndEndsEachMarkAlsoAfterOneThatFails(t *testing.T) {
+	h := startHub(t)
+	h.mark(t, "alpha", "ses_a", "11111111111111111111111111111111")
+	h.mark(t, "alpha", "ses_c", "22222222222222222222222222222222")
+	h.mark(t, "alpha", "ses_d", "33333333333333333333333333333333")
+
+	code, stdout, stderr := h.run(t, "end", "alpha", "ses_a", "ses_b", "ses_c")
+	require.Equal(t, 1, code)
+	require.Contains(t, stderr, "ses_b")
+	for _, session := range []string{"ses_a", "ses_c"} {
+		require.Contains(t, stdout, "the store holds: mark.alpha."+session+", ended at ")
+		standing, _ := h.standing(t, "alpha", session)
+		require.Equal(t, marks.Ended, standing)
+	}
+	standing, _ := h.standing(t, "alpha", "ses_d")
+	require.Equal(t, marks.Stands, standing, "a session that the call does not name")
+}
+
+func TestMarksEndRefusesASessionWithoutAMark(t *testing.T) {
+	h := startHub(t)
+	code, _, stderr := h.run(t, "end", "alpha", "ses_a")
+	require.Equal(t, 1, code)
+	require.Contains(t, stderr, "marks complete is for an owner that is gone")
+
+	code, _, stderr = h.run(t, "complete", "--owner-is-gone", "alpha")
+	require.Equal(t, 0, code, stderr)
+	code, _, stderr = h.run(t, "end", "alpha", "ses_a")
+	require.Equal(t, 1, code)
+	require.Contains(t, stderr, "ses_a has no mark under this owner")
+}
+
+func TestMarksCompleteFreesTheSessionsOfAnOwnerThatIsGone(t *testing.T) {
+	h := startHub(t)
+	h.mark(t, "alpha", "ses_a", "11111111111111111111111111111111")
+	h.mark(t, "beta", "ses_b", "22222222222222222222222222222222")
+
+	code, stdout, stderr := h.run(t, "complete", "alpha")
+	require.Equal(t, 2, code)
+	require.Empty(t, stdout)
+	require.Contains(t, stderr, "--owner-is-gone is required")
+	standing, _ := h.standing(t, "alpha", "ses_crashed")
+	require.Equal(t, marks.Unknown, standing)
+
+	code, stdout, stderr = h.run(t, "complete", "--owner-is-gone", "alpha")
+	require.Equal(t, 0, code, stderr)
+	require.Contains(t, stdout, "read: no complete.alpha in this store, the-store")
+	require.Contains(t, stdout, "goes on counting: mark.alpha.ses_a, stands since")
+	require.NotContains(t, stdout, "ses_b")
+	require.Contains(t, stdout, "the store holds: complete.alpha names this store, the-store")
+	standing, _ = h.standing(t, "alpha", "ses_crashed")
+	require.Equal(t, marks.Absent, standing)
+	standing, _ = h.standing(t, "alpha", "ses_a")
+	require.Equal(t, marks.Stands, standing)
+
+	code, stdout, _ = h.run(t, "complete", "--owner-is-gone", "alpha")
+	require.Equal(t, 0, code)
+	require.Contains(t, stdout, "nothing to write")
+}
+
+func TestMarksCommandsRefuseACallThatNamesNoOneUserOrMark(t *testing.T) {
+	for _, args := range [][]string{
+		{"marks", "end", "alpha", "ses_a"},
+		{"marks", "end", "--servers", "nats://127.0.0.1:1", "alpha", "ses_a"},
+		{"marks", "end", "--servers", "nats://127.0.0.1:1", "--seed-file", "s", "--token-file", "t", "alpha", "ses_a"},
+		{"marks", "end", "--servers", "nats://127.0.0.1:1", "--seed-file", "s", "alpha"},
+		{"marks", "end", "--owner-is-gone", "--servers", "nats://127.0.0.1:1", "--seed-file", "s", "alpha", "ses_a"},
+		{"marks", "complete", "--owner-is-gone", "--servers", "nats://127.0.0.1:1", "--seed-file", "s"},
+	} {
+		var stdout, stderr bytes.Buffer
+		require.Equal(t, 2, fanoutcmd.Command(testwait.Context(t), args, &stdout, &stderr), "%v", args)
+		require.Empty(t, stdout.String())
+	}
+}

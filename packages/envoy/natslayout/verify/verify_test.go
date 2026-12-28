@@ -329,7 +329,7 @@ var (
 	notificationsCreate  = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS"
 	readinessKeyGet      = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"
 	fanoutStreamGet      = "$JS.API.DIRECT.GET.KV_envoy_fanout"
-	wakeKeyGet           = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.wake-key"
+	projectsKeyGet       = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.projects.owner.ses_a"
 	checkpointKeyGet     = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.checkpoint.*"
 	checkpointOneKeyGet  = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.checkpoint.0"
 	notificationsDelete  = "$JS.API.STREAM.MSG.DELETE.ENVOY_NOTIFICATIONS"
@@ -743,9 +743,9 @@ func verifierRows() []verifierRow {
 		{"readiness-into-role", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, readinessKeyGet, "")
 		}, RuleFanoutCrossing, readinessKeyGet, false},
-		{"wake-key-into-role", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, wakeKeyGet, "")
-		}, RuleFanoutCrossing, wakeKeyGet, false},
+		{"projects-into-role", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, projectsKeyGet, "")
+		}, RuleFanoutCrossing, projectsKeyGet, false},
 		{"fanout-msg-get-into-role", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", "")
 		}, RuleFanoutCrossing, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", false},

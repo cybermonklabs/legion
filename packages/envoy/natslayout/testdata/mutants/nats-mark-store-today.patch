@@ -1,6 +1,6 @@
 # nats-mark-store-today: the store table gives today's clients the future mark store's API and acknowledgement routes at containment.
 # package: ./natslayout/
-# must fail: TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment/envoy_session_marks
+# must fail: TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment
 # package: ./infra/core/
 # must fail: TestEachStepRendersItsGolden/containment
 --- a/packages/envoy/natslayout/declared.go
@@ -11,6 +11,6 @@
  	rows = append(rows, store{topology.ControlStream, StoreAccount, false})
 -	bucket(native.MarksBucket, StoreAccount, false)
 +	bucket(native.MarksBucket, StoreAccount, true)
- 	bucket(native.EndsBucket, StoreAccount, false)
  	deliveries, bodies, _ := intakeStores()
  	for _, declared := range topology.Declared() {
+ 		name := declared.Name()

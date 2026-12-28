@@ -1,16 +1,16 @@
-# nats-mark-store-flow-import: the containment flow-control exclusion omits the future ends store, so CLIENTS imports its flow-control route.
+# nats-mark-store-flow-import: the containment flow-control exclusion omits the mark store, so CLIENTS imports its flow-control route.
 # package: ./natslayout/
-# must fail: TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment/envoy_session_ends
+# must fail: TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment
 # package: ./infra/core/
 # must fail: TestEachStepRendersItsGolden/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -262,7 +262,7 @@
+@@ -261,7 +261,7 @@
  			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
  		}
  		withoutClientFlow := append(catchupStores(), contextStream, deliveries, bodies, topology.ControlStream,
--			kvStream+native.MarksBucket, kvStream+native.EndsBucket, native.RoleMailboxStream, kvStream+bus.RoleGroupsBucket, kvStream+bus.RoleOutcomesBucket)
-+			kvStream+native.MarksBucket, native.RoleMailboxStream, kvStream+bus.RoleGroupsBucket, kvStream+bus.RoleOutcomesBucket)
+-			kvStream+native.MarksBucket, native.RoleMailboxStream, kvStream+bus.RoleGroupsBucket, kvStream+bus.RoleOutcomesBucket)
++			native.RoleMailboxStream, kvStream+bus.RoleGroupsBucket, kvStream+bus.RoleOutcomesBucket)
  		for _, st := range table {
  			if !slices.Contains(withoutClientFlow, st.stream) {
  				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})

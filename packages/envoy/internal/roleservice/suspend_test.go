@@ -120,7 +120,7 @@ func TestAKeySaysWhoSuspendsTheSessionAndWhatItSees(t *testing.T) {
 	s := newPassScene(t)
 	want := rolelease.SuspendedRole{
 		Role: acme("reviewer"), Session: "ses_a", Process: "p", Principal: "person-1", Owner: "owner-1",
-		Sees: native.Visibility{Known: true, Projects: []string{"ACME"}}, Epoch: suspendedAgent(s),
+		Sees: rolelease.Visibility{Known: true, Projects: []string{"ACME"}}, Epoch: suspendedAgent(s),
 	}
 	for _, want.Mark = range []string{"mark-1", "mark-2"} {
 		s.world.Mark("ses_a", rolelease.Mark{Stands: rolelease.Yes, ID: want.Mark})
