@@ -12,7 +12,7 @@
 // name, dispatch_shared_v1_<16 hex>_<12 hex> (templateName), holds the digest of the embedded
 // migration files and of the steps storetest adds to them (templateDigest), and the login's key
 // (loginKey), and ends in _no_owable where the template lacks the owable indexes
-// (WithoutOwableIndexesEnv). The first test process to look for a template no process has made
+// (store.WithoutOwableIndexesEnv). The first test process to look for a template no process has made
 // makes it, with this tree's runner, under the build lock, an exclusive advisory lock in the
 // server's postgres database; every other finds it. This tree's runner migrates it on a clock
 // whose bounds end at the test binary's give-up (templateClock; its lock_timeout ends there too,
@@ -132,24 +132,15 @@ const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // DatabaseURLEnv still chooses the server.
 const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
 
-// WithoutOwableIndexesEnv, set to 1, has each template this package builds drop every index of the
-// store's owable set (store.Store.OwableIndexes) once it is built (dropOwableIndexes), under a name
-// of its own (templateSuffix), and has each database Open, OpenFrom, OpenFilled and OpenBuilt hand
-// out read once opened, failing its test where one of those indexes stands
-// (store.Store.CheckNoOwableIndexStandsForTest). Such a database is a deployment's while the
-// background job still owes those indexes, on which the reads of their tables, and the migrations
-// after them, must work as they do with the indexes built. The process reads it once, as it starts.
-const WithoutOwableIndexesEnv = "DISPATCH_TEST_WITHOUT_OWABLE_INDEXES"
+var withoutOwableIndexes = os.Getenv(store.WithoutOwableIndexesEnv) == "1"
 
-var withoutOwableIndexes = os.Getenv(WithoutOwableIndexesEnv) == "1"
-
-// WithoutOwableIndexes reports whether WithoutOwableIndexesEnv is 1 in this process, for a harness
+// WithoutOwableIndexes reports whether store.WithoutOwableIndexesEnv is 1 in this process, for a harness
 // that starts processes on its databases: cmd/dispatch's starts each with the index build job off,
 // so no process builds the dropped indexes again.
 func WithoutOwableIndexes() bool { return withoutOwableIndexes }
 
 // DropOwableIndexes restores the index-free fixture state after a test applies more migrations.
-// With WithoutOwableIndexesEnv unset it changes nothing; otherwise it drops every standing index
+// With store.WithoutOwableIndexesEnv unset it changes nothing; otherwise it drops every standing index
 // of the store's owable set and verifies that none remains before the test reads the database.
 func DropOwableIndexes(t testing.TB, database *store.Store) {
 	t.Helper()

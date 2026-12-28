@@ -286,12 +286,13 @@ type indexBuildStep struct {
 }
 
 type markedBuild struct {
-	migration pgmigrate.Migration
-	index     OwableIndex
-	declare   bool
+	migrations []pgmigrate.Migration
+	migration  pgmigrate.Migration
+	index      OwableIndex
+	declare    bool
 }
 
-func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, step *indexBuildStep, build markedBuild) (bool, error) {
+func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, step *indexBuildStep, build markedBuild) (bool, error) {
 	migration, index := build.migration, build.index
 	elsewhere, err := readStatementTableElsewhere(ctx, conn, index)
 	if err != nil {
@@ -300,12 +301,12 @@ func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking,
 	if elsewhere != "" {
 		return false, fmt.Errorf("migration %s refused, with nothing built or recorded: %w", migration.Name, index.elsewhereRefusal(elsewhere))
 	}
-	exception, err := windowIndexException(ctx, conn, migrations, migration)
+	exception, err := windowIndexException(ctx, conn, build.migrations, migration)
 	if err != nil {
 		return false, err
 	}
 	if exception {
-		return s.buildInStep(ctx, locking, conn, migrations, build)
+		return s.buildInStep(ctx, locking, conn, build)
 	}
 	bytes, kind, err := tableSize(ctx, conn, index.statementTable)
 	if err != nil {
@@ -320,13 +321,13 @@ func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking,
 		}
 	}
 	if limit := s.LargeTableBytes(); bytes > limit {
-		return recordMarkedBuild(ctx, conn, migrations, build, "dispatch: recorded an index build on a large table as owed; the background job builds it",
+		return recordMarkedBuild(ctx, conn, build, "dispatch: recorded an index build on a large table as owed; the background job builds it",
 			"table_bytes", bytes, "limit_bytes", limit)
 	}
 	if step != nil && step.budget > 0 {
-		return s.buildUnderBudget(ctx, locking, step, conn, migrations, build)
+		return s.buildUnderBudget(ctx, locking, step, conn, build)
 	}
-	return s.buildInStep(ctx, locking, conn, migrations, build)
+	return s.buildInStep(ctx, locking, conn, build)
 }
 
 // PartitionedIndexBuildError is the step's refusal of a marked build whose table it reads right
@@ -359,7 +360,7 @@ func stepReadError(locking pgmigrate.Locking, migration pgmigrate.Migration, err
 
 const builtInTheStepLine = "dispatch: built an index in the step"
 
-func (s *Store) buildInStep(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, build markedBuild) (bool, error) {
+func (s *Store) buildInStep(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, build markedBuild) (bool, error) {
 	started := s.clk().Now()
 	if err := locking.ExecNonTransactional(ctx, conn, build.migration, s.Pool.Config().BeforeConnect); err != nil {
 		return false, err
@@ -368,14 +369,14 @@ func (s *Store) buildInStep(ctx context.Context, locking pgmigrate.Locking, conn
 	if err := s.afterStatement(ctx, conn); err != nil {
 		return false, err
 	}
-	return recordMarkedBuild(ctx, conn, migrations, build, builtInTheStepLine, "took", took.Round(time.Millisecond))
+	return recordMarkedBuild(ctx, conn, build, builtInTheStepLine, "took", took.Round(time.Millisecond))
 }
 
 var errIndexBuildBudgetSpent = errors.New("the step's index build budget is spent")
 
-func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking, step *indexBuildStep, conn *pgx.Conn, migrations []pgmigrate.Migration, build markedBuild) (bool, error) {
+func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking, step *indexBuildStep, conn *pgx.Conn, build markedBuild) (bool, error) {
 	if step.spent >= step.budget {
-		return recordOwedByTheBudget(ctx, conn, step, migrations, build)
+		return recordOwedByTheBudget(ctx, conn, step, build)
 	}
 	left := step.budget - step.spent
 	bounded := locking
@@ -397,7 +398,7 @@ func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking,
 	})
 	took := s.clk().Now().Sub(started)
 	if errors.Is(err, pgmigrate.ErrIndexBuildLeftover) {
-		return recordMarkedBuild(ctx, conn, migrations, build, "dispatch: recorded an index build as owed: an invalid index of its name stands; the background job drops it and builds it")
+		return recordMarkedBuild(ctx, conn, build, "dispatch: recorded an index build as owed: an invalid index of its name stands; the background job drops it and builds it")
 	}
 	step.spent += took
 	var timedOut *pgmigrate.LockTimeoutError
@@ -407,23 +408,23 @@ func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking,
 		if err := s.afterStatement(ctx, conn); err != nil {
 			return false, err
 		}
-		return recordMarkedBuild(ctx, conn, migrations, build, builtInTheStepLine, "took", took.Round(time.Millisecond))
+		return recordMarkedBuild(ctx, conn, build, builtInTheStepLine, "took", took.Round(time.Millisecond))
 	case errors.Is(err, errIndexBuildBudgetSpent), errors.As(err, &timedOut), errors.As(err, &deadlock), ReadSQLState(err).Is(pgerrcode.QueryCanceled):
 		step.spent = step.budget
-		return recordOwedByTheBudget(ctx, conn, step, migrations, build)
+		return recordOwedByTheBudget(ctx, conn, step, build)
 	}
 	return false, err
 }
 
-func recordOwedByTheBudget(ctx context.Context, conn *pgx.Conn, step *indexBuildStep, migrations []pgmigrate.Migration, build markedBuild) (bool, error) {
-	return recordMarkedBuild(ctx, conn, migrations, build, "dispatch: the step's index build budget is spent; recorded the index build as owed", "budget", step.budget)
+func recordOwedByTheBudget(ctx context.Context, conn *pgx.Conn, step *indexBuildStep, build markedBuild) (bool, error) {
+	return recordMarkedBuild(ctx, conn, build, "dispatch: the step's index build budget is spent; recorded the index build as owed", "budget", step.budget)
 }
 
-func recordMarkedBuild(ctx context.Context, conn *pgx.Conn, migrations []pgmigrate.Migration, build markedBuild, line string, attrs ...any) (bool, error) {
+func recordMarkedBuild(ctx context.Context, conn *pgx.Conn, build markedBuild, line string, attrs ...any) (bool, error) {
 	err := recordMarkedVersion(ctx, conn, build)
 	about := []any{"migration", build.migration.Name, "index", build.index.Name().String(), "table", build.index.qualifiedTable()}
 	if versionRecordedFirst(err) {
-		applied, fixes, checkErr := pgmigrate.RecheckRecorded(ctx, conn, versionTable, migrations, build.migration)
+		applied, fixes, checkErr := pgmigrate.RecheckRecorded(ctx, conn, versionTable, build.migrations, build.migration)
 		if checkErr != nil {
 			return false, fmt.Errorf("check migration: %w", checkErr)
 		}

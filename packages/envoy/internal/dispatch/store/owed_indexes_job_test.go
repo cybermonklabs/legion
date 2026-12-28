@@ -19,28 +19,40 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// The job defers while a session holds SearchIndexLockKey, as a search build does: BuildOwedIndexes
-// of an owed partial build answers ErrIndexBuildDeferred naming that key and starts no build; once
-// the key is free, the next call builds it. The control is a job that reads no key.
-func TestTheJobDefersWhileASearchIndexBuildHoldsItsKey(t *testing.T) {
+// The job defers while a session holds SearchIndexLockKey, as a search build does, or the meaning
+// vector index build's key, MVECIDXB: BuildOwedIndexes of an owed partial build answers
+// ErrIndexBuildDeferred naming that key and starts no build; once the key is free, the next call
+// builds it. The control is a job that reads no key, or reads only the search key.
+func TestTheJobDefersWhileASearchOrMeaningVectorIndexBuildHoldsItsKey(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	store, _ := owedStore(t, map[string]string{
-		"0001_t.up.sql":      "create table t (k integer); insert into t select generate_series(1, 100)",
-		"0002_t_part.up.sql": markedSQL("t_part", "t (k) where k > 0"),
-	})
-	free := holdKey(t, store, SearchIndexLockKey, false)
-	built, err := store.BuildOwedIndexes(ctx, nil, nil)
-	requireDeferred(t, built, err, "SearchIndexLockKey")
-	if _, _, found := indexValidity(t, store, "t_part"); found {
-		t.Fatal("t_part stands after the deferred call, want no build started")
-	}
-	free()
-	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, publicIndexes("t_part")) {
-		t.Fatalf("BuildOwedIndexes once the key was free answered %q, %v; want [public.t_part]", built, err)
-	}
-	if _, valid, _ := indexValidity(t, store, "t_part"); !valid {
-		t.Error("t_part is not valid after its build")
+	for _, row := range []struct {
+		name, why string
+		key       int64
+	}{
+		{"search", "SearchIndexLockKey", SearchIndexLockKey},
+		{"meaning vector", "MVECIDXB", meaningVectorsIndexLockKey},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			store, _ := owedStore(t, map[string]string{
+				"0001_t.up.sql":      "create table t (k integer); insert into t select generate_series(1, 100)",
+				"0002_t_part.up.sql": markedSQL("t_part", "t (k) where k > 0"),
+			})
+			free := holdKey(t, store, row.key, false)
+			built, err := store.BuildOwedIndexes(ctx, nil, nil)
+			requireDeferred(t, built, err, row.why)
+			if _, _, found := indexValidity(t, store, "t_part"); found {
+				t.Fatal("t_part stands after the deferred call, want no build started")
+			}
+			free()
+			if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, publicIndexes("t_part")) {
+				t.Fatalf("BuildOwedIndexes once the key was free answered %q, %v; want [public.t_part]", built, err)
+			}
+			if _, valid, _ := indexValidity(t, store, "t_part"); !valid {
+				t.Error("t_part is not valid after its build")
+			}
+		})
 	}
 }
 

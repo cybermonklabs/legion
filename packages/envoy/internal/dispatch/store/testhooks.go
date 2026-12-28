@@ -30,7 +30,15 @@ func RetiredIndexRebuildsForTest() []string {
 
 func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }
 
-func (s *Store) StandingOwableIndexesForTest(ctx context.Context) (owable int, standing []pgx.Identifier, err error) {
+// WithoutOwableIndexesEnv, set to 1 in a test process, has each template storetest builds drop
+// every index of the store's owable set (Store.OwableIndexes) once it is built, under a name of its
+// own, and has each database storetest hands out read once opened, failing its test where one of
+// those indexes stands (CheckNoOwableIndexStandsForTest). Such a database is a deployment's while
+// the background job still owes those indexes, on which the reads of their tables, and the
+// migrations after them, must work as they do with the indexes built.
+const WithoutOwableIndexesEnv = "DISPATCH_TEST_WITHOUT_OWABLE_INDEXES"
+
+func (s *Store) standingOwableIndexes(ctx context.Context) (owable int, standing []pgx.Identifier, err error) {
 	indexes, err := s.OwableIndexes()
 	if err != nil {
 		return 0, nil, fmt.Errorf("read the owable indexes: %w", err)
@@ -58,10 +66,10 @@ func (s *Store) StandingOwableIndexesForTest(ctx context.Context) (owable int, s
 }
 
 // DropOwableIndexesForTest drops each index of the store's owable set that stands on its database
-// (StandingOwableIndexesForTest) and no other index, and answers how many it dropped of how many the
-// set holds.
+// (standingOwableIndexes) and no other index, and answers how many it dropped of how many the set
+// holds.
 func (s *Store) DropOwableIndexesForTest(ctx context.Context) (dropped, owable int, err error) {
-	owable, standing, err := s.StandingOwableIndexesForTest(ctx)
+	owable, standing, err := s.standingOwableIndexes(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -78,11 +86,11 @@ func (s *Store) DropOwableIndexesForTest(ctx context.Context) (dropped, owable i
 }
 
 // CheckNoOwableIndexStandsForTest answers an error naming, as schema.name, each index of the store's
-// owable set that stands on its database (StandingOwableIndexesForTest), and nil where none does:
-// the check of a test process under DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1, which drops each such
-// index from every template it builds (DropOwableIndexesForTest).
+// owable set that stands on its database (standingOwableIndexes), and nil where none does: the check
+// of a test process under WithoutOwableIndexesEnv=1, which drops each such index from every template
+// it builds (DropOwableIndexesForTest).
 func (s *Store) CheckNoOwableIndexStandsForTest(ctx context.Context) error {
-	_, standing, err := s.StandingOwableIndexesForTest(ctx)
+	_, standing, err := s.standingOwableIndexes(ctx)
 	if err != nil || len(standing) == 0 {
 		return err
 	}
@@ -90,5 +98,5 @@ func (s *Store) CheckNoOwableIndexStandsForTest(ctx context.Context) error {
 	for i, index := range standing {
 		names[i] = strings.Join(index, ".")
 	}
-	return fmt.Errorf("the owable indexes %s stand on the database, though DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1 drops each from every template", strings.Join(names, ", "))
+	return fmt.Errorf("the owable indexes %s stand on the database, though %s=1 drops each from every template", strings.Join(names, ", "), WithoutOwableIndexesEnv)
 }

@@ -99,9 +99,17 @@ func (r PoolRow) DefaultFor(set roles.Set) int {
 	return r.Default
 }
 
+// FloorFor is the smallest size of the row's pool that a process of the roles accepts. The lease
+// pool's is the lease callers the roles declare. The shared pool's is 3 where the roles include
+// worker: the owed index build holds two of its connections through a long build, its session and
+// its lock watch, and the pool also serves the process's requests and its other work, which at 2
+// would wait for the build to end.
 func (r PoolRow) FloorFor(set roles.Set) int {
-	if r.Field == "leases" {
+	switch {
+	case r.Field == "leases":
 		return LeaseCallersFor(set)
+	case r.Field == "pool" && set.Has(roles.Worker):
+		return 3
 	}
 	return r.Floor
 }

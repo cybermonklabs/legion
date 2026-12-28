@@ -1257,10 +1257,11 @@ The legacy CI reconcile and verify count as started in a process that watches th
 
 A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
+The shared pool's floor is 3 in a process whose roles include `worker` and 2 in any other: a long owed index build holds two of its connections, its session and its lock watch, and the pool also serves the process's requests and its other work, which at 2 would wait for the build to end.
 
 | Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
 | --- | --- | ---: | ---: | --- | --- |
-| Shared | Every role | 51 | 2 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Shared | Every role | 51 | 2, or 3 with `worker` | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
 | Health | Every role | 1 | — | — | `dispatch-health` |
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |

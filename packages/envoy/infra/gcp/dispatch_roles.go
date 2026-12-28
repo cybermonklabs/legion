@@ -187,6 +187,8 @@ const dispatchConnectionsPerPod = 139
 
 const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
 
+const dispatchSharedPoolSetting = "DISPATCH_POOL_SIZE_SHARED"
+
 type dispatchPoolRow struct {
 	name         string
 	roles        roles.Set
@@ -198,7 +200,7 @@ type dispatchPoolRow struct {
 }
 
 var dispatchPoolTable = [...]dispatchPoolRow{
-	{"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", 51, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
+	{"shared", roles.All, true, dispatchSharedPoolSetting, 51, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
 	{"health", roles.All, false, "", 1, 0, nil},
 	{"health retirement", roles.All, false, "", 1, 0, nil},
 	{"registry", roles.All, false, "", 1, 0, nil},
@@ -251,8 +253,11 @@ func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func
 			return refuse("pool %s (%s) is not open for roles %s", row.name, row.setting, mask)
 		}
 		floor := row.floor
-		if row.setting == dispatchLeasePoolSetting {
+		switch {
+		case row.setting == dispatchLeasePoolSetting:
 			floor = leaseCallersFor(mask)
+		case row.setting == dispatchSharedPoolSetting && mask.Has(roles.Worker):
+			floor = 3
 		}
 		if *size < floor {
 			return refuse("pool %s (%s) size %d is below its floor of %d", row.name, row.setting, *size, floor)

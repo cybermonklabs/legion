@@ -167,7 +167,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn
 	var configLiteral string
-	var heldRows, readRows bool
+	var heldRows, readRows, readOwedKey bool
 	for _, index := range ranking.needs(indexes) {
 		state, err := searchIndexStateOn(ctx, conn, "search_items", index.Name)
 		if err != nil {
@@ -175,6 +175,12 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		}
 		if state == searchIndexValid {
 			continue
+		}
+		if !readOwedKey {
+			if err := deferToTheOwedIndexBuild(ctx, conn); err != nil {
+				return built, err
+			}
+			readOwedKey = true
 		}
 		if err := deferToPartialIndexBuilds(ctx, conn); err != nil {
 			return built, err

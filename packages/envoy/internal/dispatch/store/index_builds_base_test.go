@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -22,11 +23,10 @@ import (
 // migrations holding a file of a version the embedded set carries, a file of an embedded file's name
 // among them: the runner records a migration by its version, so it would apply only one of the two.
 // Each refusal comes before anything connects, so the URL names no server. The options it accepts
-// reach the store, and the copy on other bounds that MigrateOn and RetireIndexesOn run (onBounds):
-// a positive bound, the extra files joined to the embedded set in version order, a positive budget,
-// and the test's own retired indexes; a retired index not written schema.table.index is refused. A
-// store opened without them, and a Store literal, read LargeTableBytes and the embedded set, with
-// no budget and no retirement of their own.
+// reach the store: a positive bound, the extra files joined to the embedded set in version order, a
+// positive budget, and the test's own retired indexes; a retired index not written
+// schema.table.index is refused. A store opened without them, and a Store literal, read
+// LargeTableBytes and the embedded set, with no budget and no retirement of their own.
 func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -85,34 +85,30 @@ func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testin
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the opened store's pool to come back, so the pool closes", opened.Pool.Close)
 	})
-	for what, s := range map[string]*Store{
-		"a store opened with the options": opened,
-		"the copy of it on other bounds":  opened.onBounds(clock.Real(), time.Minute, 2*time.Minute),
-	} {
-		if got := s.LargeTableBytes(); got != 1 {
-			t.Errorf("%s reads the bound %d; want 1", what, got)
+	const what = "a store opened with the options"
+	if got := opened.LargeTableBytes(); got != 1 {
+		t.Errorf("%s reads the bound %d; want 1", what, got)
+	}
+	if got := opened.IndexBuildBudget(); got != 6*time.Second {
+		t.Errorf("%s has the budget %v; want 6s", what, got)
+	}
+	if want := append(RetiredIndexes(), "public.extra_open_id", "public.extra_open_note"); !slices.Equal(retiredNamesOf(opened), want) {
+		t.Errorf("%s retires %q; want %q", what, retiredNamesOf(opened), want)
+	}
+	for _, index := range opened.retired {
+		if index.table != "extra_open" {
+			t.Errorf("%s retires %s on the table %s; want extra_open", what, index.name, index.table)
 		}
-		if got := s.IndexBuildBudget(); got != 6*time.Second {
-			t.Errorf("%s has the budget %v; want 6s", what, got)
-		}
-		if want := append(RetiredIndexes(), "public.extra_open_id", "public.extra_open_note"); !slices.Equal(retiredNamesOf(s), want) {
-			t.Errorf("%s retires %q; want %q", what, retiredNamesOf(s), want)
-		}
-		for _, index := range s.retired {
-			if index.table != "extra_open" {
-				t.Errorf("%s retires %s on the table %s; want extra_open", what, index.name, index.table)
-			}
-		}
-		set, err := s.migrationSet()
-		if err != nil {
-			t.Fatalf("the set of %s: %v", what, err)
-		}
-		if len(set) != len(embedded)+2 || set[gap].Name != between || set[gap+1].Name != embedded[gap].Name || set[len(set)-1].Name != added {
-			t.Fatalf("%s applies %d migrations, %s at %d and %s last; want the embedded set's %d with %s before %s, and %s last", what, len(set), set[gap].Name, gap, set[len(set)-1].Name, len(embedded), between, embedded[gap].Name, added)
-		}
-		if !slices.IsSortedFunc(set, func(a, b pgmigrate.Migration) int { return cmp.Compare(a.Version, b.Version) }) {
-			t.Errorf("%s applies its set out of version order", what)
-		}
+	}
+	set, err := opened.migrationSet()
+	if err != nil {
+		t.Fatalf("the set of %s: %v", what, err)
+	}
+	if len(set) != len(embedded)+2 || set[gap].Name != between || set[gap+1].Name != embedded[gap].Name || set[len(set)-1].Name != added {
+		t.Fatalf("%s applies %d migrations, %s at %d and %s last; want the embedded set's %d with %s before %s, and %s last", what, len(set), set[gap].Name, gap, set[len(set)-1].Name, len(embedded), between, embedded[gap].Name, added)
+	}
+	if !slices.IsSortedFunc(set, func(a, b pgmigrate.Migration) int { return cmp.Compare(a.Version, b.Version) }) {
+		t.Errorf("%s applies its set out of version order", what)
 	}
 
 	plain, err := Open(ctx, databaseURL)
@@ -142,6 +138,83 @@ func retiredNamesOf(s *Store) []string {
 		names = append(names, index.schema+"."+index.name)
 	}
 	return names
+}
+
+// onBounds gives its copy on other bounds, which MigrateOn, MigrateSetOn, RetireIndexesOn and
+// BuildSearchIndexesOn run, the store's pool, its search ranking and each of its settings
+// (storeSettings), and changes only the bounds it sets on locking. The store the test copies sets
+// every setting, and the test refuses one it leaves zero, so a setting added later is checked too.
+// It refuses a field of Store other than the pool, the settings, the ranking and the owable set,
+// which each store reads for itself. The control is a copy that drops one setting, which the test
+// names.
+func TestOnBoundsCarriesEverySetting(t *testing.T) {
+	t.Parallel()
+	hook := func(context.Context) error { return nil }
+	s := &Store{Pool: &Pool{}, storeSettings: storeSettings{
+		TextVersionsReachMargin:        time.Millisecond,
+		afterNonTransactionalStatement: func(context.Context, *pgx.Conn) error { return nil },
+		beforeBaseline:                 hook,
+		inBaseline:                     hook,
+		retirementHooks:                retirementHooks{afterDrop: func(context.Context, string) {}},
+		locking:                        pgmigrate.Locking{GiveWayTo: IndexBuildApplication},
+		largeTableBytes:                1,
+		budget:                         time.Second,
+		retired:                        []retiredIndex{{schema: "public", table: "t", name: "t_k"}},
+		markedBuildBytes:               tableBytes,
+		migrations:                     []pgmigrate.Migration{{Version: 1, Name: "1_t.up.sql"}},
+		owedIndexBuildTimeout:          2 * time.Second,
+		owedIndexDropTimeout:           3 * time.Second,
+		afterOwedBuildFailure:          func(context.Context, IndexName) {},
+	}}
+	ranking := &SearchRanking{}
+	s.ranking.Store(ranking)
+	c := clock.Real()
+	on := s.onBounds(c, time.Minute, 2*time.Minute)
+	if on.Pool != s.Pool || on.ranking.Load() != ranking {
+		t.Errorf("the copy holds the pool %p and the ranking %p; want the store's, %p and %p", on.Pool, on.ranking.Load(), s.Pool, ranking)
+	}
+	fields := reflect.TypeFor[Store]()
+	for i := range fields.NumField() {
+		if name := fields.Field(i).Name; !slices.Contains([]string{"Pool", "storeSettings", "ranking", "owable"}, name) {
+			t.Errorf("Store holds %s, which onBounds does not carry: put it in storeSettings, or carry it in onBounds and check it here", name)
+		}
+	}
+	want := s.storeSettings
+	want.locking.Clock, want.locking.Timeout, want.locking.IndexBuildTimeout = c, time.Minute, time.Minute
+	want.locking.StatementTimeout, want.locking.RetryBudget = 2*time.Minute, time.Minute
+	settings := reflect.TypeFor[storeSettings]()
+	set, got, wanted := reflect.ValueOf(s.storeSettings), reflect.ValueOf(on.storeSettings), reflect.ValueOf(want)
+	for i := range settings.NumField() {
+		name := settings.Field(i).Name
+		if set.Field(i).IsZero() {
+			t.Errorf("the store the test copies leaves %s zero, so a copy that drops it would pass; set it", name)
+		}
+		if !sameSetting(got.Field(i), wanted.Field(i)) {
+			t.Errorf("the copy holds %s %v; want %v", name, got.Field(i), wanted.Field(i))
+		}
+	}
+}
+
+func sameSetting(a, b reflect.Value) bool {
+	switch a.Kind() {
+	case reflect.Func, reflect.Map:
+		return a.Pointer() == b.Pointer()
+	case reflect.Slice:
+		return a.Pointer() == b.Pointer() && a.Len() == b.Len()
+	case reflect.Interface:
+		if a.IsNil() || b.IsNil() {
+			return a.IsNil() == b.IsNil()
+		}
+		return a.Elem().Type() == b.Elem().Type() && sameSetting(a.Elem(), b.Elem())
+	case reflect.Struct:
+		for i := range a.NumField() {
+			if !sameSetting(a.Field(i), b.Field(i)) {
+				return false
+			}
+		}
+		return true
+	}
+	return a.Equal(b)
 }
 
 // CheckRetiredIndexes refuses what WithRetiredIndexes' Open refuses, an entry not written

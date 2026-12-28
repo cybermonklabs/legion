@@ -145,12 +145,13 @@ func TestAStoreWithoutTheBudgetBuildsEverySmallBuildInTheStep(t *testing.T) {
 }
 
 // A small build that waits for the background job's build cancels nothing: S, a session of the
-// job's application_name, builds a partial index of t, held in its table scan by a predicate that
-// sleeps for each row, and the run's marked partial build of the empty table u waits for S's
-// snapshot at a virtualxid, which pg_blocking_pids ties to S. The lock watch cancels a session of
-// the job's application only at a relation lock, so u's build spends the budget, 2 s, and is
-// recorded as owed, Migrate returns nil no sooner, and S still runs its build in the same backend.
-// The control is a watch that cancels the job's session at any wait, which ends S.
+// job's application_name that holds OwedIndexLockKey, as the job's session does, builds a partial
+// index of t, held in its table scan by a predicate that sleeps for each row, and the run's marked
+// partial build of the empty table u waits for S's snapshot at a virtualxid, which
+// pg_blocking_pids ties to S. The lock watch cancels a session of the job's application only at a
+// relation lock, so u's build spends the budget, 2 s, and is recorded as owed, Migrate returns nil
+// no sooner, and S still runs its build in the same backend. The control is a watch that cancels
+// the job's session at any wait, which ends S.
 func TestASmallBuildBehindAJobsPartialBuildSpendsTheBudgetAndCancelsNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -163,7 +164,7 @@ func TestASmallBuildBehindAJobsPartialBuildSpendsTheBudgetAndCancelsNothing(t *t
 	if err := store.migrate(ctx, tables); err != nil {
 		t.Fatalf("migrate through 0001: %v", err)
 	}
-	job := connectAs(t, store, IndexBuildApplication)
+	job := connectWithTheJobsKey(t, store, IndexBuildApplication)
 	jobPID := job.PgConn().PID()
 	built := startStatement(t, job, store, "create index concurrently t_job on t (id) where ib_sleep_row(id)")
 	const scanning = "building index: scanning table"

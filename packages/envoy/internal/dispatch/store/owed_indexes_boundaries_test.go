@@ -3,18 +3,24 @@ package store
 import (
 	"context"
 	"errors"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // The overdue check's reads and the retirement's delete name public's tables, so tables of the same
@@ -225,6 +231,62 @@ func TestEachBuildReadsAPartialBuildAgainRightBeforeItsStatement(t *testing.T) {
 				t.Fatalf("the build once S ended answered %q, %v; want %s built", built, err, row.index)
 			}
 		})
+	}
+}
+
+// A search build defers to the job once the job holds OwedIndexLockKey, so neither waits for the
+// other's build: the job takes that key at its round's start, before it reads SearchIndexLockKey,
+// and a search build reads it once it holds SearchIndexLockKey. The job's statement of a plain
+// index, ib_t_k, queues behind H's SHARE UPDATE EXCLUSIVE on ib_t, holding its snapshot with no
+// progress row; BuildSearchIndexesOn then answers ErrIndexBuildDeferred naming OwedIndexLockKey and
+// leaves search_items_kind_written_at unbuilt, and once H commits and the job has built ib_t_k, the
+// next call builds it. The control is a search build that reads no owed key: its last wait waits
+// for the queued statement's snapshot until its 2 s lock bound ends it with a LockTimeoutError.
+func TestASearchBuildDefersToTheJobsQueuedBuild(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	if _, err := database.Pool.Exec(ctx, "drop index search_items_kind_written_at"); err != nil {
+		t.Fatal(err)
+	}
+	set, err := extendedMigrations(fstest.MapFS{
+		"29991231000010_ib_t.up.sql":   {Data: []byte("create table ib_t (k integer); insert into ib_t select generate_series(1, 100)")},
+		"29991231000011_ib_t_k.up.sql": {Data: markedBuildText("ib_t_k", "ib_t (k)")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	database.migrations = set
+	database.markedBuildBytes = func(context.Context, pgmigrate.Querier, string) (int64, error) { return math.MaxInt64, nil }
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the extra set, recording ib_t_k owed: %v", err)
+	}
+	commit := lockTable(t, database, "ib_t", "share update exclusive")
+	answered := startBuildOwedIndexes(ctx, database, nil, nil)
+	testwait.UntilBeforeAnswer(t, "the job's build of ib_t_k to queue behind H", "BuildOwedIndexes", answered, func() (struct{}, bool) {
+		var queued bool
+		err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity a
+			where a.datname = current_database() and a.application_name = $1 and a.`+lockwaittest.WaitingOn("relation")+`)`,
+			IndexBuildApplication).Scan(&queued)
+		return struct{}{}, err == nil && queued
+	})
+	built, err := database.BuildSearchIndexesOn(ctx, clock.Real(), 2*time.Second, time.Minute)
+	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), "OwedIndexLockKey") || len(built) != 0 {
+		t.Fatalf("the search build beside the queued job answered %q, %v; want nothing built and ErrIndexBuildDeferred naming OwedIndexLockKey", built, err)
+	}
+	t.Logf("the deferral: %v", err)
+	if _, _, found := indexValidity(t, database, "search_items_kind_written_at"); found {
+		t.Fatal("search_items_kind_written_at stands after the deferred search build, want no build started")
+	}
+	if err := commit(); err != nil {
+		t.Fatalf("commit H: %v", err)
+	}
+	got := testwait.Receive(t, "the job's build of ib_t_k", answered)
+	if got.err != nil || !slices.Contains(got.built, IndexName{Schema: "public", Index: "ib_t_k"}) {
+		t.Fatalf("the job answered %v, %v; want public.ib_t_k built", got.built, got.err)
+	}
+	if built, err := database.BuildSearchIndexes(ctx); err != nil || !slices.Contains(built, "search_items_kind_written_at") {
+		t.Fatalf("the search build once the job ended answered %q, %v; want search_items_kind_written_at built", built, err)
 	}
 }
 

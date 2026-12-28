@@ -55,5 +55,5 @@ const (
 	searchIndexBuildFailedLine      = "dispatch: the background build of the search indexes failed; trying again later"
 	searchIndexReadyFailedLine      = "dispatch: reading whether the search indexes are built failed; trying the build again"
 	searchIndexesBuiltElsewhereLine = "dispatch: another process built the search indexes; this one builds none"
-	searchIndexBuildDeferredLine    = "dispatch: the background build of the search indexes waits for another session's build of a partial or expression index; trying again later"
+	searchIndexBuildDeferredLine    = "dispatch: the background build of the search indexes waits for another session's index build; trying again later"
 )

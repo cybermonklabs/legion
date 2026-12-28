@@ -67,7 +67,7 @@ func holdSnapshot(t *testing.T, store *Store) (end func() error, pid uint32) {
 	return end, holder.PgConn().PID()
 }
 
-func connectAs(t *testing.T, store *Store, application string) *pgx.Conn {
+func connectWithTheJobsKey(t *testing.T, store *Store, application string) *pgx.Conn {
 	t.Helper()
 	config := store.Pool.Config().ConnConfig.Copy()
 	config.RuntimeParams["application_name"] = application
@@ -76,6 +76,9 @@ func connectAs(t *testing.T, store *Store, application string) *pgx.Conn {
 		t.Fatalf("connect as %s: %v", application, err)
 	}
 	t.Cleanup(func() { conn.Close(context.Background()) })
+	if _, err := conn.Exec(context.Background(), "select pg_advisory_lock($1)", OwedIndexLockKey); err != nil {
+		t.Fatalf("take the owed index build's key on the session of %s: %v", application, err)
+	}
 	return conn
 }
 
@@ -235,10 +238,11 @@ func TestTheStepBuildsAMarkedBuildOnASmallTable(t *testing.T) {
 }
 
 // A run's statement that waits for a relation lock the background job's build holds cancels that
-// build: S, a session of the job's application_name, builds an index of t and waits for H's
-// snapshot, holding SHARE UPDATE EXCLUSIVE on t, and the run's alter table t add column d int
-// waits for it at its first lock. The run's lock watch gives way to S (pgmigrate.Locking.GiveWayTo,
-// IndexBuildApplication on the run's Locking), so Migrate returns nil within 5 s and S's statement
+// build: S, a session of the job's application_name that holds OwedIndexLockKey, as the job's
+// session does, builds an index of t and waits for H's snapshot, holding SHARE UPDATE EXCLUSIVE on
+// t, and the run's alter table t add column d int waits for it at its first lock. The run's lock
+// watch gives way to S (pgmigrate.Locking.GiveWayTo and GiveWayKey, IndexBuildApplication and
+// OwedIndexLockKey on the run's Locking), so Migrate returns nil within 5 s and S's statement
 // fails with 57014. The control is a run whose Locking gives way to nobody, whose first lock times
 // out at each attempt behind S until the test's bound ends the run.
 //
@@ -251,7 +255,7 @@ func TestAJobsBuildGivesWayToTheStepThatAltersItsTable(t *testing.T) {
 		t.Fatalf("migrate through 0001: %v", err)
 	}
 	holdSnapshot(t, store)
-	job := connectAs(t, store, IndexBuildApplication)
+	job := connectWithTheJobsKey(t, store, IndexBuildApplication)
 	built := startStatement(t, job, store, "create index concurrently t_job on t (id)")
 	waitForInvalidIndex(t, store, "t_job")
 	set := fstest.MapFS{
@@ -275,14 +279,15 @@ func TestAJobsBuildGivesWayToTheStepThatAltersItsTable(t *testing.T) {
 }
 
 // A migration's lock taken with NOWAIT outside the statements the lock watch reads gives way to
-// the background job too: S builds an index of document_blocks behind H's snapshot, holding SHARE
-// UPDATE EXCLUSIVE on it, while the pending document block position migration, which locks
-// document_blocks with NOWAIT before its statements (pgmigrate.Locking.LockTableGivingWay), adds a
-// column to it. Where S carries the job's application_name, the run cancels S at the refused lock
-// (pgmigrate.Locking.GiveWayOn) and applies the migration on its next attempt, within 5 s, and S's
-// build fails with 57014. The control is the same build in a session of another application_name,
-// which the run does not cancel: each attempt's lock is refused until the test's bound ends the
-// run, and S still builds.
+// the background job too: S, a session that holds OwedIndexLockKey, builds an index of
+// document_blocks behind H's snapshot, holding SHARE UPDATE EXCLUSIVE on it, while the pending
+// document block position migration, which locks document_blocks with NOWAIT before its statements
+// (pgmigrate.Locking.LockTableGivingWay), adds a column to it. Where S carries the job's
+// application_name, the run cancels S at the refused lock (pgmigrate.Locking.GiveWayOn) and
+// applies the migration on its next attempt, within 5 s, and S's build fails with 57014. The
+// control is the same build, holding the key too, in a session of another application_name, which
+// the run does not cancel: each attempt's lock is refused until the test's bound ends the run, and
+// S still builds.
 //
 //nolint:paralleltest // it holds Migrate to 5 s of wall time.
 func TestAJobsBuildGivesWayToAMigrationsNowaitLock(t *testing.T) {
@@ -322,13 +327,13 @@ var giveWayRows = []giveWayRow{
 	{name: "control: a build of another application keeps the table", application: "dispatch-test-other"},
 }
 
-// startBuildBehindSnapshot holds H's snapshot and has S, a session of application, build index on
-// on behind it: once the index stands INVALID, S holds SHARE UPDATE EXCLUSIVE on its table until H
-// lets the snapshot go. It answers the end of S's statement.
+// startBuildBehindSnapshot holds H's snapshot and has S, a session of application that holds
+// OwedIndexLockKey, build index on on behind it: once the index stands INVALID, S holds SHARE
+// UPDATE EXCLUSIVE on its table until H lets the snapshot go. It answers the end of S's statement.
 func startBuildBehindSnapshot(t *testing.T, store *Store, application, index, on string) <-chan error {
 	t.Helper()
 	holdSnapshot(t, store)
-	builder := connectAs(t, store, application)
+	builder := connectWithTheJobsKey(t, store, application)
 	built := startStatement(t, builder, store, "create index concurrently "+index+" on "+on)
 	waitForInvalidIndex(t, store, index)
 	return built
@@ -486,7 +491,7 @@ func TestTheOwableIndexesLeaveOutTheRetiredAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if held := names(t, &Store{migrations: set}); !slices.Contains(held, "public.ib_spelled") {
+	if held := names(t, &Store{storeSettings: storeSettings{migrations: set}}); !slices.Contains(held, "public.ib_spelled") {
 		t.Errorf("the owable indexes of a set that drops ib_spelled later without retiring it do not hold public.ib_spelled")
 	}
 }

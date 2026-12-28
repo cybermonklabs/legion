@@ -220,6 +220,11 @@ func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 	}
 }
 
+// TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused shows that Check admits each
+// configurable pool at its floor for a role set and refuses one size below it, naming that floor:
+// the shared pool's floor is 3 for a set that includes worker and 2 for api alone. A FloorFor that
+// gave the shared row its 2 for every set admits a worker's shared size of 2, and fails the rows
+// of roles.All and worker.
 func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -227,7 +232,9 @@ func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T
 		set   roles.Set
 		floor int
 	}{
-		{sharedPool, roles.All, 2},
+		{sharedPool, roles.All, 3},
+		{sharedPool, roles.Of(roles.Worker), 3},
+		{sharedPool, roles.Of(roles.API), 2},
 		{roomsPool, roles.All, 1},
 		{roomAppendsPool, roles.All, 1},
 		{compactionPool, roles.All, 1},

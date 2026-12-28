@@ -1442,7 +1442,7 @@ var migratedTemplates = func() *templateLadder {
 	return ladder
 }()
 
-var withoutOwableIndexes = os.Getenv("DISPATCH_TEST_WITHOUT_OWABLE_INDEXES") == "1"
+var withoutOwableIndexes = os.Getenv(WithoutOwableIndexesEnv) == "1"
 
 func dropOwableIndexesOfTemplate(t *testing.T, database *Store) {
 	t.Helper()

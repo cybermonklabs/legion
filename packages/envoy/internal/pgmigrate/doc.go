@@ -305,8 +305,9 @@
 //
 // [RetryLockTimeouts] tries again only on a lock timeout, but under the give-way opt-in
 // ([Locking.GiveWayTo]), where it also tries again a marked build's or drop's deadlock while a
-// session of that application_name stands in the current database, holding a lock or not, or
-// with a process that has ended ([GiveWayDeadlockError]). The first reads no text of Postgres's,
+// session of that application_name that holds the advisory key [Locking.GiveWayKey] stands in the
+// current database, holding a relation lock or not, or with a process that has ended
+// ([GiveWayDeadlockError]). The first reads no text of Postgres's,
 // so it holds under any lc_messages. The second is the one route that depends on lc_messages: an
 // ended process holds no lock and is no session to read, so the runner reads its pid from the
 // error's detail, and only an English detail names one it can read. The lock watch's readings
@@ -333,8 +334,10 @@
 // including a concurrent build's waits for older snapshots and a concurrent drop's waits.
 // The watch never cancels another session, but under the give-way opt-in: with
 // [Locking.GiveWayTo] set, each reading, from the first, cancels each session of that
-// application_name that pg_blocking_pids names as blocking the runner's wait for a relation
-// lock and that holds or waits for a lock on that relation, and logs it at WARN. The cut cancels
+// application_name that holds the advisory key [Locking.GiveWayKey], that pg_blocking_pids names
+// as blocking the runner's wait for a relation lock and that holds or waits for a lock on that
+// relation, and logs it at WARN. A session that carries the name and does not hold the key is left
+// alone. The cut cancels
 // only a wait that began before the later of the start of the last reading the watch answered
 // with a row and its connection's backend start: the watch sends one reading at a time, each after
 // both, and the runner sends its next statement only after the watch has stopped, so a reading

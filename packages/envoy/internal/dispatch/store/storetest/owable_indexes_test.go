@@ -11,7 +11,7 @@ import (
 
 // dropOwableIndexes drops each index of the store's owable set (store.Store.OwableIndexes) and no
 // other. Open's clone holds the whole set before the call: each owable index that does not stand on
-// it, as none does where WithoutOwableIndexesEnv dropped them from Open's template, is built first
+// it, as none does where store.WithoutOwableIndexesEnv dropped them from Open's template, is built first
 // by its migration's own statement. After the call the catalog lists none of them,
 // graph_tuples_current_in among them, and every other index it listed before, graph_tuples' primary
 // key among them.
@@ -59,7 +59,7 @@ func TestDropOwableIndexesDropsEachOwableIndex(t *testing.T) {
 	}
 }
 
-// An owable index that stands on what Open clones fails the Open under WithoutOwableIndexesEnv: a
+// An owable index that stands on what Open clones fails the Open under store.WithoutOwableIndexesEnv: a
 // clone of Open's template whose owable indexes are dropped and graph_tuples_current_in built
 // again by hand is the template of Open's own clone (clone), which fails its test naming
 // public.graph_tuples_current_in; without the variable the same clone opens. DropOwableIndexes,
@@ -88,9 +88,9 @@ func TestAnOwableIndexThatStandsFailsTheOpenUnderTheVariable(t *testing.T) {
 
 	switch {
 	case WithoutOwableIndexes() && !strings.Contains(failure, "public.graph_tuples_current_in"):
-		t.Fatalf("Open's clone of a database that holds graph_tuples_current_in failed with %q under %s=1; want a failure naming public.graph_tuples_current_in", failure, WithoutOwableIndexesEnv)
+		t.Fatalf("Open's clone of a database that holds graph_tuples_current_in failed with %q under %s=1; want a failure naming public.graph_tuples_current_in", failure, store.WithoutOwableIndexesEnv)
 	case !WithoutOwableIndexes() && failure != "":
-		t.Fatalf("Open's clone of a database that holds graph_tuples_current_in failed with %q without %s; want it opened", failure, WithoutOwableIndexesEnv)
+		t.Fatalf("Open's clone of a database that holds graph_tuples_current_in failed with %q without %s; want it opened", failure, store.WithoutOwableIndexesEnv)
 	}
 	t.Logf("Open's clone answered %q", failure)
 	restored := withTheIndex()

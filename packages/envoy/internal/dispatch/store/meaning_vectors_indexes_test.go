@@ -3,9 +3,17 @@ package store
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
@@ -127,5 +135,62 @@ func TestAMeaningVectorIndexBuildDefersToAPartialIndexBuild(t *testing.T) {
 	end()
 	if built, err := db.BuildMeaningVectorIndexes(ctx); err != nil || !slices.Contains(built, "meaning_vectors_p_labl_hnsw") {
 		t.Fatalf("the pass once S ended built %v (%v), want LABL's graph", built, err)
+	}
+}
+
+// A meaning vector index build defers to the job while the job holds OwedIndexLockKey, as a search
+// build does: the job's statement of a plain index, ib_t_k, queues behind H's SHARE UPDATE
+// EXCLUSIVE on ib_t, holding its snapshot with no progress row, and with LABL's partition awaiting
+// its graph, BuildMeaningVectorIndexes answers ErrIndexBuildDeferred naming OwedIndexLockKey and
+// builds nothing; once H commits and the job has built ib_t_k, the next pass builds LABL's graph.
+// The control is a pass that reads no owed key: its last wait waits for the queued statement's
+// snapshot until its 2 s lock bound ends it with a LockTimeoutError.
+func TestAMeaningVectorIndexBuildDefersToTheJobsQueuedBuild(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := openLabelTestStore(t)
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`); err != nil {
+		t.Fatal(err)
+	}
+	set, err := extendedMigrations(fstest.MapFS{
+		"29991231000010_ib_t.up.sql":   {Data: []byte("create table ib_t (k integer); insert into ib_t select generate_series(1, 100)")},
+		"29991231000011_ib_t_k.up.sql": {Data: markedBuildText("ib_t_k", "ib_t (k)")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.migrations = set
+	db.markedBuildBytes = func(context.Context, pgmigrate.Querier, string) (int64, error) { return math.MaxInt64, nil }
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the extra set, recording ib_t_k owed: %v", err)
+	}
+	commit := lockTable(t, db, "ib_t", "share update exclusive")
+	answered := startBuildOwedIndexes(ctx, db, nil, nil)
+	testwait.UntilBeforeAnswer(t, "the job's build of ib_t_k to queue behind H", "BuildOwedIndexes", answered, func() (struct{}, bool) {
+		var queued bool
+		err := db.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity a
+			where a.datname = current_database() and a.application_name = $1 and a.`+lockwaittest.WaitingOn("relation")+`)`,
+			IndexBuildApplication).Scan(&queued)
+		return struct{}{}, err == nil && queued
+	})
+	built, err := db.onBounds(clock.Real(), 2*time.Second, time.Minute).BuildMeaningVectorIndexes(ctx)
+	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), "OwedIndexLockKey") || len(built) != 0 {
+		t.Fatalf("the pass beside the queued job answered %v, %v; want nothing built and ErrIndexBuildDeferred naming OwedIndexLockKey", built, err)
+	}
+	var exists bool
+	if err := db.Pool.QueryRow(ctx, `select to_regclass('meaning_vectors_p_labl_hnsw') is not null`).Scan(&exists); err != nil || exists {
+		t.Fatalf("LABL's graph stands %t (%v) after the deferred pass, want no build started", exists, err)
+	}
+	if err := commit(); err != nil {
+		t.Fatalf("commit H: %v", err)
+	}
+	if got := testwait.Receive(t, "the job's build of ib_t_k", answered); got.err != nil || !slices.Contains(got.built, IndexName{Schema: "public", Index: "ib_t_k"}) {
+		t.Fatalf("the job answered %v, %v; want public.ib_t_k built", got.built, got.err)
+	}
+	if built, err := db.BuildMeaningVectorIndexes(ctx); err != nil || !slices.Contains(built, "meaning_vectors_p_labl_hnsw") {
+		t.Fatalf("the pass once the job ended built %v (%v), want LABL's graph", built, err)
 	}
 }

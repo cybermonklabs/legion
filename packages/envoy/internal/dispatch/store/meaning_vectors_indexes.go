@@ -159,6 +159,9 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 	if !done || paused {
 		return meaningVectorIndexResult{paused: true}, nil
 	}
+	if err := deferToTheOwedIndexBuild(ctx, conn); err != nil {
+		return meaningVectorIndexResult{}, err
+	}
 	if err := deferToPartialIndexBuilds(ctx, conn); err != nil {
 		return meaningVectorIndexResult{}, err
 	}

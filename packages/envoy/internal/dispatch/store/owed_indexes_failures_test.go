@@ -175,41 +175,6 @@ func TestARetryableOwedBuildFailureIsNotPermanent(t *testing.T) {
 	t.Logf("the retry: %v", err)
 }
 
-// A failure of the job's read of an owed index's state that no retry fixes is told: t_k is owed on
-// ib_priv.t, and the job's store connects as a role without USAGE on ib_priv, so the read's
-// to_regclass raises SQLSTATE 42501. BuildOwedIndexes answers an *IndexBuildFailure of ib_priv.t_k
-// on ib_priv.t with that SQLState, and no *OwedIndexRetry; a call whose leftAlone names t_k, as a
-// process's job leaves it after the failed line, answers a deferral, so that line comes once and the
-// job's next round does not meet the failure again at once. No t_k stands. The controls: a read
-// failure that is always a retry answers an *OwedIndexRetry; a left-alone index whose read fails so
-// answers the failure again.
-func TestAStateReadThatFailsForGoodIsTold(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := privateOwedStore(t, "select generate_series(1, 10)")
-	_, login := owedJobLogin(t, database, "grant select on public.schema_migrations to %[1]s")
-	job, err := Open(ctx, login.String())
-	if err != nil {
-		t.Fatalf("open the database as %s: %v", login.User.Username(), err)
-	}
-	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the job's store's pool to come back, so the pool closes", job.Pool.Close)
-	})
-	job.migrations = database.migrations
-	_, err = job.BuildOwedIndexes(ctx, nil, nil)
-	failure := requireFailure(t, err, IndexName{"ib_priv", "t_k"}, "ib_priv.t")
-	var retry *OwedIndexRetry
-	if !failure.SQLState.Is(pgerrcode.InsufficientPrivilege) || errors.As(err, &retry) {
-		t.Errorf("the failure is %v with SQLState %+v; want 42501 and no *OwedIndexRetry", err, failure.SQLState)
-	}
-	t.Logf("the failure: %v", err)
-	built, err := job.BuildOwedIndexes(ctx, func(index IndexName) bool { return index == IndexName{"ib_priv", "t_k"} }, nil)
-	requireDeferred(t, built, err, "ib_priv.t_k")
-	if _, _, found := indexValidity(t, database, "t_k"); found {
-		t.Error("t_k stands after the calls, want no build")
-	}
-}
-
 func owedJobLogin(t *testing.T, database *Store, grants string) (role string, login url.URL) {
 	t.Helper()
 	ctx := context.Background()
@@ -239,29 +204,39 @@ func privateOwedStore(t *testing.T, rows string) *Store {
 	return database
 }
 
-// A drop of an owed index's leftover that fails in a way no retry fixes is told as a build's failure
-// is: t_k is owed on ib_priv.t, where an INVALID t_k stands, and the job's store connects as a login
-// with USAGE on ib_priv that does not own t_k. Where the drop meets that (SQLSTATE 42501, must be
-// owner), and where the drop's last check does, USAGE on ib_priv revoked while the job waits at it
-// (owedFinalDropGate), BuildOwedIndexes answers an *IndexBuildFailure of ib_priv.t_k on ib_priv.t
-// with SQLSTATE 42501 and no *OwedIndexRetry; a call whose leftAlone names t_k, as a process's job
-// leaves it after the failed line, answers a deferral naming it; and the INVALID t_k stands. The
-// control is a drop whose every failure is a retry, which answers an *OwedIndexRetry at each call.
-func TestADropThatFailsForGoodIsTold(t *testing.T) {
+// A failure that no retry fixes in the job's read of an owed index's state, in the drop of its
+// leftover or in that drop's last check is told as a build's failure is: t_k is owed on ib_priv.t,
+// and the job's store connects as a login that meets SQLSTATE 42501 there. Without USAGE on
+// ib_priv, the read's to_regclass raises it; with USAGE, the drop of an INVALID t_k that the login
+// does not own raises it (must be owner), and so does the drop's last check once USAGE is revoked
+// while the job waits at it (owedFinalDropGate). BuildOwedIndexes answers an *IndexBuildFailure of
+// ib_priv.t_k on ib_priv.t with SQLSTATE 42501 and no *OwedIndexRetry; a call whose leftAlone names
+// t_k, as a process's job leaves it after the failed line, answers a deferral naming it, so that
+// line comes once; and t_k stays as it was, absent or INVALID. The controls: a read or drop whose
+// every failure is a retry answers an *OwedIndexRetry; a left-alone index whose read fails so
+// answers the failure again.
+func TestAReadOrDropThatFailsForGoodIsTold(t *testing.T) {
 	t.Parallel()
+	const usage = "grant usage on schema ib_priv to %[1]s; grant select on public.schema_migrations to %[1]s"
 	for _, row := range []struct {
-		name   string
-		revoke bool
-	}{{"the drop", false}, {"the drop's last check", true}} {
+		name, rows, grants string
+		leftover, revoke   bool
+	}{
+		{"the state read", "select generate_series(1, 10)", "grant select on public.schema_migrations to %[1]s", false, false},
+		{"the drop", "values (1), (2)", usage, true, false},
+		{"the drop's last check", "values (1), (2)", usage, true, true},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database := privateOwedStore(t, "values (1), (2)")
-			leaveInvalidIndex(t, database, "t_k", "ib_priv.t", "k")
-			role, login := owedJobLogin(t, database, "grant usage on schema ib_priv to %[1]s; grant select on public.schema_migrations to %[1]s")
-			gate := owedFinalDropGate()
-			if !row.revoke {
-				gate = newOwedBoundaryGate(func(pgx.TraceQueryStartData) bool { return false })
+			database := privateOwedStore(t, row.rows)
+			if row.leftover {
+				leaveInvalidIndex(t, database, "t_k", "ib_priv.t", "k")
+			}
+			role, login := owedJobLogin(t, database, row.grants)
+			gate := newOwedBoundaryGate(func(pgx.TraceQueryStartData) bool { return false })
+			if row.revoke {
+				gate = owedFinalDropGate()
 			}
 			job := storeWithPool(t, login.String(), func(config *pgxpool.Config) { config.ConnConfig.Tracer = gate })
 			job.migrations = database.migrations
@@ -274,7 +249,7 @@ func TestADropThatFailsForGoodIsTold(t *testing.T) {
 				}
 				gate.open()
 			}
-			got := testwait.Receive(t, "the job to answer after its drop of t_k", answered)
+			got := testwait.Receive(t, "the job's first call", answered)
 			failure := requireFailure(t, got.err, IndexName{"ib_priv", "t_k"}, "ib_priv.t")
 			var retry *OwedIndexRetry
 			if !failure.SQLState.Is(pgerrcode.InsufficientPrivilege) || errors.As(got.err, &retry) {
@@ -283,8 +258,11 @@ func TestADropThatFailsForGoodIsTold(t *testing.T) {
 			t.Logf("the failure: %v", got.err)
 			built, err := job.BuildOwedIndexes(ctx, func(index IndexName) bool { return index == IndexName{"ib_priv", "t_k"} }, nil)
 			requireDeferred(t, built, err, "ib_priv.t_k")
-			if !invalidOn(t, database, "t_k", "ib_priv.t") {
+			if row.leftover && !invalidOn(t, database, "t_k", "ib_priv.t") {
 				t.Error("no INVALID t_k stands on ib_priv.t after the calls, want it as it was")
+			}
+			if _, _, found := indexValidity(t, database, "t_k"); !row.leftover && found {
+				t.Error("t_k stands after the calls, want no build")
 			}
 		})
 	}

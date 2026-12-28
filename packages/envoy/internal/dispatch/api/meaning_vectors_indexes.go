@@ -34,4 +34,4 @@ func runMeaningVectorIndexPass(ctx context.Context, database *store.Store) {
 	}
 }
 
-const meaningVectorIndexBuildDeferredLine = "dispatch: the meaning vector index build waits for another session's build of a partial or expression index; trying again at the next pass"
+const meaningVectorIndexBuildDeferredLine = "dispatch: the meaning vector index build waits for another session's index build; trying again at the next pass"

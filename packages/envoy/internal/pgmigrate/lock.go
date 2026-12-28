@@ -103,19 +103,23 @@ const lockNotAvailable = "55P03"
 
 const queryCanceled = "57014"
 
-// Locking.GiveWayTo is the application_name of the sessions the lock watch cancels; "" cancels
-// none, as cipherd's runner does. Under it, each reading of the watch, from its first tick, calls
-// pg_cancel_backend on each session of the current database that pg_blocking_pids names for the
-// runner's backend's wait for a relation lock, that holds or waits for a lock on that relation
-// and whose application_name is GiveWayTo, whether that session builds an index or drops one, and
-// logs each such session once at WARN with the migration, the index, the table, its pid and the
-// mode waited for. A wait of any other locktype cancels nobody. The watch signs in as the runner
-// does, so the runner's login must be that session's role or a member of pg_signal_backend; where
-// it may not cancel, Postgres refuses the reading and the wait keeps its own bound. A marked
-// build's or drop's deadlock while a session of GiveWayTo stands in the current database, or with
-// one that has ended, comes back as a *GiveWayDeadlockError, which RetryLockTimeouts tries again.
-// Only the session that runs a runner's background builds and drops may carry that
-// application_name, never a pooled one: the watch cancels whatever such a session runs.
+// Locking.GiveWayTo and Locking.GiveWayKey name the sessions the lock watch cancels: a session of
+// the current database whose application_name is GiveWayTo and that holds GiveWayKey, a
+// session-level advisory key taken with pg_advisory_lock(bigint), granted in that database.
+// GiveWayTo "" cancels none, as cipherd's runner does, which sets neither. The name alone does not
+// make a session give way, since a role's or a database's default application_name gives it to
+// every session of that role or database. Under GiveWayTo, each reading of the watch, from its
+// first tick, calls pg_cancel_backend on each such session that pg_blocking_pids names for the
+// runner's backend's wait for a relation lock and that holds or waits for a lock on that relation,
+// whether that session builds an index or drops one, and logs each such session once at WARN with
+// the migration, the index, the table, its pid and the mode waited for. A wait of any other
+// locktype cancels nobody. The watch signs in as the runner does, so the runner's login must be
+// that session's role or a member of pg_signal_backend; where it may not cancel, Postgres refuses
+// the reading and the wait keeps its own bound. A marked build's or drop's deadlock while such a
+// session stands in the current database, or with one that has ended, comes back as a
+// *GiveWayDeadlockError, which RetryLockTimeouts tries again. Only the session that runs a
+// runner's background builds and drops may hold GiveWayKey under that application_name: the watch
+// cancels whatever such a session runs.
 type Locking struct {
 	Timeout           time.Duration
 	IndexBuildTimeout time.Duration
@@ -125,6 +129,7 @@ type Locking struct {
 	Clock             clock.Clock
 	WatchConn         func(ctx context.Context) (conn *pgx.Conn, release func(), err error)
 	GiveWayTo         string
+	GiveWayKey        int64
 	watchOptions      []watchOption
 	run               *runBudget
 }
@@ -678,7 +683,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	cut, cuts := l.budgetCut()
 	opts = slices.Clip(opts)
 	if l.GiveWayTo != "" {
-		opts = append(opts, withGiveWay(bound.Migration, l.GiveWayTo))
+		opts = append(opts, withGiveWay(bound.Migration, l.GiveWayTo, l.GiveWayKey))
 	}
 	opts = append(opts, l.watchOptions...)
 	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, l.deadline(), opts...)
@@ -1281,9 +1286,9 @@ func (w *watch) reading(pid uint32, pin *time.Time, cancels bool) (string, []any
 	case w.giveWay == nil:
 		return lockWaitQuery, []any{pid}
 	case cancels:
-		return giveWayCancelWaitQuery, []any{pid, pin, w.giveWay.application}
+		return giveWayCancelWaitQuery, []any{pid, pin, w.giveWay.application, w.giveWay.key}
 	default:
-		return giveWayLockWaitQuery, []any{pid, w.giveWay.application}
+		return giveWayLockWaitQuery, []any{pid, w.giveWay.application, w.giveWay.key}
 	}
 }
 

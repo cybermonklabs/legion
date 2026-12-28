@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -674,8 +673,8 @@ func TestAWalkStartsEachKindAtOneRowAndWarnsOnceOfARelistWhileItRuns(t *testing.
 		},
 		6: func() { warnedMidWalk = warned() },
 	}}
-	walk := &Store{Pool: tracedProcessPool(t, store, 1, seen),
-		locking: pgmigrate.Locking{Clock: clocktest.New(time.Unix(0, 0).UTC())}}
+	walk := &Store{Pool: tracedProcessPool(t, store, 1, seen)}
+	walk.locking.Clock = clocktest.New(time.Unix(0, 0).UTC())
 	relistsWarned := map[string]int{}
 	if _, err := walk.FillSearchWordCounts(ctx, relistsWarned); err != nil {
 		t.Fatalf("walk: %v", err)
