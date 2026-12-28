@@ -736,7 +736,7 @@ func (r *orders) send() {
 		r.messages = append(r.messages, &message{id: fmt.Sprintf("message-%03d", i), began: r.world.Now()})
 	}
 	m := r.messages[i]
-	envelope := fmt.Sprintf(`{"event_id":"","source":"agent","topic":"notifications.role.%s","dedupe_key":%q,"payload_summary":"s","payload":"p"}`, orderRole.Name, m.id)
+	envelope := fmt.Sprintf(`{"event_id":"e","source":"agent","source_event_id":"e","topic":"notifications.role.%s","dedupe_key":%q,"issued_at":1,"payload_summary":"s","payload":"p","trace_id":"t"}`, orderRole.Name, m.id)
 	ask := roleservice.SendRequest{Role: orderRole.Name, Project: orderRole.Project, ID: m.id, Origin: "envoy.roles.v1.send.session.ses_sender." + r.sender.by.Context, Mode: rolelease.ModeOrdinary, Envelope: []byte(envelope)}
 	r.begin(r.sender, "send "+m.id, nil, func(ctx context.Context, e *roleservice.Engine) func() {
 		got, err := e.Send(ctx, r.sender.by, ask)

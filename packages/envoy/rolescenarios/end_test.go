@@ -22,6 +22,7 @@ func (diesBefore) Store(context.Context, string, string, []byte) error { return 
 // Three messages wait for 72 hours. One replica dies before it can tell a sender, and the other one tells
 // each of them once.
 func TestAnUnreadMessageEndsInTheOpen(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	sender, a := r.agent("ses_sender").by, r.agent("ses_a").holds()
 	r.sent(sender, "one")
@@ -69,6 +70,7 @@ func TestAnUnreadMessageEndsInTheOpen(t *testing.T) {
 }
 
 func TestARefusedMessageEndsInTheOpen(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	sender, a := r.agent("ses_sender").by, r.agent("ses_a").holds()
 	r.sent(sender, "one")

@@ -68,9 +68,7 @@ type Decision struct {
 	// Account is the account the user is placed in: the one the layout step of the request's server
 	// places it in, the system account for the hold's census user, and "" for the account
 	// BROKER_NATS_ACCOUNT names (admit).
-	Account string
-	// UnreadAuthority is why this service cannot read the authority that the broker's answer names for
-	// a session, which then gets no role send.
+	Account         string
 	UnreadAuthority error
 }
 
@@ -369,10 +367,6 @@ const sessionNamePrefix = "session/"
 
 const sessionLife = 10 * time.Minute
 
-// withRoleSends keeps grant alone, with no error, for a token of no authority, which a broker of an
-// earlier release answers too, and for a session id that no role subject takes. The authority is part
-// of an answer whose JSON writer may escape a name such as a&b@example.com, so it is read by its
-// values and not as the one text of native.DecodeTokenAnswer.
 func withRoleSends(grant natsgrant.Permissions, session string, authority json.RawMessage) (natsgrant.Permissions, error) {
 	if len(authority) == 0 {
 		return grant, nil

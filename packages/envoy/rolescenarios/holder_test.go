@@ -13,6 +13,7 @@ import (
 )
 
 func TestOneOfAHundredClaimsWins(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	const claimants = 100
 	answers := make(chan native.RoleClaimAnswer)
@@ -33,6 +34,7 @@ func TestOneOfAHundredClaimsWins(t *testing.T) {
 }
 
 func TestClaimOutcomesOfToday(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	a, b, stranger := r.agent("ses_a"), r.agent("ses_b"), r.agent("ses_c", "CORE")
 	stranger.by.Principal = "person-2"
@@ -86,6 +88,7 @@ func TestClaimOutcomesOfToday(t *testing.T) {
 // A holder is paused with a read, a receipt and a refusal ready to go. Meanwhile another session takes
 // the role.
 func TestAFormerHolderIsRefused(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	a, b, sender := r.agent("ses_a").holds(), r.agent("ses_b"), r.agent("ses_sender").by
 	for _, id := range []string{"one", "two"} {
@@ -127,6 +130,7 @@ func TestAFormerHolderIsRefused(t *testing.T) {
 // send and the question who holds the role to the program. Without the small group's record it serves
 // neither group.
 func TestAGroupOfTheListenerIsLeftAlone(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	other := rolelease.Role{Project: "ACME", Name: "planner"}
 	r.serve(groupOf(listener, reviewer.Key()), groupOf(service))

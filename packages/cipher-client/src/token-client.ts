@@ -80,8 +80,6 @@ export interface BrokerToken {
   readonly authority: TokenAnswer | null;
 }
 
-/** An answer's text beside what it parses to: `authority` is read from the text, since a parse drops
- *  a member that stands twice. */
 interface RawAnswer {
   text: string;
   body: unknown;

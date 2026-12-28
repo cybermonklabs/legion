@@ -29,18 +29,13 @@ func (o Own) Send(ctx context.Context, caller Caller, request native.RoleSendReq
 	if engine == nil {
 		return o.Next.Send(ctx, caller, request)
 	}
-	stated, fault := checkMessage(caller.Subject.Kind, request)
-	if fault != nil || refusalOf(caller.Verified, stated) != "" {
-		return o.Next.Send(ctx, caller, request)
-	}
 	origin, err := native.RoleSendSubject(caller.Subject.Kind, caller.Subject.Identity, caller.Subject.ContextID)
 	if err != nil {
 		return native.RoleSendAnswer{}, err
 	}
 	answer, err := engine.Send(ctx, callerOf(caller.Verified, caller.Subject.ContextID), roleservice.SendRequest{
 		Role: request.Role, Project: request.Project, ID: request.PublicationID, Origin: origin, Mode: request.DeliveryMode,
-		Envelope: request.Envelope, SourceSession: stated.SourceSession,
-		KnowsStored: caller.Subject.Kind == native.RoleCallerDaemon,
+		Envelope: request.Envelope, KnowsStored: caller.Subject.Kind == native.RoleCallerDaemon,
 	})
 	switch {
 	case errors.Is(err, roleservice.ErrListenerServes):
@@ -86,7 +81,7 @@ func sendAnswer(publicationID string, answer roleservice.SendAnswer) native.Role
 }
 
 func (o Own) record(ctx context.Context, caller Caller, request native.RoleSendRequest, outcome, reason string, err error) {
-	o.Sends.count(outcome, reason)
+	o.Sends.count(caller.kind(), outcome, reason)
 	level := slog.LevelInfo
 	attrs := append(callerAttrs(caller), slog.String("publication_id", request.PublicationID), slog.String("outcome", outcome), slog.String("reason", reason))
 	if err != nil || outcome == rolelease.SendUnavailable {

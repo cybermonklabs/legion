@@ -42,12 +42,15 @@ func (r *rig) twoRoles() loss {
 	return l
 }
 
-// holdsAgain is the running agent's heartbeat after a loss: it learns that its lease is gone, claims, and
-// handles its message.
+// holdsAgain is the running agent's heartbeat after a loss: it learns that its lease is gone, may do nothing
+// under its old epoch, and claims.
 func (l loss) holdsAgain(before uint64) {
 	l.t.Helper()
 	if got := l.running.asks(); got.Result != native.LeaseResultNoLease {
 		l.t.Errorf("the running agent asks who holds its role and hears %+v, want no lease", got)
+	}
+	if got := l.running.release(native.RoleReleaseModeRelease); got != native.RoleEndResultClaimAgain {
+		l.t.Errorf("a release under the lost epoch hears %s, want that it has to claim again", got)
 	}
 	if l.running.holds(); l.running.epoch <= before {
 		l.t.Errorf("the running agent's epoch is %d, want one above %d", l.running.epoch, before)
@@ -71,7 +74,9 @@ func (l loss) handlesAll(want bool) {
 
 // Both replicas ran before the store was lost, and go on with what they have in memory.
 func TestEachRoleStoreIsLostAlone(t *testing.T) {
+	t.Parallel()
 	t.Run("the leases", func(t *testing.T) {
+		t.Parallel()
 		l := newRig(t).twoRoles()
 		epoch := l.running.epoch
 		l.lose("KV_" + bus.RoleLeasesBucket)
@@ -85,6 +90,7 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		l.handlesAll(true)
 	})
 	t.Run("the leases, and a message ends before anybody claims", func(t *testing.T) {
+		t.Parallel()
 		l := newRig(t).twoRoles()
 		epoch := l.running.epoch
 		l.lose("KV_" + bus.RoleLeasesBucket)
@@ -100,6 +106,7 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		}
 	})
 	t.Run("the outcomes", func(t *testing.T) {
+		t.Parallel()
 		l := newRig(t).twoRoles()
 		l.lose("KV_" + bus.RoleOutcomesBucket)
 		if got := l.send(l.sender, l.running.role, "waits for running", "waits for running"); got.Result != rolelease.SendDelivered {
@@ -111,6 +118,7 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		l.handlesAll(true)
 	})
 	t.Run("the mailboxes", func(t *testing.T) {
+		t.Parallel()
 		l := newRig(t).twoRoles()
 		l.lose(native.RoleMailboxStream)
 		restored := roles.Group{Side: service, RestoredAt: l.clock.Now().UTC().Truncate(time.Millisecond)}
@@ -127,6 +135,7 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		l.handlesAll(false)
 	})
 	t.Run("the mailboxes, set back to an hour ago", func(t *testing.T) {
+		t.Parallel()
 		l := newRig(t).twoRoles()
 		old := l.copyOf(native.RoleMailboxStream)
 		l.clock.Pass(time.Hour)
@@ -147,12 +156,14 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		}
 	})
 	t.Run("the links and the keys of suspended roles", func(t *testing.T) {
+		t.Parallel()
 		l := newRig(t).twoRoles()
 		l.lose("KV_" + bus.RoleSuccessionBucket)
 		l.pass()
 		l.handlesAll(true)
 	})
 	t.Run("the presences", func(t *testing.T) {
+		t.Parallel()
 		l := newRig(t).twoRoles()
 		l.lose("KV_" + native.PresenceBucket)
 		l.other.beat()
@@ -216,6 +227,7 @@ func replaces(session string) func(*native.RoleClaimRequest) {
 }
 
 func TestASuccessorKnowsTheWholeChain(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	a, b, c, stranger := r.agent("ses_a"), r.agent("ses_b"), r.agent("ses_c"), r.agent("ses_stranger")
 	stranger.by.Principal = "person-2"
@@ -280,6 +292,7 @@ func (diesAfterTheLink) Write(context.Context, string, []byte, uint64) (bool, er
 }
 
 func TestALinkStandsWhenItsClaimDies(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	a, b := r.agent("ses_a").holds(), r.agent("ses_b")
 	b.beat()

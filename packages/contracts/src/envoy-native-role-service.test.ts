@@ -14,8 +14,8 @@ import {
   ROLE_SERVICE_ANSWER_MAX_BYTES,
   ROLE_SERVICE_REQUEST_MAX_BYTES,
   type RoleRequestAuthority,
+  type RoleSendRequest,
   type RoleServiceCaller,
-  rolePublisherSourceStatus,
   roleScopeMaySend,
   roleSendSubject,
   roleServiceOnBehalfOf,
@@ -108,9 +108,34 @@ describe("a role service body", () => {
 
   for (const row of vectors.texts) {
     test(`is refused: ${row.codec} of ${row.name}`, () => {
-      expect(() => codec(row.codec).decode(row.text)).toThrow();
+      expect(() => codec(row.codec).decode(row.text)).toThrow(row.refusal);
     });
   }
+
+  test("is a send in one text whatever the order of the stated members", () => {
+    const { decode, rewrite } = codec("send_request");
+    const text = rewrite(
+      JSON.stringify(vectors.accepted.find(({ name }) => name === "a send")?.body)
+    );
+    const send = decode(text) as RoleSendRequest & { authority: { scope: CanonicalScope } };
+    const { scope } = send.authority;
+    const turned = Object.fromEntries(Object.entries(scope).reverse()) as unknown as CanonicalScope;
+    expect(Object.keys(turned)).not.toEqual(Object.keys(scope));
+    expect(encodeRoleSendRequest({ ...send, authority: { scope: turned } })).toBe(text);
+  });
+
+  test("is refused for an authority past its bound before the authority is read", () => {
+    const body = vectors.accepted.find(({ name }) => name === "a send")?.body as RoleSendRequest;
+    const { scope } = body.authority as { scope: CanonicalScope };
+    const projects = Array.from({ length: 2000 }, (_, i) => `P${String(i).padStart(5, "0")}`);
+    const long = (keys: readonly string[]) =>
+      JSON.stringify({ ...body, authority: { scope: { ...scope, projects: keys } } });
+    for (const keys of [projects, [...projects, "no key"]]) {
+      expect(() => decodeRoleSendRequest(long(keys))).toThrow(
+        `authority is longer than ${ROLE_AUTHORITY_MAX_BYTES} bytes`
+      );
+    }
+  });
 
   for (const bound of vectors.bounds) {
     test(`is read up to its bound: ${bound.name}`, () => {
@@ -159,12 +184,6 @@ describe("a caller's authority", () => {
   test("a scope permits a send only where its vector says so", () => {
     for (const row of vectors.may_send) {
       expect(roleScopeMaySend(row.scope as CanonicalScope)).toBe(row.may_send);
-    }
-  });
-
-  test("a source is answered with its vector's status", () => {
-    for (const row of vectors.sources) {
-      expect(rolePublisherSourceStatus(row.kind, row.source)).toBe(row.status);
     }
   });
 });

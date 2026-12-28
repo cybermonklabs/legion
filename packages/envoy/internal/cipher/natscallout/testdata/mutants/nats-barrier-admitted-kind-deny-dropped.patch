@@ -3,7 +3,7 @@
 # must fail: TestEveryAdmittedKindIsDeniedTheBarriers
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -142,7 +142,15 @@
+@@ -140,7 +140,15 @@
  	case config.NATSDispatch:
  		return dispatchGrant(entry.MachineID)
  	case config.NATSListener:

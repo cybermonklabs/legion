@@ -13,6 +13,7 @@ import (
 // An agent that is stopped with mail is woken by the report that the Legion daemons read: once an hour
 // while the mail waits, and again when it woke and crashed.
 func TestAStoppedHolderIsWoken(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	a, sender := r.agent("ses_a"), r.agent("ses_sender").by
 	a.role = rolelease.Role{Project: "ACME", Name: "legion-acme-acme-12-architect"}

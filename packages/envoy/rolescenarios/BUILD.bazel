@@ -26,7 +26,6 @@ go_test(
         "end_test.go",
         "holder_test.go",
         "loss_test.go",
-        "lost_leases_test.go",
         "order_test.go",
         "private_test.go",
         "rig_test.go",
@@ -39,6 +38,7 @@ go_test(
     ],  # keep
     deadline = 60,  # keep
     shared_inner = True,  # keep
+    tags = ["cpu:4"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -48,7 +48,6 @@ go_test(
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
-        "//packages/envoy/internal/roleservice/storetest",
         "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/testnats",
@@ -72,6 +71,7 @@ go_test(
         ],
         deadline = 60,
         shared = True,
+        tags = ["cpu:4"],
     )
     for name, tests in _PARTS.items()
 ]

@@ -190,8 +190,6 @@ func (p *programs) startAuthService(t *testing.T, keys testnats.CalloutKeys) {
 
 func (p *programs) startRoleService(t *testing.T) {
 	t.Helper()
-	dispatch, err := native.RoleServiceDispatchRow(dispatchIdentity)
-	require.NoError(t, err)
 	daemon := fmt.Sprintf(`{"kind":"daemon","identity":%q,"scope":{"scope":"named","read_only":false,"approve_only":false,"projects":[%q],"binding_generation":0}}`,
 		daemonIdentity, openProject)
 	host, ports, err := testport.LoopbackPorts(1)
@@ -202,7 +200,7 @@ func (p *programs) startRoleService(t *testing.T) {
 		"NATS_URLS=" + p.hub,
 		natscred.ServiceTokenFileEnvVar + "=" + p.tokenFile(t, roleServiceAccount, hubAudience, ""),
 		"ENVOY_ROLE_LISTEN_ADDR=" + address,
-		"ENVOY_ROLE_TRUSTED_SCOPES=[" + string(dispatch) + "," + daemon + "]",
+		"ENVOY_ROLE_TRUSTED_SCOPES=[" + daemon + "]",
 	}
 	process := cmdtest.Start(t, "the role service", command)
 	showWhenFailed(t, "the role service", process)

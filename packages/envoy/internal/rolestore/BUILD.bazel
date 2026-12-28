@@ -41,6 +41,7 @@ go_test(
     size = "small",
     srcs = [
         "contract_test.go",
+        "export_test.go",
         "faults_test.go",
         "records_test.go",
         "rig_test.go",
@@ -51,9 +52,9 @@ go_test(
         anchored(_PARTS.values()),
     ],  # keep
     deadline = 60,  # keep
+    embed = [":rolestore"],
     shared_inner = True,  # keep
     deps = [
-        ":rolestore",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/logtest",

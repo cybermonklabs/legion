@@ -19,8 +19,6 @@ import (
 
 const gatePublishersFile = "../../../scripts/lib/legacy-subjects-gate-callout-publishers.json"
 
-// mayPublishNotifications is the gate's own rule for a user of the hub: can_publish_notifications
-// in scripts/lib/legacy-subjects-gate-publishers.jq.
 func mayPublishNotifications(grant natsgrant.Permissions) bool {
 	reaches := func(entry string) bool {
 		first, _, more := strings.Cut(entry, ".")
@@ -31,8 +29,6 @@ func mayPublishNotifications(grant natsgrant.Permissions) bool {
 	return (len(grant.Publish) == 0 || slices.ContainsFunc(grant.Publish, reaches)) && !slices.ContainsFunc(grant.PublishDeny, covers)
 }
 
-// The gate for old subjects answers unknown on a hub whose auth service admits a kind that its list
-// does not name, so each kind that config gains fails here until the list classifies it.
 func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t *testing.T) {
 	t.Parallel()
 	type classified struct {

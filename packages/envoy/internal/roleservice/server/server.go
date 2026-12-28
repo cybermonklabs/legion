@@ -48,10 +48,10 @@ func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 }
 
 // connect makes a connection that is lost for good once it is lost. One that was cut without a word counts
-// as lost after three seconds.
+// as lost after three seconds, and one that does not take a write after five.
 func connect(name string, urls []string, credential nats.Option, inbox string, logger *slog.Logger) (*nats.Conn, error) {
 	return nats.Connect(strings.Join(urls, ","), nats.Name(name), credential, nats.CustomInboxPrefix(inbox), nats.NoReconnect(),
-		nats.Timeout(5*time.Second), nats.PingInterval(time.Second), nats.MaxPingsOutstanding(2),
+		nats.Timeout(5*time.Second), nats.PingInterval(time.Second), nats.MaxPingsOutstanding(2), nats.FlusherTimeout(5*time.Second),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 			logger.Error("NATS reports an error on a connection", "connection", name, "error", err)
 		}))
@@ -70,13 +70,10 @@ func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, logger *s
 	}()
 	var stopping atomic.Bool
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: routes(registry, func() string {
-		switch {
-		case stopping.Load():
+		if stopping.Load() {
 			return "stopping"
-		case !shifts.Connected():
-			return "no NATS connection"
 		}
-		return ""
+		return shifts.NotReady()
 	})}
 	failed := make(chan error, 1)
 	go func() { failed <- server.Serve(listener) }()

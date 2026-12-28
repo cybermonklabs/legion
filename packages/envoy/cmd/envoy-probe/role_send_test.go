@@ -508,6 +508,7 @@ func TestRoleSendRefusesWhatItCannotSend(t *testing.T) {
 		{"an unknown flag", append(slices.Clone(whole), "--token", "x"), signedOut, "-token"},
 		{"a word too many", append(slices.Clone(whole), "now"), signedOut, `"now"`},
 		{"an empty text", append(slices.Clone(whole), "--text", ""), signedOut, "--text"},
+		{"an empty id", append(slices.Clone(whole), "--id", ""), signedOut, "--id is empty"},
 		{"no hub", whole, map[string]string{}, probe.NATSURLsSetting},
 		{"no identity", whole, signedOut, cipherclient.IdentityVar},
 		{"no session", whole, map[string]string{

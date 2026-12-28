@@ -147,16 +147,12 @@ func (s *scene) mark(by rolelease.Caller) {
 }
 
 func (s *scene) send(by rolelease.Caller, id string, change func(*roleservice.SendRequest)) roleservice.SendAnswer {
-	source := map[rolelease.CallerKind]string{rolelease.CallerDispatch: "dispatch", rolelease.CallerDaemon: "legion-daemon"}[by.Kind]
 	ask := roleservice.SendRequest{
 		Role: "reviewer", Project: "ACME", ID: id, Origin: "envoy.roles.v1.send." + string(by.Kind) + ".x", Mode: rolelease.ModeOrdinary,
 		Envelope: envelopeOf(s.T, func(item *contracts.Envelope) {
 			item.DedupeKey, item.EventID, item.PayloadSummary = id, "event-of-"+id, "the text of "+id
-			if source != "" {
-				item.Source = source
-			}
-			if source == "dispatch" {
-				item.Payload = eventOn("ACME-4", "comment.created", `{}`)
+			if by.Kind == rolelease.CallerDispatch {
+				item.Source, item.Payload = "dispatch", eventOn("ACME-4", "comment.created", `{}`)
 			}
 		}),
 	}

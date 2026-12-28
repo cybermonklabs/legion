@@ -164,7 +164,8 @@ func (r *replay) send(f rolelease.Facts, was, is step) {
 	r.same("send: "+is.Said, is.Said, d.Answer.Result)
 	r.same("send: stores the copy", !x.Copy && is.Now.Mail[m].Copy, d.Store)
 	r.same("send: records the outcome", x.Outcome == "none", d.Record != nil)
-	if x.Outcome != "none" || is.Said == rolelease.SendRefused {
+	// A suspended holder that still runs gets a push beside its wake, and the send is stored.
+	if x.Outcome != "none" || is.Said == rolelease.SendRefused || f.Mark.Stands == rolelease.Yes {
 		return
 	}
 	n := rolelease.NudgeFor(f, []rolelease.Unread{{ID: m, Mentions: in.Copy.Mentions}}, private, []byte("secret"))

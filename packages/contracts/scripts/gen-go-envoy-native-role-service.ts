@@ -6,6 +6,7 @@ import {
   ROLE_ENDED_REASONS,
   ROLE_HOLDER_STATES,
   ROLE_LISTENER_CONTEXT_DOMAIN,
+  ROLE_PASS_WAIT_MS,
   ROLE_REPLY_TOKEN,
   ROLE_SCOPE_KINDS,
   ROLE_SEND_OUTCOMES,
@@ -48,6 +49,7 @@ const lists = [
 
 export function renderEnvoyNativeRoleServiceGo(): string {
   const rendered = new Set<string>([
+    "ROLE_PASS_WAIT_MS",
     ...scalars.map(([, source]) => source),
     ...lists.map(([, , source]) => source),
   ]);
@@ -61,9 +63,16 @@ export function renderEnvoyNativeRoleServiceGo(): string {
 
 package native
 
+import "time"
+
 const (
 ${scalars.map(([name, , value]) => `\t${name} = ${JSON.stringify(value)}`).join("\n")}
 )
+
+// RolePassWait is how long the role service waits for a listener's answer to a send: the listener's
+// longest answer, 8 seconds, and one for the two hops. A caller of the role service waits longer
+// than this.
+const RolePassWait = ${ROLE_PASS_WAIT_MS} * time.Millisecond
 
 ${lists.map(([prefix, list, source, words]) => goWordList(prefix, list, "word", source, words)).join("\n\n")}
 `;

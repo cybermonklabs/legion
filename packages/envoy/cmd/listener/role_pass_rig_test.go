@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -336,4 +338,75 @@ func passLines(t *testing.T, logged string, want map[string]any) []map[string]an
 		}
 	}
 	return found
+}
+
+var errPassAckLost = fmt.Errorf("%w: the connection closed", bus.ErrUnacknowledged)
+
+func (r *passRig) loseAKeepsAck(t *testing.T) {
+	t.Helper()
+	var lost atomic.Bool
+	delivery := *r.deps.delivery
+	keep := delivery.keepPublish
+	delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, kept bus.Keep) (bus.StoredAck, error) {
+		ack, err := keep(ctx, subject, item, msgID, kept)
+		if err != nil || lost.Swap(true) {
+			return ack, err
+		}
+		return bus.StoredAck{}, errPassAckLost
+	}
+	r.deps.delivery = &delivery
+}
+
+func (r *passRig) loseAForwardsAck(t *testing.T) (stored <-chan struct{}, release func()) {
+	t.Helper()
+	var lost atomic.Bool
+	holds, gate := make(chan struct{}), make(chan struct{})
+	delivery := *r.deps.delivery
+	forward := delivery.forwardRole
+	delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+		wait, err := forward(ctx, subject, item, msgID, timeout, keep)
+		if err != nil || lost.Swap(true) {
+			return wait, err
+		}
+		return func() (bus.StoredAck, error) {
+			if ack, err := wait(); err != nil {
+				return ack, err
+			}
+			close(holds)
+			<-gate
+			return bus.StoredAck{}, errPassAckLost
+		}, nil
+	}
+	r.deps.delivery = &delivery
+	release = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	return holds, release
+}
+
+func (r *passRig) released(t *testing.T, sessionID, role string) {
+	t.Helper()
+	if _, err := r.deps.registry.Remove(testwait.Context(t), sessionID, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
+		t.Fatalf("release %s's claim of %s: %v", sessionID, role, err)
+	}
+	if holder, err := r.deps.registry.RoleHolder(role); err != nil || holder != "" {
+		t.Fatalf("%s is still held by %q (%v)", role, holder, err)
+	}
+}
+
+func (r *passRig) requireMaybeStored(t *testing.T, what string, request native.RolePassRequest, answer passedAs) {
+	t.Helper()
+	if answer.status != http.StatusServiceUnavailable || answer.refusal.Code != listenerwire.CodeMaybeStored || answer.retryAfterMS == 0 {
+		t.Fatalf("%s answered %d %s, again after %d ms; want 503 %s with a time to wait", what, answer.status, answer.body, answer.retryAfterMS, listenerwire.CodeMaybeStored)
+	}
+	logged := r.harness.logs.String()
+	want := map[string]any{"msg": "listener publish", "publication_id": request.PublicationID, "outcome": string(outcomeBusUnavailable), "status": float64(http.StatusServiceUnavailable)}
+	if len(passLines(t, logged, want)) != 1 {
+		t.Fatalf("%s is not logged once as %v:\n%s", what, want, logged)
+	}
+	sent := map[string]any{"msg": "listener publish role send", "dedupe_key": request.PublicationID}
+	for _, line := range passLines(t, logged, sent) {
+		if line["reason"] != string(sendDeliveryFailed) {
+			t.Fatalf("%s is counted as %v, want %s", what, line["reason"], sendDeliveryFailed)
+		}
+	}
 }

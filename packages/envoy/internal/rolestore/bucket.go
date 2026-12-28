@@ -40,12 +40,6 @@ type Bucket struct {
 	logger  *slog.Logger
 }
 
-// OpenBucket opens a bucket that exists, over this connection. It makes none, and
-// counts no signal.
-func OpenBucket(ctx context.Context, conn *nats.Conn, bucket string) (*Bucket, error) {
-	return openBucket(ctx, conn, bucket, nil, slog.Default())
-}
-
 func openBucket(ctx context.Context, conn *nats.Conn, bucket string, signals *roleservice.Signals, logger *slog.Logger) (*Bucket, error) {
 	kv, err := atLeader(ctx, func(ctx context.Context) (bus.KeyValue, error) {
 		js, err := bus.JetStreamOn(conn)

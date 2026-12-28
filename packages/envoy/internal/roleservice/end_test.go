@@ -33,7 +33,11 @@ func notices(s *scene) []storetest.Notice {
 
 func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 	operator := rolelease.Caller{Kind: rolelease.CallerOperator, Principal: "person-2", SeesAll: true}
-	forSession := func(ask *roleservice.SendRequest) { ask.SourceSession = sender.Session }
+	forSession := func(ask *roleservice.SendRequest) {
+		ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) {
+			item.SourceSession, item.DedupeKey, item.PayloadSummary = sender.Session, "publish.m-1", "the text of publish.m-1"
+		})
+	}
 	at := start.UnixMilli()
 	for _, row := range []struct {
 		by      rolelease.Caller
@@ -62,7 +66,7 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 		{daemon, nil, "notifications.envoy.kept.daemon.ACME.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
 			want := listenerwire.RoleLaneException{
 				OriginalTopic: "notifications.role.ACME.reviewer", EventID: event, Reason: "recipient_refused", PayloadSummary: "the text of m-1",
-				Payload: "{\"kind\": \"<x>\"}", DedupeKey: "publish.m-1", Source: "legion-daemon", SourceSession: "legion-daemon:ACME",
+				Payload: "{\"kind\": \"<x>\"}", DedupeKey: "publish.m-1", Source: "agent", SourceSession: "legion-daemon:ACME",
 			}
 			if expired {
 				want.Reason = "expired"
@@ -81,9 +85,8 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 				change := row.change
 				if row.by.Kind == rolelease.CallerDaemon {
 					change = func(ask *roleservice.SendRequest) {
-						ask.SourceSession = "legion-daemon:ACME"
 						ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) {
-							item.Source, item.SourceSession, item.DedupeKey = "legion-daemon", "legion-daemon:ACME", "publish.m-1"
+							item.SourceSession, item.DedupeKey = "legion-daemon:ACME", "publish.m-1"
 							item.PayloadSummary, item.Payload = "the text of m-1", "{\"kind\": \"<x>\"}"
 						})
 					}

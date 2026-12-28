@@ -13,7 +13,7 @@ import (
 const SendRateLimited = "sender_rate_limited"
 
 // SendRequest is a send that the program has checked: its caller may send, and its envelope names this
-// role.
+// role and the caller's own source.
 type SendRequest struct {
 	Role, Project string
 	// ID is the message id that the caller gave. A retry has the same one.
@@ -23,8 +23,6 @@ type SendRequest struct {
 	// Mode is rolelease.ModeOrdinary or rolelease.ModeConnectedOnly.
 	Mode     string
 	Envelope []byte
-	// SourceSession is stated by a caller that is no session, empty for none.
-	SourceSession string
 	// KnowsStored is as in rolelease.SendInput.
 	KnowsStored bool
 }

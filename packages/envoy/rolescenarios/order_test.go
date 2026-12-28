@@ -32,6 +32,7 @@ func (n losesPushes) Push(ctx context.Context, subject string, body []byte) erro
 // One replica dies in the middle of 1,000 messages, and every second push is lost. The holder reads as the
 // client libraries do: after its last copy when a push comes, and from the start once a minute.
 func TestARoleMailboxIsReadInOrder(t *testing.T) {
+	t.Parallel()
 	const messages, atWork, atOnce = 1000, 600, 4
 	var pushes atomic.Int64
 	r := newRig(t, func(stores roleservice.Stores) roleservice.Stores {
@@ -102,6 +103,7 @@ func TestARoleMailboxIsReadInOrder(t *testing.T) {
 // holder reads on after the last one that it got. The next push comes from a pass, and it reads from the
 // start.
 func TestAMissedMessageComesBack(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	sender, a := r.agent("ses_sender").by, r.agent("ses_a").holds()
 	for _, id := range []string{"one", "two", "three"} {
@@ -130,6 +132,7 @@ func TestAMissedMessageComesBack(t *testing.T) {
 
 // A holder that never reads does not hold up another role.
 func TestASilentHolderDelaysNobody(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	sender, silent, busy := r.agent("ses_sender").by, r.agent("ses_a").holds(), r.agent("ses_b")
 	busy.role = rolelease.Role{Project: "ACME", Name: "planner"}

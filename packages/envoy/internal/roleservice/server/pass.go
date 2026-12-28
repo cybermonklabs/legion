@@ -12,8 +12,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -58,11 +56,11 @@ func (e ended) handover() string {
 	return "none"
 }
 
-// Send hands the send over once its envelope is checked against its caller, and counts and logs it.
+// Send hands the send over, and counts and logs it.
 func (p *Pass) Send(ctx context.Context, caller Caller, request native.RoleSendRequest) (native.RoleSendAnswer, error) {
 	begun := time.Now()
 	end := p.handOver(ctx, caller, request)
-	p.sends.count(end.outcome(), end.reason)
+	p.sends.count(caller.kind(), end.outcome(), end.reason)
 	level := slog.LevelInfo
 	attrs := append(callerAttrs(caller),
 		slog.String("publication_id", request.PublicationID),
@@ -83,7 +81,7 @@ func (p *Pass) Send(ctx context.Context, caller Caller, request native.RoleSendR
 
 func callerAttrs(caller Caller) []slog.Attr {
 	attrs := []slog.Attr{
-		slog.String("caller_kind", cmp.Or(caller.Verified.Kind, caller.Subject.Kind)),
+		slog.String("caller_kind", caller.kind()),
 		slog.String("caller", cmp.Or(caller.Verified.Identity, caller.Subject.Identity)),
 	}
 	if caller.Verified.Kind != "" && caller.Verified.Kind != caller.Subject.Kind {
@@ -93,13 +91,6 @@ func callerAttrs(caller Caller) []slog.Attr {
 }
 
 func (p *Pass) handOver(ctx context.Context, caller Caller, request native.RoleSendRequest) ended {
-	stated, fault := checkMessage(caller.Verified.Kind, request)
-	if fault != nil {
-		return ended{err: fault, reason: invalidRequest}
-	}
-	if refusal := refusalOf(caller.Verified, stated); refusal != "" {
-		return refused(request, refusal)
-	}
 	body, err := native.EncodeRolePassRequest(native.RolePassRequest{
 		PublicationID: request.PublicationID, Envelope: request.Envelope, DeliveryMode: request.DeliveryMode, Caller: caller.Verified,
 	})
@@ -125,7 +116,7 @@ func (p *Pass) handOver(ctx context.Context, caller Caller, request native.RoleS
 	if err != nil {
 		return unavailable(request, native.RoleUnavailableMaybeStored, unreadableAnswer)
 	}
-	end := listenerEnded(caller.Verified.Kind, request, stated, passed)
+	end := listenerEnded(request, passed)
 	if end.err == nil {
 		if _, err := native.EncodeRoleSendAnswer(end.answer); err != nil {
 			end = unavailable(request, native.RoleUnavailableMaybeStored, unreadableAnswer)
@@ -151,21 +142,22 @@ func unavailable(request native.RoleSendRequest, wireReason, reason string) ende
 	}
 }
 
-func listenerEnded(kind string, request native.RoleSendRequest, stated statedEnvelope, passed native.RolePassAnswer) ended {
-	switch passed.Status {
-	case http.StatusOK, http.StatusAccepted:
+func listenerEnded(request native.RoleSendRequest, passed native.RolePassAnswer) ended {
+	if passed.Status == http.StatusOK || passed.Status == http.StatusAccepted {
 		return listenerTook(request, passed)
-	case http.StatusRequestEntityTooLarge:
+	}
+	var body listenerwire.RoleRefusal
+	if json.Unmarshal(passed.Body, &body) != nil {
+		return unavailable(request, native.RoleUnavailableMaybeStored, unreadableAnswer)
+	}
+	switch {
+	case passed.Status == http.StatusRequestEntityTooLarge:
 		return refused(request, native.RoleSendRefusalTooLarge)
-	case http.StatusTooManyRequests:
+	case passed.Status == http.StatusTooManyRequests:
 		end := unavailable(request, native.RoleUnavailableSenderRateLimited, native.RoleUnavailableSenderRateLimited)
 		end.answer.RetryAfterMS = cmp.Or(passed.RetryAfterMS, end.answer.RetryAfterMS)
 		return end
-	}
-	var body listenerwire.RoleRefusal
-	_ = json.Unmarshal(passed.Body, &body)
-	switch {
-	case passed.Status == http.StatusNotFound && keepTellsNobody(kind, request, stated):
+	case passed.Status == http.StatusNotFound && body.Code == listenerwire.CodeRoleNotKept:
 		return refused(request, native.RoleSendRefusalNoSourceSession)
 	case passed.Status == http.StatusNotFound && body.Reason == native.RoleSendRefusalUnclaimed:
 		return refused(request, native.RoleSendRefusalUnclaimed)
@@ -173,6 +165,9 @@ func listenerEnded(kind string, request native.RoleSendRequest, stated statedEnv
 		end := refused(request, native.RoleSendRefusalHolderLapsed)
 		end.answer.Holder = &native.RoleSendHolder{
 			Session: body.Holder, Process: body.ClientInstanceID, HolderEpoch: body.HolderEpoch, HolderState: string(body.HolderState),
+		}
+		if _, err := native.EncodeRoleSendAnswer(end.answer); err != nil {
+			end.answer.Holder.Process = ""
 		}
 		return end
 	case passed.Status == http.StatusConflict && request.DeliveryMode == native.RoleDeliveryConnectedOnly:
@@ -216,10 +211,4 @@ func listenerTook(request native.RoleSendRequest, passed native.RolePassAnswer) 
 		}
 	}
 	return ended{answer: answer}
-}
-
-func keepTellsNobody(kind string, request native.RoleSendRequest, stated statedEnvelope) bool {
-	return kind != native.RoleCallerDaemon && request.DeliveryMode == native.RoleDeliveryOrdinary && bus.ClassifyKeptCopy(contracts.Envelope{
-		Source: stated.Source, SourceSession: stated.SourceSession, SourceEventID: stated.SourceEventID, DedupeKey: stated.DedupeKey,
-	}) == bus.KeptCopyUnanswered
 }

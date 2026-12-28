@@ -30,6 +30,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/rolenotice",

@@ -17,13 +17,13 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// engineSends are the series that only a send which this service serves itself can move.
+// engineSends are the series of a session that only a send which this service serves itself can move.
 var engineSends = []string{
-	seriesOf("ended", "expired"), seriesOf("ended", "recipient_refused"), seriesOf("unavailable", "stores_unavailable"),
+	seriesOf("session", "ended", "expired"), seriesOf("session", "ended", "recipient_refused"), seriesOf("session", "unavailable", "stores_unavailable"),
 }
 
-func seriesOf(outcome, reason string) string {
-	return fmt.Sprintf("%s{outcome=%q,reason=%q} ", SendsMetric, outcome, reason)
+func seriesOf(kind, outcome, reason string) string {
+	return fmt.Sprintf("%s{caller_kind=%q,outcome=%q,reason=%q} ", SendsMetric, kind, outcome, reason)
 }
 
 func TestASendThatTheServiceServesIsCountedByItsOutcome(t *testing.T) {
@@ -48,23 +48,23 @@ func TestASendThatTheServiceServesIsCountedByItsOutcome(t *testing.T) {
 		t.Helper()
 		require.Equal(t, strings.Replace(zeros, series+"0\n", series+"1\n", 1), send(id))
 	}
-	counts("publish.expires", seriesOf("stored", ""))
+	counts("publish.expires", seriesOf("session", "stored", ""))
 	world.Pass(rolelease.CopyAge)
 	require.NoError(t, engine.Pass(t.Context()))
-	counts("publish.expires", seriesOf("ended", "expired"))
+	counts("publish.expires", seriesOf("session", "ended", "expired"))
 	world.Seen(holder.Session, "p")
 	request := sendOf(t, "publish.refused", named("INFRA"), nil)
 	claim := engine.Claim(t.Context(), holder, native.RoleClaimRequest{Role: request.Role, Project: request.Project, ClientInstanceID: "p", Mode: native.RoleClaimModeSoft})
 	held := native.HeldRole{Role: request.Role, Project: request.Project, HolderEpoch: claim.HolderEpoch}
-	counts("publish.refused", seriesOf("delivered", ""))
+	counts("publish.refused", seriesOf("session", "delivered", ""))
 	page := engine.Page(t.Context(), holder, native.RoleCatchupRequest{HeldRole: held})
 	require.Len(t, page.Copies, 1)
 	engine.Refuse(t.Context(), holder, native.RoleRefuseRequest{
 		RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[0].Copy, Seq: page.Copies[0].Seq},
 		Reason:             native.DeadLetterReason{Kind: "unreadable"},
 	})
-	counts("publish.refused", seriesOf("ended", "recipient_refused"))
+	counts("publish.refused", seriesOf("session", "ended", "recipient_refused"))
 	world.Serve(roleservice.Groups{StoreTime: world.Now()})
 	engine = world.Engine()
-	counts("publish.no-group", seriesOf("unavailable", "stores_unavailable"))
+	counts("publish.no-group", seriesOf("session", "unavailable", "stores_unavailable"))
 }

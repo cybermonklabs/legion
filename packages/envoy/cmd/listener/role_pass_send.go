@@ -57,15 +57,32 @@ func passedRepeat(ctx context.Context, item contracts.Envelope) func(held contra
 	case native.RoleCallerDispatch:
 		return func(held contracts.Envelope) bool {
 			return held.Source == "dispatch" && (item.SourceEventID != "" && held.SourceEventID == item.SourceEventID ||
-				!strings.HasPrefix(held.DedupeKey, bus.PublishDedupePrefix))
+				!strings.HasPrefix(held.DedupeKey, bus.PublishDedupePrefix) || namesMention(item, held.DedupeKey))
 		}
 	case native.RoleCallerDaemon:
 		return func(held contracts.Envelope) bool {
-			return contracts.IsLegionDaemonKey(item.DedupeKey) && held.Source == item.Source && held.SourceSession == "" &&
-				held.PayloadSummary == item.PayloadSummary && held.Payload == item.Payload
+			return contracts.IsLegionDaemonKey(item.DedupeKey) && sameTextOfNoSession(item, held)
+		}
+	case native.RoleCallerSession:
+		return func(held contracts.Envelope) bool {
+			return item.SourceSession == "" && !contracts.IsLegionDaemonKey(item.DedupeKey) && sameTextOfNoSession(item, held)
 		}
 	}
 	return nil
+}
+
+func sameTextOfNoSession(item, held contracts.Envelope) bool {
+	return held.Source == item.Source && held.SourceSession == "" &&
+		held.PayloadSummary == item.PayloadSummary && held.Payload == item.Payload
+}
+
+func namesMention(item contracts.Envelope, key string) bool {
+	for _, mention := range item.MentionDedupeKeys {
+		if strings.TrimPrefix(mention, roleForwardDedupePrefix) == strings.TrimPrefix(key, roleForwardDedupePrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func readPassedSend(pass native.RolePassRequest) (listenerwire.PublishRequest, *vouchedSend, error) {
@@ -73,7 +90,7 @@ func readPassedSend(pass native.RolePassRequest) (listenerwire.PublishRequest, *
 		return listenerwire.PublishRequest{}, nil, fmt.Errorf(format, args...)
 	}
 	var envelope contracts.Envelope
-	if err := json.Unmarshal(pass.Envelope, &envelope); err != nil {
+	if err := json.Unmarshal(native.StatedEnvelope(pass.Envelope), &envelope); err != nil {
 		return refuse("the envelope cannot be read: %w", err)
 	}
 	lane, isRole := strings.CutPrefix(envelope.Topic, contracts.RoleTopicPrefix)
@@ -156,7 +173,7 @@ func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
 func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, role string) bool {
 	ended := make(chan error, 1)
 	if !startHandover(cfg, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
-		ended <- drainKeptRoleReported(ctx, cfg, role)
+		ended <- errors.Join(drainKeptRoleReported(ctx, cfg, role), ctx.Err())
 	}) {
 		return false
 	}

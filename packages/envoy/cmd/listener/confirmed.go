@@ -133,6 +133,9 @@ func (s *roleSend) hold(result roles.Resolution) {
 }
 
 func (s *roleSend) settle(outcome sendOutcome) {
+	if s.record.turned {
+		outcome = sendDeliveryFailed
+	}
 	s.d.delivery.messagesDelivered.Inc([2]string{"delivery_status", outcome.deliveryStatus()})
 	level := slog.LevelWarn
 	switch outcome {
@@ -171,6 +174,7 @@ func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (
 	if err == nil {
 		return held, stored, true
 	}
+	s.record.tried(err)
 	if s.unanswered {
 		err = mayBeOwnUnread{err}
 	}
@@ -239,6 +243,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}, s.record, s.sender, &s.item)
 	switch {
 	case err != nil:
+		s.record.tried(err)
 		s.refused(s.shownHandoffError(err))
 		return
 	case handed != nil:
@@ -274,6 +279,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			s.kept(result, kept)
 			return
 		}
+		s.record.tried(err)
 		if errors.Is(err, bus.ErrTooLarge) {
 			s.record.charge.keepFailed(err)
 			s.refused(err)
@@ -286,7 +292,9 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		}
 	}
 	refuse(s.w, s.role, s.shownHolder(result))
-	publishRefusalException(s.d.client, s.d.delivery.logger, s.d.delivery.edge, s.item, result)
+	if !s.record.turned {
+		publishRefusalException(s.d.client, s.d.delivery.logger, s.d.delivery.edge, s.item, result)
+	}
 	outcome := sendHolderLapsed
 	if result.State == roles.Unclaimed {
 		outcome = sendUnclaimed
@@ -615,6 +623,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			} else if forwardMayHaveStored(err) {
 				send.unacknowledged = send.shownForwardError("edge listener's role forward went unacknowledged; its answer names no holder", err)
 			}
+			send.record.mayBeStored = send.record.mayBeStored || inProcess != nil || send.unacknowledged != nil
 		}
 		if !pauseBeforeRetry(ctx) {
 			break

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"io"
 	"log/slog"
@@ -55,13 +56,16 @@ func TestEverySendSeriesReadsZeroBeforeTheFirstSend(t *testing.T) {
 		"error": {"foreign_reply", "invalid_request", "listener_refused"},
 	} {
 		for _, reason := range reasons {
-			want = append(want, fmt.Sprintf("%s{outcome=%q,reason=%q} 0", SendsMetric, outcome, reason))
+			for _, kind := range []string{"session", "listener", "dispatch", "daemon", "operator"} {
+				want = append(want, fmt.Sprintf("%s{caller_kind=%q,outcome=%q,reason=%q} 0", SendsMetric, kind, outcome, reason))
+			}
 		}
 	}
+	want = append(want, SendsMetric+`{caller_kind="unknown",outcome="error",reason="foreign_reply"} 0`)
 	require.ElementsMatch(t, want, got)
 }
 
-func TestEachSendIsCountedByTheReasonThatTheServiceDecided(t *testing.T) {
+func TestEachSendIsCountedByItsCallersKindAndTheReasonThatTheServiceDecided(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	conn, closed := testnats.Connect(t, url), testnats.Connect(t, url)
@@ -83,13 +87,36 @@ func TestEachSendIsCountedByTheReasonThatTheServiceDecided(t *testing.T) {
 	reader := newSession(t, url, sender, readOnly)
 	connectedOnly := sendOf(t, "publish.counted", scope, nil)
 	connectedOnly.DeliveryMode = native.RoleDeliveryConnectedOnly
+	as := func(kind, identity string) func(*Endpoint, *Pass, *lateRequest) {
+		return func(_ *Endpoint, _ *Pass, message *lateRequest) {
+			own := behind(kind+":"+identity, scope)
+			if kind == native.RoleCallerDispatch {
+				own = behind(kind+":"+identity, everyProject())
+			}
+			contextID := ""
+			if kind == native.RoleCallerListener {
+				var err error
+				contextID, err = native.ListenerContextID(identity, own)
+				require.NoError(t, err)
+			}
+			subject, err := native.RoleSendSubject(kind, identity, contextID)
+			require.NoError(t, err)
+			replies, err := native.RoleServiceReplyPrefix(kind, identity, contextID)
+			require.NoError(t, err)
+			fields := map[string]any{"source_session": nil}
+			if kind == native.RoleCallerDispatch {
+				fields["source"] = "dispatch"
+			}
+			message.subject, message.reply, message.data = subject, replies+".a", send(own, fields)
+		}
+	}
 	zeros := registryText(func(*Sends) {})
 	covered := map[string]bool{}
 	for _, row := range []struct {
-		name, outcome, reason string
-		alone                 bool
-		answer                *native.RolePassAnswer
-		change                func(e *Endpoint, pass *Pass, message *lateRequest)
+		name, kind, outcome, reason string
+		alone                       bool
+		answer                      *native.RolePassAnswer
+		change                      func(e *Endpoint, pass *Pass, message *lateRequest)
 	}{
 		{name: "no listener", outcome: "unavailable", reason: "no_listener", alone: true},
 		{name: "no connection", outcome: "unavailable", reason: "no_connection", change: func(_ *Endpoint, pass *Pass, _ *lateRequest) { pass.conn = closed }},
@@ -114,9 +141,7 @@ func TestEachSendIsCountedByTheReasonThatTheServiceDecided(t *testing.T) {
 		}},
 		{name: "private project", outcome: "refused", reason: "topic_not_in_project", answer: says(403, listenerwire.EdgeRefusal{Reason: "topic_not_in_project"})},
 		{name: "delivery mode", outcome: "refused", reason: "forbidden_mode", answer: says(403, listenerwire.CapabilityRefusal{Reason: "capability"})},
-		{name: "no source session", outcome: "refused", reason: "no_source_session", answer: says(404, listenerwire.RoleRefusal{Reason: "unclaimed"}), change: func(_ *Endpoint, _ *Pass, message *lateRequest) {
-			message.data = send(scope, map[string]any{"source_session": nil})
-		}},
+		{name: "no source session", outcome: "refused", reason: "no_source_session", answer: says(404, listenerwire.RoleRefusal{Code: listenerwire.CodeRoleNotKept, Reason: "unclaimed"})},
 		{name: "too large", outcome: "refused", reason: "too_large", answer: says(413, listenerwire.APIError{Error: "too large"})},
 		{name: "key of another sender", outcome: "refused", reason: "key_taken", answer: says(200, listenerwire.PublishResponse{Envelope: listenerwire.Envelope{EventID: "event-other"}, Duplicate: true})},
 		{name: "unreadable request", outcome: "error", reason: "invalid_request", change: func(_ *Endpoint, _ *Pass, message *lateRequest) { message.data = []byte("{}") }},
@@ -130,13 +155,30 @@ func TestEachSendIsCountedByTheReasonThatTheServiceDecided(t *testing.T) {
 		{name: "authority at fault with every place taken", outcome: "refused", reason: "forbidden_caller", change: func(e *Endpoint, _ *Pass, message *lateRequest) {
 			e.slots, message.data = make(chan struct{}), send(everyProject(), nil)
 		}},
+		{name: "message at fault with every place taken", outcome: "error", reason: "invalid_request", change: func(e *Endpoint, _ *Pass, message *lateRequest) {
+			e.slots, message.data = make(chan struct{}), send(scope, map[string]any{"source": "github"})
+		}},
+		{name: "refusal that cannot be read", outcome: "unavailable", reason: "unreadable_answer", answer: says(404, map[string]any{"error": "no holder", "reason": 7})},
 		{name: "foreign reply", outcome: "error", reason: "foreign_reply", change: func(_ *Endpoint, _ *Pass, message *lateRequest) { message.reply = "elsewhere" }},
 		{name: "refusal in the listener's own words", outcome: "error", reason: "listener_refused", answer: says(404, listenerwire.RoleRefusal{Error: "a text", Reason: "a word of the listener"})},
 		{name: "delivered", outcome: "delivered", answer: says(200, listenerwire.PublishResponse{Envelope: storedMessage(), Holder: "ses_holder"})},
 		{name: "stored", outcome: "stored", answer: says(202, listenerwire.PublishResponse{Envelope: storedMessage(), Kept: true})},
+		{name: "Dispatch with the scope of one project", kind: "dispatch", outcome: "refused", reason: "forbidden_caller", change: func(e *Endpoint, pass *Pass, message *lateRequest) {
+			as("dispatch", "dispatch-a")(e, pass, message)
+			message.data = send(behind("dispatch:dispatch-a", scope), map[string]any{"source": "dispatch", "source_session": nil})
+		}},
+		{name: "Dispatch delivered", kind: "dispatch", outcome: "delivered", answer: says(200, listenerwire.PublishResponse{Envelope: storedMessage(), Holder: "ses_holder"}), change: as("dispatch", "dispatch-a")},
+		{name: "daemon delivered", kind: "daemon", outcome: "delivered", answer: says(200, listenerwire.PublishResponse{Envelope: storedMessage(), Holder: "ses_holder"}), change: as("daemon", "infra")},
+		{name: "listener that states no caller", kind: "listener", outcome: "refused", reason: "forbidden_caller", change: as("listener", "listener-a")},
+		{name: "subject that names no caller", kind: "unknown", outcome: "error", reason: "foreign_reply", change: func(_ *Endpoint, _ *Pass, message *lateRequest) {
+			message.subject = native.RoleServicePrefix + "send.nobody.at-all"
+		}},
 	} {
-		series := seriesOf(row.outcome, row.reason)
-		covered[series] = true
+		kind := cmp.Or(row.kind, "session")
+		series := seriesOf(kind, row.outcome, row.reason)
+		if kind == "session" {
+			covered[series] = true
+		}
 		t.Run(row.name, func(t *testing.T) {
 			if !row.alone {
 				listen()
@@ -145,7 +187,7 @@ func TestEachSendIsCountedByTheReasonThatTheServiceDecided(t *testing.T) {
 			counted := registryText(func(sends *Sends) {
 				logger := slog.New(slog.DiscardHandler)
 				pass := NewPass(conn, logger, sends)
-				endpoint := &Endpoint{conn: conn, sender: pass, logger: logger, sends: sends, slots: make(chan struct{}, 1)}
+				endpoint := &Endpoint{conn: conn, sender: pass, trusted: trustedHere(), logger: logger, sends: sends, slots: make(chan struct{}, 1)}
 				message := &lateRequest{subject: session.subject, reply: session.replies + ".a", data: send(scope, nil)}
 				if row.change != nil {
 					row.change(endpoint, pass, message)
@@ -157,7 +199,7 @@ func TestEachSendIsCountedByTheReasonThatTheServiceDecided(t *testing.T) {
 			require.Equal(t, strings.Replace(zeros, series+"0\n", series+"1\n", 1), counted)
 		})
 	}
-	require.Len(t, covered, strings.Count(zeros, SendsMetric+"{")-len(engineSends), "one row or more for each reason of a hand-over")
+	require.Len(t, covered, strings.Count(zeros, `{caller_kind="session",`)-len(engineSends), "one row or more for each reason of a hand-over")
 }
 
 func registryText(count func(*Sends)) string {

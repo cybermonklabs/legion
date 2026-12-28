@@ -130,7 +130,7 @@ No flag takes a secret, and the command prints none.
 | `--project` | Required. The project of the role, or `_` for a role of no project. |
 | `--role` | Required. The role, as its topic names it after the project. |
 | `--text` | The message. Without it, the text says that this is a test send. |
-| `--id` | The `publication_id` of an earlier send, to make the same send again. Without it, the command makes a new one. |
+| `--id` | The `publication_id` of an earlier send, to make the same send again. Without it, the command makes a new one. An empty one is refused, since a script with an empty variable would send a second message. |
 
 **The message is real.** A holder of the role gets it in its conversation, and a role with no holder keeps it for the next one.
 So name a role whose holder expects it, or one that nobody uses.

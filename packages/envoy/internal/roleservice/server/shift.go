@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,6 +52,8 @@ type shift struct {
 	// next is when the next shift has to open: once half of the time is over that the hub leaves this one.
 	// It is zero where the hub names no end.
 	next time.Time
+	// refused says that NATS did not take a subscription of this shift.
+	refused bool
 }
 
 type shiftStores struct {
@@ -63,10 +66,15 @@ type shiftStores struct {
 	endPasses func()
 }
 
-// Connected says whether a shift takes requests now.
-func (s *Shifts) Connected() bool {
-	on := s.on.Load()
-	return on != nil && !on.calls.IsClosed()
+// NotReady says why no shift takes every request now, and is empty when one does.
+func (s *Shifts) NotReady() string {
+	switch on := s.on.Load(); {
+	case on == nil || on.calls.IsClosed():
+		return "no NATS connection"
+	case on.refused:
+		return "NATS refused a subscription of the service"
+	}
+	return ""
 }
 
 // Run serves until ctx ends. It returns once every shift has answered what it took and is closed.
@@ -126,6 +134,8 @@ func (s *Shifts) open(ctx context.Context, last *shift) (*shift, error) {
 		next.end(shiftRest, s.Options.Logger)
 		return nil, err
 	}
+	refusal := calls.LastError()
+	next.refused = errors.Is(refusal, nats.ErrPermissionViolation) && strings.Contains(refusal.Error(), "Subscription to ")
 	return next, nil
 }
 

@@ -26,6 +26,7 @@ func knowsStored(ask *roleservice.SendRequest) { ask.KnowsStored = true }
 // Each send gets one outcome, and a retry gets the same one, also when the holder went away or came back
 // in between. The states follow each other on one role.
 func TestEverySendHasOneOutcome(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	sender, a := r.agent("ses_sender").by, r.agent("ses_a")
 	stranger := r.agent("ses_stranger", "CORE").by
@@ -81,6 +82,7 @@ func TestEverySendHasOneOutcome(t *testing.T) {
 }
 
 func TestAFullStoreRefusesInTheOpen(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	sender, a := r.agent("ses_sender").by, r.agent("ses_a").holds()
 	js, err := r.admin.JetStream()
@@ -119,6 +121,7 @@ func TestAFullStoreRefusesInTheOpen(t *testing.T) {
 
 // The largest message that a sender gets through is one that its holder can read.
 func TestTheLargestMessageCanBeRead(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	sender, a := r.agent("ses_sender").by, r.agent("ses_a").holds()
 	fits := func(size int) bool {

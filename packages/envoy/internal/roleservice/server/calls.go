@@ -217,7 +217,7 @@ func (e *Endpoint) answerCall(c call, engine *roleservice.Engine, caller native.
 		by, err = e.caller(caller, header)
 	}
 	if err != nil {
-		e.logger.Error("role call refused for its scope", "call", c.verb, "caller_kind", caller.Kind, "caller", caller.Identity, "setting", trustedSetting, "error", err)
+		e.logger.Error("role call refused for its scope", "call", c.verb, "caller_kind", caller.Kind, "caller", caller.Identity, "error", err)
 		if c.stranger != nil && caller.Kind != native.RoleCallerSession {
 			e.reply(c, reply, c.stranger)
 			return

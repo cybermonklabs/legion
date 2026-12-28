@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -186,6 +187,44 @@ func TestAnAgentThatIsMentionedAndHoldsTheRoleSeesTheMessageOnce(t *testing.T) {
 			rig.one(t, subject)
 		})
 	}
+	const mentionedRole = "legion-infra-infra-10-reviewer"
+	mentioned := func(t *testing.T, rig *passRig) (comment, event contracts.Envelope) {
+		t.Helper()
+		rig.claimed(t, passHolder, mentionedRole, "INFRA")
+		comment, event = passPost(mentionedRole), passEvent(passRole)
+		rig.send(t, passOf(t, passDispatch(), comment)).require(t, "the comment for the mentioned role", http.StatusOK)
+		key := rig.one(t, contracts.LegacyAgentSubject(passHolder)).DedupeKey
+		if key != contracts.RoleForwardDedupePrefix+comment.DedupeKey || !strings.HasPrefix(comment.DedupeKey, bus.PublishDedupePrefix) {
+			t.Fatalf("the agent has the comment under %q, want its key %q as a forward to a role", key, comment.DedupeKey)
+		}
+		event.MentionDedupeKeys = map[string]string{passHolder: key}
+		return comment, event
+	}
+	t.Run("an event of a comment that mentions the agent's other role", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		comment, event := mentioned(t, rig)
+		rig.claimed(t, passHolder, passRole, "INFRA")
+		rig.send(t, passOf(t, passDispatch(), event)).require(t, "the event", http.StatusOK).requireOwnRepeat(t, "the event", comment.EventID)
+		rig.one(t, contracts.LegacyAgentSubject(passHolder))
+	})
+	t.Run("an event that is kept until the mentioned agent takes the role", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		comment, event := mentioned(t, rig)
+		rig.send(t, passOf(t, passDispatch(), event)).require(t, "the event", http.StatusAccepted).requireOwnRepeat(t, "the event", event.EventID)
+		rig.claimed(t, passHolder, passRole, "INFRA")
+		testwait.Eventually(t, "the role's kept lane to end", func() bool {
+			cursor, err := rig.harness.client.ReadKeptRoleCursorAt(testwait.Context(t), passRole, (keptLane{role: passRole}).cursorSubject())
+			return err == nil && cursor.Cursor.Kept != 0
+		})
+		if held := rig.one(t, contracts.LegacyAgentSubject(passHolder)); held.EventID != comment.EventID {
+			t.Fatalf("the agent has event %s, want only the comment %s", held.EventID, comment.EventID)
+		}
+		if notices := rig.copies(t, bus.KeptExpiredSubject(passRole)); len(notices) != 0 {
+			t.Fatalf("Dispatch was told %+v, want no notice: the agent has the comment", notices)
+		}
+	})
 }
 
 func TestAnEventForASilentHolderIsKeptAtOnceAndReachesTheNextHolder(t *testing.T) {
@@ -398,6 +437,31 @@ func TestAnEventKeptWhileItsRoleWasClaimedReachesTheHolderBeforeTheNext(t *testi
 	if !slices.Equal(order, []string{first.PayloadSummary, second.PayloadSummary}) {
 		t.Fatalf("the holder was sent %v, want the first event before the second", order)
 	}
+}
+
+func TestAKeptEventWhoseHandOverEndsWithTheListenerIsAnsweredMaybeStored(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	delivery := *rig.deps.delivery
+	delivery.clock = clocktest.New(time.Now())
+	rig.deps.delivery = &delivery
+	release, held := delivery.roleKeepDrains.hold(testwait.Context(t), passRole)
+	if !held {
+		t.Fatal("another drain holds the role's lane")
+	}
+	defer release()
+	answered := rig.start(t, passOf(t, passDispatch(), passEvent(passRole)))
+	drains := &delivery.roleKeepDrains.running
+	testwait.Eventually(t, "the lane's hand-over to start", func() bool {
+		drains.mu.Lock()
+		defer drains.mu.Unlock()
+		return drains.n > 0
+	})
+	delivery.roleKeepDrains.end()
+	if answer := receivePassed(t, "the event", answered).require(t, "the event", http.StatusServiceUnavailable); answer.refusal.Code != listenerwire.CodeMaybeStored {
+		t.Fatalf("the event was answered %s, want the code %s", answer.body, listenerwire.CodeMaybeStored)
+	}
+	rig.one(t, bus.KeptRoleSubject(passRole))
 }
 
 func TestAKeptEventWhoseHandOverOutlastsItsWaitIsAnsweredMaybeStored(t *testing.T) {

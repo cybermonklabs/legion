@@ -46,6 +46,13 @@ type rig struct {
 	registry *metrics.Registry
 }
 
+func trustedHere() TrustedScopes {
+	return TrustedScopes{
+		{native.RoleCallerDaemon, "infra"}:        behind("daemon:infra", named("INFRA")),
+		{native.RoleCallerOperator, "operator-a"}: behind("operator:operator-a", named("INFRA")),
+	}
+}
+
 func newRig(t *testing.T, url string) *rig {
 	t.Helper()
 	return newRigWaiting(t, url, native.RolePassWait)
@@ -64,12 +71,7 @@ func newRigOn(t *testing.T, conn *nats.Conn, wait time.Duration) *rig {
 	pass := NewPass(conn, logger, sends)
 	require.Equal(t, native.RolePassWait, pass.wait)
 	pass.wait = wait
-	trusted := TrustedScopes{
-		{native.RoleCallerDispatch, "dispatch-a"}: behind("dispatch:dispatch-a", everyProject()),
-		{native.RoleCallerDaemon, "infra"}:        behind("daemon:infra", named("INFRA")),
-		{native.RoleCallerOperator, "operator-a"}: behind("operator:operator-a", named("INFRA")),
-	}
-	endpoint, err := Serve(conn, pass, trusted, sends, logger)
+	endpoint, err := Serve(conn, pass, trustedHere(), sends, logger)
 	require.NoError(t, err)
 	require.NoError(t, conn.Flush())
 	r.endpoint = endpoint

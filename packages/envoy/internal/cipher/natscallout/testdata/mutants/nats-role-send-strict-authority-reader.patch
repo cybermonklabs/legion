@@ -3,7 +3,7 @@
 # must fail: TestASessionOfAPersonWhoseNameJSONEscapesGetsItsRoleSend
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -375,8 +375,8 @@
+@@ -369,8 +369,8 @@
  	if len(authority) == 0 {
  		return grant, nil
  	}

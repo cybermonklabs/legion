@@ -78,7 +78,6 @@ func TestASendThatCanNeverBeTakenIsAnError(t *testing.T) {
 	for what, change := range map[string]func(*roleservice.SendRequest, *contracts.Envelope){
 		"no role":                       func(ask *roleservice.SendRequest, _ *contracts.Envelope) { ask.Role = "No Role" },
 		"no id":                         func(ask *roleservice.SendRequest, _ *contracts.Envelope) { ask.ID = "" },
-		"a source kept for a publisher": func(_ *roleservice.SendRequest, item *contracts.Envelope) { item.Source = "github" },
 		"a key of a forwarded message":  func(_ *roleservice.SendRequest, item *contracts.Envelope) { item.DedupeKey = "envoy.role.forward.x" },
 		"a key of a message taken over": func(_ *roleservice.SendRequest, item *contracts.Envelope) { item.DedupeKey = "agent.takeover.x" },
 		"no text":                       func(_ *roleservice.SendRequest, item *contracts.Envelope) { item.PayloadSummary = " \n" },

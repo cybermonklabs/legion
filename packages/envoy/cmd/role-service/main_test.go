@@ -91,7 +91,7 @@ func TestTheBuiltServiceServesASendAndStopsOnSIGTERM(t *testing.T) {
 	require.NoError(t, err, "%v", reply.Header)
 	require.Equal(t, native.RoleSendAnswer{PublicationID: "publish.a", Outcome: native.RoleSendOutcomeStored, EventID: "e"}, answer)
 	_, metrics := get(t, base+"/metrics")
-	require.Contains(t, metrics, server.SendsMetric+`{outcome="stored",reason=""} 1`)
+	require.Contains(t, metrics, server.SendsMetric+`{caller_kind="session",outcome="stored",reason=""} 1`)
 	require.Contains(t, metrics, server.ReadyMetric+" 1\n")
 
 	process.Terminate(t)
@@ -117,6 +117,8 @@ func TestTheCommandRefusesABadSettingAndPrintsItsSettings(t *testing.T) {
 		{name: "argument", args: []string{"serve"}, code: 2, err: "unexpected argument"},
 		{name: "flag", args: []string{"--generation"}, code: 2, err: "generation"},
 		{name: "no servers", environ: []string{"NATS_SERVICE_TOKEN_FILE=/run/token"}, code: 2, err: "NATS_URLS is required"},
+		{name: "dispatch row", environ: []string{"NATS_URLS=nats://127.0.0.1:4222", "NATS_SERVICE_TOKEN_FILE=/run/token",
+			`ENVOY_ROLE_TRUSTED_SCOPES=[{"kind":"dispatch","identity":"a","scope":{"scope":"all","read_only":false,"approve_only":false,"projects":[],"binding_generation":0}}]`}, code: 2, err: "ENVOY_ROLE_TRUSTED_SCOPES: row 1: take the row out"},
 		{name: "remote server", environ: []string{"NATS_URLS=nats://hub.example:4222", "NATS_SERVICE_TOKEN_FILE=/run/token", listen}, code: 2, err: "ENVOY_ALLOW_REMOTE_NATS=1"},
 	} {
 		var out, errors bytes.Buffer

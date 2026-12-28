@@ -25,16 +25,16 @@ export function isOnBehalfOf(value: unknown): value is string {
   );
 }
 
-/** A session with no owner has owner `""`, and one with no binding has generation 0. Every member
- *  is required, so a caller that holds one of them cannot leave it out. An error about a member
- *  names its rule and never its text, since `on_behalf_of` is personal data and errors are logged. */
+/** A session with no owner has owner `""`, and one with no binding has generation 0. `on_behalf_of` is
+ *  who stands behind the session: one opaque text, which a reader only compares. Every member is
+ *  required, so a caller that holds one of them cannot leave it out. An error about a member names its
+ *  rule and never its text, since `on_behalf_of` is personal data and errors are logged. */
 export interface EnvoyContextAuthority {
   readonly scope: string;
   readonly read_only: boolean;
   readonly projects: readonly string[];
   readonly owner: string;
   readonly binding_generation: number;
-  /** Who stands behind the session: one opaque text, which a reader only compares. */
   readonly on_behalf_of: string;
 }
 

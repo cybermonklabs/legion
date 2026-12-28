@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -21,7 +22,8 @@ const (
 )
 
 // Endpoint takes role sends from a NATS connection as the micro service native.RoleServiceName. It
-// serves at most 32 at once and answers each further one unavailable.
+// serves at most 32 at once and answers each further one unavailable. A Sender gets only the sends
+// that it finds no fault in.
 type Endpoint struct {
 	conn    *nats.Conn
 	sender  Sender
@@ -79,7 +81,7 @@ func (e *Endpoint) take(message micro.Request) {
 	reply, data := message.Reply(), message.Data()
 	verb, caller, ok := native.ParseRoleServiceSubject(message.Subject())
 	if !ok || verb != native.RoleSendVerb || !native.ValidRoleServiceReply(reply, caller) {
-		e.sends.count(outcomeError, foreignReply)
+		e.sends.count(cmp.Or(caller.Kind, unknownCaller), outcomeError, foreignReply)
 		e.logger.Warn("role send not answered: its subject and its reply subject are not one caller's own",
 			"subject", message.Subject(), "reply", reply, "outcome", outcomeError, "reason", foreignReply)
 		return
@@ -100,9 +102,7 @@ func (e *Endpoint) turnAway(subject native.RoleServiceCaller, data []byte) *nats
 	if refusal != nil {
 		return refusal
 	}
-	end := unavailable(request, "", tooManySends)
-	e.record(caller, request, end.outcome(), end.reason, slog.String("error", "every place for a running send is taken"))
-	return e.answer(end.answer)
+	return e.end(caller, request, unavailable(request, "", tooManySends), slog.String("error", "every place for a running send is taken"))
 }
 
 func (e *Endpoint) serve(subject native.RoleServiceCaller, data []byte) *nats.Msg {
@@ -119,42 +119,40 @@ func (e *Endpoint) serve(subject native.RoleServiceCaller, data []byte) *nats.Ms
 
 func (e *Endpoint) admit(subject native.RoleServiceCaller, data []byte) (caller Caller, request native.RoleSendRequest, refusal *nats.Msg) {
 	caller.Subject = subject
-	request, err := native.DecodeRoleSendRequest(data)
-	var unreadable *native.RoleAuthorityError
-	if err != nil && !errors.As(err, &unreadable) {
-		return caller, request, e.refuse(caller, request, &RequestError{Status: http.StatusBadRequest, Message: err.Error()})
+	request, unproven := native.DecodeRoleSendRequest(data)
+	var authority *native.RoleAuthorityError
+	if unproven != nil && !errors.As(unproven, &authority) {
+		return caller, request, e.refuse(caller, request, &RequestError{Status: http.StatusBadRequest, Message: unproven.Error()})
 	}
-	if err == nil {
-		caller.Verified, err = native.ValidateRoleAuthority(subject, request.Authority, e.trusted.scopeOf(subject))
+	if unproven == nil {
+		caller.Verified, unproven = native.ValidateRoleAuthority(subject, request.Authority, e.trusted.scopeOf(subject))
 	}
-	if err == nil {
-		return caller, request, nil
-	}
-	if _, fault := checkMessage(kindThatMayHaveSent(subject), request); fault != nil {
+	stated, fault := checkMessageOf(caller, request)
+	if fault != nil {
 		return caller, request, e.refuse(caller, request, fault)
 	}
-	end := refused(request, native.RoleSendRefusalForbiddenCaller)
-	e.record(caller, request, end.outcome(), end.reason, slog.String("error", err.Error()))
-	return caller, request, e.answer(end.answer)
-}
-
-func kindThatMayHaveSent(subject native.RoleServiceCaller) string {
-	if subject.Kind == native.RoleCallerListener {
-		return native.RoleCallerDispatch
+	if unproven != nil {
+		return caller, request, e.end(caller, request, refused(request, native.RoleSendRefusalForbiddenCaller), slog.String("error", unproven.Error()))
 	}
-	return subject.Kind
+	if reason := refusalOf(caller.Verified, stated); reason != "" {
+		return caller, request, e.end(caller, request, refused(request, reason))
+	}
+	return caller, request, nil
 }
 
 func (e *Endpoint) refuse(caller Caller, request native.RoleSendRequest, err *RequestError) *nats.Msg {
-	e.record(caller, request, outcomeError, invalidRequest, slog.Int("status", err.Status), slog.String("error", err.Message))
-	return errorAnswer(err)
+	return e.end(caller, request, ended{err: err, reason: invalidRequest}, slog.Int("status", err.Status), slog.String("error", err.Message))
 }
 
-func (e *Endpoint) record(caller Caller, request native.RoleSendRequest, outcome, reason string, more ...slog.Attr) {
-	e.sends.count(outcome, reason)
+func (e *Endpoint) end(caller Caller, request native.RoleSendRequest, end ended, more ...slog.Attr) *nats.Msg {
+	e.sends.count(caller.kind(), end.outcome(), end.reason)
 	attrs := append(callerAttrs(caller),
-		slog.String("publication_id", request.PublicationID), slog.String("outcome", outcome), slog.String("reason", reason))
+		slog.String("publication_id", request.PublicationID), slog.String("outcome", end.outcome()), slog.String("reason", end.reason))
 	e.logger.LogAttrs(context.Background(), slog.LevelWarn, "role send refused", append(attrs, more...)...)
+	if end.err != nil {
+		return errorAnswer(end.err)
+	}
+	return e.answer(end.answer)
 }
 
 func (e *Endpoint) answer(answer native.RoleSendAnswer) *nats.Msg {

@@ -1,3 +1,4 @@
+import { utf8Bytes } from "./dispatch-text-rules";
 import { decodeEnvelope } from "./envelope";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { MARK_PROJECTS_MAX } from "./envoy-native-marks";
@@ -11,7 +12,7 @@ import {
   isSubjectToken,
   roleMailboxSubject,
 } from "./envoy-native-subjects";
-import { textBytes } from "./envoy-native-text";
+import { type NativeJsonSource, textBytes } from "./envoy-native-text";
 import {
   encodeTokenAnswer,
   readProjectKeys,
@@ -31,6 +32,9 @@ export const ROLE_SERVICE_ANSWER_MAX_BYTES = 16384;
 export const ROLE_SERVICE_TEXT_MAX_BYTES = 4096;
 export const ROLE_AUTHORITY_MAX_BYTES = 16384;
 export const ROLE_UNAVAILABLE_RETRY_MS = 1000;
+/** How long the role service waits for a listener's answer to a send: the listener's longest answer, 8
+ *  seconds, and one for the two hops. A caller of the role service waits longer than this. */
+export const ROLE_PASS_WAIT_MS = 9000;
 export const ROLE_CALLER_KINDS = ["session", "listener", "dispatch", "daemon", "operator"] as const;
 export type RoleCallerKind = (typeof ROLE_CALLER_KINDS)[number];
 export const ROLE_SCOPE_KINDS = ["named", "person", "public", "none", "results", "all"] as const;
@@ -101,26 +105,27 @@ export interface RoleServiceCaller {
   readonly context_id: string;
 }
 
+/**
+ * A role send.
+ *
+ * `publication_id` is the id that the stream drops a repeat by. It is the envelope's `dedupe_key`,
+ * where one that begins with `publish.` is the listener's publish route's `idempotency_key` without
+ * that prefix and any other is the route's `dedupe_key`; or, from a caller of kind `dispatch` alone,
+ * the message id of a second or later kept attempt of that key. The role service holds this rule,
+ * since a decoder does not know the caller.
+ *
+ * `projects` is every project that the message names, sorted by their bytes, each once, at most
+ * `MARK_PROJECTS_MAX`. It is no right: the caller's rights are in `authority` alone.
+ *
+ * `envelope` is the message, its bytes carried unchanged. The stored message keeps its `event_id` for
+ * a caller of kind `dispatch` alone; for every other caller the listener makes one, and the answer
+ * names it.
+ */
 export interface RoleSendRequest {
-  /**
-   * The id that the stream drops a repeat by. It is the envelope's `dedupe_key`, where one that
-   * begins with `publish.` is the listener's publish route's `idempotency_key` without that prefix
-   * and any other is the route's `dedupe_key`; or, from a caller of kind `dispatch` alone, the message
-   * id of a second or later kept attempt of that key. The role service holds this rule, since a
-   * decoder does not know the caller.
-   */
   readonly publication_id: string;
   readonly role: string;
   readonly project: string;
-  /**
-   * Every project that the message names, sorted by their bytes, each once, at most
-   * `MARK_PROJECTS_MAX`. It is no right: the caller's rights are in `authority` alone.
-   */
   readonly projects: readonly string[];
-  /**
-   * The message, its bytes carried unchanged. The stored message keeps its `event_id` for a caller of
-   * kind `dispatch` alone; for every other caller the listener makes one, and the answer names it.
-   */
   readonly envelope: string;
   readonly delivery_mode: RoleDeliveryMode;
   readonly authority: RoleRequestAuthority;
@@ -203,7 +208,6 @@ function authorityValue(r: RecordReader): RoleRequestAuthority {
   };
 }
 
-/** Encodes what `decode` read, whose members stand in the wire's order whatever `value`'s. */
 function checkedEncode(value: object, decode: (body: string) => object): string {
   const read = decode(encodeRecord(value as Record<string, unknown>));
   return encodeRecord(read as Record<string, unknown>);
@@ -397,16 +401,6 @@ export function validRoleServiceReply(reply: string, caller: RoleServiceCaller):
   );
 }
 
-/**
- * The status that the role service answers a send's envelope source with before it passes anything
- * on: 403 for `dispatch` from another kind of caller, 400 for another publisher's source, and 0 for
- * a source that it takes.
- */
-export function rolePublisherSourceStatus(kind: string, source: string): number {
-  if (source === "dispatch") return kind === "dispatch" ? 0 : 403;
-  return source === "github" || source === "legion-daemon" ? 400 : 0;
-}
-
 function envelopeValue(r: RecordReader): string {
   const envelope = r.string("envelope");
   try {
@@ -417,8 +411,31 @@ function envelopeValue(r: RecordReader): string {
   return envelope;
 }
 
+function statedAuthority(
+  r: RecordReader,
+  sources: WeakMap<object, NativeJsonSource>
+): RoleRequestAuthority {
+  const text = sources.get(r.value("authority") as object)?.text ?? "";
+  if (utf8Bytes(text) > ROLE_AUTHORITY_MAX_BYTES) {
+    r.fail(`authority is longer than ${ROLE_AUTHORITY_MAX_BYTES} bytes`);
+  }
+  const authority = authorityValue(r.object("authority"));
+  if (encodeRecord({ ...authority }) !== text) {
+    r.fail("authority is not the one text of what it holds");
+  }
+  return authority;
+}
+
+/** Reads a role send. It refuses an `authority` whose text is not the one that
+ *  `encodeRoleRequestAuthority` writes for what it holds. */
 export function decodeRoleSendRequest(body: string | Uint8Array): RoleSendRequest {
-  const r = RecordReader.parse("role send request", body, ROLE_SERVICE_REQUEST_MAX_BYTES).keys([
+  const sources = new WeakMap<object, NativeJsonSource>();
+  const r = RecordReader.parse(
+    "role send request",
+    body,
+    ROLE_SERVICE_REQUEST_MAX_BYTES,
+    sources
+  ).keys([
     "publication_id",
     "role",
     "project",
@@ -437,12 +454,13 @@ export function decodeRoleSendRequest(body: string | Uint8Array): RoleSendReques
     projects: readProjectKeys(r, MARK_PROJECTS_MAX),
     envelope: envelopeValue(r),
     delivery_mode: r.oneOf("delivery_mode", ROLE_DELIVERY_MODES),
-    authority: authorityValue(r.object("authority")),
+    authority: statedAuthority(r, sources),
   };
 }
 
 export function encodeRoleSendRequest(request: RoleSendRequest): string {
-  return checkedEncode(request, decodeRoleSendRequest);
+  const authority = decodeRoleRequestAuthority(encodeRoleRequestAuthority(request.authority));
+  return checkedEncode({ ...request, authority }, decodeRoleSendRequest);
 }
 
 function holderValue(r: RecordReader): RoleSendHolder {

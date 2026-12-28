@@ -63,6 +63,7 @@ func holdsWord(copies []native.RoleMailCopy, word string) []bool {
 }
 
 func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.privateProjects("PRIV")
 	a, insider := r.agent("ses_a").holds(), r.agent("ses_insider", "ACME", "PRIV")
@@ -159,6 +160,7 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 // While nobody can say whether a project is public, a message that needs the answer waits, and the later
 // ones wait behind it.
 func TestAMessageWaitsUntilSomebodyKnowsItsProject(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	a := r.agent("ses_a").holds()
 	r.dispatches("event-1", issueEvent(t, "ACME", "first"))

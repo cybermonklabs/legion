@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -31,12 +31,16 @@ type message struct {
 }
 
 func (e *Engine) message(by rolelease.Caller, role rolelease.Role, ask SendRequest) (message, error) {
-	from := rolelease.Sender{Kind: by.Kind, Principal: by.Principal, Session: ask.SourceSession}
+	var stated contracts.Envelope
+	if err := json.Unmarshal(native.StatedEnvelope(ask.Envelope), &stated); err != nil {
+		return message{}, fmt.Errorf("%w: its envelope cannot be read: %w", ErrInvalidSend, err)
+	}
+	from := rolelease.Sender{Kind: by.Kind, Principal: by.Principal, Session: stated.SourceSession}
 	if by.Kind == rolelease.CallerSession {
 		from.Session = by.Session
 	}
 	m := message{id: rolelease.CopyID(from, ask.ID, role)}
-	item, body, err := e.text(by, m.id, ask.Envelope)
+	item, body, err := e.text(by, m.id, stated, ask.Envelope)
 	if err != nil {
 		return message{}, fmt.Errorf("%w: its envelope: %w", ErrInvalidSend, err)
 	}
@@ -61,22 +65,12 @@ func (e *Engine) message(by rolelease.Caller, role rolelease.Role, ask SendReque
 }
 
 // text is the envelope that the mailbox keeps, and its bytes. Dispatch's stays as it is.
-func (e *Engine) text(by rolelease.Caller, copyID string, stated []byte) (contracts.Envelope, []byte, error) {
-	var item contracts.Envelope
-	if !utf8.Valid(stated) {
-		return item, nil, errors.New("it is no UTF-8")
-	}
-	if err := json.Unmarshal(stated, &item); err != nil {
-		return item, nil, err
-	}
+func (e *Engine) text(by rolelease.Caller, copyID string, item contracts.Envelope, sent []byte) (contracts.Envelope, []byte, error) {
 	if by.Kind == rolelease.CallerDispatch {
-		return item, stated, item.Validate()
+		return item, sent, item.Validate()
 	}
 	eventID := id.Keyed(copyID)
 	if by.Kind == rolelease.CallerSession {
-		if _, publisher := contracts.PublisherOf(item.Source); publisher {
-			return item, nil, fmt.Errorf("a session cannot be the source %s", item.Source)
-		}
 		if strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) || strings.HasPrefix(item.DedupeKey, takenOverKey) {
 			return item, nil, fmt.Errorf("the dedupe key %q is a listener's", item.DedupeKey)
 		}

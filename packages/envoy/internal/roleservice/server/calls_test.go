@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
 )
 
@@ -37,9 +38,13 @@ func noStores(conn *nats.Conn) *Shifts {
 	}
 }
 
-// leaves is a hub that ends each connection after this time.
+// leaves is a hub that ends each connection after this time. It asks the hub as the program does, since that
+// is the first request of a connection.
 func leaves(left time.Duration) func(context.Context, *nats.Conn) (time.Duration, error) {
-	return func(context.Context, *nats.Conn) (time.Duration, error) { return left, nil }
+	return func(ctx context.Context, conn *nats.Conn) (time.Duration, error) {
+		_, err := conn.RequestWithContext(ctx, natsgrant.LoginSubject, nil)
+		return left, err
+	}
 }
 
 // service is the whole program with stores on a real server, which gives no connection an end.
@@ -167,19 +172,21 @@ func TestTheProgramServesARole(t *testing.T) {
 	require.NoError(t, err)
 	request, err = native.EncodeRoleHoldersRequest(native.RoleHoldersRequest{})
 	require.NoError(t, err)
-	all := everyProject()
-	unlisted, err := native.DecodeRoleHoldersAnswer(s.ask(t, subject, replies, &all, request))
+	all := behind("dispatch:dispatch-a", everyProject())
+	holders, err := native.DecodeRoleHoldersAnswer(s.ask(t, subject, replies, &all, request))
 	require.NoError(t, err)
-	require.Equal(t, native.RoleHoldersResultUnavailable, unlisted.Result, "Dispatch has no row in ENVOY_ROLE_TRUSTED_SCOPES")
+	require.Len(t, holders.Holders, 1, "%+v", holders)
+	require.Equal(t, holder, holders.Holders[0].Session)
 }
 
 // TestWhatACallerHears holds each fault of a call to its answer.
 func TestWhatACallerHears(t *testing.T) {
 	t.Parallel()
 	infra := native.RoleServiceCaller{Kind: native.RoleCallerDaemon, Identity: "infra"}
-	s := startService(t, TrustedScopes{{infra.Kind, infra.Identity}: named("INFRA"), {native.RoleCallerDispatch, "dispatch-a"}: everyProject()}, leaves(time.Hour))
+	own := func(project string) native.CanonicalScope { return behind("daemon:infra", named(project)) }
+	s := startService(t, TrustedScopes{{infra.Kind, infra.Identity}: own("INFRA")}, leaves(time.Hour))
 	s.holds(t, "ses_holder")
-	acme, core, all := named("ACME"), named("CORE"), everyProject()
+	acme, core := named("ACME"), named("CORE")
 
 	for what, stated := range map[string]*native.CanonicalScope{"no scope": nil, "the scope of another context": &core} {
 		got := s.claim(t, "ses_other", acme, stated)
@@ -201,11 +208,11 @@ func TestWhatACallerHears(t *testing.T) {
 		require.NoError(t, err)
 		return answer.Result
 	}
-	require.Equal(t, native.LeaseResultLease, read(native.RoleCallerDispatch, "dispatch-a", "ACME", all))
-	require.Equal(t, native.LeaseResultNotAllowed, read(native.RoleCallerDispatch, "dispatch-b", "ACME", all), "no row in the setting")
-	require.Equal(t, native.LeaseResultNotAllowed, read(infra.Kind, infra.Identity, "INFRA", named("ACME")), "another scope than its row")
-	require.Equal(t, native.LeaseResultNotAllowed, read(infra.Kind, infra.Identity, "ACME", named("INFRA")), "another project than its own")
-	require.Contains(t, s.logs.String(), trustedSetting)
+	require.Equal(t, native.LeaseResultLease, read(native.RoleCallerDispatch, "dispatch-a", "ACME", behind("dispatch:dispatch-a", everyProject())))
+	require.Equal(t, native.LeaseResultNotAllowed, read(native.RoleCallerDispatch, "dispatch-a", "ACME", behind("dispatch:dispatch-a", named("ACME"))), "less than a Dispatch's one scope")
+	require.Equal(t, native.LeaseResultNotAllowed, read(infra.Kind, infra.Identity, "INFRA", own("ACME")), "another scope than its row")
+	require.Contains(t, s.logs.String(), "role call refused for its scope")
+	require.Equal(t, native.LeaseResultNotAllowed, read(infra.Kind, infra.Identity, "ACME", own("INFRA")), "another project than its own")
 
 	subject, err := native.RoleChainSubject(native.RoleChainCallerListener, "listener-a")
 	require.NoError(t, err)
