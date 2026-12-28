@@ -692,6 +692,9 @@ var leftOutAnswerMembers = map[string]string{
 	"/took_ms":                    "how long the server took to answer the search, by its own clock",
 	"/read_ms":                    "how long the near-copy check's read took, by the server's own clock",
 	"/items/*/read_ms":            "how long the near-copy check's read took, by the server's own clock",
+	"/items/*/total_us":           "how long the listed search took, by the server's own clock",
+	"/items/*/less_embed_us":      "how long the listed search took but for its embedding, by the server's own clock",
+	"/items/*/steps/*/us":         "how long the listed search's step took, by the server's own clock",
 	"/asks/*/age_seconds":         "the ask's age in whole seconds at the server's clock when it answered; created_at is compared",
 }
 

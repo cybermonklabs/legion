@@ -37,6 +37,9 @@ func TestAFieldTheServersClockFillsIsLeftOutAndTheFieldsBesideItAreCompared(t *t
 		{"a listed definition's model call", `{"items":[{"calls":[{"elapsed_ms":1,"queued_ms":0,"model":"m"}]}]}`,
 			`{"items":[{"calls":[{"elapsed_ms":2,"queued_ms":1,"model":"n"}]}]}`, "body /items/0/calls/0/model"},
 		{"a listed near-copy check's read", `{"items":[{"read_ms":1,"state":"done"}]}`, `{"items":[{"read_ms":0,"state":"failed"}]}`, "body /items/0/state"},
+		{"a listed search record's time", `{"items":[{"total_us":193614,"less_embed_us":193614,"status":"ok"}]}`,
+			`{"items":[{"total_us":188560,"less_embed_us":188560,"status":"failed"}]}`, "body /items/0/status"},
+		{"a listed search record's steps", `{"items":[{"steps":[{"name":"keys","us":7}]}]}`, `{"items":[{"steps":[{"name":"terms","us":6}]}]}`, "body /items/0/steps/0/name"},
 		{"a near-copy check's read", `{"read_ms":1,"state":"done"}`, `{"read_ms":0,"state":"failed"}`, "body /state"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

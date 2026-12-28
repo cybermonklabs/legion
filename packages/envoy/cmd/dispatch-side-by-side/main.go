@@ -17,7 +17,7 @@
 //
 // Usage:
 //
-//	go run ./cmd/dispatch-side-by-side --base <checkout> --head <checkout> --out <dir>
+//	go build -o <file> ./cmd/dispatch-side-by-side && <file> --base <checkout> --head <checkout> --out <dir>
 //		[--database-url <url>] [--subject <file>] [--route '<METHOD> <pattern>']...
 //
 // The run sends every route a drive holds. --subject names a JSON file of the subject a pull request
@@ -31,7 +31,7 @@
 // run found no difference, 1 where it found one, and 2 where it could not run, or where two sides
 // that agree show nothing: the base answered another status than the recorder, a side holds no row a
 // request names, neither side has an item in a list the recorder filled, or a drive failed on the
-// recorder and its route was answered 2xx to no other.
+// recorder and its route was answered 2xx to no other. go run answers 1 for both 1 and 2.
 //
 // Where a read of the subject has a rule for who may see a row that looks at something other than
 // the project, such as a session, a party or an author, the subject writes two steps in the form of

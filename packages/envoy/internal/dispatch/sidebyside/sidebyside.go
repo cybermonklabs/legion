@@ -12,6 +12,7 @@
 package sidebyside
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -351,8 +352,10 @@ create table if not exists side_by_side.changes (
 	op text not null,
 	old jsonb,
 	new jsonb,
-	depth int not null
+	depth int not null,
+	xact xid8 not null default pg_current_xact_id()
 );
+create index if not exists changes_xact on side_by_side.changes (xact);
 create or replace function side_by_side.log() returns trigger language plpgsql as $$
 begin
 	if tg_level = 'STATEMENT' then
@@ -411,12 +414,13 @@ func InstallChangeLog(ctx context.Context, q Querier) ([]string, error) {
 
 // ChangeCursor reads each row of the change log once. Rows are numbered (seq) as they are written,
 // not as their transactions commit, so a row can become visible after a later-numbered one: the
-// cursor reads every row past its floor that it has not read yet, and raises the floor only to the
-// last number of a read whose database server ran no transaction that could still commit a row.
+// cursor holds the snapshot of its last read, and reads each row that snapshot did not show.
 type ChangeCursor struct {
-	floor int64
-	read  map[int64]bool
+	seen string
 }
+
+// showsNothing is a snapshot that shows no transaction's rows.
+const showsNothing = "1:1:"
 
 // Change is a row of the change log.
 type Change struct {
@@ -430,55 +434,32 @@ type Change struct {
 
 // Next answers the rows of the change log the cursor has not read, in the order they were logged.
 func (c *ChangeCursor) Next(ctx context.Context, q Querier) ([]Change, error) {
-	if c.read == nil {
-		c.read = map[int64]bool{}
-	}
-	var top int64
-	var quiet bool
-	state, err := q.Query(ctx, `
-		select coalesce(max(seq), 0), not exists (select from pg_snapshot_xip(pg_current_snapshot()))
-		from side_by_side.changes`)
-	if err != nil {
-		return nil, fmt.Errorf("read the change log's end: %w", err)
-	}
-	for state.Next() {
-		if err := state.Scan(&top, &quiet); err != nil {
-			state.Close()
-			return nil, fmt.Errorf("read the change log's end: %w", err)
-		}
-	}
-	if err := state.Err(); err != nil {
-		return nil, fmt.Errorf("read the change log's end: %w", err)
-	}
-	rows, err := q.Query(ctx, `select seq, tbl, op, old, new, depth from side_by_side.changes where seq > $1 order by seq`, c.floor)
+	rows, err := q.Query(ctx, `
+		select shown.snapshot::text, logged.tbl, logged.op, logged.old, logged.new, logged.depth
+		from (select pg_current_snapshot() as snapshot) shown
+		left join side_by_side.changes logged
+			on logged.xact >= pg_snapshot_xmin($1::text::pg_snapshot) and not pg_visible_in_snapshot(logged.xact, $1::text::pg_snapshot)
+		order by logged.seq`, cmp.Or(c.seen, showsNothing))
 	if err != nil {
 		return nil, fmt.Errorf("read the change log: %w", err)
 	}
 	defer rows.Close()
 	var changes []Change
+	var snapshot string
 	for rows.Next() {
-		var seq int64
-		var change Change
+		var table, op *string
+		var depth *int
 		var old, new []byte
-		if err := rows.Scan(&seq, &change.Table, &change.Op, &old, &new, &change.Depth); err != nil {
+		if err := rows.Scan(&snapshot, &table, &op, &old, &new, &depth); err != nil {
 			return nil, fmt.Errorf("read the change log: %w", err)
 		}
-		change.Old, change.New = old, new
-		if !c.read[seq] {
-			c.read[seq] = true
-			changes = append(changes, change)
+		if table != nil {
+			changes = append(changes, Change{Table: *table, Op: *op, Old: old, New: new, Depth: *depth})
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the change log: %w", err)
 	}
-	if quiet && top > c.floor {
-		c.floor = top
-		for seq := range c.read {
-			if seq <= top {
-				delete(c.read, seq)
-			}
-		}
-	}
+	c.seen = snapshot
 	return changes, nil
 }

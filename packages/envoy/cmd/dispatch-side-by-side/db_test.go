@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -13,60 +14,80 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg"
 )
 
+// A row is numbered as it is logged and shows as its transaction commits, so a row can show after a
+// later-numbered one. That holds too where the late transaction is the newest that runs, which a
+// snapshot does not list among those in progress.
 func TestARowWhoseTransactionCommitsAfterALaterRowIsStillRead(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	pool, err := pgxpool.New(ctx, testpg.URL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	testcleanup.Add(t, pool.Close)
-	if _, err := pool.Exec(ctx, `create table notes (id int primary key)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sidebyside.InstallChangeLog(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	late, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testcleanup.Add(t, func() { _ = late.Rollback(ctx) })
-	if _, err := late.Exec(ctx, `insert into notes values (1)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `insert into notes values (2)`); err != nil {
-		t.Fatal(err)
-	}
-	var cursor sidebyside.ChangeCursor
-	first, err := readChanges(ctx, pool, &cursor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(first) != 1 || fmt.Sprint(first[0].New["id"]) != "2" {
-		t.Fatalf("the first read answered %+v, want only the committed row 2", first)
-	}
-	if err := late.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	second, err := readChanges(ctx, pool, &cursor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(second) != 1 || fmt.Sprint(second[0].New["id"]) != "1" {
-		t.Fatalf("the read after the late commit answered %+v, want row 1, which the late transaction logged first", second)
-	}
-	third, err := readChanges(ctx, pool, &cursor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(third) != 0 {
-		t.Fatalf("a third read answered %+v, want nothing read twice", third)
+	for _, tc := range []struct {
+		name   string
+		newest bool
+	}{{"an older transaction's", false}, {"the newest transaction's", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool, err := pgxpool.New(ctx, testpg.URL(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, pool.Close)
+			if _, err := pool.Exec(ctx, `create table notes (id int primary key)`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sidebyside.InstallChangeLog(ctx, pool); err != nil {
+				t.Fatal(err)
+			}
+			begin := func() pgx.Tx {
+				tx, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				testcleanup.Add(t, func() { _ = tx.Rollback(ctx) })
+				if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
+					t.Fatal(err)
+				}
+				return tx
+			}
+			var late, soon pgx.Tx
+			if tc.newest {
+				soon, late = begin(), begin()
+			} else {
+				late, soon = begin(), begin()
+			}
+			for id, tx := range []pgx.Tx{late, soon} {
+				if _, err := tx.Exec(ctx, `insert into notes values ($1)`, id+1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var cursor sidebyside.ChangeCursor
+			reads := func(what string, want ...string) {
+				t.Helper()
+				read, err := readChanges(ctx, pool, &cursor)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var ids []string
+				for _, written := range read {
+					ids = append(ids, fmt.Sprint(written.New["id"]))
+				}
+				if !slices.Equal(ids, want) {
+					t.Fatalf("%s answered the rows %q, want %q", what, ids, want)
+				}
+			}
+			reads("a read before either commit")
+			if err := soon.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			reads("a read after the row logged second is committed", "2")
+			if err := late.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			reads("a read after the row logged first is committed", "1")
+			reads("one more read")
+		})
 	}
 }
 
-// The recorder's servers keep their sessions on the seed while the run copies it: the copy ends none
-// of them, and each clone holds the seed's rows.
 func TestTheSeedIsCopiedWithoutEndingTheRecordersSessions(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
