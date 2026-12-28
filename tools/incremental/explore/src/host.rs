@@ -241,9 +241,9 @@ fn main() {
             bad.push(format!("the engine ended with {code}"));
         }
         // The wait before `ran` (contract draft 25): nothing edits the project while the engine works, so no newest record
-        // may say that an output has the time of its unit's line.
-        let (looked, unwaited) = world.unwaited(&world.store, &mut bad);
-        *counts.entry(format!("units with a record: {}", if looked == 0 { "none" } else { "some" })).or_default() += 1;
+        // may say that an output has the time of its unit's line, or changed after it.
+        let (saw, unwaited) = world.unwaited(&world.store, &mut bad);
+        *counts.entry(format!("units with a record: {saw}")).or_default() += 1;
         for (unit, why) in unwaited {
             bad.push(format!("the newest record of {unit:?} says: {why}"));
         }
@@ -281,6 +281,11 @@ fn main() {
             bad.iter().take(8).for_each(|b| println!("  {}", b.chars().take(400).collect::<String>()));
             std::process::exit(1);
         }
+    }
+    // A check that looked and found no record after any step of the seed saw nothing, so it cannot have passed.
+    if counts.contains_key("units with a record: none") && !counts.contains_key("units with a record: some") {
+        println!("seed {seed}: after no step did a unit have a record, so the clock check saw nothing; {counts:?}");
+        std::process::exit(1);
     }
     println!("seed {seed}: {steps} steps clean; {counts:?}");
     let _ = fs::remove_dir_all(&base);
