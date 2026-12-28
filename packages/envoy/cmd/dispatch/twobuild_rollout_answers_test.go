@@ -26,8 +26,8 @@ import (
 // the table is one whose rights are taken from dispatch_app too: dispatch_open has no other rights.
 var rolloutThisRelease = rolloutStep{
 	own: 3, ownOpen: rolloutOpenRole, older: []int{1, rolloutStepBefore},
-	replaces: 20261225163015, waits: 20261225163016, closes: 20261225204640,
-	table: "backlink_marks", write: `insert into backlink_marks (target_kind, target_id) values ('ask', '00000000-0000-4000-8000-0000000000d1')`,
+	replaces: 20261225163016, waits: 20261225163017, closes: 20261225204610,
+	table: "backlink_pending", write: `insert into backlink_pending (kind, key) values ('everything', '')`,
 }
 
 const (

@@ -485,13 +485,13 @@ Its request-readable counterpart, `dispatch_issue_inherited_values`, accepts onl
 The request pool holds each statement that calls it to `OwnerReadsIssueInheritance`, and a read at a cut gives it the cut through `asof.CutArgument`.
 
 **`permission denied for table`: a request named a table that only the server's own work uses.**
-Where a table's policy admits `dispatch_app` to no row, that role also holds no `SELECT`, `INSERT`, `UPDATE` or `DELETE` on it.
+Where a table's policy admits `dispatch_app` to no row, that role also holds no `SELECT`, `INSERT`, `UPDATE` or `DELETE` on it, and no right on the sequence of its `id`.
 So a request's statement that names the table fails with SQLSTATE `42501`, where the policy alone would find no row and report nothing.
 Run the server's own work on the system pool.
 Where a request needs such a row, read or write it under an `OwnerRule` that the route declares, or through an owner-run function that answers only what the caller may know.
 A trigger that a request's write fires needs its owner's rights to use such a table.
 Never grant the right back: a request must not read the server's own work, and the policy would hide every row again without an error.
-A migration that makes such a table writes the policy and the revoke together.
+A migration that makes such a table writes the policy and the revoke together, and revokes the sequence by name too: a revoke on the table leaves it, and the default privileges give a new sequence to both request roles.
 
 **A view reads as its caller, and an owner-run function is closed to `PUBLIC`.**
 A view without `security_invoker` reads its tables as its owner, past every policy, so each view sets it, also one that a later migration replaces.

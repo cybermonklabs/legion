@@ -203,6 +203,10 @@ func (f *repositoryFacts) Head(context.Context, string, string) (githubapi.Head,
 	}, true, nil
 }
 
+func (f *repositoryFacts) RepositoryName(context.Context, int64) (string, bool, error) {
+	return "", false, nil
+}
+
 func (f *repositoryFacts) reads() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

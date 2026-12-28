@@ -197,7 +197,12 @@ func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
 			_, before[row.table][number] = read(database.Pool, row.table, row.key, number)
 		}
 	}
-	settleItems(t, database)
+	var tables []string
+	for _, row := range chain {
+		tables = append(tables, row.table)
+	}
+	startRowSecurityFills(t, database, tables)
+	changeRow(t, database, `select public.fill_pull_request_item_claims('org/repo', number) from generate_series(1, 2) number`)
 	requireChain := func(q Queryer, number int, issue any, want string) {
 		t.Helper()
 		for _, row := range chain {
@@ -247,6 +252,8 @@ func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
 	}
 }
 
+// TestAResumedFillCannotRestoreAPullRequestsOldIssue: a new item passes over a review without keys until the start of the
+// review's fill is recorded, so the fill records its start before its first batch.
 func TestAResumedFillCannotRestoreAPullRequestsOldIssue(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -255,76 +262,95 @@ func TestAResumedFillCannotRestoreAPullRequestsOldIssue(t *testing.T) {
 		plant(t, database, "projects", map[string]any{"key": project})
 		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project})
 	}
-	plant(t, database, "pull_request_heads", map[string]any{"repo": "org/repo", "number": 1, "issue_key": "ALPHA-1", "state": "open"})
-	settleItems(t, database)
-	plant(t, database, "pull_request_reviews", map[string]any{"repo": "org/repo", "number": 1, "state": "APPROVED"})
-	changeRow(t, database, `alter table pull_request_reviews disable trigger user;
-		update pull_request_reviews set target_project_keys = null, target_owner_required = null, target_parties = null, source_rule_required = null, words_unread = null;
-		alter table pull_request_reviews enable trigger user`)
-	var before map[string]any
-	if err := database.Pool.QueryRow(ctx, `select to_jsonb(t) - `+pullRequestTargetMetadata+`
-		from pull_request_reviews t where repo = 'org/repo' and number = 1`).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
 	statement, err := RowSecurityClasses.fillStatement("pull_request_reviews")
 	if err != nil {
 		t.Fatal(err)
 	}
-	filling, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer filling.Rollback(ctx)
-	var filled int64
-	if err := filling.QueryRow(ctx, statement, "(0,0)", "(4294967295,0)").Scan(&filled); err != nil || filled != 1 {
-		t.Fatalf("fill the review from the pull request's old issue: rows=%d: %v", filled, err)
-	}
-	moving, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	moved := make(chan error, 1)
-	go func() {
-		move := func() error {
-			if _, err := moving.Exec(ctx, `update pull_request_heads set issue_key = 'BETA-1' where repo = 'org/repo' and number = 1`); err != nil {
-				return err
+	for index, order := range []struct {
+		name                string
+		itemStands, started bool
+		filled, moved       string
+	}{
+		{"the item stands before the fill", true, true, `["ALPHA"]`, `["BETA"]`},
+		{"the item comes with the move", false, true, `[]`, `["BETA"]`},
+		{"control: the item comes with the move and no start is recorded", false, false, `[]`, `[]`},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			number := index + 1
+			read := func(q Queryer) (targets string, content map[string]any) {
+				t.Helper()
+				if err := q.QueryRow(ctx, `
+					select coalesce(to_jsonb(target_project_keys)::text, 'unknown'), to_jsonb(t) - `+pullRequestTargetMetadata+`
+					from pull_request_reviews t where repo = 'org/repo' and number = $1
+				`, number).Scan(&targets, &content); err != nil {
+					t.Fatal(err)
+				}
+				return targets, content
 			}
-			if _, err := moving.Exec(ctx, `select public.settle_pull_request_item_claim_marks('org/repo', 1)`); err != nil {
-				return err
+			plant(t, database, "pull_request_heads", map[string]any{"repo": "org/repo", "number": number, "issue_key": "ALPHA-1", "state": "open"})
+			if order.itemStands {
+				changeRow(t, database, `select public.fill_pull_request_item_claims('org/repo', $1)`, number)
 			}
-			return moving.Commit(ctx)
-		}
-		if err := move(); err != nil {
-			moved <- errors.Join(err, moving.Rollback(ctx))
-			return
-		}
-		moved <- nil
-	}()
-	answer, answered := awaitBlockedBy(t, database, filling.Conn().PgConn().PID(), moving.Conn().PgConn().PID(), moved)
-	if answered && answer != nil {
-		t.Fatalf("move the pull request while its review is being filled: %v", answer)
-	}
-	if err := filling.Commit(ctx); err != nil {
-		t.Fatalf("commit the review's old target: %v", err)
-	}
-	if !answered {
-		if err := testwait.Receive(t, "the pull request's move after its review was filled", moved); err != nil {
-			t.Fatalf("move the pull request after its review was filled: %v", err)
-		}
-	}
-	var targets string
-	var content map[string]any
-	if err := database.Pool.QueryRow(ctx, `
-		select coalesce(to_jsonb(target_project_keys)::text, 'unknown'), to_jsonb(t) - `+pullRequestTargetMetadata+`
-		from pull_request_reviews t where repo = 'org/repo' and number = 1
-	`).Scan(&targets, &content); err != nil {
-		t.Fatal(err)
-	}
-	if targets != `["BETA"]` {
-		t.Errorf("the review holds targets %s, want [\"BETA\"]", targets)
-	}
-	if !reflect.DeepEqual(content, before) {
-		t.Errorf("the review changed outside its targets: %#v, before %#v", content, before)
+			plant(t, database, "pull_request_reviews", map[string]any{"repo": "org/repo", "number": number, "state": "APPROVED"})
+			if order.started {
+				startRowSecurityFills(t, database, []string{"pull_request_reviews"})
+			} else {
+				changeRow(t, database, `delete from key_fills where table_name = 'pull_request_reviews'`)
+			}
+			_, before := read(database.Pool)
+			filling, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer filling.Rollback(ctx)
+			var filled int64
+			if err := filling.QueryRow(ctx, statement, "(0,0)", "(4294967295,0)").Scan(&filled); err != nil || filled != 1 {
+				t.Fatalf("fill the review from the pull request's old issue: rows=%d: %v", filled, err)
+			}
+			if targets, _ := read(filling); targets != order.filled {
+				t.Fatalf("the fill gives the review targets %s, want %s", targets, order.filled)
+			}
+			moving, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			moved := make(chan error, 1)
+			go func() {
+				move := func() error {
+					if _, err := moving.Exec(ctx, `update pull_request_heads set issue_key = 'BETA-1' where repo = 'org/repo' and number = $1`, number); err != nil {
+						return err
+					}
+					if _, err := moving.Exec(ctx, `select public.settle_pull_request_item_claim_marks('org/repo', $1)`, number); err != nil {
+						return err
+					}
+					return moving.Commit(ctx)
+				}
+				if err := move(); err != nil {
+					moved <- errors.Join(err, moving.Rollback(ctx))
+					return
+				}
+				moved <- nil
+			}()
+			answer, answered := awaitBlockedBy(t, database, filling.Conn().PgConn().PID(), moving.Conn().PgConn().PID(), moved)
+			if answered && answer != nil {
+				t.Fatalf("move the pull request while its review is being filled: %v", answer)
+			}
+			if err := filling.Commit(ctx); err != nil {
+				t.Fatalf("commit the review's old target: %v", err)
+			}
+			if !answered {
+				if err := testwait.Receive(t, "the pull request's move after its review was filled", moved); err != nil {
+					t.Fatalf("move the pull request after its review was filled: %v", err)
+				}
+			}
+			targets, content := read(database.Pool)
+			if targets != order.moved {
+				t.Errorf("after the move the review holds targets %s, want %s", targets, order.moved)
+			}
+			if !reflect.DeepEqual(content, before) {
+				t.Errorf("the review changed outside its targets: %#v, before %#v", content, before)
+			}
+		})
 	}
 }
 

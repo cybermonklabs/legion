@@ -332,6 +332,12 @@ The three share one module, which pins their dependency versions, and one image;
 - Repository-reference admission uses a declared metadata-only owner operation in the same snapshot as the caller's current grants.
   It distinguishes unused repositories from those named only by hidden projects without returning the naming projects or issues.
 
+- GitHub keeps a renamed repository's id, and Dispatch stores its links and pull requests under the name of their time.
+  The item decisions in Go (`delivery.ReadPullRequestItemUses`) judge a pull request under every stored name with that id, and one hidden item under any of them hides it.
+  A hidden project's use of a former name does not close the present one.
+  The GitHub proxy also judges each reader by the repository and item that GitHub's redirects ended at, before any answer, a kept or failed one included.
+  The keys of stored rows and `pull_request_items_admission` go by the row's own name alone, so a row under another name than the hidden link's stays readable.
+
 - Pull-request item decisions combine current direct and cited links with authenticated evidence from the pull request's own words.
   Unread own words require current coverage of every project, represented by a reserved target marker rather than an expanded project list.
   Only authoritative grant resolution can give a viewer that coverage; ordinary project lists and temporary write holds cannot.

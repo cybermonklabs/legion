@@ -763,6 +763,10 @@ func (f browserGitHubFacts) Head(ctx context.Context, repository, sha string) (g
 	return f.inner.Head(api.BrowserRepositoryReadContext(ctx, f.deps, f.login), repository, sha)
 }
 
+func (f browserGitHubFacts) RepositoryName(ctx context.Context, id int64) (string, bool, error) {
+	return f.inner.RepositoryName(api.BrowserRepositoryReadContext(ctx, f.deps, f.login), id)
+}
+
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {

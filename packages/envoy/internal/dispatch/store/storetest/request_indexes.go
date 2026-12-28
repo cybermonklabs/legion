@@ -232,34 +232,24 @@ var indexExceptions = append(append(repositoryListReads(), givenUpRepairReads().
 		sizeBound: "one row for each project",
 	},
 	{
-		table: "ci_check_runs", sender: "internal/dispatch/cievents.collect[...]", lost: "repo", kept: "head_sha",
+		table: "ci_check_runs", sender: "internal/dispatch/cievents.readRecords", lost: "repo", kept: "head_sha",
 		reason:    "a commit is a commit of few repositories, and the policy keeps lower(repo) out of the search",
 		sizeBound: "one search for each repository; 300,000 runs of 26 repositories took 112 buffers",
 	},
 	{
-		table: "ci_check_suites", sender: "internal/dispatch/cievents.collect[...]", lost: "repo", kept: "head_sha",
+		table: "ci_check_suites", sender: "internal/dispatch/cievents.readSuites", lost: "repo", kept: "head_sha",
 		reason:    "a commit is a commit of few repositories, and the policy keeps lower(repo) out of the search",
 		sizeBound: "one search for each repository, of fewer rows than ci_check_runs",
 	},
 	{
-		table: "ci_commit_statuses", sender: "internal/dispatch/cievents.collect[...]", lost: "repo", kept: "head_sha",
+		table: "ci_commit_statuses", sender: "internal/dispatch/cievents.readStatuses", lost: "repo", kept: "head_sha",
 		reason:    "a commit is a commit of few repositories, and the policy keeps lower(repo) out of the search",
 		sizeBound: "one search for each repository, of fewer rows than ci_check_runs",
 	},
 	{
-		table: "ci_workflow_runs", sender: "internal/dispatch/cievents.(*Head).readStatuses", lost: "repo", kept: "head_sha",
+		table: "ci_workflow_runs", sender: "internal/dispatch/cievents.collect[...]", lost: "repo", kept: "head_sha",
 		reason:    "a commit is a commit of few repositories, and the policy keeps lower(repo) out of the search",
 		sizeBound: "one search for each repository, of fewer rows than ci_check_runs",
-	},
-	{
-		table: "pull_request_heads", sender: "internal/dispatch/cievents.(*Head).readStatuses", lost: "repo", kept: "head_sha",
-		reason:    "a commit is the head of few pull requests, and the policy keeps lower(repo) out of the search",
-		sizeBound: "one search for each repository; 47,764 heads of 26 repositories took 179 buffers",
-	},
-	{
-		table: "pull_request_heads", sender: "internal/dispatch/delivery.HeadStoredAt", lost: "repo", kept: "head_sha",
-		reason:    "a commit is the head of few pull requests, and the policy keeps lower(repo) out of the search",
-		sizeBound: "one search for each repository; 47,764 heads of 26 repositories took 182 buffers",
 	},
 	{
 		table: "pull_request_heads", sender: "internal/dispatch/delivery.pullRequestReadVia", lost: "repo", kept: "number",
@@ -307,9 +297,9 @@ var indexExceptions = append(append(repositoryListReads(), givenUpRepairReads().
 // the commit and holds no id of the repository, so a policy leaves it the commit alone.
 func givenUpRepairReads() []indexException {
 	const (
-		sender = "internal/dispatch/cievents.(*Head).readGaveUp"
+		sender = "internal/dispatch/cievents.readGaveUp"
 		reason = "the view finds its rows by lower(repo) and the commit and holds no id, and the policy keeps lower(repo) out of the search"
-		cost   = "; with 47,764 heads and 300,000 check runs of 26 repositories the statement took 2,213 buffers and 12.5 ms as dispatch_open, 44 buffers and 1.2 ms as the owner"
+		cost   = "; with 47,764 heads and 300,000 check runs of 26 repositories the statement took 101 ms for 85 commits as dispatch_open, 93 ms as the owner"
 	)
 	var reads []indexException
 	for _, table := range []string{
@@ -319,14 +309,11 @@ func givenUpRepairReads() []indexException {
 			table: table, sender: sender, lost: "repo", kept: "head_sha", reason: reason, sizeBound: "one search for each repository" + cost,
 		})
 	}
-	for _, lost := range []string{"head_sha, repo", "number, repo"} {
-		reads = append(reads, indexException{
-			table: "pull_request_heads", sender: sender, lost: lost, kept: partialIndexRows,
-			reason:    reason + "; the planner can then begin with the open pull requests",
-			sizeBound: "the open pull requests, which pull_request_heads_open_stale holds" + cost,
-		})
-	}
-	return reads
+	return append(reads, indexException{
+		table: "pull_request_heads", sender: sender, lost: "number, repo", kept: partialIndexRows,
+		reason:    reason + "; the planner can then begin with the open pull requests",
+		sizeBound: "the open pull requests, which pull_request_heads_open_stale holds" + cost,
+	})
 }
 
 // repositoryListReads are the whole reads of the two repository lists and of the admissions, which ask by the same links,

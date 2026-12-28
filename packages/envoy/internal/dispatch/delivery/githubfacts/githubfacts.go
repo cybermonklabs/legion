@@ -22,9 +22,10 @@ import (
 // Store reads the facts from DB, on every call: no answer outlives the write of the event after it.
 // DB is the request pool, and each read is one repeatable-read transaction of it, so the content is
 // read as the caller whose viewer the context carries and at the grants of its own snapshot. What
-// only the server may read, whether the CI record serves and whether it is whole, is read there as
-// the tables' owner and answers no content (OwnerReadsGitHubFactSettings,
-// OwnerReadsGitHubFactIntegrity, OwnerReadsCILaneEvidence).
+// only the server may read, whether the CI record serves, whether it is whole and what a renamed
+// repository is called now, is read there as the tables' owner and answers no content
+// (OwnerReadsGitHubFactSettings, OwnerReadsGitHubFactIntegrity, OwnerReadsCILaneEvidence,
+// OwnerReadsRepositoryReferences).
 type Store struct {
 	DB *store.Pool
 }
@@ -32,6 +33,21 @@ type Store struct {
 type snapshot struct{ tx pgx.Tx }
 
 var _ githubapi.Facts = Store{}
+
+// RepositoryName is the name that GitHub's last stored rename event gave the repository.
+func (s Store) RepositoryName(ctx context.Context, id int64) (name string, ok bool, err error) {
+	tx, err := s.snapshot(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	defer tx.Rollback(ctx)
+	err = store.AsOwnerIn(ctx, tx, store.OwnerReadsRepositoryReferences, func(q store.Queryer) error {
+		var err error
+		name, ok, err = store.RepositoryNameNow(ctx, q, id)
+		return err
+	})
+	return name, ok, err
+}
 
 // pullRequestHead reads a pull request's head row where the write that last carried its facts
 // also made its last read time (facts_at = checked_at). A row whose read time is null holds facts no

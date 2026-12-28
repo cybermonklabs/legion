@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -43,6 +44,61 @@ func RecordGitHubRepositoryObservation(ctx context.Context, tx pgx.Tx, observati
 		return false, fmt.Errorf("record repository identity observation: %w", err)
 	}
 	return tag.RowsAffected() != 0, nil
+}
+
+// RepositoryNameNowSQL is the owner/name that the last stored rename gave the repository with the id that is
+// SQL. It gives no name where GitHub answered for the repository under one that no stored rename holds: a rename
+// is missing then, and only GitHub knows which name is the last.
+func RepositoryNameNowSQL(id string) string {
+	return `select last.repository from (
+		select repository from public.github_repository_observations
+		where source = 'github_delivery' and repository_id = ` + id + `
+		order by observed_at desc, source_key desc limit 1
+	) last
+	where not exists (
+		select from public.github_repository_observations answered
+		where answered.source = 'repository_authority_rest' and answered.repository_id = ` + id + ` and not exists (
+			select from public.github_repository_observations known
+			where known.source = 'github_delivery' and known.repository_id = ` + id + `
+				and lower(answered.queried_repository) in (lower(known.repository), lower(known.previous_repository))))`
+}
+
+// RepositoryNameNow is the owner/name that the last stored rename gave the repository that GitHub
+// knows by id.
+func RepositoryNameNow(ctx context.Context, q Queryer, id int64) (string, bool, error) {
+	var name string
+	err := q.QueryRow(ctx, RepositoryNameNowSQL("$1"), id).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read the name of a renamed repository: %w", err)
+	}
+	return name, true, nil
+}
+
+// RepositoryIdentitiesSQL is each stored owner/name, in lower case, with the id of the repository that
+// GitHub last gave it to. A name can be used again after a rename, so two names are one repository only
+// where their ids are equal.
+const RepositoryIdentitiesSQL = `select distinct on (named.name) named.name, o.repository_id
+	from public.github_repository_observations o
+	cross join lateral (values (lower(o.repository)), (lower(o.previous_repository)), (lower(o.queried_repository))) named(name)
+	where named.name <> ''
+	order by named.name, o.last_observed_at desc, o.repository_id desc`
+
+// RenamedRepository is the owner/name now of the repository that was renamed or transferred away
+// from name, a lower-case owner/name, and false where Dispatch stores no such rename.
+func RenamedRepository(ctx context.Context, q Queryer, name string) (string, bool, error) {
+	var id int64
+	err := q.QueryRow(ctx, `select repository_id from (`+RepositoryIdentitiesSQL+`) known where name = $1`, name).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read a stored rename: %w", err)
+	}
+	now, known, err := RepositoryNameNow(ctx, q, id)
+	return now, known && !strings.EqualFold(now, name), err
 }
 
 type RepositoryIdentityCursor struct {

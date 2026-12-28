@@ -73,7 +73,7 @@ func TestAJobThatItsReporterMayNotReadIsNotAbsent(t *testing.T) {
 			serve: func(t *testing.T) itemConsumerFixture {
 				f, github := newLegacyItemConsumerFixture(t)
 				github.set(itemConsumerRepo, sha, run)
-				github.deliver(t, itemConsumerRepo, 7101, sha)
+				github.record.unmarked("acme", "widgets", 7101, sha, ciMapUnit, 17101, "completed", "success")
 				github.record.settleRecord("acme", "widgets", 7101, sha)
 				return f
 			}},

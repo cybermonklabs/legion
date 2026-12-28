@@ -107,7 +107,7 @@ func (s *roleStates) nameRole(t *testing.T, definition string) {
 
 func roleFunction(t *testing.T) string {
 	t.Helper()
-	text, err := store.MigrationText(contentRoleStep.replaces)
+	text, err := store.MigrationText(rolloutThisRelease.replaces)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func changedRoleFunction(t *testing.T, from, to string) string {
 	t.Helper()
 	text := roleFunction(t)
 	if strings.Count(text, from) != 1 {
-		t.Fatalf("migration %d holds %q %d times, want once", contentRoleStep.replaces, from, strings.Count(text, from))
+		t.Fatalf("migration %d holds %q %d times, want once", rolloutThisRelease.replaces, from, strings.Count(text, from))
 	}
 	return strings.Replace(text, from, to, 1)
 }
@@ -147,7 +147,7 @@ func hidingStates() []hidingState {
 func (s *roleStates) faults(t *testing.T, states ...hidingState) []string {
 	t.Helper()
 	name, p := s.builds.previousName(), s.builds.previous()
-	faults := contentRoleStep.stepFaults(t, s.builds.database, "while nothing is hidden", false)
+	faults := rolloutThisRelease.stepFaults(t, s.builds.database, "while nothing is hidden", false)
 	for _, state := range states {
 		if roles := s.ranAs(t, s.comments(t, p)); !slices.Equal(roles, []string{"none"}) {
 			t.Fatalf("before the state in which %s, the %s writes as %q, want none, the owner, alone", state.what, name, roles)
@@ -156,7 +156,7 @@ func (s *roleStates) faults(t *testing.T, states ...hidingState) []string {
 			t.Fatalf("before the state in which %s, %d of the %d reads show the project's words, so the others could not tell a hidden row: %q", state.what, len(shows), len(s.reads), shows)
 		}
 		migrateSQL(t, s.builds.database, state.begin)
-		faults = append(faults, contentRoleStep.stepFaults(t, s.builds.database, "while "+state.what, true)...)
+		faults = append(faults, rolloutThisRelease.stepFaults(t, s.builds.database, "while "+state.what, true)...)
 		if roles := s.ranAs(t, s.comments(t, p)); !slices.Contains(roles, store.RequestRole) {
 			faults = append(faults, fmt.Sprintf("while %s, the %s writes as %q, want %s", state.what, name, roles, store.RequestRole))
 		}
@@ -185,9 +185,9 @@ func TestTheEarlierBuildShowsNothingHiddenOnThisReleasesSchema(t *testing.T) {
 		{"the earlier step does not ask for the switch", "(select count(*) = 1 and bool_and(turned_on_at is null) from public.row_security_switch)",
 			"(build_step = 1 or (select count(*) = 1 and bool_and(turned_on_at is null) from public.row_security_switch))",
 			"while the policies are switched on, the " + builds.previousName() + " writes as"},
-		{"a step that the function does not know gets the owner's role", "when build_step = 1 then 'none'", "when build_step <> 2 then 'none'", "while nothing is hidden, a call with step 3 answers none"},
-		{"only private projects count", "and not exists (select from public.people where member_kind = 'restricted')", "", "while a person is limited, the " + builds.previousName() + " writes as"},
-		{"private projects do not count", "and not exists (select from public.projects where visibility = 'private')", "", "while a project is private, the " + builds.previousName() + " shows a hidden row"},
+		{"a step that the function does not know gets the owner's role", "when build_step in (1, 2) then 'none'", "when build_step <> 3 then 'none'", "while nothing is hidden, a call with step 4 answers none"},
+		{"only private projects count", "and not exists (select from public.people where member_kind is distinct from 'full')", "", "while a person is limited, the " + builds.previousName() + " writes as"},
+		{"private projects do not count", "and not exists (select from public.projects where visibility is distinct from 'public')", "", "while a project is private, the " + builds.previousName() + " shows a hidden row"},
 	} {
 		t.Run("control: "+control.name, func(t *testing.T) {
 			states.nameRole(t, changedRoleFunction(t, control.from, control.to))

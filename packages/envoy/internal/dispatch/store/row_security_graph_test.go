@@ -395,6 +395,8 @@ func TestATupleTakesTheProjectOfTheAgentThatItNames(t *testing.T) {
 			values ('issue', 'VISA-1', $1, $2, $3, now(), $4::jsonb || jsonb_build_object('case', $5::text), $6, $7)`,
 			tuple.kind, cmp.Or(tuple.toKind, "session"), cmp.Or(tuple.toID, "worker"), tuple.who, tuple.name, len(all), !tuple.retracted)
 	}
+	slices.Sort(all)
+	slices.Sort(outside)
 	const stored = `select who ->> 'case' || ' ' || jsonb_build_array(project_key, owner, parties, target_project_keys, target_owner_required, target_parties)
 		from graph_tuples where from_kind = 'issue' order by source_event`
 	stamped := readNames(t, database.Pool, stored)

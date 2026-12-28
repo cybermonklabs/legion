@@ -717,7 +717,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     if (!routeAt(pathname)?.markdown) return;
     setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
   }, [pathname]);
-  const writePin = useAgentPinWrite();
+  const writePin = useAgentPinWrite({ unasked: true });
   const migrated = useRef<string | null>(null);
   useEffect(() => {
     const key = legacyPinnedAgentsKey(user.login);
@@ -726,8 +726,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     if (kept === null) return;
     migrated.current = key;
     void (async () => {
-      for (const sessionId of legacyPinnedIds(kept)) {
-        if (!(await writePin(sessionId, true))) return;
+      const old = legacyPinnedIds(kept);
+      for (const [at, sessionId] of old.entries()) {
+        if ((await writePin(sessionId, true)) === "failed") return;
+        window.localStorage.setItem(key, JSON.stringify(old.slice(at + 1)));
       }
       window.localStorage.removeItem(key);
     })();

@@ -47,7 +47,7 @@ func keyedReplayInventoryExceptions() map[string]keyedReplayInventoryException {
 		"POST /api/v1/me/inbox/read-by-type":                    {sight: sightFiltered, reason: "The caller's own typed read-mark counts remain kept; saved own-mark answers are not changed here."},
 		"POST /api/v1/me/inbox/dismiss":                         {sight: sightFiltered, reason: "The caller's own dismiss-mark counts remain kept; saved own-mark answers are not changed here."},
 		"POST /api/v1/me/inbox/dismiss-by-type":                 {sight: sightFiltered, reason: "The caller's own typed dismiss-mark counts remain kept; saved own-mark answers are not changed here."},
-		"PATCH /api/v2/me/marks":                                {sight: sightFiltered, reason: "The caller's own bulk-mark receipt remains kept; saved own-mark answers are not changed here."},
+		"PATCH /api/v2/me/marks":                                {sight: sightFiltered, reason: "The keyed layer rechecks each agent that an item names; the caller's own bulk-mark receipt remains kept."},
 		"PATCH /api/v2/me/marks/{kind}/{id}":                    {sight: sightFiltered, reason: "The keyed layer rechecks requireMarkTarget; the caller's saved own-mark answer remains kept."},
 		"POST /api/v1/markdown/round-trip":                      {sight: sightDeployment, reason: "The answer is computed only from the submitted markdown and reads no stored content."},
 		"POST /api/v1/markdown/file-round-trip":                 {sight: sightDeployment, reason: "The answer is computed only from the submitted file and reads no stored content."},

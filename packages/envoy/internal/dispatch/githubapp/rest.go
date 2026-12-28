@@ -30,6 +30,8 @@ type restOptions struct {
 	limit                  int64
 	pastHold, raw, oneTrip bool
 	wantStatus             int
+	// final receives the address of each request of the call, so it keeps the one that its redirects led to.
+	final *string
 }
 
 type restCallKey struct{}
@@ -124,6 +126,12 @@ func (c *Client) buildREST() error {
 	}
 	shared := restTransport(func(req *http.Request) (*http.Response, error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
+		if call != nil && call.final != nil {
+			*call.final = req.URL.String()
+			if c.isAPIOrigin(req.URL) {
+				*call.final = strings.TrimPrefix(req.URL.EscapedPath(), prefix)
+			}
+		}
 		if call != nil && call.bounded == nil {
 			read := Limits.Wait
 			if call.pastHold {

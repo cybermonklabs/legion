@@ -70,6 +70,7 @@ func TestALinkNamesAPersonToWhoReadsWhatItStartsAt(t *testing.T) {
 		keys       = `select from_id || ' ' || kind || ' ' || jsonb_build_array(project_key, owner, parties, target_project_keys, target_owner_required, target_parties,
 			copied_project_keys, copied_owner_required, copied_parties) from graph_tuples`
 	)
+	// The migrations store the tuples of the catalogue without keys, and the fill below gives those their keys too.
 	stamped := readNames(t, database.Pool, keys)
 	check := func(when string) {
 		t.Helper()

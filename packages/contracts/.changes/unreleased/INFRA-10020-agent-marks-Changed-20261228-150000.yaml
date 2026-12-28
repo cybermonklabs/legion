@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The descriptions of the routes that write a person's mark on an agent say which agents can be marked, and what a hidden or unknown one answers.
+  `PATCH /api/v2/me/marks` and `PATCH /api/v2/me/marks/{kind}/{id}` can answer `503 ENVOY_UNAVAILABLE` and `503 ENVOY_REFILLING`.
+time: 2026-12-28T15:00:00Z
+custom:
+  Issue: INFRA-10020

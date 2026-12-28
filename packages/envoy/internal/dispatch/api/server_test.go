@@ -323,7 +323,7 @@ type testServerOptions struct {
 	questionMapHooks             *questionMapReadHooks
 	graphExcerptLogs             *slog.Logger
 	ciRecord                     *ciRecordRig
-	ciEvidence                   cievents.Reader
+	ciEvidence                   cievents.HeadsReader
 	dispatchChecks               cievents.DispatchChecks
 	githubRate                   *githubrate.Counter
 	stagedCI                     bool

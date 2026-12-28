@@ -37,11 +37,12 @@ func markTargetRefusals() []apicode.Refusal {
 }
 
 func markWriteRefusals() []apicode.Refusal {
-	return append(markTargetRefusals(),
+	return envoyListenerRefusals(append(markTargetRefusals(),
 		apicode.Refusal{Condition: apicode.MarkStateInvalid, Code: apicode.InvalidState},
+		apicode.Refusal{Condition: apicode.MarkedAgentUnseen, Code: apicode.InvalidState},
 		apicode.Refusal{Condition: apicode.SnoozeInvalid, Code: apicode.SnoozeInput},
 		apicode.Refusal{Condition: apicode.MarkStateMoved, Code: apicode.StateStale},
-	)
+	)...)
 }
 
 var tokenScopesInvalidRefusal = apicode.Refusal{Condition: apicode.TokenScopesInvalid, Code: apicode.TokenScopesInput}
@@ -81,7 +82,17 @@ const markWriteText = "issue: each field replaces the stored " +
 	"dismissed false puts it back. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
 	"un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
 	"an issue mark's actor naming a session other than the one the credential proved 403 " +
-	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
+	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT. " + agentMarkScope +
+	" A repeat of an agent mark under its Idempotency-Key is judged the same way before its kept answer is given. " +
+	"An unpin that was taken is not judged again: its key answers the repeat."
+
+const agentMarkScope = "An agent mark names an agent that the caller can see: one that GET /agents lists for them, one " +
+	"that has used Dispatch and that they may see, or the one that the request acts for. Every other id answers 400 " +
+	"INVALID_STATE in one fixed text and nothing is written, whether it is hidden or unknown. The caller still reads a " +
+	"mark that they made while they saw the agent, and pinned false with no other field takes their own pin off any " +
+	"agent. While the Envoy listener does not answer, an id that only its session list could show answers 503 " +
+	"ENVOY_UNAVAILABLE or ENVOY_REFILLING. After an upgrade, until Dispatch has recorded the sessions that ended before " +
+	"it kept a record of each, a caller from whom nothing is hidden can mark an id that has no record."
 
 func v2TokenIDs() *idRoute { return &idRoute{Reason: "a personal agent token id"} }
 
@@ -357,12 +368,14 @@ func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id stri
 	return s.requireHeldV2(w, r, id, "thread", threadExistsStatement, threadNotFoundV2(id))
 }
 
-func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
-	switch kind {
+func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, write markWrite) bool {
+	id := write.id
+	switch write.kind {
 	case "issue":
 		return s.requireIssueV2(w, r, id)
 	case "agent":
-		return s.requireMarkedAgent(w, r, id)
+		input, _ := write.arm.(agentMarkV2Input)
+		return s.requireMarkedAgent(w, r, id, userAgentStateInput(input))
 	case "document":
 		return s.requireArtifactV2(w, r, id)
 	case "thread":
@@ -554,7 +567,7 @@ func (s *server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 	kind, id := r.PathValue("kind"), r.PathValue("id")
 	// A mark that the caller made while they saw the agent stays theirs to read. Without one the answer is the default
 	// mark, for a hidden agent as for an unknown one.
-	if kind != "agent" && !s.requireMarkTarget(w, r, kind, id) {
+	if kind != "agent" && !s.requireMarkTarget(w, r, markWrite{kind: kind, id: id}) {
 		return
 	}
 	mark, err := s.markOf(r.Context(), actor, kind, id)
@@ -634,6 +647,11 @@ type markWrite struct {
 	arm      any
 }
 
+func (write markWrite) onlyUnpins() bool {
+	input, agent := write.arm.(agentMarkV2Input)
+	return agent && userAgentStateInput(input).onlyUnpins()
+}
+
 func markItemWrite(item markItemV2) (markWrite, error) {
 	arm, known := markArms[item.Kind]
 	if !known {
@@ -679,7 +697,7 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 		return 0, false
 	}
 	for _, write := range writes {
-		if !s.requireMarkTarget(w, r, write.kind, write.id) {
+		if !s.requireMarkTarget(w, r, write) {
 			return 0, false
 		}
 	}

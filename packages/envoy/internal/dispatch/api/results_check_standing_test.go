@@ -498,3 +498,49 @@ func TestLegacyCIAtACommitOfAHiddenPullRequestNamesNoNumber(t *testing.T) {
 	})
 	shown(t, accessOwner, noRecordOfTheReadable+" and "+hidden+" at ")
 }
+
+// The pull request is stored under its repository's old name, and only the stored rename says that the hidden issue links
+// the same one.
+func TestLegacyCIOfAPullRequestHiddenUnderItsRepositorysNewNameIsNotAnswered(t *testing.T) {
+	f, github := newLegacyItemConsumerFixture(t)
+	uploadDocument(t, f.handler, "/api/v1/issues/"+f.visible, "verification.md", ciCheckBlock("proved", ciCheckKept))
+	for _, number := range itemConsumerNumbers {
+		sha := fmt.Sprintf("%040d", number)
+		github.set(itemConsumerRepo, sha, completedRun(int64(number+10000), ciCheckRun, "success"))
+		github.deliver(t, itemConsumerRepo, number, sha)
+	}
+	const newName = "acme/gadgets"
+	seedExec(t, f.database, "link the pull request to the hidden issue by the new name", `insert into issue_external_links (issue_key, url, kind)
+		values ($1, $2, 'url')`, f.hidden, "https://github.com/"+newName+"/pull/7101")
+	f.makePrivate(t, "ITEMHIDE")
+	f.settleClaims(t)
+	read := func(t *testing.T, when, login string, shown bool) {
+		t.Helper()
+		for _, path := range []string{"/api/v1/issues/" + f.visible + "/results", "/api/v2/issues/" + f.visible + "/checks"} {
+			response := f.send(t, http.MethodGet, path, nil, login)
+			requireTaken(t, "read the check CI proves", response, http.StatusOK)
+			for _, named := range []string{ciResultIDPrefix + "17101", ciRunURL(17101)} {
+				if strings.Contains(response.Body.String(), named) != shown {
+					t.Errorf("%s: %s as %s names %s: %t, want %t: %s", when, path, login, named, !shown, shown, response.Body)
+				}
+			}
+		}
+	}
+	observe := func(key string, repository int, previous, now, queried string, day int) {
+		t.Helper()
+		source, action, visibility := "github_delivery", "renamed", ""
+		if queried != "" {
+			source, action, visibility = "repository_authority_rest", "", "PUBLIC"
+		}
+		seedExec(t, f.database, "store what GitHub said of a repository", `insert into github_repository_observations
+			(source, source_key, repository_id, repository, previous_repository, queried_repository, action, visibility, observed_at, last_observed_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`, source, key, repository, now, previous, queried, action, visibility,
+			time.Date(2026, 12, day, 0, 0, 0, 0, time.UTC))
+	}
+	read(t, "before the rename is stored", accessFull, true)
+	observe("renamed", 9, itemConsumerRepo, newName, "", 1)
+	read(t, "after the rename", accessFull, false)
+	read(t, "after the rename", accessOwner, true)
+	observe("reused", 12, "", "", itemConsumerRepo, 2)
+	read(t, "once another repository uses the old name", accessFull, true)
+}

@@ -109,7 +109,7 @@ func keyedReplayOfRoute(t *testing.T, tour *routeTour, steps []tourStep, route a
 	before := keyedReplayRowCounts(t, tour)
 	authorized := tour.send(t, route, request, key)
 	keyedReplayCurrentAnswer(t, tour, route, first, authorized, step.ReplayMoves)
-	keyedReplaySameCounts(t, tour, before)
+	keyedReplaySameCounts(t, tour, route, before)
 	restore := keyedReplayRevoke(t, tour)
 	defer restore()
 	before = keyedReplayRowCounts(t, tour)
@@ -129,7 +129,7 @@ func keyedReplayOfRoute(t *testing.T, tour *routeTour, steps []tourStep, route a
 	} else {
 		keyedReplayNoPrivateAnswer(t, first, hidden, keyedReplayMissingTwin(t, tour, route, request, key, missingPlan, hidden))
 	}
-	keyedReplaySameCounts(t, tour, before)
+	keyedReplaySameCounts(t, tour, route, before)
 	if hidden.Code == http.StatusNotFound && (route.ProjectOf != projectPathNone || route.Pattern == "/api/v2/me/marks/{kind}/{id}") {
 		freshKey := key + "-hidden-path"
 		fresh := tour.send(t, route, request, freshKey)
@@ -143,12 +143,12 @@ func keyedReplayOfRoute(t *testing.T, tour *routeTour, steps []tourStep, route a
 		if claims != 0 {
 			t.Fatalf("the hidden path claimed %d keys", claims)
 		}
-		keyedReplaySameCounts(t, tour, before)
+		keyedReplaySameCounts(t, tour, route, before)
 	}
 	restore()
 	authorized = tour.send(t, route, request, key)
 	keyedReplayCurrentAnswer(t, tour, route, first, authorized, step.ReplayMoves)
-	keyedReplaySameCounts(t, tour, before)
+	keyedReplaySameCounts(t, tour, route, before)
 	if route.Replay != nil && committedAt(t, tour.database, key) {
 		loseAnswer(t, tour.database, key)
 		restoreRecovery := keyedReplayRevoke(t, tour)
@@ -166,13 +166,13 @@ func keyedReplayOfRoute(t *testing.T, tour *routeTour, steps []tourStep, route a
 			}
 			keyedReplayNoPrivateAnswer(t, first, recoveredHidden, keyedReplayMissingTwin(t, tour, route, request, key, missingPlan, recoveredHidden))
 		}
-		keyedReplaySameCounts(t, tour, beforeRecovery)
+		keyedReplaySameCounts(t, tour, route, beforeRecovery)
 		restoreRecovery()
 		recovered := tour.send(t, route, request, key)
 		if recovered.Code != first.Code || !replayed(recovered) {
 			t.Fatalf("authorized lost-answer recovery: %d %s, want replayed %d", recovered.Code, recovered.Body, first.Code)
 		}
-		keyedReplaySameCounts(t, tour, beforeRecovery)
+		keyedReplaySameCounts(t, tour, route, beforeRecovery)
 	}
 }
 
@@ -484,9 +484,13 @@ func keyedReplayRowCounts(t *testing.T, tour *routeTour) map[string]int {
 	return counts
 }
 
-func keyedReplaySameCounts(t *testing.T, tour *routeTour, before map[string]int) {
+func keyedReplaySameCounts(t *testing.T, tour *routeTour, route apiRoute, before map[string]int) {
 	t.Helper()
 	for table, count := range keyedReplayRowCounts(t, tour) {
+		// A repeated agent mark asks the listener again whether its caller sees the agent, and Dispatch keeps that list.
+		if route.Pattern == "/api/v2/me/marks" && (table == "route_roster" || table == "route_roster_session_projects") {
+			continue
+		}
 		if count != before[table] {
 			t.Errorf("keyed retry changed %s from %d rows to %d", table, before[table], count)
 		}

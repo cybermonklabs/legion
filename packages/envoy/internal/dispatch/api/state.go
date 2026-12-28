@@ -321,13 +321,39 @@ func (s *server) appendMarkEvent(ctx context.Context, tx pgx.Tx, event model.Eve
 	return appended, err
 }
 
-// requireMarkedAgent admits a person's mark on an agent that they could add as a follower (seesFollower). Its refusal
-// names no id, so that a hidden agent and an unknown one get the same bytes. It may ask the listener: call it with no
-// transaction open.
-func (s *server) requireMarkedAgent(w http.ResponseWriter, r *http.Request, session string) bool {
+func (input userAgentStateInput) onlyUnpins() bool {
+	return input.Pinned != nil && !*input.Pinned &&
+		input.ClearedBefore == nil && input.ReadThrough == nil && len(input.ReadReplies) == 0
+}
+
+func (s *server) hasAgentPin(ctx context.Context, person, session string) (bool, error) {
+	var pinned bool
+	if err := s.deps.Store.Pool.QueryRow(ctx,
+		`select exists (select 1 from user_agent_pin where login = $1 and session_id = $2)`,
+		model.CanonicalLogin(person), session).Scan(&pinned); err != nil {
+		return false, fmt.Errorf("read the caller's pin: %w", err)
+	}
+	return pinned, nil
+}
+
+// requireMarkedAgent admits a person's mark on an agent that they could add as a follower (seesFollower). It also
+// admits an unpin that changes nothing else where the pin is theirs: that rests on their own row alone, and an agent
+// that ended without a stored row could never be unpinned otherwise. Its refusal names no id, so that a hidden agent
+// and an unknown one get the same bytes. It may ask the listener: call it with no transaction open.
+func (s *server) requireMarkedAgent(w http.ResponseWriter, r *http.Request, session string, input userAgentStateInput) bool {
 	actor, human, ok := s.admittedCaller(w, r)
 	if !ok {
 		return false
+	}
+	if _, person, ok := s.ownAgentMarkPerson(r); ok && input.onlyUnpins() {
+		pinned, err := s.hasAgentPin(r.Context(), person, session)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		if pinned {
+			return true
+		}
 	}
 	caller := followerCallerOf(actor, human)
 	caller.person = true
@@ -360,7 +386,7 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !s.requireMarkedAgent(w, r, r.PathValue("session_id")) {
+	if !s.requireMarkedAgent(w, r, r.PathValue("session_id"), input) {
 		return
 	}
 	state, err := s.writeUserAgentState(r.Context(), actor, r.PathValue("session_id"), write)

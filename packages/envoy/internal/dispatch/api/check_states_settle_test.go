@@ -557,13 +557,18 @@ func TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLeas
 }
 
 type countingCIReader struct {
-	reader cievents.Reader
+	reader cievents.HeadsReader
 	reads  atomic.Int32
 }
 
 func (c *countingCIReader) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
 	c.reads.Add(1)
 	return c.reader.Read(ctx, repo, sha)
+}
+
+func (c *countingCIReader) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	c.reads.Add(int32(len(refs)))
+	return c.reader.ReadHeads(ctx, refs)
 }
 
 func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {

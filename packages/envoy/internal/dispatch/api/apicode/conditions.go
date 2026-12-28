@@ -316,6 +316,8 @@ var (
 	MarkKindUnknown = Condition{"mark kind unknown"}
 	// MarkStateInvalid is a mark's set or a document mark's read_version the write refuses.
 	MarkStateInvalid = Condition{"mark state invalid"}
+	// MarkedAgentUnseen is a mark on a session that the caller cannot see, or that Dispatch does not know.
+	MarkedAgentUnseen = Condition{"marked agent unseen"}
 	// SnoozeInvalid is an ask mark's snoozed_until left out or not in the future.
 	SnoozeInvalid = Condition{"snooze invalid"}
 	// RoleHoldersInvalid is a role-holder set the write refuses: holders left out,

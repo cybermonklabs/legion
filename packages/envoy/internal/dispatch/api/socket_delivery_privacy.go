@@ -251,11 +251,6 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 			return true
 		}
 		if !freshness && (epochEnded(epoch) || liveReaderKey(reader) != frame.viewer) {
-			if epoch == frame.epoch && !epochEnded(epoch) {
-				// The hub has read a change of access that no notice told. This socket would refuse each frame made for the
-				// present access until one did, and the hub counts those frames as sent.
-				server.hearAccessChange("")
-			}
 			if socket.deliveryDiscard == nil {
 				socket.deliveryDiscard = map[string]bool{}
 			}

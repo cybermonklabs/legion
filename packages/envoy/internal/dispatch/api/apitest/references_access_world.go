@@ -246,6 +246,8 @@ func (s *referencesAccessSeeder) seedAccess() {
 	s.write("session of P", true, func() {
 		s.exec("place the session in P", `insert into session_projects (session_id, project_key) values ($1, $2)`, referencesAccessSession, referencesAccessPrivate)
 		s.exec("tie the session to the first reader", `insert into session_owners (session_id, login) values ($1, $2)`, referencesAccessSession, ReferencesAccessFirstReader)
+		s.exec("record the session's use in P", `insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, $2, true, $3)`,
+			referencesAccessSession, referencesAccessPrivate, ReferencesAccessFirstReader)
 	})
 	s.write("session pairs filled", false, func() {
 		s.exec("mark the session pairs filled", `insert into session_projects_filled default values`)

@@ -12,7 +12,7 @@ var _ = declareRoute(routeDecl{
 	Caller:      callerRule{Kind: callerPerson},
 	Sight:       sightFiltered,
 	OwnerRules:  []store.OwnerRule{store.OwnerRecordsAgentMarkEvent},
-	Description: "Clear an agent's conversation for the caller (cleared_before hides exchanges at or before it), mark it read (read_through only moves forward), mark some of its replies read by id (read_replies, the session's own messages), and/or pin it to the caller's sidebar (pinned: true pins it, false unpins it, and neither touches the Clear); answers the session's state.",
+	Description: "Clear an agent's conversation for the caller (cleared_before hides exchanges at or before it), mark it read (read_through only moves forward), mark some of its replies read by id (read_replies, the session's own messages), and/or pin it to the caller's sidebar (pinned: true pins it, false unpins it, and neither touches the Clear); answers the session's state. " + agentMarkScope,
 	Handler:     (*server).putUserAgentState,
 	Successor:   successorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=agent", "id={session_id}"),
 	WriteClass:  scopeSession,

@@ -254,7 +254,9 @@ func TestAKeptReplyBlockHidesTheSessionThatDeletedIt(t *testing.T) {
 		t.Helper()
 		settleServed(t, rig.served)
 		body := string(commentListBody(t, listRead(t, rig.handler, path, listReadOptions{login: "bob", gzip: true}), path))
-		return body, rig.served.commentLists.get(commentListKey{owner: issue, sight: commentListSight(t, rig.served, "bob")})
+		key := commentListKeyFor(t, rig.served, issue, "bob")
+		key.trees = false
+		return body, rig.served.commentLists.get(key)
 	}
 	_, before := read()
 	if keptRowOf(before, reply) == nil || keptRowOf(before, other) == nil {

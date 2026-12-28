@@ -397,39 +397,96 @@ func (f *standingFacts) ciMaps(ctx context.Context, q store.Queryer, repos []str
 	return judged, own, nil
 }
 
-// ciRecord reads the CI record of a head, and whether the caller may not read all of its rows.
+// standingCIRecord is the CI record of one head, hidden where the caller may not read all of its rows, or the error that kept
+// that head's record unread.
+type standingCIRecord struct {
+	cievents.Head
+	hidden bool
+	err    error
+}
+
 func (f *standingFacts) ciRecord(ctx context.Context, repo, sha string) (recorded cievents.Head, hidden bool, err error) {
+	record := f.ciRecords(ctx, []cievents.HeadRef{{Repo: repo, SHA: sha}})[0]
+	return record.Head, record.hidden, record.err
+}
+
+// ciRecords reads the CI record of each of heads, in their order.
+func (f *standingFacts) ciRecords(ctx context.Context, heads []cievents.HeadRef) []standingCIRecord {
 	evidence := f.server.deps.ciEvidence()
 	stored, ok := evidence.(cievents.StoreReader)
-	covered := false
-	if ok {
-		covered, err = f.covers(ctx, stored.Queryer, repo)
+	records := make([]standingCIRecord, len(heads))
+	var own, judged []int
+	for i, head := range heads {
+		covered := false
+		if ok {
+			covered, records[i].err = f.covers(ctx, stored.Queryer, head.Repo)
+		}
+		switch {
+		case records[i].err != nil:
+		case covered:
+			judged = append(judged, i)
+		default:
+			own = append(own, i)
+		}
 	}
-	if err != nil {
-		return cievents.Head{}, false, err
+	readInto(records, heads, own, func(refs []cievents.HeadRef) ([]standingCIRecord, error) {
+		read, err := evidence.ReadHeads(ctx, refs)
+		if err != nil {
+			return nil, err
+		}
+		answers := make([]standingCIRecord, len(read))
+		for i := range read {
+			answers[i].Head = read[i]
+		}
+		return answers, nil
+	})
+	readInto(records, heads, judged, func(refs []cievents.HeadRef) ([]standingCIRecord, error) { return f.judgedCIRecords(ctx, refs) })
+	return records
+}
+
+// readInto reads the heads at places in one call and puts each answer, or the call's error, at its place in records.
+func readInto(records []standingCIRecord, heads []cievents.HeadRef, places []int, read func([]cievents.HeadRef) ([]standingCIRecord, error)) {
+	if len(places) == 0 {
+		return
 	}
-	if !covered {
-		recorded, err = evidence.Read(ctx, repo, sha)
-		return recorded, false, err
+	refs := make([]cievents.HeadRef, len(places))
+	for i, place := range places {
+		refs[i] = heads[place]
 	}
+	answers, err := read(refs)
+	for i, place := range places {
+		if err != nil {
+			records[place].err = err
+			continue
+		}
+		records[place] = answers[i]
+	}
+}
+
+func (f *standingFacts) judgedCIRecords(ctx context.Context, refs []cievents.HeadRef) ([]standingCIRecord, error) {
 	ctx, tx, _, err := f.server.beginItemRead(ctx)
 	if err != nil {
-		return cievents.Head{}, false, err
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	own, err := cievents.Read(ctx, tx, repo, sha)
+	own, err := cievents.ReadHeads(ctx, tx, refs)
 	if err != nil {
-		return cievents.Head{}, false, err
+		return nil, err
 	}
-	judged, err := judgedRead(ctx, tx, func(q store.Queryer) (cievents.Head, error) { return cievents.Read(ctx, q, repo, sha) })
+	judged, err := judgedRead(ctx, tx, func(q store.Queryer) ([]cievents.Head, error) { return cievents.ReadHeads(ctx, q, refs) })
 	if err != nil {
-		return cievents.Head{}, false, err
+		return nil, err
 	}
-	// The record's gaps also come from server-only tables, which tell the caller's read nothing.
-	if own.Known == judged.Known && reflect.DeepEqual(own.Runs, judged.Runs) && reflect.DeepEqual(own.Suites, judged.Suites) {
-		return own, false, nil
+	records := make([]standingCIRecord, len(refs))
+	for i := range records {
+		// The record's gaps also come from server-only tables, which tell the caller's read nothing.
+		if own[i].Known == judged[i].Known && reflect.DeepEqual(own[i].Runs, judged[i].Runs) && reflect.DeepEqual(own[i].Suites, judged[i].Suites) {
+			records[i].Head = own[i]
+			continue
+		}
+		records[i].Head, records[i].hidden = judged[i], true
 	}
-	return judged, true, nil
+	return records, nil
 }
 
 // branchCommits reads the stored membership of shas on branch, and nothing where covers refuses repo.

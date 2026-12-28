@@ -333,10 +333,11 @@ func TestAGraphWriteWaitsForAHeldTableOnlyWhereItNamesARowOfIt(t *testing.T) {
 	for _, writer := range sourceLockWriters {
 		t.Run(writer.name, func(t *testing.T) {
 			holder, release := beginHolder(t, ctx, fixture.database)
-			if _, err := holder.Exec(ctx, `lock table components in access exclusive mode`); err != nil {
+			// Of a table whose rows can change their project: the lock function passes over one with FixedKeys, as components has.
+			if _, err := holder.Exec(ctx, `lock table handoffs in access exclusive mode`); err != nil {
 				t.Fatal(err)
 			}
-			node := lockOrderNode("block", "GRAPH/plan#held-components-"+writer.name)
+			node := lockOrderNode("block", "GRAPH/plan#held-handoffs-"+writer.name)
 			cites := func(kind, id string) []Tuple {
 				return []Tuple{{
 					FromKind: node.Kind, FromID: node.ID, Kind: "mentions", ToKind: kind, ToID: id,
@@ -349,15 +350,15 @@ func TestAGraphWriteWaitsForAHeldTableOnlyWhereItNamesARowOfIt(t *testing.T) {
 				}
 				return writer.write(ctx, tx, []Node{node}, cites(KindComment, fixture.comment))
 			}); err != nil {
-				t.Fatalf("a write that names no component, while components is held: %v", err)
+				t.Fatalf("a write that names no handoff, while handoffs is held: %v", err)
 			}
 
 			conn, done := startSourceLockWrite(t, ctx, fixture.database, func(ctx context.Context, tx pgx.Tx) error {
-				return writer.write(ctx, tx, nil, cites("component", lockOrderProj+"/engine"))
+				return writer.write(ctx, tx, nil, cites("handoff", "0193b4c2-7d1e-7a00-8000-000000000002"))
 			})
-			requireWaitsInTheLockFunction(t, ctx, fixture, holder, conn, done, "a write that names a component")
+			requireWaitsInTheLockFunction(t, ctx, fixture, holder, conn, done, "a write that names a handoff")
 			release()
-			requireCommitted(t, done, "a write that names a component")
+			requireCommitted(t, done, "a write that names a handoff")
 		})
 	}
 }

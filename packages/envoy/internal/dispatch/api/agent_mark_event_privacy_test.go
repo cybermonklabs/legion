@@ -51,17 +51,27 @@ func requireAgentMarkEventsReadBy(t *testing.T, served *server, viewer store.Vie
 	}
 }
 
-func agentMarkWriteAnswer(t *testing.T, database *store.Store, response *httptest.ResponseRecorder, session, person string) string {
+// pinPastTheCheck writes a pin as the request does whose agent was hidden after the request had checked that login sees
+// it.
+func pinPastTheCheck(t *testing.T, served *server, login, session string) {
 	t.Helper()
-	if response.Code != http.StatusOK {
-		return fmt.Sprintf("%d %s", response.Code, strings.ReplaceAll(response.Body.String(), session, "<session>"))
+	caller, pinned := model.BrowserActor(login), true
+	ctx := served.requestContext(withRequestViewer(t.Context(), caller))
+	state, err := served.writeUserAgentState(ctx, caller, session, userAgentStateWrite{pinned: &pinned})
+	if err != nil || state.PinnedAt == nil {
+		t.Fatalf("pin %s for %s: %+v, error %v", session, login, state, err)
 	}
-	answer := decodeBody[map[string]json.RawMessage](t, response)
-	var receipt struct {
-		EventIDs []int64 `json:"event_ids"`
-	}
-	if err := json.Unmarshal(answer["write_recipients"], &receipt); err != nil || len(receipt.EventIDs) != 1 {
-		t.Fatalf("the mark write does not name its one event: %v %s", err, response.Body.String())
+}
+
+func requireAgentMarkReceipt(t *testing.T, database *store.Store, response *httptest.ResponseRecorder, session, person string) {
+	t.Helper()
+	receipt := decodeBody[struct {
+		Recipients struct {
+			EventIDs []int64 `json:"event_ids"`
+		} `json:"write_recipients"`
+	}](t, response).Recipients
+	if len(receipt.EventIDs) != 1 {
+		t.Fatalf("the mark write does not name its one event: %s", response.Body.String())
 	}
 	var named bool
 	if err := database.Pool.QueryRow(t.Context(), `select type='user_agent_state.updated'
@@ -69,31 +79,6 @@ func agentMarkWriteAnswer(t *testing.T, database *store.Store, response *httptes
 		receipt.EventIDs[0], session, person).Scan(&named); err != nil || !named {
 		t.Fatalf("the own-mark read rule permits only the login and session ID the person supplied; the receipt names no such event: %v %s", err, response.Body.String())
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(answer["write_recipients"], &fields); err != nil {
-		t.Fatal(err)
-	}
-	fields["event_ids"] = json.RawMessage(`[0]`)
-	encoded, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer["write_recipients"] = encoded
-	if at, present := answer["pinned_at"]; present {
-		var stamp string
-		if err := json.Unmarshal(at, &stamp); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
-			t.Fatal(err)
-		}
-		answer["pinned_at"] = json.RawMessage(`"<time>"`)
-	}
-	encoded, err = json.Marshal(answer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.ReplaceAll(string(encoded), session, "<session>")
 }
 
 func readAgentMarkFrames(t *testing.T, client *socketClient, marker string) []json.RawMessage {
@@ -219,20 +204,14 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 		clients[index] = dial(reader)
 		subscribeEvents(t, clients[index], "events", nil)
 	}
-	var answers []string
-	for _, session := range []string{hidden, missing, visible} {
-		response := dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/me/agents/"+session+"/state", map[string]any{"pinned": true}, "bob")
-		requireTaken(t, "pin "+session, response, http.StatusOK)
-		if decodeBody[userAgentState](t, response).PinnedAt == nil {
-			t.Fatalf("the write lost its pin: %s", response.Body.String())
-		}
-		answers = append(answers, agentMarkWriteAnswer(t, rig.database, response, session, "bob"))
+	for _, session := range []string{hidden, missing} {
+		pinPastTheCheck(t, rig.served, "bob", session)
 	}
+	taken := dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/me/agents/"+visible+"/state", map[string]any{"pinned": true}, "bob")
+	requireTaken(t, "pin "+visible, taken, http.StatusOK)
+	requireAgentMarkReceipt(t, rig.database, taken, visible, "bob")
 	for _, session := range []string{hidden, visible} {
 		pinAgent(t, rig.handler, "alice", session, true)
-	}
-	if answers[0] != answers[1] || answers[0] != answers[2] {
-		t.Errorf("hidden, missing and visible writes differ: %s / %s / %s", answers[0], answers[1], answers[2])
 	}
 	states := decodeBody[userAgentStates](t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/me/agents/state", nil, "bob"))
 	if len(states) != 3 || states[hidden].PinnedAt == nil || states[missing].PinnedAt == nil || states[visible].PinnedAt == nil {
@@ -362,7 +341,7 @@ func TestAnAgentsEventListsServeTheOwnMarksItsRosterShows(t *testing.T) {
 	sessions := []string{hidden, missing, unplaced, visible}
 	for _, person := range []string{"alice", "bob", "carol"} {
 		for _, session := range sessions {
-			pinAgent(t, rig.handler, person, session, true)
+			pinPastTheCheck(t, rig.served, person, session)
 		}
 	}
 	rig.issue(t, privateTestProject, "A private issue beside the marks", nil)
@@ -450,7 +429,8 @@ func TestALimitedMemberMarksTheirOwnUnplacedSession(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
 	const member, session = "carol", "limited-member-unplaced-session"
-	seedExec(t, rig.database, "the member's unplaced session", `insert into agent_sessions (id, person) values ($1, $2)`, session, member)
+	storetest.CompleteSessionHistory(t, rig.database)
+	seedExec(t, rig.database, "the member's unplaced session", `insert into agent_sessions (id, person, seen_before) values ($1, $2, false)`, session, member)
 	seedMember(t, rig.database, rig.deps, member, "restricted", brokerTestProject)
 	rig.makePrivate(t)
 	server := httptest.NewServer(rig.handler)
@@ -579,7 +559,7 @@ func TestAgentMarkRecoveryWithholdsRevokedFramesAndKeepsGaps(t *testing.T) {
 			held.hold(t)
 			first := seedEvents(t, rig.database, issue, 1, 0)
 			waitUntil(t, "the writer held in the first public frame", func() bool { return held.waiting.Load() > 0 })
-			pinAgent(t, rig.handler, row.maker, "SHUT-session", true)
+			pinPastTheCheck(t, rig.served, row.maker, "SHUT-session")
 			pinAgent(t, rig.handler, row.maker, "CLOSING-session", true)
 			last := seedEvents(t, rig.database, issue, 1, 0)
 			queued := 2
