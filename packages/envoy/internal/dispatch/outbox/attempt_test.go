@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -110,8 +111,16 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	event := seedRoutedCommentReply(t, database, broker)
+	route := "role:reviewer"
+	seedIssue(t, database, "T-1", &route)
 	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "TT.victim"})
+	root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "writer"}, "Draft", nil)
+	event := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: "reply", IssueKey: new("T-1"), Body: "Reviewed", ReplyTo: &root,
+		}},
+	})
 	if _, err := database.Pool.Exec(context.Background(), `
 		create function refuse_destination() returns trigger language plpgsql as $$
 		begin raise exception 'recording destinations is failing'; end $$;
@@ -210,6 +219,44 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 	const warning = `msg="dispatch outbox: invalid direct session destination"`
 	if count := strings.Count(logs.String(), warning); count != 1 {
 		t.Fatalf("current and former holders logged %d warnings for the refusal, want one", count)
+	}
+}
+
+// A former holder's late record adds no recipient row to an event another holder has published
+// (recordBatch): the current holder publishes the event with one lookup-path row, then the former
+// holder records outcomes of the same event that carry others - one that reached every
+// destination, as a send the former holder made before it lost the hold, and one held back - and
+// only the publishing batch's row is written. A row written after the catch-up pass passed the
+// event would be listed by the session's full read and never by its after read.
+func TestAFormerHoldersLateRecordAddsNoRowToAPublishedEvent(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	event := seedRoutedCommentReply(t, database, broker)
+	var logs lockedBuffer
+	deps := Deps{Store: database, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	former := holding(t, deps).instance
+	current := holding(t, deps).instance
+	row := func(session string) []eventRecipient {
+		return []eventRecipient{{Kind: model.RecipientKindSession, Addressee: session, Reason: model.RecipientReasonRoute, Place: 1}}
+	}
+	if held, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: published, recipients: row("publishing-session")}}, current, graphWrite{}); err != nil || !held {
+		t.Fatalf("publish under the current holder: held=%t, err=%v", held, err)
+	}
+	for _, state := range []outcomeState{published, blocked} {
+		if held, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: state, recipients: row("late-" + string(state))}}, former, graphWrite{}); err != nil || held {
+			t.Fatalf("record a late %s outcome under the former holder: held=%t, err=%v", state, held, err)
+		}
+	}
+	var addressees []string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(addressee order by addressee), '{}') from event_recipients
+		where event_id = $1 and (addressee = 'publishing-session' or addressee like 'late-%')
+	`, event.ID).Scan(&addressees); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(addressees, []string{"publishing-session"}) {
+		t.Fatalf("the two batches' rows name %v, want the publishing batch's row alone", addressees)
 	}
 }
 
