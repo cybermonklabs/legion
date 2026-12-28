@@ -71,6 +71,16 @@ func TestListPageSizeIsCappedAtOneThousand(t *testing.T) {
 	}
 }
 
+func TestPageRefusesANegativeSize(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("page panicked on a negative page size: %v", r)
+		}
+	}()
+	_, _, err := page(&ateapi.ListOptions{PageSize: -1}, listing{kindActor, "x", 1}, []*ateapi.Actor{{}}, func(*ateapi.Actor) []string { return []string{"a"} })
+	code(t, err, codes.InvalidArgument)
+}
+
 func TestListContinuesAfterTheLastReturnedKey(t *testing.T) {
 	for _, space := range []string{"x", ""} {
 		for _, row := range []struct {

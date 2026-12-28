@@ -26,7 +26,7 @@ At the end of the termination budget, the shutdown stops each process it signale
 The fixture runs commands as local processes, not as virtual machines.
 It can freeze live memory, but it cannot restore the memory of a dead process.
 Each freeze or thaw of a process tree, and each wait for it to exit after SIGKILL, ends at `Config.ProcessTimeout`, one minute by default; a freeze or thaw past it fails with `ErrFreezeTimeout` and leaves the actor in SUSPENDING or RESUMING for a retry.
-List calls page as the fork does: at most 1,000 rows a page, a token bound to its list and scope, and each page continuing after the last returned key.
+List calls page as the fork does: at most 1,000 rows a page, a token bound to its list and scope, each page continuing after the last returned key, and a negative page size refused by the pager as the fork's store refuses it.
 Egress policies are stored for read-back, not enforced.
 
 ## Parity with the fork

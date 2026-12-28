@@ -20,6 +20,9 @@ type listing struct {
 }
 
 func page[T proto.Message](opt *ateapi.ListOptions, l listing, rows []T, key func(T) []string) ([]T, string, error) {
+	if opt.GetPageSize() < 0 {
+		return nil, "", status.Error(codes.InvalidArgument, "invalid page_size")
+	}
 	size := int(effectivePageSize(opt.GetPageSize()))
 	token, err := decodePageToken(opt.GetPageToken(), l.kind, l.scope, l.keyParts)
 	if err != nil {
