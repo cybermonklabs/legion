@@ -1,8 +1,8 @@
 -- 20261228100954_drop_finished_fill_tables.up.sql
+-- replaces: 20261228100954_drop_finished_fill_tables.up.sql sha256:d33b71b7bf8508a6f7667e79168db0509a51011f14b0bd8e5749a9d2f735e0ae
 --
 -- Drops the progress records of ten finished one-time fills, and three tables no server reads.
--- No statement takes `cascade`: broker_revocations_notify() has to outlive broker_revocations,
--- because the trigger machine_login_revocations_notify calls it.
+-- broker_revocations_notify() stays: the trigger machine_login_revocations_notify calls it.
 --
 -- No .down.sql: no release at or above the rollback floor reads these tables, and nothing keeps a
 -- copy of what they recorded.

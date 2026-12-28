@@ -34,7 +34,7 @@
 // Main and Run find or make Open's template in TestMain, before any test runs, so no test pays for
 // it: making it took 3.8 to 8.5 s of the first test that asked in CI's envoy-go job, and finding it
 // costs a look. A package whose TestMain is MainEager (or RunEager) has each filled template it
-// names made there too. MainEagerFrom (or RunEagerFrom) also makes the OpenFrom templates it names
+// names made there too. RunEagerFrom also makes the OpenFrom templates it names
 // before the tests, so no test pays for them, and MainEagerBuilt (or RunEagerBuilt) makes each Built
 // it names, with the Built that each one's From field names where that is not Template1. Any other
 // template is made by the first test that asks.
@@ -871,7 +871,7 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 	}, nil)
 }
 
-// From names an OpenFrom template to make before the tests under MainEagerFrom or RunEagerFrom.
+// From names an OpenFrom template to make before the tests under RunEagerFrom.
 // Key is the same key its OpenFrom callers pass, in the namespace shared with Filled and Open.
 // Migrate brings an empty database to the schema those callers need and closes every connection
 // before it returns, as OpenFrom's migrate does. The first maker of Key supplies its migration.
@@ -1536,13 +1536,6 @@ func RunProcesses(most, fewest int, run func(processes int) int, eager bool, fil
 // OpenFilled, or none.
 func MainEager(m *testing.M, filled ...Filled) int {
 	return RunEager(func() int { return testwait.Run(m) }, filled...)
-}
-
-// MainEagerFrom is MainEager with OpenFrom templates too: before the tests it resolves Open's
-// template, as Main does, then makes each of filled's and each of from's beside them, as
-// RunEagerFrom says.
-func MainEagerFrom(m *testing.M, from []From, filled ...Filled) int {
-	return RunEagerFrom(func() int { return testwait.Run(m) }, from, filled...)
 }
 
 // RunEager is Run, but before run, once Open's template is resolved, it also makes each of

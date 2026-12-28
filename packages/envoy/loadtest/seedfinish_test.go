@@ -143,8 +143,6 @@ func TestSeedFinishTimeoutEndsAWaitOnABlockedCount(t *testing.T) {
 	}
 }
 
-// sessionAnswering holds the answers to each query in order. A query with none left waits until its
-// context ends.
 type sessionAnswering map[string][]any
 
 type scannedRow func(dest any) error
@@ -179,7 +177,7 @@ func TestSeedFinishTimeoutEndsACountThatStopsAnswering(t *testing.T) {
 		session sessionAnswering
 		want    string
 	}{
-		{"a later poll", sessionAnswering{sqlUnpublishedEvents: {int64(3)}}, "the outbox still holds 3 unpublished events"},
+		{"a later poll", sessionAnswering{sqlUnpublishedEvents: {int64(3)}}, "at the last answer, the outbox still holds 3 unpublished events"},
 		{"the count after the delete", sessionAnswering{
 			sqlUnpublishedEvents: {int64(0)}, sqlBlockIndexTables: {false}, sqlRequestKeysTable: {true},
 		}, sqlRequestKeysCount},
