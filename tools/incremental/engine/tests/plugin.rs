@@ -931,7 +931,7 @@ fn a_host_hears_that_what_it_was_given_is_withdrawn() {
     assert!(engine.finish_all().unwrap().is_empty());
     engine.found(None, yes());
     assert!(matches!(engine.hold(&units).unwrap()[..], [Verdict::Keep { .. }]));
-    engine.give("u").unwrap();
+    assert!(matches!(engine.give("u").unwrap(), Ok(Verdict::Keep { .. })));
     assert!(engine.finish_all().unwrap().is_empty());
     scratch.store().withdraw(&Withdrawal::Off { why: "a doubt".to_owned() }).unwrap();
     assert_eq!(engine.finish_all().unwrap(), ["u"]);

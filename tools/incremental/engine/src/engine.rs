@@ -412,7 +412,7 @@ impl<'a> Engine<'a> {
         let record = match end {
             End::Kept(_) | End::Restored(_) => held.and_then(|held| held.record.clone()),
             End::Ran(..) => self.made_now.get(unit).cloned(),
-            End::Failed(..) | End::CannotRun(_) => None,
+            End::Failed(..) | End::CannotRun(_) | End::Unplaced(_) => None,
         };
         let record = record.ok_or_else(|| "the engine has no record of what it ended with".to_owned())?;
         if held.is_some_and(|held| held.asker.is_some()) || record.standpoint.is_some() {
@@ -1382,17 +1382,18 @@ impl<'a> Engine<'a> {
     }
 
     /// Gives out the result of a unit that [`Engine::hold`] said to keep or to restore: puts each output in its place, and
-    /// settles the unit. Where that can no longer be done, the unit has to run.
-    pub fn give(&mut self, unit: &str) -> Result<Verdict> {
+    /// settles the unit. Where that can no longer be done, the unit has to run. Where an output can not be put in its place,
+    /// gives why: the unit can not be kept, and it does not run either.
+    pub fn give(&mut self, unit: &str) -> Result<std::result::Result<Verdict, String>> {
         let held = self.held.get(unit).and_then(|held| Some((held.number, held.kept.clone()?)));
         let (number, (observed_by, outputs)) =
             held.ok_or_else(|| Error::new(format!("{unit} has no result to give out")))?;
         let withdrawn = || Why::Excluded("something was withdrawn since it was decided".to_owned());
         if self.store.withdrawn()?.number != number {
-            return Ok(Verdict::Run(withdrawn()));
+            return Ok(Ok(Verdict::Run(withdrawn())));
         }
         if let Some(why) = self.other_maker(unit, &outputs) {
-            return Ok(Verdict::Run(Why::Excluded(why)));
+            return Ok(Ok(Verdict::Run(Why::Excluded(why))));
         }
         for (name, kept) in &outputs {
             if let Kept::Path(path, content) = kept
@@ -1401,13 +1402,15 @@ impl<'a> Engine<'a> {
                 // The engine writes here: no look from before serves a later decision.
                 self.world.moved();
                 let at = self.world.places().at(path).filter(|_| self.world.places().is_below(path));
-                if !at.map_or(Ok(false), |at| self.store.restore(content, &at))? {
-                    return Ok(Verdict::Run(Why::OutputLost(name.clone())));
+                match at.map_or(Ok(false), |at| self.store.restore(content, &at)) {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(Ok(Verdict::Run(Why::OutputLost(name.clone())))),
+                    Err(error) => return Ok(Err(format!("its output {name} can not be put back: {error}"))),
                 }
             }
         }
         if self.store.withdrawn()?.number != number {
-            return Ok(Verdict::Run(withdrawn()));
+            return Ok(Ok(Verdict::Run(withdrawn())));
         }
         self.settle_with(unit, outputs.clone());
         self.out.insert(unit.to_owned(), number);
@@ -1417,7 +1420,7 @@ impl<'a> Engine<'a> {
         if let Some(again) = self.held.get_mut(unit).and_then(|held| held.again.take()) {
             self.keep_later(again);
         }
-        Ok(Verdict::Keep { observed_by, outputs })
+        Ok(Ok(Verdict::Keep { observed_by, outputs }))
     }
 
     /// Asks the plug-in to run these units. Gives the number of the request.

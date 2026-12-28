@@ -507,6 +507,7 @@ fn report(ends: &BTreeMap<String, End>, made_by: &MadeBy, given: &BTreeMap<Strin
             End::Ran(why, Some(word)) => println!("ran       {unit} ({word}): {}", because(why)),
             End::Failed(why, word) => println!("failed    {unit}: {word}; it ran, because {}", because(why)),
             End::CannotRun(why) => println!("no run    {unit}: {why}"),
+            End::Unplaced(word) => println!("failed    {unit}: {word}"),
         }
     }
 }

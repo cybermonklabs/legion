@@ -1422,6 +1422,27 @@ fn an_output_that_is_not_there_fails_its_unit_and_no_other() {
     assert_eq!(scratch.drive(&mut plugin)["good"], KEPT);
 }
 
+/// An output that the engine can not put back, here because a file lies where its directory was: its unit fails without a
+/// run, and says the output, the path and the reason; a unit that needs it does not run, and all others go on.
+#[test]
+fn an_output_that_can_not_be_put_back_fails_its_unit_and_no_other() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(&format!("out/{name}/made.txt"), name);
+        with_path(done(name, Vec::new()), "text", &format!("out/{name}/made.txt"))
+    };
+    let units = vec![unit("bad"), needs("behind", &["bad"]), unit("good")];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    assert!(scratch.drive(&mut plugin).values().all(End::is_good));
+    fs::remove_dir_all(scratch.path("out/bad")).unwrap();
+    scratch.write("out/bad", "a file where the directory was");
+    let ends = scratch.drive(&mut plugin);
+    let says = |why: &str| why.starts_with("its output text can not be put back: ") && why.contains("out/bad: ");
+    assert!(matches!(&ends["bad"], End::Unplaced(why) if says(why) && why.contains("os error")), "{ends:?}");
+    assert!(matches!(ends["behind"], End::CannotRun(_)) && ends["good"] == KEPT, "{ends:?}");
+    assert_eq!(scratch.read("out/bad"), "a file where the directory was");
+}
+
 #[test]
 fn a_run_does_not_get_the_outputs_of_a_record_that_was_withdrawn() {
     for withdrawn in [false, true] {

@@ -82,7 +82,8 @@ fn load_alone() {
     writeln!(log.expect("its log"), "load").expect("its log");
     let units = load();
     let _ = std::fs::read_to_string("extra.txt");
-    let odd = Path::new("differ.txt").exists();
+    // A load that the engine told where to mark answers otherwise, so the two loads differ: it gets no mark.
+    let odd = Path::new("differ.txt").exists() || std::env::var_os("INCREMENTAL_MARK").is_some();
     let complete = if Path::new("printed.txt").exists() { json!("it printed something") } else { json!(true) };
     if Path::new("gap.txt").exists() {
         let _ = std::process::Command::new("/bin/sh").args(["-c", "df . > /dev/null"]).status();

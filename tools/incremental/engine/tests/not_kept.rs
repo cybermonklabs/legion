@@ -99,13 +99,13 @@ fn a_result_that_was_withdrawn_and_allowed_again_before_it_was_given_out() {
     let mut engine = scratch.engine(&mut plugin);
     let units = [unit("u")];
     assert!(matches!(engine.hold(&units).unwrap()[..], [Verdict::Keep { .. }]));
-    assert!(matches!(engine.give("u").unwrap(), Verdict::Keep { .. }));
+    assert!(matches!(engine.give("u").unwrap(), Ok(Verdict::Keep { .. })));
     let other = scratch.store();
     assert_eq!(other.withdraw(&Withdrawal::Off { why: "a doubt".to_owned() }).unwrap(), 1);
     assert_eq!(other.withdraw(&Withdrawal::On).unwrap(), 2);
-    assert!(matches!(engine.give("u").unwrap(), Verdict::Run(Why::Excluded(_))));
+    assert!(matches!(engine.give("u").unwrap(), Ok(Verdict::Run(Why::Excluded(_)))));
     assert!(matches!(engine.hold(&units).unwrap()[..], [Verdict::Keep { .. }]));
-    assert!(matches!(engine.give("u").unwrap(), Verdict::Keep { .. }));
+    assert!(matches!(engine.give("u").unwrap(), Ok(Verdict::Keep { .. })));
 }
 
 #[test]

@@ -22,6 +22,9 @@ pub enum End {
     Failed(Why, String),
     /// It could not run.
     CannotRun(String),
+    /// An earlier result held, and an output of it could not be put in its place: it has no result, and it did not run. The
+    /// text says which output, where, and why.
+    Unplaced(String),
 }
 
 impl End {
@@ -247,7 +250,10 @@ impl<'a, 'b> Drive<'a, 'b> {
             if let Some((unit, need)) = self.plan.waiting().next() {
                 return Err(Error::new(format!("some units need each other: {unit} waits for {need}")));
             }
-            let ran = self.settled.values().any(|one| !matches!(one.end, End::Kept(_) | End::CannotRun(_)));
+            let ran = self
+                .settled
+                .values()
+                .any(|one| !matches!(one.end, End::Kept(_) | End::CannotRun(_) | End::Unplaced(_)));
             if !ran || !self.list_again()? {
                 let needed: BTreeSet<&str> = self.plan.needed().collect();
                 let ends = self.settled.into_iter().filter(|(unit, _)| needed.contains(unit.as_str()));
@@ -323,7 +329,8 @@ impl<'a, 'b> Drive<'a, 'b> {
         let verdicts = self.engine.hold(&units)?;
         for (unit, verdict) in units.into_iter().zip(verdicts) {
             let before = self.settled.get(&unit.unit).map(|one| &one.end);
-            let has_made = before.is_some_and(|end| !matches!(end, End::Kept(_) | End::CannotRun(_)));
+            let has_made =
+                before.is_some_and(|end| !matches!(end, End::Kept(_) | End::CannotRun(_) | End::Unplaced(_)));
             if has_made && !matches!(verdict, Verdict::Keep { .. }) {
                 self.twice.insert(unit.unit.clone());
             }
@@ -335,12 +342,10 @@ impl<'a, 'b> Drive<'a, 'b> {
                 Verdict::Keep { observed_by, .. } => End::Kept(observed_by),
                 Verdict::Restore { observed_by, .. } => End::Restored(observed_by),
             };
-            if kept.is_good()
-                && let Verdict::Run(why) = self.engine.give(&unit.unit)?
-            {
-                self.queue.push((unit, why));
-            } else {
-                self.end(&unit, kept)?;
+            match self.engine.give(&unit.unit)? {
+                Ok(Verdict::Run(why)) => self.queue.push((unit, why)),
+                Ok(_) => self.end(&unit, kept)?,
+                Err(why) => self.end(&unit, End::Unplaced(why))?,
             }
         }
         Ok(true)

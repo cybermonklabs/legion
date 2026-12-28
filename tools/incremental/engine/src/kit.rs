@@ -239,7 +239,7 @@ pub fn in_another_place(moved: &mut Engine, fresh: &mut Engine, jobs: usize) -> 
         let outputs = |engine: &Engine| engine.outputs(&unit).cloned().unwrap_or_default();
         let (kept, now) = (outputs(moved), outputs(fresh));
         let failed = match ran.remove(&unit) {
-            Some(End::Failed(_, why) | End::CannotRun(why)) => Some(why),
+            Some(End::Failed(_, why) | End::CannotRun(why) | End::Unplaced(why)) => Some(why),
             Some(_) => None,
             None => Some("there is no such unit".to_owned()),
         };

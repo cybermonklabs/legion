@@ -48,7 +48,9 @@ fn answer(engine: &mut Engine, said: Host, Said { names, running }: &mut Said, t
             return verdicts_of(units.into_iter().map(|unit| unit.unit).zip(verdicts), running, to);
         }
         Host::Give { units } => {
-            let verdicts = units.iter().map(|unit| engine.give(unit)).collect::<Result<Vec<_>>>()?;
+            // A host has no word for a unit that can not be given out: it runs it, and says why.
+            let given = |unit: &String| Ok(engine.give(unit)?.unwrap_or_else(|why| Verdict::Run(Why::Excluded(why))));
+            let verdicts = units.iter().map(given).collect::<Result<Vec<_>>>()?;
             return verdicts_of(units.into_iter().zip(verdicts), running, to);
         }
         Host::Done => {

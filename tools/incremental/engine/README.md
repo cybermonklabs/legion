@@ -174,6 +174,7 @@ An output that is put back replaces all that is at its path, so what you add to 
 Elsewhere the engine removes nothing.
 An output has to be below the project, and no two units can have the same one, or one inside the other.
 If an older result comes back, what a newer run made besides stays where it is, and a unit that lists the directory sees it.
+Where an output can not be put back, as in a directory that the engine may not write, its unit fails without a run, `failed    <unit>: its output <name> can not be put back: <path>: <reason>`; a unit that needs it gets `no run`, and all others go on.
 
 Stop all work at once when your input ends.
 The engine is gone then, and the next one works in the same directory.
@@ -217,7 +218,8 @@ Name a program that loads the project in the same way:
   The engine starts the load program under the [general recorder](../observer/README.md), with the variables and in the directory of your program, at the same time as your program, and only where something that the load read last time is not the same now.
   Another command or other `leaves_out` is another load.
 - The load program says the same first line as your program, with the same name and version, then answers `answer` requests until its input ends.
-  It runs no unit and marks nothing.
+  It runs no unit and marks nothing, and the engine gives it no `INCREMENTAL_MARK`.
+- Its standard input is the engine's line, as for your program: give a program that the project starts during the load another one, such as `/dev/null`, or it reads the requests.
 - What the load reads at a path of `leaves_out`, or below it, does not count, such as a directory that each run writes to.
   A path there that an answer names in `rests_on` counts as any other.
 - Once the units ended, the engine asks the load program, in one request, each answer of this run that rests on the load.
