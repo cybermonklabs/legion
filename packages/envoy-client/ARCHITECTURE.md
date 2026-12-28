@@ -83,15 +83,21 @@ A lint rule in `biome.json` holds that.
   So for that long the session looks at each heartbeat for a lease that it does not know of, and keeps or releases it.
   After a change of rights it claims again at each heartbeat for that long, since a late claim of the old rights would send the pushes to a name on which nobody listens.
 
-- A due claim says why it goes.
-  One that the host asked for outlasts what an older call still answers, and one that follows a lost lease keeps a growing distance to the last one, so that nothing goes round without a pause.
+- Before a role goes, each message that the host is done with has had its receipt or refusal under the epoch that goes, also where a late claim has just brought that epoch.
+  Else the service gives the message to the next holder again.
+
+- What the host asked for stays asked until a claim that went for it has a definite answer.
+  Neither the answer to an older claim, nor the word `lost`, nor new rights end it: a claim by force can already have put the holder out, and then nobody would have the role.
+
+- A claim that follows a lost lease keeps a growing distance to the last one, so that nothing goes round without a pause.
+  It counts there also where a new connection or new rights make it due at once.
 
 - A role that the host was told is lost counts as one that it does not want, until it asks again.
   Else a claim from before the loss, a new connection or new rights would give the session a role that its host knows as lost.
-  What the host asked for before the word reached it still stands.
 
 - No role call waits for the heartbeat, and a heartbeat that fails ends no role.
   While none is taken, two of them are 40 seconds apart at most: 10 for an answer and 30 of pause, also where the service names a longer one.
+  A wait that the service names holds back the regular heartbeat too, up to those 30 seconds.
   The read service relies on that when it judges after an absence of its own which sessions are gone.
 
 - A connection and the rights that its calls state come from one token, so no call states the rights of another.

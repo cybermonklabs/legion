@@ -310,6 +310,28 @@ describe("a claim", () => {
     expect(desk.told).toEqual(["held"]);
   });
 
+  for (const [reason, due] of [
+    ["a new connection", (desk: Desk) => connected(desk.lease, desk.now)],
+    ["new rights", (desk: Desk) => rightsChanged(desk.lease, desk.now)],
+    ["the host's word", (desk: Desk) => want(desk.lease, desk.now)],
+    ["a heartbeat", (desk: Desk) => heartbeat({ ...desk.lease, rightsAt: desk.now }, desk.now)],
+  ] as const) {
+    for (const isBefore of [true, false]) {
+      test(`rule 10: a claim after no_lease counts where ${reason} came ${isBefore ? "before" : "after"} that`, () => {
+        const desk = new Desk().start();
+        desk.held = undefined;
+        if (isBefore) desk.lease = due(desk);
+        desk.lease = { ...desk.lease, open: { verb: "read" } };
+        desk.answer({ verb: "read" });
+        if (!isBefore) desk.lease = due(desk);
+        expect(desk.run().since()).toEqual(["claim soft", "claim soft"]);
+        desk.held = undefined;
+        desk.take(claimAgain(desk.lease, desk.now, least));
+        expect(nextCall(desk.lease, desk.now, true)).toEqual({ at: desk.now + 5 * SECOND });
+      });
+    }
+  }
+
   test("K11: a role that the host lets go while its claim has no answer is not claimed again, but looked for and released", () => {
     const desk = new Desk().silent("claim").start();
     desk.claim({ verb: "claim", mode: "soft" });
@@ -554,6 +576,39 @@ describe("new rights while a call has no answer", () => {
     const desk = new Desk().silent("claim").start();
     desk.lease = giveUp(desk.lease, "release");
     expect(changed(desk)).toEqual(["claim soft", "read"]);
+  });
+
+  for (const [what, seen] of [
+    ["an epoch", 1n],
+    ["no epoch", undefined],
+  ] as const) {
+    test(`a claim by force that saw ${what} still goes after the refusal of an earlier claim, also under new rights`, () => {
+      const late = new Desk().someone("s2").silent("claim").start();
+      late.lease = take(late.lease, seen);
+      late.since();
+      late.silent().answer({ verb: "claim", mode: "soft" }).run();
+      const hard = seen === undefined ? "claim hard" : `claim hard if ${seen}`;
+      expect(late.since()).toEqual([hard]);
+      expect(late.told).toEqual(["lost s2", "held"]);
+
+      const rights = new Desk().someone("s2").silent("claim").start();
+      rights.lease = take(rights.lease, seen);
+      rights.lease = rightsChanged(rights.lease, rights.now);
+      rights.since();
+      expect(rights.silent().run().since()).toEqual([hard]);
+      expect(rights.told.at(-1)).toBe("held");
+    });
+  }
+
+  test("a claim by force goes again with the epoch that the host named last", () => {
+    for (const later of [undefined, 2n]) {
+      const desk = new Desk().someone("s2").silent("claim");
+      desk.lease = take(desk.lease, 1n);
+      desk.run();
+      if (later !== undefined) desk.lease = take(desk.lease, later);
+      desk.lease = rightsChanged(desk.lease, desk.now);
+      expect(desk.run().since()).toEqual(["claim hard if 1", `claim hard if ${later ?? 1n}`]);
+    }
   });
 
   test("K4: a claim by force that saw no epoch does not go again", () => {

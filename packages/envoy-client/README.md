@@ -334,6 +334,7 @@ The host names a role with its project.
 `want` takes a role that nobody live has, and `take` takes one by force from the holder whose epoch `holder` gave.
 `holder` asks the service each time, and says `not-known` when 5 seconds bring no answer.
 `release` lets a role go once the host has answered its open calls, or after 4 seconds.
+These start again where a late claim gives the session the role anew, since its receipts must go first.
 `close(withinMs)` ends the program's part within that time, 5 seconds where the host names none, and releases nothing.
 The host's open calls have most of it, then their receipts.
 The end of the session's presence always keeps a share, since a start that comes while the last program still counts as live hears `pending` for its own roles.

@@ -855,6 +855,44 @@ describe("claims", () => {
     await bench.run(1);
     expect(bench.hears()).toEqual(["reviewer held"]);
   });
+
+  test("K15", async () => {
+    for (const [isSeen, answer, calls] of [
+      [true, { lateBy: 8_000 }, ["hard", "hard"]],
+      [false, { lateBy: 8_000 }, ["hard", "soft", "soft"]],
+      [true, "lost", ["hard", "hard", "hard"]],
+      [false, "lost", ["hard", "soft", "soft"]],
+    ] as const) {
+      const bench = await heldWithOpen("m1");
+      const other = bench.service.give("reviewer", OTHER_SESSION);
+      bench.service.plan("claim", { answer }, { answer });
+      bench.program.mail.take(REVIEWER, isSeen ? other.epoch : undefined);
+      await bench.run(1);
+      bench.answer("m1", "handled");
+      await bench.run(20 * MINUTE);
+      expect(bench.hears()).toEqual([`${LOST}nobody known`, "reviewer held", "m1, maybe again"]);
+      expect(bench.service.role("reviewer").holder?.session).toBe(SESSION);
+      expect(bench.asked("release")).toEqual([]);
+      const seen = isSeen ? ` seen ${other.epoch}` : "";
+      expect(bench.asked("claim").slice(0, calls.length)).toEqual(
+        calls.map((mode) => `claim reviewer ${mode}${mode === "hard" ? seen : ""}`)
+      );
+    }
+    const own = await heldWithOpen("m1");
+    own.program.break();
+    await own.run(1);
+    own.service.plan("claim", { request: { lateBy: 8_000 } }, { request: "lost" });
+    own.program.comeBack();
+    await own.run(0.5);
+    own.service.give("reviewer", OTHER_SESSION);
+    own.answer("m1", "handled");
+    await own.run(7);
+    own.service.loseLeases();
+    await own.run(20 * MINUTE);
+    expect(own.hears()).toEqual([`${LOST}nobody known`]);
+    expect(own.asked("release")).toHaveLength(1);
+    expect(isFree(own)).toBe(true);
+  });
 });
 
 describe("rights", () => {

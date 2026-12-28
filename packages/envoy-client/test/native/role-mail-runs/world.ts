@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { decodeEnvelope, type Envelope } from "@legion/contracts";
 import {
   decodeRoleCatchupAnswer,
   decodeRoleCatchupRequest,
@@ -81,6 +83,7 @@ export interface Outside {
   handle(
     role: Letter,
     copy: RoleMailCopy,
+    envelope: Envelope,
     count: number,
     answer: (answer: Answer) => number
   ): boolean;
@@ -122,12 +125,14 @@ interface Mood {
 interface HostCall {
   readonly what: string;
   readonly place: number;
+  readonly isGap: boolean;
   readonly count: number;
   mood: Mood;
   readonly decide: () => Answer;
   readonly answer: (answer: Answer) => number;
   readonly fault: string;
   readonly begun: number;
+  readonly nth: number;
   off: boolean;
   arrived: boolean;
 }
@@ -170,11 +175,10 @@ interface RoleState {
   working: boolean;
   back: number;
   underWay: HostCall[];
-  furthest: number;
   taken: number;
   carried: number;
   lastOffAt: number;
-  off: number | undefined;
+  off: HostCall | undefined;
   begun: number;
   holdOpen: Sent | undefined;
   mailOpen: Sent | undefined;
@@ -222,7 +226,6 @@ function newRoleState(): RoleState {
     working: false,
     back: 0,
     underWay: [],
-    furthest: 0,
     taken: 0,
     carried: 0,
     lastOffAt: Number.NEGATIVE_INFINITY,
@@ -313,7 +316,8 @@ class World {
   readonly #hits = new Set<string>();
   readonly #record = new Map<string, Answer>();
   readonly #asked = new Map<string, number>();
-  readonly #brought = new Set<string>();
+  readonly #brought = new Map<string, RoleMailCopy>();
+  #nth = 0;
   readonly #ready = new Set<string>();
   readonly #waits = new Set<string>();
   readonly #untaken = new Set<string>();
@@ -441,7 +445,8 @@ class World {
       heartbeat: (end, answer) => {
         if (lives()) this.#heartbeat(lives, env, end, answer);
       },
-      handle: (l, copy, count, answer) => !lives() || this.#handle(lives, l, copy, count, answer),
+      handle: (l, copy, envelope, count, answer) =>
+        !lives() || this.#handle(lives, l, copy, envelope, count, answer),
       gap: (l, at, count, answer) => !lives() || this.#gap(lives, env, l, at, count, answer),
       tell: (l, told) => {
         if (lives()) this.#tell(lives, l, told);
@@ -819,6 +824,7 @@ class World {
     lives: () => boolean,
     l: Letter,
     copy: RoleMailCopy,
+    envelope: Envelope,
     count: number,
     answer: (answer: Answer) => number
   ): boolean {
@@ -828,10 +834,11 @@ class World {
       return true;
     }
     this.#say(() => `host gets ${m.name} with ${count}`);
-    this.#judgeHandle(l, m);
+    this.#judgeHandle(l, m, copy, envelope);
     return this.#host(lives, l, {
       what: m.name,
       place: 2 * Number(copy.seq),
+      isGap: false,
       count,
       answer,
       mood: MOODS[m.kind],
@@ -861,7 +868,8 @@ class World {
     this.#judgeGap(l, at);
     return this.#host(lives, l, {
       what: `gap ${l} ${at}`,
-      place: 2 * role.furthest + 1,
+      place: 1 + Math.max(0, ...role.open.filter((x) => !x.isGap).map((x) => x.place)),
+      isGap: true,
       count,
       answer,
       mood: { takes: 1_000, off: 1 },
@@ -876,16 +884,23 @@ class World {
   #host(
     lives: () => boolean,
     l: Letter,
-    given: Pick<HostCall, "what" | "place" | "count" | "answer" | "mood" | "decide">
+    given: Pick<HostCall, "what" | "place" | "isGap" | "count" | "answer" | "mood" | "decide">
   ): boolean {
     const role = this.#roles[l];
     const fault = this.#fault("host", l)?.name ?? "";
-    const call: HostCall = { ...given, fault, begun: role.begun, off: false, arrived: false };
+    this.#nth += 1;
+    const call: HostCall = {
+      ...given,
+      fault,
+      begun: role.begun,
+      nth: this.#nth,
+      off: false,
+      arrived: false,
+    };
     if (role.open.length >= MOST_OPEN) {
       this.#fail("the limits", `${role.open.length + 1} calls of role ${l} are with the host`);
     }
     this.#judgeStart(l, call);
-    role.furthest = Math.max(role.furthest, Math.floor(call.place / 2));
     if (fault === "host_not_given") {
       this.#say(() => `the host does not get ${call.what}`);
       this.#judgeTaken(l, call, "not now");
@@ -1708,7 +1723,7 @@ class World {
         }
         if (epoch === role.heard && present) {
           for (const c of answer.copies) {
-            this.#brought.add(c.copy);
+            this.#brought.set(c.copy, c);
             if (obliges) this.#ready.add(c.copy);
           }
         }
@@ -1811,8 +1826,9 @@ class World {
     }
   }
 
-  #judgeHandle(l: Letter, m: Stored): void {
+  #judgeHandle(l: Letter, m: Stored, copy: RoleMailCopy, envelope: Envelope): void {
     const role = this.#roles[l];
+    const brought = this.#brought.get(copy.copy);
     if (role.told !== "held") {
       this.#fail(
         "epoch",
@@ -1825,11 +1841,13 @@ class World {
         "only what it may get",
         `the host gets ${m.name}, which the present rights do not see`
       );
-    } else if (!this.#brought.has(m.copy.copy)) {
+    } else if (brought === undefined) {
       this.#fail(
         "only a new read",
         `the host gets ${m.name}, which no page brought in the present hold, connection and rights`
       );
+    } else if (!isDeepStrictEqual([copy, envelope], [brought, decodeEnvelope(brought.body)])) {
+      this.#fail("only a new read", `the host gets ${m.name} other than its page gave it`);
     } else if (this.#owedEnds.has(m.name)) {
       this.#fail("order", `${m.name} comes back while its receipt has no answer`);
     }
@@ -1879,7 +1897,7 @@ class World {
     if (role.taken === role.carried) return;
     role.carried = role.taken;
     const { off } = role;
-    const later = role.open.some((x) => x.place > (off ?? 0));
+    const later = off !== undefined && role.open.some((x) => isLater(x, off));
     const rest = this.#now() - role.lastOffAt;
     if (later || rest < FIRST_WAIT_MS) {
       this.#fail(
@@ -1900,14 +1918,14 @@ class World {
     const first = role.off;
     if (word === "not now") {
       role.taken += 1;
-      role.off = Math.min(first ?? call.place, call.place);
+      if (first === undefined || isLater(first, call)) role.off = call;
       if (call.begun !== role.begun) {
         this.#moves(l);
         this.#readsAnew(l);
         if (m !== undefined) this.#brought.delete(m.copy.copy);
       }
     }
-    if (word === "not now" || (first !== undefined && call.place > first)) {
+    if (word === "not now" || (first !== undefined && isLater(call, first))) {
       role.lastOffAt = this.#now();
     }
   }
@@ -2060,6 +2078,13 @@ function isMine(lease: Lease | undefined, env: Env, epoch: bigint): boolean {
   return (
     lease !== undefined && !lease.released && lease.session === env.session && lease.epoch === epoch
   );
+}
+
+/** Whether `call` stands behind `other`. A gap has no fixed place among the messages of its page,
+ * so of a gap and a message only one that also started later does. */
+function isLater(call: HostCall, other: HostCall): boolean {
+  const isFixed = !call.isGap && !other.isGap;
+  return call.place > other.place && (isFixed || call.nth > other.nth);
 }
 
 function isGiven({ kind }: Stored): boolean {

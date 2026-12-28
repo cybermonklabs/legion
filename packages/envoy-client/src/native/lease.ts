@@ -27,12 +27,14 @@ export type LeaseCall =
 
 interface DueClaim {
   readonly at: number;
-  readonly why: "asked" | "renewed" | "follows";
+  readonly follows: boolean;
 }
 
 export interface Lease {
   readonly me: { readonly session: string; readonly process: string };
   readonly wanted: boolean;
+  /** The host's own request: due, or sent in a claim that has no definite answer yet. */
+  readonly asked: "no" | "due" | "sent";
   readonly epoch: bigint | undefined;
   readonly stale: boolean;
   readonly leaving: RoleReleaseMode | undefined;
@@ -44,7 +46,6 @@ export interface Lease {
   readonly check: boolean;
   readonly holderBy: number | undefined;
   readonly open: LeaseCall | undefined;
-  readonly openAsked: boolean;
   readonly denied: boolean;
   readonly claimedAt: number;
   readonly rightsAt: number;
@@ -61,6 +62,7 @@ export function newLease(me: Lease["me"]): Lease {
   return {
     me,
     wanted: false,
+    asked: "no",
     epoch: undefined,
     stale: false,
     leaving: undefined,
@@ -72,7 +74,6 @@ export function newLease(me: Lease["me"]): Lease {
     check: false,
     holderBy: undefined,
     open: undefined,
-    openAsked: false,
     denied: false,
     claimedAt: Number.NEGATIVE_INFINITY,
     rightsAt: Number.NEGATIVE_INFINITY,
@@ -84,9 +85,10 @@ export function want(lease: Lease, now: number, previous?: string): Lease {
   return {
     ...lease,
     wanted: true,
+    asked: "due",
     leaving: lease.epoch === undefined ? undefined : lease.leaving,
     previous: previous ?? lease.previous,
-    claim: { at: now, why: "asked" },
+    claim: renewal(lease, now),
     denied: false,
     said: lease.epoch === undefined ? undefined : lease.said,
   };
@@ -96,9 +98,9 @@ export function take(lease: Lease, seen: bigint | undefined): Lease {
   return {
     ...lease,
     wanted: true,
+    asked: "due",
     leaving: lease.epoch === undefined ? undefined : lease.leaving,
     force: { seen },
-    claim: undefined,
     denied: false,
     said: undefined,
   };
@@ -109,6 +111,7 @@ export function giveUp(lease: Lease, mode: RoleReleaseMode): Lease {
   return {
     ...lease,
     wanted: false,
+    asked: "no",
     leaving: canBeHeld ? mode : undefined,
     force: undefined,
     claim: undefined,
@@ -151,10 +154,11 @@ export function sent(lease: Lease, call: LeaseCall, now: number): Lease {
   return {
     ...lease,
     open: call,
-    openAsked: isAsked(lease),
+    asked: lease.asked === "no" ? "no" : "sent",
     claimedAt: now,
+    force: undefined,
     claim: undefined,
-    row: lease.claim?.why === "follows" ? { length: lease.row.length + 1, at: now } : lease.row,
+    row: lease.claim?.follows ? { length: lease.row.length + 1, at: now } : lease.row,
   };
 }
 
@@ -164,7 +168,7 @@ export function again(lease: Lease): { readonly lease: Lease; readonly call: Lea
   if (open.verb !== "claim") return { lease, call: open };
   const blind = open.mode === "hard" && open.seen === undefined;
   if (lease.wanted && !lease.denied && !blind) return { lease, call: open };
-  return { lease: { ...lease, force: undefined }, call: { verb: "read" } };
+  return { lease, call: { verb: "read" } };
 }
 
 export function claimAnswered(
@@ -173,11 +177,13 @@ export function claimAnswered(
   now: number,
   random: () => number
 ): LeaseChange {
-  const lease: Lease = { ...before, open: undefined, force: undefined };
+  const lease: Lease = { ...before, open: undefined };
   if (answer.result === "held") {
     const { holder_epoch: epoch } = answer;
     const held: Lease = {
       ...lease,
+      asked: "no",
+      force: undefined,
       previous: undefined,
       claim: undefined,
       check: false,
@@ -202,7 +208,7 @@ export function readAnswered(
   random: () => number
 ): LeaseChange {
   const lease: Lease = { ...before, open: undefined };
-  const isAfterLoss = before.holderBy !== undefined && asked(lease) === undefined;
+  const isAfterLoss = before.holderBy !== undefined && lease.asked === "no";
   if (answer.result === "not_allowed") return lease.wanted ? deny(lease, false) : change(lease);
   if (answer.result === "no_lease") {
     if (isAfterLoss) return gone(lease);
@@ -212,9 +218,8 @@ export function readAnswered(
   }
   const { holder, holder_epoch: epoch } = answer;
   if (holder?.session !== lease.me.session || holder.client_instance_id !== lease.me.process) {
-    const saysNothing = lease.denied || lease.force !== undefined;
-    if (lease.epoch === undefined && saysNothing) return change({ ...lease, leaving: undefined });
-    if (asked(lease) !== undefined) return change(unheld(lease), undefined, lost(lease));
+    if (lease.epoch === undefined && lease.denied) return change({ ...lease, leaving: undefined });
+    if (lease.asked === "due") return change(unheld(lease), undefined, lost(lease));
     return heldByOther(lease, holder ?? undefined, now, random);
   }
   if (holder.handed_back)
@@ -242,7 +247,12 @@ export function claimAgain(lease: Lease, now: number, random: () => number): Lea
 export function superseded(lease: Lease, now: number): LeaseChange {
   if (lease.leaving !== undefined) return left(lease, now);
   return {
-    lease: { ...unheld(lease), claim: asked(lease), check: true, holderBy: now + HOLDER_BY_MS },
+    lease: {
+      ...unheld(lease),
+      claim: askedClaim(lease),
+      check: true,
+      holderBy: now + HOLDER_BY_MS,
+    },
     tell: [],
     mail: "lose",
   };
@@ -273,25 +283,27 @@ export function connected(lease: Lease, now: number): Lease {
 
 export function rightsChanged(before: Lease, now: number): Lease {
   const { open } = before;
-  const blind = open?.verb === "claim" && open.mode === "hard" && open.seen === undefined;
+  const hard = open?.verb === "claim" && open.mode === "hard" ? open : undefined;
+  const blind = hard !== undefined && hard.seen === undefined;
   const lease: Lease = {
     ...before,
     open: undefined,
     denied: false,
     rightsAt: now,
-    force: blind ? undefined : before.force,
+    force: hard?.seen === undefined || before.asked === "due" ? before.force : { seen: hard.seen },
     check:
       before.check ||
       open?.verb === "read" ||
       (open?.verb === "claim" && (blind || !before.wanted)),
   };
-  return lease.wanted && !blind ? { ...lease, claim: renewal(before, now) } : lease;
+  if (!lease.wanted || blind) return lease;
+  return { ...lease, asked: lease.asked === "no" ? "no" : "due", claim: renewal(lease, now) };
 }
 
 function change(lease: Lease, notice?: HoldNotice, mail?: "hold" | "lose"): LeaseChange {
   const told = notice === undefined || sameWord(lease.said, notice);
   const isLost = notice?.kind === "lost";
-  const wanted = lease.wanted && (!isLost || isAsked(lease));
+  const wanted = lease.wanted && (!isLost || lease.asked !== "no");
   return {
     lease: notice === undefined ? lease : { ...lease, said: notice, holderBy: undefined, wanted },
     tell: told ? [] : [notice],
@@ -313,17 +325,18 @@ function lost(lease: Lease): "lose" | undefined {
 }
 
 function gone(lease: Lease): LeaseChange {
-  return change({ ...unheld(lease), claim: asked(lease) }, { kind: "lost" }, lost(lease));
+  return change({ ...unheld(lease), claim: askedClaim(lease) }, { kind: "lost" }, lost(lease));
 }
 
 function heldByOther(
-  lease: Lease,
+  before: Lease,
   holder: RoleLeaseHolder | undefined,
   now: number,
   random: () => number
 ): LeaseChange {
+  const lease: Lease = { ...before, asked: before.asked === "due" ? "due" : "no" };
   const mail = lost(lease);
-  const free = { ...unheld(lease), claim: asked(lease) };
+  const free = { ...unheld(lease), claim: askedClaim(lease) };
   const isUnnamed = lease.said?.kind === "lost" && lease.said.holder === undefined;
   const isMine = holder?.session === lease.me.session;
   if (!lease.wanted && (isMine || !isUnnamed)) return change(free, undefined, mail);
@@ -334,10 +347,10 @@ function heldByOther(
       mail
     );
   }
-  const waiting = lease.claim?.why === "follows" ? lease.claim : free.claim;
+  const waiting = lease.claim?.follows ? lease.claim : free.claim;
   const nth = lease.row.length + 1;
   return change(
-    { ...free, claim: waiting ?? { at: now + claimPause(nth, random), why: "follows" } },
+    { ...free, claim: waiting ?? { at: now + claimPause(nth, random), follows: true } },
     { kind: "pending" },
     mail
   );
@@ -345,7 +358,15 @@ function heldByOther(
 
 function deny(lease: Lease, check: boolean): LeaseChange {
   return change(
-    { ...unheld(lease), claim: undefined, denied: true, check, drop: lease.epoch ?? lease.drop },
+    {
+      ...unheld(lease),
+      asked: "no",
+      force: undefined,
+      claim: undefined,
+      denied: true,
+      check,
+      drop: lease.epoch ?? lease.drop,
+    },
     { kind: "not-allowed" },
     lost(lease)
   );
@@ -353,11 +374,7 @@ function deny(lease: Lease, check: boolean): LeaseChange {
 
 function left(lease: Lease, now: number): LeaseChange {
   const free = unheld(lease);
-  return change(
-    lease.wanted ? { ...free, claim: { at: now, why: "asked" } } : free,
-    undefined,
-    "lose"
-  );
+  return change(lease.wanted ? { ...free, claim: renewal(lease, now) } : free, undefined, "lose");
 }
 
 function leaseLost(lease: Lease, now: number, random: () => number): Lease {
@@ -365,23 +382,17 @@ function leaseLost(lease: Lease, now: number, random: () => number): Lease {
 }
 
 function claimSoon(lease: Lease, now: number, random: () => number): Lease {
-  if (lease.claim !== undefined) return lease;
-  if (now - lease.row.at >= QUIET_MS) {
-    return { ...lease, claim: { at: now, why: "follows" }, row: { ...lease.row, length: 0 } };
-  }
-  return { ...lease, claim: { at: now + claimPause(lease.row.length, random), why: "follows" } };
+  if (lease.claim?.follows) return lease;
+  const isQuiet = now - lease.row.at >= QUIET_MS;
+  const row = isQuiet ? { ...lease.row, length: 0 } : lease.row;
+  const at = lease.claim?.at ?? (isQuiet ? now : now + claimPause(row.length, random));
+  return { ...lease, row, claim: { at, follows: true } };
 }
 
-/** The claim that keeps or takes back a role. It stays the host's own request where one waits. */
-function renewal(lease: Lease, now: number): DueClaim {
-  return { at: now, why: isAsked(lease) ? "asked" : "renewed" };
+function renewal({ claim }: Lease, now: number): DueClaim {
+  return { at: now, follows: claim?.follows ?? false };
 }
 
-function isAsked(lease: Lease): boolean {
-  const isOpen = lease.open?.verb === "claim" && lease.openAsked;
-  return isOpen || lease.force !== undefined || asked(lease) !== undefined;
-}
-
-function asked(lease: Lease): DueClaim | undefined {
-  return lease.claim?.why === "asked" ? lease.claim : undefined;
+function askedClaim(lease: Lease): DueClaim | undefined {
+  return lease.asked === "no" ? undefined : lease.claim;
 }
