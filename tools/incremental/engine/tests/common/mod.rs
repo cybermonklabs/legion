@@ -52,6 +52,7 @@ impl Scratch {
     }
 
     pub fn engine<'a>(&self, plugin: &'a mut Closures) -> Engine<'a> {
+        plugin.root = Some(self.path(""));
         Engine::new(World::new(self.path("")), self.store(), Some(plugin), Maker::default()).unwrap()
     }
 
@@ -81,8 +82,10 @@ pub struct Closures<'a> {
     pub units: Vec<Unit>,
     pub answer: AnswerWith<'a>,
     pub run: RunWith<'a>,
-    /// What each process shares.
+    /// What each process shares. A question alone gets the answer that it has when the process starts, where `root` is known.
     pub shared: Vec<Asked>,
+    /// The root of the project, which [`Scratch::engine`] sets.
+    pub root: Option<PathBuf>,
     /// Each question that was asked, with the asker.
     pub asked: RefCell<Vec<(Option<String>, Question)>>,
     /// For each request for several askers: who asks, and how many questions.
@@ -110,6 +113,7 @@ impl<'a> Closures<'a> {
             answer: Box::new(answer),
             run: Box::new(run),
             shared: Vec::new(),
+            root: None,
             asked: RefCell::default(),
             many: RefCell::default(),
             handed: RefCell::default(),
@@ -169,6 +173,14 @@ impl Plugin for Closures<'_> {
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
         self.started.borrow_mut().push(units.clone());
         let shared = format!("process {}", self.started.borrow().len());
+        let world = self.root.clone().map(World::new);
+        let got = |one: &Asked| match (one, &world) {
+            (Asked::Alone(question), Some(world)) => {
+                world.answer(question).map_or_else(|| one.clone(), |answer| Asked::Got(question.clone(), answer))
+            }
+            _ => one.clone(),
+        };
+        let shares: Vec<Asked> = self.shared.iter().map(got).collect();
         for unit in units {
             let mut ran = (self.run)(&unit.unit);
             if !self.shared.is_empty() {
@@ -177,7 +189,7 @@ impl Plugin for Closures<'_> {
             self.events.push_back(Event::Ran(ran));
         }
         if !self.shared.is_empty() {
-            self.events.push_back(Event::Shared(shared, self.shared.clone()));
+            self.events.push_back(Event::Shared(shared, shares));
         }
         self.events.push_back(Event::Done(id));
         Ok(())

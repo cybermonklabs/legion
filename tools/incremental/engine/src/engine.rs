@@ -1321,6 +1321,9 @@ impl<'a> Engine<'a> {
         let mut first: Vec<NoteNo> = before.iter().copied().chain(own).chain(used).collect();
         let mut knows = self.named_by(&first);
         let mut shared: Vec<Notes> = Vec::new();
+        // A process that lives through several units read what it shares before all of them but the first were decided, so
+        // the answer of today is not what it saw. Only the plug-in knows when it read.
+        let mut unanswered = None;
         for name in ran.shared {
             let key = (name, parts.clone());
             if !lists.contains_key(&key) {
@@ -1331,6 +1334,7 @@ impl<'a> Engine<'a> {
                 lists.insert(key.clone(), (list.into(), alone, of_list));
             }
             let (list, of_list, places) = &lists[&key];
+            unanswered = unanswered.or_else(|| of_list.first().copied());
             alone.extend(of_list);
             knows.extend(places.iter().cloned());
             shared.push(list.clone());
@@ -1353,6 +1357,10 @@ impl<'a> Engine<'a> {
                 complete = Complete::No(why);
             }
         };
+        if let Some(note) = unanswered {
+            let question = self.store.facts.notes.get(note).question;
+            miss(format!("{} is shared without the answer that the process got", self.text(question)));
+        }
         let held = &self.held[&unit];
         let mut moved = held.moved;
         let is_said = |note: &NoteNo| {

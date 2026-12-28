@@ -144,6 +144,8 @@ Your program lives until the engine ends, so it can keep workers warm between re
 
 - `shared` names a `{"shared": {"name": "…", "asked": […]}}` line: questions that belong to no unit alone, such as those of the start-up of one process.
   They count for each unit that names them.
+  Give each with the answer that the process got: a process that lives through several units read it before most of them were decided, and only you know when.
+  A question alone in a `shared` line makes the record of each unit that names it incomplete, and the record says which question.
   Write the line before the `ran` lines that name it, or the results are lost if a time limit ends your program in between.
 
 - `parts` names files that the process opened and used only in part, with one list of questions that stand for them all: `[{"files": ["words.idx"], "asked": [0, 1]}]`.
