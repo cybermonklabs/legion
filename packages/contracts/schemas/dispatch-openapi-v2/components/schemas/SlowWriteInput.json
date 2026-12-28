@@ -9,6 +9,9 @@
     },
     "path": {
       "type": "string"
+    },
+    "refuse_notice": {
+      "type": "boolean"
     }
   },
   "required": [

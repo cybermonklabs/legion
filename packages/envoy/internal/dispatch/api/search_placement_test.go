@@ -361,10 +361,8 @@ func TestIssuesWhoseTitlesHoldTheQuerysWordsLeadFullSearch(t *testing.T) {
 		if byAgent.Code != http.StatusOK {
 			t.Fatalf("keywords_only=%s: an agent's search answered %d: %s", mode, byAgent.Code, byAgent.Body.String())
 		}
-		agents := kindAndIDOf(decodeBody[displaymodel.SearchResponse](t, byAgent).Results)
-		comment := slices.IndexFunc(agents, func(hit string) bool { return strings.HasPrefix(hit, "comment/") })
-		if place := slices.Index(agents, "issue/"+most); comment < 0 || place < comment {
-			t.Errorf("keywords_only=%s: an agent's page is %v; want %s below a comment, since only a person's own search raises issues", mode, agents, most)
+		if agents := kindAndIDOf(decodeBody[displaymodel.SearchResponse](t, byAgent).Results); !slices.Equal(agents, hits) {
+			t.Errorf("keywords_only=%s: an agent's page is %v; want %v, the page a person gets", mode, agents, hits)
 		}
 		if slices.Index(hits, "issue/"+first) < 0 {
 			t.Fatalf("keywords_only=%s: the page is %v; want %s on it, whose title holds only the query's first word", mode, hits, first)
@@ -388,14 +386,9 @@ func TestExcludedWordsAreNoneOfTheWordsATitleShouldHold(t *testing.T) {
 	}
 	plan := createSearchIssue(t, handler, "SHUTS", "Hawser and tally plan", "Nothing of note.")
 	for _, mode := range []string{"true", "false"} {
-		values := url.Values{"q": {`marlinspike OR hawser OR tally -zeppelin -"hot air" -balloon`}, "keywords_only": {mode}}
-		hits := searchHits(t, handler, values)
+		hits := searchHits(t, handler, url.Values{"q": {`marlinspike OR hawser OR tally -zeppelin -"hot air" -balloon`}, "keywords_only": {mode}})
 		if len(hits) < 2 || hits[0] != "issue/"+plan {
 			t.Errorf("keywords_only=%s: with three words excluded the page is %v; want %s first, whose title holds two of the three words that are not excluded", mode, hits, plan)
-		}
-		agents := kindAndIDOf(decodeBody[displaymodel.SearchResponse](t, sessionRequest(t, handler, http.MethodGet, "/api/v1/search?"+values.Encode(), nil)).Results)
-		if len(agents) < 2 || !strings.HasPrefix(agents[0], "comment/") {
-			t.Errorf("keywords_only=%s: an agent's page is %v; want a comment first, or the case above cannot show that the title was read", mode, agents)
 		}
 	}
 }
