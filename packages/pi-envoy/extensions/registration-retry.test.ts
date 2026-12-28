@@ -29,6 +29,7 @@ import {
   settle,
   UNRACED_PASS_DEADLINE_MS,
   useExtensionHarness,
+  useListenerRetryDelay,
   withEnvoyTimings,
 } from "../test/extension-harness";
 import {
@@ -44,6 +45,7 @@ import {
 import type { SessionContext, ToolResult } from "../test/stand-in-host";
 
 useExtensionHarness();
+useListenerRetryDelay(0);
 
 const START_CADENCE_MS = 15_000;
 

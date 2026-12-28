@@ -16,6 +16,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -245,7 +246,7 @@ func TestRegisteredCleanupJoinsRealShutdownAfterStopCutoff(t *testing.T) {
 	}
 	actual := server.natsServer()
 	server.mu.Lock()
-	down := server.shutdown.done
+	down := server.stopping.down
 	server.mu.Unlock()
 	gate := &shutdownNoticeHold{Logger: server.log, reached: make(chan struct{}), gate: make(chan struct{})}
 	actual.SetLoggerV2(gate, false, false, false)
@@ -272,7 +273,6 @@ func TestRegisteredCleanupJoinsRealShutdownAfterStopCutoff(t *testing.T) {
 	if now := time.Now(); giveUp.After(now) || !last.After(now) {
 		t.Fatalf("the owner's deadline does not separate Stop's give-up at %s, already past, from cleanup's end at %s, still ahead", giveUp, last)
 	}
-	owner.deadlineRead = make(chan struct{})
 	actorDone := make(chan struct{})
 	cancelActor := make(chan struct{})
 	actorResult := make(chan error, 1)
@@ -283,10 +283,12 @@ func TestRegisteredCleanupJoinsRealShutdownAfterStopCutoff(t *testing.T) {
 	})
 	go func() {
 		defer close(actorDone)
-		select {
-		case <-owner.deadlineRead:
-		case <-cancelActor:
-			return
+		for len(goroutinetest.Running("testnats.(*serverStop).join(")) == 0 {
+			select {
+			case <-cancelActor:
+				return
+			case <-time.After(testwait.Poll):
+			}
 		}
 		defer gate.release()
 		data, err := os.ReadFile(marker)
@@ -352,18 +354,13 @@ func (h *shutdownNoticeHold) release() { h.once.Do(func() { close(h.gate) }) }
 
 type lifecycleOwner struct {
 	*errorRecorder
-	cleanups     []func()
-	deadline     time.Time
-	deadlineRead chan struct{}
-	deadlineSeen sync.Once
+	cleanups []func()
+	deadline time.Time
 }
 
 func (o *lifecycleOwner) Cleanup(clean func()) { o.cleanups = append(o.cleanups, clean) }
 
 func (o *lifecycleOwner) Deadline() (time.Time, bool) {
-	if o.deadlineRead != nil {
-		o.deadlineSeen.Do(func() { close(o.deadlineRead) })
-	}
 	if !o.deadline.IsZero() {
 		return o.deadline, true
 	}
@@ -497,8 +494,8 @@ func holdInstanceShutdown(t testing.TB, server *Server, mode, phase string) (*he
 	t.Helper()
 	hold := &heldInstanceShutdown{phase: phase, reached: make(chan struct{}), gate: make(chan struct{})}
 	server.mu.Lock()
-	hold.shutdownServer = server.shutdown.srv
-	server.shutdown.srv = hold
+	hold.shutdownServer = server.stopping.srv
+	server.stopping.srv = hold
 	server.mu.Unlock()
 	returned := make(chan struct{})
 	t.Cleanup(func() {
@@ -511,7 +508,7 @@ func holdInstanceShutdown(t testing.TB, server *Server, mode, phase string) (*he
 			_ = server.LameDuck()
 		}()
 	} else {
-		down := server.beginShutdown(false)
+		down := server.beginShutdown(false).down
 		go func() {
 			<-down
 			close(returned)
