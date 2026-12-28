@@ -57,6 +57,9 @@ if [[ $command == query ]]; then
   [[ ! -e broken/BUILD.bazel || -s broken/BUILD.bazel ]] || exit 0
   read -r _ version < bazel/query-input.py
   printf '{"type":"RULE","rule":{"name":"//a:%s_test","ruleClass":"sh_test"}}\n' "$version"
+  if [[ -s broken/BUILD.bazel ]]; then
+    printf '{"type":"RULE","rule":{"name":"//broken:b","ruleClass":"sh_test"}}\n'
+  fi
 fi
 STUB
 chmod +x "$work/bazel"
@@ -236,7 +239,16 @@ while (( $# )); do
   esac
   shift 2
 done
-printf '%s\t%s\n' "${PWD##*/}" "$(grep -c '"UNLOADED".*"//broken"' "$base_rules")" >> "$RULE_LOG"
+if [[ -z $base_rules ]]; then
+  result='live query'
+elif grep -q '"UNLOADED".*"//broken"' "$base_rules"; then
+  result=1
+elif grep -q '"name":"//broken:b"' "$base_rules"; then
+  result='restored rule'
+else
+  result='missing rule'
+fi
+printf '%s\t%s\n' "${PWD##*/}" "$result" >> "$RULE_LOG"
 cp finding "$LEGION_INVENTORY_FINDINGS"
 echo "test inventory: complete"
 [[ ! -s finding ]]
@@ -248,6 +260,7 @@ broken_base=$(git -C "$root" rev-parse HEAD)
 sed -i 4d "$root/broken/BUILD.bazel"
 printf '# candidate\n' > "$root/bazel/query-input.py"
 git -C "$root" commit -q -am "repair the base and change a checker"
+repaired=$(git -C "$root" rev-parse HEAD)
 
 inventory_against_broken_base() {
   : > "$STUB_LOG"
@@ -279,6 +292,21 @@ inventory_against_broken_base
 check "the finding is new, since the base's own findings are unknown" \
   "$(contains "$output" "::error::The checker of the change base ($broken_base) finds in this tree: a fault")"
 check "the check fails" "$(is "$status" 1)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: the broken base's graph reader predates the recovery command"
+git -C "$root" reset -q --hard "$broken_base"
+sed -i -e '/^if __name__ == "__main__":/,$d' \
+  -e '/^    def filled(self, tested):/,/^    def _attribute/{ /^    def _attribute/!d; }' \
+  "$root/bazel/bazel_patterns.py"
+git -C "$root" commit -q -am "use the older graph reader"
+broken_base=$(git -C "$root" rev-parse HEAD)
+git -C "$root" restore --source "$repaired" -- broken/BUILD.bazel bazel/bazel_patterns.py
+git -C "$root" commit -q -am "repair the package and update the graph reader"
+inventory_against_broken_base
+check "the repair works against the older reader" "$(is "$status" 0)"
+check "the old checker sees the restored rule, while the updated checker queries again" \
+  "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'candidate\tlive query\nhead-tree\trestored rule')"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 summary "check-inventory.sh"

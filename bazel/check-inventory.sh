@@ -141,8 +141,9 @@ PY
 # A base that does not load is read without the packages that the change repairs. The graph names
 # them, so that each check that reads it says what it did not compare.
 capture_base_graph() {
+  local recovery_helper=$PWD/bazel/bazel_patterns.py
   capture_graph "$base_tree" "$graph_for_base" && return
-  (cd "$base_tree" && python3 -I "$scratch/base-graph-reader.py" empty-unloaded "$head_tree") > "$scratch/unloaded" || return
+  (cd "$base_tree" && python3 -I "$recovery_helper" empty-unloaded "$head_tree") > "$scratch/unloaded" || return
   capture_graph "$base_tree" "$graph_for_base" emptied || return
   jq -Rc '{type: "UNLOADED", package: .}' "$scratch/unloaded" >> "$graph_for_base"
 }
@@ -242,6 +243,28 @@ if [[ $checker_changed == true ]]; then
   replay_base=()
   if grep -qF -- '--base-rules)' "$scratch/base-inventory"; then
     replay_base=(--base-rules "$graph_for_base")
+    if [[ -s $scratch/unloaded ]]; then
+      replay_graph=$scratch/replay-comparison.rules
+      python3 -I - "$scratch/base-graph-reader.py" bazel/bazel_patterns.py "$graph_for_base" "$graph_for_head" \
+        > "$replay_graph" <<'PY' || unknown "could not prepare the comparison graph for replay"
+import runpy
+import shutil
+import sys
+from pathlib import Path
+
+base_reader, current_reader, base, head = sys.argv[1:]
+with Path(base).open() as base_rules:
+    if hasattr(runpy.run_path(base_reader)["RuleGraph"], "filled"):
+        shutil.copyfileobj(base_rules, sys.stdout)
+    else:
+        graph = runpy.run_path(current_reader)["RuleGraph"]
+        with Path(head).open() as head_rules:
+            restored = graph(base_rules).filled(graph(head_rules))
+        for rule in restored.rules.values():
+            print(rule.line)
+PY
+      replay_base=(--base-rules "$replay_graph")
+    fi
   fi
   run_inventory "$head_tree" 'the candidate tree using the base checker' base-checker-tree "$scratch" \
     --rules "$graph_for_head" "${replay_base[@]}" > "$scratch/base-checker-tree.output" 2>&1 &
