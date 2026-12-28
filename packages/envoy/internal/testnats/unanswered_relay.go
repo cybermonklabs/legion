@@ -35,6 +35,9 @@ func StartUnansweredRelayOn(t testing.TB, target, subject string) *UnansweredRel
 	return startUnansweredRelayOn(t, target, subject, nil)
 }
 
+// StartPublishRewriteRelayOn relays to target and rewrites each message published to subject, or below
+// it where subject ends in ">". Sent, Arm, Misdirect and HoldNext match subject as it is written, so
+// they count and hold nothing for a subject that ends in ">".
 func StartPublishRewriteRelayOn(t testing.TB, target, subject string, rewrite func([]byte) ([]byte, error)) *UnansweredRelay {
 	t.Helper()
 	return startUnansweredRelayOn(t, target, subject, func(data []byte) ([]byte, bool) {

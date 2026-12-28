@@ -3,8 +3,10 @@ package cistore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -226,6 +228,69 @@ func TestAHeadsOwnRecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 	}
 }
 
+// TestTheMarksOfTheRecordsTheLeaderReadsStand: the leader cannot open the block of one record, and the
+// marks it does read are answered beside the error, by a read past a cursor and by a whole one alike.
+// The next read goes on from the last record read, and one that found none from its own cursor.
+func TestTheMarksOfTheRecordsTheLeaderReadsStand(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store := openStore(t, conn)
+	revisions := make([]uint64, 3)
+	for i := range revisions {
+		h := head{"example-org", "example-repo", strconv.Itoa(81 + i), fmt.Sprintf("%040x", 0x81+i)}
+		if err := record(store, h.check("build", uint64(918+i), "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
+			t.Fatalf("record %s: %v", h.key(), err)
+		}
+		entry, err := store.kv().GetFromLeader(testwait.Context(t), h.key())
+		if err != nil {
+			t.Fatalf("read %s: %v", h.key(), err)
+		}
+		revisions[i] = entry.Revision()
+	}
+	unread := bustest.StartUnreadableKeys(t, serverURL(t), bus.CIStateBucket)
+	writer := dispatchWriter(t, testnats.Connect(t, unread.URL()))
+	base := writer.store.kv()
+	watches := &kvwatchtest.EarlyWatches{KeyValue: base.WatchHandle()}
+	writer.store.kv = func() bus.KeyValue { return bus.NewKeyValue(base.Legacy(), watches, base.Streams()) }
+	ctx, now := testwait.Context(t), time.Now()
+	from := MarksCursor{Revision: revisions[0] - 1, At: now.Add(-time.Minute)}
+	for _, row := range []struct {
+		name            string
+		from            MarksCursor
+		first, through  int
+		delivered       []int
+		marked          bool
+		cursor          MarksCursor
+		wantUnreadAgain bool
+	}{
+		{"the record in the middle", from, 1, 1, []int{1, 0}, true, MarksCursor{revisions[2], now}, false},
+		{"the newest record", from, 2, 2, []int{2, 0}, true, MarksCursor{revisions[1], now}, true},
+		{"each record", from, 0, 2, []int{0, 0}, false, from, true},
+		{"the record in the middle, read whole", MarksCursor{}, 1, 1, []int{1, 0}, true, MarksCursor{revisions[2], now}, false},
+		{"the newest record, read whole", MarksCursor{}, 2, 2, []int{2, 2}, true, MarksCursor{revisions[1], now}, true},
+		{"each record, read whole", MarksCursor{}, 0, 2, []int{0, 0}, false, MarksCursor{}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			unread.FailWhere(func(read bustest.StoredRead) bool {
+				if read.Kind == bustest.LastRead {
+					return row.through == len(revisions)-1
+				}
+				return revisions[row.first] <= read.Seq && read.Seq <= revisions[row.through]
+			})
+			watches.End(row.delivered...)
+			marks, err := writer.ReadMarks(ctx, now, now.Add(-time.Hour), row.from)
+			if !errors.Is(err, bus.ErrUnreadableSubject) || marks.Newest.IsZero() == row.marked || marks.Cursor != row.cursor {
+				t.Fatalf("ReadMarks = %+v (%v), want a mark %t, the cursor %+v and bus.ErrUnreadableSubject", marks, err, row.marked, row.cursor)
+			}
+			watches.End(0, 0)
+			if _, err := writer.ReadMarks(ctx, now, now.Add(-time.Hour), marks.Cursor); errors.Is(err, bus.ErrUnreadableSubject) != row.wantUnreadAgain {
+				t.Fatalf("the read past that cursor = %v, want the record unread again: %t", err, row.wantUnreadAgain)
+			}
+		})
+	}
+}
+
 // TestANoteOntoAHeldRecordTheLeaderCannotReadIsAnError: the store's copy holds the record of the job's
 // commit, and the leader lists it and finds no message there. The note is refused at once, not dropped,
 // and the same note is on the record once the leader reads it.
@@ -311,26 +376,5 @@ func TestANoteGoesPastARecordThatDoesNotDecode(t *testing.T) {
 		return line["key"] != broken.key() || line["msg"] != "ci record of a job's commit does not decode, so the job's attempt is not noted on it"
 	}); len(got) != 2 {
 		t.Fatalf("%d lines name %s, want one for each of the two readings: %q", len(got), broken.key(), logged.String())
-	}
-}
-
-// TestTheMarksOfAnUnreadableRecordAreAnError: the watch of the first scan ends before the one record,
-// and the leader lists that record and finds no message there.
-func TestTheMarksOfAnUnreadableRecordAreAnError(t *testing.T) {
-	t.Parallel()
-	h := head{"example-org", "example-repo", "76", "7777777777777777777777777777777777777776"}
-	direct, cleanup := connectNATS(t)
-	t.Cleanup(cleanup)
-	if err := record(openStore(t, direct), h.check("build", 912, "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
-		t.Fatalf("record %s: %v", h.key(), err)
-	}
-	unread := kvwatchtest.StartUnreadKeys(t, kvwatchtest.StartEndedWatches(t, serverURL(t), bus.CIStateBucket), bus.CIStateBucket)
-	unread.Miss(h.key(), -1)
-	conn := testnats.Connect(t, unread.URL())
-	t.Cleanup(conn.Close)
-	now := time.Now()
-	marks, err := dispatchWriter(t, conn).ReadMarks(testwait.Context(t), now, now.Add(-time.Hour), MarksCursor{})
-	if !errors.Is(err, bus.ErrUnreadableSubject) {
-		t.Fatalf("ReadMarks = %+v (%v), want bus.ErrUnreadableSubject", marks, err)
 	}
 }

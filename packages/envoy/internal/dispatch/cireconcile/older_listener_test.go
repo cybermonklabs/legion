@@ -599,6 +599,50 @@ func (h *harness) stampedByAnotherProcessThenRolledBack(delivery string) (advanc
 	return advance, settlements
 }
 
+type marksPartlyUnread struct {
+	Writer
+	reads *[]cistore.MarksCursor
+}
+
+func (w marksPartlyUnread) ReadMarks(ctx context.Context, now, since time.Time, cursor cistore.MarksCursor) (cistore.Marks, error) {
+	marks, err := w.Writer.ReadMarks(ctx, now, since, cursor)
+	if err != nil {
+		return marks, err
+	}
+	*w.reads = append(*w.reads, cursor, marks.Cursor)
+	return marks, &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "$KV." + bus.CIStateBucket + ".>"}
+}
+
+// TestAPassGoesOnWithTheMarksItReadsBesideARecordTheLeaderCannotRead: one record whose block the stream's
+// leader cannot open costs the pass that record's mark alone, and a WARN.
+func TestAPassGoesOnWithTheMarksItReadsBesideARecordTheLeaderCannotRead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	advance := h.clockAt(h.ciClock.Now())
+	marked := head(991)
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	h.post("check_run", webhookFor("check_run", atHead(gitHubRepository, marked.sha, unfinished(checkRun(991, "build", "in_progress", "", otherApp, "2026-11-05T03:01:00Z"))), marked.number), "partly-unread-marks-1")
+	var cursors []cistore.MarksCursor
+	open := h.reconciler.Open
+	h.reconciler.Open = func() (Writer, error) {
+		writer, err := open()
+		return marksPartlyUnread{writer, &cursors}, err
+	}
+	for pass := 1; pass <= 2; pass++ {
+		h.pass()
+		if line := h.passLine(); line["listener_marks"] != true || line["marks_read"] != false {
+			t.Fatalf("pass %d says %v, want it beside the listener whose mark it read, with marks_read false", pass, line)
+		}
+		if warned := len(h.lines("ci reconcile did not read the webhook marks of the CI bucket")); warned != pass {
+			t.Fatalf("after pass %d %d lines named the record it did not read, want one for each pass", pass, warned)
+		}
+		advance(Interval)
+	}
+	if len(cursors) != 4 || cursors[1].Revision == 0 || cursors[2] != cursors[1] {
+		t.Fatalf("the passes read the marks past and up to %+v, want the second read to go on where the first ended", cursors)
+	}
+}
+
 func TestAfterALeaseMoveUnderAnHourThePassReadsAgainAHeadStampedBesideMarksTheOlderListenerOverwrote(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)

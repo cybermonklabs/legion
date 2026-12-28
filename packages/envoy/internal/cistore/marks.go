@@ -3,11 +3,13 @@ package cistore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -34,7 +36,10 @@ func (r markedRecord) markTime() int64 {
 	return r.LastEventAt
 }
 
-const MarksWait = 30 * time.Second
+const (
+	MarksWait  = 30 * time.Second
+	marksStall = 2 * time.Second
+)
 
 type MarksCursor struct {
 	Revision uint64
@@ -83,6 +88,11 @@ func (s KeySpellings) Of(owner, repo string) iter.Seq2[string, string] {
 	}
 }
 
+// ReadMarks reads the webhook marks that the bucket's records hold past cursor, or since since where
+// cursor is no place to go on from, and answers the newest and the cursor of the next read. Records
+// that the stream's leader lists and cannot read are a bus.ErrUnreadableSubject, beside the marks of
+// the records that it does read: their cursor is the last record read, and the cursor given where the
+// leader reads none, so a next read asks for the newest unread record again.
 func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor MarksCursor) (Marks, error) {
 	ctx, cancel := context.WithTimeout(ctx, MarksWait)
 	defer cancel()
@@ -92,48 +102,60 @@ func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor Mar
 		return Marks{}, err
 	}
 	whole := cursor.At.IsZero() || cursor.Revision > stream.LastSeq || cursor.At.Before(since)
-	revision := stream.LastSeq
-	var spellings KeySpellings
-	answer := func(newest int64) Marks {
-		marks := Marks{Cursor: MarksCursor{Revision: revision, At: now}, Whole: whole, Spellings: spellings}
-		if newest > 0 {
-			marks.Newest = time.UnixMilli(newest)
-		}
-		return marks
-	}
+	marks := Marks{Cursor: MarksCursor{Revision: stream.LastSeq, At: now}, Whole: whole}
 	if stream.LastSeq == 0 || (!whole && cursor.Revision == stream.LastSeq) {
-		return answer(0), nil
+		return marks, nil
 	}
-	log := w.store.logger.Slog()
+	var last uint64
+	var unread error
+	scan := func(from uint64, visit func(kvwatch.Entry), opts ...kvwatch.ScanOption) error {
+		_, err := kvwatch.ScanWritesSince(ctx, kv, recordKeys, "webhook marks", from, marksStall, w.store.logger.Slog(), func(entry kvwatch.Entry) error {
+			last = max(last, entry.Revision)
+			visit(entry)
+			return nil
+		}, opts...)
+		if !errors.Is(err, bus.ErrUnreadableSubject) {
+			return err
+		}
+		if unread == nil {
+			unread = err
+		}
+		return nil
+	}
 	from := cursor.Revision + 1
 	if whole {
 		from = 0
-		if _, err := kvwatch.ScanExistingKeys(ctx, kv, recordKeys, "webhook marks", MarksWait, log, func(entry kvwatch.Entry) error {
-			revision = max(revision, entry.Revision)
-			spellings.add(entry.Key)
+		if err := scan(max(stream.FirstSeq, 1), func(entry kvwatch.Entry) {
+			marks.Spellings.add(entry.Key)
 			if !entry.Created.Before(since) && (from == 0 || entry.Revision < from) {
 				from = entry.Revision
 			}
-			return nil
-		}, kvwatch.ScanMetaOnly(), kvwatch.ScanFailOnUnread()); err != nil {
+		}, kvwatch.ScanMetaOnly()); err != nil {
 			return Marks{}, err
-		}
-		if from == 0 {
-			return answer(0), nil
 		}
 	}
 	var newest int64
-	if _, err := kvwatch.ScanWritesSince(ctx, kv, recordKeys, "webhook marks", from, MarksWait, log, func(entry kvwatch.Entry) error {
-		revision = max(revision, entry.Revision)
-		var record markedRecord
-		if json.Unmarshal(entry.Value, &record) != nil || record.Kind == retiredHeadKind ||
-			entry.Key != Key(record.Owner, record.Repo, record.Number, record.SHA) {
-			return nil
+	if from != 0 {
+		if err := scan(from, func(entry kvwatch.Entry) {
+			var record markedRecord
+			if json.Unmarshal(entry.Value, &record) == nil && record.Kind != retiredHeadKind &&
+				entry.Key == Key(record.Owner, record.Repo, record.Number, record.SHA) {
+				newest = max(newest, record.markTime())
+			}
+		}); err != nil {
+			return Marks{}, err
 		}
-		newest = max(newest, record.markTime())
-		return nil
-	}); err != nil {
-		return Marks{}, err
 	}
-	return answer(newest), nil
+	switch {
+	case unread == nil:
+		marks.Cursor.Revision = max(stream.LastSeq, last)
+	case last == 0:
+		return Marks{Cursor: cursor}, unread
+	default:
+		marks.Cursor.Revision = last
+	}
+	if newest > 0 {
+		marks.Newest = time.UnixMilli(newest)
+	}
+	return marks, unread
 }
