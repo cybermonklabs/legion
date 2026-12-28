@@ -84,9 +84,10 @@ type soakOutage struct {
 }
 
 type soakDisruption struct {
-	kind   string
-	target string
-	outage soakOutage
+	kind           string
+	target         string
+	outage         soakOutage
+	registersAgain bool
 }
 
 type serverChangeSoak struct {
@@ -116,8 +117,11 @@ type serverChangeSoak struct {
 	disruptions      []soakDisruption
 	quiet            [][2]time.Time
 	registerFailures []string
-	registeredAgain  time.Time
 	replyFailures    []string
+	registeredAgain  struct {
+		at        time.Time
+		connected bool
+	}
 }
 
 type serverChangeRun struct {
@@ -497,17 +501,17 @@ func (s *serverChangeSoak) storedSince(from time.Time) bool {
 func (s *serverChangeSoak) registerAgain() {
 	for {
 		status, body, err := s.call(s.holder.port, http.MethodPost, "/v1/interests/subscribe", json.RawMessage(s.registration), serverChangeAttemptTimeout)
-		accepted := err == nil && status == http.StatusOK
-		s.mu.Lock()
-		if accepted {
-			s.registeredAgain = time.Now()
-		} else {
-			s.registerFailures = append(s.registerFailures, fmt.Sprintf("status %d: %s %v", status, body, err))
-		}
-		s.mu.Unlock()
-		if accepted {
+		if err == nil && status == http.StatusOK {
+			answeredAt, connected := time.Now(), s.standIn.IsConnected()
+			s.mu.Lock()
+			s.registeredAgain.at = answeredAt
+			s.registeredAgain.connected = connected
+			s.mu.Unlock()
 			return
 		}
+		s.mu.Lock()
+		s.registerFailures = append(s.registerFailures, fmt.Sprintf("status %d: %s %v", status, body, err))
+		s.mu.Unlock()
 		select {
 		case <-s.stopped:
 			return
@@ -698,8 +702,14 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	s.sender.waitHealthy(t)
 	s.mu.Lock()
 	outage := s.outages[len(s.outages)-1]
-	s.disruptions = append(s.disruptions, soakDisruption{kind: kind, target: target, outage: outage})
+	s.disruptions = append(s.disruptions, soakDisruption{
+		kind: kind, target: target, outage: outage, registersAgain: registersAgain,
+	})
 	s.mu.Unlock()
+	if !outage.dropped.Equal(dropped) || outage.reconnected.IsZero() || outage.server != after {
+		t.Fatalf("the %s of %s reported reconnect to %q without a matching outage after %s: %+v",
+			kind, target, after, dropped.Format(time.StampMilli), outage)
+	}
 	t.Logf("%s of %s: the stand-in dropped at %s, reconnected to %s after %s",
 		kind, target, dropped.Format(time.StampMilli), after, outage.reconnected.Sub(outage.dropped).Round(time.Millisecond))
 }
@@ -747,12 +757,24 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 	quiet := slices.Clone(s.quiet)
 	t.Logf("registrations H refused %d %v, frame answers that did not go out %d %v",
 		len(s.registerFailures), s.registerFailures, len(s.replyFailures), s.replyFailures)
-	if s.registeredAgain.IsZero() {
+	registeredAt, connected := s.registeredAgain.at, s.registeredAgain.connected
+	s.mu.Unlock()
+	if i := slices.IndexFunc(disruptions, func(d soakDisruption) bool { return d.registersAgain }); i < 0 {
+		t.Error("assertion 3 (the run did what it claims): no outage included the registration sent again")
+	} else if registeredAt.IsZero() {
 		t.Error("assertion 3 (the run did what it claims): the listener never accepted the registration that the session sent again while it was disconnected")
 	} else {
-		t.Logf("the registration that the session sent again was accepted at %s", s.registeredAgain.Format(time.StampMilli))
+		outage := disruptions[i].outage
+		if connected || !registeredAt.After(outage.dropped) || !registeredAt.Before(outage.reconnected) {
+			t.Errorf("assertion 3 (the run did what it claims): the listener accepted the registration outside its outage, after %s from drop and %s before reconnect (stand-in connected %t)",
+				registeredAt.Sub(outage.dropped).Round(time.Millisecond),
+				outage.reconnected.Sub(registeredAt).Round(time.Millisecond), connected)
+		} else {
+			t.Logf("the listener accepted the registration %s after drop and %s before reconnect",
+				registeredAt.Sub(outage.dropped).Round(time.Millisecond),
+				outage.reconnected.Sub(registeredAt).Round(time.Millisecond))
+		}
 	}
-	s.mu.Unlock()
 	for _, stray := range strays {
 		t.Errorf("the stand-in received a frame of no message the senders sent: %s", stray)
 	}
