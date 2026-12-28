@@ -20,6 +20,9 @@
 #                The head is built with controls/unpaced-walk.patch, which lets a batch of the walk hold
 #                the search items lock for an hour and not 150 ms, so the walk soon reads its most rows
 #                a batch; no other code reads that target
+#   pick-trial   creates' fill, then the picker's timing in turns over three builds of the head on the one
+#                database, a line for each create and no plans: a, the head; b, with
+#                controls/pick-own-rows.patch; c, with controls/pick-both.patch
 # All read the commit stamps of migration 20261224201702, so a head without it is refused before
 # anything is built or restored. Both embed after production's query embedding times, which the Job's
 # command carries as INFRA7302_SPEED_DELAYS and INFRA7302_SPEED_DELAYS_SHA256
@@ -29,7 +32,7 @@ set -uo pipefail
 here=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
 part=${1:?walk-timing, backlog or creates}
 case $part in
-walk-timing | backlog | creates) ;;
+walk-timing | backlog | creates | pick-trial) ;;
 *) printf 'unknown part %q\n' "$part" >&2; exit 64 ;;
 esac
 out=/work/out/cb-create-steps-$part
@@ -73,6 +76,11 @@ run_test() {
 		/work/tmp/bin/api-head.test -test.run "^$1\$" -test.v -test.count=1 -test.timeout="$2")
 }
 
+# run_form runs test $2 with form $1's API test binary, for at most $3.
+run_form() {
+	(cd "$head_root/packages/envoy/internal/dispatch/api" && "/work/tmp/bin/api-$1.test" -test.run "^$2\$" -test.v -test.count=1 -test.timeout="$3")
+}
+
 # control applies patch $2 to the head's tree for one build, runs the backlog measurement's side $3
 # with that binary, and passes where the run fails on the assertion $4.
 control() {
@@ -100,15 +108,22 @@ if [[ -n ${INFRA7302_SPEED_DELAYS:-} || -z ${SEED_SMOKE:-} ]]; then
 	step delays query_delays || exit "$first"
 fi
 step place-head place_measurement "$head_root" || exit "$first"
-[[ $part != creates ]] || step unpaced-walk git -C "$head_root" apply -v "$here/controls/unpaced-walk.patch" || exit "$first"
+[[ $part != creates && $part != pick-trial ]] || step unpaced-walk git -C "$head_root" apply -v "$here/controls/unpaced-walk.patch" || exit "$first"
 step build-head build_test "$head_root" api /work/tmp/bin/api-head.test || exit "$first"
+if [[ $part == pick-trial ]]; then
+	for form in own-rows both; do
+		step "patch-$form" git -C "$head_root" apply -v "$here/controls/pick-$form.patch" || exit "$first"
+		step "build-$form" build_test "$head_root" api "/work/tmp/bin/api-$form.test" || exit "$first"
+		git -C "$head_root" apply -R "$here/controls/pick-$form.patch" || exit 2
+	done
+fi
 step restore restore_seed || exit "$first"
 DISPATCH_BENCH_DATABASE_URL=$(admin_url "$seed_database")
 export DISPATCH_BENCH_DATABASE_URL DISPATCH_BENCH_TIMING=1
 step settings flushes_commits || exit "$first"
 # The swap goes first: the walk's own first step builds the head's indexes with no write beside them.
 [[ $part != walk-timing ]] || step index-swap run_test TestSearchIndexSwapUnderWritesOnTheSeededDatabase 3h
-if [[ $part == creates ]]; then
+if [[ $part == creates || $part == pick-trial ]]; then
 	step fill run_test TestSearchWordCountsFillOnTheSeededDatabase 3h || { collect_default_logs; exit "$first"; }
 else
 	step walk run_test TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase 6h || { collect_default_logs; exit "$first"; }
@@ -116,6 +131,14 @@ fi
 case $part in
 creates)
 	step pick-timing run_test TestRelatedTermsPickTimingOnTheSeededDatabase 4h
+	;;
+pick-trial)
+	export DISPATCH_BENCH_NO_PLANS=1
+	turn=0
+	for form in head own-rows both both own-rows head; do
+		turn=$((turn + 1))
+		step "turn$turn-$form" run_form "$form" TestRelatedTermsPickTimingOnTheSeededDatabase 1h
+	done
 	;;
 walk-timing)
 	step stamp-cost run_test TestSearchWriteStampsCostOnTheSeededDatabase 2h

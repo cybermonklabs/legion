@@ -169,12 +169,16 @@ func TestRelatedTermsPickTimingOnTheSeededDatabase(t *testing.T) {
 		}
 	}
 	together := logRelatedPickTimings(t, fmt.Sprintf("%d warm rounds after the first pass", relatedPickTimingRounds), warm)
+	logRelatedCreateLines(t, creates, first, warm)
 	if planning {
 		logRelatedPlanning(t, ctx, database.Pool)
 	}
 
-	logKeptCountsPhase(t, "the plans of the slowest picks and of the creates")
-	explainSlowestRelatedPick(t, ctx, runner, srv, project, creates, warm)
+	plans := os.Getenv(relatedNoPlansEnv) == ""
+	if plans {
+		logKeptCountsPhase(t, "the plans of the slowest picks and of the creates")
+		explainSlowestRelatedPick(t, ctx, runner, srv, project, creates, warm)
+	}
 	embedder.logDrawn(t)
 
 	t.Logf("a create's gate and check together as the create runs them, warm: p95 %v against %v, p99 %v against %v",
@@ -193,7 +197,55 @@ func TestRelatedTermsPickTimingOnTheSeededDatabase(t *testing.T) {
 	if control.p95 <= relatedCreateBudgetP95 {
 		t.Errorf("the control's p95 %v is within the budget of %v, so the judgement catches no slow gate", relatedTimingRound(control.p95), relatedCreateBudgetP95)
 	}
-	explainRelatedCreates(t, ctx, runner.Conn(), database.Pool, creates, warm)
+	if plans {
+		explainRelatedCreates(t, ctx, runner.Conn(), database.Pool, creates, warm)
+	}
+}
+
+// relatedNoPlansEnv leaves the plans out, which take longer than the creates.
+const relatedNoPlansEnv = "DISPATCH_BENCH_NO_PLANS"
+
+// logRelatedCreateLines prints one CREATE line for each create of each pass, as tab-separated
+// name=value fields in milliseconds. The gate's steps and the check's are those of the reads as the
+// create ran them, each by its statement's time: the text's parse, the counts of its words, the
+// gate's key words and score, the check's keyword_matches and keyword statements. gate_rest and
+// stage_rest are what of the gate's read and of the check's keyword stage is in none of them: the
+// connection, the transaction, the access read, the choice in Go and the asks' states. waited is
+// what the check's answer came from, by the later of its keyword stage's end and the end of its wait
+// for the meaning stage; after is the check's work after its choice (answerMS); and rest is the
+// total less the gate, that wait and after. found and words are digests of what the gate and the
+// check answered and of the words each chose.
+func logRelatedCreateLines(t *testing.T, creates []relatedPickCreate, first, warm []relatedPickReading) {
+	t.Helper()
+	ms := func(d time.Duration) string { return strconv.FormatFloat(float64(d.Microseconds())/1000, 'f', 1, 64) }
+	digest := func(texts ...string) string {
+		sum := fnv.New64a()
+		for _, text := range texts {
+			_, _ = sum.Write([]byte(text + "\x00"))
+		}
+		return strconv.FormatUint(sum.Sum64(), 16)
+	}
+	for index, r := range slices.Concat(first, warm) {
+		create, round := creates[r.create], index/len(creates)
+		stage, _ := relatedStageTime(r.keywordStage)
+		wait, _ := relatedStageTime(r.meaningStage)
+		after, _ := relatedStageTime(r.answer)
+		waited, held := "the wait for the model", wait
+		if stage > wait {
+			waited, held = "the keyword stage", stage
+		}
+		fields := []string{
+			"round=" + strconv.Itoa(round), "key=" + create.key, "bytes=" + strconv.Itoa(len(create.title)+1+len(create.spec)),
+			"lexemes=" + strconv.Itoa(r.lexemes), "total=" + ms(r.together()), "ancestors=" + ms(r.ancestors), "gate=" + ms(r.gateRead),
+			"gate_parse=" + ms(r.gateParse), "gate_counts=" + ms(r.gateCounts), "gate_keys=" + ms(r.gateKeys), "gate_score=" + ms(r.gateScore),
+			"gate_rest=" + ms(r.gateRead-r.gateParse-r.gateCounts-r.gateKeys-r.gateScore), "check=" + ms(r.checkRun), "stage=" + ms(stage),
+			"parse=" + ms(r.runParse), "counts=" + ms(r.runCounts), "matches=" + ms(r.runMatches), "keyword=" + ms(r.runKeyword),
+			"stage_rest=" + ms(stage-r.runParse-r.runCounts-r.runMatches-r.runKeyword), "wait_end=" + ms(wait), "waited=" + waited,
+			"meaning_ran=" + strconv.FormatBool(r.runMeaningRan), "meaning=" + ms(r.runMeaning), "embed=" + ms(r.embedCall), "after=" + ms(after),
+			"rest=" + ms(r.checkRun-held-after), "answer=" + r.checkAnswer, "found=" + digest(r.gateFound, r.checkFound), "words=" + digest(r.gateWords, r.checkWords),
+		}
+		t.Logf("CREATE\t%s", strings.Join(fields, "\t"))
+	}
 }
 
 // logRelatedPlanning prints what the server counts since its statements' reset, before the first
@@ -640,20 +692,24 @@ func relatedTimingServer(database *store.Store, embedder *relatedPacedEmbedder) 
 // its keyword_matches, keyword and meaning statements, with whether each ran. sent is every
 // statement keptCountsStatements names as the gate's read and that check sent it.
 type relatedPickReading struct {
-	create                                      int
-	ancestors, gateRead, gateKeys, gateScore    time.Duration
-	checkPick, keyword, keywordMatches          time.Duration
-	keywordStatement, fill, gatePick            time.Duration
-	parented, gateKeyed, gateScored, keywordRan bool
-	gateCut                                     bool
-	items, lexemes, terms                       int
-	checkRun, embedCall                         time.Duration
-	runMatches, runKeyword, runMeaning          time.Duration
-	embedded, runMatched, runKeywordRan         bool
-	runMeaningRan                               bool
-	keywordStage, meaningStage                  *int
-	checkAnswer                                 string
-	sent                                        map[relatedSentKey]relatedSentStatement
+	create                                       int
+	ancestors, gateRead, gateKeys, gateScore     time.Duration
+	checkPick, keyword, keywordMatches           time.Duration
+	keywordStatement, fill, gatePick             time.Duration
+	parented, gateKeyed, gateScored, keywordRan  bool
+	gateCut                                      bool
+	items, lexemes, terms                        int
+	checkRun, embedCall                          time.Duration
+	runMatches, runKeyword, runMeaning           time.Duration
+	embedded, runMatched, runKeywordRan          bool
+	runMeaningRan                                bool
+	keywordStage, meaningStage                   *int
+	checkAnswer                                  string
+	gateParse, gateCounts                        time.Duration
+	runParse, runCounts                          time.Duration
+	answer                                       *int
+	gateFound, checkFound, gateWords, checkWords string
+	sent                                         map[relatedSentKey]relatedSentStatement
 }
 
 // keywordHalf is the check's keyword half summed from its parts read apart: the check's keyword
@@ -713,7 +769,7 @@ func (create relatedPickCreate) read(
 
 	clock.take()
 	started := time.Now()
-	_, err := srv.readDuplicateCandidates(checked, create.who, project, create.title, create.spec, ancestors,
+	near, err := srv.readDuplicateCandidates(checked, create.who, project, create.title, create.spec, ancestors,
 		nearCopyGateBound, duplicateNudgeScore)
 	reading.gateRead = time.Since(started)
 	switch {
@@ -727,6 +783,10 @@ func (create relatedPickCreate) read(
 	reading.gateKeys, reading.gateKeyed = relatedStepOf(statements, relatedStepGateKeys)
 	reading.gateScore, reading.gateScored = relatedStepOf(statements, relatedStepGateScore)
 	reading.keep(relatedSentByGate, sent)
+	reading.gateParse, reading.gateCounts = statements[relatedTermsSQL], statements[relatedTermSetSQL]
+	for _, candidate := range near {
+		reading.gateFound += fmt.Sprintf(" %s:%v:%t", candidate.Key, candidate.Score, candidate.Refused)
+	}
 
 	run := input
 	run.embedding, run.viewer = embedding, fixedRelatedViewer(create.viewer)
@@ -738,7 +798,12 @@ func (create relatedPickCreate) read(
 	if took := embedding.took(answered); took != nil {
 		reading.embedCall, reading.embedded = time.Duration(*took)*time.Millisecond, true
 	}
-	reading.keywordStage, reading.meaningStage = record.keywordMS, record.meaningMS
+	reading.keywordStage, reading.meaningStage, reading.answer = record.keywordMS, record.meaningMS, record.answerMS
+	related, err := json.Marshal(suggestions.Related)
+	if err != nil {
+		t.Fatalf("print the related items of %s: %v", create.key, err)
+	}
+	reading.checkFound = string(related)
 	reading.checkAnswer = strings.Join([]string{suggestions.Outcome, cmp.Or(suggestions.Search, "-"), cmp.Or(record.reason, "-")}, " ")
 	srv.readWorkers.Wait()
 	statements, sent = clock.take()
@@ -746,6 +811,7 @@ func (create relatedPickCreate) read(
 	reading.runKeyword, reading.runKeywordRan = relatedStepOf(statements, relatedStepKeyword)
 	reading.runMeaning, reading.runMeaningRan = relatedStepOf(statements, relatedStepMeaning)
 	reading.keep(relatedSentByCheck, sent)
+	reading.runParse, reading.runCounts = statements[relatedTermsSQL], statements[relatedTermSetSQL]
 
 	started = time.Now()
 	picked, err := srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, project, input.text, input.title,
@@ -755,6 +821,7 @@ func (create relatedPickCreate) read(
 		t.Fatalf("the check's pick for %s: %v", create.key, err)
 	}
 	reading.items, reading.lexemes, reading.terms = picked.Items, picked.TextLexemes, len(picked.Terms)
+	reading.checkWords = fmt.Sprintf("%d %+v", picked.Items, picked.Terms)
 	started = time.Now()
 	pick := &relatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
 	response, err := srv.relatedKeywordSearch(checked, project, input.text, input.title, relatedExclusion{issueKey: create.key},
@@ -771,11 +838,13 @@ func (create relatedPickCreate) read(
 	reading.fill = time.Since(started)
 
 	started = time.Now()
-	if _, err := srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, project, duplicateGateText(create.title, create.spec), create.title,
-		relatedExclusion{}, create.who, create.viewer, priceUnheldTerms); err != nil {
+	gated, err := srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, project, duplicateGateText(create.title, create.spec), create.title,
+		relatedExclusion{}, create.who, create.viewer, priceUnheldTerms)
+	if err != nil {
 		t.Fatalf("the gate's pick for %s: %v", create.key, err)
 	}
 	reading.gatePick = time.Since(started)
+	reading.gateWords = fmt.Sprintf("%d %+v", gated.Items, gated.Terms)
 	return reading
 }
 
