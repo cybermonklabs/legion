@@ -25,9 +25,13 @@
 // one, and 2 where it could not run, or where two sides that agree show nothing: the base answered
 // another status than the recorder, a side holds no row a request names, neither side has an item in a
 // list the recorder filled, or a drive or a tour step failed on the recorder, as a step does that is
-// answered another status than it expects. go run answers 1 for both 1 and 2. Where the base and the
+// answered another status than it expects. go run answers 1 for both 1 and 2. A side whose work does not
+// end within five minutes of a request is a difference, and its world ends there. Where the base and the
 // head build one server, as where a head changes tests alone, the report and the last line say that
 // both sides are the same code: such a run judges no change.
+//
+// How often, and in which order, one transaction writes a row is no difference where at its end every
+// row, the events with their order and the answer are the same. The report lists each such row.
 //
 // --database-url is a Postgres server's URL whose login may create databases, by default
 // DISPATCH_TEST_DATABASE_URL.
