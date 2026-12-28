@@ -391,35 +391,48 @@ func TestLoginLevelLoopEveryOrderOfEvents(t *testing.T) {
 		connect("at level 1", queuesOf(1)...),
 		connect("that refuses each queue", queuesOf(2)...),
 	}
-	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		var walk func(order []move)
-		walk = func(order []move) {
-			rig := startLoop(0, 1)
-			names := make([]string, len(order))
-			for index, move := range order {
-				names[index] = move.name
-				move.do(rig)
-				synctest.Wait()
-			}
-			require.NoError(t, loopFault(rig), "after %s", strings.Join(names, ", "))
-			interrupted := startLoop(0, 1)
-			for _, move := range order {
-				move.do(interrupted)
-				synctest.Wait()
-			}
-			interrupted.stop()
-			require.Empty(t, interrupted.queues(), "the queues after a shutdown right after %s", strings.Join(names, ", "))
-			if len(order) == depth {
-				return
-			}
-			for _, move := range moves {
-				walk(append(slices.Clip(order), move))
-			}
+	check := func(t *testing.T, order []move) {
+		t.Helper()
+		rig := startLoop(0, 1)
+		names := make([]string, len(order))
+		for index, move := range order {
+			names[index] = move.name
+			move.do(rig)
+			synctest.Wait()
 		}
-		walk(nil)
-		require.Zero(t, time.Since(start), "the service waited before it asked")
-	})
+		require.NoError(t, loopFault(rig), "after %s", strings.Join(names, ", "))
+		interrupted := startLoop(0, 1)
+		for _, move := range order {
+			move.do(interrupted)
+			synctest.Wait()
+		}
+		interrupted.stop()
+		require.Empty(t, interrupted.queues(), "the queues after a shutdown right after %s", strings.Join(names, ", "))
+	}
+	var walk func(t *testing.T, order []move)
+	walk = func(t *testing.T, order []move) {
+		check(t, order)
+		if len(order) == depth {
+			return
+		}
+		for _, move := range moves {
+			walk(t, append(slices.Clip(order), move))
+		}
+	}
+	timeless := func(t *testing.T, body func(*testing.T)) {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			body(t)
+			require.Zero(t, time.Since(start), "the service waited before it asked")
+		})
+	}
+	timeless(t, func(t *testing.T) { check(t, nil) })
+	for _, first := range moves {
+		t.Run(first.name, func(t *testing.T) {
+			t.Parallel()
+			timeless(t, func(t *testing.T) { walk(t, []move{first}) })
+		})
+	}
 }
 
 func loopFault(rig *loopRig) error {
