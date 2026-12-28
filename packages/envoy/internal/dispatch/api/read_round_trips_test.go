@@ -97,7 +97,7 @@ var (
 	singleAskThreadStage = readStage{"replyChainQuery(ask_id)", "askEditsAndRewriteStatement", "askAnswersStatement", "asks.FollowersQuery", "inboxsql.AskReaches"}
 	listedAskThreadStage = readStage{"inboxsql.AskReplyChains", "inboxsql.AskEdits", "inboxsql.AskFollowers", "inboxsql.AskReaches"}
 	approvalGateStage    = readStage{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"}
-	readReplySides       = readStage{"scopedCommentSideTablesQuery", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
+	readReplySides       = readStage{"scopedCommentSideTablesQuery", "failedAttemptTimesSQL(target)", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
 	readDocumentStage    = readStage{"artifactByIDStatement"}
 	readCommentStage     = readStage{"commentRowQuery", "commentThreadRepliesQuery"}
 	commentAbsenceStage  = readStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
@@ -251,11 +251,12 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"inboxsql.AskReaches":     inboxsql.AskReaches,
 		"inboxsql.AskFollowers":   inboxsql.AskFollowers,
 		"inboxsql.AskReplyChains": inboxsql.AskReplyChains, "routeRosterQuery": routeRosterQuery,
-		"replyChainQuery(ask_id)":      fmt.Sprintf(replyChainQuery, "ask_id"),
-		"commentThreadRepliesQuery":    commentThreadRepliesQuery,
-		"commentRowQuery":              commentRowQuery,
-		"scopedCommentSideTablesQuery": scopedCommentSideTablesQuery,
-		"inboxsql.GateReviews":         inboxsql.GateReviews, "inboxsql.GateVersions": inboxsql.GateVersions,
+		"replyChainQuery(ask_id)":       fmt.Sprintf(replyChainQuery, "ask_id"),
+		"commentThreadRepliesQuery":     commentThreadRepliesQuery,
+		"commentRowQuery":               commentRowQuery,
+		"scopedCommentSideTablesQuery":  scopedCommentSideTablesQuery,
+		"failedAttemptTimesSQL(target)": failedAttemptTimesSQL("target"),
+		"inboxsql.GateReviews":          inboxsql.GateReviews, "inboxsql.GateVersions": inboxsql.GateVersions,
 		"inboxsql.GateOpenAsks": inboxsql.GateOpenAsks, "inboxsql.GateOpenAsksAtCut": inboxsql.GateOpenAsksAtCut,
 		"itemBlockRowsQueries(comment)": itemBlockRowsQueries[refs.ItemComment],
 		"readerIssueAsksQueryAll":       readerIssueAsksQueryAll, "readerArtifactAsksQueryAll": readerArtifactAsksQueryAll,

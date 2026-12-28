@@ -233,6 +233,7 @@ func (s *roundTripSeed) finish(t *testing.T, handler http.Handler, database *sto
 				handler: roundTripEventOf(t, database, "ask.answered", s.askID, roundTripHandlerSample), bulk: roundTripEventOf(t, database, "ask.answered", s.askID, n-2)})
 	}
 
+	seedFailedRoundTripDeliveries(t, database)
 	read, comments := requireRoundTripCorpusHolds(t, handler, c, n, func(path string) string { return path })
 	requireRoundTripOmissionReplies(t, "ask", read.Replies, n)
 	if read.Ask.ReferencedByCount == nil {
@@ -283,8 +284,28 @@ func requireRoundTripCorpusHolds(t *testing.T, handler http.Handler, c threadCor
 	requireRoundTripListedAsksHold(t, handler, c, n, at)
 	comments := roundTripSeedRead[commentRead](t, handler, at("/api/v1/comments/"+c.comment))
 	requireSeedCount(t, "comment thread replies", len(comments.Replies), n)
+	for _, reply := range slices.Concat(read.Replies, comments.Replies) {
+		if len(reply.Deliveries) != 1 || reply.Deliveries[0].FirstTriedAt == nil || reply.Deliveries[0].StoppedAt == nil {
+			t.Fatalf("reply %s holds the deliveries %+v, want one that failed, with the times of its first try and its end", reply.ID, reply.Deliveries)
+		}
+	}
 	requireRoundTripInboxHolds(t, handler, n, at)
 	return read, comments
+}
+
+func seedFailedRoundTripDeliveries(t *testing.T, database *store.Store) {
+	t.Helper()
+	seedExec(t, database, "a delivery of each reply that failed", `
+		with replies as (
+			select id from comments where ask_id is not null or reply_to is not null
+		), attempts as (
+			insert into comment_deliveries (comment_id, target, attempt, delivery, state, error)
+			select id, 'session:s-refuses', 1, 'btw', 'failed', 'The session refused it.' from replies
+		)
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id,
+			state, attempt_count, first_tried_at, settled_at)
+		select 'comment', id, 'session:s-refuses', 1, 's-refuses', 'mention', 'btw', 'round-trip:' || id, 'failed', 1, now(), now()
+		from replies`)
 }
 
 func requireRoundTripListedAsksHold(t *testing.T, handler http.Handler, c threadCorpus, n int, at func(path string) string) {
