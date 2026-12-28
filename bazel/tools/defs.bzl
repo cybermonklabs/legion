@@ -387,6 +387,54 @@ def image_attributes(images):
         tags = [IMAGE_TAG + str(native.package_relative_label(image)) for image in images],
     )
 
+_LINE535_RERUN = [
+    "//packages/dispatch:e2e_embedder",
+    "//packages/dispatch:e2e_full_shard_2186",
+    "//packages/dispatch:e2e_full_shard_2187",
+    "//packages/dispatch:e2e_full_shard_2188",
+    "//packages/dispatch:e2e_full_shard_2190",
+    "//packages/dispatch:e2e_full_shard_2191",
+    "//packages/dispatch:e2e_full_shard_2192",
+    "//packages/dispatch:e2e_full_shard_2193",
+    "//packages/dispatch:e2e_going_agent",
+    "//packages/dispatch:e2e_layout_shard_1",
+    "//packages/dispatch:e2e_layout_shard_10",
+    "//packages/dispatch:e2e_layout_shard_11",
+    "//packages/dispatch:e2e_layout_shard_12",
+    "//packages/dispatch:e2e_layout_shard_13",
+    "//packages/dispatch:e2e_layout_shard_15",
+    "//packages/dispatch:e2e_layout_shard_17",
+    "//packages/dispatch:e2e_layout_shard_18",
+    "//packages/dispatch:e2e_layout_shard_2",
+    "//packages/dispatch:e2e_layout_shard_20",
+    "//packages/dispatch:e2e_layout_shard_21",
+    "//packages/dispatch:e2e_layout_shard_22",
+    "//packages/dispatch:e2e_layout_shard_23",
+    "//packages/dispatch:e2e_layout_shard_24",
+    "//packages/dispatch:e2e_layout_shard_25",
+    "//packages/dispatch:e2e_layout_shard_26",
+    "//packages/dispatch:e2e_layout_shard_3",
+    "//packages/dispatch:e2e_layout_shard_4",
+    "//packages/dispatch:e2e_layout_shard_6",
+    "//packages/dispatch:e2e_layout_shard_7",
+    "//packages/dispatch:e2e_layout_shard_8",
+    "//packages/dispatch:e2e_layout_shard_9",
+    "//packages/dispatch:e2e_multiprocess_dashboard_21",
+    "//packages/dispatch:e2e_multiprocess_dashboard_7",
+    "//packages/dispatch:e2e_multiprocess_dashboard_8",
+    "//packages/dispatch:e2e_multiprocess_define_repeated_recovery",
+    "//packages/dispatch:e2e_multiprocess_two_builds_3",
+    "//scripts:dispatch_compose_credential_live_test",
+    "//scripts:dispatch_delivery_intents_broadcast_test",
+    "//scripts:dispatch_delivery_intents_killed_before_the_commit_test",
+    "//scripts:dispatch_delivery_intents_mention_role_test",
+    "//scripts:dispatch_delivery_intents_mention_session_killed_test",
+    "//scripts:dispatch_delivery_intents_mention_session_test",
+    "//scripts:dispatch_delivery_intents_message_direct_during_registration_test",
+    "//scripts:dispatch_delivery_intents_message_direct_killed_test",
+    "//scripts:dispatch_delivery_intents_message_direct_test",
+]
+
 def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], images = [], race_memory_limit_kb = None, **kwargs):
     """The public test name: with-tools.sh resolves the tools' runfiles and execs test, the label
     of the wrapped executable, with this target's args. test can be an inner test or the script
@@ -415,6 +463,8 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     capped = race_memory_attributes(race_memory_limit_kb)
     loaded = image_attributes(images)
     test_env = dict(env)
+    if "//%s:%s" % (native.package_name(), name) in _LINE535_RERUN:
+        test_env["LINE535_RUN"] = "16 jobs, round 11"
     test_env.update(declared.env)
     test_env.update(capped.env)
     test_env.update(loaded.env)
