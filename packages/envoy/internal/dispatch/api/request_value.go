@@ -23,6 +23,7 @@ func (s *server) requestValue(r *http.Request) *routing.Request {
 	value := &routing.Request{
 		PathValue: r.PathValue, Headers: r.Header, Version: int(requestAPIVersion(r)),
 		Callers: s.requestCallers(r), ErrorWriter: s.writeHandlerError, Problem: s.problemFor,
+		LeaveOut: func(members ...string) { leaveOut(r.Context(), members...) },
 	}
 	decoded, ok := decodedV2(r)
 	if !ok {
