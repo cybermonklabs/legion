@@ -3,6 +3,7 @@ package nativeclient_test
 import (
 	"context"
 	"errors"
+	"flag"
 	"io"
 	"log/slog"
 	"os"
@@ -153,7 +154,10 @@ func (l *runsClient) Give(_ context.Context, item nativeclient.Item, answer func
 	if role := rolemailruns.Role(item.Role); item.Copy == nil {
 		given = l.out.Gap(role, uint64(item.Gap.UnixMilli()), int(item.PutOffs), said)
 	} else {
-		given = l.out.Handle(role, native.RoleMailCopy{Copy: item.Copy.ID}, int(item.PutOffs), said)
+		given = l.out.Handle(role, native.RoleMailCopy{
+			Copy: item.Copy.ID, FirstAt: uint64(item.Copy.StoredAt.UnixMilli()), Repeat: item.Copy.Repeat, PublicationDigest: item.Copy.Digest,
+			OriginSubject: item.Copy.OriginSubject, OriginProject: item.Copy.OriginProject, Body: item.Copy.Body,
+		}, int(item.PutOffs), said)
 	}
 	if !given {
 		return errors.New("the host is not there")
@@ -228,7 +232,10 @@ func (l *runsClient) Stop(within time.Duration) {
 
 func (l *runsClient) Crash() { go l.session.Close() }
 
+var everyCall = flag.Bool("every", false, "play each fault at every call that goes out, and not only at those that the file names")
+
 func TestEveryFaultRunHoldsOnTheLibrary(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("../../contracts/fixtures/envoy-native/role-mail-runs.json")
 	if err != nil {
 		t.Fatal(err)
@@ -237,14 +244,24 @@ func TestEveryFaultRunHoldsOnTheLibrary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	base := func(s rolemailruns.Script) rolemailruns.Outcome {
+		return rolemailruns.Play(t, runs, rolemailruns.Run{Script: s}, 10*time.Second, startRunsClient)
+	}
+	single := runs.Single
+	if *everyCall {
+		single = runs.Every
+	}
 	for kind, list := range map[string][]rolemailruns.Run{
-		"single": runs.Single(), "stuck": runs.StuckRuns(), "mixed": runs.MixedRuns(),
+		"single": single(base), "stuck": runs.StuckRuns(), "mixed": runs.MixedRuns(),
 	} {
 		t.Run(kind, func(t *testing.T) {
 			for _, run := range list {
 				t.Run(run.String(), func(t *testing.T) {
 					t.Parallel()
 					out := rolemailruns.Play(t, runs, run, 10*time.Second, startRunsClient)
+					for tries := 1; *everyCall && out.Missed && tries < 20; tries++ {
+						out = rolemailruns.Play(t, runs, run, 10*time.Second, startRunsClient)
+					}
 					if len(out.Broken) > 0 {
 						t.Errorf("%s\n%s", strings.Join(out.Broken, "\n"), strings.Join(out.Log, "\n"))
 					}

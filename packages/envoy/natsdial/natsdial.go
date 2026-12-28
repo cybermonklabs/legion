@@ -61,19 +61,19 @@ type Dialer interface {
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
 }
 
-// Options are what Connect dials with. Each zero value is the real one: the wall clock
-// (clock.Real), net.DefaultResolver and a zero net.Dialer.
+// Options are what Connect dials with. Each zero value is the real one: the wall clock (clock.Real),
+// net.DefaultResolver and a zero net.Dialer.
+//
+// NATS are the caller's options for the connection, applied after nats.NoReconnect and before the options that
+// the bound needs, which replace what they set: the dialer (nats.SetCustomDialer; a caller's own dialer goes in
+// Dialer), nats.SkipHostLookup, the servers, RetryOnFailedConnect off, and nats.Timeout, set to the longest
+// Duration. nats.go arms each handshake deadline Timeout ahead on the wall clock and puts 2s in place of a zero
+// Timeout, so only the bound on Options.Clock ends a dial.
 type Options struct {
 	Clock    clock.Timeouts
 	Resolver Resolver
 	Dialer   Dialer
-	// NATS are the caller's options for the connection, applied after nats.NoReconnect and before
-	// the options that the bound needs, which replace what they set: the dialer
-	// (nats.SetCustomDialer; a caller's own dialer goes in Dialer), nats.SkipHostLookup, the
-	// servers, RetryOnFailedConnect off, and nats.Timeout, set to the longest Duration: nats.go arms
-	// each handshake deadline Timeout ahead on the wall clock and puts 2s in place of a zero Timeout,
-	// so only the bound on Options.Clock ends a dial (handshake sockets ignore those deadlines too).
-	NATS []nats.Option
+	NATS     []nats.Option
 }
 
 // ErrBound is the failure of a dial that did not connect within its bound. Connect's error prints

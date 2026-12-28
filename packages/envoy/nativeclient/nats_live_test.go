@@ -80,7 +80,6 @@ func (r *liveRig) listed(t *testing.T, name string) (subscriptions []string) {
 	return liveListed(t, r.server, name)
 }
 
-// liveConnections are the server's connections, each with its subscriptions in order.
 func liveConnections(t *testing.T, server *testnats.Server) (names []string, subscriptions [][]string) {
 	t.Helper()
 	response, err := http.Get(server.MonitorURL() + "/connz?subs=1")
@@ -190,8 +189,6 @@ func liveSend(t *testing.T, end *liveEnd, subject, body, id string) nativeclient
 	return pending
 }
 
-// ask sends a request and returns it with the address at which its answer is due. A role call names that
-// address, and a request to the read service names none.
 func (r *liveRig) ask(t *testing.T, end *liveEnd, subject, body string) (pending nativeclient.Pending, address string) {
 	t.Helper()
 	id := liveID()
@@ -481,8 +478,8 @@ func TestNATSARequestThatCannotBeSentEndsAtOnce(t *testing.T) {
 	liveWant(t, "the answer to the next request", pending, "answered")
 }
 
+//nolint:paralleltest // it reads the goroutines of the whole process
 func TestNATSTheServerEndsTheConnection(t *testing.T) {
-	// Not parallel: it reads the goroutines of the whole process.
 	r := newLiveRig(t, "")
 	r.serve(t)
 	before := liveGoroutines()
@@ -510,8 +507,8 @@ func TestNATSTheServerEndsTheConnection(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it reads the goroutines of the whole process
 func TestNATSCloseEndsEveryAnswerAndIsNoLoss(t *testing.T) {
-	// Not parallel: it reads the goroutines of the whole process.
 	r := newLiveRig(t, "")
 	r.serve(t)
 	before := liveGoroutines()
@@ -810,8 +807,8 @@ func TestNATSTwoContextsOfOneSessionHearOnlyTheirOwn(t *testing.T) {
 //go:linkname liveCommit github.com/sjawhar/envoy/internal/buildversion.commit
 var liveCommit string
 
+//nolint:paralleltest // it sets the commit that the whole process names as its build
 func TestNATSNamesTheConnectionByTheHostAndTheBuild(t *testing.T) {
-	// Not parallel: it sets the commit that the whole process names as its build.
 	before := liveCommit
 	t.Cleanup(func() { liveCommit = before })
 	r := newLiveRig(t, "")

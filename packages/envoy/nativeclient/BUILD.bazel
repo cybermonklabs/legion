@@ -18,8 +18,6 @@ go_library(
         "status.go",
     ],
     importpath = "github.com/sjawhar/envoy/nativeclient",
-    # Each package that may import the library stands here by its own name, no directory of packages. A
-    # program is added with the build stamp and the release step that the package's documentation asks for.
     visibility = ["//packages/envoy/nativeclient:__pkg__"],  # keep
     deps = [
         "//packages/envoy/clock",
@@ -45,6 +43,8 @@ go_test(
         "cases_rights_test.go",
         "clock_test.go",
         "close_test.go",
+        "forms_test.go",
+        "holder_test.go",
         "nats_live_test.go",
         "rights_test.go",
         "role_mail_runs_test.go",
@@ -55,8 +55,8 @@ go_test(
     data = [
         "//packages/contracts:fixtures/envoy-native/role-mail-runs.json",  # keep
     ],
+    embed = [":nativeclient"],
     deps = [
-        ":nativeclient",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/goroutinetest",

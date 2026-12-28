@@ -3,47 +3,43 @@ package nativeclient
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// purpose is why a role asks who holds it, or claims.
 type purpose int
 
 const (
 	routine purpose = iota
-	// afterLoss: a call was answered superseded.
 	afterLoss
-	// beforeForce: the host asks for the role from anybody, and the claim names the epoch it saw.
 	beforeForce
-	// afterBlind: a claim from anybody that named no epoch has no answer.
 	afterBlind
-	// afterNoLease: the claim follows a word that the role has no lease, in its turn.
 	afterNoLease
-	// atHeartbeat: the session looks at a lease that it has no reason to doubt.
 	atHeartbeat
 )
 
-// call is one call of a role, from its first try until an answer that decides something.
 type call struct {
-	verb string
-	key  string // what a wait that the service names is for: the verb, and the copy of a receipt
-	why  purpose
-	// body is made anew for each try, so it names the present epoch.
+	verb  string
+	key   string
+	why   purpose
 	body  func() ([]byte, error)
 	read  func(raw []byte) (verdict, error)
 	react func(verdict)
 
-	since  time.Time // when it first went
-	paused bool      // the last word of the service on it is a time to wait
-	anew   bool      // a read that brings what the host put off from an earlier run
-	stale  bool      // a read whose page counts no more, though every other answer to it does
-	tries  int       // since the last answer
-	at     time.Time // when it goes next
-	open   uint64    // the try that an answer counts for, or 0
+	since  time.Time
+	sent   bool
+	paused bool
+	stale  bool
+	blind  bool
+	tries  int
+	at     time.Time
+	open   uint64
 	cancel context.CancelFunc
 }
+
+type pause struct{ since, until time.Time }
 
 func (c *call) stop() {
 	if c.cancel != nil {
@@ -52,22 +48,35 @@ func (c *call) stop() {
 	c.open, c.cancel = 0, nil
 }
 
-// again lets the call go once more at once, if the service has named no wait.
 func (c *call) again(now time.Time) {
 	c.stop()
 	c.at = now
 }
 
-// due is when c goes next.
 func (h *holder) due(c *call) time.Time {
-	if pause := h.pauses[c.key]; pause.After(c.at) {
-		return pause
+	if p := h.pauses[c.key]; p.until.After(c.at) {
+		return p.until
 	}
 	return c.at
 }
 
-// send makes a try of c if it is due.
+func (h *holder) begin(c *call, now time.Time) *call {
+	if p := h.pauses[c.key]; p.until.After(now) {
+		c.since, c.paused = p.since, true
+	}
+	return c
+}
+
+func (h *holder) pause(c *call, until, now time.Time) {
+	maps.DeleteFunc(h.pauses, func(_ string, p pause) bool { return !p.until.After(now) })
+	h.pauses[c.key] = pause{since: c.since, until: until}
+}
+
 func (h *holder) send(c *call, now time.Time) {
+	if c.open == 0 && h.needless(c) {
+		h.forget(c)
+		return
+	}
 	if h.due(c).After(now) {
 		return
 	}
@@ -76,12 +85,21 @@ func (h *holder) send(c *call, now time.Time) {
 		c.paused = false
 	}
 	c.stop()
-	if !c.since.IsZero() && h.replaced(c) {
-		h.wake()
+	switch {
+	case h.needless(c):
+		h.forget(c)
+		return
+	case c.blind && c.sent:
+		h.forget(c)
+		h.askBlindly()
 		return
 	}
 	if c.since.IsZero() {
 		c.since = now
+	}
+	c.sent = true
+	if c == h.reading {
+		h.pushedNow = false
 	}
 	c.tries++
 	wait := h.s.spread(doubled(h.s.times.Repeat, c.tries-1, h.s.times.RepeatMost))
@@ -116,42 +134,37 @@ func (h *holder) send(c *call, now time.Time) {
 	})
 }
 
-// replaced gives c up, now that it has had no answer, where nobody waits for it any more or another call
-// has to go in its place. Until then it stays the one call of the role that asks who holds it, or that
-// reads its mail.
-func (h *holder) replaced(c *call) bool {
+func (h *holder) needless(c *call) bool {
 	switch {
-	case c == h.reading && c.stale:
-		h.reading = nil
-	case c.why == afterLoss && h.lossBy.IsZero():
-		h.asking = nil
-	case c.verb == native.RoleCallVerbRead && (c.why == beforeForce) != h.force:
-		h.asking = nil
-	case c.verb != native.RoleCallVerbClaim:
-		return false
-	case !h.wanted || h.forbidden:
-		h.asking = nil
-	case h.blind(c):
-		h.asking = nil
-		h.askBlindly()
-	default:
-		return false
+	case c.verb == native.RoleCallVerbCatchup:
+		return c.stale
+	case c.verb == native.RoleCallVerbClaim:
+		return !h.wanted || h.forbidden || h.ending || h.asksAnew(c)
+	case c.verb == native.RoleCallVerbRead:
+		return (c.why == beforeForce) != h.force || c.why == afterLoss && h.lossBy.IsZero()
 	}
-	return true
+	return false
 }
 
-// blind reports whether c claims the role from anybody and names no epoch: sent again, it could take the
-// role from a session that got it meanwhile.
-func (h *holder) blind(c *call) bool {
-	return c.verb == native.RoleCallVerbClaim && c.why == beforeForce && h.seen == nil
+func (h *holder) asksAnew(c *call) bool {
+	return c.verb == native.RoleCallVerbClaim && c.why == beforeForce && h.force && !h.seenRead
+}
+
+func (h *holder) forget(c *call) {
+	if c == h.reading {
+		h.reading = nil
+	} else {
+		h.asking = nil
+	}
+	h.wake()
 }
 
 func (h *holder) askBlindly() {
-	h.force, h.seenRead, h.askBlind = false, false, true
+	if h.force && h.seenRead {
+		h.force, h.seenRead, h.askBlind = false, false, true
+	}
 }
 
-// answered takes the answer to one try. Only the open try of a call counts, so an answer for an older
-// epoch, older rights or a call that was given up changes nothing.
 func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	if c.open != mine {
 		return
@@ -172,8 +185,8 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	if v.do == repeat {
 		h.lastCall.answer = "unavailable"
 		c.tries, c.paused = 0, true
-		h.pauses[c.key] = now.Add(max(h.s.times.PauseLeast, h.s.spread(v.wait)))
-		c.at = h.pauses[c.key]
+		c.at = now.Add(max(h.s.times.PauseLeast, h.s.spread(v.wait)))
+		h.pause(c, c.at, now)
 		return
 	}
 	h.lastCall.answer = resultOf(raw)
@@ -182,6 +195,7 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	}
 	c.stop()
 	delete(h.pauses, c.key)
+	h.movedAt = now
 	c.react(v)
 }
 
@@ -193,14 +207,16 @@ func resultOf(raw []byte) string {
 	return answer.Result
 }
 
-// decided reacts to the answer of a call that asks or changes who holds the role.
+func (h *holder) said() {
+	h.asking, h.saidAt, h.checkNow = nil, h.now(), false
+}
+
 func (h *holder) decided(c *call, v verdict) {
-	h.asking, h.saidAt = nil, h.now()
+	h.said()
 	if c.verb == native.RoleCallVerbClaim {
 		h.leaseGone = false
 	}
-	// The host has asked for the role from anybody since, so the holder is read again for that claim.
-	if h.force && c.why != beforeForce && v.do != hold && v.do != forbid {
+	if h.force && (c.why != beforeForce || h.asksAnew(c)) && v.do != hold && v.do != forbid {
 		return
 	}
 	if c.verb == native.RoleCallVerbClaim && v.do == lose {
@@ -209,7 +225,6 @@ func (h *holder) decided(c *call, v verdict) {
 	h.react(v)
 }
 
-// doubled is least, twice as long for each of n, and at most most.
 func doubled(least time.Duration, n int, most time.Duration) time.Duration {
 	return min(least<<min(n, 16), most)
 }
@@ -226,7 +241,7 @@ func (h *holder) newClaim(why purpose) *call {
 		seen = nil
 	}
 	c := &call{
-		verb: native.RoleCallVerbClaim, key: native.RoleCallVerbClaim, why: why,
+		verb: native.RoleCallVerbClaim, key: native.RoleCallVerbClaim, why: why, blind: why == beforeForce && seen == nil,
 		body: func() ([]byte, error) {
 			return native.EncodeRoleClaimRequest(native.RoleClaimRequest{
 				Role: h.role.Name, Project: h.role.Project, ClientInstanceID: h.s.cfg.ClientInstanceID,
@@ -258,8 +273,15 @@ func (h *holder) newAsk(why purpose) *call {
 			return v, err
 		}
 		c.react = func(v verdict) {
-			h.asking, h.saidAt = nil, h.now()
+			h.said()
 			if v.do == nothing {
+				switch {
+				case !h.held:
+				case seen != nil:
+					h.superseded(h.saidAt)
+				default:
+					h.suspend()
+				}
 				h.seen, h.seenRead = seen, true
 				return
 			}
@@ -300,7 +322,7 @@ func (h *holder) newRead(now time.Time) *call {
 	clear(h.doneSince)
 	var page native.RoleCatchupAnswer
 	c := &call{
-		verb: native.RoleCallVerbCatchup, key: native.RoleCallVerbCatchup, anew: anew,
+		verb: native.RoleCallVerbCatchup, key: native.RoleCallVerbCatchup,
 		body: func() ([]byte, error) {
 			return native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: h.named(), After: after})
 		},
@@ -321,7 +343,6 @@ func (h *holder) newRead(now time.Time) *call {
 	return c
 }
 
-// newEnd is the receipt of e, or its refusal where reason is set.
 func (h *holder) newEnd(id string, seq uint64, reason *native.DeadLetterReason) *call {
 	receipt := func() native.RoleReceiptRequest {
 		return native.RoleReceiptRequest{HeldRole: h.named(), Copy: id, Seq: seq}

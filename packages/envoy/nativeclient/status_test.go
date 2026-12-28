@@ -1,10 +1,11 @@
 package nativeclient_test
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -104,7 +105,7 @@ func TestStatusSaysWhyARoleGetsNoMail(t *testing.T) {
 			r.svc.take(reviewer)
 			r.start(t)
 			after(time.Second)
-			s, answered := statusOf(t, r, reviewer), r.svc.sent(native.RoleCallVerbClaim, reviewer)[0].At.Add(2*lag)
+			s, answered := statusOf(t, r, reviewer), r.svc.nth(native.RoleCallVerbClaim, reviewer, 1).At.Add(2*lag)
 			statusIs(t, s, nativeclient.ReasonNotHeld, false, native.RoleCallVerbClaim)
 			statusAt(t, "since", s.Since, answered)
 			statusAt(t, "the last call", s.LastAt, answered)
@@ -116,7 +117,7 @@ func TestStatusSaysWhyARoleGetsNoMail(t *testing.T) {
 			after(time.Second)
 			r.Release(reviewer)
 			after(time.Second)
-			s, answered := statusOf(t, r, reviewer), r.svc.sent(native.RoleCallVerbRelease, reviewer)[0].At.Add(2*lag)
+			s, answered := statusOf(t, r, reviewer), r.svc.nth(native.RoleCallVerbRelease, reviewer, 1).At.Add(2*lag)
 			statusIs(t, s, nativeclient.ReasonNotHeld, false, native.RoleCallVerbRelease)
 			statusAt(t, "since", s.Since, answered)
 			statusAt(t, "the last call", s.LastAt, answered)
@@ -127,7 +128,7 @@ func TestStatusSaysWhyARoleGetsNoMail(t *testing.T) {
 			r.svc.with(func() { r.svc.grant(reviewer, mySession, "process-0") })
 			r.start(t)
 			after(time.Second)
-			s, first := statusOf(t, r, reviewer), r.svc.sent(native.RoleCallVerbClaim, reviewer)[0].At.Add(2*lag)
+			s, first := statusOf(t, r, reviewer), r.svc.nth(native.RoleCallVerbClaim, reviewer, 1).At.Add(2*lag)
 			statusIs(t, s, nativeclient.ReasonPending, false, native.RoleCallVerbClaim)
 			statusAt(t, "since", s.Since, first)
 			statusAt(t, "the last call", s.LastAt, first)
@@ -137,7 +138,7 @@ func TestStatusSaysWhyARoleGetsNoMail(t *testing.T) {
 			s = statusOf(t, r, reviewer)
 			statusIs(t, s, nativeclient.ReasonPending, false, native.RoleCallVerbClaim)
 			statusAt(t, "since, after the second claim", s.Since, first)
-			statusAt(t, "the last call", s.LastAt, r.svc.sent(native.RoleCallVerbClaim, reviewer)[1].At.Add(2*lag))
+			statusAt(t, "the last call", s.LastAt, r.svc.nth(native.RoleCallVerbClaim, reviewer, 2).At.Add(2*lag))
 			statusNext(t, r, s, native.RoleCallVerbClaim)
 		}},
 		{nativeclient.ReasonNotAllowed, "the rights do not reach the role", func(t *testing.T) {
@@ -147,21 +148,21 @@ func TestStatusSaysWhyARoleGetsNoMail(t *testing.T) {
 			after(time.Second)
 			s := statusOf(t, r, planner)
 			statusIs(t, s, nativeclient.ReasonNotAllowed, false, native.RoleCallVerbRead)
-			statusAt(t, "since", s.Since, r.svc.sent(native.RoleCallVerbClaim, planner)[0].At.Add(2*lag))
-			statusAt(t, "the last call", s.LastAt, r.svc.sent(native.RoleCallVerbRead, planner)[0].At.Add(2*lag))
+			statusAt(t, "since", s.Since, r.svc.nth(native.RoleCallVerbClaim, planner, 1).At.Add(2*lag))
+			statusAt(t, "the last call", s.LastAt, r.svc.nth(native.RoleCallVerbRead, planner, 1).At.Add(2*lag))
 			statusAt(t, "the next try", s.NextTry, none)
 		}},
 		{nativeclient.ReasonNoAnswer, "no claim is answered", func(t *testing.T) {
 			r := statusRig(t, func(request, int) *treatment { return &treatment{loseRequest: true} })
 			r.start(t)
 			after(time.Minute)
-			s, claims := statusOf(t, r, reviewer), r.svc.sent(native.RoleCallVerbClaim, reviewer)
+			s, first := statusOf(t, r, reviewer), r.svc.nth(native.RoleCallVerbClaim, reviewer, 1).At
 			statusIs(t, s, nativeclient.ReasonNoAnswer, false, native.RoleCallVerbClaim)
 			if s.LastAnswer != "none" {
 				t.Errorf("the last answer is %q, want none", s.LastAnswer)
 			}
-			statusAt(t, "since", s.Since, claims[0].At)
-			statusAt(t, "the last call", s.LastAt, statusLast(claims).At)
+			statusAt(t, "since", s.Since, first)
+			statusAt(t, "the last call", s.LastAt, statusLast(r.svc.sent(native.RoleCallVerbClaim, reviewer)).At)
 			statusNext(t, r, s, native.RoleCallVerbClaim)
 		}},
 		{nativeclient.ReasonNoAnswer, "a receipt has no answer", func(t *testing.T) {
@@ -169,10 +170,7 @@ func TestStatusSaysWhyARoleGetsNoMail(t *testing.T) {
 			r.svc.store(reviewer, "one")
 			r.start(t)
 			after(0)
-			for len(r.svc.sent(native.RoleCallVerbReceipt, reviewer)) == 0 {
-				after(time.Millisecond)
-			}
-			first := r.svc.sent(native.RoleCallVerbReceipt, reviewer)[0].At
+			first := r.svc.await(native.RoleCallVerbReceipt, reviewer, 1, time.Millisecond).At
 			for _, wait := range []time.Duration{0, time.Second, time.Minute, 5 * time.Minute} {
 				after(wait)
 				s := statusOf(t, r, reviewer)
@@ -214,7 +212,7 @@ func TestStatusSaysWhyARoleGetsNoMail(t *testing.T) {
 			after(time.Second)
 			r.svc.store(reviewer, "one")
 			after(time.Second)
-			s, asked := statusOf(t, r, reviewer), r.svc.sent(native.RoleCallVerbCatchup, reviewer)[1].At
+			s, asked := statusOf(t, r, reviewer), r.svc.nth(native.RoleCallVerbCatchup, reviewer, 2).At
 			statusIs(t, s, nativeclient.ReasonPause, true, native.RoleCallVerbCatchup)
 			if s.LastAnswer != native.RoleCatchupResultUnavailable {
 				t.Errorf("the last answer is %q, want %q", s.LastAnswer, native.RoleCatchupResultUnavailable)
@@ -236,7 +234,7 @@ func TestStatusSaysWhyARoleGetsNoMail(t *testing.T) {
 				if s.WithHost != 1 {
 					t.Errorf("%d messages are with the host, want 1", s.WithHost)
 				}
-				statusAt(t, "since", s.Since, r.host.of(reviewer)[0].At)
+				statusAt(t, "since", s.Since, r.host.nth(reviewer, 1).At)
 				statusAt(t, "the next try", s.NextTry, none)
 			}
 		}},
@@ -253,14 +251,14 @@ func TestStatusSaysWhyARoleGetsNoMail(t *testing.T) {
 			if n := len(r.host.open(reviewer)); n != 16 || s.WithHost != n {
 				t.Errorf("the library says that %d messages are with the host, and it has %d", s.WithHost, n)
 			}
-			statusAt(t, "since", s.Since, r.host.of(reviewer)[0].At)
+			statusAt(t, "since", s.Since, r.host.nth(reviewer, 1).At)
 		}},
 		{nativeclient.ReasonNewerFormat, "a message waits for a newer release", func(t *testing.T) {
 			r := statusRig(t, nil)
 			r.svc.storeCopy(reviewer, statusNewerBody("one"), "envoy.roles.v1.send.session."+otherSession+".c1", false)
 			r.start(t)
 			after(time.Second)
-			s, answered := statusOf(t, r, reviewer), r.svc.sent(native.RoleCallVerbCatchup, reviewer)[0].At.Add(2*lag)
+			s, answered := statusOf(t, r, reviewer), r.svc.nth(native.RoleCallVerbCatchup, reviewer, 1).At.Add(2*lag)
 			statusIs(t, s, nativeclient.ReasonNewerFormat, true, native.RoleCallVerbCatchup)
 			if s.NewerFormat != 1 || s.WithHost != 0 || s.Unconfirmed != 0 {
 				t.Errorf("the library says %+v, want one message for a newer release and nothing else", s)
@@ -274,12 +272,12 @@ func TestStatusSaysWhyARoleGetsNoMail(t *testing.T) {
 			r.svc.store(reviewer, "one")
 			r.start(t)
 			after(time.Second)
-			s, answered := statusOf(t, r, reviewer), r.svc.sent(native.RoleCallVerbReceipt, reviewer)[0].At.Add(2*lag)
+			s, answered := statusOf(t, r, reviewer), r.svc.nth(native.RoleCallVerbReceipt, reviewer, 1).At.Add(2*lag)
 			statusIs(t, s, nativeclient.ReasonNothing, true, native.RoleCallVerbReceipt)
 			if s.Unconfirmed != 0 || s.WithHost != 0 || s.NewerFormat != 0 {
 				t.Errorf("the library says %+v, want nothing open", s)
 			}
-			statusAt(t, "held since", s.HeldSince, r.svc.sent(native.RoleCallVerbClaim, reviewer)[0].At.Add(2*lag))
+			statusAt(t, "held since", s.HeldSince, r.svc.nth(native.RoleCallVerbClaim, reviewer, 1).At.Add(2*lag))
 			if want := r.svc.leaseOf(reviewer).epoch; s.Epoch != want {
 				t.Errorf("the epoch is %d, want %d", s.Epoch, want)
 			}
@@ -423,39 +421,10 @@ func TestStatusIsOfEachRoleAlone(t *testing.T) {
 	})
 }
 
-type statusLine struct {
-	Level    string    `json:"level"`
-	Message  string    `json:"msg"`
-	Role     string    `json:"role"`
-	Epoch    uint64    `json:"epoch"`
-	WaitsFor string    `json:"waits_for"`
-	Since    time.Time `json:"since"`
-}
-
-func statusLogged(r *rig) string {
-	r.logs.mu.Lock()
-	defer r.logs.mu.Unlock()
-	return r.logs.all.String()
-}
-
-func statusLines(t testing.TB, r *rig, role nativeclient.Role) (all []statusLine) {
-	t.Helper()
-	for line := range strings.Lines(statusLogged(r)) {
-		var l statusLine
-		if err := json.Unmarshal([]byte(line), &l); err != nil {
-			t.Fatalf("a log line cannot be read: %v: %s", err, line)
-		}
-		if l.Role == role.String() {
-			all = append(all, l)
-		}
-	}
-	return all
-}
-
 func TestStatusALongWaitIsLoggedOnce(t *testing.T) {
 	t.Parallel()
-	receipts := func(r *rig) time.Time { return r.svc.sent(native.RoleCallVerbReceipt, reviewer)[0].At }
-	items := func(r *rig) time.Time { return r.host.of(reviewer)[0].At }
+	receipts := func(r *rig) time.Time { return r.svc.nth(native.RoleCallVerbReceipt, reviewer, 1).At }
+	items := func(r *rig) time.Time { return r.host.nth(reviewer, 1).At }
 	sound := func(r *rig) { r.svc.with(func() { r.svc.treat = nil }) }
 	for _, run := range []struct {
 		name, level, waitsFor string
@@ -468,7 +437,7 @@ func TestStatusALongWaitIsLoggedOnce(t *testing.T) {
 		{
 			name: "the host has a message", level: "INFO", waitsFor: "host", since: items,
 			answers: func(*given) *nativeclient.Answer { return nil },
-			end:     func(r *rig) { r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled) },
+			end:     func(r *rig) { r.host.answer(r.host.nth(reviewer, 1), nativeclient.Handled) },
 		},
 		{
 			name: "the host puts a message off again and again", level: "INFO", waitsFor: "host", since: items,
@@ -489,12 +458,11 @@ func TestStatusALongWaitIsLoggedOnce(t *testing.T) {
 			disturb: statusEach(native.RoleCallVerbRead, treatment{answer: unavailable(native.RoleCallVerbRead, time.Minute)}),
 			since: func(r *rig) time.Time {
 				after(90 * time.Second)
-				return r.svc.sent(native.RoleCallVerbRead, reviewer)[0].At
+				return r.svc.nth(native.RoleCallVerbRead, reviewer, 1).At
 			},
 			end: sound,
 		},
 		{
-			// A call is on its way when the two minutes are over, and none was ever without an answer for long.
 			name: "the service names a pause and is slow", level: "WARN", waitsFor: "pause", since: receipts, answers: handles,
 			disturb: statusEach(native.RoleCallVerbReceipt, treatment{delay: 4 * time.Second, answer: unavailable(native.RoleCallVerbReceipt, time.Second/2)}),
 			end:     sound,
@@ -533,11 +501,11 @@ func TestStatusALongWaitIsLoggedOnce(t *testing.T) {
 				}
 
 				after(time.Until(since.Add(2*time.Minute - time.Millisecond)))
-				if all := statusLines(t, r, reviewer); len(all) != 0 {
+				if all := logOf(t, r, reviewer); len(all) != 0 {
 					t.Errorf("these lines came before two minutes had passed: %+v", all)
 				}
 				after(time.Second)
-				all := statusLines(t, r, reviewer)
+				all := logOf(t, r, reviewer)
 				if len(all) != 1 {
 					t.Fatalf("two minutes brought %d lines of the role, want one: %+v", len(all), all)
 				}
@@ -547,21 +515,21 @@ func TestStatusALongWaitIsLoggedOnce(t *testing.T) {
 				statusAt(t, "since", all[0].Since, since)
 
 				after(time.Hour)
-				if all := statusLines(t, r, reviewer); len(all) != 1 {
+				if all := logOf(t, r, reviewer); len(all) != 1 {
 					t.Errorf("an hour brought %d lines of the role, want one: %+v", len(all), all[:min(len(all), 3)])
 				}
 
 				run.end(r)
 				after(7 * time.Minute)
-				all = statusLines(t, r, reviewer)
+				all = logOf(t, r, reviewer)
 				if len(all) != 2 {
 					t.Fatalf("%d lines of the role came, want one more when it moves again: %+v", len(all), all[:min(len(all), 3)])
 				}
 				if l := all[1]; l.Level != "INFO" || l.Epoch != epoch || l.WaitsFor != "" {
 					t.Errorf("the last line is %+v, want an ordinary one of epoch %d that waits for nothing", l, epoch)
 				}
-				if strings.Contains(statusLogged(r), statusSecret) {
-					t.Errorf("a line holds the text of the message:\n%s", statusLogged(r))
+				if strings.Contains(r.logs.String(), statusSecret) {
+					t.Errorf("a line holds the text of the message:\n%s", r.logs.String())
 				}
 			})
 		})
@@ -585,8 +553,91 @@ func TestStatusNoLineHoldsAMessagesText(t *testing.T) {
 		if n := len(r.svc.sent(native.RoleCallVerbRefuse, reviewer)); n != 2 || statusOf(t, r, reviewer).NewerFormat != 1 {
 			t.Fatalf("%d messages were refused, want the broken one and the unwanted one beside one of a newer format", n)
 		}
-		if strings.Contains(statusLogged(r), statusSecret) {
-			t.Errorf("a line holds the text of a message:\n%s", statusLogged(r))
+		if strings.Contains(r.logs.String(), statusSecret) {
+			t.Errorf("a line holds the text of a message:\n%s", r.logs.String())
 		}
 	})
+}
+
+func TestStatusNamesAPauseThatOutlastsTheRights(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbCatchup && n == 1 {
+				return &treatment{answer: unavailable(q.Verb, 10*time.Minute)}
+			}
+			return nil
+		}
+		r.start(t)
+		after(10 * time.Second)
+		before := r.Status()[0]
+		r.SetRights(rights("other"))
+		after(time.Minute)
+		s := r.Status()[0]
+		if s.Reason != nativeclient.ReasonPause || !s.Since.Equal(before.Since) || !s.NextTry.Equal(before.NextTry) {
+			t.Errorf("after the change the status is %+v, want the pause of before: %+v", s, before)
+		}
+		after(time.Minute)
+		if heard := r.host.heard(reviewer); !slices.Contains(heard, nativeclient.WordStill) || len(r.logs.lines("WARN")) != 1 {
+			t.Errorf("after two minutes the host heard %q and the log has %q, want one word and one warning", heard, r.logs.lines("WARN"))
+		}
+	})
+}
+
+func TestStatusCountsARefusalWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := statusRig(t, statusEach(native.RoleCallVerbRefuse, treatment{loseRequest: true}))
+		r.host.answers = func(*given) *nativeclient.Answer {
+			never := nativeclient.Never("not for this agent")
+			return &never
+		}
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(time.Second)
+		first := r.svc.sent(native.RoleCallVerbRefuse, reviewer)[0].At
+		for _, wait := range []time.Duration{0, time.Minute} {
+			after(wait)
+			s := statusOf(t, r, reviewer)
+			if s.Reason != nativeclient.ReasonNoAnswer || s.Unconfirmed != 1 || !s.Since.Equal(first) {
+				t.Errorf("%s after the refusal the library says %+v, want one unconfirmed answer that waits since then", time.Since(first), s)
+			}
+		}
+	})
+}
+
+func TestARoleThatNobodyAnswersIsNotSaidToMove(t *testing.T) {
+	t.Parallel()
+	for name, act := range map[string]func(*rig){
+		"the program ends":       func(r *rig) { r.End(context.Background()) },
+		"the host releases it":   func(r *rig) { r.Release(reviewer) },
+		"the rights are gone":    func(r *rig) { r.SetRights(nativeclient.Rights{}) },
+		"the connection is lost": func(r *rig) { r.svc.lose(nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == native.HeartbeatVerb {
+						return nil
+					}
+					return &treatment{loseRequest: true}
+				}
+				r.start(t)
+				after(3 * time.Minute)
+				wantHeard(t, r, reviewer, nativeclient.WordStill)
+				act(r)
+				after(30 * time.Second)
+				if heard := r.host.heard(reviewer); slices.Contains(heard, nativeclient.WordMoves) {
+					t.Errorf("the host heard %q, and no call of the role was ever answered", heard)
+				}
+				for _, line := range r.logs.lines("INFO") {
+					if strings.Contains(line, "answered again") {
+						t.Errorf("the log says that the role is answered again: %s", line)
+					}
+				}
+			})
+		})
+	}
 }

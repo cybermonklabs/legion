@@ -17,47 +17,53 @@ type Role struct {
 
 func (r Role) String() string { return r.Project + "." + r.Name }
 
-// Host is the program that a Session gives its mail to. The package's documentation says what a host
-// has to do. The session calls both methods for one role from one goroutine, one after the other, so
-// their order is the order of what they say.
+// Host is the program that a Session gives its mail to. The package's documentation says what a host has to
+// do. The session calls both methods for one role from one goroutine, one after the other, so their order is
+// the order of what they say.
+//
+// Give hands the host one item and returns at once. The host answers later, or before it returns, by answer,
+// from any goroutine. The first answer to each call counts, and a later one changes nothing. What answer
+// returns is the number of "not now"s of the role, this one among them: from then on the host answers NotNow
+// to each item whose PutOffs is lower. An error counts as a "not now". ctx ends when the session no longer
+// waits for the answer.
+//
+// Tell tells the host what became of a role or of the session, and returns at once. It does not wait for the
+// answers to items that the host has. While one about the session itself does not return, the session sends no
+// heartbeat.
 type Host interface {
-	// Give hands the host one item and returns at once. The host answers later, or before it returns,
-	// by answer, from any goroutine. The first answer to an item counts, and a later one changes
-	// nothing. What answer returns is the number of "not now"s of the role, this one among them: from
-	// then on the host answers NotNow to each item whose PutOffs is lower. An error counts as a
-	// "not now". ctx ends when the session no longer waits for the answer.
 	Give(ctx context.Context, item Item, answer func(Answer) (putOffs uint64)) error
-	// Tell tells the host what became of a role or of the session, and returns at once. It does not
-	// wait for the answers to items that the host has.
 	Tell(Word)
 }
 
 // Item is a copy of a message, or a gap in the role's mail.
+//
+// Copy is the message, nil for a gap. Gap is when mail of the role last expired unread or can have been lost,
+// the zero time for a copy. A gap comes again until the host has answered Handled, also after a restart: any
+// other answer puts it off.
+//
+// PutOffs is how many "not now"s of the role the session had taken in when it started this call. A new Session
+// counts from 0, so the host then forgets the number that the one before gave it.
 type Item struct {
-	Role Role
-	// Copy is the message, nil for a gap.
-	Copy *Copy
-	// Gap is when mail of the role last expired unread or can have been lost, the zero time for a copy.
-	// It comes again until the host has answered Handled, also after a restart.
-	Gap time.Time
-	// PutOffs is how many "not now"s of the role the session had taken in when it started this call.
+	Role    Role
+	Copy    *Copy
+	Gap     time.Time
 	PutOffs uint64
 }
 
 // Copy is one stored message of a role.
+//
+// ID names the message, and a repeat has the same one. Repeat says that an earlier holder of the role may have
+// handled it. Digest is its publication digest. Body is the stored text, byte for byte, and Envelope is what it
+// says.
 type Copy struct {
-	// ID names the message. A repeat has the same one.
-	ID       string
-	StoredAt time.Time
-	// Repeat says that an earlier holder of the role may have handled the message.
-	Repeat bool
-	// Digest is the message's publication digest.
+	ID            string
+	StoredAt      time.Time
+	Repeat        bool
 	Digest        string
 	OriginSubject string
 	OriginProject string
-	// Body is the stored text, byte for byte, and Envelope is what it says.
-	Body     string
-	Envelope listenerwire.Envelope
+	Body          string
+	Envelope      listenerwire.Envelope
 }
 
 // Answer is a host's answer to an item. The zero Answer is NotNow.
@@ -114,8 +120,9 @@ const (
 	WordHeartbeatRefused WordKind = "heartbeat_refused"
 )
 
-// Word is one thing that a host is told, once for each time that it becomes true. A word about the
-// session itself has the zero Role.
+// Word is one thing that a host is told, once for each time that it becomes true. A word about the session
+// itself has the zero Role. Holder comes with WordLost, Since with WordStill, and Reason with WordNotAllowed
+// and WordHeartbeatRefused.
 type Word struct {
 	Kind   WordKind
 	Role   Role

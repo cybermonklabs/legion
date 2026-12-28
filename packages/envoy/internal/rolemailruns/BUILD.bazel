@@ -3,9 +3,12 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "rolemailruns",
     srcs = [
+        "calls.go",
         "data.go",
+        "host.go",
         "judge.go",
         "play.go",
+        "service.go",
         "world.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/rolemailruns",

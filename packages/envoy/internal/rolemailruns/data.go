@@ -44,12 +44,15 @@ type Runs struct {
 }
 
 // Script is what happens from outside, in order, the calls at which the faults go in, and, where the
-// file says it, what the host answers for each role in the run without a fault.
+// file says it, what the host answers for each role in the run without a fault. Slow adds to the World's.
+// Seen are steps and answers that come in this order in the run without a fault, such as "claim a: held".
 type Script struct {
-	Name  string            `json:"name"`
-	Steps []Step            `json:"steps"`
-	Hit   []string          `json:"hit"`
-	Host  map[string]string `json:"host"`
+	Name  string             `json:"name"`
+	Steps []Step             `json:"steps"`
+	Hit   []string           `json:"hit"`
+	Host  map[string]string  `json:"host"`
+	Slow  map[string]seconds `json:"slow"`
+	Seen  []string           `json:"seen"`
 }
 
 // Step is one act from outside, At seconds after the script began.
@@ -104,11 +107,29 @@ func (r Run) String() string {
 	return r.Script.Name + "/" + strings.Join(at, " + ")
 }
 
+var (
+	faultNames = []string{
+		"request_lost", "request_late", "request_twice", "answer_lost", "answer_late", "answer_unreadable", "answer_unavailable",
+		"answer_refused", "connection_breaks", "host_lets_go", "host_hands_back", "page_misses_one", "push_lost",
+		"crash_before_record", "crash_after_record", "host_fails", "host_not_given",
+	}
+	stepNames = []string{
+		"start", "store", "gap", "lose_leases", "take", "let_go", "host_claim", "host_release", "host_hand_back", "rights",
+		"break", "new_session", "stop", "take_own", "end_own", "open", "crash",
+	}
+	rightsNames = []string{"", "full", "other", "narrow"}
+)
+
 // Read reads the shared file, and refuses a name in it that means nothing.
 func Read(raw []byte) (Runs, error) {
 	var runs Runs
 	if err := json.Unmarshal(raw, &runs); err != nil {
 		return runs, err
+	}
+	for _, f := range runs.Faults {
+		if !slices.Contains(faultNames, f.Name) {
+			return runs, fmt.Errorf("no fault is named %q", f.Name)
+		}
 	}
 	for _, s := range runs.Scripts {
 		if len(s.Hit) < runs.Mixed.Faults {
@@ -119,9 +140,23 @@ func Read(raw []byte) (Runs, error) {
 				return runs, fmt.Errorf("script %q hits %q, which no fault is for", s.Name, call)
 			}
 		}
+		for _, step := range s.Steps {
+			_, role := runs.World.Roles[step.Role]
+			if !slices.Contains(stepNames, step.Do) || !slices.Contains(rightsNames, step.Rights) || step.Role != "" && !role {
+				return runs, fmt.Errorf("script %q has the step %+v, and a name in it means nothing", s.Name, step)
+			}
+			for _, kind := range step.Messages {
+				if _, ok := moods[kind]; !ok {
+					return runs, fmt.Errorf("script %q stores a message %q, which no host knows", s.Name, kind)
+				}
+			}
+		}
 	}
 	return runs, nil
 }
+
+// kindOf is a call without its number.
+func kindOf(call string) string { return call[:strings.LastIndex(call, " ")] }
 
 func (r Runs) faultsAt(call string) []Fault {
 	kind, _, _ := strings.Cut(call, " ")
@@ -134,14 +169,35 @@ func (r Runs) faultsAt(call string) []Fault {
 	return out
 }
 
-// Single is each script as it stands, and once for each of its calls and each fault there.
-func (r Runs) Single() []Run {
+// Single is each script as it stands, and once for each call in its Hit and each fault that finds
+// something to do there or at a later call of that kind and role. Base plays a script without a fault.
+func (r Runs) Single(base func(Script) Outcome) []Run {
+	return r.singles(base, func(s Script, _ []Went) []string { return s.Hit })
+}
+
+// Every is Single for every call that the client sends in the script without a fault, in place of Hit.
+func (r Runs) Every(base func(Script) Outcome) []Run {
+	return r.singles(base, func(_ Script, went []Went) []string {
+		out := make([]string, len(went))
+		for i, c := range went {
+			out[i] = c.Call
+		}
+		return out
+	})
+}
+
+func (r Runs) singles(base func(Script) Outcome, calls func(Script, []Went) []string) []Run {
 	var out []Run
 	for _, s := range r.Scripts {
 		out = append(out, Run{Script: s})
-		for _, call := range s.Hit {
+		went := base(s).Calls
+		for _, call := range calls(s, went) {
 			for _, f := range r.faultsAt(call) {
-				out = append(out, Run{Script: s, Faults: []At{{call, f}}})
+				// A call that did not go out keeps its runs, so that they fail.
+				from := slices.IndexFunc(went, func(c Went) bool { return c.Call == call })
+				if from < 0 || slices.ContainsFunc(went[from:], func(c Went) bool { return kindOf(c.Call) == kindOf(call) && c.Can[f.Name] }) {
+					out = append(out, Run{Script: s, Faults: []At{{call, f}}})
+				}
 			}
 		}
 	}
@@ -155,7 +211,7 @@ func (r Runs) StuckRuns() []Run {
 	for _, s := range r.Scripts {
 		seen := map[string]bool{"end": true}
 		for _, call := range s.Hit {
-			kind := call[:strings.LastIndex(call, " ")]
+			kind := kindOf(call)
 			if !seen[kind] && !strings.HasPrefix(kind, "push") {
 				seen[kind] = true
 				out = append(out, Run{Script: s, Stuck: kind})

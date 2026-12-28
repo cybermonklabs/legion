@@ -21,21 +21,19 @@ import (
 	"github.com/sjawhar/envoy/natsdial"
 )
 
-// NATSConfig is what NATS dials the connections of a session with.
+// NATSConfig is what NATS dials the connections of a session with. Servers are the URLs of the NATS servers.
+// Session is the session's id, the same as in its Config. Name is the host's name for the connections: the
+// server lists each one by it, with this program's build behind it where the program names one. Resolver, Dialer
+// and Clock are those of natsdial.Options, the real ones where they are nil. Drops counts what the connections
+// drop, where it is not nil.
 type NATSConfig struct {
-	// Servers are the URLs of the NATS servers.
-	Servers []string
-	// Session is the session's id, the same as in its Config.
-	Session string
-	// Name is the host's name for the connections. The server lists each one by it, with this program's
-	// build behind it where the program names one.
-	Name string
-	// Resolver, Dialer and Clock are those of natsdial.Options, the real ones where they are nil.
+	Servers  []string
+	Session  string
+	Name     string
 	Resolver natsdial.Resolver
 	Dialer   natsdial.Dialer
 	Clock    clock.Clock
-	// Drops counts what the connections drop, where it is not nil.
-	Drops *NATSDrops
+	Drops    *NATSDrops
 }
 
 // NATSDrops counts the messages that the connections of a session took from NATS and dropped.

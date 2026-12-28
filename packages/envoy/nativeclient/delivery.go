@@ -10,9 +10,7 @@ import (
 )
 
 const (
-	// mostOpen is how many items of one role the host has at one time.
-	mostOpen = 16
-	// putOffPause is how long a role rests after the last answer that follows a "not now".
+	mostOpen    = 16
 	putOffPause = 5 * time.Second
 )
 
@@ -24,49 +22,44 @@ const (
 	putOff
 )
 
-// entry is one item of a row, from the page that brought it until the host's last answer.
 type entry struct {
 	item  Item
-	id    string // the copy's name, empty for a gap
-	order uint64 // its place: twice a copy's place in the mailbox, and one more for a gap behind it
+	id    string
+	order uint64
 	run   uint64
 	state entryState
-	since time.Time // when the host first got it
+	given uint64
+	never bool
+	since time.Time
 }
 
-// answered is a definite answer of the host.
 type answered struct {
 	entry  *entry
 	answer Answer
 }
 
-// row hands the items of one role to the host, in order. mu is the one lock of everything the host's
-// answers change, so the choice to start a call and the number that it carries are one step.
 type row struct {
-	host  Host
-	clock clock.Clock
-	// changed tells the role's loop that an answer came or that the row took its last waiting item.
+	host    Host
+	clock   clock.Clock
 	changed func()
+	refused func(time.Time)
 	kick    chan struct{}
 
-	mu      sync.Mutex
-	entries []*entry
-	words   []Word
-	answers []answered
-	putOffs uint64
-	flows   bool   // items may start
-	run     uint64 // counts the holds, connections and rights: an item of an earlier one never comes again from here
-	// A row rests from a "not now" until every open item behind restFrom has its answer and the pause
-	// after the last answer is over.
+	mu         sync.Mutex
+	entries    []*entry
+	words      []Word
+	answers    []answered
+	putOffs    uint64
+	flows      bool
+	run        uint64
 	rests      bool
 	restFrom   uint64
 	lastAnswer time.Time
-	// anew says that an item of an earlier run was put off, so only a read from the start brings it.
-	anew bool
+	anew       bool
 }
 
-func newRow(host Host, c clock.Clock, changed func()) *row {
-	return &row{host: host, clock: c, changed: changed, kick: make(chan struct{}, 1)}
+func newRow(host Host, c clock.Clock, changed func(), refused func(time.Time)) *row {
+	return &row{host: host, clock: c, changed: changed, refused: refused, kick: make(chan struct{}, 1)}
 }
 
 func (r *row) wake() {
@@ -76,18 +69,16 @@ func (r *row) wake() {
 	}
 }
 
-// serve calls the host until ctx ends: every word at once, and each item once the one before it was
-// started.
 func (r *row) serve(ctx context.Context) {
 	for ctx.Err() == nil {
-		word, next, rest := r.next()
+		word, next, given, rest := r.next()
 		switch {
 		case word != nil:
 			r.host.Tell(*word)
 			continue
 		case next != nil:
-			if err := r.host.Give(ctx, next.item, func(a Answer) uint64 { return r.answer(next, a) }); err != nil {
-				r.answer(next, NotNow)
+			if err := r.host.Give(ctx, next.item, func(a Answer) uint64 { return r.answer(next, given, a) }); err != nil {
+				r.answer(next, given, NotNow)
 			}
 			continue
 		}
@@ -108,22 +99,20 @@ func (r *row) serve(ctx context.Context) {
 	}
 }
 
-// next is what the host gets now: a word, or an item that this starts. With neither, rest is how long
-// the row still rests, or 0.
-func (r *row) next() (word *Word, started *entry, rest time.Duration) {
+func (r *row) next() (word *Word, started *entry, given uint64, rest time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.words) > 0 {
 		first := r.words[0]
 		r.words = r.words[1:]
-		return &first, nil, 0
+		return &first, nil, 0, 0
 	}
 	if r.rests {
 		if slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state == open && e.order > r.restFrom }) {
-			return nil, nil, 0
+			return nil, nil, 0, 0
 		}
 		if rest = r.lastAnswer.Add(putOffPause).Sub(r.clock.Now()); rest > 0 {
-			return nil, nil, rest
+			return nil, nil, 0, rest
 		}
 		r.rests = false
 		for _, e := range r.entries {
@@ -133,7 +122,7 @@ func (r *row) next() (word *Word, started *entry, rest time.Duration) {
 		}
 	}
 	if !r.flows || r.anew {
-		return nil, nil, 0
+		return nil, nil, 0, 0
 	}
 	calls := 0
 	for _, e := range r.entries {
@@ -143,25 +132,32 @@ func (r *row) next() (word *Word, started *entry, rest time.Duration) {
 	}
 	at := slices.IndexFunc(r.entries, func(e *entry) bool { return e.state == waiting })
 	if calls >= mostOpen || at < 0 {
-		return nil, nil, 0
+		return nil, nil, 0, 0
 	}
 	e := r.entries[at]
 	e.state = open
+	e.given++
 	if e.since.IsZero() {
 		e.since = r.clock.Now()
 	}
 	e.item.PutOffs = r.putOffs
 	r.changed()
-	return nil, e, 0
+	return nil, e, e.given, 0
 }
 
-// answer takes in the host's answer to e and returns how many "not now"s the role has had.
-func (r *row) answer(e *entry, a Answer) uint64 {
+func (r *row) answer(e *entry, given uint64, a Answer) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	at := slices.Index(r.entries, e)
-	if at < 0 || e.state != open {
+	if at < 0 || e.state != open || e.given != given {
 		return r.putOffs
+	}
+	if e.item.Copy == nil && !a.handled && a != NotNow {
+		a = NotNow
+		if !e.never {
+			e.never = true
+			r.refused(e.item.Gap)
+		}
 	}
 	r.lastAnswer = r.clock.Now()
 	switch {
@@ -179,8 +175,6 @@ func (r *row) answer(e *entry, a Answer) uint64 {
 		}
 		r.entries = slices.Delete(r.entries, at, at+1)
 		if r.flows {
-			// The read that brings e again can need several pages to reach it, so whatever the host puts off
-			// from here on comes by that read too.
 			r.keepOpenLocked()
 			r.run++
 			r.anew = true
@@ -191,12 +185,10 @@ func (r *row) answer(e *entry, a Answer) uint64 {
 	return r.putOffs
 }
 
-// keepOpenLocked drops what the host does not have.
 func (r *row) keepOpenLocked() {
 	r.entries = slices.DeleteFunc(r.entries, func(e *entry) bool { return e.state != open })
 }
 
-// say gives the host a word before any item that starts after it.
 func (r *row) say(w Word) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -204,7 +196,6 @@ func (r *row) say(w Word) {
 	r.wake()
 }
 
-// stop starts no item any more and drops what the host does not have. What the host has goes on.
 func (r *row) stop() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -213,7 +204,6 @@ func (r *row) stop() {
 	r.keepOpenLocked()
 }
 
-// flow lets items start again. They come from reads after it.
 func (r *row) flow() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -221,9 +211,6 @@ func (r *row) flow() {
 	r.wake()
 }
 
-// add takes the items of one page, and the role's gap before them where the page names a new one. A
-// copy that the host has is passed over. anew says that the page answers what taken asked for: until it
-// comes, no other page counts.
 func (r *row) add(gap *Item, copies []*entry, anew bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -259,8 +246,6 @@ func (r *row) add(gap *Item, copies []*entry, anew bool) {
 	r.wake()
 }
 
-// taken returns the definite answers since the last call, and whether the role has to be read from
-// the start.
 func (r *row) taken() (answers []answered, anew bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -268,7 +253,6 @@ func (r *row) taken() (answers []answered, anew bool) {
 	return answers, r.anew
 }
 
-// holds reports whether the row still has an item to start, so no further page is needed.
 func (r *row) holds() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -279,7 +263,12 @@ func (r *row) holdsLocked() bool {
 	return slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state != open })
 }
 
-// opened reports how many items the host has.
+func (r *row) busy() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.answers) > 0 || slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state == open })
+}
+
 func (r *row) opened() (n int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -291,8 +280,6 @@ func (r *row) opened() (n int) {
 	return n
 }
 
-// oldest is when the host first got the item that it has kept, or has put off, for longest, or the
-// zero time.
 func (r *row) oldest() (since time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

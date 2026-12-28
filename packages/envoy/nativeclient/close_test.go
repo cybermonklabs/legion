@@ -14,6 +14,7 @@ import (
 )
 
 func TestCloseWaitsForARoleThatStarts(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.config.Rights = nativeclient.Rights{}
 	var claimer atomic.Uint64
