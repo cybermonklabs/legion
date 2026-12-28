@@ -1,8 +1,8 @@
 kind: Added
 body: |-
   Dispatch now writes each JSON refusal through one writer, `apirefusal`, and keeps every refusal code string in `apicode`.
-  The `errorbody` analyzer refuses, in `api`, `routes`, `identity`, `githubapi` and `docs`, a refusal body literal built outside that writer, and a `WriteJSON` or `WriteHeader` call whose status is a constant of 400 or more but in the HTML sign-in refusal page.
-  A status that is not a constant at the call, such as one computed at run time or held in a variable, is not followed.
+  The `errorbody` analyzer holds `api`, `routes`, `identity`, `githubapi` and `docs` to that writer, but for the HTML sign-in refusal page; its package documentation lists what it refuses.
+  It does not follow a status that is not a constant at the call, such as one computed at run time or held in a variable.
   A test holds each `/api/v2` handler to the `Refusals` that its route declares.
   The access log line of a request that Dispatch answers with a refusal has a `code` field.
   The field holds the refusal code that the response body names, for example `NOT_FOUND`, and on `/api/v1` it holds the `/api/v1` name of the code.

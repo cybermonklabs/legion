@@ -1400,7 +1400,8 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	problems := e.version == apiV2 && route.v2Bound()
 	var problem map[string]any
 	if e.version == apiV2 {
-		if problem, err = e.schema(dispatchwire.Problem{}); err != nil {
+		var problemBody dispatchwire.Problem
+		if problem, err = e.schema(problemBody); err != nil {
 			return nil, err
 		}
 	}

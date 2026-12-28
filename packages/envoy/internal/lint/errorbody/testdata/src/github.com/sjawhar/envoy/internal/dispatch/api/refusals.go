@@ -34,6 +34,25 @@ func refuseWithAStatus(w http.ResponseWriter, status int, body any) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type statusWriter struct{}
+
+func (s *statusWriter) WriteHeader(status int) {}
+
+func (s *statusWriter) WriteJSON(w http.ResponseWriter, status int, body any) {}
+
+type answerStatus int
+
+func (a answerStatus) WriteHeader(status int) {}
+
+func refuseThroughAMethodExpression(w http.ResponseWriter, writer *statusWriter, body any) {
+	http.ResponseWriter.WriteHeader(w, http.StatusForbidden)        // want "a write of the error status 403 outside apirefusal"
+	(*statusWriter).WriteHeader(writer, 409)                        // want "a write of the error status 409 outside apirefusal"
+	(*statusWriter).WriteJSON(writer, w, http.StatusConflict, body) // want "a write of the error status 409 outside apirefusal"
+	http.ResponseWriter.WriteHeader(w, http.StatusNoContent)
+	(*statusWriter).WriteJSON(writer, w, http.StatusOK, body)
+	answerStatus.WriteHeader(http.StatusForbidden, http.StatusOK)
+}
+
 var noCode = apicode.Code{} // want "an apicode.Code literal outside package apicode"
 
 var noCondition = apicode.Condition{} // want "an apicode.Condition literal outside package apicode"
@@ -48,12 +67,6 @@ func declareRow(answers []routeAnswer) bool { return true }
 var _ = declareRow([]routeAnswer{{Status: http.StatusConflict, Body: errorBody{}}})
 
 var outsideARow = []routeAnswer{{Status: http.StatusConflict, Body: errorBody{}}} // want "a refusal body built outside apirefusal's newBody"
-
-type openAPIEmitter struct{}
-
-func (e *openAPIEmitter) schema(value any) map[string]any { return nil }
-
-var problemSchema = (&openAPIEmitter{}).schema(dispatchwire.Problem{})
 
 func refuseWithAnEmptyBody(w http.ResponseWriter, status int) {
 	WriteJSON(w, status, errorBody{}) // want "a refusal body built outside apirefusal's newBody"
