@@ -401,6 +401,10 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 func breakDocumentCredits(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
+		`drop trigger if exists artifact_versions_authors_shape on artifact_versions`); err != nil {
+		t.Fatalf("drop the shape guard of artifact_versions.authors: %v", err)
+	}
+	if _, err := database.Pool.Exec(context.Background(),
 		`update artifact_versions set authors = '"not a list"'::jsonb where artifact_id = $1`, artifactID); err != nil {
 		t.Fatalf("break the credits of document %s: %v", artifactID, err)
 	}
