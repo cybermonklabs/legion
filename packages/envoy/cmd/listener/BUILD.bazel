@@ -894,6 +894,7 @@ go_test(
         "registration_leaderless_test.go",
         "registration_left_out_log_test.go",
         "registration_loss_test.go",
+        "registration_lost_answer_test.go",
         "registration_memory_test.go",
         "registration_reconcile_orders_test.go",
         "registration_reconcile_test.go",
