@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -282,17 +284,52 @@ func (r *pgDiskRig) superuserSocket() []string {
 	return []string{"-h", filepath.Join(r.dir, "sockets"), "-p", strconv.Itoa(r.port), "-U", r.superuser, "-d", "postgres"}
 }
 
+// superuserSocketDSN names what superuserSocket names, for a connection of the test's own process.
+func (r *pgDiskRig) superuserSocketDSN() string {
+	return fmt.Sprintf("postgres://%s@/postgres?host=%s&port=%d", url.PathEscape(r.superuser), url.QueryEscape(filepath.Join(r.dir, "sockets")), r.port)
+}
+
+// connect opens a connection of the test's own process. The rig's setup and its own reads of the
+// cluster go through it, since each is a statement and not what a case checks: a psql process per
+// statement costs a process start, which on a loaded machine is most of a case's time. What a
+// case checks of the DSN, that a client given it reaches the rig's server, stays with psql (made,
+// answers, assertReset).
+func (r *pgDiskRig) connect(t *testing.T, dsn string) *pgx.Conn {
+	t.Helper()
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse %s: %v", dsn, err)
+	}
+	config.ConnectTimeout = 10 * time.Second
+	conn, err := pgx.ConnectConfig(testwait.Context(t), config)
+	if err != nil {
+		t.Fatalf("connect to %s: %v\n%s", dsn, err, r.log)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
+}
+
+// setup runs statements in order over one connection of the test's own process.
+func (r *pgDiskRig) setup(t *testing.T, dsn string, statements ...string) {
+	t.Helper()
+	conn := r.connect(t, dsn)
+	defer func() { _ = conn.Close(context.Background()) }()
+	for _, sql := range statements {
+		if _, err := conn.Exec(testwait.Context(t), sql); err != nil {
+			t.Fatalf("%s over %s: %v\n%s", sql, dsn, err, r.log)
+		}
+	}
+}
+
 const madeSQL = `select coalesce(string_agg(datname, ' ' order by datname), '') from pg_database where datname like 'tpg\_%'`
 
 func (r *pgDiskRig) makeDatabases(t *testing.T, names ...string) {
 	t.Helper()
+	statements := make([]string, 0, 2*len(names))
 	for _, name := range names {
-		for _, sql := range []string{"create database " + name + " strategy file_copy", testdb.WithoutJIT(name)} {
-			if _, err := r.psql(sql, r.dsn); err != nil {
-				t.Fatal(err)
-			}
-		}
+		statements = append(statements, "create database "+name+" strategy file_copy", testdb.WithoutJIT(name))
 	}
+	r.setup(t, r.dsn, statements...)
 }
 
 func (r *pgDiskRig) made(t *testing.T) []string {
@@ -493,18 +530,14 @@ func TestPGDiskAtOrOverTheFloorChangesNothing(t *testing.T) {
 		kept(t, r.made(t))
 	})
 	t.Run("out of connections", func(t *testing.T) {
-		if _, err := r.psql("alter role legion_test connection limit 0", r.superuserSocket()...); err != nil {
-			t.Fatal(err)
-		}
+		r.setup(t, r.superuserSocketDSN(), "alter role legion_test connection limit 0")
 		r.check(pgDiskSize)
 		out, err := r.psql(madeSQL, r.superuserSocket()...)
 		if err != nil {
 			t.Fatal(err)
 		}
 		kept(t, strings.Fields(out))
-		if _, err := r.psql("alter role legion_test connection limit -1", r.superuserSocket()...); err != nil {
-			t.Fatal(err)
-		}
+		r.setup(t, r.superuserSocketDSN(), "alter role legion_test connection limit -1")
 		kept(t, r.made(t))
 	})
 }
