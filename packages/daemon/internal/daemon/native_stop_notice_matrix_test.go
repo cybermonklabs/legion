@@ -177,12 +177,7 @@ func TestNoticeMatrixReplayedNotice(t *testing.T) {
 				before := r.counts()
 				seq, seqErr := r.stopSeq()
 				for _, hint := range []intake.IssueHint{r.notice, r.twin} {
-					var applied bool
-					if err := r.pool.QueryRow(t.Context(), `select exists (select 1 from processed_events where source = 'dispatch' and event_id = $1)`,
-						intake.DispatchEventID(hint.Event)).Scan(&applied); err != nil {
-						t.Fatalf("read whether event %d of %s was applied: %v", hint.Event, nmX, err)
-					}
-					t.Logf("%s: event %d of %s at its own sequence %d was applied before the replay: %t", settled, hint.Event, nmX, hint.Revision, applied)
+					t.Logf("%s: event %d of %s at its own sequence %d was applied before the replay: %t", settled, hint.Event, nmX, hint.Revision, r.applied(hint))
 				}
 				const replayed = "after the same notice again and another notice at the same source sequence"
 				r.requireChecks(replayed, r.deliver(r.notice)+r.deliver(r.twin), 2)
@@ -250,7 +245,16 @@ func newNMRig(t *testing.T, shape gcShape, column nmColumn, twin bool) *nmRig {
 		}
 	}
 	if seen, found := r.stopsSeen(nmX)[nmSource]; found {
-		t.Fatalf("premise: %s holds a receipt of %s at %d before %s's stop reached the daemon", nmX, nmSource, seen.BySeq, nmSource)
+		// Before the resume, nmX's own notice of the stop precedes its todo on its own log, and the
+		// worker reads that log in order when it applies the todo, so the receipt can only be the
+		// notice's: the todo then outdates the hold it made. nmSource's own stop, delivered later,
+		// must still leave the newer run alone.
+		if column.after || !r.applied(r.notice) {
+			t.Fatalf("premise: %s holds a receipt of %s at %d before %s's stop reached the daemon (its own notice applied: %t)",
+				nmX, nmSource, seen.BySeq, nmSource, r.applied(r.notice))
+		}
+		t.Logf("premise: %s took its own notice of %s at its own %d from its own log before its todo at %d (receipt at %d)",
+			nmX, nmSource, r.notice.Revision, r.todo, seen.BySeq)
 	}
 	if got := readIssue(t, r.pool, nmSource); got == nil || got.StoppedBy != "" || !record.InWorkflow(*got) {
 		t.Fatalf("premise: %s stands as %+v before its own stop reached the daemon; want it running", nmSource, got)
@@ -432,8 +436,8 @@ func (r *nmRig) requireHeldWithin(stage string, began time.Time) {
 // requireHeld holds nmX as nmSource's stop after its own resume leaves it: held by nmSource, out of
 // the workflow, with one mark, one end_session row for each role the first stop ended (one stop's
 // worth, no role twice), one request that ends the session its todo started, the receipt of
-// nmSource at the stop's own sequence beside the receipts it held, and stop_seq at its own notice's
-// sequence on its own log.
+// nmSource at the stop's own sequence beside the receipts it held, and stop_seq at the sequence of
+// the last of its own notices of that stop the worker applied, on its own log.
 func (r *nmRig) requireHeld(stage string) {
 	r.t.Helper()
 	got := readIssue(r.t, r.pool, nmX)
@@ -467,7 +471,24 @@ func (r *nmRig) requireHeld(stage string) {
 		r.t.Errorf("%s: the receipts of %s are %v; want %v: one receipt of %s at its stop's own sequence %d", stage, nmX, now.receipts, want,
 			nmSource, r.stop.Revision)
 	}
-	r.requireStopSeq(stage, r.notice.Revision)
+	held := r.notice.Revision
+	if r.twin.Issue != "" && r.applied(r.twin) {
+		// R1: the second notice of the same stop sets stop_seq as well, although its fence claim is a
+		// duplicate, and stop_seq never goes down (record HoldStopSeq).
+		held = r.twin.Revision
+	}
+	r.requireStopSeq(stage, held)
+}
+
+// applied answers whether the worker applied the Dispatch event hint names (processed_events).
+func (r *nmRig) applied(hint intake.IssueHint) bool {
+	r.t.Helper()
+	var applied bool
+	if err := r.pool.QueryRow(r.t.Context(), `select exists (select 1 from processed_events where source = 'dispatch' and event_id = $1)`,
+		intake.DispatchEventID(hint.Event)).Scan(&applied); err != nil {
+		r.t.Fatalf("read whether event %d of %s was applied: %v", hint.Event, hint.Issue, err)
+	}
+	return applied
 }
 
 // requireLeftAlone holds nmX as its own resume left it: running unmarked at the generation and
