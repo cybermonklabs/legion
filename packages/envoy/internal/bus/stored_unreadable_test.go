@@ -227,7 +227,7 @@ func TestAStoredReadThatCannotReadTheEndAnswersThatError(t *testing.T) {
 		}
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			s := newUnreadableStream(t)
+			s := newUnreadableStream(t, answeredToTheGiveUp(t)...)
 			subject := unreadableSubject()
 			stored := s.store(t, subject, 1)
 			s.reads.Fail(row.kind, subject, -1)
@@ -404,19 +404,18 @@ func directSendWait(t *testing.T, wait time.Duration) (context.Context, *clockte
 	return ctx, fake, end
 }
 
-const unansweredReadDeadline = 20 * time.Second
-
 func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, api string
+		wait      time.Duration
 		read      func(ctx context.Context, client *bus.Client, subject string) error
 	}{
-		{"a stored-message get", "$JS.API.STREAM.MSG.GET." + bus.Stream, func(ctx context.Context, client *bus.Client, subject string) error {
+		{"a stored-message get", "$JS.API.STREAM.MSG.GET." + bus.Stream, bus.SearchReadTry, func(ctx context.Context, client *bus.Client, subject string) error {
 			_, err := client.NextStoredMessage(ctx, subject, 1)
 			return err
 		}},
-		{"a filtered stream info", "$JS.API.STREAM.INFO." + bus.Stream, func(ctx context.Context, client *bus.Client, subject string) error {
+		{"a filtered stream info", "$JS.API.STREAM.INFO." + bus.Stream, bus.LeaderReadTry, func(ctx context.Context, client *bus.Client, subject string) error {
 			_, err := client.LastStoredSequence(ctx, subject)
 			return err
 		}},
@@ -424,7 +423,8 @@ func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), row.api)
-			client, err := bus.ConnectOwningStream([]string{relay.URL()}, bus.WithKeepInterval(time.Hour))
+			fake := clocktest.New(time.Now())
+			client, err := bus.ConnectOwningStream([]string{relay.URL()}, bus.WithKeepInterval(time.Hour), bus.WithClock(fake))
 			if err != nil {
 				t.Fatalf("connect through the relay: %v", err)
 			}
@@ -434,12 +434,14 @@ func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 				t.Fatalf("store on %s: %v", subject, err)
 			}
 			relay.Arm(1)
-			ctx, cancel := context.WithTimeout(context.Background(), unansweredReadDeadline)
-			defer cancel()
-			started := time.Now()
-			err = row.read(ctx, client, subject)
+			ctx := testwait.Context(t)
+			answered := make(chan error, 1)
+			go func() { answered <- row.read(ctx, client, subject) }()
+			fake.AwaitArmedAt(t, "the read's wait for the answer to its first request", fake.Now().Add(row.wait))
+			fake.Advance(row.wait)
+			err = testwait.Receive(t, "the read's answer to the request asked again", answered)
 			if err != nil {
-				t.Fatalf("the read whose first %s went unanswered answered %v after %s; want the leader's answer to the request asked again, well inside the caller's %s", row.name, err, time.Since(started).Round(time.Millisecond), unansweredReadDeadline)
+				t.Fatalf("the read whose first %s went unanswered answered %v; want the leader's answer to the request asked again", row.name, err)
 			}
 			if sent := relay.Sent(); sent != 2 {
 				t.Fatalf("the read sent %d of %s; want 2: the one that went unanswered and the one asked again", sent, row.name)
@@ -689,7 +691,7 @@ func TestATimeReadDoesNotTakeAMissingNewestTimestampForTheEnd(t *testing.T) {
 	url := testnats.URL(t)
 	gets := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
 	reads := bustest.StartUnreadableReads(t, gets.URL())
-	reader, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithKeepInterval(time.Hour))
+	reader, err := bus.ConnectOwningStream([]string{reads.URL()}, append(answeredToTheGiveUp(t), bus.WithKeepInterval(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect the time reader through its miss relay: %v", err)
 	}

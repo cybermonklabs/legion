@@ -12,6 +12,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -33,7 +35,7 @@ func startKeptLanes(t *testing.T) keptLanes {
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	reads := bustest.StartUnreadableReads(t, url)
-	client, err := bus.Connect([]string{reads.URL()})
+	client, err := bus.Connect([]string{reads.URL()}, bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -178,8 +180,10 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 			}
 			sender := &sentForwards{}
 			before := len(lanes.reads.Reads())
+			handed := newKeptHandovers()
+			handed.read(role, -time.Hour, bus.KeptSearch{})
 
-			err := handOverKeptCopy(testwait.Context(t), Deps{KeptLanes: walk, RoleClaims: s.holder, Sessions: s.holder}, sender, role, keptItem(role, "3"), time.Now(), newKeptHandovers())
+			err := handOverKeptCopy(testwait.Context(t), Deps{KeptLanes: walk, RoleClaims: s.holder, Sessions: s.holder}, sender, role, keptItem(role, "3"), time.Now(), handed)
 
 			if err != nil || !slices.Equal(sender.sent, row.want) {
 				t.Fatalf("the handover sent %v in %d slices of its walk (%v), want %v", sender.sent, walk.slices, err, row.want)
@@ -317,6 +321,7 @@ func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
 	deps := rig.deps()
 	deps.KeptLanes = walk
 	outbox := holding(t, deps)
+	outbox.clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	event := rig.routedEvent(t, "T-1", role, alice)
 	rig.routedEvent(t, "T-2", later, alice)

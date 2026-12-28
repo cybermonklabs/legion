@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A slow machine no longer fails 15 tests that read stored messages or search a role's kept messages.
+  A stored read asks again when the stream's leader has not answered for a second, or five in a search,
+  and a search gives the leader one second to say who it is. Eight of the tests count the requests or
+  want the first one's answer, and seven need the leader's answer. Most now wait for each answer until
+  the test gives up. One moves the clock itself, and the relay socket's test sends its frame again when
+  the listener's two-second check ran out of time.
+time: 2026-12-28T16:30:00Z
+custom:
+  Issue: INFRA-8445

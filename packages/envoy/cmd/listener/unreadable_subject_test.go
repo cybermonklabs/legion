@@ -603,12 +603,19 @@ func TestTheProductionRelaySocketCountsAndLogsAnUnreadableStoredNotice(t *testin
 	}
 	requireMetrics(0)
 	reads.Fail(bustest.NextRead, agent, -1)
-	before := len(reads.Reads())
-	requireHeld(publishFrame(stored.Sequence))
 	var faulted int
-	for _, read := range reads.Reads()[before:] {
-		if read.Kind == bustest.NextRead && read.Subject == agent && read.Seq == stored.Sequence && read.Unread {
-			faulted++
+	for ended := false; !ended; {
+		faulted = 0
+		before, sent := len(reads.Reads()), time.Now()
+		requireHeld(publishFrame(stored.Sequence))
+		took := time.Since(sent)
+		_, metrics := callListener(t, edge.port, http.MethodGet, "/metrics", "")
+		counted, _ := bodySeriesValue(metrics, `envoy_unreadable_subject_total{stream="ENVOY_NOTIFICATIONS",writer="listener_session"}`)
+		ended = took < relaySocketNoticeCheckWait || counted != 0
+		for _, read := range reads.Reads()[before:] {
+			if read.Kind == bustest.NextRead && read.Subject == agent && read.Seq == stored.Sequence && read.Unread {
+				faulted++
+			}
 		}
 	}
 	if faulted != 2 {
@@ -627,9 +634,29 @@ func TestTheProductionRelaySocketCountsAndLogsAnUnreadableStoredNotice(t *testin
 		}
 	}
 	reads.Heal()
-	reads.Fail(bustest.NextRead, agent, 1)
-	publishFrame(stored.Sequence)
-	frame := client.next(listenerWaitBound(t))
+	var frame relayFrameRead
+	for ended := false; !ended; {
+		reads.Fail(bustest.NextRead, agent, 1)
+		sent := time.Now()
+		answers := publishFrame(stored.Sequence)
+		testwait.Until(t, "the recovered read to deliver the notice, or its check to end without it (the last read is how many answers came)", func() (int, bool) {
+			select {
+			case frame = <-client.frames:
+				ended = true
+				return 0, true
+			default:
+			}
+			withheld, _, _ := answers.Pending()
+			return withheld, withheld > 0
+		})
+		if ended {
+			break
+		}
+		requireHeld(answers)
+		if took := time.Since(sent); took < relaySocketNoticeCheckWait {
+			t.Fatalf("the socket withheld the notice after %s, although its second read finds the message", took)
+		}
+	}
 	if envelopeOf(t, frame).EventID != item.EventID {
 		t.Fatalf("the recovered read delivered %s; want %s", frame.raw, item.EventID)
 	}
