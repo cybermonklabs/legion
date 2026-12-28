@@ -2069,9 +2069,9 @@ func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
 }
 
 // WithBeforeRequestWriteCommit adds a step on every transaction a store.Pool opens under ctx or a
-// context derived from it, before ordinary steps. Steps in this slot run in installation order. An
-// independent side effect must use WithoutRequestWriteCommit to omit them without removing
-// ordinary steps.
+// context derived from it, but a ReadSnapshot, before ordinary steps. Steps in this slot run in
+// installation order. An independent side effect must use WithoutRequestWriteCommit to omit them
+// without removing ordinary steps.
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
@@ -2083,8 +2083,9 @@ func WithoutRequestWriteCommit(ctx context.Context) context.Context {
 }
 
 // WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
-// or a context derived from it, takes before it commits (BeforeCommit). A keyed write marks its
-// Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go).
+// or a context derived from it, takes before it commits (BeforeCommit), but a ReadSnapshot, which
+// is read-only and takes none. A keyed write marks its Idempotency-Key committed this way, in the
+// transaction of the write itself (api/request_keys.go).
 // A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
 // a layer that installs its step inside another's keeps both. A transaction already failed when
 // its caller commits it skips the steps: pgx answers that commit with its own rollback error, as
