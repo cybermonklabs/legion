@@ -235,9 +235,9 @@ readiness envelope carries `github_event` and GitHub's whole body as `github_bod
 
 The capped `payload` is unchanged. With the setting on, a `repository_ruleset` delivery from the
 readiness App also carries `github_event` and, as `github_body`, GitHub's ruleset body whole, on its
-`notifications.github.{owner}.{repo}.readiness` envelope. Other events, and listeners with the
-setting off, do not add these fields. Go readers use `githubbody.Of` to check the body against the
-envelope's subject.
+`notifications.github.{owner}.{repo}.readiness` envelope. Other events do not add these fields,
+and a listener with the setting off adds them only to a body copy a redelivery owes (below). Go
+readers use `githubbody.Of` to check the body against the envelope's subject.
 The separate CI copies do not use these fields.
 
 Each `pull_request`, `pull_request_review` and `push` delivery that carries these fields is
@@ -251,15 +251,20 @@ ctx-memory reads: the repository's and the installation's `id`, a pull request's
 author `id` and `type` and assignees' `login`, and a review author's `id` and `type`. A
 `repository_ruleset` readiness envelope gets no copy. A reader of the whole projection takes that
 one copy. Only a topic that names `body` in the kind position receives it; the owner and
-repository may be wildcards. Where the copy is within 8 KiB of the hub's limit or the hub refuses
-it as too large, or the delivery's own envelope went as the `github_body_omitted` marker, its copy
-is the marker, so its reader knows to read the object from GitHub; the listener logs
+repository may be wildcards. The copy is the whole projection, or the `github_body_omitted` marker
+where the copy is within 8 KiB of the hub's limit, the hub refuses it as too large, or the
+delivery's own envelope went as the marker, so its reader knows to read the object from GitHub;
+each own envelope keeps its cut body where the cut fits. The listener logs
 `github body copy omitted` (`copy=marker`) with the delivery, the topic, the marker's `body_bytes`
-and the reason when it stores the copy. A copy write that fails for any other cause than its size
-fails the delivery, so a redelivery can store the copy. A retry's copy that the hub refuses even
-as the marker is left out, the delivery still goes, and after the delivery's required work the
-listener logs `github body copy omitted` (`copy=left_out`) once, unless the stream already holds
-the copy, when it sends nothing.
+and the reason when it stores a marker copy. A copy write that fails for any other cause than its
+size fails the delivery, so a redelivery can store the copy. A redelivery to a listener with the
+setting off stores it too: where the stream holds the delivery's own envelope with a
+`github_body` or the marker, the listener reads that envelope and publishes its copy as above,
+with the whole projection of the redelivered body; where the stream holds it with neither, it
+publishes no copy. A copy that the hub refuses even as the marker (its limit fell since the
+delivery's own envelope was stored) is left out, the delivery still goes, and after the
+delivery's required work the listener logs `github body copy omitted` (`copy=left_out`) once,
+unless the stream already holds the copy, when it sends nothing.
 
 ### Subscription granularity
 

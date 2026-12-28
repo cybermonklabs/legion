@@ -314,6 +314,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			items = contracts.GithubEnvelopes(input, trigger)
 		}
 		bodyCopy, items := splitBodyCopy(items)
+		// owed: with bodies off, a delivery whose event has a body copy still reads the envelope the
+		// stream holds for its own envelope. An attempt with bodies on may have stored that envelope
+		// with the cut body or the marker and failed on its copy (or died before it); no reader of the
+		// whole body takes that envelope, so the copy it owes is made below from this delivery's body.
+		owed := bodyCopy == nil && ordinary && !options.bodies && len(items) > 0 && githubbody.Projects(event)
 		carried := deliveryBody{input: input, size: len(body)}
 		// publish publishes item and answers it, or, where hold is set, the envelope the stream holds
 		// for it, which costs a read of the stream when the stream already held item.
@@ -340,12 +345,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		// original is the envelope the stream holds for the delivery's own envelope, the last of items
 		// (GithubEnvelopes puts the body copy right after it). It is read only where a body copy must
-		// carry it: a retry of a delivery the stream already holds answers the envelope of the attempt
-		// that stored it. Every other duplicate completes on the stream's verdict alone.
+		// carry it, with bodies on or owed with bodies off: a retry of a delivery the stream already
+		// holds answers the envelope of the attempt that stored it. Every other duplicate completes on
+		// the stream's verdict alone.
 		var original contracts.Envelope
 		for i, item := range items {
 			var ok bool
-			if original, ok = publish(item, bodyCopy != nil && i == len(items)-1); !ok {
+			if original, ok = publish(item, (bodyCopy != nil || owed) && i == len(items)-1); !ok {
 				return
 			}
 		}
@@ -382,14 +388,27 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// repeats the attempt that stored the delivery and not its own: where that envelope carries
 		// the cut body, the copy carries the whole one (a marker where it is past the hub's limit);
 		// where it carries the marker, the copy repeats it; an original stored with no body has no
-		// copy. Its write is required work: a write that fails for any cause but its size fails the
-		// delivery, and GitHub's redelivery can store the copy, which is its readers' one source of
-		// the whole body. A copy the hub refuses for its size even as the marker (the limit fell since
-		// the attempt that stored the delivery) no redelivery can store: it is left out, and the
-		// delivery goes. What its refusal leads to (leftOut) is the delivery's optional step, which
-		// runs after the required work.
+		// copy. The copy is owed whatever this attempt's bodies setting: where bodies are off and the
+		// stream holds an envelope with a body or the marker (an attempt with bodies on stored it), the
+		// copy is made from this delivery's body as that attempt would have made it (owed). Its write
+		// is required work: a write that fails for any cause but its size fails the delivery, and
+		// GitHub's redelivery can store the copy, which is its readers' one source of the whole body.
+		// A copy the hub refuses for its size even as the marker (the limit fell since the attempt
+		// that stored the delivery) no redelivery can store: it is left out, and the delivery goes.
+		// What its refusal leads to (leftOut) is the delivery's optional step, which runs after the
+		// required work.
 		var leftOut error
 		var leftCopy contracts.Envelope
+		if owed && (original.GithubBody != "" || original.GithubBodyOmitted != nil) {
+			projection, err := githubbody.Project(event, body)
+			if err != nil {
+				failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
+				return
+			}
+			whole := input
+			whole.BodyProjection = projection
+			bodyCopy, _ = splitBodyCopy(contracts.GithubEnvelopes(whole, trigger))
+		}
 		if bodyCopy != nil && (original.GithubBody != "" || original.GithubBodyOmitted != nil) {
 			held := original
 			held.Topic = bodyCopy.Topic

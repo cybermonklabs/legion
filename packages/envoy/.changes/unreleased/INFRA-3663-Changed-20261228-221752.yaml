@@ -7,9 +7,13 @@ body: |-
   review's `html_url` and a push's `compare`. The delivery's copy on
   `notifications.github.<owner>.<repo>.body` carries the whole projection, which now also keeps the
   fields ctx-memory reads: the repository's and the installation's `id`, a pull request's `id`,
-  `url`, author `id` and `type` and assignees' `login`, and a review author's `id` and `type`. A
-  copy past the hub's limit goes as the `github_body_omitted` marker while the own envelopes keep
-  their cut body. A reader of more than the cut fields reads the copy.
+  `url`, author `id` and `type` and assignees' `login`, and a review author's `id` and `type`. The
+  copy is the `github_body_omitted` marker instead where the whole projection is past the hub's
+  limit, and each own envelope keeps its cut body where the cut fits. A copy the hub refuses even as
+  the marker is left out. A redelivery to a listener with the setting off still publishes the copy
+  where the stream holds the delivery's own envelope with a body or the marker (an attempt with the
+  setting on stored it, and its copy failed): the whole projection of the redelivered body, or the
+  marker. A reader of more than the cut fields reads the copy.
 time: 2026-12-28T22:17:52Z
 custom:
     Issue: INFRA-3663
