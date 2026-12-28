@@ -3,29 +3,34 @@ package graphcensus
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// TestEachReaderOfARecordedNameReadsBothForms plants one session's copies twice, a published
-// fallback copy and a comment event's destination recorded under the session's old-form agent
-// subject and again under its form under project TEST, as a build that writes the project-token
-// forms records them. The
-// census's session row side (recordedSessions) holds the session once, never TEST.<session>, and
-// the sizing's bus_delivery and fallback_delivery terms count both copies of each, as the delivered
-// graph writes a delivered_to tuple for each.
+// TestEachReaderOfARecordedNameReadsBothForms plants one session's copies on each form of its name,
+// a published fallback copy and a comment event's destination on each: its old-form agent subject,
+// its form under project TEST and Dispatch's form. The census's session row side (recordedSessions)
+// holds the session once, never TEST.<session>, and the sizing's bus_delivery and fallback_delivery
+// terms count every copy, as the delivered graph writes a delivered_to tuple for each. A role's topic
+// is counted where the graph writes a tuple for it: by the claim it names, and by the length of that
+// claim, not of the name under its project.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	const session = "session-named"
 	at := time.Now().Add(-time.Hour)
-	for _, form := range []string{contracts.LegacyAgentSubject(session), contracts.AgentSubject("TEST", session)} {
+	forms := []string{contracts.LegacyAgentSubject(session), contracts.AgentSubject("TEST", session), native.DispatchAgentPrefix + "TEST." + session}
+	for _, form := range forms {
 		comment := uuid.NewString()
 		var eventID int64
 		if err := database.Pool.QueryRow(ctx, `
@@ -60,7 +65,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		t.Fatalf("read the census's sessions: %v", err)
 	}
 	if want := []string{session}; !slices.Equal(sessions, want) {
-		t.Errorf("the census holds the sessions %q, want %q: the copies in both forms name one session", sessions, want)
+		t.Errorf("the census holds the sessions %q, want %q: the copies on every form name one session", sessions, want)
 	}
 
 	for _, kind := range storeKinds() {
@@ -71,8 +76,32 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `select `+kind.count).Scan(&counted); err != nil {
 			t.Fatalf("count the %s term: %v", kind.Name, err)
 		}
-		if counted != 2 {
-			t.Errorf("the %s term counts %d copies, want both forms' 2", kind.Name, counted)
+		if counted != len(forms) {
+			t.Errorf("the %s term counts %d copies, want %d, one on each form", kind.Name, counted, len(forms))
+		}
+	}
+
+	longest := strings.Repeat("r", graphstore.MaxAddressBytes)
+	for _, role := range []struct {
+		topic string
+		want  bool
+	}{
+		{contracts.RoleTopicPrefix + "legion-test-x-planner", true},
+		{contracts.RoleSubject("TEST", "legion-test-x-planner"), true},
+		{contracts.RoleSubject("PRIV", "lead-reviewer"), true},
+		{contracts.RoleSubject(contracts.NoProject, longest), true},
+		{contracts.RoleSubject(contracts.NoProject, longest+"r"), false},
+		{contracts.RoleTopicPrefix + "*", false},
+		{contracts.RoleTopicPrefix, false},
+	} {
+		var reaches bool
+		if err := database.Pool.QueryRow(ctx, `select `+reachesANode("$1::text"), role.topic).Scan(&reaches); err != nil {
+			t.Fatalf("read whether the sizing counts a copy to %.60s: %v", role.topic, err)
+		}
+		claim, named := subjectnames.RoleClaim(role.topic)
+		if written := named && graphstore.AddressFits(claim); reaches != role.want || written != role.want {
+			t.Errorf("a copy to the role topic %.60s of %d bytes: the sizing counts it %t and the delivered graph writes it %t, want %t",
+				role.topic, len(role.topic), reaches, written, role.want)
 		}
 	}
 }

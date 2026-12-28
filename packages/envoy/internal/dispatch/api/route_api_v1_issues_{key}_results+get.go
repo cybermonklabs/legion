@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -17,7 +18,7 @@ var ciObservedOutputRunesText = routeDescriptionNumbers.Sprintf("%d", ciObserved
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/issues/{key}/results",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightPath,
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
 		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +
@@ -386,5 +387,18 @@ var _ = declareRoute(routeDecl{
 			"Like every reader of GitHub, the GitHub client may record GitHub's rate limit in github_rate_limits on a detached context, and the check blocks are read through the document service, whose cold read may queue a compaction (docsCompactionNote)."},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: issueCheckResults{}, Params: issueResultsQuery{},
+	},
+	AbsentFields: []asof.AbsentField{
+		{Pointer: "/checks/*/compared_with", Reason: asof.ReasonGitHub},
+		{Pointer: "/checks/*/compared_nothing", Reason: asof.ReasonGitHub},
+		{Pointer: "/checks/*/pass_stands", Reason: asof.ReasonGitHub},
+		{Pointer: "/checks/*/ci", Reason: asof.ReasonGitHub},
+		{Pointer: "/checks/*/results/*/commit_stands", Reason: asof.ReasonGitHub},
+		{Pointer: "/checks/*/results/*/currency", Reason: asof.ReasonGitHub},
+		{Pointer: "/checks/*/results/*/not_counted", Reason: asof.ReasonResultQualification},
+		{Pointer: "/checks/*/version", Reason: asof.ReasonUndatedBlockIndex},
+		{Pointer: "/checks/*/sha256", Reason: asof.ReasonUndatedBlockIndex},
+		{Pointer: "/checks/*/results/*/check_words_moved", Reason: asof.ReasonUndatedBlockIndex},
+		{Pointer: "/checks/*/repo", Reason: asof.ReasonCheckRepository},
 	},
 })

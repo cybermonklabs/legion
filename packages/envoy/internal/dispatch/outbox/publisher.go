@@ -1,4 +1,4 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package outbox
 
@@ -89,8 +89,8 @@ type Deps struct {
 	Publisher Publisher
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
-	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes
-	// store.Pool.Listener.
+	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
+	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
 	Listen func(ctx context.Context) (*pgx.Conn, error)
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.
@@ -99,10 +99,20 @@ type Deps struct {
 	// resolveRoleHolders): role claims read from the role bucket and holders read from the
 	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
 	// roles.Buckets for both, reading on Publisher's connection.
-	RoleClaims        roles.ClaimStore
-	Sessions          roles.SessionLookup
-	KeptLanes         KeptLaneReader
-	KeptExpiryNotices KeptExpiryNoticeReader
+	RoleClaims roles.ClaimStore
+	Sessions   roles.SessionLookup
+	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
+	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
+	// next (handOverKept), and where the expiry pass reads the listeners' expiry notices, the
+	// copies they name and the stream's identity (passKeptExpiries). cmd/dispatch passes the same
+	// bus.Client it publishes through, whose grant covers those reads. A nil reader makes no
+	// handover at all, as a nil role reader is errNoRoleReaders: the kept copy then waits for the
+	// listener's next handover of the lane - the role's next claim, a keep, the registration that
+	// makes a session holding the role live again or the claim route's refresh that does, or the
+	// sweep (handOverKept) - which is what this package's tests that publish through a stand-in
+	// with no stream behind it leave it to. A nil reader reads no notice either. New bounds each
+	// of its calls at probeTimeout (boundedKeptLanes).
+	KeptLanes KeptLaneReader
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
 	// stored: the message that tells the issue's people which events a role did not take within
@@ -141,8 +151,8 @@ type Deps struct {
 	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
 	// arms to the earliest back-off of an unpublished event or of a held fallback copy
 	// (Outbox.nextRetry), the one the intent pass beside it arms to the moment it is next due -
-	// the earliest back-off of a delivery intent it can take, or the claim's lapse of an attempt
-	// an older build left (Outbox.nextIntentPass) - the NATS-loss grace (natsLossGrace), the
+	// the earliest back-off of a delivery intent it can take, or its next adoption
+	// (Outbox.intentPasses) - the NATS-loss grace (natsLossGrace), the
 	// standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
 	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
 	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
@@ -272,6 +282,12 @@ func failedAnswer(err error) <-chan error {
 	return answer
 }
 
+func probeInBackground(sender bus.Sender) <-chan error {
+	answer := make(chan error, 1)
+	go func() { answer <- sender.Probe(probeTimeout) }()
+	return answer
+}
+
 // lostToContextEnd reports whether err is ctx's own end rather than a failure of the work that
 // met it: this process stopping, or a window that ran out of time. It is the one test the batch
 // makes of a send that came back with nothing of NATS in it (sendChains), that an event's
@@ -280,6 +296,30 @@ func failedAnswer(err error) <-chan error {
 // since what the stop cut short is the batch's to say and not each of theirs.
 func lostToContextEnd(ctx context.Context, err error) bool {
 	return ctx.Err() != nil && errors.Is(err, ctx.Err())
+}
+
+// lateProbe is a probe that had not answered when the batch that made it ended. replaced reports
+// whether the client has another connection by now, so that a failed answer says nothing of NATS.
+type lateProbe struct {
+	answer   <-chan error
+	replaced func() bool
+}
+
+// probeFails reports whether any of the probes a scan's batches left unanswered finds NATS lost. The
+// probes run side by side, so reading them in turn waits no longer than the last one takes.
+func probeFails(ctx context.Context, unanswered []*lateProbe) bool {
+	for _, probe := range unanswered {
+		select {
+		case err := <-probe.answer:
+			if err != nil && !probe.replaced() {
+				slog.Error("dispatch outbox: the batch's sends failed and its connection does not answer", "error", err)
+				return true
+			}
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return false
 }
 
 // scanBatch reads a batch (readBatch) and publishes it (publishBatch): it resolves its events'
@@ -371,9 +411,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	for index := range pending {
 		// What the event sends nothing to again: each subject it reached, and each NATS refused
 		// for good, so a retry of an event that also has a failed destination sends neither.
-		delivered := publishedDestinationSet(pending[index].destinations)
+		delivered := recordedSetOf(pending[index].destinations)
 		for subject := range pending[index].refused {
-			delivered.unsent(subject)
+			delivered.add(subject)
 		}
 		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
 		if pending[index].due {
@@ -565,9 +605,10 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		}
 	}
 	releaseUnacknowledged := false
+	replaced := func() bool { return connectionReplaced(changed) && deps.Publisher.Connected() }
 	if connectionFailed && !result.fenced && ctx.Err() == nil {
 		switch {
-		case connectionReplaced(changed) && deps.Publisher.Connected():
+		case replaced():
 			slog.Info("dispatch outbox: the batch's connection was replaced, so the sends it failed are released for the resend on the new one")
 			releaseUnacknowledged = true
 		case probeFailed != nil:
@@ -576,7 +617,19 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			result.natsLost = true
 			releaseUnacknowledged = true
 		default:
-			if err := window.Probe(probeTimeout); err != nil {
+			var err error
+			answer := probeInBackground(window)
+			select {
+			case <-ctx.Done():
+				select {
+				case err = <-answer:
+				default:
+					result.unansweredProbe = &lateProbe{answer: answer, replaced: replaced}
+				}
+				releaseUnacknowledged = true
+			case err = <-answer:
+			}
+			if err != nil {
 				slog.Error("dispatch outbox: the batch's sends failed and its connection does not answer", "error", err)
 				result.natsLost = true
 				releaseUnacknowledged = true
@@ -597,11 +650,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// whose intents no chain of a batch sends, and one whose chains left its intents pending),
 	// and an event it published or whose owed keys it wrote may be the earlier event the copy
 	// rule held an intent of a later one behind (relayIntentLane). A batch that wakes it for
-	// neither costs it the pass's two reads and no more: the intents due now, through
-	// delivery_intents_pending, and the two moments it is next due for, each over the pending
-	// rows of a delivery table (loadDuePassIntents, nextIntentPass). The adoption is no part of
-	// that cost: it runs in the pass of the hold's first turn and in the pass its own timer
-	// starts, never in a pass a batch woke (intentPasses).
+	// neither costs it the pass's two reads: the intents due now and the moment it is next due
+	// for, both through delivery_intents_pending (loadDuePassIntents, nextIntentPass). The
+	// adoption adds its read to one pass in adoptEvery (intentPasses).
 	if deps.wakeIntents != nil {
 		deps.wakeIntents()
 	}
@@ -655,6 +706,7 @@ type batchResult struct {
 	blocked, fenced           bool
 	natsLost                  bool
 	excluded                  bool
+	unansweredProbe           *lateProbe
 }
 
 // settlement is what one settle-and-record (publishBatch's settleAndRecord) came to: how many of
@@ -733,10 +785,11 @@ type outcome struct {
 // for the two roads a mention's copy takes outside the chains (model.MentionCopyHolderSQL): the key
 // of every destination of its list that neither an earlier batch (batchEvent.delivered) nor this
 // one (reached) reached, by destination.key, the owner's topic family spelled
-// model.OwedTopicFamily. A destination NATS refused for good is not owed either: one an earlier
-// batch recorded refused is in batchEvent.delivered, and one this batch refused is in refused. The
-// outbox never sends it again, and planChains lets the owner's later events go past it. A role
-// route is the exception: it is recorded as its role topic, not as
+// model.OwedTopicFamily and a session's copy on Dispatch's form spelled as the session's agent
+// subject, the key both roads ask by. A destination NATS refused for good is not owed either: one
+// an earlier batch recorded refused is in batchEvent.delivered, and one this batch refused is in
+// refused. The outbox never sends it again, and planChains lets the owner's later events go past
+// it. A role route is the exception: it is recorded as its role topic, not as
 // the key of the holder it resolved to, because the holder can change before the event's next
 // record - a claim taken over, or one that could not be read becoming readable - and planChains
 // keys the route on whoever holds it at each batch; the copy's road reads the holder when it asks
@@ -1277,7 +1330,7 @@ type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
 	actions        []mentionAction
-	delivered      recordedSubjects
+	delivered      recordedSet
 	mentions       mentionDeliveries
 	mentionPending bool
 	directRefusals map[string]struct{}
@@ -1291,6 +1344,9 @@ type destinations struct {
 	hasIntents    bool
 	intentTargets []string
 	commentID     string
+	// followers are the sessions the comment's thread reaches because they follow it, whose
+	// copies say so (destination.followsThread).
+	followers map[string]bool
 }
 
 // markPostIntentCopy marks dest, a copy of an event that has delivery intents, as one D4 decides
@@ -1469,7 +1525,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 					failures, failed = append(failures, holdErr), append(failed, action)
 					continue
 				}
-				selected.mentions.held.unsent(action.destination)
+				selected.mentions.held.add(action.destination)
 			}
 		}
 		if !performed {
@@ -1544,12 +1600,22 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			}
 		}
 		addClaimantRoute(event, routing.claimant, d)
+		// From here a copy to a follower of the comment's thread says so, whether the spec's
+		// credit or the thread added it: leaving the thread stops it either way, where it would
+		// stop neither the route's copy nor the claimant's, added above.
+		credited := len(d.list)
 		if err := addPrimaryDocumentAuthors(event, routing, look, d); err != nil {
 			return d, err
 		}
 		if err := addAuthorRoutes(event, routing, look, d); err != nil {
 			return d, err
 		}
+		for index := credited; index < len(d.list); index++ {
+			d.list[index].followsThread = d.followers[d.list[index].id]
+		}
+	}
+	if sessionID := payloadString(event.Payload, "session_id"); item.asksUnfollow && sessionID != "" {
+		d.addSession(sessionID, "publish unsubscribe request to", sessionID)
 	}
 	if err := addFollowerRoutes(event, look, d); err != nil {
 		return d, err
@@ -2022,6 +2088,14 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				switch {
 				case !leave.keeps(recipient.sessionID):
 				case recipient.fromThread:
+					// A session that left the thread is kept here only for a mention of it that
+					// failed or is still out, so its copy does not say it follows.
+					if !leave.left[recipient.sessionID] {
+						if d.followers == nil {
+							d.followers = map[string]bool{}
+						}
+						d.followers[recipient.sessionID] = true
+					}
 					consider(recipient.sessionID)
 				default:
 					considerCredit(recipient.sessionID)
@@ -2110,44 +2184,6 @@ func commentedDocument(event model.Event) string {
 	return document
 }
 
-type recordedSubjects map[string]struct{}
-
-func publishedDestinationSet(subjects []string) recordedSubjects {
-	delivered := make(recordedSubjects, len(subjects))
-	for _, subject := range subjects {
-		delivered.reached(subject)
-	}
-	return delivered
-}
-
-func (s recordedSubjects) reached(subject string) {
-	s[subjectnames.OldForm(subject)] = struct{}{}
-}
-
-func (s recordedSubjects) unsent(subject string) {
-	s[recordedKey(subject)] = struct{}{}
-}
-
-func (s recordedSubjects) has(subject string) bool {
-	_, ok := s[recordedKey(subject)]
-	return ok
-}
-
-func recordedKey(subject string) string {
-	if refusedAgentSubject(subject) {
-		return subject
-	}
-	return subjectnames.OldForm(subject)
-}
-
-func refusedAgentSubject(subject string) bool {
-	if !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
-		return false
-	}
-	session, ok := subjectnames.AgentSession(subject)
-	return !ok || subjectnames.OldForm(subject) != subject || !native.ValidSubjectToken(session)
-}
-
 // Envelope is the envelope the outbox publishes event under and each subject it publishes it on
 // for whoever follows its owner (ownerSubjects), slug naming the document of a document's event.
 // A reader of the bus that must be handed what the outbox sends, the event store's tests
@@ -2156,7 +2192,10 @@ func refusedAgentSubject(subject string) bool {
 // payload names and that issue's project, which its row leaves null and readBatchSQL joins, so
 // Envelope takes them off as the row holds them. A record that names no issue has no envelope, as
 // a row whose issue the join cannot find has none.
+// An unsubscribe request, a subscription.remove_requested without pending: true, goes out as
+// subscription.removed, the form in which a session's program takes it.
 func Envelope(event model.Event, slug string) (contracts.Envelope, []string, error) {
+	event, _ = asPublished(event)
 	var record *recordIssue
 	if slices.Contains(model.RecordEventTypes, event.Type) {
 		if event.IssueKey == nil {
@@ -2170,6 +2209,14 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 		return contracts.Envelope{}, nil, err
 	}
 	return item, ownerSubjects(event, item), nil
+}
+
+func asPublished(event model.Event) (published model.Event, asksUnfollow bool) {
+	if event.Type != "subscription.remove_requested" || payloadBool(event.Payload, "pending") {
+		return event, false
+	}
+	event.Type = "subscription.removed"
+	return event, true
 }
 
 // ownerSubjects is each subject the outbox publishes event's envelope item on for whoever follows

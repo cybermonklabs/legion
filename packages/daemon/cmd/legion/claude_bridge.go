@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -35,7 +36,7 @@ func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, std
 	argv, err := afterDash(cmd, args)
 	var cfg claudebridge.Config
 	if err == nil {
-		cfg, err = claudebridge.Configure(argv, os.Environ())
+		cfg, err = claudebridge.Configure(argv, claudelaunch.HoldModelRoute(os.Environ()))
 	}
 	if err != nil {
 		redact.PrintRefusal(stderr, "legion claude-bridge", err)

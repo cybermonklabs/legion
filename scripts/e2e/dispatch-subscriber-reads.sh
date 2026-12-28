@@ -54,8 +54,10 @@ cleanup() {
   stop_pid "$nats_pid"
   release_nats_host
   if [ -n "$database_created" ]; then
-    psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\" with (force)" >/dev/null ||
+    psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\" with (force)" >/dev/null || {
       echo "could not drop database $database; drop it by hand" >&2
+      [ "$status" -ne 0 ] || { status=1 check=cleanup; }
+    }
   fi
   rm -rf "$work"
   run_verdict "$status" \
@@ -77,6 +79,7 @@ for input in LISTENER_BIN:"$listener_bin" DISPATCH_BIN:"$dispatch_bin"; do
 done
 database=legion_e2e_subscriber_reads_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
 database_url=''
+require_loopback_env db_host LEGION_TEST_PG_DSN "the run creates and drops a database there" --reject-sslpassword || fail "$db_host"
 run_database_url_env database_url LEGION_TEST_PG_DSN "$database" "the run creates and drops a database there" || fail "$database_url"
 require_nats_server
 note "LEGION_TEST_PG_DSN set (not printed)"
@@ -115,6 +118,8 @@ provision_fixture_buckets "$work/fixturebuckets" "$nats_url" "$evidence/logs/fix
 psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null || fail "could not create database $database in LEGION_TEST_PG_DSN"
 database_created=1
 
+case $- in *x*) traced=1 ;; *) traced=0 ;; esac
+set +x
 (umask 077 &&
   od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/envoy-token" &&
   od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/dispatch-token" &&
@@ -127,6 +132,7 @@ listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
 setting_flags "${listener_settings[@]}"
 start_held listener envoy_port ENVOY_LISTEN_FD "${setting_flags[@]}" \
   --env 'PORT={port}' -- "$listener_bin"
+((traced == 0)) || set -x
 until_true 60 "the Envoy listener" listener "http://127.0.0.1:$envoy_port/v1/sessions"
 
 : >"$recorded"
@@ -137,7 +143,6 @@ await_start proxy "$proxy_pid" 30 "the recording proxy to report its port" \
 proxy_url="http://127.0.0.1:$(report_port "$evidence/logs/proxy.log" 'recording proxy on 127\.0\.0\.1:')"
 recording() { curl -fsS --max-time 10 "$@"; }
 
-case $- in *x*) dispatch_start_traced=1 ;; *) dispatch_start_traced=0 ;; esac
 set +x
 dispatch_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
   XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
@@ -151,7 +156,7 @@ setting_flags "${dispatch_settings[@]}"
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
   --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
   "$dispatch_bin"
-((dispatch_start_traced == 0)) || set -x
+((traced == 0)) || set -x
 dispatch_url=http://127.0.0.1:$dispatch_port
 dispatch_serves() { curl -fsS --max-time 5 "$dispatch_url/healthz" | jq -e '.ok and .nats'; }
 until_true 120 "Dispatch to serve, with NATS" dispatch_serves
@@ -207,7 +212,7 @@ dispatch DELETE "/api/v1/issues/$issue/subscribers/$follower"
 note "DELETE /api/v1/issues/$issue/subscribers/$follower answered 204"
 recording -X POST "$proxy_url/__record/off" >/dev/null || fail "the proxy did not turn its recording off"
 
-has_parameter() { [[ "&$2" == *"&$1="* ]]; }
+has_parameter() { [[ "&$2" =~ "&$1="[^\&] ]]; }
 refused=()
 ids_reads=0
 while IFS= read -r line; do
@@ -221,11 +226,11 @@ while IFS= read -r line; do
       if has_parameter ids "$query"; then
         ids_reads=$((ids_reads + 1))
       else
-        refused+=("$line, a read of the whole session list with no ids=")
+        refused+=("$line, a session read with no ids= or an empty one")
       fi
       ;;
     /v1/interests/*)
-      has_parameter subject "$query" || refused+=("$line, an interest read with no subject=")
+      has_parameter subject "$query" || refused+=("$line, an interest read with no subject= or an empty one")
       ;;
   esac
 done <"$recorded"
