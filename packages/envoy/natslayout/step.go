@@ -20,6 +20,8 @@ const (
 	StepContainment Step = "containment"
 )
 
+const StepAnnotation = "envoy-infra.sjawhar.dev/layout-step"
+
 // ParseStep is the step name names: "" for no layout, or a declared step's own name. Any other
 // name is refused, naming it.
 func ParseStep(name string) (Step, error) {

@@ -120,12 +120,13 @@ func TestTheInboxReadsSendEachStageInOneRoundTrip(t *testing.T) {
 }
 
 // TestTheFirstPartOfTheRoundTripCorpusHoldsItsRepliesAndWordingsAtACut is the first of the four
-// cases that open api_round_trips_at_a_cut_test and make the corpus templates its cases that count
-// reads clone, so no fill lands in one of those. The 1,000-item corpus is a chain of templates, one
-// per part of its fill (roundTripCorpusParts); each of the first three cases opens the next one, so
-// it pays one part and checks at a cut the kinds that part adds. openRoundTripCorpusPart makes the
-// parts before the one it opens where no case has, so a run of one case alone, or in any order,
-// fills the same corpus.
+// cases that open each api_round_trips_*_at_a_cut_test and make the corpus templates its cases that
+// count reads clone, so no fill lands in one of those. The 1,000-item corpus is a chain of
+// templates, one per part of its fill (roundTripCorpusParts); each of the first three cases opens
+// the next one, so it pays one part and checks at a cut the kinds that part adds. Each part ends in
+// an analyze, so no case plans its reads from statistics that autovacuum took halfway through the
+// copies. openRoundTripCorpusPart makes the parts before the one it opens where no case has, so a
+// run of one case alone, or in any order, fills the same corpus.
 //
 // This case opens the part that writes the handler's items, the copies of ask replies, backlinks
 // and comment replies, and the long ask's wordings. A read at a cut omits the backlink count, which
