@@ -96,6 +96,18 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.dearest = map[string]string{"actor": `jsonb_build_object('kind', 'session', 'id', 'fill-timing-' || n, 'act', jsonb_build_object('session', 'fill-timing-act-' || n))`}
 		fixture.sources = 2
 		fixture.repairs = 2
+	case "agent_sessions_projects":
+		const silent = 1000
+		placed := fmt.Sprintf(`'fill-placed-%d'`, place)
+		fixture.row = map[string]string{"id": `'fill-placed-' || n`, "project_key": `null`, "placed_by_broker": `null`, "person": `null`, "target_project_keys": `'{SEEDA}'::text[]`}
+		noted := maps.Clone(event)
+		noted["actor"] = `jsonb_build_object('kind', 'session', 'id', 'fill-placed-' || n, 'project', 'SEEDA')`
+		quiet := maps.Clone(event)
+		quiet["created_at"] = `'2019-01-01'::timestamptz + n * interval '1 second'`
+		quiet["actor"] = `jsonb_build_object('kind', 'session', 'id', ` + placed + `)`
+		fixture.beside = []keyFillClone{{relation: "events", row: noted}}
+		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: quiet}}
+		fixture.sources = silent + 1
 	case "agent_sessions_keys":
 		fixture.row = map[string]string{"project_key": `null`, "placed_by_broker": `null`, "person": `'carol'`}
 	case "session_titles_writer":
@@ -158,7 +170,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 
 	case "legion_event_cursors", "legion_settings":
 		fixture.row = map[string]string{"project": keyFillProject}
-	case "project_controllers", "project_rank_orders", "project_role_holder_marks", "search_term_totals":
+	case "project_controllers", "project_rank_orders", "project_role_holder_marks":
 		fixture.row = map[string]string{"project_key": keyFillProject}
 	case "projects":
 		fixture.row = map[string]string{"key": `'G' || n`}
@@ -166,8 +178,6 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"event_id": `3000000 + n`}
 	case "core_outage_items":
 		fixture.row = map[string]string{"ended": `true`}
-	case "meaning_vectors":
-		fixture.row = map[string]string{"id": `'fill-' || n`}
 
 	case "ask_block_state", "ask_rewrites":
 		fixture.row = map[string]string{"ask_id": keyFillSource("asks", "n")}
@@ -245,23 +255,15 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"kind": `'message_block'`, "owner_key": `'message/' || ` + keyFillSource("messages", "n") + ` || '#b1'`}
 	case "search_items":
 		fixture.row = map[string]string{"kind": `'message'`, "id": keyFillSource("messages", "n"), "node_kind": `'message'`, "node_id": keyFillSource("messages", "n"), "text": keyFillWords}
+	case "search_text_versions":
+		fixture.dearest = map[string]string{"kind": `'message'`, "id": keyFillSource("messages", "1")}
+		fixture.sources = 2
 	case "search_records":
 		fixture.row = map[string]string{"caller_kind": `'user'`, "caller_id": `'carol'`, "filters": `jsonb_build_object('projects', jsonb_build_array('ALPHA', 'BETA'), 'number_project', 'ALPHA', 'project_count', 3)`}
 		fixture.dearest = map[string]string{"caller_kind": `'session'`, "caller_id": `'catalog-session'`}
 		fixture.sources = 1
 	case "search_opened_hits":
 		fixture.sources = 1
-	case "search_term_queue":
-		fixture.row = map[string]string{
-			"id":          `1000000 + n`,
-			"xid":         `'5'`,
-			"kind":        `'message'`,
-			"issue_key":   `'KEYCASE-1'`,
-			"artifact_id": `null`,
-			"item_id":     keyFillSource("messages", "n"),
-			"old_search":  `null`,
-		}
-		fixture.sources = 2
 	case "route_roster":
 		fixture.inPlace = true
 

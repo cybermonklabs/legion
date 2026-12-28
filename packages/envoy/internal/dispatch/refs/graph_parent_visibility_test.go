@@ -36,7 +36,7 @@ func TestGraphNodeParentsRequireIndependentVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := storetest.Request(t, database)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	server := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	selected := map[[2]string]bool{
 		{"issues", "child_of"}:       true,
 		{"artifacts", "attached_to"}: true,
@@ -54,11 +54,11 @@ func TestGraphNodeParentsRequireIndependentVisibility(t *testing.T) {
 			continue
 		}
 		t.Run(fmt.Sprintf("arm-%02d/%s/%s", index+1, arm.Table, arm.Kind), func(t *testing.T) {
-			before, found, err := Node(ctx, database.Pool, who, arm.FromKind, arm.FromID, false)
+			before, found, err := Node(ctx, database.Pool, server, arm.FromKind, arm.FromID, false)
 			if err != nil || !found || before.Parent == nil {
 				t.Fatalf("read the subject with its parent: node=%+v found=%t error=%v", before, found, err)
 			}
-			parent, found, err := Node(ctx, database.Pool, who, arm.ToKind, arm.ToID, true)
+			parent, found, err := Node(ctx, database.Pool, server, arm.ToKind, arm.ToID, true)
 			if err != nil || !found || before.Parent.Kind != parent.Kind || before.Parent.ID != parent.ID {
 				t.Fatalf("subject parent=%+v, target=%+v found=%t error=%v", before.Parent, parent, found, err)
 			}
@@ -75,7 +75,8 @@ func TestGraphNodeParentsRequireIndependentVisibility(t *testing.T) {
 					if allowed {
 						projects = append(projects, "ARMHIDDEN")
 					}
-					read := store.WithViewer(ctx, store.Viewer{Person: "alice", Open: open, Sees: projects})
+					viewer := store.Viewer{Person: "alice", Open: open, Sees: projects}
+					read, who := store.WithViewer(ctx, viewer), actorOf(viewer)
 					check := func(surface string, node model.GraphNode) {
 						t.Helper()
 						if node.ID != before.ID || node.Kind != before.Kind || node.Ref != before.Ref {
@@ -142,7 +143,7 @@ func TestConversationFileSessionParentVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := storetest.Request(t, database)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	server := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	type source struct {
 		project, person string
 		seenBefore      bool
@@ -200,7 +201,7 @@ func TestConversationFileSessionParentVisibility(t *testing.T) {
 				returning id::text, ref_key`, tc.session).Scan(&id, &refKey); err != nil {
 				t.Fatal(err)
 			}
-			before, found, err := Node(ctx, database.Pool, who, "artifact", refKey, true)
+			before, found, err := Node(ctx, database.Pool, server, "artifact", refKey, true)
 			if err != nil || !found || before.ID != id || before.Ref != "dispatch://agent/"+tc.session+"/artifact/photo-png" ||
 				before.MadeAt == nil || before.ChangedAt == nil {
 				t.Fatalf("read the conversation's file: node=%+v found=%t error=%v", before, found, err)
@@ -227,7 +228,8 @@ func TestConversationFileSessionParentVisibility(t *testing.T) {
 							t.Errorf("%s: open=%t allowed=%t node=%+v, want %+v", surface, open, allowed, node, expected)
 						}
 					}
-					read := store.WithViewer(ctx, store.Viewer{Person: "alice", Open: open, Sees: projects})
+					viewer := store.Viewer{Person: "alice", Open: open, Sees: projects}
+					read, who := store.WithViewer(ctx, viewer), actorOf(viewer)
 					sessionNode, sessionFound, err := Node(read, request.Pool, who, "session", tc.session, false)
 					wantSession := tc.projection != nil && expected.Parent != nil
 					if err != nil || sessionFound != wantSession || (sessionFound && sessionNode.ID != tc.session) {

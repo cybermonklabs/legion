@@ -283,15 +283,16 @@ func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
 	if !served.deps.Store.Pool.IsRequest() {
 		t.Fatal("the server has no request store, so the cache write cannot reproduce a request's privilege refusal")
 	}
+	createTestProject(t, handler, countsPrivateProject)
+	makeInboxFixtureProjectPrivate(t, database, deps)
 	requestContext := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
 	var role string
 	if err := served.deps.Store.Pool.QueryRow(requestContext, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
 		t.Fatalf("the request store ran as %q, %v; want %s", role, err, store.RequestRole)
 	}
-	partition := "text_trees_v" + strconv.Itoa(pmdoc.DisplayTreeVersionNow())
-	if attachedTextTreePartition(t, database, partition) {
-		t.Fatalf("%s already exists, so the control would not need to create a partition", partition)
-	}
+	version := pmdoc.DisplayTreeVersionNow()
+	partition := "text_trees_v" + strconv.Itoa(version)
+	storetest.DropTextTreePartition(t, database, version)
 	refused, _ := storetest.WithOwnRequestStatements(requestContext)
 	err := texttrees.For(served.deps.Store).Store(refused, pmdoc.DisplayBody, unshownText("The request store cannot create the cache's partition."))
 	if !store.ReadSQLState(err).Is("42501") || !strings.Contains(err.Error(), "permission denied for schema public") {

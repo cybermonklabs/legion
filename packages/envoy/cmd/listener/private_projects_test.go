@@ -81,7 +81,7 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	if options.url == "" {
 		rig = newEdgeRigServing(t, nil, configure)
 	} else {
-		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOn(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax), configure)
+		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
 	}
 	conn = rig.harness.client.Connection
 	onStillClock(rig.deps, rig.harness.sessionClock)

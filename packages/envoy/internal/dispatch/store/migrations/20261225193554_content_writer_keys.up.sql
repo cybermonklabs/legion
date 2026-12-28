@@ -16,7 +16,7 @@ begin
             case when place.seen or held.id is not distinct from public.dispatch_viewer_session() then 'seen' else 'unseen' end
         into recipient_project, recipient_person, recipient_sight from public.agent_sessions held
         cross join lateral (select public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) as person) reader
-        cross join lateral (select coalesce(not seen_by_viewer or nullif(current_setting('dispatch.viewer_open', true), '') is null or ("held"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("held"."project_key" is null and (((select public.dispatch_viewer_open())) or ("held"."owner" is not null and "held"."parties" && ((select public.dispatch_viewer_parties()))::text[])))), false) as seen) place
+        cross join lateral (select coalesce(not seen_by_viewer or nullif(current_setting('dispatch.viewer_open', true), '') is null or ("held"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("held"."project_key" is null and (((select public.dispatch_viewer_open())) or ("held"."owner" is not null and "held"."parties" && ((select public.dispatch_viewer_parties()))::text[])))), false) as seen) place
         where held.id = substring(recipient from 9);
         if not found then
             recipient_sight := case when not seen_by_viewer or nullif(current_setting('dispatch.viewer_open', true), '') is null then 'seen' else 'absent' end;
@@ -38,13 +38,15 @@ declare
     conversation text;
     from_conversation boolean := false;
     mark text := case when stored_origin in ('unseen-session', 'absent-session') then stored_origin end;
+    -- A person's own token writes as a session that has no id and names the person as its owner.
+    actor_person text := case when actor ->> 'kind' = 'user' then actor ->> 'id' when actor ->> 'kind' = 'session' and coalesce(actor ->> 'id', '') = '' then actor ->> 'owner' end;
     recipient_person text;
     writer_person text;
     missing_project boolean := false;
 begin
     writer_session := case when actor ->> 'kind' = 'session' then actor ->> 'id' else actor -> 'act' ->> 'session' end;
     conversation := case when fallback_owner like 'session:%' then substring(fallback_owner from 9) end;
-    writer_person := case when recorded then held_person when actor ->> 'kind' = 'user' then actor ->> 'id' end;
+    writer_person := case when recorded then held_person else actor_person end;
     writer_project := case when recorded then held_project else nullif(actor ->> 'project', '') end;
     writer_project_known := recorded or coalesce(jsonb_typeof(actor) = 'object', false);
     writer_origin := case when recorded then 'credential' when writer_project_known then 'legacy-actor' else 'unknown' end;
@@ -64,7 +66,7 @@ begin
         if project_key is not null then writer_origin := 'broker-session'; end if;
     end if;
     if (writer_project is null or missing_project) and conversation is not null and stored_origin is null and recorded and conversation is distinct from public.dispatch_viewer_session() then
-        select case when not coalesce(("held"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("held"."project_key" is null and (((select public.dispatch_viewer_open())) or ("held"."owner" is not null and "held"."parties" && ((select public.dispatch_viewer_parties()))::text[])))), false) then 'unseen-session' end into mark from public.agent_sessions held where held.id = conversation;
+        select case when not coalesce(("held"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("held"."project_key" is null and (((select public.dispatch_viewer_open())) or ("held"."owner" is not null and "held"."parties" && ((select public.dispatch_viewer_parties()))::text[])))), false) then 'unseen-session' end into mark from public.agent_sessions held where held.id = conversation;
         if not found and conversation is distinct from writer_session then mark := 'absent-session'; end if;
     end if;
     if project_key is null and conversation is not null and mark is null and (stored_origin is null or stored_origin = 'conversation') then
@@ -83,8 +85,8 @@ begin
     project_key := coalesce(project_key, recipient_project);
     if project_key is null then
         if writer_project_known then writer_origin := 'owner'; end if;
-        owner := coalesce(case actor ->> 'kind' when 'user' then 'person:' || nullif(actor ->> 'id', '') when 'session' then 'session:' || nullif(actor ->> 'id', '') end, fallback_owner, 'deployment');
-        parties := array(select distinct person from unnest(array[writer_person, recipient_person, case when actor ->> 'kind' = 'user' then actor ->> 'id' end]) person where person is not null and person <> '' order by person);
+        owner := coalesce('person:' || nullif(actor_person, ''), case when actor ->> 'kind' = 'session' then 'session:' || nullif(actor ->> 'id', '') end, fallback_owner, 'deployment');
+        parties := array(select distinct person from unnest(array[writer_person, recipient_person, actor_person]) person where person is not null and person <> '' order by person);
         parties := array(select 'person:' || person from unnest(parties) person);
     end if;
     if mark is not null then

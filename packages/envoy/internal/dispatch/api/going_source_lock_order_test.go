@@ -96,13 +96,13 @@ func TestGoingSourceWriterOrdersBothCommentsBeforeItsRequest(t *testing.T) {
 				hits[1].Key(): {Passage: "The later comment."},
 				hits[2].Key(): {Passage: "The earlier comment."},
 			}
-			if err := rig.served.recordGoingSources(writerCtx, question.ID, hits, texts); err != nil {
+			if err := rig.served.recordGoingSources(writerCtx, question.ID, hits, texts, nil); err != nil {
 				t.Fatalf("store the sources and posts of a first run: %v", err)
 			}
 			const protect = `update messages set copied_project_keys = array[$2::text] where id = $1::uuid`
 			startWriter := func() <-chan error {
 				return startRemovalLockBackground(t, context.WithValue(writerCtx, goingSourceWriterKey{}, true), "the source writer", func(ctx context.Context) error {
-					return rig.served.recordGoingSources(ctx, question.ID, hits, texts)
+					return rig.served.recordGoingSources(ctx, question.ID, hits, texts, nil)
 				})
 			}
 

@@ -112,7 +112,7 @@ func (s *server) keyedPathVisible(w http.ResponseWriter, r *http.Request, handle
 		s.writeAuthenticationError(w, r, err)
 		return false
 	}
-	if !resolved || viewerSeesEveryRow(viewer) || receivedOnly(r.Context()) {
+	if !resolved || access.SeesEveryRow(viewer) || receivedOnly(r.Context()) {
 		return true
 	}
 	if mark {
@@ -420,7 +420,7 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 }
 
 func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer model.Viewer) (bool, error) {
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return true, nil
 	}
 	if handled, visible, err := s.agentMarkAnswerVisible(r, held); handled {
@@ -555,7 +555,7 @@ func (s *server) visibleReplayRecipients(ctx context.Context, stored *model.Writ
 	if stored == nil || len(stored.EventIDs) == 0 {
 		return stored
 	}
-	if viewer, err := s.requestViewer(ctx); err == nil && viewerSeesEveryRow(viewer) {
+	if viewer, err := s.requestViewer(ctx); err == nil && access.SeesEveryRow(viewer) {
 		return stored
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, stored.EventIDs)

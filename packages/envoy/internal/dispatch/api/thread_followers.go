@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -351,7 +352,7 @@ func (s *server) visibleThreadFollowers(ctx context.Context, followers []comment
 		sessions[index] = follower.SessionID
 	}
 	viewer := projectionViewer(ctx)
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return followers, sessions, nil
 	}
 	seen, err := s.sessionsInList(ctx, sessions, viewer)

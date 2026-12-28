@@ -153,3 +153,7 @@ revoke all on function public.user_threads_comment() from public;
 alter function public.user_threads_message() security definer;
 alter function public.user_threads_message() set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.user_threads_message() from public;
+
+-- 20261226082000 replaces this function, which gives it the caller's rights and search path again.
+alter function public.comment_list_mark_scope(uuid[]) security definer;
+alter function public.comment_list_mark_scope(uuid[]) set search_path = pg_catalog, public, pg_temp;

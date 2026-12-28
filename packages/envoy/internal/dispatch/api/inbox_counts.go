@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -82,7 +83,7 @@ var inboxCountRowsStatement = `
 		with ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
 		select coalesce(a.author->>'kind', ''), coalesce(a.author->>'id', ''), a.issue_key,
 		       ` + inboxsql.WaitingOnExpression + `, ` + inboxsql.AskedOfPersonExpression + `, sn.snoozed_until,
-		       a.kind, a.author, coalesce(i.project_key, ar.project_key, ''),
+		       a.author,
 		       array(select jsonb_array_elements_text(` + inboxViewer + `::jsonb->'sees')),
 		       ` + access.ViewerFlag(inboxViewer, "open") + `, ` + access.ViewerFlag(inboxViewer, "private") + `
 		` + inboxsql.AskReadFrom + `
@@ -107,26 +108,37 @@ func (s *server) readInboxCountRows(r *http.Request, statement, project, login s
 	}
 	defer rows.Close()
 	var asks []inboxCountRow
+	var authors []model.Actor
+	var viewer model.Viewer
 	for rows.Next() {
 		var ask inboxCountRow
 		var person *string
-		var kind, source string
 		var author model.Actor
-		var viewer model.Viewer
 		if err := rows.Scan(&ask.Author.Kind, &ask.Author.ID, &ask.IssueKey, &ask.WaitingOn, &person, &ask.SnoozedUntil,
-			&kind, &author, &source, &viewer.Sees, &viewer.Open, &viewer.AnyPrivate); err != nil {
+			&author, &viewer.Sees, &viewer.Open, &viewer.AnyPrivate); err != nil {
 			return nil, err
 		}
 		if person != nil {
 			ask.WaitingOnPerson = *person
 		}
-		if kind == "approval" {
-			projected := visibleArtifactActor(withHeldViewer(r.Context(), viewer), source, author)
-			ask.Author = inboxCountsAuthor{Kind: projected.Kind, ID: projected.ID}
-		}
-		asks = append(asks, ask)
+		asks, authors = append(asks, ask), append(authors, author)
 	}
-	return asks, rows.Err()
+	if err := rows.Err(); err != nil || len(asks) == 0 {
+		return asks, err
+	}
+	rows.Close()
+	identity := projectionViewer(r.Context())
+	viewer.Person, viewer.Session, viewer.HeldTo = identity.Person, identity.Session, identity.HeldTo
+	hides, err := hiddenActorsOf(withHeldViewer(r.Context(), viewer), s.deps.Store.Pool, authors...)
+	if err != nil {
+		return nil, err
+	}
+	for index, author := range authors {
+		if hides(author) {
+			asks[index].Author = inboxCountsAuthor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+		}
+	}
+	return asks, nil
 }
 
 type asksWaitingCount struct {

@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -23,6 +24,7 @@ import (
 
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
+	storetest.SetDefaultDecorators(asof.Decorate)
 	os.Exit(storetest.Main(m))
 }
 
@@ -527,7 +529,7 @@ func TestReferencedByIncludesArtifactSources(t *testing.T) {
 		t.Fatalf("commit fixture: %v", err)
 	}
 
-	got, err := ReferencedBy(ctx, database.Pool, model.Actor{}, d2RefKey, text.Origins{})
+	got, err := ReferencedBy(ctx, database.Pool, model.ServerReader, d2RefKey, text.Origins{})
 	if err != nil {
 		t.Fatalf("read artifact sources: %v", err)
 	}
@@ -552,7 +554,7 @@ func TestReferencedByListsAnAskCitingFromItsParts(t *testing.T) {
 	writeAskAnswer(t, tx, &ask, "bob", []string{"gRPC"}, "Ship it, as dispatch://"+refKey+" says.")
 	indexAskPartsAt(t, tx, ask, 1)
 
-	got, err := ReferencedBy(ctx, tx, model.Actor{}, refKey, text.Origins{})
+	got, err := ReferencedBy(ctx, tx, model.ServerReader, refKey, text.Origins{})
 	if err != nil {
 		t.Fatalf("read the citers of %s: %v", refKey, err)
 	}
@@ -582,21 +584,21 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	insertReference(t, tx, "comment", commentID, "future", "x#y")
 	insertReference(t, tx, "future", "x#y", "issue", "OPS-1")
 
-	incoming, err := Edges(ctx, tx, model.Actor{}, Query{Direction: "in", Kind: "issue", ID: "CORE-1", Kinds: []string{"mentions"}})
+	incoming, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "in", Kind: "issue", ID: "CORE-1", Kinds: []string{"mentions"}})
 	if err != nil {
 		t.Errorf("read CORE-1 backlinks: %v", err)
 	} else if len(incoming) != 1 || incoming[0].Kind != "mentions" || incoming[0].Direction != "in" || incoming[0].Node.Kind != "comment" || incoming[0].Node.ID != commentID {
 		t.Errorf("CORE-1 backlinks = %#v; want only the mention from comment %q", incoming, commentID)
 	}
 
-	outgoing, err := Edges(ctx, tx, model.Actor{}, Query{Direction: "out", Kind: "comment", ID: commentID})
+	outgoing, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "out", Kind: "comment", ID: commentID})
 	if err != nil {
 		t.Errorf("read comment links: %v", err)
 	} else if len(outgoing) != 1 || outgoing[0].Kind != "mentions" || outgoing[0].Direction != "out" || outgoing[0].Node.Kind != "issue" || outgoing[0].Node.ID != "CORE-1" {
 		t.Errorf("comment links = %#v; want only the mention of CORE-1", outgoing)
 	}
 
-	unknownOnly, err := Edges(ctx, tx, model.Actor{}, Query{Direction: "in", Kind: "issue", ID: "OPS-1"})
+	unknownOnly, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "in", Kind: "issue", ID: "OPS-1"})
 	if err != nil {
 		t.Errorf("read OPS-1 backlinks: %v", err)
 	} else if unknownOnly == nil || len(unknownOnly) != 0 {
@@ -694,7 +696,7 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 			{Kind: "issue", ID: "CORE-1", Project: new("CORE")},
 			{Kind: "block", ID: specKey + "#ship_it", ArtifactID: &specID, Ref: "dispatch://CORE-1/spec#b-ship%5Fit", Project: new("CORE")},
 		},
-		TruncatedKinds: []string{"artifact"},
+		TruncatedKinds: []string{"artifact"}, TruncatedProjects: map[string]map[string]int{"artifact": {"CORE": CountedChangeLimit + 1}},
 	}
 	if !reflect.DeepEqual(pastCap, wantPastCap) {
 		t.Fatalf("%d documents, an issue and a block = %#v, want %#v", CountedChangeLimit+1, pastCap, wantPastCap)
@@ -854,6 +856,41 @@ func TestMergeChangesNamesEachTargetOnceWithinTheCap(t *testing.T) {
 	}
 }
 
+// TestMergedChangesCountAProjectsItemOnce: two parts of one write name the same items. Their counts are of the items, not
+// of the names, or a full member would be told of a cut that the items they see do not make.
+func TestMergedChangesCountAProjectsItemOnce(t *testing.T) {
+	t.Parallel()
+	issues := func(project string, from, to int) []model.ChangedReference {
+		var named []model.ChangedReference
+		for number := from; number <= to; number++ {
+			named = append(named, model.ChangedReference{Kind: "issue", ID: project + "-" + strconv.Itoa(number), Project: &project})
+		}
+		return named
+	}
+	cut := func(projects map[string]int) model.ReferenceChanges {
+		return model.ReferenceChanges{TruncatedKinds: []string{"issue"}, TruncatedProjects: map[string]map[string]int{"issue": projects}}
+	}
+	for name, test := range map[string]struct {
+		first, second model.ReferenceChanges
+		want          map[string]int
+	}{
+		"two lists that pass the cap together": {
+			model.ReferenceChanges{Targets: slices.Concat(issues("OPEN", 1, 60), issues("SHUT", 1, 10))},
+			model.ReferenceChanges{Targets: slices.Concat(issues("OPEN", 1, 60), issues("SHUT", 11, 41))},
+			map[string]int{"OPEN": 60, "SHUT": 41},
+		},
+		"two cut kinds":         {cut(map[string]int{"OPEN": 101}), cut(map[string]int{"OPEN": 120, "SHUT": 3}), map[string]int{"OPEN": 120, "SHUT": 3}},
+		"a cut kind and a list": {cut(map[string]int{"OPEN": 101}), model.ReferenceChanges{Targets: issues("OPEN", 1, 60)}, map[string]int{"OPEN": 101}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if merged := MergeChanges(test.first, test.second); !merged.Truncated() || !reflect.DeepEqual(merged.TruncatedProjects["issue"], test.want) {
+				t.Errorf("the merged event keeps the kinds %v and the counts %v, want the kind issue and %v", merged.TruncatedKinds, merged.TruncatedProjects, test.want)
+			}
+		})
+	}
+}
+
 // TestPastTheCapOnlyWhatEveryWriterSeesIsCounted: a text names as many issues of one project as an event lists, and one
 // of another, which only alice sees once it is private. While both are public the event names the kind alone, whoever
 // wrote it, also a person that Dispatch keeps no record of.
@@ -908,6 +945,10 @@ func TestPastTheCapOnlyWhatEveryWriterSeesIsCounted(t *testing.T) {
 				}
 				if got := (counted{len(changes.Targets), len(changes.Beside), changes.Truncated()}); got != test.want[index] {
 					t.Errorf("written by %+v: %+v, want %+v", writers, got, test.want[index])
+				}
+				if public := changes.TruncatedProjects != nil; public != (test.visibility == "public") {
+					t.Errorf("written by %+v, SHUT %s: the event keeps the counts %v, want them only where more public issues than the cap are named",
+						writers, test.visibility, changes.TruncatedProjects)
 				}
 				if merged := MergeChanges(changes, changes); !reflect.DeepEqual(merged, changes) {
 					t.Errorf("written by %+v: the changes merged with themselves are %+v, want %+v", writers, merged, changes)

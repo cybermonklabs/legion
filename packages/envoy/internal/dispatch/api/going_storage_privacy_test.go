@@ -22,7 +22,7 @@ func TestShortCardSourceRowsKeepDeniedInputsForWithdrawal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.served.recordGoingSources(ctx, question.ID, []going.Hit{{Kind: "issue", ID: private}, {Kind: "issue", ID: public}}, nil); err != nil {
+	if err := f.served.recordGoingSources(ctx, question.ID, []going.Hit{{Kind: "issue", ID: private}, {Kind: "issue", ID: public}}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, event := range []going.Event{going.Text("both source words"), going.End(3, 0)} {

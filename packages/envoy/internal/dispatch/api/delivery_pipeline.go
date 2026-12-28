@@ -73,12 +73,8 @@ func (s *server) readPipelinePopulationOn(ctx context.Context, q store.Queryer, 
 			}
 		}
 	}
-	viewer, held := viewerFrom(ctx)
-	if !held {
-		return pop, nil
-	}
 	var err error
-	pop.checks, err = s.projectDeliveryCheckRunsOn(ctx, q, viewer, settings.DeployRepo, pop.checks)
+	pop.checks, err = s.projectDeliveryCheckRunsOn(ctx, q, viewerFrom(ctx), settings.DeployRepo, pop.checks)
 	if err != nil {
 		return pipelinePopulation{}, err
 	}

@@ -53,7 +53,7 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, fmt.Errorf("encode the issue's references: %w", err))
 		return
 	}
-	if answerNotModified(w, r, s.referencesETag(answer.Bytes(), latestOnly, trees)) {
+	if answerNotModified(w, r, sightedTag(r.Context(), s.referencesETag(answer.Bytes(), latestOnly, trees))) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -97,7 +97,7 @@ func (s *server) issueReferenceMembers(
 			return model.Issue{}, nil, refs.References{}, fmt.Errorf("reference target %q disappeared while loading closure", closureMember.RefKey)
 		}
 		members = append(members, model.ReferenceMember{
-			Artifact: visibleArtifactAttribution(ctx, *artifact),
+			Artifact: *artifact,
 			Kind:     closureMember.Kind,
 			Address:  closureMember.Address,
 			Depth:    closureMember.Depth,
@@ -108,6 +108,10 @@ func (s *server) issueReferenceMembers(
 }
 
 func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
+	who, err := s.graphReader(ctx, who)
+	if err != nil {
+		return refs.References{}, err
+	}
 	closure, err := s.inClosureRead(ctx, who, issueKey)
 	if err != nil && closureBoundHit(err) {
 		return refs.References{}, errorf(apicode.ReferencesTimeout,
@@ -116,5 +120,5 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 	if err != nil {
 		return closure, err
 	}
-	return seenReferences(ctx, s.deps.Store.Pool, closure)
+	return seenReferences(ctx, closure), nil
 }

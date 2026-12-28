@@ -135,7 +135,7 @@ func issueTreeRoot(ctx context.Context, q store.Queryer, key string, who model.A
 	switch {
 	case !errors.Is(err, pgx.ErrNoRows):
 		return title, err == nil, err
-	case viewerSeesEveryRow(viewer):
+	case access.SeesEveryRow(viewer):
 		return "", false, nil
 	default:
 		return "", false, errorf(apicode.IssueNotFound, "issue not found")

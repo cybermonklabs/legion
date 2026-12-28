@@ -197,6 +197,8 @@ var indexExceptions = []indexException{
 	{table: "projects", function: "dispatch_projects_cover_all", reason: "deciding whether a list of projects covers every project reads every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_viewer_projects", reason: "while nothing is private, the projects of an open viewer are every project", sizeBound: "one row per project, created by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_privacy_active", reason: "the newest preparation of each project decides whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
+	{table: "project_privacy_preparations", function: "dispatch_role_for_build", reason: "the newest preparation of each project decides whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
+	{table: "row_security_switch", function: "dispatch_role_for_build", reason: "counts the rows of the switch, since only exactly one says that it is off", sizeBound: "one row"},
 	{table: "project_privacy_preparations", function: "dispatch_viewer_projects", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_read_issue_rank_revision", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_read_issue_rank_revisions", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
@@ -204,7 +206,7 @@ var indexExceptions = []indexException{
 	{table: "project_privacy_preparations", function: "dispatch_every_search_item_readable", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "projects", function: "dispatch_search_items", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_builtin_candidates", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
-	{table: "projects", function: "dispatch_search_items_terms", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "dispatch_search_items_terms", reason: "asks dispatch_viewer_projects, which reads every project for an open viewer while nothing is private", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_comment_search_keys", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_term_counts", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "search_term_queue", function: "dispatch_search_term_counts",
@@ -352,12 +354,12 @@ func judgeRequestStatements(ctx context.Context, statements []requestStatement, 
 	}
 	again := func() (string, error) { return resolveOpenTiming(end, bounded, false) }
 	if _, err := createFrom(template, again, func(from string) error {
-		return adminExecUntil(end, bounded, cloneStatement(name, from), nil)
+		return adminExecUntil(end, bounded, cloneStatement(name, from))
 	}); err != nil {
 		return indexReport{}, fmt.Errorf("clone Open's template: %w", err)
 	}
 	defer dropDatabase(name)
-	if err := productionSettings(end, bounded, name, "the request index check's database", nil); err != nil {
+	if err := productionSettings(end, bounded, name, "the request index check's database"); err != nil {
 		return indexReport{}, err
 	}
 	connect, err := testdb.WithConnectEnd(databaseURL(shared.server, name), end, bounded)

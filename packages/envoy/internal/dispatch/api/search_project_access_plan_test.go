@@ -101,6 +101,8 @@ type planCorpusStatement struct {
 	arguments []any
 	bm25Read  bool
 	scan      []string
+	// asSent leaves the candidate functions as calls, so the plan estimates their rows as the server's does.
+	asSent bool
 }
 
 func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Viewer, severalProjects []string) []planCorpusStatement {
@@ -206,10 +208,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		related("relatedKeywordExcluding", relatedKeywordExcludingQuery, "OPEN", false, true),
 		related("relatedMeaning", relatedMeaningQuery, "", true, false),
 		related("relatedMeaningScoped", relatedMeaningScopedQuery, "OPEN", true, false),
-		related("relatedMeaningJoined", relatedMeaningJoinedQuery, "OPEN", true, false),
 		related("relatedMeaningExcluding", relatedMeaningExcludingQuery, "", true, true),
 		related("relatedMeaningScopedExcluding", relatedMeaningScopedExcludingQuery, "OPEN", true, true),
-		related("relatedMeaningJoinedExcluding", relatedMeaningJoinedExcludingQuery, "OPEN", true, true),
 		planCorpusStatement{name: "relatedOtherProjects", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(queryVector(), "OPEN", identity, viewer)},
 	)
 	for _, ranked := range []bool{false, true} {
@@ -239,14 +239,17 @@ type planCorpusReads struct {
 }
 
 type planCorpusNodeRead struct {
-	line, relation string
-	own            int
+	line, relation, nodeType string
+	own                      int
+	rows                     float64
 }
 
 func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string, statement planCorpusStatement, sql, mode string) planCorpusReads {
 	t.Helper()
 	ctx := context.Background()
-	sql = expandSearchCandidateStatements(t, ctx, connection, sql)
+	if !statement.asSent {
+		sql = expandSearchCandidateStatements(t, ctx, connection, sql)
+	}
 	var types, literals []string
 	if !statement.bm25Read {
 		types, literals = statementLiterals(t, connection, sql, statement.arguments)
@@ -299,7 +302,7 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 		if node.Index != "" {
 			on += " using " + node.Index
 		}
-		reads.nodes = append(reads.nodes, planCorpusNodeRead{relation: node.Relation, own: own,
+		reads.nodes = append(reads.nodes, planCorpusNodeRead{relation: node.Relation, nodeType: node.NodeType, own: own, rows: node.Rows,
 			line: fmt.Sprintf("%s%s%s: %d shared buffers of its own, %d with its children, %.0f loops, %.0f rows",
 				strings.Repeat("  ", depth), node.NodeType, on, own, node.SharedHit+node.SharedRead, node.Loops, node.Rows)})
 		for _, child := range node.Plans {
@@ -416,6 +419,7 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			for _, sql := range []string{without, statement.sql} {
 				readPlanCorpusStatement(t, connection, statement.name+" before its measured reads", statement, sql, "custom")
 			}
+			readPlanCorpusStatement(t, connection, statement.name+" before its measured reads", statement, statement.sql, modes[0])
 			for _, mode := range modes {
 				with := readPlanCorpusStatement(t, connection, statement.name, statement, statement.sql, mode)
 				bare := readPlanCorpusStatement(t, connection, statement.name+" without its access tests", statement, without, mode)

@@ -163,10 +163,11 @@ const (
 	storePackage       = modulePrefix + "internal/dispatch/store"
 	storetestPackage   = storePackage + "/storetest"
 	explaintestPackage = modulePrefix + "internal/explaintest"
+	asofPackage        = modulePrefix + "internal/dispatch/asof"
 )
 
 var sendingFiles = []string{
-	"owner_rules.go", "pool.go", "pool_cut.go", "request_pool.go", "request_statements.go", "viewer.go", "writebatch.go",
+	"decorator.go", "owner_rules.go", "pool.go", "request_pool.go", "request_statements.go", "viewer.go", "writebatch.go",
 }
 
 var forwardingMethods = []string{"Exec", "Query", "QueryRow", "SendBatch"}
@@ -197,8 +198,9 @@ func sendingPlace() senderPlace {
 	for {
 		frame, more := frames.Next()
 		file := path.Base(frame.File)
-		inStore := strings.HasPrefix(frame.Function, storePackage+".") || strings.HasPrefix(frame.Function, storetestPackage+".")
-		if !strings.HasPrefix(frame.Function, "github.com/jackc/") && !(inStore && slices.Contains(sendingFiles, file)) {
+		sends := strings.HasPrefix(frame.Function, storePackage+".") || strings.HasPrefix(frame.Function, storetestPackage+".") ||
+			strings.HasPrefix(frame.Function, asofPackage+".")
+		if !strings.HasPrefix(frame.Function, "github.com/jackc/") && !(sends && slices.Contains(sendingFiles, file)) {
 			testOnly := isTestSender(frame.Function, file)
 			method := frame.Function[strings.LastIndexByte(frame.Function, '.')+1:]
 			if !testOnly || !slices.Contains(forwardingMethods, method) {

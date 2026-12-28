@@ -217,19 +217,11 @@ func (r *Reader) Items(prefixes []mentions.Prefix) (map[int]string, error) {
 
 func (r *Reader) resolveItem(key prefixKey) (string, error) {
 	var found []Candidate
-	read := func(q store.Queryer) error {
+	err := store.AsOwnerIn(r.ctx, r.q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
 		var err error
 		found, err = readPrefixCandidates(r.ctx, q, r.writer, key.kind, key.scope, key.prefix, Viewer{Projects: *model.ServerViewer})
 		return err
-	}
-	another, err := r.readsAnothersText()
-	switch {
-	case err != nil:
-	case another:
-		err = store.AsOwnerIn(r.ctx, r.q, store.OwnerWritesTextReferences, read)
-	default:
-		err = read(r.q)
-	}
+	})
 	if err != nil {
 		return "", err
 	}

@@ -397,7 +397,7 @@ func TestARefusalsTextNamesAnActorAsItsAnswerShowsIt(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, at+"/edits", nil)
 			request = request.WithContext(withHeldViewer(t.Context(), model.Viewer{Person: reader.login, Open: true, AnyPrivate: true, Sees: reader.sees}))
 			response := httptest.NewRecorder()
-			(&server{deps: rig.deps}).writeHandlerError(response, request, lost)
+			rig.served.writeHandlerError(response, request, lost)
 			body := decodeBody[editLostError](t, response)
 			if len(body.Participants) != 1 || body.Participants[0].ID != reader.named ||
 				!strings.Contains(body.Error, body.Participants[0].Kind+":"+reader.named) || strings.Contains(response.Body.String(), quotedSession) != inside {

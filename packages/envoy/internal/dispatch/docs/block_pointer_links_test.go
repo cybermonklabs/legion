@@ -127,7 +127,7 @@ func requireLinksTo(t *testing.T, database *store.Store, stage, nodeID string, w
 		var edges []refs.Edge
 		var err error
 		if !reader.limited {
-			edges, err = refs.Edges(context.Background(), database.Pool, model.Actor{}, refs.Query{Direction: "in", Kind: "block", ID: nodeID})
+			edges, err = refs.Edges(context.Background(), database.Pool, model.ServerReader, refs.Query{Direction: "in", Kind: "block", ID: nodeID})
 		} else {
 			err = pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
 				if _, err := tx.Exec(context.Background(), `set local role dispatch_app`); err != nil {
@@ -137,7 +137,9 @@ func requireLinksTo(t *testing.T, database *store.Store, stage, nodeID string, w
 					return err
 				}
 				var readErr error
-				edges, readErr = refs.Edges(context.Background(), tx, model.Actor{Kind: "user", ID: "bob"}, refs.Query{Direction: "in", Kind: "block", ID: nodeID})
+				edges, readErr = refs.Edges(context.Background(), tx, model.Actor{Kind: "user", ID: "bob",
+					Viewer: &model.Viewer{Person: "bob", Restricted: true, AnyPrivate: true, Sees: []string{"CORE"}}},
+					refs.Query{Direction: "in", Kind: "block", ID: nodeID})
 				return readErr
 			})
 		}

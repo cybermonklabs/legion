@@ -73,6 +73,16 @@ var eventKeyReads = []eventKeyRead{
 	{"dispatch_person_words_event_keys", "topic text, since timestamptz, through timestamptz", "text, timestamptz, timestamptz", eventsWhere(`t.actor->>'kind' = 'user' and t.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
      and t.published_destinations @> array[topic]
      and t.created_at >= since and t.created_at <= through`)},
+	{"dispatch_person_words_form_event_keys", "forms text[], since timestamptz, through timestamptz", "text[], timestamptz, timestamptz", `  select found.id
+    from (
+      select t.id, t.created_at
+        from public.events t
+       where t.actor->>'kind' = 'user' and t.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
+         and t.published_destinations && forms
+         and (%s)
+       offset 0
+    ) found
+   where found.created_at >= since and found.created_at <= through`},
 }
 
 const eventKeyHeader = `-- The operators that read inside an event's payload, its actor and its destinations are not leakproof, so a policy
@@ -86,7 +96,7 @@ const eventKeyHeader = `-- The operators that read inside an event's payload, it
 // cannot prove from a parameter. One that takes an array of names keeps one plan, because PostgreSQL would plan its search
 // again at each call, and a read at a cut calls once a row.
 func RowSecurityEventKeySQL(classes RowSecurityList) (string, error) {
-	predicate, err := RowSecurityPredicate(classes, "events", "t", requestRowViewer)
+	predicate, err := RowSecurityPredicate(classes, "events", "t", requestRowViewer.forFewRows())
 	if err != nil {
 		return "", err
 	}

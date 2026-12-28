@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A write of a step or a plan whose id belongs to another issue no longer names that issue to a caller who may not see it: the refusal calls it an issue of another project. A definition no longer names the agent that wrote the defined words to a person who may not see that agent, and puts no question to it for them.
+time: 2026-12-28T00:45:00Z
+custom:
+  Issue: INFRA-10019

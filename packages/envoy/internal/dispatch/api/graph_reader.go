@@ -133,6 +133,16 @@ func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer
 	return s.requestViewer(withRequestViewer(ctx, caller))
 }
 
+func (s *server) graphReader(ctx context.Context, caller model.Actor) (model.Actor, error) {
+	ctx = withRequestViewer(ctx, caller)
+	if _, err := s.requestViewer(ctx); err != nil {
+		return model.Actor{}, err
+	}
+	viewer := viewerFrom(ctx)
+	caller.Viewer = &viewer
+	return caller, nil
+}
+
 func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
 	lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !ok {
@@ -208,13 +218,19 @@ func (v *lazyViewer) recordLatest() {
 	}
 }
 
+func recordAnswerViewer(ctx context.Context, viewer model.Viewer) {
+	if gate, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried && gate.latest != nil {
+		gate.latest.Store(&viewer)
+	}
+}
+
 func (v *lazyViewer) hidesNothing() bool {
 	if v.latest != nil {
 		if latest := v.latest.Load(); latest != nil {
-			return viewerSeesEveryRow(*latest)
+			return access.SeesEveryRow(*latest)
 		}
 	}
-	return v.read.Load() && v.err == nil && viewerSeesEveryRow(v.viewer)
+	return v.read.Load() && v.err == nil && access.SeesEveryRow(v.viewer)
 }
 
 func withAnswerViewer(ctx context.Context) context.Context {
@@ -287,6 +303,10 @@ func withWriteViewer(ctx context.Context) context.Context {
 		}
 	}
 	return ctx
+}
+
+func asServer(ctx context.Context) context.Context {
+	return withHeldViewer(ctx, *model.ServerViewer)
 }
 
 func withReadViewer(ctx context.Context, held *lazyViewer) context.Context {
@@ -380,7 +400,10 @@ func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 
 var noViewer, _ = store.Prepare(store.Viewer{})
 
+type viewerResolverKey struct{}
+
 func (s *server) requestContext(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, viewerResolverKey{}, func(ctx context.Context) { _, _ = s.requestViewer(ctx) })
 	ctx = store.WithViewerSource(poolguard.WithTransactionTracking(ctx), s.storeViewer)
 	return store.WithTransactionViewerSource(ctx, s.transactionViewer)
 }

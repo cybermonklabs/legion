@@ -40,6 +40,7 @@ const LISTED: readonly string[] = [
   "bazel/bun",
   "packages/cipher-client",
   "packages/cipher-client/src",
+  "packages/cipher-client/test",
   "packages/contracts",
   "packages/contracts/src",
   "packages/contracts/src/dispatch-route-tools",

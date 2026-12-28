@@ -371,8 +371,8 @@ func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
 			t.Errorf("ordinary request with three statements resolved %d times, want once", got)
 		}
 		holdListedProject(ctx, viewer, privateTestProject)
-		if held, ok := viewerFrom(ctx); !ok || !slices.Contains(held.Sees, privateTestProject) {
-			t.Fatalf("write-only hold was not exercised: %+v, held=%t", held, ok)
+		if held := viewerFrom(ctx); !slices.Contains(held.Sees, privateTestProject) {
+			t.Fatalf("write-only hold was not exercised: %+v", held)
 		}
 		tx, err := rig.served.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 		if err != nil {

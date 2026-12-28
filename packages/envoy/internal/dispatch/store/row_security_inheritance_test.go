@@ -274,7 +274,6 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_search_items_statement(text,text,boolean,boolean)", "s"},
 		{"public.dispatch_search_condition_words(tsquery,integer,interval,jsonb)", "s"},
 		{"public.dispatch_search_builtin_candidates(text,text,tsquery,text[],text[],text,text,timestamptz,timestamptz,jsonb)", "s"},
-		{"public.dispatch_embedding_project_keys_filled()", "s"},
 		{"public.dispatch_search_project_share(text[])", "s"},
 		{"public.dispatch_search_coverage(text)", "s"},
 		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text)", "s"},
@@ -288,7 +287,7 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.user_threads_login(text)", "u"},
 		{"public.dispatch_search_coverage_facts()", "u"},
 		{"public.dispatch_search_items(text,text,tsquery,text[],text[],text,text,timestamptz,timestamptz,text,integer,tid[],text[],jsonb)", "u"},
-		{"public.dispatch_search_items_terms(tid[],text,jsonb)", "u"},
+		{"public.dispatch_search_items_terms(tid[],text,jsonb)", "s"},
 		{"public.dispatch_lock_going_inputs(uuid,text[],text[],uuid[],uuid[])", "u"},
 	} {
 		var parallel string

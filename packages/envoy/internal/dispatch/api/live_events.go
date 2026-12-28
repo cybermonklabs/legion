@@ -227,7 +227,7 @@ func (d *socketEventDelivery) visiblePage(page []relayedEvent) ([]relayedEvent, 
 	if err != nil {
 		return nil, err
 	}
-	if viewerSeesEveryRow(*reader.Viewer) {
+	if access.SeesEveryRow(*reader.Viewer) {
 		return d.withoutHiddenRecords(page)
 	}
 	ids := make([]int64, len(page))
@@ -272,20 +272,21 @@ func liveEventNeedsProjection(event model.Event) bool {
 // ends no access epoch, so for any other reader that viewer would withhold the events of a new
 // public project from an open page.
 func (d *socketEventDelivery) pageReader(page []relayedEvent) (model.Actor, error) {
-	viewer, held := viewerFrom(d.ctx)
 	caller, socket := model.SocketReader(d.ctx)
-	if socket {
-		if caller.Viewer != nil {
-			viewer, held = *caller.Viewer, true
+	if !socket {
+		if request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
+			caller = request.caller
 		}
-	} else if request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
-		caller = request.caller
 	}
+	var viewer model.Viewer
 	switch {
-	case !held:
-		viewer = *model.ServerViewer
-	case caller.Credential != nil && !viewer.All && (!viewerSeesEveryRow(viewer) ||
-		slices.ContainsFunc(page, func(event relayedEvent) bool { return liveEventNeedsProjection(event.Event) })):
+	case socket && caller.Viewer != nil:
+		viewer = *caller.Viewer
+	case caller.Credential == nil:
+		viewer = viewerFrom(d.ctx)
+	}
+	if caller.Credential != nil && !viewer.All && (!access.SeesEveryRow(viewer) ||
+		slices.ContainsFunc(page, func(event relayedEvent) bool { return liveEventNeedsProjection(event.Event) })) {
 		var err error
 		if viewer, err = d.server.resolveSocketViewer(d.ctx, caller); err != nil {
 			return model.Actor{}, err
@@ -341,7 +342,7 @@ func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, er
 	}
 	caller, socket := model.SocketReader(d.ctx)
 	if !socket {
-		if viewer, held := viewerFrom(d.ctx); held && viewer.All {
+		if viewerFrom(d.ctx).All {
 			return true, nil
 		}
 		request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer)
@@ -411,7 +412,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 	for i, frame := range frames {
 		ids[i] = frame.position
 	}
-	rows, err := d.server.readEventRows(systemLogRead(withHeldViewer(d.ctx, *model.ServerViewer)), model.Actor{}, eventSelect+`
+	rows, err := d.server.readEventRows(systemLogRead(asServer(d.ctx)), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		  and e.id = any($4)
@@ -529,7 +530,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 		return eventReplay{start: published, after: published, lag: replayLag{events: lagAtLeast(behind)}}, nil
 	}
 	lag := replayLag{events: lagExactly(behind)}
-	missed, err := s.readEventRows(systemLogRead(withHeldViewer(ctx, *model.ServerViewer)), model.Actor{}, eventSelect+`
+	missed, err := s.readEventRows(systemLogRead(asServer(ctx)), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		order by e.id asc limit $4

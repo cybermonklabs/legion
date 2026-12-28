@@ -297,7 +297,7 @@ export const issueFieldWrites = ({
         expected_sequence: z
           .number({ int: true, min: 1 })
           .describe(
-            "Copy last_seq from your own dispatch api --path /api/v1/issues/<KEY> read. " +
+            "Copy last_seq from your own dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' read. " +
               "If the sequence is already stale, Dispatch changes nothing and returns ISSUE_CHANGED. Read the issue again before retrying. " +
               "With include_children or unlink_children, Dispatch checks the sequence again before each step. " +
               "Omit the sequence when closing an issue: posting reason changes it."

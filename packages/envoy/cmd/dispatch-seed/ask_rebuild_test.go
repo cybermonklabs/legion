@@ -13,7 +13,7 @@ import (
 // server's rebuild, which reads their questions. The nonempty checks keep an empty seed from passing.
 func TestSeedBlockAskEdgesMatchRebuild(t *testing.T) {
 	db := storetest.Open(t)
-	seedAtOnce(t, pairScale, db)
+	seedAtOnce(t, smallScale, db)
 	ctx := context.Background()
 	var asks int
 	if err := db.Pool.QueryRow(ctx, `select count(*) from asks where block_id is not null`).Scan(&asks); err != nil || asks == 0 {

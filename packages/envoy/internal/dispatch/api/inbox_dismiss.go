@@ -52,7 +52,7 @@ var (
 const inboxDismissLockAgentRoots = `
 	select 1 from messages
 	where id = any($1::uuid[])
-	order by id
+	order by created_at, id
 	for update`
 
 func lockInboxAgentRoots(ctx context.Context, tx pgx.Tx, roots []string) error {

@@ -27,8 +27,12 @@ func (t RowSecurityTable) recipientDecisionSQL() (string, error) {
 		"end if;\n", nil
 }
 
+// writerKeysSQL judges what the writer sees by the list of projects alone: a session can name a project that Dispatch
+// does not hold, and a new row must not take that name.
 func writerKeysSQL(classes RowSecurityList) (string, error) {
-	seen, err := RowSecurityPredicate(classes, "agent_sessions", "held", requestRowViewer)
+	writer := requestRowViewer
+	writer.AllPublic = ""
+	seen, err := RowSecurityPredicate(classes, "agent_sessions", "held", writer)
 	if err != nil {
 		return "", err
 	}
@@ -81,13 +85,15 @@ declare
     conversation text;
     from_conversation boolean := false;
     mark text := case when stored_origin in ('%[3]s', '%[4]s') then stored_origin end;
+    -- A person's own token writes as a session that has no id and names the person as its owner.
+    actor_person text := case when actor ->> 'kind' = 'user' then actor ->> 'id' when actor ->> 'kind' = 'session' and coalesce(actor ->> 'id', '') = '' then actor ->> 'owner' end;
     recipient_person text;
     writer_person text;
     missing_project boolean := false;
 begin
     writer_session := case when actor ->> 'kind' = 'session' then actor ->> 'id' else actor -> 'act' ->> 'session' end;
     conversation := case when fallback_owner like 'session:%%' then substring(fallback_owner from 9) end;
-    writer_person := case when recorded then held_person when actor ->> 'kind' = 'user' then actor ->> 'id' end;
+    writer_person := case when recorded then held_person else actor_person end;
     writer_project := case when recorded then held_project else nullif(actor ->> 'project', '') end;
     writer_project_known := recorded or coalesce(jsonb_typeof(actor) = 'object', false);
     writer_origin := case when recorded then 'credential' when writer_project_known then 'legacy-actor' else 'unknown' end;
@@ -126,8 +132,8 @@ begin
     project_key := coalesce(project_key, recipient_project);
     if project_key is null then
         if writer_project_known then writer_origin := 'owner'; end if;
-        owner := coalesce(case actor ->> 'kind' when 'user' then 'person:' || nullif(actor ->> 'id', '') when 'session' then 'session:' || nullif(actor ->> 'id', '') end, fallback_owner, 'deployment');
-        parties := array(select distinct person from unnest(array[writer_person, recipient_person, case when actor ->> 'kind' = 'user' then actor ->> 'id' end]) person where person is not null and person <> '' order by person);
+        owner := coalesce('person:' || nullif(actor_person, ''), case when actor ->> 'kind' = 'session' then 'session:' || nullif(actor ->> 'id', '') end, fallback_owner, 'deployment');
+        parties := array(select distinct person from unnest(array[writer_person, recipient_person, actor_person]) person where person is not null and person <> '' order by person);
         parties := array(select 'person:' || person from unnest(parties) person);
     end if;
     if mark is not null then

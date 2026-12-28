@@ -22,8 +22,8 @@ var (
 var observeSnapshotOnceBegan func(ctx context.Context)
 
 type readAttempt struct {
-	mu           sync.Mutex
-	began, again bool
+	mu                 sync.Mutex
+	began, again, last bool
 }
 
 type readAttemptKey struct{}
@@ -38,7 +38,7 @@ func withoutReadAttempt(ctx context.Context) context.Context {
 }
 
 func (s *server) readAgainWhereGrantsChanged(pattern string, next http.HandlerFunc) http.HandlerFunc {
-	wildcards := wildcardNames(pattern)
+	wildcards := patternWildcards(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if readAttemptOf(r.Context()) != nil {
 			next(w, r)
@@ -48,8 +48,8 @@ func (s *server) readAgainWhereGrantsChanged(pattern string, next http.HandlerFu
 		for i, wildcard := range wildcards {
 			sent[i] = r.PathValue(wildcard)
 		}
-		for range readAttempts {
-			attempt := &readAttempt{}
+		for number := range readAttempts {
+			attempt := &readAttempt{last: number == readAttempts-1}
 			next(&readAttemptWriter{ResponseWriter: w, attempt: attempt}, r.WithContext(context.WithValue(r.Context(), readAttemptKey{}, attempt)))
 			if attempt.answers() {
 				return
@@ -85,17 +85,18 @@ func refuseChangedGrants(ctx context.Context, gates, snapshot model.Viewer) erro
 	return errGrantsChanged
 }
 
-func startsAgain(r *http.Request) bool {
-	if r == nil {
-		return false
-	}
-	attempt := readAttemptOf(r.Context())
+func startsAgain(ctx context.Context) bool {
+	attempt := readAttemptOf(ctx)
 	if attempt == nil {
 		return false
 	}
 	attempt.mu.Lock()
 	defer attempt.mu.Unlock()
 	return attempt.again
+}
+
+func answeredByALaterAttempt(ctx context.Context) bool {
+	return startsAgain(ctx) && !readAttemptOf(ctx).last
 }
 
 func (a *readAttempt) answers() bool {

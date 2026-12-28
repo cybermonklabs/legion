@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -15,9 +17,10 @@ import (
 )
 
 type refusalItem struct {
-	Table string `json:"table"`
-	Kind  string `json:"kind,omitempty"`
-	ID    string `json:"id"`
+	Table string                          `json:"table"`
+	Kind  string                          `json:"kind,omitempty"`
+	ID    string                          `json:"id"`
+	Agent contracts.DispatchWorkflowActor `json:"agent,omitzero"`
 }
 
 type refusalItemsKey struct{}
@@ -53,17 +56,25 @@ func noteRefusalItem(ctx context.Context, item refusalItem) {
 	}
 }
 
-func noteActorProjects(ctx context.Context, actor model.Actor) {
-	hidesDispatchActor(actor, "", func(project string) bool {
-		noteRefusalItem(ctx, refusalItem{Table: "projects", ID: project})
-		return true
-	})
+func (s *server) namedActor(ctx context.Context, actor model.Actor) (model.Actor, error) {
+	if !viewerHidesRows(ctx) {
+		return namedActorOn(ctx, nil, actor)
+	}
+	return namedActorOn(ctx, s.deps.Store.Pool, actor)
 }
 
-func namedActor(ctx context.Context, actor model.Actor) model.Actor {
-	actor = visibleArtifactActor(ctx, "", actor)
-	noteActorProjects(ctx, actor)
-	return actor
+func namedActorOn(ctx context.Context, q queryer, actor model.Actor) (model.Actor, error) {
+	hides, err := hiddenActorsOf(ctx, q, actor)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	if hides(actor) {
+		return model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}, nil
+	}
+	if actor.Kind == "session" {
+		noteRefusalItem(ctx, refusalItem{Table: "agents", ID: actor.ID, Agent: workflowActor(actor)})
+	}
+	return actor, nil
 }
 
 const storedRefusalItems = storedSuccessorValue + "refusal items"
@@ -127,6 +138,14 @@ var refusalItemJudges = map[string]func(s *server, ctx context.Context, item ref
 		title, decided := titles[item.ID]
 		return !decided || title != "", nil
 	},
+	"agents": func(s *server, ctx context.Context, item refusalItem) (bool, error) {
+		viewer, err := s.requestViewer(ctx)
+		if err != nil {
+			return false, err
+		}
+		hides, err := hiddenAgents(ctx, s.deps.Store.Pool, viewer, []contracts.DispatchWorkflowActor{item.Agent})
+		return err == nil && !hides(item.Agent), err
+	},
 }
 
 func (s *server) readsRefusalItems(ctx context.Context, items []refusalItem) (bool, error) {
@@ -137,7 +156,7 @@ func (s *server) readsRefusalItems(ctx context.Context, items []refusalItem) (bo
 	if err != nil {
 		return false, err
 	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return true, nil
 	}
 	rows := keyedAnswerProjection{server: s, ctx: ctx, seen: make(map[[2]string]bool, len(items))}
