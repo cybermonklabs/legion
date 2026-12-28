@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const accessSession = "ses_access"
@@ -101,6 +102,10 @@ func privateRecordMessage(t *testing.T, project string) bus.SessionMessage {
 	t.Helper()
 	subject := contracts.PrivateSubject(project, contracts.DispatchRecordTopicPrefix+project+"."+project+"-1.plan.recorded")
 	return bus.SessionMessage{Subject: subject, Data: routed(t, issueEvent(project, "plan.recorded", map[string]string{"body": "private"}), subject, "")}
+}
+
+func forwardedFrom(origin, sessionID string, data []byte) bus.SessionMessage {
+	return bus.SessionMessage{Subject: contracts.LegacyAgentSubject(sessionID), Header: natsgo.Header{native.HeaderOriginSubject: {origin}}, Data: data}
 }
 
 // TestAPrivateRecordFollowsTheSessionsAccess is every way a session's access to the private project
@@ -625,7 +630,9 @@ func TestARegistrationThatTheSessionsKeyDoesNotProveChangesNothing(t *testing.T)
 // those of its admission, and a relay socket, which reads those of the token that opened it. They
 // agree on a private subject, but that an edge listener gives a frame back to a session of no
 // project, whose token it never admits. On a public one an ordinary listener passes every public
-// project's record, and the other two only a record of the session's own.
+// project's record, and the other two only a record of the session's own. A copy on the session's own
+// subject that was first published on a private one is held as the record itself; the relay names no
+// private origin to a socket, which reads the project from the record.
 func TestEachGateHoldsARecordToTheSessionsProjects(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -636,35 +643,48 @@ func TestEachGateHoldsARecordToTheSessionsProjects(t *testing.T) {
 		subject := contracts.DispatchRecordTopicPrefix + project + "." + project + "-1.plan.recorded"
 		return bus.SessionMessage{Subject: subject, Data: routed(t, issueEvent(project, "plan.recorded", map[string]string{"body": "public"}), subject, "")}
 	}
+	private := privateRecordMessage(t, "PRIV")
 	for _, row := range []struct {
 		name                   string
 		projects               []string
 		message                bus.SessionMessage
+		origin                 string
 		ordinary, edge, socket frameAction
 	}{
-		{"a private record of its own project", []string{"INFRA", "PRIV"}, privateRecordMessage(t, "PRIV"), framePass, framePass, framePass},
-		{"a private record of another project", []string{"INFRA"}, privateRecordMessage(t, "PRIV"), frameDrop, frameDrop, frameDrop},
-		{"a private record, to a token of no project", []string{}, privateRecordMessage(t, "PRIV"), frameDrop, frameGiveBack, frameDrop},
-		{"a public record of its own project", []string{"PRIV"}, public("PRIV"), framePass, framePass, framePass},
-		{"a public record of another private project", []string{"INFRA"}, public("PRIV"), frameDrop, frameDrop, frameDrop},
-		{"a public record of another public project", []string{"INFRA"}, public("OSS"), framePass, frameDrop, frameDrop},
+		{"a private record of its own project", []string{"INFRA", "PRIV"}, private, "", framePass, framePass, framePass},
+		{"a private record of another project", []string{"INFRA"}, private, "", frameDrop, frameDrop, frameDrop},
+		{"a private record, to a token of no project", []string{}, private, "", frameDrop, frameGiveBack, frameDrop},
+		{"a forwarded private record of its own project", []string{"INFRA", "PRIV"}, private, private.Subject, framePass, framePass, framePass},
+		{"a forwarded private record of another project", []string{"INFRA"}, private, private.Subject, frameDrop, frameDrop, frameDrop},
+		{"a forwarded private record, to a token of no project", []string{}, private, private.Subject, frameDrop, frameGiveBack, frameDrop},
+		{"a forward whose private origin is no record of its project", []string{"INFRA", "PRIV"}, private, contracts.PrivateSubject("INFRA", contracts.PublicForm(private.Subject)), frameDrop, frameDrop, framePass},
+		{"a public record of its own project", []string{"PRIV"}, public("PRIV"), "", framePass, framePass, framePass},
+		{"a public record of another private project", []string{"INFRA"}, public("PRIV"), "", frameDrop, frameDrop, frameDrop},
+		{"a public record of another public project", []string{"INFRA"}, public("OSS"), "", framePass, frameDrop, frameDrop},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			sessionID := "ses_gate_" + id.New()
 			if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: row.projects, BrokerToken: true}); err != nil {
 				t.Fatal(err)
 			}
+			message := row.message
+			if row.origin != "" {
+				message = forwardedFrom(row.origin, sessionID, message.Data)
+			}
 			ordinary := &sessionRelays{sessions: rig.deps.sessions, private: rig.private}
-			if got := ordinary.privateWithholds(sessionID, row.message); got.action != row.ordinary {
+			if got := ordinary.privateWithholds(sessionID, message); got.action != row.ordinary {
 				t.Errorf("an ordinary listener's relay answers %d (%q), want %d", got.action, got.reason, row.ordinary)
 			}
 			edge := &sessionRelays{sessions: rig.deps.sessions, delivery: &sessionDelivery{}, repositories: repositories}
 			edge.delivery.admissions.admit(sessionID, row.projects)
-			if got := edge.edgeWithholds(sessionID, row.message); got.action != row.edge {
+			if got := edge.edgeWithholds(sessionID, message); got.action != row.edge {
 				t.Errorf("an edge listener's relay answers %d (%q), want %d", got.action, got.reason, row.edge)
 			}
 			socket := socketOver(t, rig.relayRig, sessionID, row.projects)
-			if got, err := socket.frameVerdict(row.message.Subject, &natsgo.Msg{Data: row.message.Data}); err != nil || got.action != row.socket {
+			shown, scope := bus.RelayFrameSubjects(message.Subject, bus.KeepOf(message.Subject, message.Header).Origin)
+			header := natsgo.Header{}
+			bus.MarkRelayScope(header, scope)
+			if got, err := socket.frameVerdict(shown, &natsgo.Msg{Header: header, Data: message.Data}); err != nil || got.action != row.socket {
 				t.Errorf("a relay socket answers %d (%q), %v, want %d", got.action, got.reason, err, row.socket)
 			}
 		})

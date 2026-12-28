@@ -290,8 +290,10 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 				{"ses_record_stale", frameGiveBack},
 				{"ses_record_missing", frameGiveBack},
 			} {
-				if got := relays.privateWithholds(scope.session, bus.SessionMessage{Subject: subject, Data: data}); got.action != scope.want {
-					t.Errorf("%s: action %d (%q), want %d", scope.session, got.action, got.reason, scope.want)
+				for _, message := range []bus.SessionMessage{{Subject: subject, Data: data}, forwardedFrom(subject, scope.session, data)} {
+					if got := relays.privateWithholds(scope.session, message); got.action != scope.want {
+						t.Errorf("%s, on %s: action %d (%q), want %d", scope.session, message.Subject, got.action, got.reason, scope.want)
+					}
 				}
 			}
 		})
@@ -303,8 +305,10 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 	item.Role = "legion-infra-controller"
 	marked := []byte(payloadJSON(t, item))
 	for _, id := range []string{"ses_record_owner", "ses_record_other", "ses_record_missing"} {
-		if got := (&sessionRelays{sessions: rig.deps.sessions}).privateWithholds(id, bus.SessionMessage{Subject: subject, Data: marked}); got.action != frameDrop {
-			t.Errorf("%s: a record that carries a role mark: action %d (%q), want a drop", id, got.action, got.reason)
+		for _, message := range []bus.SessionMessage{{Subject: subject, Data: marked}, forwardedFrom(subject, id, marked)} {
+			if got := (&sessionRelays{sessions: rig.deps.sessions}).privateWithholds(id, message); got.action != frameDrop {
+				t.Errorf("%s, on %s: a record that carries a role mark: action %d (%q), want a drop", id, message.Subject, got.action, got.reason)
+			}
 		}
 	}
 	if got := (&sessionRelays{}).privateWithholds("ses_record_missing", bus.SessionMessage{Subject: subject, Data: data}); got.action != frameGiveBack {
@@ -355,7 +359,7 @@ func TestSessionRecordFilterKeepsItsPrivateFormsOnEveryRebuild(t *testing.T) {
 		if !ok || !slices.Contains(filter, private) || !slices.Contains(filter, topic) {
 			t.Fatalf("rebuild of %s carries %v, want canonical and private routes", topic, filter)
 		}
-		if !slices.Contains(bus.SessionConsumerFilters(filter), private) {
+		if !slices.Contains(bus.SessionConsumerFilters(nil, filter), private) {
 			t.Fatalf("bus reduction lost private route %s from %v", private, filter)
 		}
 	}
@@ -376,12 +380,12 @@ func TestPrivateRecordFrameValidatesPhysicalAndCarriedOwnership(t *testing.T) {
 		key := "OTHER-7"
 		event.IssueKey = &key
 		data := routed(t, event, topic, "")
-		project, verdict, record := privateRecordFrame(subject, data)
+		project, verdict, record := privateRecordFrame(storedScope("ses_test", subject, data))
 		if project != "PRIV" || !record || verdict.action != framePass {
 			t.Fatalf("valid stored owner with topic %s: %s, %+v, %v", topic, project, verdict, record)
 		}
 		event.Project = "INFRA"
-		if _, verdict, _ := privateRecordFrame(subject, routed(t, event, topic, "")); verdict.action != frameDrop {
+		if _, verdict, _ := privateRecordFrame(storedScope("ses_test", subject, routed(t, event, topic, ""))); verdict.action != frameDrop {
 			t.Fatalf("forged carried project with topic %s passed: %+v", topic, verdict)
 		}
 	}

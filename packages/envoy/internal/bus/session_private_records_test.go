@@ -15,11 +15,11 @@ func TestCanonicalRecordFiltersIncludePrivateFormsWithoutVisibility(t *testing.T
 		{"notifications.dispatch.record.PRIV.>", "private.PRIV.notifications.dispatch.record.PRIV.>"},
 		{"notifications.dispatch.record.*.*.step.recorded", "private.*.notifications.dispatch.record.*.*.step.recorded"},
 	} {
-		filters := SessionConsumerFilters([]string{row.topic})
+		filters := SessionConsumerFilters(nil, []string{row.topic})
 		if !slices.Contains(filters, row.topic) || !slices.Contains(filters, row.private) {
 			t.Errorf("SessionConsumerFilters(%q) = %q, want the canonical and physical private forms", row.topic, filters)
 		}
-		reduction := SessionConsumerReduction([]string{row.topic})
+		reduction := SessionConsumerReduction(nil, []string{row.topic})
 		if len(reduction) != 2 {
 			t.Fatalf("reduction = %+v, want two disjoint routes", reduction)
 		}

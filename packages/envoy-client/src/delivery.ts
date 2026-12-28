@@ -31,6 +31,7 @@ import {
   type MessageRead,
   type MessageReplyInput,
   PRIVATE_PREFIX,
+  perSessionForm,
   publicForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
@@ -1200,7 +1201,12 @@ export function renderInbound(
       }
       if ("event" in frame) {
         const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
-        if (!skipNothing && quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) {
+        if (
+          !skipNothing &&
+          quiet &&
+          topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true &&
+          perSessionForm(topic)?.session !== sessionID
+        ) {
           return { skip: true, content: "", envelope };
         }
         if (
