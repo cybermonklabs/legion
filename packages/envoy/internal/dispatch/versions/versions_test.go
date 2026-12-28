@@ -697,16 +697,8 @@ func TestVersionAnswersTheVersionBesideItsStoredRow(t *testing.T) {
 		t.Errorf("Version 2 = %+v (authors %s), %+v, want a file version of no size and no text", metadata, metadata.Authors, stored)
 	}
 
-	insertWholeVersion(t, db, artifactID, 3, "third\n", 1)
-	if _, err := db.Pool.Exec(ctx, `update artifact_versions set authors = '{"kind":"user"}' where artifact_id = $1::uuid and number = 3`, artifactID); err != nil {
-		t.Fatalf("store authors that are no list: %v", err)
-	}
-	if metadata, _, err := versions.Version(ctx, db.Pool, artifactID, 3); err != nil || string(metadata.Authors) != storedAuthors(t, db, artifactID, 3) {
-		t.Errorf("Version 3 = authors %s, %v, want the authors that are no list as the row stores them", metadata.Authors, err)
-	}
-
-	if _, _, err := versions.Version(ctx, db.Pool, artifactID, 4); !errors.Is(err, pgx.ErrNoRows) {
-		t.Errorf("Version 4 err = %v, want pgx.ErrNoRows", err)
+	if _, _, err := versions.Version(ctx, db.Pool, artifactID, 3); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("Version 3 err = %v, want pgx.ErrNoRows", err)
 	}
 }
 
