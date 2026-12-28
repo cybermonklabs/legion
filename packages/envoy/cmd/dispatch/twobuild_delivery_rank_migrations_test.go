@@ -25,13 +25,16 @@ var deliveryRankForwardFiles = []string{
 	"migrations/20261208135834_merge_window_stack_lending.up.sql",
 }
 
-const readRoleColumnsFile = "migrations/20261224052013_dispatch_reader_columns.up.sql"
-
+// deliveryRankMigrationFiles end with the last forward file: a later one can change the table that it makes, and could not
+// run in the fixture that leaves the forward files out.
 func deliveryRankMigrationFiles(t *testing.T) fstest.MapFS {
 	t.Helper()
+	all := loadStoreMigrations(t)
+	forward := deliveryRankForwardMigrations(t, all)
+	last := forward[len(forward)-1].Version
 	set := fstest.MapFS{}
-	for _, migration := range loadStoreMigrations(t) {
-		if migration.Baseline != nil {
+	for _, migration := range all {
+		if migration.Baseline != nil || migration.Version > last {
 			continue
 		}
 		set["migrations/"+migration.Name] = &fstest.MapFile{Data: []byte(migration.SQL)}
@@ -56,10 +59,7 @@ func deliveryRankForwardMigrations(t *testing.T, all []pgmigrate.Migration) []pg
 func migrateAllButDeliveryRank(t *testing.T, url string) error {
 	t.Helper()
 	set := deliveryRankMigrationFiles(t)
-	for _, name := range append(slices.Clone(deliveryRankForwardFiles), readRoleColumnsFile) {
-		if set[name] == nil {
-			t.Fatalf("the embedded set holds no %s to leave out", name)
-		}
+	for _, name := range deliveryRankForwardFiles {
 		delete(set, name)
 	}
 	ctx := context.Background()
