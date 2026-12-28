@@ -1,0 +1,81 @@
+# Scratch branch only: the build that an edit of Dispatch causes, before and after the split of the
+# forced-order builds, on the machine and with the flags of ci. It reads the caches and writes none.
+name: Big build steps trial
+on:
+  push:
+    branches: ['proof/infra-6469-bigsteps-*']
+permissions:
+  contents: read
+concurrency:
+  group: bigsteps-trial-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  edit:
+    name: ${{ matrix.edit }}, ${{ matrix.arm }}
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [before, after]
+        edit: [store]
+    env:
+      ARM: ${{ matrix.arm }}
+      EDIT: ${{ matrix.edit }}
+      BEFORE: 'e59e5abcb3bacbbb4534a11a5bb888ffee767476'
+      AFTER: '098c75ae9180d51ce7f66f3f4b093abe4a815c93'
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /; nproc; free -m; lscpu | grep 'Model name'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out the tree, and commit the edit on top of it
+        run: |
+          set -euo pipefail
+          base=$BEFORE; [ "$ARM" = before ] || base=$AFTER
+          git clone -q --filter=blob:none --no-checkout "https://github.com/$GITHUB_REPOSITORY.git" source
+          cd source
+          git fetch -q --no-tags --filter=blob:none origin "$base"
+          git checkout -q --detach "$base"
+          git update-ref refs/remotes/origin/main "$base"
+          bash ../proof/edit.sh "$EDIT"
+          git -c user.name=trial -c user.email=trial@example.com commit -qam "trial edit: $EDIT"
+          git show --stat --format=%s HEAD
+          printf 'LEGION_BASE_SHA=%s\nTESTED_SHA=%s\nUSE_BAZEL_VERSION=%s\n' "$base" "$(git rev-parse HEAD)" "$(<.bazelversion)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-bazel
+        with:
+          bazel-diff: 'true'
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Stage the base files
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 -I - "$GITHUB_WORKSPACE/bazel/stage-change-base.py" "$LEGION_BASE_SHA" "$RUNNER_TEMP/change-base" <<'PY'
+          from pathlib import Path
+          import runpy
+          import sys
+
+          stage = runpy.run_path(sys.argv[1])["stage"]
+          stage(Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)
+          PY
+          printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$RUNNER_TEMP/change-base" >> "$GITHUB_ENV"
+      - name: Build the tree without the edit, then with it
+        working-directory: source
+        run: bash "$GITHUB_WORKSPACE/proof/trial.sh"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: bigsteps-${{ matrix.edit }}-${{ matrix.arm }}
+          path: ${{ runner.temp }}/trial/
+          retention-days: 14
