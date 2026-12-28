@@ -49,6 +49,11 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 - <a id="github-proxy-memory"></a>Each process keeps its own GitHub proxy cache, so two processes can answer the same read differently for a while.
   Treat a repository's installation as a refreshable cache entry, because moving the App to another installation must not leave a process using the old installation indefinitely.
   Judge the shared route roster's expiry by the database's clock, so that processes whose host clocks differ agree on whether a stored answer is fresh.
+  An early fetch answers an expired reader only while its send-based expiry is still in the future on that reader's database clock; a newer send alone does not make the answer fresh.
+  A missing `route_roster` row is a cache miss even in a warm process, unless a successful publication after that read began supersedes its observation.
+  `GET /api/v2/agents` takes only the time and the state of the `route_roster` row and none of its sessions, so what it read must never become the process's copy of the row, which the other lists read.
+  Where the listener answered and the database refused to store that answer, `GET /api/v1/agents` still lists the accepted roster, while `GET /api/v2/agents` answers `503 DATABASE_UNAVAILABLE` rather than paging an older `agent_roster`.
+  A heartbeat moves a session toward the first page of `GET /api/v2/agents`: a forward `after` walk repeats no session and can miss one until the next walk from the first page, and a reverse `before` walk can repeat one.
   Session cookies, the sign-in state and the merge-group cancel worker's claims are judged by each host's own clock, so keep the hosts' clocks synchronized.
 
 - The keyword fill stays on one holder because it pauses for slow answer reads on that holder's own process; taking a lease per batch would let it escape that pressure by moving to another process.

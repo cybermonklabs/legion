@@ -23,6 +23,7 @@ The seed disables `statement_timeout` on its connections because it loads a data
 After the seed, run `envoy-dispatch migrate`, or start a server with the migrate step off, before timing requests through a server.
 The seed settles only part of the indexing that its writes leave owed, and a server that rewrites the other rows during a run would make the two sides of a comparison read different data.
 A serving process with the `worker` role still runs passes over the seeded rows, among them the text tree fill (unless `DISPATCH_TEXT_TREE_FILL=off`), the references forms index and the recount of the coverage counts, so let them finish before timing too, and run it without a working embedder, which would drop the seeded vectors.
+The seed leaves two fills of the release passes undone, the agents projection's and `user_agent_unread`'s; the migrate run, or the start of a server with the migrate step off, runs both before anything is timed.
 Keep the seed's block asks out of issue specs, so that the decisions step finds nothing to restore and a `worker` process's `/healthz` answers `decisions_step_owed` 0 once the step has counted.
 An ask needs an `ask.opened`, `ask.answered`, `ask.resolved` or `ask.edited` event beside its row, or most reads of it fail.
 The seed builds `search_term_stats` before measurements so a related-terms measurement does not pay for a first-use full build.
