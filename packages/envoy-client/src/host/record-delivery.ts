@@ -44,18 +44,12 @@ export type DeliveryCoordinator<Outcome> = {
   deliver(request: DeliveryRequest<Outcome>): DeliveryWork<Outcome | ImportedOutcome>;
 };
 export interface StoreHoldOptions {
-  /** Waits before the store is asked again. A rejection ends the call that asks. */
   readonly awaitRetry: (reason: string) => Promise<void>;
   readonly refused?: (answer: Unavailable) => void;
   readonly answered?: () => void;
 }
-/**
- * One session's wait for its record store. A message handled while the store does not answer could
- * be shown again after a restart, so every call of the session shares this one wait.
- */
 export interface StoreHold {
   waiting(): boolean;
-  /** `until` ends the caller's part in the wait; another waiting caller then asks in its place. */
   ask<Answer extends { readonly kind: string }>(
     question: () => Promise<Answer | Unavailable>,
     until: <T>(work: Promise<T>) => Promise<T>
@@ -75,7 +69,6 @@ function isUnavailable(answer: { readonly kind: string }): answer is Unavailable
 
 const SILENCE_MS = 5_000;
 
-/** Makes the hold that a session's coordinator and its host's own saves share. */
 export function createStoreHold(options: StoreHoldOptions): StoreHold {
   let waiting = false;
   let asking: Promise<void> | undefined;

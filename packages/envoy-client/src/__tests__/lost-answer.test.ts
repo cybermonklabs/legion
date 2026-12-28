@@ -130,7 +130,10 @@ describe("lostAnswerNotice", () => {
       UNSETTLED,
       [
         "may",
-        [`Read the conversation first: ${MESSAGE_READ}`, `If it is not there, send it again: ${MESSAGE_SEND}`],
+        [
+          `Read the conversation first: ${MESSAGE_READ}`,
+          `If it is not there, send it again: ${MESSAGE_SEND}`,
+        ],
       ],
     ],
   ] as const) {

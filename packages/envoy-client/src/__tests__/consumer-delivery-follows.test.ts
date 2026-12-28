@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  type ConsumerDeliveryHost,
   type ConsumerDeliverySnapshot,
   ConsumerDeliverySnapshotSchema,
   type ConsumerFrame,
@@ -46,7 +45,7 @@ function relay(
   };
 }
 
-function setup(now = T0, isForSubagent?: ConsumerDeliveryHost["isForSubagent"]) {
+function setup(now = T0) {
   const clock = { now };
   const handed: ConsumerFrame[] = [];
   const answers: Array<readonly [string, "done" | "nak"]> = [];
@@ -59,7 +58,6 @@ function setup(now = T0, isForSubagent?: ConsumerDeliveryHost["isForSubagent"]) 
       },
       gap: () => undefined,
       log: () => undefined,
-      ...(isForSubagent === undefined ? {} : { isForSubagent }),
     },
     ledger: { delivered: () => false, liveFailed: async () => false },
     publish: (reply, body) => {
@@ -237,22 +235,6 @@ describe("ended follows", () => {
 
     expect(seqs(handed)).toEqual([1]);
     expect(answersTo(2)).toEqual(["done"]);
-  });
-
-  test("a post stored after the end still arrives where a subagent follows it", () => {
-    const { delivery, handed, clock, answersTo } = setup(
-      T0,
-      ({ subject }) => subject === ROLE_POST
-    );
-    delivery.setFollowed([ROLE_TOPIC]);
-    clock.now = END;
-    delivery.endFollowsAt([ROLE_TOPIC], END);
-    delivery.receive(relay(1, ROLE_POST, AFTER_END));
-    delivery.receive(relay(2, ROLE_POST.replace("comment", "status"), AFTER_END));
-
-    expect(seqs(handed)).toEqual([1]);
-    expect(answersTo(2)).toEqual(["done"]);
-    expect(delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
   });
 
   test("a refresh of the registered topics keeps the end", () => {
