@@ -710,21 +710,6 @@ func (r *rolePromptRuleLive) ompChildOf(token claim.Token, shim int) int {
 	return 0
 }
 
-func parentOf(status string) int {
-	for _, line := range strings.Split(status, "\n") {
-		rest, found := strings.CutPrefix(line, "PPid:")
-		if !found {
-			continue
-		}
-		parent, err := strconv.Atoi(strings.TrimSpace(rest))
-		if err != nil {
-			return 0
-		}
-		return parent
-	}
-	return 0
-}
-
 func argvSummary(argv []string) string {
 	words := make([]string, 0, len(argv))
 	for _, word := range argv {

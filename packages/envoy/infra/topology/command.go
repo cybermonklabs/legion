@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
@@ -410,7 +411,7 @@ type acquisitionDialer struct {
 }
 
 func (d *acquisitionDialer) Dial(network, address string) (net.Conn, error) {
-	conn, err := d.dialer.DialContext(d.state.ctx, network, address)
+	conn, err := natsconn.WithHandshakeDeadline(d.dialer.DialContext, d.dialer.Timeout)(d.state.ctx, network, address)
 	if err != nil {
 		return nil, err
 	}

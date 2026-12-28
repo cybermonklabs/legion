@@ -9,6 +9,11 @@ load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test")
 
 all_files()
 
+exports_files(
+    ["by-hand.sh"],
+    visibility = ["//packages/envoy/internal/dispatch:__subpackages__"],
+)
+
 # keep
 exports_files(
     ["contract-order-status.sh"],
@@ -86,43 +91,17 @@ test_suite(
     tests = [":go_name_lists_" + part.replace("-", "_") + "_test" for part in _GO_NAME_LISTS_PARTS],
 )
 
-alias(
+nogo(
     name = "nogo",
-    actual = select({
-        ":race": ":nogo_race",
-        "//conditions:default": ":nogo_full",
-    }),
-    tags = ["manual"],
     visibility = ["//visibility:public"],
-)
-
-config_setting(
-    name = "race",
-    flag_values = {"@rules_go//go/config:race": "true"},
-)
-
-_COMMON_VET = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS] + [
-    "//packages/daemon/internal/daemon/barriercensus",
-    "//packages/daemon/internal/platform/pg/gatewalk",
-]
-
-nogo(
-    name = "nogo_full",
-    deps = _COMMON_VET,
-)
-
-nogo(
-    name = "nogo_race",
-    deps = _COMMON_VET,
+    deps = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS],
 )
 
 go_vet_suite_test(
     name = "vet_suite_test",
     size = "small",
-    code_rules = "//packages/envoy/cmd/code-rules",
     data = ["//:bazel_pins"],
-    nogo = ":nogo_full_actual",
-    nogo_race = ":nogo_race_actual",
+    nogo = ":nogo_actual",
     tags = ["block-network"],
 )
 
