@@ -25,7 +25,9 @@ body: |-
   replacement proves nothing unless the lane read the same consumer before and
   after the fetch: the lane hands it back, and keeps the consumer it read even
   when a later read of that watch fails. A loss range the receipt window left
-  unknown opens again when it is recorded with a bound inside the window.
+  unknown opens again when it is recorded with a bound inside the window, and a
+  waiting range whose bound has left the window takes the later bound the same
+  way.
 time: 2026-12-25T19:53:43Z
 custom:
   Issue: INFRA-10005

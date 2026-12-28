@@ -49,6 +49,7 @@ the stream leader must report the receipt's exact raw sequence missing.
 A retained copy, an unanswered lookup, or a gap in numbering alone does not authorize a read.
 A stream identity change or insufficient receipt coverage leaves the record unknown; older receipts cannot authorize recovery in a replacement stream.
 When a range the receipt window left unknown is recorded again with a bound inside the window, it opens again: each bound precedes every copy of the span, so the repair rechecks the receipts from the later one.
+A range that still waits takes the later bound the same way once its own has left the window, so the repair never marks it unknown from the older bound.
 A range the copy durable proved lost needs no such agreement from the stream's metadata.
 
 Elapsed time alone does not record a known loss or authorize a GitHub request.

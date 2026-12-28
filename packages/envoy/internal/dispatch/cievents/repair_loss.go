@@ -85,11 +85,14 @@ func CaptureCIUnprovedRange(ctx context.Context, tx pgx.Tx, epoch int64, first, 
 	return captureCILossRange(ctx, tx, epoch, first, last, last, earliest, observed, false)
 }
 
-// lossRangeRearmed is an exact range the receipt window closed, recorded again with a bound inside
-// that window. Each bound precedes every copy of the same span, so the later one holds too, and
-// the repair rechecks the receipts from it.
-const lossRangeRearmed = `(excluded.phase = 'waiting' and ci_loss_recovery.phase = 'unknown'
-	and ci_loss_recovery.unknown_reason = '` + CIReceiptWindowIncomplete + `')`
+// lossRangeRearmed is an exact range recorded again with a bound inside the receipt window while
+// its own bound is outside it: the receipt window closed the range, or the range still waits and
+// its bound aged out before the repair checked it. $10 is where the window starts at this
+// record. Each bound precedes every copy of the same span, so the later one holds too, and the
+// repair rechecks the receipts from it.
+const lossRangeRearmed = `(excluded.phase = 'waiting' and (ci_loss_recovery.phase = 'unknown'
+	and ci_loss_recovery.unknown_reason = '` + CIReceiptWindowIncomplete + `'
+	or ci_loss_recovery.phase = 'waiting' and ci_loss_recovery.earliest_at <= $10))`
 
 func captureCILossRange(ctx context.Context, tx pgx.Tx, epoch int64, first, last, retained uint64,
 	earliest, observed time.Time, proved bool) (unknown string, err error) {
@@ -131,7 +134,8 @@ func captureCILossRange(ctx context.Context, tx pgx.Tx, epoch int64, first, last
 	where (not ci_loss_recovery.durable_proved and excluded.durable_proved)
 		or excluded.earliest_at < ci_loss_recovery.earliest_at or `+lossRangeRearmed+`
 	returning xmax = 0`,
-		epoch, int64(first), int64(last), int64(retained), earliest, observed, phase, unknown, proved).Scan(&fresh)
+		epoch, int64(first), int64(last), int64(retained), earliest, observed, phase, unknown, proved,
+		observed.Add(-contracts.GitHubCIReceiptTTL)).Scan(&fresh)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
