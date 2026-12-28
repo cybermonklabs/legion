@@ -1753,10 +1753,10 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction(t *testing.T) {
 // non-member answers the 404 of a missing project, and runs the frozen base plain /api/v2 text as
 // a negative control showing it leaks PB's issues to the non-member. Eight tests read the rows, each
 // on a corpus of its own: this one and its parts 2 to 8, so that none holds Bazel's 60 s case cap.
-// A target in one state of the server falls to one part by its place in the inventory
-// (v2InventoryParts), and one part earlier in the states that send stored texts. The rows of a
-// target in one state judge one answer to it, each by its own text among the statements that answer
-// sent. This one also holds the table to the builder and runs the 404 and the negative control.
+// The states of the server's targets are dealt to the parts by what their reads cost, the heaviest
+// first, each to the part with the least so far. The rows of a target in one state judge one answer
+// to it, each by its own text among the statements that answer sent. This one also holds the table
+// to the builder and runs the 404 and the negative control.
 //
 // Base verdict: fails at the base commit (plain /api/v2 text leaks PB to non-member, and the new
 // filters are 400 QUERY_KEY_UNKNOWN).
@@ -2422,13 +2422,50 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 		rowsOf[state] = append(rowsOf[state], row)
 	}
-	checkRows := func(stored bool) {
-		shift := 0
-		if stored {
-			shift = v2InventoryParts - 1
+	// The states are dealt to the parts by what their reads cost, heaviest first, each to the part
+	// with the least so far (the lower part on a tie), so every part makes the same deal from the
+	// same corpus. A state weighs a fixed share for its requests and each issue its answer holds for
+	// the member, four times where priorityCreds also make the priority and advances reads; a stored
+	// state weighs twice, as it runs before and after the private project numbers more issues, both
+	// times in its part. The share and the factors are what the hosted test.xml of runs 52388220566
+	// and 52388252385 gives: about 0.2 s a state, and 0.0025 s an issue, 0.01 s with those reads.
+	// Dealt by their place in the inventory, the heaviest states fell together: Part4 held both
+	// passes of plain_stored_counted_keys and read 30.6 s, Part5 plain_index_keys and ancestor_paged.
+	const stateRequestsShare = 80
+	weights := make([]int, len(states))
+	for at, state := range states {
+		row := rowsOf[state][0]
+		weights[at] = stateRequestsShare
+		if !row.refused && !row.pastEnd {
+			reads := 1
+			if !row.ordered || row.stored {
+				reads = 4
+			}
+			weights[at] += reads * len(row.expected(creds[0]))
 		}
+		if state.stored {
+			weights[at] *= 2
+		}
+	}
+	heaviest := make([]int, len(states))
+	for at := range heaviest {
+		heaviest[at] = at
+	}
+	slices.SortStableFunc(heaviest, func(a, b int) int { return cmp.Compare(weights[b], weights[a]) })
+	partOf, load := make([]int, len(states)), make([]int, v2InventoryParts)
+	for _, at := range heaviest {
+		least := 0
+		for p := range load {
+			if load[p] < load[least] {
+				least = p
+			}
+		}
+		partOf[at] = least
+		load[least] += weights[at]
+	}
+	checkRows := func(stored bool) {
 		for at, state := range states {
-			if state.stored != stored || (at+shift)%v2InventoryParts != part {
+			if state.stored != stored || partOf[at] != part {
 				continue
 			}
 			answers.held, answers.since = map[sweepRead]sweepAnswer{}, len(sent.Statements())
