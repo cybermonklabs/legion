@@ -54,15 +54,15 @@ type PreparedViewer struct {
 	args     []any
 }
 
-// Prepare validates viewer and prepares its five settings for reuse. It refuses a viewer whose projects name
-// EveryProjectTarget, which Viewer.EveryProject alone gives.
+// Prepare validates viewer and prepares its five settings for reuse. It refuses a viewer whose projects name a reserved
+// target: Viewer.EveryProject alone gives EveryProjectTarget, and nothing gives NobodyTarget.
 func Prepare(viewer Viewer) (*PreparedViewer, error) {
 	for _, key := range viewer.Sees {
-		if key == EveryProjectTarget {
-			return nil, fmt.Errorf("store: the viewer's projects name %q, the reserved key of a viewer that sees every project", key)
-		}
 		if strings.Contains(key, ",") {
 			return nil, fmt.Errorf("store: the viewer names the project key %q, and a setting that joins keys with commas cannot carry it", key)
+		}
+		if slices.Contains(reservedTargets, key) {
+			return nil, fmt.Errorf("store: the viewer names the project key %q, which marks a row that no project places", key)
 		}
 	}
 	sees := viewer.Sees

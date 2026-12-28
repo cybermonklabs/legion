@@ -147,7 +147,7 @@ func (l RowSecurityList) joinedRepair(name string) (copies []accumulatedCopy, la
 		wider = "not (expected.key_" + target + " <@ t." + target + ")"
 	}
 	projects = "select project from (" + projects + " union all select t." + key + " where t." + key + " is distinct from expected.key_" + key +
-		") dropped where project not in ('', '" + EveryProjectTarget + "')"
+		") dropped where project not in ('', " + QuoteLiterals(reservedTargets) + ")"
 	owners := "select t.target_parties as parties where t.target_owner_required and not (expected.key_target_owner_required and expected.key_target_parties <@ t.target_parties)"
 	if l.HoldsOwner(name) {
 		owners += " union all select t." + table.PartiesColumn() + " where t." + key + " is null and t.owner is distinct from expected.key_owner"

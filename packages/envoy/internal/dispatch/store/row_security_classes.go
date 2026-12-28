@@ -26,9 +26,13 @@ const (
 	RowSecurityNone RowSecurityClass = "none"
 )
 
-// EveryProjectTarget is the reserved target marker that grants readability only to viewers who can
-// see every project.
-const EveryProjectTarget = "*"
+// EveryProjectTarget and NobodyTarget are reserved targets, which no project's key can be (projects_key_check) and no
+// viewer may name (Prepare). A row with the first is for a reader who sees every project. Once anything is private,
+// nobody reads a row with the second.
+const (
+	EveryProjectTarget = "*"
+	NobodyTarget       = "!"
+)
 
 // RowSecurityParent is a table a row takes its project from, and how the row names its row there.
 type RowSecurityParent struct {
@@ -94,9 +98,12 @@ type RowSecurityTable struct {
 	// target_project_keys, and not of the first, in target_project_key. A project that a row holds
 	// there stays, so a writer can add one that no other row gives.
 	EachTarget bool
-	// EveryProjectWhen is an optional SQL Boolean expression over row t that adds the reserved '*'
-	// target when true. The marker does not replace known project targets.
+	// EveryProjectWhen is an optional SQL Boolean expression over row t that adds EveryProjectTarget when true. It is for a
+	// link whose source is not found, which holds nobody's words. A marker does not replace known project targets.
 	EveryProjectWhen string
+	// NobodyWhen adds NobodyTarget in the same way. It is for a copy of words whose item is not found: they can be from a
+	// message between other people. Once the item is there, the copy takes the item's keys.
+	NobodyWhen string
 	// EveryProjectStops says why a table that takes targets from this one need not hold a '*' of it above a source that is
 	// not filled. Such a table then keeps the stamp that it has without the marker.
 	EveryProjectStops string
@@ -200,7 +207,7 @@ func (t RowSecurityTable) Keyed() bool {
 
 // HasTargets says whether stored target protection is part of this relation's rule.
 func (t RowSecurityTable) HasTargets() bool {
-	return t.Class == RowSecurityLink || t.Source || t.EachTarget || len(t.Targets) != 0 || t.EveryProjectWhen != ""
+	return t.Class == RowSecurityLink || t.Source || t.EachTarget || len(t.Targets) != 0 || t.EveryProjectWhen != "" || t.NobodyWhen != ""
 }
 
 // KeyColumn is the column that holds the project of a row of the table.
@@ -406,10 +413,10 @@ func windowOwnerOf(column string) from {
 	item := fmt.Sprintf("split_part(split_part(t.%s, '#', 1), '/', 2)", column)
 	return from{
 		rowOf("issues", "t.kind = 'issue' and p.key = t."+column),
-		rowOf("artifacts", fmt.Sprintf("t.kind = 'document_block' and p.id::text = split_part(t.%s, '#', 1)", column)),
-		rowOf("comments", "t.kind = 'comment_block' and p.id::text = "+item),
-		rowOf("messages", "t.kind = 'message_block' and p.id::text = "+item),
-		rowOf("asks", "t.kind = 'ask_part' and p.id::text = "+item),
+		lateRowOf("artifacts", fmt.Sprintf("t.kind = 'document_block' and p.id::text = split_part(t.%s, '#', 1)", column)),
+		lateRowOf("comments", "t.kind = 'comment_block' and p.id::text = "+item),
+		lateRowOf("messages", "t.kind = 'message_block' and p.id::text = "+item),
+		lateRowOf("asks", "t.kind = 'ask_part' and p.id::text = "+item),
 	}
 }
 
@@ -616,8 +623,8 @@ var RowSecurityClasses = RowSecurityList{
 	"document_edit_notices":          {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"document_indexed_versions":      {Class: RowSecurityOwned, Parents: from{copiedRowOf(rowOf("artifact_versions", `p.artifact_id = t.artifact_id and p.number = t.version`))}, Unkeyed: true},
 	"document_search":                {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
-	"embedding_window_states":        {Class: RowSecurityLink, EveryProjectWhen: noneOf(windowOwnerOf("owner_key")), Parents: windowOwnerOf("owner_key"), Owner: deploymentOwned, Targets: secondProjectsOf(windowOwnerOf("owner_key")), EachTarget: true},
-	"embeddings":                     {Class: RowSecurityLink, EveryProjectWhen: noneOf(windowOwnerOf("id")), Parents: windowOwnerOf("id"), Owner: deploymentOwned, Targets: secondProjectsOf(windowOwnerOf("id")), EachTarget: true, KeyOrder: []string{"kind", "id"}, LockOrder: 13000, OrdersRestamp: true},
+	"embedding_window_states":        {Class: RowSecurityLink, NobodyWhen: noneOf(windowOwnerOf("owner_key")), Parents: windowOwnerOf("owner_key"), Owner: deploymentOwned, Targets: secondProjectsOf(windowOwnerOf("owner_key")), EachTarget: true},
+	"embeddings":                     {Class: RowSecurityLink, NobodyWhen: noneOf(windowOwnerOf("id")), Parents: windowOwnerOf("id"), Owner: deploymentOwned, Targets: secondProjectsOf(windowOwnerOf("id")), EachTarget: true, KeyOrder: []string{"kind", "id"}, LockOrder: 13000, OrdersRestamp: true},
 	"going_events":                   {Class: RowSecurityLink, Parents: from{requiredRowOf("going_requests", `p.id = t.request_id`, "true")}, Targets: secondProjectsOf(from{rowOf("going_requests", `p.id = t.request_id`)}), EachTarget: true},
 	"going_plan_landings":            {Class: RowSecurityLink, Parents: from{requiredRowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`, "true")}, Targets: from{secondProjectOf(rowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`)), copiedRowOf(rowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`)), copiedRowOf(secondProjectOf(rowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`)))}, EachTarget: true, CopyChanges: []string{"run_id", "plan", "row"}},
 	"going_plan_rows":                {Class: RowSecurityLink, Parents: from{requiredRowOf("going_plans", `p.run_id = t.run_id and p.plan = t.plan`, "true")}, Targets: secondProjectsOf(from{rowOf("going_plans", `p.run_id = t.run_id and p.plan = t.plan`)}), EachTarget: true, KeyOrder: []string{"run_id", "plan", "row"}, LockOrder: 1600},
@@ -707,7 +714,7 @@ var RowSecurityClasses = RowSecurityList{
 	"refs":                             {Class: RowSecurityLink, EveryProjectWhen: noneOf(itemNamed("from_kind", "from_id")), Parents: itemNamed("from_kind", "from_id"), Owner: deploymentOwned, Targets: append(itemLinked("to_kind", "to_id"), secondProjectsOf(itemNamed("from_kind", "from_id"))...), EachTarget: true, Unkeyed: true, LockOrder: 9100, GenericPlanStamp: true},
 	"search_opened_hits":               {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"search_records":                   {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
-	"search_text_versions":             {Class: RowSecurityLink, EveryProjectWhen: "t.project_key = '' and " + noneOf(from{rowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), rowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}), Key: "subject_project", Parents: from{rowOf("projects", "p.key = t.project_key"), rowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), rowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}, Targets: secondProjectsOf(from{rowOf("messages", "t.kind = 'message' and p.id::text = t.id")}), EachTarget: true, KeyOrder: []string{"kind", "id", "event_seq"}, LockOrder: 1800},
+	"search_text_versions":             {Class: RowSecurityLink, NobodyWhen: "t.project_key = '' and " + noneOf(from{rowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), rowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}), Key: "subject_project", Parents: from{rowOf("projects", "p.key = t.project_key"), lateRowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), lateRowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}, Targets: secondProjectsOf(from{lateRowOf("messages", "t.kind = 'message' and p.id::text = t.id")}), EachTarget: true, KeyOrder: []string{"kind", "id", "event_seq"}, LockOrder: 1800},
 	"word_questions":                   {Class: RowSecurityLink, Unfound: "it is the person's own question, and its project places it where its definition is gone", Key: "project", Parents: from{rowOf("definitions", `t.source = 'define' and 'define:' || p.id::text = t.text_key and p.id = `+uuidOf("substr(t.text_key, 8)")), rowOf("events", `t.source = 'event' and p.id = t.event_id`), rowOf("projects", `p.key = t.project`)}, Owner: `case when t.person is null then 'deployment' else 'person:' || t.person end`, Targets: from{secondProjectOf(rowOf("events", `t.source = 'event' and p.id = t.event_id`))}, EachTarget: true},
 	"write_suggestions":                {Class: RowSecurityLink, Parents: from{issueOf("source_issue_key"), documentOf("source_artifact_id"), askOf("source_ask_id")}, Targets: append(from{issueOf("suggested_issue_key"), rowOf("projects", `p.key = t.suggested_project_key`)}, withSecondProjects(itemNamed("suggested_kind", "suggested_id"))...), EachTarget: true},
 

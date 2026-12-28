@@ -37,7 +37,7 @@ func (l RowSecurityList) lockCondition(name string, source stampSource, lock sou
 		when += " or " + changedColumns(named)
 	}
 	if source.copied {
-		if pending := l.everyProjectCopyPending(name, "new"); pending != "" {
+		if pending := l.markedCopyPending(name, "new"); pending != "" {
 			when += " or (" + pending + ")"
 		}
 	}

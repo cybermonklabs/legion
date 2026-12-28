@@ -1,6 +1,11 @@
 -- The stamps give each row that is stored without its project the project of its issue. The key fills of the four tables give
 -- the rows that are stored already theirs.
 set local lock_timeout = '500ms';
+lock table "public"."issues_never_appended",
+  "public"."workflow_run_launch_seals",
+  "public"."workflow_run_launches",
+  "public"."workflow_run_reports"
+  in share row exclusive mode nowait;
 create or replace function public.issues_never_appended_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -113,11 +118,6 @@ return new;
 end
 $$;
 revoke all on function public.workflow_run_reports_row_security_stamp() from public;
-lock table "public"."issues_never_appended",
-  "public"."workflow_run_launch_seals",
-  "public"."workflow_run_launches",
-  "public"."workflow_run_reports"
-  in share row exclusive mode nowait;
 create or replace trigger zz_row_security_stamp before insert or update of "key", "project_key" on public.issues_never_appended for each row execute function public.issues_never_appended_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.issues_never_appended for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.issues_never_appended_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "issue_key", "project_key" on public.workflow_run_launch_seals for each row execute function public.workflow_run_launch_seals_row_security_stamp();

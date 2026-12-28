@@ -75,10 +75,38 @@ func sessionTupleBatchSQL(list string, after bool) string {
 		selectRows + " and kind > $3" + ordered + ")" + ordered
 }
 
-// StepSessionTuples gives the next tuples of a marked session their present keys in one owner transaction.
-// It waits for an active step or session change, within the key fill's lock and transaction bounds.
+// StepSessionTuples gives the next tuples of a marked session their present keys in one owner transaction, within the
+// key fill's bounds. Another step or a session change that holds what it needs for longer ends it with that lock's error.
+// Where the tuples themselves take too long, it tries half as many after a pause, down to one.
 func (s *Store) StepSessionTuples(ctx context.Context, session string) (SessionTuplesState, error) {
 	ctx = poolguard.WithTransactionTracking(WithSystemWork(ctx))
+	limit := sessionTupleStepRows
+	if rows, ok := ctx.Value(sessionStepRowsKey{}).(int); ok {
+		limit = rows
+	}
+	var tries rowTries
+	for {
+		state, err := s.tryStepSessionTuples(ctx, session, limit)
+		switch {
+		case err == nil:
+			if observer, _ := ctx.Value(sessionStepObserverKey{}).(func(SessionTuplesState) error); observer != nil {
+				return state, observer(state)
+			}
+			return state, nil
+		case !ranOutOfTime(ctx, err):
+			return SessionTuplesState{}, err
+		case limit > 1:
+			limit /= 2
+		case !tries.again(err):
+			return SessionTuplesState{}, err
+		}
+		if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
+			return SessionTuplesState{}, err
+		}
+	}
+}
+
+func (s *Store) tryStepSessionTuples(ctx context.Context, session string, limit int) (SessionTuplesState, error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return SessionTuplesState{}, err
@@ -90,7 +118,13 @@ func (s *Store) StepSessionTuples(ctx context.Context, session string) (SessionT
 	if _, err := tx.Exec(ctx, `set local transaction_timeout = 0`); err != nil {
 		return SessionTuplesState{}, err
 	}
+	if _, err := tx.Exec(ctx, keyFillLockSetting); err != nil {
+		return SessionTuplesState{}, err
+	}
 	if _, err := tx.Exec(ctx, keyFillTransactionSetting); err != nil {
+		return SessionTuplesState{}, err
+	}
+	if err := boundStatement(ctx, tx); err != nil {
 		return SessionTuplesState{}, err
 	}
 	var place sessionTuplePlace
@@ -102,7 +136,7 @@ func (s *Store) StepSessionTuples(ctx context.Context, session string) (SessionT
 	}
 	state := SessionTuplesState{}
 	if err == nil {
-		state, err = stepSessionTuplesIn(ctx, tx, session, place)
+		state, err = stepSessionTuplesIn(ctx, tx, session, place, limit)
 		if err != nil {
 			return SessionTuplesState{}, err
 		}
@@ -110,17 +144,10 @@ func (s *Store) StepSessionTuples(ctx context.Context, session string) (SessionT
 	if err := tx.Commit(ctx); err != nil {
 		return SessionTuplesState{}, err
 	}
-	if observer, _ := ctx.Value(sessionStepObserverKey{}).(func(SessionTuplesState) error); observer != nil {
-		return state, observer(state)
-	}
 	return state, nil
 }
 
-func stepSessionTuplesIn(ctx context.Context, tx pgx.Tx, session string, place sessionTuplePlace) (SessionTuplesState, error) {
-	limit := sessionTupleStepRows
-	if rows, ok := ctx.Value(sessionStepRowsKey{}).(int); ok {
-		limit = rows
-	}
+func stepSessionTuplesIn(ctx context.Context, tx pgx.Tx, session string, place sessionTuplePlace, limit int) (SessionTuplesState, error) {
 	var selected []sessionTuplePosition
 	for {
 		args := []any{session, limit}
@@ -154,7 +181,11 @@ func stepSessionTuplesIn(ctx context.Context, tx pgx.Tx, session string, place s
 	for index, row := range selected {
 		seqs[index] = row.seq
 	}
-	changed, err := tx.Exec(ctx, `update public.graph_tuples set project_key = project_key where seq = any($1::bigint[])`, seqs)
+	const giveKeys = `update public.graph_tuples set project_key = project_key where seq = any($1::bigint[])`
+	if err := prepareBounded(ctx, tx, giveKeys); err != nil {
+		return SessionTuplesState{}, err
+	}
+	changed, err := tx.Exec(ctx, giveKeys, seqs)
 	if err != nil {
 		return SessionTuplesState{}, err
 	}

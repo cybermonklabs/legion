@@ -263,8 +263,8 @@ func RowSecurityKeyCheck(classes RowSecurityList, name string) (checkName, expre
 	}
 	if table.HasTargets() {
 		target := pgx.Identifier{table.TargetColumn()}.Sanitize()
-		if table.EveryProjectWhen != "" && !classes.HoldsOwner(name) {
-			expression = "(" + expression + ") or " + table.everyProjectTarget(target)
+		if markers := table.ownMarkers(); len(markers) != 0 && !classes.HoldsOwner(name) {
+			expression = "(" + expression + ") or " + table.holdsMarker(target, markers)
 		}
 		expression = "(" + expression + ") and " + target + " is not null and target_owner_required is not null and target_parties is not null"
 		if table.EachTarget {

@@ -31,7 +31,7 @@ var textSearchTables = []textSearchTable{
 		insert: `insert into messages (id, issue_key, author, body, search)
 			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A message', to_tsvector('english', $2::text)
 			from generate_series(1, $3::int) n`},
-	{name: "search_text_versions", function: "dispatch_text_version_search_keys", key: "id", index: "search_text_versions_search",
+	{name: "search_text_versions", function: "dispatch_text_version_search_keys", key: "id", index: "search_text_versions_search", targets: true,
 		insert: `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 			select 'comment', md5($1::text || n)::uuid::text, 'SEEDA', 1, 1, now(), 'A version', 'row', to_tsvector('english', $2::text)
 			from generate_series(1, $3::int) n`},
@@ -50,11 +50,12 @@ var textSearchProtections = []textSearchProtection{
 	{"open", "project_key = 'SEEDA'", []string{}, false, func(textSearchTable) bool { return true }},
 	{"owned", "project_key = null, owner = 'person:carol', parties = '{person:carol}'", []string{}, true,
 		func(table textSearchTable) bool { return table.owners }},
-	{"unfilled", "project_key = null", nil, false, func(table textSearchTable) bool { return table.name != "search_text_versions" }},
+	{"unfilled", "project_key = null", nil, false, func(textSearchTable) bool { return true }},
 }
 
 func (table textSearchTable) write(t *testing.T, database *Store, label, text, home string, targets []string, rows int) {
 	t.Helper()
+	home = strings.ReplaceAll(home, "project_key", RowSecurityClasses[table.name].KeyColumn())
 	written := " where " + table.key + "::text in (select md5($1::text || n)::uuid::text from generate_series(1, $2::int) n)"
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), "alter table public."+table.name+" disable trigger user"); err != nil {
@@ -215,12 +216,9 @@ func TestATextSearchFunctionHeldToAProjectKeepsTheRowsWithNoKeysYet(t *testing.T
 	database := openTextSearchStore(t)
 	for _, table := range textSearchTables {
 		readAsTextSearcher(t, database, Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, func(tx pgx.Tx) {
-			want := []string{"open"}
+			want := []string{"open", "unfilled"}
 			if table.targets {
 				want = append([]string{"copied"}, want...)
-			}
-			if table.name != "search_text_versions" {
-				want = append(want, "unfilled")
 			}
 			if got := table.labels(t, tx, table.matching("'SEEDA'", "null")); !slices.Equal(got, want) {
 				t.Errorf("%s held to SEEDA gives %v, want %v", table.function, got, want)
@@ -452,7 +450,7 @@ func TestOnlyARequestAndTheOwnerRunTheTextSearchFunctions(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	returns := map[string]string{
-		"dispatch_search_term_counts(text,text[])": "TABLE(word text, ndoc integer, items integer, refreshed_at timestamp with time zone)",
+		"dispatch_search_term_counts(text,text[])": "TABLE(word text, ndoc integer, items integer, refreshed_at timestamp with time zone, uncounted uuid[])",
 		"dispatch_every_search_item_readable()":    "boolean",
 	}
 	for _, table := range textSearchTables {

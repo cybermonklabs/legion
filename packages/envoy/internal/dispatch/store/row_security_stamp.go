@@ -43,6 +43,10 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if table.Owner == deploymentOwned && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
 		wasUnfilled += " or old.owner is not distinct from " + deploymentOwned
 	}
+	// A row keeps the home that it copied, so without this it would also keep the owner that it took while its source was missing.
+	if markers := l.reachableMarkers()[name]; len(markers) != 0 && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
+		wasUnfilled += " or " + table.holdsMarker("old."+table.TargetColumn(), markers)
+	}
 	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", changedColumns(replaced), changedColumns(table.CopyChanges), wasUnfilled)
 	if name == "going_request_sources" || name == "going_request_posts" || name == "going_events" {
 		body.WriteString("if tg_op = 'UPDATE' and copy_replacing then\n  new.copied_project_keys := null;\n  new.copied_owner_required := null;\n  new.copied_parties := null;\nend if;\n")
@@ -82,7 +86,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	guardParent := l.stampGuardsParent(name)
 	readAt := body.Len()
 	capture := ""
-	if pending := l.everyProjectCopyPending(name, "new"); pending != "" {
+	if pending := l.markedCopyPending(name, "new"); pending != "" {
 		body.WriteString("copy_pending := " + pending + ";\n")
 		capture = " or copy_pending"
 	}

@@ -378,8 +378,14 @@ A row that gets no keys at all is what the key fill looks for, but it skips a ro
 So a table whose stamp cannot have its last form yet gets no stamp until then.
 
 A full member reads each row that has no project, whoever owns it.
-So a copy of an item's words, whose item is not found, does not fall to an owner: `EveryProjectWhen` marks it, and once anything is private only a full member who sees every project reads it (`Viewer.EveryProject`).
-It marks an event too that has no issue, document or project and whose type `ownerlessEventTypes` does not name.
+So a row whose item is not found does not fall to an owner: it takes a reserved target, `*` or `!`, that no project's key can be.
+`EveryProjectWhen` gives `*` to a link whose source is not found, and to an event that has no issue, document or project and whose type `ownerlessEventTypes` does not name.
+Such a row can name a hidden item, so once anything is private only a reader who sees every project reads it: `Viewer.EveryProject` puts `*` before the projects of that reader's settings.
+`NobodyWhen` gives `!` to a copy of an item's words, which can be from a message between other people: once anything is private, no request reads it.
+`Prepare` refuses a viewer whose own list names either target.
+A stored marker counts as not filled, so the row's next stamp and the key fill give it its real keys once the item exists.
+The insert of a document, a comment, a question or a message gives the item's keys to copies that came before it; the key fill does it for an issue.
+The server writes a link's source before the link, so `*` hides no link that is still being written.
 A table whose rows cannot miss their item, or may keep their owner without it, says why in `Unfound`; `refuseUnstatedSource` refuses an entry that says neither.
 
 `dispatch_privacy_active()` answers whether privacy is active: a project is not `public`, or some project's newest row of `project_privacy_preparations` is not `cancelled`.

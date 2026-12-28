@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -153,17 +152,6 @@ func TestParkedWorkListsVisibleOriginBehindHiddenIntermediary(t *testing.T) {
 		requireTaken(t, "set "+move.key+" "+move.status,
 			rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+move.key, map[string]any{"status": move.status}),
 			http.StatusOK)
-	}
-	ctx := context.Background()
-	for _, statement := range []string{
-		`update priority_members_fill set done = true`,
-		`update priority_members_fields_fill set done = true`,
-		`update priority_members_order_fill set done = true`,
-		`update issue_resolved_fill set done = true`,
-	} {
-		if _, err := rig.database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
 	}
 	rig.makePrivate(t)
 
