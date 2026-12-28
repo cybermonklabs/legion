@@ -1,12 +1,12 @@
 # Envoy architecture
 
-The Go module `github.com/sjawhar/envoy` holds three of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the Dispatch server and the secrets broker.
-Agent sessions reach the first two through `@legion/envoy-client`; the daemon calls both and reads Envoy's stream.
+The Go module `github.com/sjawhar/envoy` holds four of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the role service, the Dispatch server and the secrets broker.
+Agent sessions reach the listener and Dispatch through `@legion/envoy-client`; the daemon calls both and reads Envoy's stream.
 `AGENTS.md` says how to work here, `docs/architecture.md` describes the transport and the listener's API, and `docs/site/src/content/docs/dispatch/envoy.md` at the repository root lists the topics and payloads a subscriber receives.
 
 ## Parts
 
-The three share one module, which pins their dependency versions, and one image; the module is no component boundary, and a lint refuses Dispatch a new import of Envoy's internals (Invariants).
+The four share one module, which pins their dependency versions, and one image; the module is no component boundary, and a lint refuses Dispatch a new import of Envoy's internals (Invariants).
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
@@ -18,6 +18,27 @@ The three share one module, which pins their dependency versions, and one image;
   `cmd/intake-receiver/README.md` holds its closed settings table, metrics, logs and lifecycle.
   It reads bodies against the body budget the listener also uses (`internal/bodybudget`) and boots through Envoy's service settings table (`internal/serviceboot`), and it links no listener, broker, CI store, Dispatch or GitHub client code.
   Its image holds only `envoy-intake-receiver` and its runtime and license files.
+
+- The role service (`cmd/role-service`, `internal/roleservice/server`) takes a role send from a caller that the NATS auth callout proved, and passes it on to a listener.
+  It gives such a caller one address for a role, whichever listener serves it, and one place, the interface `server.Sender`, decides who serves a send.
+  A request comes in on `envoy.roles.v1.send.<kind>.<identity>[.<context>]`, which the callout lets only that caller publish.
+  Its answer goes out only under `_INBOX_envoy.<kind>.<identity>[.<context>].roles.`, a part of the caller's inbox that nothing else uses: Dispatch's outbox counts any message elsewhere in its inbox as the stream's confirmation of a write.
+  The hand-over is one NATS request, which the grants let only this service publish and only an all-project listener take.
+  It carries the caller's envelope unchanged and the caller that the service verified, and the listener answers it with the status and body of its own publish route, except where a caller of the service would act wrongly on them.
+  A refusal is `503`, `maybe_stored`, where a try of the send may be stored, because a caller that hears a refusal sends the message elsewhere or under a new id.
+  A message that is not kept for want of a source session has the code `role_not_kept`.
+  The service checks the authority against the subject, the source against the caller, and that the publication id names the envelope's one message, before any `server.Sender` sees the send.
+  A Dispatch states the source `dispatch` and every other caller `agent`, so no agent writes to a role as a person or as another publisher.
+  The service and the listener both read the envelope's members under their exact names (`native.StatedEnvelope`): Go's decoder takes a member in another case too and TypeScript's does not, so one envelope could else name two senders.
+  A fault of the authority is a refusal and a fault of the message is an error, because a sender takes an error as final: a wrong setting or an older program is at fault for every message at once, and each of them is good once that is corrected.
+  Where a listener sends for a caller that cannot be read, the message has a fault of its own only where it has one from a session and from Dispatch, since a source or a later attempt's id is right from one and wrong from the other.
+  The listener decides everything else as if that caller had called its route, so a message's id, its kept copy, the sender's budget, the refusal for a private project, the notices and the wake have one owner; Dispatch's message alone is stored as Dispatch sent it.
+  The service stores nothing, uses no JetStream and records no send, because the stream already drops a repeat of the same id: where no answer comes, the caller repeats the send under that id, and a second record could only disagree with the stream.
+  So it has nothing to restore, any number of its processes serve side by side, and `bus.HubGate`, which guards readers of a stream, does not apply to it.
+  It is ready once NATS has its subscription, with or without a listener, since a listener and the service can start in either order.
+  Its login at the hub ends after `natsgrant.MailLoginLife`, because the wait after a project turns private counts on the last older login of each service that hands out mail having ended by then.
+  An answer to a send that runs meanwhile waits for the new connection, since a caller that hears nothing cannot tell a send that was stored from one that was not.
+  `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
@@ -343,9 +364,13 @@ The three share one module, which pins their dependency versions, and one image;
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete lands only where the record names its registration's token, so a newer registration keeps its own credential.
   Two Dispatch processes whose roles include `worker` write the bucket at once with no lease; a write that deleted a key reads the private projects again, lists the bucket after that read, and puts each key of that read the bucket lacks, so a project private at a write's last read holds its key once that write and every write that deleted it before that read have ended.
 
-- A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.
-  Every update is a compare-and-set on the object's Cloud Storage generation, so a write lands only on the copy it was decided from.
-  The package imports neither NATS nor Pulumi, so a recovery runs it, through `envoy-infra roles generation`, with neither the store nor the role service up.
+- A hand-over from the role service speaks for another caller, so a listener believes one only where the auth callout guards its subject: where the listener connects with a service credential of its own, to a hub that asks each client for one.
+  On any other hub each client could forge a hand-over in another's name, so the listener takes none there, and an edge listener, which holds narrower rights, takes none anywhere.
+  The grants are not enough alone, because a consumer of a stream can deliver a stored message onto a subject that its owner may not publish: the listener also ignores a hand-over whose reply address is not in the role service's own inbox.
+  A hand-over that names no complete caller, or a kind of caller that the listener does not know, is refused, and never read as a caller with no limits.
+
+- A hand-over of Dispatch never overtakes an older message that is kept for the same role without a keep time of its own.
+  The listener asks the kept lane itself before each forward, because the end of a drain does not say that nothing waits: a drain also ends where the holder has gone, and waits where another listener walks the lane.
 
 - A lease keeps a singleton loop to one holder but does not stop a late write of a holder that lost it.
   A late write does harm in three of Dispatch's loops: the merge window reconcile, the check states settler and the Legion state intake.
@@ -381,7 +406,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the push that tells it of mail, the role service's send, its hand-over to a listener, and its chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - `publish` stores the daemon's state lane and agent-input family in the notification stream, over the daemon's own connection and grant.
@@ -448,6 +473,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 ## Delegated credentials
 
+- The answers to a sign-in and to an introspection name the token's rights in one object, `authority`: its scope, its projects, its owner, its binding and who stands behind it.
+  A session's subject for a role send holds a digest of it, and only the auth service knows all of it, so a client that guessed a part would publish on a subject that the hub does not grant.
+  One function writes both answers (`oauthwire.Authority`) from the claims that the token was minted with, and the hub's grant is computed from the introspection, so the two cannot differ for one token.
+  A reader refuses a member that it does not know, because a digest over a part of the object is another digest; so a member added later leaves every session of an older client without a send to a role.
+  `on_behalf_of` is personal data, and no log line that is written from an `authority` holds its text.
+
 - The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding: the account and the URL of the issuer whose token verified it.
   Registration release ends the pod's own exchanges, not its registrar's authority to delegate for that session.
   Issuance checks the current account policy, that the account's entry names the stored issuer by the pod exchange's own rule (`identity.PodProvider.IssuerNamed`), the subject person's Dispatch hold and project visibility, and the entry's fixed session before its token-storage transaction.
@@ -492,7 +523,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
-- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the MCP bridge and the contracts.
+- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-role-service.md`, `envoy-intake.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the role service, the webhook intake receiver, the MCP bridge and the contracts.
 
 - `envoy-infra.md`: the Pulumi components of `infra/` and the `envoy-infra` command.
 

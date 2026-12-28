@@ -34,8 +34,19 @@ export const ENVOY_ROLE_DEAD_LETTER_PREFIX = `${ENVOY_DEAD_LETTER_PREFIX}r.` as 
 export const ENVOY_CATCHUP_PREFIX = "envoy.catchup.v1." as const;
 export const ENVOY_ROLE_SERVICE_PREFIX = "envoy.roles.v1." as const;
 export const ENVOY_ROLE_CHAIN_VERB = "successors" as const;
-export const ENVOY_ROLE_CHAIN_CALLERS = ["catchup"] as const;
+export const ENVOY_ROLE_CHAIN_CALLERS = ["catchup", "listener"] as const;
 export type RoleChainCaller = (typeof ENVOY_ROLE_CHAIN_CALLERS)[number];
+/** The role service's verbs of a session that holds a role or claims one. */
+export const ENVOY_ROLE_CALL_VERBS = [
+  "claim",
+  "read",
+  "catchup",
+  "receipt",
+  "refuse",
+  "release",
+] as const;
+export type RoleCallVerb = (typeof ENVOY_ROLE_CALL_VERBS)[number];
+export const ENVOY_ROLE_HOLDERS_PREFIX = `${ENVOY_ROLE_SERVICE_PREFIX}holders.dispatch.` as const;
 export const ENVOY_INBOX_ROOT = "_INBOX_envoy." as const;
 export const ENVOY_SESSION_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}session.` as const;
 export const ENVOY_DAEMON_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}daemon.` as const;
@@ -70,7 +81,7 @@ export const ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES = 64;
 
 const CONTEXT_TOKEN_BYTES = 1 + DIGEST_HEX_LENGTH;
 const SESSION_SERVICE_TOKEN = ".session.";
-const ROLE_CATCHUP_VERB = "catchup";
+const ROLE_CALL_VERB_MAX_BYTES = Math.max(...ENVOY_ROLE_CALL_VERBS.map((verb) => verb.length));
 const ROLE_CHAIN_PREFIX = `${ENVOY_ROLE_SERVICE_PREFIX}${ENVOY_ROLE_CHAIN_VERB}.`;
 const PRESENCE_INSTANCE_TOKEN_MAX_BYTES = Math.ceil((ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES * 8) / 6);
 
@@ -84,7 +95,7 @@ const SESSION_SUBJECT_MAX_OVERHEAD = Math.max(
     SESSION_SERVICE_TOKEN.length +
     CONTEXT_TOKEN_BYTES,
   ENVOY_ROLE_SERVICE_PREFIX.length +
-    ROLE_CATCHUP_VERB.length +
+    ROLE_CALL_VERB_MAX_BYTES +
     SESSION_SERVICE_TOKEN.length +
     CONTEXT_TOKEN_BYTES,
   `$KV.${ENVOY_TRANSFERS_BUCKET}.`.length,
@@ -164,10 +175,19 @@ export const ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES = Math.min(
   )
 );
 
+/** The most UTF-8 bytes a role holds: the longest role whose mailbox subject fits SUBJECT_MAX_BYTES. */
+export const ENVOY_ROLE_MAX_BYTES =
+  SUBJECT_MAX_BYTES - `${ENVOY_ROLE_MAILBOX_PREFIX}${NO_PROJECT}.`.length;
+
 const SUBJECT_TOKEN_PATTERN = new RegExp(`^[^.*>\\p{Cc}\\p{Cs}${GO_SPACE_CLASS}]+$`, "u");
 
 export function isSubjectToken(token: string): boolean {
   return SUBJECT_TOKEN_PATTERN.test(token);
+}
+
+/** Whether `role` is one subject token of at most ENVOY_ROLE_MAX_BYTES, a role some project's mailbox subject can name. */
+export function isRole(role: string): boolean {
+  return utf8Bytes(role) <= ENVOY_ROLE_MAX_BYTES && isSubjectToken(role);
 }
 
 export function isNativeSessionId(sid: string): boolean {
@@ -292,8 +312,15 @@ export function sessionServiceSubject(verb: string, sid: string, ctx: string): s
   );
 }
 
-export function roleCatchupSubject(sid: string, ctx: string): string {
-  return `${ENVOY_ROLE_SERVICE_PREFIX}${ROLE_CATCHUP_VERB}${SESSION_SERVICE_TOKEN}${sessionAndContext(sid, ctx)}`;
+export function roleCallSubject(verb: RoleCallVerb, sid: string, ctx: string): string {
+  if (!ENVOY_ROLE_CALL_VERBS.includes(verb)) refuse("not a role call", verb);
+  return `${ENVOY_ROLE_SERVICE_PREFIX}${verb}${SESSION_SERVICE_TOKEN}${sessionAndContext(sid, ctx)}`;
+}
+
+/** The subject on which Dispatch, signed in as `identity`, reads every held role. */
+export function roleHoldersSubject(identity: string): string {
+  if (!isSubjectToken(identity)) refuse("not an identity of one subject token", identity);
+  return bounded(`${ENVOY_ROLE_HOLDERS_PREFIX}${identity}`);
 }
 
 function isRoleChainCaller(caller: string): caller is RoleChainCaller {
