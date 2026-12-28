@@ -45,6 +45,7 @@ go_test(
         "move_review_test.go",
         "namespace_review_test.go",
         "number_review_test.go",
+        "reach_review_test.go",
         "replay_test.go",
         "resolver_test.go",
         "retention_review_test.go",
