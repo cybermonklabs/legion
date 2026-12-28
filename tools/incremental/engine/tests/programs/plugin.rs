@@ -102,6 +102,69 @@ fn beside(unit: &str) {
     ran(unit, json!({"outputs": {"most": {"text": before.max(after).to_string()}}}));
 }
 
+/// The project's `plan.json` says which units there are, and for each which questions it asks, in parts and in a shared line,
+/// and which it could have used and did not. A question is `["code", name]`, with the content of `code/<name>` or false as
+/// its answer. With `"by_asker": true` it depends on who asks. With `"facts": true` the list beside a unit names its facts by
+/// their numbers, the last first. Each question that the plug-in is asked goes to `../asked.log`, with who asks.
+fn unused() {
+    let code = |name: &Value| fs::read_to_string(format!("code/{}", name.as_str().unwrap())).map_or(json!(false), Value::from);
+    let pairs = |names: &Value| -> Vec<Value> {
+        let names = names.as_array().into_iter().flatten();
+        names.map(|name| json!([{"own": ["code", name]}, code(name)])).collect()
+    };
+    let mut log = fs::OpenOptions::new().create(true).append(true).open("../asked.log").unwrap();
+    let (mut names, mut facts): (Vec<Value>, u64) = (Vec::new(), 0);
+    for request in stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&request.unwrap()).unwrap();
+        let plan: Value = serde_json::from_str(&fs::read_to_string("plan.json").unwrap()).unwrap();
+        if let Some(more) = request["names"].as_array() {
+            names.extend(more.iter().cloned());
+        } else if let Some(asked) = request["answer"]["questions"].as_array() {
+            let asker = &request["answer"]["asker"];
+            let mut answers = Vec::new();
+            for question in asked {
+                let question = question.as_u64().map_or(question, |number| &names[usize::try_from(number).unwrap()]);
+                writeln!(log, "{}", json!({"asker": asker, "question": question})).unwrap();
+                let kind = question.as_object().and_then(|kind| kind.keys().next()).unwrap();
+                answers.push(match kind.as_str() {
+                    "units" => json!({"value": plan["units"]}),
+                    "may_keep" => json!("yes"),
+                    "own" if plan["by_asker"] == true && asker.is_null() => json!({"by_asker": true}),
+                    "own" => code(&question["own"][1]),
+                    _ => json!({"value": {}}),
+                });
+            }
+            say(&json!({ "answers": answers }));
+        } else {
+            for unit in request["run"]["units"].as_array().unwrap() {
+                let unit = unit["unit"].as_str().unwrap();
+                let how = &plan["runs"][unit];
+                let mut more = json!({"outputs": {"text": {"text": unit}}, "asked": pairs(&how["asked"])});
+                if !how["parts"].is_null() {
+                    more["parts"] = json!([{"files": ["code.idx"], "asked": pairs(&how["parts"])}]);
+                }
+                if !how["shared"].is_null() {
+                    let name = format!("process of {unit}");
+                    say(&json!({"shared": {"name": name, "asked": pairs(&how["shared"])}}));
+                    more["shared"] = json!([name]);
+                }
+                if !how["beside"].is_null() {
+                    let mut beside = pairs(&how["beside"]);
+                    if how["facts"] == true {
+                        say(&json!({ "facts": beside }));
+                        let count = beside.len() as u64;
+                        beside = (facts..facts + count).rev().map(Value::from).collect();
+                        facts += count;
+                    }
+                    more["beside"] = json!({"asked": beside, "complete": how["complete"]});
+                }
+                ran(unit, more);
+            }
+            say(&json!({ "done": request["run"]["id"] }));
+        }
+    }
+}
+
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let greeting: Value = serde_json::from_str(&arguments[1]).unwrap();
@@ -136,6 +199,7 @@ fn main() {
             };
             say(&json!({ "answers": answers }));
         }),
+        "unused" => unused(),
         "ends" => drop(stdin().lock().lines().next()),
         reply => {
             let reply: Value = serde_json::from_str(reply).unwrap();

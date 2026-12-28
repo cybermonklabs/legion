@@ -46,6 +46,13 @@ pub struct Maker {
     pub by: BTreeMap<String, String>,
 }
 
+impl Maker {
+    /// The commit whose source its runs worked on, where the caller named one with `--by commit=<commit>`.
+    pub fn commit(&self) -> Option<&str> {
+        self.by.get("commit").map(String::as_str)
+    }
+}
+
 /// An earlier result of a unit, with all that its run rested on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -79,6 +86,18 @@ pub struct Record {
     /// [`Question::MayKeep`](crate::message::Question::MayKeep), the second of
     /// [`Question::Asks`](crate::message::Question::Asks).
     pub notes: Vec<Notes>,
+    /// What the run could have used and did not. Nothing decides by it.
+    pub beside: Option<Unused>,
+}
+
+/// What a run could have used and did not ([`Ran::beside`](crate::message::Ran::beside)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unused {
+    /// The questions with the answers that they had at the time of the run, sorted by their numbers. None of these questions
+    /// is among those of the record's notes.
+    pub notes: Notes,
+    /// Whether nothing else could have been used.
+    pub complete: Complete,
 }
 
 impl Record {

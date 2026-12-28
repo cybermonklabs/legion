@@ -419,6 +419,10 @@ pub enum Asked<Q = Question> {
     Alone(Question),
 }
 
+fn none<T>() -> Option<T> {
+    None
+}
+
 /// Files that a process opened and used only in part, or directories whose files the plug-in answers for, such as its own
 /// memory of earlier runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,6 +432,18 @@ pub struct Part<Q = Question> {
     pub files: Vec<String>,
     /// The questions that stand for them all. They count for the unit, and the content of a file as a whole does not.
     pub asked: Vec<Asked<Q>>,
+}
+
+/// `{"asked": […], "complete": true}`: what a unit could have used and did not, such as the code that it can reach and did not
+/// run, with the answers at the time of its run. Nothing decides by it. A question that the unit did ask is left out of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Beside<Q = Question> {
+    /// The questions, in the forms of [`Ran::asked`], in any order.
+    pub asked: Vec<Asked<Q>>,
+    /// Whether nothing else could have been used. Where it is left out, something may be missing.
+    #[serde(default)]
+    pub complete: Complete,
 }
 
 /// How a unit ended.
@@ -475,6 +491,9 @@ pub struct Ran<Q = Question> {
     /// The names of the [`Reply::Shared`] lines that count for it, before or after this line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<String>,
+    /// What it could have used and did not. It never decides: where the unit is kept, the engine names what changed in it.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub beside: Option<Beside<Q>>,
     /// Whether everything that this run used is noted, here or in the shared lines or in [`Asks::asks`]. Where this is left
     /// out, [`Asks::complete`] counts in its place. A record is never used where this says no.
     #[serde(default)]

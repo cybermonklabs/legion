@@ -2,7 +2,7 @@
 
 use crate::clock::Clock;
 use crate::message::{
-    Answer, Asked, Asker, Complete, Do, Full, Given, Handed, Named, Observer, Output, Part, Question, Ran, Reply,
+    Answer, Asked, Asker, Beside, Complete, Do, Full, Given, Handed, Named, Observer, Output, Part, Question, Ran, Reply,
     Request, SPEAKS,
 };
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Start, Started};
@@ -96,6 +96,8 @@ impl Names {
 
     pub(crate) fn ran(&self, ran: Ran<Named>) -> Result<Ran> {
         let parts = ran.parts.into_iter().map(|part| Ok(Part { files: part.files, asked: self.asked(part.asked)? }));
+        let beside = |beside: Beside<Named>| Ok(Beside { asked: self.asked(beside.asked)?, complete: beside.complete });
+        let beside: Option<Result<Beside>> = ran.beside.map(beside);
         Ok(Ran {
             unit: ran.unit,
             ended: ran.ended,
@@ -104,6 +106,7 @@ impl Names {
             asked: self.asked(ran.asked)?,
             parts: parts.collect::<Result<_>>()?,
             shared: ran.shared,
+            beside: beside.transpose()?,
             complete: ran.complete,
             observed_by: ran.observed_by,
             took_ms: ran.took_ms,

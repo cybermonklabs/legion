@@ -154,6 +154,16 @@ Your program lives until the engine ends, so it can keep workers warm between re
 
 - If a unit can use what an earlier one in its process left behind, such as a server, the questions behind that are this unit's too.
 
+- `beside` names what the unit could have used and did not, such as the code that a test can reach and did not run: `{"asked": [[question, answer], …], "complete": true}`.
+  Give each question with the answer that it had when the unit ran, in the forms of `asked`, in any order.
+  It never decides: the unit is kept or runs as it would without it.
+  Where the unit is kept, `run` and `status` look up today's answers, each question once for all units, and name each answer that changed.
+  They name the commit of the run of the record too, if that run was given `--by commit=<commit>`.
+  Where `complete` is not `true`, they say that the gap is not known.
+  A question that the unit asked is left out of the list.
+  Without `beside`, a unit that does other work from run to run can be kept after a change in what it did not use the last time, and nobody says so.
+  The engine then says once that your plug-in names nothing beside its records.
+
 A unit in the request has the outputs of its newest result, for work that can go on from there.
 Use them only if the new result is the same as one from nothing.
 

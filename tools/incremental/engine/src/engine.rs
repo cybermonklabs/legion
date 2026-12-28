@@ -4,12 +4,12 @@ use crate::clock::Clock;
 use crate::decide::{Decision, Entry, Failure, decide, holds};
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
 use crate::message::{
-    Answer, Asked, Asks, Before, Complete, Do, Ended, Full, Given, Kept, Observer, Output, Question, Ran, Unit,
+    Answer, Asked, Asks, Before, Beside, Complete, Do, Ended, Full, Given, Kept, Observer, Output, Question, Ran, Unit,
     Verdict, Why,
 };
 use crate::place::Search;
 use crate::plugin::{Event, Plugin};
-use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
+use crate::store::{Maker, Record, Store, Unused, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
 };
@@ -195,6 +195,28 @@ pub enum Heard {
     },
     /// Every unit of this request ended.
     Done(u64),
+}
+
+/// What changed in what kept units could have used and did not ([`Engine::beside`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Besides {
+    /// Each kept unit whose record has such a list, by its name.
+    pub units: BTreeMap<String, BesideNow>,
+    /// The kept units whose record has none.
+    pub without: Vec<String>,
+    /// How many questions were looked up, each once for all units.
+    pub questions: usize,
+}
+
+/// What changed in what one kept unit could have used and did not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BesideNow {
+    /// The commit of the run that its record is of, where that run named one.
+    pub commit: Option<String>,
+    /// Each question of the list whose answer is another one now, in the order of the questions.
+    pub changed: Vec<Why>,
+    /// Why the list may miss something, where it may. Whether that changed is not known.
+    pub gap: Option<String>,
 }
 
 /// What a note comes to today, as far as that is the same for every asker.
@@ -1378,6 +1400,7 @@ impl<'a> Engine<'a> {
             }
         }
         let notes: Vec<Notes> = std::iter::once(first.into()).chain(shared).collect();
+        let beside = ran.beside.map(|beside| self.unused(beside, &notes));
         let mut complete = match ran.complete {
             Complete::Unsaid if asks_all => Complete::Yes,
             said => said,
@@ -1466,7 +1489,106 @@ impl<'a> Engine<'a> {
             observed_by: ran.observed_by,
             outputs,
             notes,
+            beside,
         })
+    }
+
+    /// What a run could have used and did not, as notes, without each question that it asked: that one counts as asked. Nothing
+    /// decides by it, so a fault in it only makes the list incomplete.
+    fn unused(&mut self, beside: Beside, notes: &[Notes]) -> Unused {
+        let questions = notes.iter().flat_map(|list| list.iter()).map(|note| self.store.facts.notes.get(*note).question);
+        let mut asked: Set<QuestionNo> = questions.collect();
+        let mut complete = match beside.complete {
+            Complete::Unsaid => Complete::No("nobody said that it is all".to_owned()),
+            said => said,
+        };
+        let mut list = Vec::with_capacity(beside.asked.len());
+        for one in beside.asked {
+            let note = self.told(one).and_then(|told| match told {
+                Told::Note(note) => Ok(note),
+                Told::Alone(question) => {
+                    let answer = self.answer_now(question)?;
+                    Ok(self.store.facts.notes.number(Note { question, answer, for_all: None }))
+                }
+            });
+            match note {
+                // A question comes once, and not where the unit asked it.
+                Ok(note) if asked.insert(self.store.facts.notes.get(note).question) => list.push(note),
+                Ok(_) => {}
+                Err(why) if complete == Complete::Yes => complete = Complete::No(why.to_string()),
+                Err(_) => {}
+            }
+        }
+        Unused { notes: list.into(), complete }
+    }
+
+    /// Looks up today's answers to what each of these kept or restored units could have used and did not in the run of its
+    /// record ([`Ran::beside`]), and names each that is another one now. It decides nothing. Each question is looked up once
+    /// for all these units: the plug-in gets those for all in one request, and those that depend on who asks in one more.
+    pub fn beside<'u>(&mut self, units: impl IntoIterator<Item = &'u str>) -> Result<Besides> {
+        let mut besides = Besides::default();
+        let mut lists = Vec::new();
+        for unit in units {
+            let Some((asker, record)) = self.held.get(unit).and_then(|held| Some((held.asker, held.record.clone()?))) else {
+                continue;
+            };
+            match &record.beside {
+                Some(beside) => lists.push((unit.to_owned(), asker, record.maker.clone(), beside.clone())),
+                None => besides.without.push(unit.to_owned()),
+            }
+        }
+        let facts = &self.store.facts;
+        let question = |note: &NoteNo| facts.notes.get(*note).question;
+        let mut questions: Vec<QuestionNo> = lists.iter().flat_map(|(.., beside)| beside.notes.iter().map(question)).collect();
+        questions.sort_unstable();
+        questions.dedup();
+        besides.questions = questions.len();
+        let now = self.now()?;
+        self.today.begin(now, self.ended());
+        self.find(None, &questions)?;
+        let mut of_asker: BTreeMap<AskerNo, Set<QuestionNo>> = BTreeMap::new();
+        for (_, asker, _, beside) in &lists {
+            let facts = &self.store.facts;
+            let questions = beside.notes.iter().map(|note| facts.notes.get(*note).question);
+            let depends = questions.filter(|question| self.today.for_all(*question).is_some_and(|found| found.by_asker));
+            if let Some(asker) = asker {
+                of_asker.entry(*asker).or_default().extend(depends);
+            }
+        }
+        let asks = of_asker.into_iter().map(|(asker, questions)| {
+            let mut questions: Vec<QuestionNo> = questions.into_iter().collect();
+            questions.sort_unstable();
+            (asker, questions)
+        });
+        let asks: Vec<(AskerNo, Vec<QuestionNo>)> = asks.collect();
+        if !asks.is_empty() {
+            let (today, mut from) = self.sources();
+            today.find_many(&mut from, &asks)?;
+        }
+        let facts = &self.store.facts;
+        for (unit, asker, maker, beside) in lists {
+            let notes = beside.notes.iter().map(|note| facts.notes.get(*note));
+            let mut changed: Vec<&Note> = notes.filter(|note| !holds(&note.answer, self.answer(asker, note.question))).collect();
+            changed.sort_by_key(|note| facts.questions.get(note.question));
+            let changed = changed.into_iter().map(|note| {
+                let now = self.answer(asker, note.question);
+                Why::Changed {
+                    question: facts.questions.get(note.question).clone(),
+                    then: note.answer.clone(),
+                    now: now.clone(),
+                    then_text: facts.text(note.question, &note.answer).cloned(),
+                    now_text: facts.text(note.question, now).cloned(),
+                }
+            });
+            let gap = match beside.complete {
+                Complete::Yes => None,
+                Complete::No(why) => Some(why),
+                Complete::Unsaid => Some("nobody said that it is all".to_owned()),
+            };
+            let commit = maker.commit().map(str::to_owned);
+            besides.units.insert(unit, BesideNow { commit, changed: changed.collect(), gap });
+        }
+        Ok(besides)
     }
 
     /// Why this note may not be what the run got, where the engine found the answer: before the run where `is_before`, else

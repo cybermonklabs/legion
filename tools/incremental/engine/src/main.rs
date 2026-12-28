@@ -1,7 +1,7 @@
 //! `incremental`: runs a piece of work again only when something it used changed.
 
 use incremental::drive::{End, Now, drive, rerun, status};
-use incremental::engine::Engine;
+use incremental::engine::{Besides, Engine};
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
 use incremental::message::{Answer, Observer, Question, Why};
 use incremental::plugin::{Plugin, Program};
@@ -170,10 +170,13 @@ fn run(options: &Options) -> Result<bool> {
     let mut plugin = start(options, &world, &mut store)?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     let ends = drive(&mut engine, &options.units, options.jobs)?;
+    let kept = ends.iter().filter(|(_, end)| matches!(end, End::Kept(_) | End::Restored(_)));
+    let beside = look_beside(&mut engine, kept.map(|(unit, _)| unit.as_str()));
     tell_clocks(&engine);
     drop(engine);
     plugin.end()?;
     report(&ends);
+    say_beside(beside.as_ref());
     Ok(ends.values().all(End::is_good))
 }
 
@@ -181,7 +184,11 @@ fn say_status(options: &Options) -> Result<()> {
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
-    for (unit, now) in status(&mut engine, &options.units)? {
+    let now = status(&mut engine, &options.units)?;
+    let kept = now.iter().filter(|(_, now)| matches!(now, Now::Holds(_) | Now::Restores));
+    let beside = look_beside(&mut engine, kept.map(|(unit, _)| unit.as_str()));
+    drop(engine);
+    for (unit, now) in now {
         match now {
             Now::Holds(by) => println!("holds     {unit}: {}", seen(by)),
             Now::Restores => println!("restores  {unit}"),
@@ -189,8 +196,45 @@ fn say_status(options: &Options) -> Result<()> {
             Now::Waits(need) => println!("waits     {unit}: it needs {need}"),
         }
     }
-    drop(engine);
+    say_beside(beside.as_ref());
     plugin.end()
+}
+
+/// What these kept units could have used and did not, and what of that changed. It decides nothing, so where it cannot be
+/// looked up that is said, and the command goes on.
+fn look_beside<'u>(engine: &mut Engine, kept: impl Iterator<Item = &'u str>) -> Option<Besides> {
+    let looked = engine.beside(kept);
+    looked.inspect_err(|error| eprintln!("what kept units could have used and did not was not looked up: {error}")).ok()
+}
+
+/// Names each change in what a kept unit could have used and did not, and each such list that is not all. Counts these keeps
+/// apart from the others.
+fn say_beside(beside: Option<&Besides>) {
+    let Some(beside) = beside else { return };
+    for (unit, now) in &beside.units {
+        let commit = now.commit.as_ref().map_or("no commit was given".to_owned(), |commit| format!("commit {commit}"));
+        for why in &now.changed {
+            println!("beside    {unit}: {}; the run of its record ({commit}) did not use it", because(why));
+        }
+        if let Some(gap) = &now.gap {
+            println!("beside    {unit}: more that it could have used may have changed, and that gap is not known: {gap}");
+        }
+    }
+    let kept = beside.units.len() + beside.without.len();
+    if kept == 0 {
+        return;
+    }
+    if beside.units.is_empty() {
+        eprintln!("the plug-in names nothing beside its records: what a kept unit could have used and did not is not looked at");
+        return;
+    }
+    let changed = beside.units.values().filter(|now| !now.changed.is_empty()).count();
+    let gaps = beside.units.values().filter(|now| now.gap.is_some()).count();
+    let without = beside.without.len();
+    eprintln!(
+        "{kept} units were kept: {changed} of them could have used something that changed and did not, {gaps} have a gap \
+         that is not known in what they could have used, and the records of {without} name nothing of it"
+    );
 }
 
 /// Changes what only the plug-in itself read.
@@ -315,7 +359,7 @@ fn show(options: &Options) -> Result<()> {
             let note = store.facts.notes.get(*note);
             (store.facts.questions.get(note.question), &note.answer)
         });
-        let record = json!({
+        let mut shown = json!({
             "id": record.first(), "unit": record.unit, "at_ms": record.at_ms, "took_ms": record.took_ms,
             "by": record.maker.by, "plugin": [record.maker.plugin, record.maker.version], "ended": record.ended,
             "word": record.word, "complete": record.complete, "observed_by": record.observed_by,
@@ -323,7 +367,14 @@ fn show(options: &Options) -> Result<()> {
             "outputs": record.outputs,
             "asked": notes.collect::<Vec<_>>(),
         });
-        println!("{record}");
+        if let Some(beside) = &record.beside {
+            let asked = beside.notes.iter().map(|note| {
+                let note = store.facts.notes.get(*note);
+                (store.facts.questions.get(note.question), &note.answer)
+            });
+            shown["beside"] = json!({"asked": asked.collect::<Vec<_>>(), "complete": beside.complete});
+        }
+        println!("{shown}");
     }
     Ok(())
 }

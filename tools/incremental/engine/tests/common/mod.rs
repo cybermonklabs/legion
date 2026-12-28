@@ -291,6 +291,7 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         asked,
         parts: Vec::new(),
         shared: Vec::new(),
+        beside: None,
         complete: Complete::Yes,
         observed_by: Some(Observer::PlugIn),
         took_ms: 1,
