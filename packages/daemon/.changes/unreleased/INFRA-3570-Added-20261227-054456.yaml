@@ -10,13 +10,13 @@ body: |-
   lose (an operator's or controller's suspension, a suspended claim's kept phase task, a `claims
   stop` mark, an outlived start, a person's hold); it lists every other row a pending migration
   rewrites under `reported`. The daemon's boot runs the same checks before its first pending
-  migration and exits non-zero when they refuse or cannot read the store. On a store this release
-  does not convert, it runs them again inside the transaction of each migration a check guards, and
-  each migration commits in its own transaction, so its error line names the migration that refused
-  (0 before the first), how many migrations the boot applied first (`applied`) and the newest
-  version the store records (`last_applied`). Where `applied` is above 0 those migrations stay
-  applied, and the release that ran before must not start on that store. A store this release
-  converts takes the one-transaction path instead, which applies nothing when it refuses.
+  migration and again inside the transaction of each migration a check guards, and exits non-zero
+  when they refuse or cannot read the store. Each migration commits in its own transaction, so its
+  error line names the migration that refused (0 before the first), how many migrations the boot
+  applied first (`applied`) and the newest version the store records (`last_applied`). Where
+  `applied` is above 0 those migrations stay applied, and the release that ran before must not
+  start on that store; this release has no command that takes them back or ends the stop while no
+  daemon serves it.
 time: 2026-12-27T05:44:56Z
 custom:
   Issue: INFRA-3570
