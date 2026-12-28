@@ -254,6 +254,11 @@ func (p *podLife) unsettledBreak(s *upgradeStep) string {
 			broke = append(broke, fmt.Sprintf("the daemon's delete of the Sandbox audited at %s", act.At.Format(time.RFC3339Nano)))
 		}
 	}
+	for _, act := range tally.actsOn("pods/eviction", r.pod1.Name, "create") {
+		if act.User == podLifeDaemonUsername && act.Code >= 200 && act.Code < 300 {
+			broke = append(broke, fmt.Sprintf("the daemon's eviction of the pod audited at %s (%d)", act.At.Format(time.RFC3339Nano), act.Code))
+		}
+	}
 	for _, act := range tally.actsOn("pods", r.pod1.Name, "create") {
 		broke = append(broke, fmt.Sprintf("a new pod created by %s, audited at %s", act.User, act.At.Format(time.RFC3339Nano)))
 	}
@@ -282,6 +287,11 @@ func (p *podLife) requireUnsettledHeld(s *upgradeStep, when string) {
 		for _, op := range p.kubeOpsSince(p.unsettled.firstOp) {
 			if op.Action == "suspend" && strings.HasSuffix(op.Path, "/sandboxes/"+r.pod1.Sandbox) && op.At.Before(write) {
 				write = op.At
+			}
+		}
+		for _, act := range p.auditSince(s, p.unsettled.w).actsOn("pods/eviction", r.pod1.Name, "create") {
+			if act.User == podLifeDaemonUsername && act.At.Before(write) {
+				write = act.At
 			}
 		}
 		s.fail("while act %s stood unsettled, by %s, the daemon suspended Sandbox %s or replaced pod %s: %s; the daemon's audited patches of the Sandbox %v; the act records %s%s%s",
