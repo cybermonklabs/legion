@@ -1,0 +1,75 @@
+every Bun test target that installs holds the lock inputs
+test size ratchet: compared 1106 exceptions with change base 1af6d3dfd76297f945c035365a93a8f47e8fd552, and each test's budget with the rule graph at 1af6d3dfd76297f945c035365a93a8f47e8fd552
+test case ratchet: compared 29783 exceptions with change base 1af6d3dfd76297f945c035365a93a8f47e8fd552
+Computing main repo mapping: 
+Loading: 
+Loading: 2 packages loaded
+Analyzing: target //bazel/bun:typescript (2 packages loaded, 0 targets configured)
+Analyzing: target //bazel/bun:typescript (2 packages loaded, 0 targets configured)
+
+Analyzing: target //bazel/bun:typescript (6 packages loaded, 6 targets configured)
+
+Analyzing: target //bazel/bun:typescript (6 packages loaded, 6 targets configured)
+
+bun install v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [17]
+Analyzing: target //bazel/bun:typescript (6 packages loaded, 6 targets configured)
+
+
++ @biomejs/biome@2.5.15
++ @types/bun@1.4.2
++ @types/spdx-expression-parse@3.0.0
++ @typescript/native-preview@7.0.0-dev.20260707.2
++ dependency-cruiser@18.9.0
++ knip@6.49.0
++ markdownlint-cli2@0.24.2
++ markdownlint-cli2-formatter-json@0.0.10
++ mdast-util-from-markdown@2.0.3
++ mdast-util-frontmatter@2.0.1
++ mdast-util-gfm@3.1.0
++ micromark-extension-frontmatter@2.0.0
++ micromark-extension-gfm@3.0.0
++ prosemirror-model@1.25.11
++ spdx-expression-parse@3.0.1
++ spdx-license-list@6.12.0
++ tree-sitter-bash@0.25.1
++ typescript@5.9.3
++ web-tree-sitter@0.25.10
+
+1118 packages installed [27.11s]
+
+Blocked 1 postinstall. Run `bun pm untrusted` for details.
+finalize-cyclic-bins: added node_modules/.bun/markdownlint-cli2-formatter-default@0.0.6+f011948831868284/node_modules/.bin/markdownlint-cli2 -> ../markdownlint-cli2/markdownlint-cli2-bin.mjs
+finalize-cyclic-bins: added node_modules/.bun/update-browserslist-db@1.2.3+d57303656020464d/node_modules/.bin/browserslist -> ../browserslist/cli.js
+finalize-cyclic-bins: added 2 missing cyclic dependency bin link(s)
+Analyzing: target //bazel/bun:typescript (6 packages loaded, 6 targets configured)
+
+INFO: Analyzed target //bazel/bun:typescript (8 packages loaded, 9 targets configured).
+INFO: Found 1 target...
+Target //bazel/bun:typescript up-to-date:
+  /work/.cache/bazel/_bazel_legion/e33e83d6b890e70251bf247e8218cd5e/execroot/_main/bazel-out/k8-fastbuild/bin/bazel/bun/typescript.cjs
+INFO: Elapsed time: 55.676s, Critical Path: 0.55s
+INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.
+INFO: Build completed successfully, 2 total actions
+Computing main repo mapping: 
+Computing main repo mapping: 
+Bun timeout ratchet: compared 239 commands and 1562 registration sources with 1af6d3dfd76297f945c035365a93a8f47e8fd552
+test inventory: bazel/go/go_name_lists.py ended 819 s after it started
+go: downloading github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376
+go: downloading github.com/bazel-contrib/bazel-gazelle/v2 v2.0.0-3.0.20260903201314-ed9d0f2d1594
+go: downloading github.com/bazel-contrib/bazel-gazelle/v2 v2.0.0-3.0.20260903201314-ed9d0f2d1594
+go: downloading github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376
+go: downloading github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376
+the Go test name lists hold every rule of bazel/go/go_name_lists.py
+each of the 1171 tests with a deadline runs under a timeout that holds it; deadline.sh runs 1074 of the 1171
+::error::test size ratchet: //bazel:slow_tests_test: unlisted test budget (medium, moderate, -): set size = "small" and use timeout "short" (60 s maximum). See CONTRIBUTING.md.
+::error::test size ratchet: .bazelrc: CI short timeout rose from 60 to 90
+::error::slow tests: the CI limit of short tests rose from 60 s to 90 s (--test_timeout)
+::error::slow tests: //bazel:slow_tests_test: size rose from small to medium
+::error::slow tests: //bazel:slow_tests_test: timeout rose from short to moderate
+::error::slow tests: bazel/slow-tests.tsv: //bazel:slow_tests_test TestPlantedAddedRow is a row added after the change base; no change may add one (cut the case to 60 s), except a move, whose note reads `moved from <label> <case>` once per removed row
+every test file git tracks is in a Bazel test target (13039 files; 8 excluded with a reason)
+each of the 815 inner tests of wrappers (tag ci-inner) is manual, run by a test that holds it in its data, and sets nothing that test does not
+test inventory: complete
+exit 1

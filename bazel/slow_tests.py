@@ -95,7 +95,7 @@ def go_times(root, log):
             if paused is None:
                 paused = read_paused(log)
             if paused is None:
-                how = "test.log is missing, so it is read as paused: the longest case of its suite"
+                how = MISSING_LOG
                 whole = longest
             elif top in paused:
                 whole = longest
@@ -223,6 +223,7 @@ def judge(dirs, rows, bep=None):
                 continue
             for case, took, how in times:
                 timed += 1
+                unknown += how == MISSING_LOG
                 if took <= LIMIT:
                     if how:
                         print(f"slow tests: {label} {case}: {how} ({took:.1f} s)")
@@ -248,7 +249,8 @@ def judge(dirs, rows, bep=None):
         print(f"slow tests: {len(never)} test(s) never started, so none is judged: {', '.join(never[:10])}")
     print(f"slow tests: timed {timed} cases in {sum(kinds.values())} test.xml of {len(reports)} targets "
           f"(Go {kinds['go']}, Bun {kinds['bun']}; not timed: Bazel's own {kinds['bazel']}, other runners' {kinds['other']}); "
-          f"{over} over {LIMIT} s, {len(refused)} refused, {len(unreadable)} unreadable")
+          f"{over} over {LIMIT} s, {len(refused)} refused, {len(unreadable)} unreadable, "
+          f"{unknown} unknown (a parallel test whose suite took over {LIMIT} s and whose test.log is missing)")
     return 1 if refused else 2 if unreadable else 0
 
 

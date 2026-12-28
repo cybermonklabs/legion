@@ -1,0 +1,160 @@
+test inventory: captured both rule graphs in 65 s
+::group::Test inventory on the candidate tree using the base checker, exit 0, elapsed 161 s
+[base checker] every Bun test target that installs holds the lock inputs
+[base checker] test size ratchet: compared 1106 exceptions with change base 4686e1c44c8c68d9314473424f1e8ee6d5a4ab75, and each test's budget with the rule graph at 4686e1c44c8c68d9314473424f1e8ee6d5a4ab75
+[base checker] test case ratchet: compared 29783 exceptions with change base 4686e1c44c8c68d9314473424f1e8ee6d5a4ab75
+[base checker] Computing main repo mapping: 
+[base checker] Loading: 
+[base checker] Loading: 2 packages loaded
+[base checker] Analyzing: target //bazel/bun:typescript (2 packages loaded, 0 targets configured)
+[base checker] Analyzing: target //bazel/bun:typescript (2 packages loaded, 0 targets configured)
+[base checker] 
+[base checker] bun install v1.4.4 (38afee6c8)
+[base checker] Resolving dependencies
+[base checker] Resolved, downloaded and extracted [17]
+[base checker] Analyzing: target //bazel/bun:typescript (6 packages loaded, 6 targets configured)
+[base checker] 
+[base checker] 
+[base checker] + @biomejs/biome@2.5.15
+[base checker] + @types/bun@1.4.2
+[base checker] + @types/spdx-expression-parse@3.0.0
+[base checker] + @typescript/native-preview@7.0.0-dev.20260707.2
+[base checker] + dependency-cruiser@18.9.0
+[base checker] + knip@6.49.0
+[base checker] + markdownlint-cli2@0.24.2
+[base checker] + markdownlint-cli2-formatter-json@0.0.10
+[base checker] + mdast-util-from-markdown@2.0.3
+[base checker] + mdast-util-frontmatter@2.0.1
+[base checker] + mdast-util-gfm@3.1.0
+[base checker] + micromark-extension-frontmatter@2.0.0
+[base checker] + micromark-extension-gfm@3.0.0
+[base checker] + prosemirror-model@1.25.11
+[base checker] + spdx-expression-parse@3.0.1
+[base checker] + spdx-license-list@6.12.0
+[base checker] + tree-sitter-bash@0.25.1
+[base checker] + typescript@5.9.3
+[base checker] + web-tree-sitter@0.25.10
+[base checker] 
+[base checker] 1118 packages installed [6.20s]
+[base checker] 
+[base checker] Blocked 1 postinstall. Run `bun pm untrusted` for details.
+[base checker] finalize-cyclic-bins: added 0 missing cyclic dependency bin link(s)
+[base checker] Analyzing: target //bazel/bun:typescript (6 packages loaded, 6 targets configured)
+[base checker] 
+[base checker] INFO: Analyzed target //bazel/bun:typescript (8 packages loaded, 9 targets configured).
+[base checker] INFO: Found 1 target...
+[base checker] Target //bazel/bun:typescript up-to-date:
+[base checker]   /work/.cache/bazel/_bazel_legion/238985fd5f74d3efc059e48c6cdcd4af/execroot/_main/bazel-out/k8-fastbuild/bin/bazel/bun/typescript.cjs
+[base checker] INFO: Elapsed time: 13.934s, Critical Path: 0.18s
+[base checker] INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.
+[base checker] INFO: Build completed successfully, 2 total actions
+[base checker] Computing main repo mapping: 
+[base checker] Computing main repo mapping: 
+[base checker] Bun timeout ratchet: compared 239 commands and 1562 registration sources with 4686e1c44c8c68d9314473424f1e8ee6d5a4ab75
+[base checker] test inventory: bazel/go/go_name_lists.py ended 147 s after it started
+[base checker] go: downloading github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376
+[base checker] go: downloading github.com/bazel-contrib/bazel-gazelle/v2 v2.0.0-3.0.20260903201314-ed9d0f2d1594
+[base checker] go: downloading github.com/bazel-contrib/bazel-gazelle/v2 v2.0.0-3.0.20260903201314-ed9d0f2d1594
+[base checker] go: downloading github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376
+[base checker] go: downloading github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376
+[base checker] the Go test name lists hold every rule of bazel/go/go_name_lists.py
+[base checker] each of the 1171 tests with a deadline runs under a timeout that holds it; deadline.sh runs 1074 of the 1171
+[base checker] every test file git tracks is in a Bazel test target (13039 files; 8 excluded with a reason)
+[base checker] each of the 815 inner tests of wrappers (tag ci-inner) is manual, run by a test that holds it in its data, and sets nothing that test does not
+[base checker] test inventory: complete
+::endgroup::
+::group::Test inventory on the comparison tree using the base checker, exit 0, elapsed 161 s
+[base checker] every Bun test target that installs holds the lock inputs
+[base checker] test size ratchet: compared 1106 exceptions with change base 4686e1c44c8c68d9314473424f1e8ee6d5a4ab75, and each test's budget with the rule graph at 4686e1c44c8c68d9314473424f1e8ee6d5a4ab75
+[base checker] test case ratchet: no cap inputs changed from 4686e1c44c8c68d9314473424f1e8ee6d5a4ab75
+[base checker] Bun timeout ratchet: no launch inputs or registration sources changed from 4686e1c44c8c68d9314473424f1e8ee6d5a4ab75
+[base checker] test inventory: bazel/go/go_name_lists.py ended 147 s after it started
+[base checker] go: downloading github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376
+[base checker] go: downloading github.com/bazel-contrib/bazel-gazelle/v2 v2.0.0-3.0.20260903201314-ed9d0f2d1594
+[base checker] go: downloading github.com/bazel-contrib/bazel-gazelle/v2 v2.0.0-3.0.20260903201314-ed9d0f2d1594
+[base checker] go: downloading github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376
+[base checker] go: downloading github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376
+[base checker] the Go test name lists hold every rule of bazel/go/go_name_lists.py
+[base checker] each of the 1171 tests with a deadline runs under a timeout that holds it; deadline.sh runs 1074 of the 1171
+[base checker] every test file git tracks is in a Bazel test target (13038 files; 8 excluded with a reason)
+[base checker] each of the 815 inner tests of wrappers (tag ci-inner) is manual, run by a test that holds it in its data, and sets nothing that test does not
+[base checker] test inventory: complete
+::endgroup::
+::group::Test inventory on the candidate tree, exit 0, elapsed 212 s
+every Bun test target that installs holds the lock inputs
+test size ratchet: compared 1106 exceptions with change base 4686e1c44c8c68d9314473424f1e8ee6d5a4ab75, and each test's budget with the rule graph at 4686e1c44c8c68d9314473424f1e8ee6d5a4ab75
+test case ratchet: compared 29783 exceptions with change base 4686e1c44c8c68d9314473424f1e8ee6d5a4ab75
+Starting local Bazel server (8.9.0) and connecting to it...
+Computing main repo mapping: 
+Computing main repo mapping: 
+Computing main repo mapping: 
+Computing main repo mapping: 
+Computing main repo mapping: 
+Computing main repo mapping: 
+Computing main repo mapping: 
+Computing main repo mapping: 
+Computing main repo mapping: 
+Loading: 
+Loading: 2 packages loaded
+Analyzing: target //bazel/bun:typescript (3 packages loaded, 0 targets configured)
+Analyzing: target //bazel/bun:typescript (3 packages loaded, 0 targets configured)
+
+Analyzing: target //bazel/bun:typescript (7 packages loaded, 6 targets configured)
+
+bun install v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [17]
+Analyzing: target //bazel/bun:typescript (7 packages loaded, 6 targets configured)
+
+
++ @biomejs/biome@2.5.15
++ @types/bun@1.4.2
++ @types/spdx-expression-parse@3.0.0
++ @typescript/native-preview@7.0.0-dev.20260707.2
++ dependency-cruiser@18.9.0
++ knip@6.49.0
++ markdownlint-cli2@0.24.2
++ markdownlint-cli2-formatter-json@0.0.10
++ mdast-util-from-markdown@2.0.3
++ mdast-util-frontmatter@2.0.1
++ mdast-util-gfm@3.1.0
++ micromark-extension-frontmatter@2.0.0
++ micromark-extension-gfm@3.0.0
++ prosemirror-model@1.25.11
++ spdx-expression-parse@3.0.1
++ spdx-license-list@6.12.0
++ tree-sitter-bash@0.25.1
++ typescript@5.9.3
++ web-tree-sitter@0.25.10
+
+1118 packages installed [6.24s]
+
+Blocked 1 postinstall. Run `bun pm untrusted` for details.
+finalize-cyclic-bins: added 0 missing cyclic dependency bin link(s)
+Analyzing: target //bazel/bun:typescript (7 packages loaded, 6 targets configured)
+
+INFO: Analyzed target //bazel/bun:typescript (9 packages loaded, 9 targets configured).
+INFO: Found 1 target...
+Target //bazel/bun:typescript up-to-date:
+  /work/.cache/bazel/_bazel_legion/cdc9b1dad1bd2c263912bae5027a2b05/execroot/_main/bazel-out/k8-fastbuild/bin/bazel/bun/typescript.cjs
+INFO: Elapsed time: 26.047s, Critical Path: 0.26s
+INFO: 2 processes: 1 internal, 1 processwrapper-sandbox.
+INFO: Build completed successfully, 2 total actions
+Computing main repo mapping: 
+Computing main repo mapping: 
+Bun timeout ratchet: compared 239 commands and 1562 registration sources with 4686e1c44c8c68d9314473424f1e8ee6d5a4ab75
+slow tests: the change base has no bazel/slow-tests.tsv; this change brings it, so its rows are its seed
+test inventory: bazel/go/go_name_lists.py ended 197 s after it started
+go: downloading github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376
+go: downloading github.com/bazel-contrib/bazel-gazelle/v2 v2.0.0-3.0.20260903201314-ed9d0f2d1594
+go: downloading github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376
+go: downloading github.com/bazel-contrib/bazel-gazelle/v2 v2.0.0-3.0.20260903201314-ed9d0f2d1594
+go: downloading github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376
+the Go test name lists hold every rule of bazel/go/go_name_lists.py
+each of the 1171 tests with a deadline runs under a timeout that holds it; deadline.sh runs 1074 of the 1171
+every test file git tracks is in a Bazel test target (13039 files; 8 excluded with a reason)
+each of the 815 inner tests of wrappers (tag ci-inner) is manual, run by a test that holds it in its data, and sets nothing that test does not
+test inventory: complete
+::endgroup::
+test inventory: elapsed 646 s with both checkers
+exit 0

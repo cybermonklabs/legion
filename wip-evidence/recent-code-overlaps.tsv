@@ -1,0 +1,29 @@
+number	updatedAt	head	title	sessions(id|title)
+10343	2026-12-28T06:46:56Z	INFRA-7385/testhooks-leaf	feat(envoy): the leaf packages' test hooks build only under testhooks, and only the tests 	01a2351e-dc93-70a3-8474-5e7e95feb7ea|Legion architect · INFRA-7385;01a235bf-6c8c-7187-9b0a-a36fa4811d2d|Legion implementer · INFRA-7385;01a23a03-05ca-7376-8e94-b08eb0f32d4a|Legion tester · INFRA-7385;01a23bce-9148-7748-924e-83e8a97a6cbc|Legion reviewer · INFRA-7385;01a24657-20e2-720b-995c-ff2051ac6d87|Legion merger · INFRA-7385
+10685	2026-12-28T03:50:46Z	INFRA-7385/testhooks-fourth	refactor(dispatch): move every api test hook under the testhooks tag and refuse test setti	01a2351e-dc93-70a3-8474-5e7e95feb7ea|Legion architect · INFRA-7385;01a235bf-6c8c-7187-9b0a-a36fa4811d2d|Legion implementer · INFRA-7385;01a23a03-05ca-7376-8e94-b08eb0f32d4a|Legion tester · INFRA-7385;01a23bce-9148-7748-924e-83e8a97a6cbc|Legion reviewer · INFRA-7385
+11966	2026-12-28T02:57:38Z	dispatch-engines-delete	feat(envoy): Dispatch's own engines for the flow numbers go, and the Legion intake writes 	01a29b48-397f-7252-b450-47a69b194ece|📡 TELEM: agent telemetry
+11969	2026-12-28T02:57:48Z	dispatch-engines-drop	feat(envoy): drop the tables of Dispatch's deleted Legion facts engine	
+12203	2026-12-28T07:25:08Z	legion/INFRA-7363	feat(dispatch): store each older document version as a delta and repack the stored version	01a23794-0878-7454-aa97-dcb10ed951ca|Legion architect · INFRA-7363;01a2726f-550a-7ee9-800f-089fc27ed0c3|Legion merger · INFRA-7368;01a29e19-9b39-7e2f-8283-d317ca7eb814|Legion implementer · INFRA-7363;01a2a026-2096-78e1-9ad1-68a34f18eada|Legion tester · INFRA-7363
+12222	2026-12-25T23:06:14Z	INFRA-9156-harness-compaction	Slice D of the Legion agent harness (INFRA-9156)	
+12279	2026-12-25T23:06:15Z	INFRA-9156-harness-fork	feat(harness): fork and rewind sessions (INFRA-9156)	
+12404	2026-12-28T02:59:44Z	INFRA-9156-harness-extensions	feat(harness): run bundles, hooks and MCP tools (INFRA-9156 Slice F)	
+12451	2026-12-28T03:00:16Z	infra-7809/openapi-build-output	build(contracts): generate Dispatch's OpenAPI documents instead of committing them	
+13106	2026-12-28T03:02:22Z	infra-6469/infra-8447-r1467-heldhs	test(envoy): make held-handshake rows wait for their answers and delete four brittle tests	
+13286	2026-12-27T06:08:52Z	INFRA-9347/native-last	test: type-check the last TypeScript targets with the native checker (INFRA-9347)	
+13305	2026-12-28T03:03:58Z	legion/INFRA-9512	feat(envoy): fan-out keeps a suspended agent's session marked until it wakes (INFRA-9512)	01a29e96-40a7-72d5-a68b-e66af0092499|Legion architect · INFRA-9512;01a2a6e7-47b0-78ae-828a-ed0b6a4b7939|Legion implementer · INFRA-9512
+13355	2026-12-28T07:23:10Z	infra-6469/comments2-residual-released	chore(residual): delete hand-written comments (INFRA-6469)	
+13367	2026-12-28T00:09:58Z	fix/bun-timeout-helper-ratchet	fix(test): the Bun timeout ratchet reads timeouts passed through a helper (INFRA-9347)	01a29252-238b-7351-8aba-dfa861b7b783|🔪 CULLLG: Legion tests
+13472	2026-12-28T07:27:45Z	INFRA-9347/audit-13003-onto-main	test(libraries): remove redundant tests and build checks (INFRA-6469) (supersedes #13003)	01a29252-238b-7351-8aba-dfa861b7b783|🔪 CULLLG: Legion tests
+13620	2026-12-27T13:47:02Z	feat/infra-9221-issue-threads	feat(dispatch): open Threads on the default issue page (INFRA-9221)	01a280fc-a1a4-733f-b0ea-4c6dc87b626d|📨 DISP: dispatch ux
+13676	2026-12-28T03:08:05Z	infra-8088/action-deadline-stamp	fix(test): a Go test's alarm counts from the start of the action Bazel times, so its dump 	01a24f62-d082-7e6d-9348-1c18a12e7f50|Legion architect · INFRA-8088;01a24fca-beba-726a-b047-8d7eceb1533f|Legion implementer · INFRA-8088;01a24fe3-4d2f-736c-be39-8ae84e315e49|Legion architect · INFRA-8440
+13703	2026-12-28T07:05:35Z	infra-3570/task-snapshot-people	feat(dispatch): Include waits and owed notices in workflow snapshots	01a270ae-8fe8-73d1-a771-dad0089bf51e|😈 LEGION: legion daemon
+13801	2026-12-27T21:21:25Z	infra-3570/tasks-not-steps	feat: move Legion scheduling to Dispatch tasks (INFRA-3570)	01a270ae-8fe8-73d1-a771-dad0089bf51e|😈 LEGION: legion daemon
+13808	2026-12-28T04:18:59Z	INFRA-9958/dispatch-cli	feat(pi-dispatch): ship the dispatch command and the Dispatch skills from @sjawhar/pi-disp	01a29665-148d-75c6-b92d-908e51383ff7|🗣️ CMPLNT: Trace agent complaints to skills and prompts
+13827	2026-12-27T21:37:43Z	fix/infra-9347-outside-case-cap	fix(test): cap time spent outside test cases (INFRA-9347)	
+13844	2026-12-27T13:45:56Z	infra-3570/v2-plugin-turn-end	fix(legion): prompt once when a worker ends a turn without reporting	
+14002	2026-12-27T13:45:35Z	feat/tool-background	fix(legion): let Oh My Pi background worker tools	
+14079	2026-12-26T11:48:53Z	fix/bun-preload-timeout-inheritance	fix(ci): preserve existing Bun preload timeout defaults	
+14115	2026-12-25T21:40:47Z	fix/ci-legacy-inventory	fix(ci): let older pull requests reach Bazel (INFRA-3570)	
+14284	2026-12-28T02:30:52Z	legion/INFRA-9932.t-d9754-integration	fix(envoy): report copied buckets deleted within a health tick (INFRA-9932 t-d9754-integra	01a2a8dc-4122-7645-adbe-c1c094d38da6|Legion architect · INFRA-9932
+14532	2026-12-28T06:58:45Z	infra-9656-inventory-unlisted	fix(daemon,envoy): four more targets report the Go tests they run (INFRA-9656)	
+14678	2026-12-27T20:12:01Z	infra-8091/bun-supplied-tmpdir	test(bun): honor supplied TMPDIR in runner and keep Unix sockets within 107 bytes	01a25347-ef25-7e35-bed8-5465e9be4be4|Legion tester · INFRA-8091

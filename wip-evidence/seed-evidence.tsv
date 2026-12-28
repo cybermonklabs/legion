@@ -1,0 +1,94 @@
+label	case	note	largest_reading_s	observations	commits	shard_labels	longest_case_over_60
+//packages/daemon/internal/launcher:launcher_test	TestAProgramCopiedIntoARolesConfigHomeWhileTheProcessForksRuns	no repair named yet	67.6	2	1d000afd,aae1d3dd	1	True
+//packages/daemon/internal/launcher:launcher_test	TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns	no repair named yet	74.1	2	6ba362aa,f2f46cca	1	True
+//packages/daemon/internal/launcher:launcher_test	TestControllerDrainRunningHeldPIDOneHelper	no repair named yet	216.0	2	1d000afd,6ba362aa	1	True
+//packages/daemon/internal/launcher:launcher_test	TestPGDiskACheckAfterAResetCutAtItsRenameDeletesTheOldClusterAndServesAnEmptyOne	no repair named yet	67.3	2	aae1d3dd,f2f46cca	2	True
+//packages/daemon/internal/launcher:launcher_test	TestPGDiskAResetCutDuringItsInitdbLeavesNoClusterAndTheNextCheckServesAnEmptyOne	no repair named yet	64.7	2	6ba362aa,f2f46cca	1	True
+//packages/daemon/internal/launcher:launcher_test	TestPGDiskTheResetLineLeavesOutNoDatabaseLargerThanOneItNames	no repair named yet	87.3	3	77b22fd1,aae1d3dd,f2f46cca	2	True
+//packages/daemon/internal/launcher:launcher_test	TestPGDiskTheResetLineNamesTheTwentyLargestDatabasesAndCountsTheRest	no repair named yet	74.0	3	1d000afd,6ba362aa,f2f46cca	2	True
+//packages/daemon/internal/launcher:launcher_test	TestPGDiskUnderTheFloorResetsAServerThatAnswersAndNamesWhatItHeld	no repair named yet	63.0	1	f2f46cca	1	True
+//packages/daemon/internal/launcher:launcher_test	TestPGDiskUnixSocketIgnoresCompetingLoopbackServer	INFRA-7852 found-rows-2:590	81.1	4	1d000afd,77b22fd1,aae1d3dd,f2f46cca	2	True
+//packages/daemon/internal/launcher:launcher_test	TestTheControllerPodsDrainLeavesARunningHeldChildToFinish	no repair named yet	218.0	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	1	True
+//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test	TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound	no repair named yet	83.4	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	1	True
+//packages/envoy/cmd/dispatch:dispatch_memory_test	TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound	no repair named yet	107.5	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	1	False
+//packages/envoy/cmd/dispatch:dispatch_memory_write_limits_test	TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold	INFRA-7852 found-rows-2:416	67.0	1	77b22fd1	1	True
+//packages/envoy/cmd/listener:listener_serverchange_test	TestServerChange	no repair named yet	81.0	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	1	True
+//packages/envoy/infra/eventstore:eventstore_clickhouselive_test	TestABackupRestoresIntoANewStoreOfTwoReplicas	no repair named yet	72.9	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	1	True
+//packages/envoy/internal/dispatch/api:api_no_database_test	TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord	no repair named yet	61.2	1	77b22fd1	1	True
+//packages/envoy/internal/dispatch/api:api_no_database_test	TestTheEarlyStopPrintsWhatWholeTextJudgingPrints	no repair named yet	61.4	2	77b22fd1,f2f46cca	1	True
+//packages/envoy/internal/dispatch/api:api_norace_test	TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson0	#14945 (INFRA-7548) cut it	80.9	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	1	True
+//packages/envoy/internal/dispatch/api:api_norace_test	TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson1	#14945 (INFRA-7548) cut it	81.9	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	1	True
+//packages/envoy/internal/dispatch/api:api_norace_test	TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson2	#14945 (INFRA-7548) cut it	82.4	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	1	True
+//packages/envoy/internal/dispatch/api:api_norace_test	TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue	#14945 (INFRA-7548) cut it	77.4	4	1d000afd,6ba362aa,77b22fd1,aae1d3dd	1	True
+//packages/envoy/internal/dispatch/api:api_norace_test	TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionAcrossProjects	#14945 (INFRA-7548) cut it	80.7	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends	no repair named yet	60.1	1	6ba362aa	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce	no repair named yet	116.7	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	5	True
+//packages/envoy/internal/dispatch/api:api_test	TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent	no repair named yet	95.5	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	5	True
+//packages/envoy/internal/dispatch/api:api_test	TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns	no repair named yet	75.9	1	f2f46cca	1	False
+//packages/envoy/internal/dispatch/api:api_test	TestAPriorityListAnswersAsTheMergeBaseAnswers	no repair named yet	79.3	2	6ba362aa,f2f46cca	2	True
+//packages/envoy/internal/dispatch/api:api_test	TestAPriorityPageAnswersAsTheGeneralListing	no repair named yet	93.5	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	5	True
+//packages/envoy/internal/dispatch/api:api_test	TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex	no repair named yet	73.5	4	6ba362aa,77b22fd1,aae1d3dd,f2f46cca	4	True
+//packages/envoy/internal/dispatch/api:api_test	TestAProjectionRowCommitsOnlyWithItsNode	no repair named yet	67.6	1	1d000afd	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestARestrictedMemberNamesOnlyPeopleItSees	INFRA-7852 found-rows-2:288	92.4	3	1d000afd,77b22fd1,f2f46cca	3	True
+//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable	no repair named yet	199.8	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	5	True
+//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges	INFRA-7852 found-rows-2:481	90.2	3	6ba362aa,77b22fd1,f2f46cca	3	True
+//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChanges	no repair named yet	88.8	3	6ba362aa,77b22fd1,f2f46cca	3	True
+//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap	INFRA-7852 found-rows-2:314	85.8	3	6ba362aa,77b22fd1,f2f46cca	3	True
+//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges	no repair named yet	76.1	3	6ba362aa,77b22fd1,f2f46cca	3	True
+//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChanges	INFRA-7852 found-rows-2:314	84.6	3	6ba362aa,77b22fd1,f2f46cca	3	True
+//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges	no repair named yet	164.3	3	6ba362aa,77b22fd1,f2f46cca	3	True
+//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows	no repair named yet	60.9	1	6ba362aa	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail	no repair named yet	147.5	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	5	True
+//packages/envoy/internal/dispatch/api:api_test	TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne	no repair named yet	61.7	1	f2f46cca	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestAnAgentsReopenOfAClosedChildIsRefused	no repair named yet	67.1	1	f2f46cca	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead	#14945 (INFRA-7548) cut it	81.2	4	1d000afd,6ba362aa,77b22fd1,f2f46cca	4	True
+//packages/envoy/internal/dispatch/api:api_test	TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen	no repair named yet	77.5	3	1d000afd,6ba362aa,aae1d3dd	2	True
+//packages/envoy/internal/dispatch/api:api_test	TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne	no repair named yet	60.0	1	f2f46cca	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter	no repair named yet	80.2	3	1d000afd,77b22fd1,f2f46cca	3	True
+//packages/envoy/internal/dispatch/api:api_test	TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader	no repair named yet	111.6	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	3	True
+//packages/envoy/internal/dispatch/api:api_test	TestEverySearchStatementReadsEachGrowingTableThroughAnIndex	no repair named yet	135.9	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	5	True
+//packages/envoy/internal/dispatch/api:api_test	TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead	#14945 (INFRA-7548) cut it	88.7	2	1d000afd,aae1d3dd	2	True
+//packages/envoy/internal/dispatch/api:api_test	TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart2	#14945 (INFRA-7548) cut it	66.5	1	f2f46cca	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart3	#14945 (INFRA-7548) cut it	112.5	2	6ba362aa,f2f46cca	2	True
+//packages/envoy/internal/dispatch/api:api_test	TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart5	#14945 (INFRA-7548) cut it	68.7	1	f2f46cca	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart6	#14945 (INFRA-7548) cut it	92.6	4	1d000afd,6ba362aa,aae1d3dd,f2f46cca	4	True
+//packages/envoy/internal/dispatch/api:api_test	TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText	no repair named yet	62.3	1	77b22fd1	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestNoListingRequestReadsMoreOnTheGenericPlan	no repair named yet	108.4	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	5	True
+//packages/envoy/internal/dispatch/api:api_test	TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner	no repair named yet	136.2	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	5	True
+//packages/envoy/internal/dispatch/api:api_test	TestPerKindMeaningWalksKeepExactSortReach	no repair named yet	72.4	4	1d000afd,77b22fd1,aae1d3dd,f2f46cca	4	True
+//packages/envoy/internal/dispatch/api:api_test	TestSearchAnswersMainsRowsOrderTotalAndReachable	no repair named yet	111.1	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	5	True
+//packages/envoy/internal/dispatch/api:api_test	TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead	INFRA-7852 found-rows-2:479	107.4	2	6ba362aa,f2f46cca	2	True
+//packages/envoy/internal/dispatch/api:api_test	TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayReadFilled	no repair named yet	81.0	1	f2f46cca	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates	no repair named yet	135.0	3	6ba362aa,77b22fd1,f2f46cca	3	True
+//packages/envoy/internal/dispatch/api:api_test	TestTheListingAtACutReadsBlocksInProportionToItsPage	no repair named yet	69.7	2	77b22fd1,f2f46cca	2	True
+//packages/envoy/internal/dispatch/api:api_test	TestTheMountedServerAnswersEachReadOnlyTokenByItsClass	no repair named yet	82.0	2	1d000afd,77b22fd1	2	True
+//packages/envoy/internal/dispatch/api:api_test	TestTheMountedServerHoldsAHiddenViewerOnEveryRow	no repair named yet	97.8	1	6ba362aa	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads6	#15038 (INFRA-9347) cuts it	60.9	1	1d000afd	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites7	#15038 (INFRA-9347) cuts it	67.8	1	6ba362aa	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads3	#15038 (INFRA-9347) cuts it	63.8	2	1d000afd,6ba362aa	2	True
+//packages/envoy/internal/dispatch/api:api_test	TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites9	#15038 (INFRA-9347) cuts it	74.9	1	1d000afd	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite	no repair named yet	65.6	1	1d000afd	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestV2RouteTour	no repair named yet	77.7	1	77b22fd1	1	True
+//packages/envoy/internal/dispatch/api:api_test	TestV2RouteTourRefusalsAreListedOnTheirOperations	no repair named yet	96.1	2	1d000afd,6ba362aa	2	True
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments	no repair named yet	77.8	1	6ba362aa	1	False
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter	no repair named yet	91.3	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	1	False
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength	no repair named yet	63.1	3	1d000afd,77b22fd1,aae1d3dd	1	False
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength	no repair named yet	75.0	3	1d000afd,77b22fd1,aae1d3dd	1	False
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText	no repair named yet	69.1	1	f2f46cca	1	False
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly	no repair named yet	91.9	2	6ba362aa,f2f46cca	1	False
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestParseIsLinearInATableOfEscapedPipes	no repair named yet	82.2	1	6ba362aa	1	False
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestParseIsLinearInFootnoteReferences	no repair named yet	91.5	1	6ba362aa	1	False
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds	no repair named yet	91.5	1	6ba362aa	1	False
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestSearchSnippetIsLinearInItsSource	no repair named yet	77.2	2	6ba362aa,f2f46cca	1	False
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestUnclosedRawHTMLShapesParseAndRenderLinearly	no repair named yet	92.2	2	6ba362aa,f2f46cca	1	False
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestUpdateIsLinearInTheBlockCount	no repair named yet	74.7	1	6ba362aa	1	False
+//packages/envoy/internal/dispatch/refs:refs_test	TestEveryNodeKindAnswersAVisibilityPredicate	no repair named yet	99.4	3	1d000afd,77b22fd1,f2f46cca	1	True
+//packages/envoy/internal/dispatch/refs:refs_test	TestTheReferencesReadAnswersMainsDepthOneMembers	no repair named yet	103.6	4	1d000afd,6ba362aa,77b22fd1,aae1d3dd	1	True
+//packages/envoy/internal/dispatch/store:store_test	TestAFinishedFillTakesNoLockOnIssueSessions	no repair named yet	62.1	1	f2f46cca	1	False
+//packages/envoy/internal/dispatch/store:store_test	TestTheApplyOrderTestAgreesOnARealPairOfTheSet	no repair named yet	65.5	4	1d000afd,6ba362aa,77b22fd1,aae1d3dd	1	True
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_controls_test	TestNoLossControls	INFRA-7852 found-rows-2:414	256.5	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	1	True
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_test	TestNoLoss	INFRA-7852 found-rows-2:414	479.5	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	1	True
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_refresh_test	TestTheStoredTimelineFollowsEachChange	INFRA-7852 found-rows-2:414	106.1	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	1	True
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_volume_test	TestTheTimelineReadsOneIssueInUnderASecond	INFRA-7852 found-rows-2:414	106.3	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	1	True
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_two_replicas_test	TestTwoReplicaRig	INFRA-7852 found-rows-2:414	111.9	5	1d000afd,6ba362aa,77b22fd1,aae1d3dd,f2f46cca	1	True
+//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise	TestEachOutcomeTraceDecodes	no repair named yet	104.5	1	1d000afd	1	True
