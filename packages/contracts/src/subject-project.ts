@@ -26,7 +26,9 @@ import { DISPATCH_KEY_PATTERN } from "./legion-roles";
 import {
   AGENT_TOPIC_PREFIX,
   DISPATCH_ISSUE_TOPIC_PREFIX,
+  DISPATCH_RECORD_TOPIC_PREFIX,
   NO_PROJECT,
+  PRIVATE_PREFIX,
   ROLE_TOPIC_PREFIX,
   SUBJECT_MAX_BYTES,
 } from "./subject";
@@ -183,7 +185,62 @@ function familyRest(family: string, subject: string): string | undefined {
     : undefined;
 }
 
+export function splitPrivate(name: string): { project: string; subject: string } | undefined {
+  if (!name.startsWith(PRIVATE_PREFIX)) return undefined;
+  const rest = name.slice(PRIVATE_PREFIX.length);
+  const dot = rest.indexOf(".");
+  if (dot < 0) return undefined;
+  const project = rest.slice(0, dot);
+  const subject = rest.slice(dot + 1);
+  return PROJECT_KEY_PATTERN.test(project) &&
+    subject.startsWith(NOTIFICATIONS) &&
+    subject.length > NOTIFICATIONS.length
+    ? { project, subject }
+    : undefined;
+}
+
+export function publicForm(name: string): string {
+  return splitPrivate(name)?.subject ?? name;
+}
+
+export function dispatchRecordSubjectParts(subject: string):
+  | {
+      project: string;
+      issueKey: string;
+      eventType: string;
+    }
+  | undefined {
+  const wrapped = splitPrivate(subject);
+  if (subject.startsWith(PRIVATE_PREFIX) && wrapped === undefined) return undefined;
+  const canonical = wrapped?.subject ?? subject;
+  if (!canonical.startsWith(DISPATCH_RECORD_TOPIC_PREFIX)) return undefined;
+  const [project = "", issueKey = "", kind, verb, ...extra] = canonical
+    .slice(DISPATCH_RECORD_TOPIC_PREFIX.length)
+    .split(".");
+  if (
+    !PROJECT_KEY_PATTERN.test(project) ||
+    !ISSUE_EVENT_KEY.test(issueKey) ||
+    (wrapped !== undefined && wrapped.project !== project) ||
+    (kind !== "plan" && kind !== "step") ||
+    verb !== "recorded" ||
+    extra.length !== 0
+  ) {
+    return undefined;
+  }
+  return { project, issueKey, eventType: `${kind}.${verb}` };
+}
+
 export function subjectProject(subject: string): SubjectProject {
+  const wrapped = splitPrivate(subject);
+  if (wrapped !== undefined) {
+    if (
+      wrapped.subject.startsWith(DISPATCH_RECORD_TOPIC_PREFIX) &&
+      dispatchRecordSubjectParts(subject) === undefined
+    ) {
+      return { project: "", repo: "", ok: false };
+    }
+    return { ...subjectProject(wrapped.subject), project: wrapped.project };
+  }
   for (const row of SUBJECT_PROJECT_ROWS) {
     const rest = familyRest(row.family, subject);
     if (rest !== undefined) {

@@ -170,6 +170,44 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
+- The outbox sends a lane's consecutive publishes to its owner's topic family as one JetStream fast batch with gaps refused, up to `DISPATCH_OUTBOX_LANE_WINDOW` sends (200 by default), so a commit of many events costs a few round trips, not one per event.
+  The stream stores a batch in its order and never past a missing or refused message, and a lane has one batch in flight: the rest of a stopped batch goes again one at a time in the same pass, before the lane's next batch, so a failed send keeps the owner's order.
+  A run of fewer than three sends goes one at a time, since a batch costs two round trips.
+  The outbox sends a batch only to nats-server 2.14 or later on a stream that allows fast batches, and one send at a time otherwise.
+  An event that may have been sent before goes by a single publish, never in a batch: on a stream with more than one copy a fast batch counts as stored a message whose earlier copy the stream has not committed yet, and if that copy is then lost the event is lost unseen.
+  Such an event is each one whose id is no higher than the highest there is once this process has taken the publisher hold, and each one it has handed to NATS since and not yet recorded as published, which it keeps in memory (`internal/dispatch/outbox/prior_sends.go`).
+  That highest id is read in a statement of its own once the take has committed, since the take can wait on the hold's row under a snapshot older than the last events its holder sent; a failed read ends the turn with nothing sent.
+  The read of a batch's events and the record of what the batch came to compare the take beside the process: each take writes an id of its own to the hold's row (`duty.Hold.TakeID`), so a statement that the database runs late, after the same process has taken the hold again, finds another take.
+  A batch's events are read only while the row records the turn's take and is live, so a process that was paused and wakes on a stopped clock reads no new event beside its successor; a read that finds another take ends the turn as a lost hold.
+  Events it had read before the pause can still go out, which is why the record compares the take too.
+  An event of which a fast batch's answer covered any subject is marked published, and that subject recorded as reached, only while the row still records the turn's take, since a later take may have sent the event again meanwhile; a single publish's answer is recorded whoever holds the hold.
+  Every topic send takes its message id from the bus (`bus.StoredMsgID`), and a fast batch takes envelopes alone, so no caller names an id: a resend is a repeat while the stream's 72-hour duplicate window (`contracts.DeliveryDuplicateWindow`) holds that id.
+
+- The outbox sends on a NATS connection of its own.
+  Only a process that runs the `worker` role opens it, so an inbox that the server refuses holds back no `api` or `rooms` process.
+  With `ENVOY_MACHINE_ID` set, its replies come under `natsgrant.DispatchOutboxInbox`, outside `_INBOX.`, which only Dispatch's grant names: a fast batch takes any message on its inbox as the stream's answer, so no session may publish there.
+  With the setting unset, its replies come under `_INBOX.`, where sessions publish, so it sends one publish at a time, and the bus refuses every batch of a reply path there; `outboxReplies` in `cmd/dispatch` decides the inbox and the window together.
+  One type of `internal/bus`, `ReplyPath`, owns that connection, its inbox and the subscription that hears the stream's answers, and gives Dispatch named operations alone, never the connection or a subscription, so the outbox's sends and Dispatch's probes read one record of whether the server takes the inbox.
+  The kept-lane, cursor, stream identity, role claim and holder reads that decide the outbox's sends use that connection too, so its loss or silence decides the publisher hold without depending on another connection.
+  The controller-claims bucket watch only wakes the outbox and stays on the shared client, as do the API's role reads and the server's other work.
+  In each life of the connection, from a connect to the next disconnect, the subscription is `ReplyNotSubscribed` (no life, or a subscription not yet sent), `ReplyPending` (sent and not yet confirmed), `ReplyConfirmed` or `ReplyRefused`.
+  Across lives and connections the type keeps the last settled outcome, `ConfirmedOutcome` or `RefusedOutcome`, and none before the first settles, and whether any life was ever confirmed.
+  The latest event decides, under the type's lock: a confirmation counts only for the send it answers and only while no refusal, resend or new life has come after that send, and an event of an earlier life or of a replaced connection changes nothing.
+  nats.go reports a refusal with no subscription id, on one callback queue for each connection, so the type counts a refusal in the life whose callbacks it falls between.
+  It knows a refusal by the subject the server's error names, never by the connection's last error, which a publish denial also sets.
+  It confirms on a probe of the whole inbox, which a grant with no subscribe deny overlapping the inbox admits only where it admits every reply subscription the outbox's sends take, so such a grant narrower than the inbox fails at the probe and not at a later batch.
+  nats-server 2.15.4 refuses a subscription for a subscribe deny only where the deny covers all of it, so a deny of part of the inbox passes the probe and can still refuse a reply subscription or drop the stream's answers: Dispatch's own grant (`natsgrant.Dispatch`) holds no subscribe deny, and a grant made by hand must hold none that overlaps the inbox (`infra/docs/aws-dispatch.md`).
+  A refusal ends only with a new life: a server that withdraws the grant also drops nats.go's own reply subscriptions, which only a new life sends again, so once the grant admits the inbox again the type ends the connection and connects again.
+
+- Every send on the outbox's reply path asks its fence, `Connected()`, immediately before its write, and the fence is open only while the subscription is `ReplyConfirmed` in a life still current, so a grant withdrawn during a scan stops that scan's later sends, and after a reconnect nothing goes until the new life is confirmed.
+  The gating probes, `/healthz` and `/readyz`, read `Status()` and nothing else of the outbox: a process with a life ever confirmed is ready for good; until then `RefusedOutcome` is not ready, whatever the current life, and with nothing settled `ReplyPending` is not ready and every other state is.
+  So neither a NATS outage nor a grant withdrawn later takes a confirmed replica out of service: each reaches every replica at once, and probes that followed it would take the whole web app down for a fault that only the outbox has.
+  A withdrawn grant shows instead in health's body and in one line at ERROR for each life's first refusal, whose words a deployment's alert matches.
+  A replica started while NATS is down has nothing settled and serves, and once NATS returns it is not ready until its first confirmation.
+  While NATS is up, a rollout whose grant does not admit the inbox keeps the earlier release where the deployment starts the new one first; during an outage a replica that cannot reach NATS has sent no subscription and serves, so the deploy order is the only guard then.
+  Health's body reports the current life's state beside whether the connection is up, and neither decides a status once an outcome has settled.
+  The one probe that restarts a process and reads the reply path is ECS's replacement of a task that fails its load balancer target group's check, on `aws:Dispatch` behind a `listener`; no other probe that restarts a process reads it.
+
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
@@ -188,10 +226,21 @@ The three share one module, which pins their dependency versions, and one image;
   The worker silently re-shows the newer one when the tags match.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, each Dispatch process whose roles include `worker` applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
-  Only `worker` needs the schema login and writes migration versions and each project's visibility, which the public views use to hide private projects' rows.
+  Only `worker` needs the schema login and writes migration versions, project-visibility snapshots and exact public-release proofs for stored private records.
   An `api` process reads the store's views with the URL and read login alone, without a schema login.
+  Public record views and record-derived issue events use one physical-record eligibility rule: canonical public records, or validated private records with their exact publication proof.
+  Stage derivation applies that rule before choosing each run's latest payload, merging launches or calculating intervals, using one audience-aware calculation for authorized and public reads.
+  The heavy rule views carry the audience as a grouping key in one plain calculation, so a bounded refresh computes both arrays without nested parameterized-view analysis.
+  Shared inputs feed both audiences; reader wrappers and stored tuple fields omit the discriminator.
+  Existing bounded refreshes store public visits, intervals and visit-segment cuts separately from authorized arrays; missing public arrays read empty, never as authorized data.
+  Proof insertion marks the affected issue through the existing timeline change source, so a fresh observation can release stored derivatives without another record.
+  Current public-project, repository and check-result gates remain read-time restrictions.
+  A proof certifies only an identity captured before a fresh source visibility read that finds its project public; neither a delayed snapshot insert nor a new record inherits another record's proof.
+  Candidate capture and proof failures leave visibility refresh running, and neither reader role may select the proof table or the internal audience helpers.
   Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
   The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
+  The designated listener migrates the existing notification reader durable additively in place; its create-only ensure never replaces a deployed durable.
+  Private record publication requires compatible deployed readers and the applied typed-view migration, not merely updated declarations.
 
 ### The NATS account layout
 
@@ -279,6 +328,10 @@ The three share one module, which pins their dependency versions, and one image;
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
 
+- The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as the stream holds it, and keeps atomic batches off.
+  It does so through the client's own JetStream context, whose every wrapper forwards the writer's capability.
+  Fast batches go only where the setting is on.
+
 - The notification stream's four end readers (`NextStoredMessage`, `FirstStoredMessageSince`, `LastStoredMessage` and `LastStoredSequence`) answer `nats.ErrMsgNotFound` or zero only when the leader lists no message the read requested, and a listed message they cannot read twice is `bus.ErrUnreadableSubject`, which callers in the listener, Dispatch's outbox and the session reaper treat as an unfinished read.
   `StoredSubjects`, which lists the subjects a lane holds, follows the same rule: an answer that is not the leader's, or that lists fewer subjects than it counts, is an error, so a subject missing from its list held nothing at or below the stream sequence that the answer names.
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
@@ -300,7 +353,7 @@ The three share one module, which pins their dependency versions, and one image;
   The listener reads that header back only on the three-token agent subject and its own kept, resume and takeover lanes, and takes the stored subject everywhere else, so a publisher's own header proves nothing (`bus.KeepOf`).
   An edge listener's NATS user can publish on those subjects too (`natsgrant`), and so can Dispatch, whose grant builds on the listener's `notifications.>` (`natsgrant.Dispatch`) and which stores a person's message on the three-token agent subject, so the header proves where a message was first published only against publishers that are neither listeners nor Dispatch.
   The header alone stops no copy: where only it takes a copy past the server's max payload, the listener stores the copy without it, with a WARN line and a count.
-  The one exception is a header that a reader could withhold the copy for and that nothing else in the copy stands in for (`bus.OriginNamesMore`): one that names a project or repository that the copy's own role and topic do not, as the private-project rule reads them, or one on the merge-state form, whose repository the edge rule reads from the payload.
+  The one exception is a header that a reader could withhold the copy for and that nothing else in the copy stands in for (`bus.OriginNamesMore`): one that names a project or repository that the copy's own role and topic do not, as the private-project rule reads them, one on the merge-state form, whose repository the edge rule reads from the payload, or a private one, whatever the copy names, since it holds the copy to the rule of a private record.
   The bus decides that, and the private-project rule and the edge rule judge the copy by code of their own, so one test runs both rules over every subject family and refuses a header that the bus would drop and a reader needs.
   For such a header the listener stores no copy, tells the session the message names as its sender, and holds back no message behind it.
   In the same way the relay sends a frame without its scope subject where only that line makes it too large, but it keeps the line for such a header and for a copy stored on a per-session form, so the session gets the too-large notice instead.
@@ -339,7 +392,11 @@ The three share one module, which pins their dependency versions, and one image;
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
   An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.
   A role claim records its credential only once it lands, on the entry and, for a broker token, on the known-session record, so a stopped session is judged by the token that last claimed with it; both writes land only while the entry carries the admission token and registration time of the claim's own refresh.
-  A registration refused for a private project's topic while the leader confirms the session's interest row missing narrows the entry's projects to those its token names before it answers, so every relay withholds such a project while the hold keeps its topic in the consumer's filter, and an entry it leaves with none reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, broker-token mark and projects its first read found, so a registration admitted since, or a role claim's credential naming other projects recorded since, keeps its own token's projects.
+  Three gates decide who gets a private record, each in its own process: an ordinary listener's relay by the session's entry, an edge listener's by its own admission, while that entry names the same projects, and a relay socket by the token that opened it.
+  While the two differ, or name no project, an edge gives every frame of the session back, since a frame it drops never comes again.
+  One function answers all three for a record on a private subject; for a public one each keeps its own rule, since an edge passes only its sessions' own projects and holds no list of private ones.
+  A registration that the session's recorded key or proof allows, and whose token leaves out a project that the entry or an edge's admission names, narrows both once, before its topics are judged, so neither a refusal nor a failure leaves the access of an earlier token in place, whatever the consumer's filter still matches.
+  An entry left with no project reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, broker-token mark and projects its first read found, so a registration admitted since, or a role claim's credential naming other projects recorded since, keeps its own token's projects.
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete lands only where the record names its registration's token, so a newer registration keeps its own credential.
   Two Dispatch processes whose roles include `worker` write the bucket at once with no lease; a write that deleted a key reads the private projects again, lists the bucket after that read, and puts each key of that read the bucket lacks, so a project private at a write's last read holds its key once that write and every write that deleted it before that read have ended.
 
@@ -376,6 +433,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
   Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
+  Private routing is no `TopicForms` synonym: a session consumer's filter expands canonical record interests statically into their private physical forms, independent of current visibility or authorized projects, and the relay validates the wrapper, inner record subject and carried project, issue and type before enforcing the per-message private-project gate.
+  A record on a private subject needs no listing: its validated lane names the project, whether or not the private-project listing does, and the three gates above judge it by the session's projects.
+  A copy that was first published on a private subject is judged as that record, whatever subject it arrives on.
+  The relay names no private origin to an edge listener's socket, which judges such a copy by the project that the record carries.
+  An aggregate listener durable filters on the narrow private record family because the declared stream subjects hold it, and acknowledges private-prefixed copies with no fan-out.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 

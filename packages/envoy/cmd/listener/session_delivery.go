@@ -1553,7 +1553,7 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 //     hold one until a write of the row drops it. A literal topic is never of this kind, so a
 //     controller notice lane the session holds stays;
 //   - a topic that does not begin with the literal bus.NotificationTopicPrefix: a literal one
-//     matches nothing the stream stores, and one with a wildcard first token, such as
+//     names no canonical topic, and one with a wildcard first token, such as
 //     *.team.foo, which matches notifications.team.foo too, would merge with a notification topic
 //     it overlaps (notifications.team.*) into a filter over every subject;
 //   - every wildcard topic that fed a filter of the reduction of the rest
@@ -1580,6 +1580,9 @@ func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut
 	filter, leftOut := sessionFilterUnexpanded(sessionID, topics)
 	expanded := make([]string, 0, len(filter))
 	for _, topic := range filter {
+		if private, ok := contracts.PrivateRecordFilter(topic); ok {
+			expanded = append(expanded, private)
+		}
 		if !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			expanded = append(expanded, topic)
 			continue
@@ -1680,7 +1683,7 @@ func (l filterLeftOut) equal(other filterLeftOut) bool {
 func (l filterLeftOut) warning(sessionID string) string {
 	switch {
 	case l.merged == "":
-		return fmt.Sprintf("%s was not registered: the consumer filter of %s carries only topics that begin with the literal %s, since the stream stores nothing outside it and a topic with a wildcard first token could widen the filter through its reduction; follow a topic that begins with %s instead",
+		return fmt.Sprintf("%s was not registered: the consumer filter of %s carries only topics that begin with the literal %s, since every topic a session follows has its canonical name there and a topic with a wildcard first token could widen the filter through its reduction; follow a topic that begins with %s instead",
 			l.topic, sessionID, bus.NotificationTopicPrefix, bus.NotificationTopicPrefix)
 	case len(l.mates) == 0:
 		return fmt.Sprintf("%s was not registered: the consumer filter of %s would carry it as %s, which reaches another session's private stream subjects",

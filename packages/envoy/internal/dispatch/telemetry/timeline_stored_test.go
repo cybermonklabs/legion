@@ -167,15 +167,42 @@ func staleIssues(t *testing.T, store *telemetrytest.Store) int {
 		"AND c.changed_at > s.computed_at - INTERVAL 10 SECOND SETTINGS join_use_nulls = 0")
 }
 
-func scheduleTimelineRefresh(t *testing.T, store *telemetrytest.Store) {
+func scheduleRefresh(t *testing.T, store *telemetrytest.Store, view string) {
 	t.Helper()
-	schedule := regexp.MustCompile(`REFRESH EVERY [0-9]+ [A-Z]+ APPEND`).FindString(timelineStatement(t, "CREATE MATERIALIZED VIEW IF NOT EXISTS events."+timelineRefresh+"\n"))
+	schedule := regexp.MustCompile(`REFRESH EVERY [0-9]+ [A-Z]+ APPEND`).FindString(timelineStatement(t, "CREATE MATERIALIZED VIEW IF NOT EXISTS events."+view+"\n"))
 	if schedule == "" {
-		t.Fatalf("events.%s's statement holds no schedule", timelineRefresh)
+		t.Fatalf("events.%s's statement holds no schedule", view)
 	}
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+timelineRefresh+" MODIFY "+schedule); err != nil {
-		t.Fatalf("schedule events.%s: %v", timelineRefresh, err)
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY "+schedule); err != nil {
+		t.Fatalf("schedule events.%s: %v", view, err)
 	}
+}
+
+func serverSecond(t *testing.T, store *telemetrytest.Store) int {
+	t.Helper()
+	return count(t, store, "SELECT toUnixTimestamp(now())")
+}
+
+func awaitScheduledRun(t *testing.T, store *telemetrytest.Store, view string, after int) {
+	t.Helper()
+	const started = "ifNull(toUnixTimestamp(last_success_time), 0)"
+	state := "FROM system.view_refreshes WHERE database = 'events' AND view = '" + view + "'"
+	held := count(t, store, "SELECT "+started+" "+state)
+	boundary := max(after, held)
+	testwait.Until(t, fmt.Sprintf("the server's clock past second %d, before events.%s's schedule returns", boundary, view), func() (int, bool) {
+		now := serverSecond(t, store)
+		return now, now > boundary
+	})
+	scheduleRefresh(t, store, view)
+	run := testwait.Until(t, fmt.Sprintf("a scheduled run of events.%s started after second %d to succeed", view, boundary), func() ([]string, bool) {
+		got := store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT status, exception, %[1]s > %[2]d, %[1]s, last_success_duration_ms %[3]s", started, boundary, state))
+		fields := strings.Split(got, "\t")
+		if len(fields) != 5 || fields[0] == "Disabled" || fields[1] != "" {
+			t.Fatalf("events.%s's scheduled refresh failed: %q", view, got)
+		}
+		return fields, fields[2] == "1"
+	})
+	t.Logf("scheduled run succeeded: view=%s held=%d after=%d started=%s duration_ms=%s", view, held, after, run[3], run[4])
 }
 
 func storedAndLive(t *testing.T, store *telemetrytest.Store) (stored, live string) {
@@ -399,7 +426,7 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 	if stored, live := storedAndLive(t, store); stored == live {
 		t.Errorf("control: TL's stored visits and segments equal the live views' before any refresh of the new visit")
 	}
-	scheduleTimelineRefresh(t, store)
+	scheduleRefresh(t, store, timelineRefresh)
 	testwait.Until(t, "the new visit in the stored timeline", func() (string, bool) {
 		stored, live := storedAndLive(t, store)
 		return stored, stored == live
@@ -408,6 +435,91 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 	t.Logf("the new visit was in the stored timeline %s after its write", took.Round(time.Second))
 	if took > 60*time.Second {
 		t.Errorf("the new visit was in the stored timeline %s after its write, want within 60 s", took.Round(time.Second))
+	}
+
+	checkScheduledRefreshesReleaseAProvedRecord(t, store, f)
+}
+
+func checkScheduledRefreshesReleaseAProvedRecord(t *testing.T, store *telemetrytest.Store, f *timelineFixture) {
+	t.Helper()
+	holdTimelineRefreshes(t, store)
+	for _, view := range []string{timelineRefresh, segmentsRefresh} {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM WAIT VIEW events."+view); err != nil {
+			t.Fatalf("drain events.%s's refresh in flight: %v", view, err)
+		}
+	}
+	current := publicTimelineVisibility()
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), current); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := telemetry.NewSnapshotForTest(store.Client(telemetrytest.Schema), current)
+	f.event++
+	publishDerivative(t, store, privateDerivativeStep(t, f.event, "TL-5", "tl-5-private", "planner", "private-planner", "2026-12-12", "20:03", "20:07", true))
+	store.Settle(t)
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	assertScheduledRecordOutputs(t, store, "withheld")
+
+	recordCount := count(t, store, "SELECT count() FROM events.dispatch_records FINAL")
+	clearTimelineChanges(t, store)
+	boundary := serverSecond(t, store)
+	refreshDerivativeProofs(t, store, snapshot, current)
+	if got, want := store.Query(t, telemetrytest.Admin, "SELECT groupUniqArray(event_id) FROM events.dispatch_record_publications WHERE project = 'TL' AND issue_key = 'TL-5'"), fmt.Sprintf("[%d]", f.event); got != want {
+		t.Fatalf("an unchanged public observation certified TL-5's records %s, want %s", got, want)
+	}
+	marks := count(t, store, fmt.Sprintf("SELECT count() FROM events.timeline_changes WHERE project = 'TL' AND issue_key = 'TL-5' AND toUnixTimestamp(changed_at) >= %d", boundary))
+	if marks == 0 {
+		t.Error("scheduled proof mark missing: TL-5's exact proof marked no timeline change")
+	}
+	proved := serverSecond(t, store)
+	t.Logf("scheduled proof certified: event=%d boundary=%d proved=%d marks=%d", f.event, boundary, proved, marks)
+
+	awaitScheduledRun(t, store, timelineRefresh, proved)
+	awaitScheduledRun(t, store, segmentsRefresh, serverSecond(t, store))
+	assertScheduledRecordOutputs(t, store, "released")
+	assertProofOnlyProgress(t, store, recordCount)
+}
+
+func assertScheduledRecordOutputs(t *testing.T, store *telemetrytest.Store, state string) {
+	t.Helper()
+	const issue = " WHERE project = 'TL' AND issue_key = 'TL-5'"
+	const visits = "SELECT stage, formatDateTime(started_at, '%H:%i'), start_record, ifNull(formatDateTime(ended_at, '%H:%i'), ''), ifNull(toString(minutes), ''), open, model FROM events."
+	const intervals = "SELECT position, formatDateTime(from_at, '%H:%i'), if(open, '', formatDateTime(to_at, '%H:%i')), if(open, '', toString(minutes)), kind, segment, if(open, '', ref), open FROM events."
+	const canonicalVisits = "implementer\t20:10\tstage_started\t\t\t1\tmodel-a\nmerger\t21:10\tstage_started\t\t\t1\tmodel-c\nreviewer\t21:30\tstage_started\t\t\t1\tmodel-c"
+	const releasedVisits = "planner\t20:03\tstep\t20:07\t4\t0\tprivate-model\n" + canonicalVisits
+	const withheldIntervals = "1\t20:00\t20:10\t10\twait\tbefore first stage\t\t0\n2\t20:10\t\t\tstage\timplementer\t\t1"
+	const releasedIntervals = "1\t20:00\t20:03\t3\twait\tbefore first stage\t\t0\n2\t20:03\t20:07\t4\tstage\tplanner\tstep/tl-5-private\t0\n" +
+		"3\t20:07\t20:10\t3\twait\thandover\t\t0\n4\t20:10\t\t\tstage\timplementer\t\t1"
+	const canonicalStages = "['implementer','merger','reviewer']"
+	for _, check := range []struct {
+		path               string
+		login              telemetry.Login
+		query              string
+		withheld, released string
+	}{
+		{"stage_visits_public", telemetrytest.Reader, visits + "stage_visits_public" + issue + " ORDER BY started_at, vid", canonicalVisits, releasedVisits},
+		{"issue_timeline_public", telemetrytest.Reader, intervals + "issue_timeline_public" + issue + " ORDER BY position", withheldIntervals, releasedIntervals},
+		{"issue_intervals_public", telemetrytest.Reader, intervals + "issue_intervals_public" + issue + " ORDER BY position", withheldIntervals, releasedIntervals},
+		{"stage_visit_segments_public", telemetrytest.Reader, "SELECT stage, vid, segment, seconds, visit_seconds FROM events.stage_visit_segments_public" + issue + " AND NOT open ORDER BY segment", "",
+			"planner\tstep/tl-5-private\tci\t0\t240\nplanner\tstep/tl-5-private\tmerge_queue\t0\t240\nplanner\tstep/tl-5-private\tother\t240\t240\nplanner\tstep/tl-5-private\tspec_lock\t0\t240"},
+		{"issue_timeline_rows", telemetrytest.DispatchReader, "SELECT arrayCount(v -> v.vid = 'step/tl-5-private', visits), arrayCount(s -> s.ref = 'step/tl-5-private', segments), " +
+			"arrayCount(v -> v.vid = 'step/tl-5-private', public_visits), arrayCount(s -> s.ref = 'step/tl-5-private', public_segments) FROM events.issue_timeline_rows FINAL" + issue,
+			"1\t1\t0\t0", "1\t1\t1\t1"},
+		{"visit_segment_rows", telemetrytest.DispatchReader, "SELECT arrayCount(s -> s.vid = 'step/tl-5-private', segments), arrayCount(s -> s.vid = 'step/tl-5-private', public_segments) " +
+			"FROM events.visit_segment_rows FINAL" + issue, "4\t0", "4\t4"},
+		{"authorized stage_visits", telemetrytest.DispatchReader, visits + "stage_visits" + issue + " ORDER BY started_at, vid", releasedVisits, releasedVisits},
+		{"authorized issue_timeline", telemetrytest.DispatchReader, intervals + "issue_timeline" + issue + " ORDER BY position", releasedIntervals, releasedIntervals},
+		{"canonical stage_visit_segments_public", telemetrytest.Reader, "SELECT arraySort(groupUniqArray(stage)) FROM events.stage_visit_segments_public" + issue + " AND open", canonicalStages, canonicalStages},
+		{"neighbour stage_visits_public", telemetrytest.Reader, "SELECT stage, vid, minutes FROM events.stage_visits_public WHERE project = 'TL' AND issue_key = 'TL-3' AND vid = 'step/step-1'",
+			"tester\tstep/step-1\t30", "tester\tstep/step-1\t30"},
+	} {
+		want := check.withheld
+		if state == "released" {
+			want = check.released
+		}
+		if got := store.Query(t, check.login, check.query); got != want {
+			t.Errorf("scheduled %s %s must equal eligible-only rows:\n got %s\nwant %s\nstill withheld: %t", check.path, state, got, want, got == check.withheld)
+		}
 	}
 }
 
