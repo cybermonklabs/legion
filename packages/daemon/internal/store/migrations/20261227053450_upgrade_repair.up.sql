@@ -2,7 +2,7 @@
 -- releases and uncertain effects across the v36 upgrade, and the fence that keeps an earlier
 -- daemon from taking a writer epoch on the store they describe.
 --
--- upgrade_cutover holds one row a conversion: its conversion ID, its state (`native` for a store
+-- upgrade_cutover holds one row per conversion: its conversion ID, its state (`native` for a store
 -- that reached this schema with no conversion, `converted`, or `reversed`), the versions
 -- schema_version held when the row was written, the admission contract, the converting boot, and
 -- per lossy version how its losses were kept (`captured`, or `unavailable_history` for a version
@@ -15,9 +15,11 @@
 -- issues.last_dispatch_seq when the hold was captured: a release event of that sequence or an
 -- earlier one releases nothing. A hold an earlier run of this file wrote with no captured_seq takes
 -- its issue's sequence at this run. A hold stands until consumed_at is set, once.
--- project_pauses.holds_controller is each pause's controller scope: a pause that began before
--- 20261225235302 holds no controller, and later operator pauses, or one with a stop row of the
--- controller, hold it; every insert names it.
+-- project_pauses.holds_controller is each pause's controller scope; every insert names it. A pause
+-- the daemon opens stores it when it begins: true for an operator's pause, false for the
+-- controller's own. This file fills it once for each pause that began before it ran: true for a
+-- pause with a stop row of the controller, or for an operator's pause that began after
+-- 20261225235302 was applied, and false for every other pause.
 -- release_obligations keeps an idle or project release's owed work by stage, effect_reconciliations
 -- an external call that may have been sent, with its original lease and the evidence that settles
 -- it, and writer_retirements a project's fenced epoch at the retirement of its writer. The upgrade_*_rows,
@@ -44,8 +46,10 @@
 --
 -- Before running the way back, stop every daemon of the database. The way back refuses on a
 -- converted store, whose way back is the conversion's inverse (it keeps the capture), and while an
--- open pause holds the controller, a claim or person hold stands, an effect is unreconciled, or a
--- start fenced to a pod round is owed: an earlier release keeps none of them.
+-- open pause's controller scope is not the one the release before reads from who opened the pause
+-- (an operator's pause holds the controller, the controller's own does not), a claim or person hold
+-- stands, an effect is unreconciled, or a start fenced to a pod round is owed: an earlier release
+-- keeps none of them.
 --
 -- begin;
 -- do $way_back$
@@ -53,8 +57,8 @@
 --     if exists (select 1 from upgrade_cutover where state = 'converted') then
 --         raise exception 'the store was converted; its way back is the conversion''s inverse, which keeps the capture';
 --     end if;
---     if exists (select 1 from project_pauses where ended_at is null and holds_controller) then
---         raise exception 'an open pause holds the controller, which an earlier release cannot keep stopped';
+--     if exists (select 1 from project_pauses where ended_at is null and holds_controller is distinct from (by_kind = 'operator')) then
+--         raise exception 'an open pause''s controller scope is not the one the release before reads from who opened it';
 --     end if;
 --     if exists (select 1 from claim_holds where consumed_at is null)
 --         or exists (select 1 from person_holds where consumed_at is null) then
