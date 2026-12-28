@@ -158,43 +158,59 @@ func TestAnAbortNearARoomsLockLeavesNoKeptConnectionHoldingIt(t *testing.T) {
 
 func TestAnAbortedRoomsReadKeepsItsPooledConnection(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
-	persistence := NewPgVersioned(database)
-	if _, err := persistence.Load(ctx, artifactID); err != nil {
-		t.Fatalf("load the document once: %v", err)
-	}
-	rooms, _ := database.Pool.RoomPoolStats()
-	before := rooms.NewConnsCount()
+	for _, row := range []struct {
+		name string
+		read func(ctx context.Context, persistence *PgVersioned, artifactIDs []string) error
+	}{
+		{"a document's load", func(ctx context.Context, persistence *PgVersioned, artifactIDs []string) error {
+			_, err := persistence.Load(ctx, artifactIDs[0])
+			return err
+		}},
+		{"the stamps of several documents", func(ctx context.Context, persistence *PgVersioned, artifactIDs []string) error {
+			_, err := persistence.DocumentStamps(ctx, artifactIDs)
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			artifactIDs := []string{createDocument(t, database, "# First"), createDocument(t, database, "# Second")}
+			persistence := NewPgVersioned(database)
+			if err := row.read(ctx, persistence, artifactIDs); err != nil {
+				t.Fatalf("read once: %v", err)
+			}
+			rooms, _ := database.Pool.RoomPoolStats()
+			before := rooms.NewConnsCount()
 
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds doc_updates: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, `lock table doc_updates in access exclusive mode`); err != nil {
-		t.Fatalf("hold doc_updates: %v", err)
-	}
-	request := aborttest.Serve(t, func(ctx context.Context) error {
-		_, err := persistence.Load(ctx, artifactID)
-		return err
-	})
-	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
-		t.Fatalf("%d backends wait behind the transaction that holds doc_updates, want the load's", waiting)
-	}
-	request.End()
-	if err := request.Answer(t, "the aborted load"); err == nil {
-		t.Fatal("the aborted load answered no error")
-	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("let doc_updates go: %v", err)
-	}
-	if _, err := persistence.Load(ctx, artifactID); err != nil {
-		t.Fatalf("load the document after the aborted load: %v", err)
-	}
-	if after, _ := database.Pool.RoomPoolStats(); after.NewConnsCount() != before {
-		t.Errorf("the rooms pool dialed %d connections after the aborted load, want none", after.NewConnsCount()-before)
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the transaction that holds doc_updates: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+			if _, err := holder.Exec(ctx, `lock table doc_updates in access exclusive mode`); err != nil {
+				t.Fatalf("hold doc_updates: %v", err)
+			}
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				return row.read(ctx, persistence, artifactIDs)
+			})
+			if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
+				t.Fatalf("%d backends wait behind the transaction that holds doc_updates, want the read's", waiting)
+			}
+			request.End()
+			if err := request.Answer(t, "the aborted read"); err == nil {
+				t.Fatal("the aborted read answered no error")
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("let doc_updates go: %v", err)
+			}
+			if err := row.read(ctx, persistence, artifactIDs); err != nil {
+				t.Fatalf("read after the aborted read: %v", err)
+			}
+			if after, _ := database.Pool.RoomPoolStats(); after.NewConnsCount() != before {
+				t.Errorf("the rooms pool dialed %d connections after the aborted read, want none", after.NewConnsCount()-before)
+			}
+		})
 	}
 }
 

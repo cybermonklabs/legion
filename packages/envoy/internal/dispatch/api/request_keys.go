@@ -932,10 +932,10 @@ func (s *server) claimRequestKey(
 	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
 	pool := s.deps.Store.Pool
-	var recovery json.RawMessage
+	var lost heldRequestKey
 	for range keyedClaimTries {
 		claim = requestKeyClaim{login: login, key: key}
-		recovery = nil
+		lost = heldRequestKey{}
 		err := pool.QueryRow(ctx, `
 			insert into request_keys (login, idempotency_key, request_digest, method, path)
 			values ($1, $2, $3, $4, $5)
@@ -971,7 +971,7 @@ func (s *server) claimRequestKey(
 			}
 			continue
 		}
-		recovery = held.recovery
+		lost = held
 		var tag pgconn.CommandTag
 		if route.resumes {
 			tag, err = pool.Exec(ctx, `
@@ -988,6 +988,7 @@ func (s *server) claimRequestKey(
 		}
 		if err != nil {
 			s.refuseKeyed(w, r, route, fmt.Errorf("take over an idempotency key: %w", err), nil)
+			held.noteChargedSession(r.Context())
 			return claim, true
 		}
 		if tag.RowsAffected() == 1 {
@@ -995,7 +996,8 @@ func (s *server) claimRequestKey(
 			return claim, false
 		}
 	}
-	s.writeKeyInFlight(w, r, route, key, recovery)
+	s.writeKeyInFlight(w, r, route, key, lost.recovery)
+	lost.noteChargedSession(r.Context())
 	return claim, true
 }
 
@@ -1058,13 +1060,14 @@ func (s *server) answerHeldKey(
 		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
 			"%s %q was already used for %s %s with different content; this request was not run: a changed request needs a new key",
 			contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
+		return true
 	case keyRecovered:
 		stored := held.storedSuccess()
 		if stored != nil && !route.resumes {
 			ended, err := s.answerEndedByDelete(r.Context(), held)
 			if err != nil {
 				s.refuseKeyed(w, r, route, err, nil)
-				return true
+				break
 			}
 			if ended {
 				stored = nil
@@ -1072,18 +1075,16 @@ func (s *server) answerHeldKey(
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		route.replay(w, r, held, stored)
-		held.noteChargedSession(r.Context())
 	case keyAnswered:
 		s.replayAnswer(w, r, route, held)
-		held.noteChargedSession(r.Context())
 	case keyInFlight:
 		s.writeKeyInFlight(w, r, route, key, held.recovery)
 	case keyCommitted:
 		s.writeKeyCommitted(w, r, route, key, held)
-		held.noteChargedSession(r.Context())
 	default:
 		return false
 	}
+	held.noteChargedSession(r.Context())
 	return true
 }
 
@@ -1137,17 +1138,18 @@ func (s *server) answerFromKeyAlone(
 		s.refuseKeyed(w, r, route, err, nil)
 		return
 	}
-	var freed json.RawMessage
 	if found {
 		state := held.state(prepared.digest, route)
 		if s.answerHeldKey(w, r, key, held, state, route) {
 			return
 		}
 		if state == keyAbandoned {
-			freed = held.recovery
+			unanswered(w, false, held.recovery)
+			held.noteChargedSession(r.Context())
+			return
 		}
 	}
-	unanswered(w, false, freed)
+	unanswered(w, false, nil)
 }
 
 func (s *server) writeKeyFreed(w http.ResponseWriter, r *http.Request, route keyedRoute, key string, recovery json.RawMessage) {
