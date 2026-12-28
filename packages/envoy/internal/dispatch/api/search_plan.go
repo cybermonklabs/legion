@@ -52,12 +52,13 @@ type SearchPlan struct {
 }
 
 // SearchPlanItem is one item of a search's meaning queue: its kind (walk, exact, short or
-// candidates), its graph kind and project, the settings its batch sets before it as name = value,
+// candidates), its graph kind, the projects it reads (several for one exact read of small
+// ones, none for candidates), the settings its batch sets before it as name = value,
 // its statement and arguments, and EXPLAIN (ANALYZE, FORMAT JSON) of it under those settings.
 type SearchPlanItem struct {
 	Kind      string
 	Graph     string
-	Project   string
+	Projects  []string
 	Settings  []string
 	Statement string
 	Arguments []any

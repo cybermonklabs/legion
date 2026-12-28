@@ -261,7 +261,7 @@ func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
 	scope := ` and v.kind = '` + k.kind + `' and v.model = $11`
 	row := func(project, distance string) string {
 		if a.cut == "" {
-			return "v.id as meaning_id, v.owner_id as meaning_owner, " + distance + " as meaning_distance"
+			return "v.id as meaning_id, v.owner_id as meaning_owner, " + project + " as meaning_project, " + distance + " as meaning_distance"
 		}
 		return "v.id as meaning_id, " + project + " as meaning_project, " + k.selection + ",\n         " + distance + " as meaning_distance"
 	}
@@ -288,16 +288,16 @@ func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
 `
 		answer = "select (select current from meaning_vector_graphs), " + meaningItemRows(k.name+"_walk")
 	case meaningExactItem, meaningShortItem:
-		project := param(0)
+		projects := ` = any(` + param(0) + `::text[])`
 		own = 1
 		copies := `select v.project_key, v.kind, v.id, v.owner_id, v.model, v.embedding <=> $9::vector::halfvec(1536) as distance
             from meaning_vectors v
-           where v.project_key = ` + project + scope
+           where v.project_key` + projects + scope
 		exactSource, where := source, "true"
 		if a.cut != "" {
 			copies, exactSource = `select v.project_key, v.kind, v.id, v.model, v.covers, (v.embedding <=> $9::vector) + 0 as distance
             from embeddings v
-           where v.project_key = `+project+scope+` and v.embedding is not null
+           where v.project_key`+projects+scope+` and v.embedding is not null
              and v.embedded_at <= `+a.cut+` and `+meaningVectorTestNeutral("v.embedded_hash = v.content_hash"), `
     cross join lateral (select v.id, v.covers) e`
 		}
@@ -309,7 +309,7 @@ func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
   select count(*) as n from (
     select 1
       from meaning_vectors v` + k.reads + source + `, q` + k.cutReads + `
-     where v.project_key = ` + project + scope + tests + `
+     where v.project_key` + projects + scope + tests + `
      limit ` + walked + ` + 1) s
 ),
 `
@@ -317,7 +317,7 @@ func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
 			flag = "(select n from counted) > " + walked
 		}
 		body += k.name + `_exact as materialized (
-  select ` + row(project+"::text", "v.distance") + `
+  select ` + row("v.project_key", "v.distance") + `
     from (` + copies + `
            order by distance) v` + k.reads + exactSource + `, q` + k.cutReads + `
    where ` + where + tests + `

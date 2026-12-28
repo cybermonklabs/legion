@@ -85,7 +85,7 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 			}
 			for _, item := range plan.Items {
 				if !strings.Contains(string(item.Plan), "Actual Rows") {
-					t.Errorf("ExplainSearch answers the %s item of %s's %s slice with no executed plan: %s", item.Kind, item.Project, item.Graph, item.Plan)
+					t.Errorf("ExplainSearch answers the %s item of %s's %s slice with no executed plan: %s", item.Kind, item.Projects, item.Graph, item.Plan)
 				}
 			}
 			if len(answer) > 0 {
