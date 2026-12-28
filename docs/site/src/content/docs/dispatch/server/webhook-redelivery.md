@@ -21,7 +21,10 @@ Rate-limited answers set a wait of the sweep's own, under a scope of its own in 
 Both waits end by the database's clock, so that processes whose own clocks differ agree on when a wait ends.
 
 Use the operator command to ask for the failed deliveries of a window that you choose.
-One run asks for a limited number: `complete=false` in its summary line means that it did not finish, so run it again, after `rate_limited_until` where the line gives one.
+One run asks for a limited number: `complete=false` in its summary line means that it did not finish.
+Run it again after `rate_limited_until` where the line gives one, or after the `until` of the budget warning where it says `budget_stop=true`.
+A dry run starts over each time.
+A run with `--since` reads its window from the newest attempt before the older part that it owes: if it stops on the App's budget each time, give a `--since` that reaches back only to the last run's start.
 It also considers each delivery whose record is still open, even one from before the window:
 
 ```bash

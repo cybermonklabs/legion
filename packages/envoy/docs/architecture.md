@@ -1660,8 +1660,9 @@ sender asked for receipts goes to that report subject too, with the sender's key
 field. Who may write there is the trust boundary of the reports: a shared listener's grant publishes every
 project's report subject; an edge listener's grant publishes the report subject of each project it
 serves alone (`natsgrant.Edge`), beside that project's role subjects, so its relay's receipt of a
-frame its session answered done is stored, and an edge machine can write a report for its own
-projects' daemon notices only, as it can already message their roles; no session's grant publishes
+frame its session answered done is stored, and an edge machine can publish
+directly only on its own projects' report subjects, but a frame it stores for a shared listener's
+session can make that listener send a receipt to any project; no session's grant publishes
 any (`natsgrant.Session`), and the publish route refuses it to every caller as it refuses the wake
 subjects (`bus.IsLegionReportSubject`). A host user its sessions share can write one too, the
 trust every wake subject already carries.
@@ -1677,8 +1678,7 @@ delivery (`relayReceiptDeliveries`) it is logged at WARN and the frame acknowled
 `envoy_role_receipts_total{result}` counts them: `stored`, `refused` and `not_stored`. A receipt
 itself wakes nobody: on the agent subject of a session with no record, or one whose consumer did
 not take it, it is acknowledged with no wake and no hand-off (`envoyReceipt`). A frame that no
-relay sends sends no receipt: a frame
-to a session whose record names no consumer delivery.
+relay sends sends no receipt.
 
 A shared listener's relay sends a role frame only while the role's claim names its session: it
 reads the claim before it sends the frame (`takeOverFrame`), copies a frame whose claim names
@@ -1709,12 +1709,12 @@ still running at the deadline, the listener warns and continues its bounded shut
 
 Each copy is kept for one hour from the time the stream stored it (a takeover's copy: from its `Envoy-Keep-Since`), or for the keep time its sender asked (`keep_for`, below). No walk forwards a copy whose
 keep ended: the first walk that reads it drops it, whether or not any session holds the role, and
-counts it on `envoy_role_kept_expired_total`. When the listener kept that copy and its publish
+counts it on `envoy_role_kept_expired_total`, but for a copy that it cannot decode or that an earlier walk claimed for another reason. When the listener kept that copy and its publish
 named a sender session, the walk sends that session a dead letter. The publish route keeps no copy
 for a publish that names none, except a role publish under the source `dispatch` that names a Dispatch post or asks for a keep
 time (above), unless `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`, and nor does the send route for a
 send Dispatch marks with its role when no session holds the role live, except one that asks for a
-keep time. Dispatch answers for a copy that names a Dispatch post or a keep time under the source `dispatch`. A copy kept all
+keep time. Dispatch answers for a copy that names a Dispatch post; for one under the source `dispatch` with only a keep time it gets a notice, which its outbox logs at ERROR and passes over. A copy kept all
 the same with no sender session, and not one Dispatch answers for, such as one published straight
 onto the role lane, one the compatibility setting kept, or one kept for a live holder that then did
 not take it, ends telling no one. At the end of its hour, on a delivery-mode refusal, or at a terminal key
@@ -1727,7 +1727,7 @@ a stored envelope from source `envoy` on the sender's agent subject, or a Legion
 event id, its first line, why Envoy dropped it, when Envoy kept it and dropped it, and the key the
 sender gave the message (`keptCopyKey`: a takeover copy's names the key of the message it copied),
 and tells the sender to send the message again as a new message with a new key, since a send
-under the same key is answered as the first one was. The summary
+under the same key can be answered as the first one was. The summary
 of a copy from source `dispatch` is the head of a Dispatch comment's or message's body, which its
 author can edit or delete before the copy's hour ends, so that copy's dead letter quotes none of
 it: it names the post by its id and its `dispatch://` reference, read from the Dispatch event the
@@ -1738,7 +1738,7 @@ before it sends anything, because the deployed stream does not capture the lette
 from `bus.Client.PublishStoredAs`), is a publish that failed for a reason that can pass: the walk ends
 as a failed one with the copy's claim left, so the copy is not released, and the walk that takes
 the claim over once it is past `bus.KeptRoleClaimWindow` sends the dead letter again
-(`endKeptCopyWithPublish`). A copy with no keep time of its own, stored more than two hours before the walk and claimed by no walk, is dropped as stale and still gets its dead letter; the drop line and the
+(`endKeptCopyWithPublish`). A copy with no keep time of its own, stored more than two hours before the walk and claimed by no walk, is dropped as stale and can still get its dead letter; the drop line and the
 count name it stale. A copy Dispatch's outbox kept gets no dead letter at all: whatever its age, and inside its
 hour when the role's live holder does not take its delivery mode, the walk tells Dispatch with an
 expiry notice instead (below). Nor does a copy of a role publish that names a Dispatch post and
@@ -1759,7 +1759,7 @@ the send route's for a send Dispatch marks with its role, whose role moved befor
 session that holds it live, that names a `source_session`, or that asks for a keep time
 (`keep_for`), whose target may then also be a holder that is not live. A
 sender that keeps a queue of its own and redelivers from it asks not to be kept or handed off (`keep: false` and `handoff: false` in
-the publish body) and gets the 404. The Legion daemon's notice queue does, but for its kept role messages. The opt-out is the
+the publish body) and gets the 404. The `keep` opt-out is the
 route's alone: a message published straight onto a role lane carries no `keep` field. Dispatch's
 role-routed events do not cross the lane: the outbox keeps its own copies on the kept lane (below).
 

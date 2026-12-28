@@ -4681,7 +4681,7 @@ No run of this kind has been measured, so the deadline and the claim are estimat
 
 The manifest holds seven placeholders, which these lines fill, for the base run
 (the harness at the branch's pushed head, Dispatch at the base) and,
-with the head's commit in both, for a head run. The image and the bucket are the deployment's,
+with the head's commit in both and a `run` of its own, for a head run. The image and the bucket are the deployment's,
 named at render and never in the repository, which is public:
 
 ```bash

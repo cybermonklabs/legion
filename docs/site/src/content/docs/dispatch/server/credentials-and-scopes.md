@@ -8,12 +8,12 @@ Present a DPoP-bound token as `Authorization: DPoP <token>` with its signed `DPo
 Include the origin that a client signs in `DISPATCH_SERVER_URL`, `DISPATCH_SERVED_ORIGINS` or `DISPATCH_PROOF_ORIGINS`: a proof that names any other origin is refused.
 A client signs the URL that it calls, with two exceptions.
 The `dispatch` command with token files that calls a Kubernetes Service name signs the origin of `DISPATCH_PUBLIC_URL`, where that is set ([For agents](/legion/dispatch/for-agents/)).
-The broker's proxy signs the public origin also where it sends the request to `BROKER_PROXY_PRIVATE_UPSTREAM`.
+The broker's proxy signs `https://` and the bound host, with no port, also where it sends the request to `BROKER_PROXY_PRIVATE_UPSTREAM`.
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
 An open document's socket also reads every 15 seconds (`roomReadInterval`) whether its credential still reads the document's project, and closes once it does not.
 A session named only in a request body is not proof of its author, so take the session of a broker-token write from the credential; for a run report that the project's daemon sends, Dispatch requires the session of the run's launch instead.
-Compare the session that a path names with the one that the credential proves, whatever actor the body names: else a body that names the path's session could authorize another session, or replay its kept answer.
+Compare the session that a path names with the one that the credential proves, whatever actor the body names, unless the route lets a credential that holds `person` act for another session: else a body that names the path's session could authorize another session, or replay its kept answer.
 A write that needs `person` is the exception: it is the person's own, so Dispatch does not compare the sessions, and a session whose credential holds `person` can write into another session's conversation.
 A session that is itself the actor carries `proven: true` only where its credential proves it.
 
@@ -26,6 +26,7 @@ Dispatch checks that before it compares the session or the project, so that such
 
 A decision's Keep (`POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` with `kept`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
 The token of a person's pod cannot answer, decline or hand over an ask, because the pod's agent acts for the person but is not the person deciding.
+It can change the issue's assignee, which moves each ask that names no person.
 
 GitHub adds `metadata: read` to a narrowed installation token, so Dispatch accepts that one permission beyond its request.
 
@@ -46,12 +47,12 @@ The person whose token, sign-in or login it is has to send each of the first thr
 - One narrowed from a dev box's machine login: that login's revoke (`DELETE /api/v2/machine-logins/{id}`), which ends its launcher credential and with it every read token traded from the login's access token (`oauthstore.NarrowedLive`).
 
 - One narrowed from a person's pod, which the roster admits with no entry: delete the pod, which stops its trades once it is gone, but a pod that something makes again is admitted too.
-  To keep out every pod of a person or of a namespace, change the roster's group or `BROKER_PERSON_ROSTER_GROUPS` ([Operate](/legion/broker/operate/#what-to-run)).
+  To keep out every pod of a person or of a namespace, change each roster group that lists the person or `BROKER_PERSON_ROSTER_GROUPS` ([Operate](/legion/broker/operate/#what-to-run)).
   With a namespace, take its entry out of `BROKER_PERSON_POD_ATTESTED_AFTER` too.
   With the last one, also unset `BROKER_PERSON_POD_ISSUER`, `BROKER_PERSON_POD_API` and `BROKER_PERSON_POD_ACCOUNT`, and `BROKER_PERSON_DOMAIN` where `BROKER_PERSON_CONTAINERS` is unset, or the broker does not start.
   A token already issued lives until it expires or `POST /v1/oauth/revoke` ends it.
 
-- A read entry's token, or one narrowed from the identity token of a pod that an exchange entry lists, of a GitHub workflow or of a Google machine, or from a pane session that such a pod's account or machine registered, which no person's revoke ends: taking its entry out of the broker's settings, which the broker reads when it starts, so a restart refuses its next trade, and waiting for the token to expire.
+- A read entry's token, or one narrowed from the identity token of a pod that an exchange entry lists, of a GitHub workflow or of a Google machine, or from a pane session that such a pod's account or machine registered, which no person's revoke ends: taking its entry out of the broker's settings, which the broker reads when it starts, so a restart of every broker process refuses its next trade, and waiting for the token to expire.
   For a read entry's token, take its entry out of `BROKER_EXCHANGE_READ_ACCOUNTS`, and out of `BROKER_EXCHANGE_INTROSPECTORS` where that setting binds the account's tokens.
   For one narrowed from the token of a pod that an exchange entry lists, or from a pane session that its account registered, take that entry out of `BROKER_EXCHANGE_ACCOUNTS` or `BROKER_EXCHANGE_READ_ACCOUNTS`, and out of `BROKER_EXCHANGE_INTROSPECTORS` where that setting binds the account's tokens.
   For either kind, take the account out of `BROKER_RESTRICTED_POD_SERVICES` too where that setting names it as the pod's account, not as the registrar: the broker does not start when a pod's account there has no exchange entry with exactly one pod issuer.
@@ -90,7 +91,7 @@ An agent token is not a substitute, whatever scopes it holds; see the current-si
 ## Project scope
 
 A write to a project's object by a broker token of project scope `named`, or of results alone, that names one project is refused where its target resolves to no project, or to nothing.
-A personal token that lists one project, or a person's own broker token, is not refused there.
+A personal token that lists one project, or a person's own broker token of project scope `person`, is not refused there.
 The project check gives a missing target and an out-of-list private target one refusal, so the refusal itself does not disclose that private object.
 Check the body's project, parent and dependency targets before resolving an imported issue or running a near-copy check, so a rejected private target neither exposes an existing issue nor leaves a check record.
 The check also comes before a `PATCH` settles the documents of an issue that it closes, so a key that the body adds gets one answer, private or missing, whatever else the body holds.

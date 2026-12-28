@@ -67,7 +67,7 @@ A process that loses the hold sets all three to 0, so the largest value across D
 `envoy_dispatch_ci_intake_applied_total` is Dispatch's own count of applied messages.
 
 `envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>` purges `ENVOY_CI_COPIES` by stream sequence, not by subject, under a writer hold, which no command of this build of `envoy-infra` starts: a purge is a rare operator act.
-The hub's auth service refuses it, also under a hold, where the broker's `BROKER_NATS_HOLD_READ` is not `true` or the hub has a layout step.
+The hub refuses it, also under a hold, where the broker's `BROKER_NATS_HOLD_READ` is not `true` or the hub has a layout step.
 It removes every copy below its cutoff:
 `--seq <n>` every copy before sequence `<n>`, and `--all` every copy the stream holds when the command inspects it.
 Take `<n>` from `ENVOY_CI_COPIES` and `dispatch-ci` (`nats stream info ENVOY_CI_COPIES`, `nats consumer info ENVOY_CI_COPIES dispatch-ci`), never from `ENVOY_NOTIFICATIONS`, whose sequences are another stream's.

@@ -5,8 +5,8 @@ title: Stored-order check
 
 Run `envoy-dispatch stored-order [--artifact <uuid>]... [--since <RFC 3339 time>]` to check stored document history.
 Without `--artifact`, exit 0 can leave documents `unchecked`, with no version compared: read `mismatched=` and `unchecked=` in the last line.
-An `awaiting` row is not a mismatch: stored history cannot distinguish an edit whose predecessor has not arrived from one whose dependency was never stored.
-A dependency that the room held and the store lost can also leave later versions that still hold it rendering text that the fold lacks.
+An `awaiting` row is not a mismatch.
+A dependency that the room held and the store lost can leave later versions that still hold it rendering text that the fold lacks.
 The room stores an out-of-order edit that waits for its dependency, so that a restart need not lose it, and the commit that integrates the edit can store it again.
 A version saved before a change of the Markdown renderer keeps its older spelling, which is no mismatch where its markdown, rendered again by this build, gives the fold's render.
 To check one build, pass its test window's start as `--since` so earlier updates are not compared; a refusal, and a version that rests on an earlier loss, still show.

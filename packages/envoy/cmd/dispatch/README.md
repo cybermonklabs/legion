@@ -16,7 +16,7 @@ From the repository root, start a disposable local instance:
 bun run dispatch:local
 ```
 
-This command empties and reseeds `dispatch_local`, or the local database that `DATABASE_URL` names where it is set.
+This command empties and reseeds `dispatch_local`, or, where `DATABASE_URL` names a loopback address or a Unix socket, the database behind it, even a remote one through a tunnel.
 
 ## Tests
 

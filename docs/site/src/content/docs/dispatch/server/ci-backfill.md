@@ -81,7 +81,7 @@ jsonPayload.msg="github_rate_reading" AND jsonPayload.program="dispatch" AND jso
 ```
 
 Take the largest `jsonPayload.core_used` among the lines whose `jsonPayload.core_reset` falls between the window's start and 60 minutes after its end, on any of those days; without `--hours`, the largest of all of them.
-Leave out the days on which a backfill ran.
+Leave out the days on which a backfill ran, and each reset within 60 minutes after a run's last call.
 Count the `core_used` of the lines of this second query too, by the same rule:
 
 ```

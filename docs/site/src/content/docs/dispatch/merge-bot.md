@@ -516,7 +516,7 @@ Setup classification uses known workflow
 step identities, plus that job's artifact evidence. They include the runner's own steps, which no
 workflow names: `Set up job`, in a split run `Initialize containers` (where it starts the job's services and logs in to their
 image registry) and `Stop containers`, `Complete job`, and each `Post <step>`, the cleanup half
-of a setup step. They also include the upload of evidence earlier steps wrote, which GitHub's artifact service fails. A job failed in setup when its first failed step is a setup step and it uploaded no evidence of its work. When the job's work ran before that step, as a
+of a setup step. They also include the upload of evidence earlier steps wrote, which GitHub's artifact service fails. A job failed in setup when its first failed step is a setup step, it uploaded no evidence of its work, and no step of it was cancelled, left unfinished or failed other than by `failure`. When the job's work ran before that step, as a
 Bazel leg's test step does (it records the tests' status and passes), the setup step is the failure
 only if no step after it failed: a red leg whose upload also failed still fails in `Judge this leg`,
 its own result, and the group splits rather than runs again. Setup

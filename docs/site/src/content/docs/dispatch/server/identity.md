@@ -16,6 +16,7 @@ A Cognito app client with a secret accepts both methods; Google's discovery docu
 
 Through a Cognito pool, remove the pool user for a reassigned address from `DISPATCH_SIGNIN_GROUP` or disable it: group mode ends no session because the account subject changed, so reassignment alone does not end the old holder's cookies.
 The address's new holder has the same login, as the same pool user or as another, so before the new holder can sign in, end the old holder's sessions: `update user_sessions set generation = generation + 1 where login = '<address>'`, with the address in lower case; on `UPDATE 0`, check its spelling.
+Give the new holder another pool user: the same one keeps the old holder's linked GitHub account.
 
 A refresh token stored in plain text can be redeemed with a copy of the row and the app client's secret; deleting the row does not revoke that copy.
 
@@ -30,7 +31,6 @@ Rotate `DISPATCH_SIGNING_KEY` in three steps, rolling each to every process befo
 (a) add the new key second; (b) move it first; (c) remove the old key no sooner than the session cookie's lifetime after (b), as given by `auth.SessionMaxAgeSeconds`; a GitHub account linked before (b) whose tokens Dispatch did not refresh after it must then be linked again, and still shows as connected, so tell its owner.
 This overlap lets a process accept cookies from peers still on the preceding step.
 Do not first rotate in the release that introduces key sets, or roll back to a release that reads the set as one key while several keys are configured: that signs people out.
-A sealed `v1:` refresh token names no key, so its format stays byte for byte what earlier releases read and write.
 Removing a signing key revokes no refresh token at the issuer.
 After a key leak, do step (c) as soon as (b) has rolled, because until then the key's holder can sign a session cookie.
 Then revoke every personal token created since the leak (`agent_tokens`, `agent_read_tokens`), and have each person revoke any machine login that they did not make.

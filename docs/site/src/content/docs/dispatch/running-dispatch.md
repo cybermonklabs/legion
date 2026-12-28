@@ -596,7 +596,7 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
 - `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
-  nowhere, which no event reaches. It neither searches for nor lists missed merge and deploy-run deliveries, which only the webhook redelivery sweep can recover. Each pass also runs the
+  nowhere, which no event reaches. It neither searches for nor lists missed merge and deploy-run deliveries. Each pass also runs the
   [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
   no event brought.
 - `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads from GitHub, in passes every 5 minutes, checks of open heads whose CI record may be behind. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
@@ -624,8 +624,7 @@ nothing and waits on nothing.
 
 A cause can name a repository, because a GitHub error carries the address it asked. `/healthz`
 needs no credential, so whoever reaches the server's HTTP port can read the cause. Serve Dispatch
-on a private network. A cause carries of a `2xx` answer only the type and message of a GraphQL error, because that body can be
-the data the request asked for, such as an installation token.
+on a private network.
 
 A failed write of the record logs at ERROR and leaves the preceding attempt in `github`.
 
@@ -734,7 +733,7 @@ rather than sent, labelled `holder_state` with the state its holder was in: `unr
 holder that stopped answering, `undated` for one nothing dates, `unresolved` for a claim or
 session read that did not answer, and `unclaimed-controller` for a controller-feed event while no live
 session holds the controller role. An event's hold is a wait and not a failure - nothing was sent,
-the holder keeps its claim, and the event is retried until the session answers or is gone - so it is counted
+and the event is retried - so it is counted
 here rather than with the failures above. An event whose every failure is such a hold logs its
 back-off at INFO (`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
 counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
@@ -1497,7 +1496,7 @@ migration, and the log names the version, what the database records and what the
 is. Dispatch judges every recorded migration again before each one it applies, so a start that
 finds such a row only then, because another server recorded it meanwhile, stops before that
 migration and keeps the ones it applied. A refused database that ran another branch's or an earlier
-commit's migration, or an edit of one, such as a test or preview database, is reset: drop it,
+commit's migration, or an edit of one, and need not keep its data, such as a test or preview database, is reset: drop it,
 create it empty, install the `vector` extension where the server's login may not, and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
 or a start with the step off. This includes a
 fresh preview or development database that a newer build created, where that build recorded as

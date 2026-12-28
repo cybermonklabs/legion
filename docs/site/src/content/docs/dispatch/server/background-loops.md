@@ -118,7 +118,7 @@ The handlers of a workflow run and of a merged pull request can store what GitHu
 The same GitHub delivery can reach the intake more than once, so an effect that must happen once stores the delivery's id in its own transaction.
 The intake drops an event whose payload names another repository than its subject, because the listener publishes the events of a repository that its rename setting (`ENVOY_GITHUB_REPOSITORY_RENAMES`) names a second time under the former name.
 For a check's results, Dispatch takes from the event of a CI-results run only which run to read, and it reads every fact of them from GitHub, so a forged event cannot make it record a result that GitHub does not hold.
-The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres, unless that record overflowed or is gone, the `closed` event never arrived (no line says so), or a settlement's write failed at each delivery that `headWriteMaxDeliveries` allows, which an ERROR line then says.
+The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres, unless that record overflowed or is gone, the `closed` event never arrived (no line says so), or a settlement's write failed at each delivery that `headWriteMaxDeliveries` allows.
 
 The intake hands an event back to NATS when its write failed and no other loop is sure to make that write, because acknowledging the event could lose it.
 It hands a pull request's event back, or saves it for the reconcile, for a database failure anywhere before the write of the head row, the attribution's own reads included, because an outage reaches those reads first and the row would be lost all the same.
