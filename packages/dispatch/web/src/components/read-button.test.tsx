@@ -329,7 +329,7 @@ async function focusAmongErrors(
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const places = Array.from({ length: count }, (_, at) => at);
   const answers = places.map(() => Promise.withResolvers<string>());
-  const waits = (at: number) => answers[at] as PromiseWithResolvers<string>;
+  const waits = (at: number) => answers[at] as ReturnType<typeof Promise.withResolvers<string>>;
   let down = true;
   let removePart: (at: number) => void = () => undefined;
   function Part({ at }: { readonly at: number }): ReactNode {
@@ -454,7 +454,7 @@ test("a chain that begins with a save, whose reads two sections are refused, end
   const read = (at: number) => {
     if (mode === "answers") return Promise.resolve("Loaded");
     if (mode === "refuses") return Promise.reject(new ApiError(403, { error: "no" }));
-    return (answers[at] as PromiseWithResolvers<string>).promise;
+    return (answers[at] as ReturnType<typeof Promise.withResolvers<string>>).promise;
   };
   function Section({ at }: { readonly at: number }): ReactNode {
     const query = useQuery({ queryFn: () => read(at), queryKey: ["section", at] });

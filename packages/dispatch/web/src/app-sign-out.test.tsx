@@ -554,7 +554,8 @@ test("a sign-in page stays as it is while the check is asked again and gets no a
 
 test("the moved page keeps the address that the 401 named, through a check with no answer", async () => {
   const canonical = "https://new.example.test";
-  let refusal = new ApiError(401, { error: "sign in", former: true, origins: [canonical] });
+  const moved = { error: "sign in", former: true, origins: [canonical] };
+  let refusal = new ApiError(401, moved);
   const app = renderApp({ whoAmI: () => Promise.reject(refusal) });
   try {
     await screen.findByRole("link", { name: canonical });

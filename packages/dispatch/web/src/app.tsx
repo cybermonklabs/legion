@@ -1334,8 +1334,6 @@ export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
   const [lastEnd, setLastEnd] = useState<Error | null>(null);
-  // A check that gets no answer says nothing about a session that ended, and the query still holds
-  // the person of before.
   const sessionEnd = isUnauthorized(whoAmI.error)
     ? whoAmI.error
     : whoAmI.isSuccess

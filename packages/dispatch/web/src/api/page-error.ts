@@ -55,12 +55,13 @@ export function useReadState(queryKey: QueryKey | undefined): ReadState {
   return state as ReadState;
 }
 
-type PageQuery = Pick<UseQueryResult, "data" | "fetchStatus" | "refetch"> & {
-  readonly error: unknown;
-};
+type PageQuery = Pick<
+  UseQueryResult<unknown, unknown>,
+  "data" | "error" | "fetchStatus" | "refetch"
+>;
 
 export type PageRead = ReadState &
-  Pick<UseQueryResult, "fetchStatus" | "refetch"> & {
+  Pick<PageQuery, "fetchStatus" | "refetch"> & {
     /** How the read ended last, where `error` is a refusal that still stands. */
     readonly ended: { readonly error: unknown };
     /** The state at the moment of the call, for a control that leaves with its error. */
