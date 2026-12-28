@@ -51,7 +51,6 @@ import { REGISTRATION_SETTLE_MS, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client
 import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-client/errors"
 import {
   inboundRestoredNoticeText,
-  inboundUnavailable,
   inboundUnavailableNoticeText,
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage"
@@ -111,6 +110,7 @@ import {
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
+  isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
@@ -216,6 +216,7 @@ import {
 } from "./session-state"
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
 import { shorterInterval } from "./shorter-interval"
+import { StartupDeferral } from "./startup-deferral"
 import { gatedStderr } from "./stop-gates"
 import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
@@ -236,6 +237,7 @@ import {
   userTurnState,
   userTurnStateFile,
 } from "./user-turn-state"
+import { inboundUnavailableWithTopics } from "./withheld-topics-outage"
 
 const CHANNEL_INSTRUCTIONS =
   "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
@@ -286,14 +288,20 @@ interface ChannelNotificationOf<Take, Block> {
   readonly dispatchMessageId?: string
   readonly take?: Take
   readonly blocks?: readonly Block[]
+  /** True for a notice that asks nothing of the model, which starts no turn in an idle session. */
+  readonly status?: true
   readonly carried?: string
 }
 
 export type ChannelNotification = ChannelNotificationOf<TakenMessage, ModContentBlock>
 
-export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotifier {
+export function terminalNotifier(claude: Pick<ModSession, "show" | "showStatus">): ChannelNotifier {
   return {
-    notification: async ({ content, blocks, eventId, dispatchMessageId }) => {
+    notification: async ({ content, blocks, eventId, dispatchMessageId, status }) => {
+      if (status === true) {
+        await claude.showStatus(content)
+        return "taken"
+      }
       await claude.show({
         content: blocks ?? [{ type: "text", text: content }],
         text: content,
@@ -385,6 +393,8 @@ interface ChannelWaitingMark {
 export interface ChannelDeliveryPath extends ChannelDelivery {
   markWaitingPersonMessages(): ChannelWaitingMark
   notice(content: string, addressed?: string): Promise<void>
+  /** Shows a notice that asks nothing of the model and wakes no idle session. */
+  status(content: string): Promise<void>
 }
 
 export interface FollowResult {
@@ -616,7 +626,7 @@ interface WaitingPersonDelivery {
 }
 
 function deliveredDispatchMessage(rendered: RenderInboundResult): string | undefined {
-  if (rendered.envelope?.source !== "dispatch" || rendered.delivery?.resource !== "message") {
+  if (rendered.envelope?.source !== "dispatch" || !isTargetedPost(rendered.delivery)) {
     return undefined
   }
   return rendered.payloadShownAsText === undefined ? rendered.delivery.id : undefined
@@ -664,7 +674,7 @@ function dispatchCardFields(
   const delivered = deliveredDispatchMessage(rendered)
   return {
     ...(delivered === undefined ? {} : { dispatchMessageId: delivered }),
-    ...(rendered.delivery?.resource === "message"
+    ...(rendered.delivery !== undefined
       ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
       : {}),
   }
@@ -1180,7 +1190,7 @@ interface ShownTakeContext {
 
 function recordShownTake(context: ShownTakeContext): void {
   const { input, rendered, recipient, write, outcome } = context
-  if (write === undefined && outcome === "taken" && rendered.delivery?.resource === "message") {
+  if (write === undefined && outcome === "taken" && rendered.delivery !== undefined) {
     input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
   }
 }
@@ -1356,6 +1366,16 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
           await input.notifier.card({ content })
         } else {
           await input.notifier.notification({ content })
+        }
+      })
+    },
+    status(content) {
+      return queued(async () => {
+        if (input.stopping?.() === true) return
+        if (input.notifier.card !== undefined) {
+          await input.notifier.card({ content, status: true })
+        } else {
+          await input.notifier.notification({ content, status: true })
         }
       })
     },
@@ -1676,6 +1696,8 @@ function installChannelSetup<Host extends object, Mod>(
   }) ?? { turnStopLifetime: undefined, turnStop: undefined }
   const showNotice = (content: string, addressed?: string): Promise<void> =>
     vars.shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
+  const showStatus = (content: string): Promise<void> =>
+    vars.shuttingDown ? Promise.resolve() : delivery.status(content)
   const handoffFile = handoffFileOf({ options })
 
   const serialized = <T>(write: () => Promise<T>): Promise<T> => {
@@ -1767,6 +1789,7 @@ function installChannelSetup<Host extends object, Mod>(
     turnStopLifetime,
     turnStop,
     showNotice,
+    showStatus,
     handoffFile,
     serialized,
     shutdownSettleMs,
@@ -1915,6 +1938,7 @@ function installRelay(
     sessionStderr,
     delivery,
     showNotice,
+    showStatus,
     serialized,
     dedupe,
     tellGapNotice,
@@ -2005,6 +2029,10 @@ function installRelay(
         return
       }
       claim.release()
+      if (error instanceof StartupDeferral) {
+        frame.nak("startup_deferral")
+        return
+      }
       throw error
     } finally {
       owner.handoffs.delete(handoff)
@@ -2235,30 +2263,33 @@ function installRelay(
     await ledger.released(topics, settledShortKeys)
   }
 
-  const inboundOutage = inboundUnavailable(
-    (outage, telling) => {
-      const { line, told } = INBOUND_UNAVAILABLE_LINES[outage.kind]
+  const inboundOutage = inboundUnavailableWithTopics(
+    (outage) => {
+      const { line } = INBOUND_UNAVAILABLE_LINES[outage.kind]
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
       sessionStderr(line(outage.why, retrying))
-      if (!telling.writes) return
-      showNotice(inboundUnavailableNoticeText(outage, retrying, telling)).catch(
-        (noticeError: unknown) => {
-          sessionStderr(
-            `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
-          )
-        },
-      )
+      // R3: automatic outage notices removed. Only GitHub-withheld events get
+      // one warning per interruption because the session may need to check
+      // GitHub for missed events it cannot replay.
+      if (outage.kind === "github_withheld") {
+        sendGithubWithheldOnce(outage, false, retrying)
+      }
     },
     {
-      restored: ({ kind }, telling) => {
-        const { line, told } = INBOUND_RESTORED_LINES[kind]
+      restored: (ended) => {
+        const { line } = INBOUND_RESTORED_LINES[ended.kind]
         sessionStderr(line)
-        if (!telling.writes) return
-        showNotice(inboundRestoredNoticeText(kind)).catch((noticeError: unknown) => {
-          sessionStderr(
-            `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
-          )
-        })
+        // R3: when github_withheld was superseded by a deeper outage, the tell
+        // callback did not fire for it (depth check in inboundUnavailable).
+        // #6362's restored calls back once per tracked kind on recovery. Use
+        // the ended outage directly — it was never set by tell in deep-first.
+        if (ended.kind === "github_withheld") {
+          sendGithubWithheldOnce(ended, true)
+          githubWithheldNoticed = false
+          githubWithheldEpisode += 1
+        }
+        // R3: no session-facing recovery notices. Operator logs trace the
+        // recovery; the session receives no routine row or waking event.
       },
       stopping: () => vars.shuttingDown,
     },

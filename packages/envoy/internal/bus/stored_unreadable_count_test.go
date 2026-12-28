@@ -171,8 +171,17 @@ func TestEachStoredReadTheLeaderCannotServeLogsOneErrorLine(t *testing.T) {
 
 func TestAConsumerFirstOwnMessageReadNamesItsKnownSessionAcrossProjects(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		t.Run(string(mode), func(t *testing.T) {
+	for _, row := range []struct {
+		name           string
+		mode           consumernames.Mode
+		subject, query string
+	}{
+		{"fixed", consumernames.ModeFixed, "notifications.agent.PRIV.ses_first_own_project", "notifications.agent.*.ses_first_own_project"},
+		{"fresh", consumernames.ModeFresh, "notifications.agent.PRIV.ses_first_own_project", "notifications.agent.*.ses_first_own_project"},
+		{"fixed, on Dispatch's form", consumernames.ModeFixed, "notifications.dispatch.agent.PRIV.ses_first_own_project", "notifications.dispatch.agent.*.ses_first_own_project"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			mode, subject, query := row.mode, row.subject, row.query
 			s := newUnreadableStream(t)
 			registry := metrics.New()
 			logs := &loggedLines{}
@@ -194,8 +203,6 @@ func TestAConsumerFirstOwnMessageReadNamesItsKnownSessionAcrossProjects(t *testi
 			}
 			const session = "ses_first_own_project"
 			const legacy = "notifications.agent.ses_first_own_project"
-			const subject = "notifications.agent.PRIV.ses_first_own_project"
-			const query = "notifications.agent.*.ses_first_own_project"
 			first := s.store(t, subject, 1)[0]
 			s.reads.Fail(bustest.NextRead, query, -1)
 			start, err := consumers.Ensure(ctx, session, []string{legacy}, 0)
@@ -488,6 +495,9 @@ func TestStoredHandoffOwnerRequiresAnExactSubjectAndNeverInfersWildcardIdentity(
 		{"shared wake", bus.LegionWakeTopic, bus.LegionWakeTopic, "subject", "", "listener_session"},
 		{"wildcard agent", "notifications.agent.ses_exact", "notifications.agent.*", "subject", "", "listener_session"},
 		{"unannotated project wildcard with literal session", "notifications.agent.PRIV.ses_exact", "notifications.agent.*.ses_exact", "subject", "", "listener_session"},
+		{"exact Dispatch form", "notifications.dispatch.agent.PRIV.ses_exact", "notifications.dispatch.agent.PRIV.ses_exact", "agent", "ses_exact", "listener_session"},
+		{"exact merge-state form", "notifications.github._._.merge_state.ses_exact.acme.widgets.7", "notifications.github._._.merge_state.ses_exact.acme.widgets.7", "agent", "ses_exact", "listener_session"},
+		{"project wildcard over a Dispatch form", "notifications.dispatch.agent.PRIV.ses_exact", "notifications.dispatch.agent.*.ses_exact", "subject", "", "listener_session"},
 		{"wildcard kept cursor", "notifications.envoy.kept.cursor.known-role", "notifications.envoy.kept.cursor.*", "subject", "", "listener_role"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
