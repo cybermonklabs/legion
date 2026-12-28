@@ -64,6 +64,7 @@ _REPLAY = model_go_case_cap(
                 "model": model,
                 "module": "packages/envoy",
                 "package": "./modelreplay/deliverypromise",
+                "tags": ["testhooks"],
                 "test2json": "$(rlocationpath //bazel/go:test2json)",
             }),
         } if model == "delivery-promise" else {}),
