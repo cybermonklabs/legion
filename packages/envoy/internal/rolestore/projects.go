@@ -58,11 +58,11 @@ func (p *projects) private(ctx context.Context, project string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !synced.Listed || synced.Marker {
+	if !synced.Listed || synced.Marker || synced.FromServer {
 		return false, errListNotWhole
 	}
 	own, err := p.read(ctx, project)
-	if err != nil || own.Listed && !own.Marker {
+	if err != nil || own.Listed && (!own.Marker || own.FromServer) {
 		return true, err
 	}
 	again, err := p.read(ctx, bus.PrivateProjectsSyncedKey)

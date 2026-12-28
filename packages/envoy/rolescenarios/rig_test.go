@@ -80,7 +80,7 @@ func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *re
 	r.t.Helper()
 	conn := testnats.Connect(r.t, r.cluster.URL())
 	signals := roleservice.NewSignals(metrics.New())
-	stores, end, err := rolestore.Open(testwait.Context(r.t), conn, signals, slog.New(slog.DiscardHandler))
+	stores, end, err := rolestore.Open(testwait.Context(r.t), conn, &rolestore.SeenLeases{}, signals, slog.New(slog.DiscardHandler))
 	if err != nil {
 		r.t.Fatal(err)
 	}

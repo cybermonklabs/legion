@@ -30,6 +30,7 @@ go_library(
         "//packages/envoy/internal/serviceboot",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",

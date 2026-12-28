@@ -58,9 +58,6 @@ func NewWorldOn(clock func() time.Time) *World {
 	}
 	w.groups.Small.Side, w.groups.Rest.Side = roleservice.SideService, roleservice.SideService
 	w.Mail = rolemailboxtest.NewStore(w.Now, mailRoom)
-	for _, bucket := range []*Bucket{&w.Leases, &w.Links, &w.Outcomes} {
-		bucket.now, bucket.MarkerLife = w.Now, time.Hour
-	}
 	return w
 }
 

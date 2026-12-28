@@ -51,18 +51,21 @@ type ID string
 // the operator's message notifications.envoy.mailbox.role.hold.barrier, which stands in the same
 // stream during a maintenance stop.
 func Parse(subject string) (of Name, id ID, ok bool) {
-	words := 0
-	for word := range strings.SplitSeq(subject, ".") {
-		if word == "" || strings.ContainsAny(word, "*> \t\r\n") {
-			return "", "", false
-		}
-		words++
-	}
-	if words != 7 {
+	if !Literal(subject) || strings.Count(subject, ".") != 6 {
 		return "", "", false
 	}
 	cut := strings.LastIndexByte(subject, '.')
 	return Name(subject[:cut]), ID(subject[cut+1:]), true
+}
+
+// Literal says whether a subject names one subject alone: it has no wildcard and no empty word.
+func Literal(subject string) bool {
+	for word := range strings.SplitSeq(subject, ".") {
+		if word == "" || strings.ContainsAny(word, "*> \t\r\n") {
+			return false
+		}
+	}
+	return true
 }
 
 func subjectOf(of Name, id ID) (string, error) {
@@ -80,7 +83,8 @@ type Ref struct {
 }
 
 // Copy is a stored copy. First is the store's time. Meta is what Put stored beside the body, and the
-// store can add fields of its own.
+// store can add fields of its own. It is empty for a message that no client surely wrote, whatever its
+// header says, so such a message is never taken for a copy.
 type Copy struct {
 	Ref
 	First time.Time
@@ -157,8 +161,8 @@ type Ender interface {
 // subject holds none, and is ErrThere if it holds one, which stays as it is. Subjects
 // lists the subjects one word below a name, or every subject for an empty name, in the order of the text. End
 // deletes the message of one subject, unless the message there now has a higher sequence. It is ErrGone if
-// there was nothing to delete, and ErrInvalid for a subject that Parse refuses or a sequence of 0: that
-// request could empty every mailbox.
+// there was nothing to delete, and ErrInvalid for a subject with a wildcard or an empty word, or for a
+// sequence of 0: that request could empty every mailbox.
 type Store interface {
 	Identity(ctx context.Context) (string, error)
 	Put(ctx context.Context, subject string, meta map[string]string, body []byte) error
@@ -173,9 +177,10 @@ type Store interface {
 // at their longest. Put refuses a copy that takes more alone. Note says what the caller has to know of a copy
 // that waits, and copies with the same note share it in memory. A copy whose Note is an error counts as
 // unreadable, and one whose error is ErrForeign is deleted, since it stands in the way of the copy with its
-// id.
+// id. So is each message under a subject of no copy, which would never end, but for the one under Barrier.
 type Box struct {
 	Store     Store
+	Barrier   string
 	Now       func() time.Time
 	MaxAge    time.Duration
 	PageBytes int
@@ -309,11 +314,12 @@ func inStoredOrder(a, b Waits) int { return cmp.Compare(a.Sequence, b.Sequence) 
 // copy never changes, so each one is read once and then remembered: a call reads only what is new,
 // what it could not read before, and what looks due. Nothing may be ended by what Waiting says. No
 // call takes from another one a copy that it listed: the memory saves reads, and each call answers
-// from what it listed itself. It deletes each message that is no copy.
+// from what it listed itself. It deletes each message that is no copy. For an empty name, a mailbox without a
+// name counts the messages that were under a subject of no copy.
 func (b *Box) Waiting(ctx context.Context, of Name) ([]Mailbox, error) { return b.look(ctx, of, true) }
 
 func (b *Box) look(ctx context.Context, of Name, cleans bool) ([]Mailbox, error) {
-	subjects, err := b.list(ctx, of)
+	subjects, strays, err := b.list(ctx, of)
 	if err != nil {
 		return nil, err
 	}
@@ -354,6 +360,9 @@ func (b *Box) look(ctx context.Context, of Name, cleans bool) ([]Mailbox, error)
 		return nil, err
 	}
 	var boxes []Mailbox
+	if cleans && len(strays) > 0 {
+		boxes = append(boxes, b.deleteStrays(ctx, strays))
+	}
 	for i, subject := range subjects {
 		m := sights[i]
 		if m.sequence == 0 && !unreadable[i] {
@@ -382,12 +391,40 @@ func (b *Box) look(ctx context.Context, of Name, cleans bool) ([]Mailbox, error)
 	return boxes, nil
 }
 
-func (b *Box) list(ctx context.Context, of Name) ([]string, error) {
+func (b *Box) list(ctx context.Context, of Name) (copies, strays []string, err error) {
 	subjects, err := b.Store.Subjects(ctx, of)
-	return slices.DeleteFunc(subjects, func(subject string) bool {
-		_, _, ok := Parse(subject)
-		return !ok
-	}), err
+	for _, subject := range subjects {
+		if _, _, ok := Parse(subject); ok {
+			copies = append(copies, subject)
+		} else if subject != b.Barrier {
+			strays = append(strays, subject)
+		}
+	}
+	return copies, strays, err
+}
+
+func (b *Box) deleteStrays(ctx context.Context, subjects []string) (box Mailbox) {
+	var mu sync.Mutex
+	var group errgroup.Group
+	group.SetLimit(readsAtOnce)
+	for _, subject := range subjects {
+		group.Go(func() error {
+			c, err := b.Store.Read(ctx, subject)
+			if err == nil {
+				err = b.Store.End(ctx, subject, c.Sequence)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				box.Foreign++
+			} else if !errors.Is(err, ErrGone) {
+				box.Unreadable++
+			}
+			return nil
+		})
+	}
+	_ = group.Wait()
+	return box
 }
 
 func (b *Box) read(ctx context.Context, subjects []string, take func(i int, c Copy, m memo, err error)) error {
@@ -498,7 +535,7 @@ func (b *Box) end(ctx context.Context, e Ender, subject string, c Copy, how End)
 // then deletes. It goes on after a copy that fails, and returns the first error at the end. A copy
 // that the store or its owner cannot read stays and counts as unreadable: nobody knows whom to tell.
 func (b *Box) Expire(ctx context.Context, of Name, e Ender) (ended, unreadable int, err error) {
-	subjects, err := b.list(ctx, of)
+	subjects, _, err := b.list(ctx, of)
 	if err != nil {
 		return 0, 0, err
 	}

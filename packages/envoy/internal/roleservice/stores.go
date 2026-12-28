@@ -35,7 +35,7 @@ type Stores struct {
 //
 // Read finds no record only if the leader's index names none: a record that is there and cannot be read is an
 // error. Write and Delete land only if the key is still as a read saw it, and are false if it is not. Their
-// error says nothing about whether they landed. Keys can name a deleted record too.
+// error says nothing about whether they landed. Keys can name a key under which Read finds no record.
 type Bucket interface {
 	Read(ctx context.Context, key string) (Record, error)
 	Write(ctx context.Context, key string, value []byte, read uint64) (bool, error)

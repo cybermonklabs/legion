@@ -134,6 +134,13 @@ Each group's record (`roles.Group`) names a side:
 
 - `service`: this service serves the group.
 
+Write a group's record with `nats kv create` or `nats kv update`, which name the revision that they replace.
+The service takes a record that `nats kv put` wrote for one that the hub was made to store, and puts the last good one back.
+
+Delete a key of the role stores with `nats stream purge KV_<bucket> --subject '$KV.<bucket>.<key>'`.
+`nats kv del` writes a marker, which the service takes for one that the hub was made to store, and `nats kv purge` writes one that these stores refuse.
+Note the time of a deleted lease as `leases_lost_at` in the record of the role's group, with `nats kv update`.
+
 A replica may use the answer for 10 seconds, and an act ends 30 seconds after that read.
 
 ## Sends
@@ -214,6 +221,7 @@ The listener logs `listener role send does not wait for its role's kept messages
 ## Calls of a role's holder
 
 Beside the sends, the service answers `claim`, `read`, `catchup`, `receipt`, `refuse` and `release` on `envoy.roles.v1.<call>.session.<session>.<context>`, `read` from a daemon and from Dispatch too, `holders` from Dispatch alone, and `successors` from a listener and from `catchup`.
+On a hub neither of the last two hears an answer to `successors` yet, since no grant lets the service publish into their inboxes.
 The requests and the answers are in `packages/envoy/listenerwire/native` (`role_calls.go`, `leaseread.go` and `role_chain.go`).
 Each call states the caller's scope in the header `Envoy-Role-Authority`.
 

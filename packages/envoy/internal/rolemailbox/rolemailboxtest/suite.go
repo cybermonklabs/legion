@@ -19,13 +19,25 @@ import (
 // blocks of 32,000 bytes, so that the suite knows which copies share one.
 const Room = 120_000
 
-// Rig is one empty store under test with the faults that the suite makes in it.
+// The answers of a server that Aim can have stored: one of no copy, and three to a direct read of a message
+// that has the header of a copy. HiddenHeaders has bytes after an empty line of that header, which hide what
+// the server adds to it, and NoHeader is asked for without the header.
+const (
+	NoCopy        = "no copy"
+	WholeCopy     = "a whole copy"
+	HiddenHeaders = "a copy with hidden headers"
+	NoHeader      = "a copy without its header"
+)
+
+// Rig is one empty store under test with the faults that the suite makes in it. Aim has the server store an
+// answer on a subject. Pull has it deliver a message of another stream into the store, and says where that lies.
 type Rig struct {
 	Store      rolemailbox.Store
 	Prefix     string
 	Others     []rolemailbox.Store
 	Break      func(t *testing.T, unopenable, damaged string) (mend func())
-	Aim        func(t *testing.T, subject string)
+	Aim        func(t *testing.T, subject, answer string)
+	Pull       func(t *testing.T) (subject string)
 	StopLeader func(t *testing.T) (start func())
 	StandStill func(t *testing.T) (goOn func())
 }
@@ -44,6 +56,7 @@ func Run(t *testing.T, start func(t *testing.T) Rig) {
 		{"a full store refuses and loses nothing", fullStore},
 		{"a copy that cannot be read is never gone", unreadable},
 		{"an answer that is aimed at a mailbox covers no copy", aimed},
+		{"a message under no copy's subject is deleted", strays},
 		{"a store that stands still makes a call late and no more", standsStill},
 		{"no leader", noLeader},
 	} {
@@ -85,7 +98,7 @@ func (r Rig) all(t *testing.T) []string {
 
 func (r Rig) box() *rolemailbox.Box {
 	return &rolemailbox.Box{
-		Store: r.Store, Now: time.Now, MaxAge: 72 * time.Hour, PageBytes: Room,
+		Store: r.Store, Barrier: r.barrier(), Now: time.Now, MaxAge: 72 * time.Hour, PageBytes: Room,
 		Fits: func(c rolemailbox.Copy) int { return len(c.Body) },
 		Note: func(c rolemailbox.Copy) (string, error) {
 			if c.Meta["Envoy-Role-Copy"] == "" {
@@ -188,7 +201,7 @@ func endTakesOne(t *testing.T, r Rig) {
 }
 
 func endIsExact(t *testing.T, r Rig) {
-	copies := []string{r.subject("a.b", "1"), r.subject("a.b", "2"), r.subject("c.d", "1"), r.barrier()}
+	copies := []string{r.subject("a.b", "1"), r.subject("a.b", "2"), r.subject("c.d", "1")}
 	var last uint64
 	for _, subject := range copies {
 		last = r.put(t, subject, "x").Sequence
@@ -198,8 +211,8 @@ func endIsExact(t *testing.T, r Rig) {
 		subject  string
 		sequence uint64
 	}{
-		{"", last}, {">", last}, {r.Prefix + ">", last}, {r.Prefix + "a.b", last}, {r.subject("a.b", "*"), last},
-		{r.subject("a.b", ">"), last}, {r.subject("*.b", "1"), last}, {r.subject("a.b", ""), last}, {r.subject("a.b", "1.2"), last}, {r.barrier(), last},
+		{"", last}, {">", last}, {r.Prefix + ">", last}, {r.subject("a.b", "*"), last},
+		{r.subject("a.b", ">"), last}, {r.subject("*.b", "1"), last}, {r.subject("a.b", ""), last},
 		{r.subject("a.b", "1"), 0},
 	} {
 		if err := r.Store.End(t.Context(), request.subject, request.sequence); !errors.Is(err, rolemailbox.ErrInvalid) {
@@ -231,6 +244,29 @@ func listing(t *testing.T, r Rig) {
 	}
 }
 
+func strays(t *testing.T, r Rig) {
+	good := r.put(t, r.subject("a.b", "1"), "x")
+	r.put(t, r.barrier(), "hold")
+	r.put(t, r.subject("a.b.c", "2"), "x")
+	pulled := r.Pull(t)
+	testwait.Eventually(t, "the pulled message to be stored on "+pulled, func() bool { return slices.Contains(r.all(t), pulled) })
+	boxes, err := r.box().Waiting(t.Context(), "")
+	if err != nil || len(boxes) != 2 || boxes[0].Name != "" || boxes[0].Foreign != 2 || boxes[0].Unreadable != 0 || len(boxes[1].Copies) != 1 || boxes[1].Copies[0].Ref != good.Ref {
+		t.Errorf("the mailboxes are %+v, %v, want 2 messages of none and the one copy", boxes, err)
+	}
+	if left := r.all(t); !slices.Equal(left, []string{r.subject("a.b", "1"), r.barrier()}) {
+		t.Errorf("the store holds %q, want the copy and the operator's message", left)
+	}
+	for _, none := range []string{r.Prefix + "a.b", r.subject("a.b", "1.2")} {
+		if err := r.Store.End(t.Context(), none, 100); !errors.Is(err, rolemailbox.ErrGone) {
+			t.Errorf("an end of %q, where nothing lies: %v", none, err)
+		}
+	}
+	if got := r.read(t, r.subject("a.b", "1")); got.Ref != good.Ref {
+		t.Errorf("the copy is %+v after them, and was %+v", got.Ref, good.Ref)
+	}
+}
+
 func large(i int) []byte { return bytes.Repeat(fmt.Append(nil, i%10), 10_000) }
 
 func fullStore(t *testing.T, r Rig) {
@@ -257,10 +293,10 @@ func fullStore(t *testing.T, r Rig) {
 	r.put(t, r.subject("a.b", "new"), string(large(0)))
 }
 
-func (r Rig) aim(t *testing.T, subjects ...string) {
+func (r Rig) aim(t *testing.T, answer string, subjects ...string) {
 	t.Helper()
 	for _, subject := range subjects {
-		r.Aim(t, subject)
+		r.Aim(t, subject, answer)
 	}
 	last := subjects[len(subjects)-1]
 	testwait.Eventually(t, "the answer to be stored on "+last, func() bool { return slices.Contains(r.all(t), last) })
@@ -270,7 +306,7 @@ func aimed(t *testing.T, r Rig) {
 	const name = "a.b"
 	waits, empty := r.subject(name, "waits"), r.subject(name, "empty")
 	before := r.put(t, waits, "waits")
-	r.aim(t, waits, empty)
+	r.aim(t, NoCopy, waits, empty)
 	if after := r.read(t, waits); after.Ref != before.Ref || string(after.Body) != "waits" {
 		t.Errorf("the copy that waits is %+v after the answer, and was %+v", after, before)
 	}
@@ -283,23 +319,26 @@ func aimed(t *testing.T, r Rig) {
 	if got := r.put(t, empty, "lands"); string(got.Body) != "lands" {
 		t.Errorf("the copy with the id of the answer is %+v", got)
 	}
-	const sent = "before-a-look"
-	r.aim(t, r.subject(name, sent))
 	box, to := r.box(), rolemailbox.Name(r.Prefix+name)
-	if got, err := box.Find(t.Context(), to, sent); !errors.Is(err, rolemailbox.ErrTryAgain) {
-		t.Errorf("the answer counts as the copy %+v, %v", got, err)
-	}
-	if err := box.Put(t.Context(), to, sent, ours, []byte("lands")); !errors.Is(err, rolemailbox.ErrTryAgain) {
-		t.Errorf("put a copy where an answer stands: %v", err)
-	}
-	if _, err := box.Waiting(t.Context(), ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := box.Put(t.Context(), to, sent, ours, []byte("lands")); err != nil {
-		t.Errorf("the same put once the answer is deleted: %v", err)
-	}
-	if got := r.read(t, r.subject(name, sent)); string(got.Body) != "lands" {
-		t.Errorf("the put is a success, and the message there is %+v", got)
+	for i, answer := range []string{NoCopy, WholeCopy, HiddenHeaders, NoHeader} {
+		id := rolemailbox.ID(fmt.Sprintf("sent-%d", i))
+		subject := r.subject(name, string(id))
+		r.aim(t, answer, subject)
+		if got, err := box.Find(t.Context(), to, id); !errors.Is(err, rolemailbox.ErrTryAgain) {
+			t.Errorf("the answer with %s counts as the copy %+v, %v", answer, got, err)
+		}
+		if err := box.Put(t.Context(), to, id, ours, []byte("lands")); !errors.Is(err, rolemailbox.ErrTryAgain) {
+			t.Errorf("put a copy where the answer with %s stands: %v", answer, err)
+		}
+		if _, err := box.Waiting(t.Context(), ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := box.Put(t.Context(), to, id, ours, []byte("lands")); err != nil {
+			t.Errorf("the same put once the answer with %s is deleted: %v", answer, err)
+		}
+		if got := r.read(t, subject); string(got.Body) != "lands" {
+			t.Errorf("the put is a success, and the message there is %+v", got)
+		}
 	}
 }
 
@@ -332,7 +371,7 @@ func unreadable(t *testing.T, r Rig) {
 		t.Errorf("end the damaged copy: %v", err)
 	}
 	probe := r.subject("other.box", "probe")
-	r.aim(t, unopenable, damaged, probe)
+	r.aim(t, NoCopy, unopenable, damaged, probe)
 	if err := r.Store.End(t.Context(), probe, r.read(t, probe).Sequence); err != nil {
 		t.Fatal(err)
 	}

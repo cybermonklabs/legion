@@ -204,7 +204,7 @@ func noticeWithoutItsStream(t *testing.T, r *rig, notices roleservice.Notices) {
 func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 	refused := func(t *testing.T, stream, why string) {
 		t.Helper()
-		_, _, err := rolestore.Open(testwait.Context(t), client, nil, slog.New(slog.DiscardHandler))
+		_, _, err := rolestore.Open(testwait.Context(t), client, &rolestore.SeenLeases{}, nil, slog.New(slog.DiscardHandler))
 		if err == nil || !strings.Contains(err.Error(), strings.TrimPrefix(stream, "KV_")) || !strings.Contains(err.Error(), why) {
 			t.Errorf("Open says %v, want an error that names %s and says %q", err, stream, why)
 		}
@@ -233,8 +233,9 @@ func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 		"outcomes that never end":           {outcomesStream, "for 0s", func(c *nats.StreamConfig) { c.MaxAge = 0 }},
 		"outcomes that end after a day":     {outcomesStream, "for 24h", func(c *nats.StreamConfig) { c.MaxAge = 24 * time.Hour }},
 		"leases that keep two values":       {leasesStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
-		"links whose markers never end":     {linksStream, "allow_msg_ttl", func(c *nats.StreamConfig) { c.AllowMsgTTL = false }},
-		"groups without a roll-up":          {groupsStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = false }},
+		"links that can end by themselves":  {linksStream, "allow_msg_ttl", func(c *nats.StreamConfig) { c.AllowMsgTTL = true }},
+		"groups that a roll-up empties":     {groupsStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
+		"outcomes that a roll-up empties":   {outcomesStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			config := rolestoretest.Configs()[c.stream]

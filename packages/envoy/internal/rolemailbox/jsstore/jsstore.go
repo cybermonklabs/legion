@@ -217,7 +217,7 @@ func copyOf(a answer) (rolemailbox.Copy, error) {
 		return rolemailbox.Copy{}, fmt.Errorf("%w: an answer without a message", rolemailbox.ErrTryAgain)
 	}
 	meta := map[string]string{}
-	if len(m.Header) > 0 {
+	if bus.WrittenByClient(m.Header) {
 		fields, err := nats.DecodeHeadersMsg(m.Header)
 		if err != nil {
 			return rolemailbox.Copy{}, fmt.Errorf("%w: the header of %s: %v", rolemailbox.ErrUnreadable, m.Subject, err)
@@ -259,7 +259,7 @@ func (s *Store) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, er
 // own, which the server compares and deletes in one step. A purge of 0 messages also stands for a
 // copy whose bytes are damaged, so the subject is read again before it counts as gone.
 func (s *Store) End(ctx context.Context, subject string, sequence uint64) error {
-	if _, _, ok := rolemailbox.Parse(subject); !ok || sequence == 0 {
+	if !rolemailbox.Literal(subject) || sequence == 0 {
 		return fmt.Errorf("%w: a delete of %q at %d", rolemailbox.ErrInvalid, subject, sequence)
 	}
 	a, err := s.write(ctx, s.request("STREAM.PURGE", struct {

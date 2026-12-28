@@ -42,6 +42,9 @@ func rights() []string {
 		storetest.NoticeSubject,
 		storetest.PushSubject,
 	}
+	for _, stream := range []string{leasesStream, linksStream, groupsStream} {
+		allow = append(allow, "$JS.API.STREAM.PURGE."+stream)
+	}
 	for _, bucket := range rolestoretest.Buckets() {
 		allow = append(allow, "$JS.API.STREAM.INFO.KV_"+bucket, "$JS.API.STREAM.MSG.GET.KV_"+bucket)
 	}
@@ -119,7 +122,7 @@ func (r *rig) open(t *testing.T, client *nats.Conn) roleservice.Stores {
 
 func (r *rig) openWith(t *testing.T, client *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) roleservice.Stores {
 	t.Helper()
-	stores, end, err := rolestore.Open(testwait.Context(t), client, signals, logger)
+	stores, end, err := rolestore.Open(testwait.Context(t), client, &rolestore.SeenLeases{}, signals, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

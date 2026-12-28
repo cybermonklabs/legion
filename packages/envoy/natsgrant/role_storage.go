@@ -34,6 +34,9 @@ func RoleStorage() Permissions {
 	} {
 		publish = append(publish, KVRead(bucket)...)
 	}
+	for _, bucket := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket} {
+		publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+bucket)
+	}
 	const leases = kvStream + bus.RoleLeasesBucket
 	publish = append(publish,
 		jsAPI+"STREAM.INFO."+native.RoleMailboxStream,
