@@ -307,9 +307,9 @@
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
 //
-// envoy_dispatch_caller_database_seconds_total{caller_kind} counts each request's database time,
-// charged by caller kind: person, session, token or address. It has no series for an individual
-// caller.
+// envoy_dispatch_caller_database_seconds_total{caller_kind} counts the database time of each
+// request that writes an access-log line, charged by caller kind: person, session, token or address.
+// It has no series for an individual caller.
 // Caller share of database time, below, says which caller a request's time is charged to and
 // describes the per-minute caller-share log.
 //
@@ -677,8 +677,8 @@
 //   - In delivery: a program's deploys (lockDeployProgram), the session groups
 //     (lockSessionGroups), the change log's lock (queueLockChanges), a merged head's kept CI runs
 //     (lockMergedHeadCI), the heads of the stored pull requests a pass writes
-//     (lockStoredPullRequestHeads), a pull request's head, which a link read and a head write
-//     take (lockHeadLinkReadOf, through LockPullRequestHead), the heads of a repository's link
+//     (lockStoredPullRequestHeads), a pull request's head, which a link read, a head write
+//     and the CI reconcile take (lockHeadLinkReadOf, in LockPullRequestHead for the reconcile), the heads of a repository's link
 //     reads that the merge window parks (lockParkableLinkReadsOf), a pull request's facts row,
 //     which a settlement holding its approval check ask holds to its commit (lockWindowFacts), a
 //     repository's merge-window base, which a base move's mark holds to its commit
@@ -731,9 +731,10 @@
 // (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
 // (guardedDropTextTreePartition) and the write counts' triggers install its own 500 ms
 // lock_timeout (store.InstallEmbeddingsWriteCountsTriggers). A transactional migration's lock waits
-// run under pgmigrate.LockTimeout, its first locks under pgmigrate.FirstLockTimeout; a concurrent
-// index build's or drop's under pgmigrate.IndexBuildLockTimeout, and the deferred index builds' own
-// statements, whoever applies them, with none. The write phase's owner lock (store.QueueLockOwner)
+// run under pgmigrate.LockTimeout, or the lock_timeout that the migration sets for itself, and its
+// first locks under pgmigrate.FirstLockTimeout; a concurrent index build's or drop's under
+// pgmigrate.IndexBuildLockTimeout, and the deferred index builds' own statements, whoever applies
+// them, with none. The write phase's owner lock (store.QueueLockOwner)
 // waits past the default like every lock-only statement, and returns at once where the read phase
 // holds it.
 //

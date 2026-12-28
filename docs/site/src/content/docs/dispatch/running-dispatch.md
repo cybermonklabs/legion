@@ -1486,7 +1486,8 @@ files and configuration that its servers will use:
 
 With the step off or unset, a server runs migrations and release passes before it listens.
 Concurrent migration runners take turns so a migration applies once.
-Each attempt waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
+Each attempt waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/), or up to the bound that the migration sets for itself.
+A concurrent index build or drop waits up to five minutes for each lock, and the optional index builds below wait for theirs with no bound.
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
@@ -1598,7 +1599,8 @@ gives the commands.
 Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
 Dispatch applies each migration, in `envoy-dispatch migrate` or at a start with the step off,
-under a lock timeout, with retries.
+under a lock timeout, with retries. The six optional index builds alone wait for their own locks
+with no lock timeout.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
 with `SET LOCAL statement_timeout`. A concurrent index build runs with no statement timeout, and a
 migration that declares one for a build is refused; a concurrent index drop runs under its declared

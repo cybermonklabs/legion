@@ -63,7 +63,8 @@ A rollback of the image alone keeps the default.
 
 ## Caller share of database time
 
-Dispatch charges the database time of each request to one caller.
+Dispatch charges the database time of each request that writes an access-log line to one caller.
+Requests that write no line, such as checks on `/healthz`, scrapes of `/metrics` and the dashboard's pages and files, are charged to no one.
 It only measures: it refuses no request for the time its caller spent.
 The caller is the first of these that applies:
 
@@ -98,7 +99,8 @@ The time shows in two places:
 level=INFO msg="dispatch: caller share" minute=2026-10-25T05:55:00Z caller_kind=person caller=alice@example.com db_ms=4210 share=0.412 process_db_ms=10218
 ```
 
-`db_ms` is the time charged to the caller in that minute, `process_db_ms` is the time charged to all callers and `share` is the first over the second.
+`db_ms` is the time charged to the caller in that minute, and `process_db_ms` is the time charged to all callers.
+`share` is the caller's part of that total, worked out before both times are cut to whole milliseconds.
 A request is charged when it ends, so all of its time counts in that minute.
 Each process reports its own minute, so a share is a share of the process that served the caller.
 The server's background work is charged to no one, so a low `process_db_ms` does not show that the database is idle.
@@ -133,8 +135,8 @@ A migration runs under bounds of its own, not the role's default:
 
 | What | Bound | Constant in `pgmigrate` |
 | --- | --- | --- |
-| Each statement of a transactional migration | 5 minutes, or the bound that the migration declares | `MigrationStatementTimeout` |
-| Each lock wait of a transactional migration | 5 seconds | `LockTimeout` |
+| Each statement of a transactional migration | 5 minutes, or the bound that the migration declares or sets for itself | `MigrationStatementTimeout` |
+| Each lock wait of a transactional migration | 5 seconds, or the bound that the migration sets for itself | `LockTimeout` |
 | The lock that the runner takes on a table before the migration's statements | 2 seconds | `FirstLockTimeout` |
 | A migration that drops an index concurrently | 10 minutes, or the bound that the migration declares | `IndexBuildStatementTimeout` |
 | Each lock wait of a concurrent index build or drop | 5 minutes | `IndexBuildLockTimeout` |
@@ -147,7 +149,7 @@ The optional index builds also wait for their own locks with no bound.
 While one waits, `pgmigrate: index build is still waiting` names each session that it waits for.
 
 When a lock wait times out, the runner ends the attempt, logs a warning and tries again.
-It stops once the run has spent 3 minutes on such attempts and the pauses between them (`LockTimeoutRetryBudget`).
+It stops when those attempts and the pauses between them would pass 3 minutes together (`LockTimeoutRetryBudget`).
 A concurrent index build or drop that waited its 5 minutes has spent that already, so the run does not try it again.
 A statement that reaches its statement bound fails with SQLSTATE `57014`, and the run does not try it again either.
 
@@ -161,13 +163,13 @@ What a failure stops depends on what applied the migration:
 
 - For an optional index build that a server applies, the server logs `dispatch: deferred index migration failed` and keeps serving.
 
-The error of a lock timeout names the migration and the bound and, when the lock watch saw them, the lock and the sessions that hold it.
+The error of a lock timeout names the migration and the runner's bound and, when the lock watch saw them, the lock and the sessions that hold it.
 Let the holder finish or end it, then start that run again.
 
 The lock watch reads what a migration's statement waits for while the statement runs.
 It dials a connection of its own, outside every pool, and closes it when the statement returns.
 The watch of an optional index build borrows a connection of the shared pool instead.
-When an attempt runs past what is left of the run's 3 minutes, the watch cancels the migration's own statement if that statement waits for an `ACCESS EXCLUSIVE` lock on a table or index, or waits for any lock while the migration holds an `ACCESS EXCLUSIVE` lock.
+When an attempt runs past what is left of the run's 3 minutes, the watch cancels the migration's own statement if that statement waits for an `ACCESS EXCLUSIVE` lock on a table or index, or waits for any lock while the migration holds an `ACCESS EXCLUSIVE` lock on a table or index that existed before the attempt.
 The reads that queue behind such a lock then go on.
 It never cancels another session.
 

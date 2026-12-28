@@ -1,5 +1,0 @@
-kind: Fixed
-body: The merge-window file-read cancellation test stops its fake clock at the parent deadline, so its retained-read notification is checked without expiring the separate notification timeout.
-time: 2026-12-26T14:38:00Z
-custom:
-  Issue: INFRA-7287

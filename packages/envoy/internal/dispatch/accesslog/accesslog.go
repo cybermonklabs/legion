@@ -68,9 +68,10 @@
 // session id a bearer names, the address a proxy forwarded, the user agent and the page's build -
 // is each clipped to fieldBytes without keeping a partial rune (Clip). A
 // search's record names the caller noted on the request (Caller), which is the line's caller but
-// for a broker token whose proved session the line names, where the record keeps the token's
-// writer. It keeps the same cut of shared text a database column can store. Where it cannot, the
-// record replaces first and then cuts (searchorigin).
+// where the line names a session in place of the token that carried the request (NoteBrokerToken,
+// NoteActingSession): there the record keeps the token's writer, owner or subject. It keeps the
+// same cut of shared text a database column can store. Where it cannot, the record replaces first
+// and then cuts (searchorigin).
 package accesslog
 
 import (
@@ -780,7 +781,8 @@ func NoteActingSession(ctx context.Context, session string) {
 // token that proved its session among them. It is cut as the line and Shares cut it (Clip), since
 // a request may name an id as long as its body. The keyed layer stores it with a request's key
 // when the request commits a write and when its answer is stored, so a replay of the request by a
-// credential of the kind that ran it is charged as its first run was.
+// credential of the kind that ran it is charged to that session. Where the key holds none, the
+// replay is charged as its own sender's request.
 func ActingSession(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
