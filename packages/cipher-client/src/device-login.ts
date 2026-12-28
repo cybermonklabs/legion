@@ -55,7 +55,7 @@ import {
 } from "./device-login-reach";
 import { signInScopes, signInScopesOf } from "./device-login-scopes";
 import { type DpopKey, dpopKeyOf } from "./dpop";
-import { messageOf } from "./error-text";
+import { messageOf, SettingError } from "./error-text";
 import { LOOPBACK_HOST } from "./loopback";
 import { endsGrant, refusalCode } from "./oauth-refusal";
 import { REFUSAL_TEXT_WITHHELD } from "./refusal-text";
@@ -124,10 +124,10 @@ export function deviceLoginHost(name: string): string {
 
 export function deviceLoginBroker(brokerUrl: string): string {
   const trimmed = withoutTrailingSlashes(brokerUrl.trim());
-  if (!isHttpUrl(trimmed)) throw new Error(`${BROKER_SETTING} is not an http or https URL`);
+  if (!isHttpUrl(trimmed)) throw new SettingError(`${BROKER_SETTING} is not an http or https URL`);
   const { protocol, hostname } = new URL(trimmed);
   if (protocol === "http:" && !LOOPBACK_HOST.test(hostname)) {
-    throw new Error(
+    throw new SettingError(
       `${BROKER_SETTING} is an http URL of a host off this machine's loopback: a device login sends its refresh token and access tokens to the broker, so it takes https, or http to 127.0.0.1, ::1 or localhost`
     );
   }
@@ -539,7 +539,7 @@ export class DeviceLoginIdentity implements TokenSource {
       async (held) => {
         let login = await readDeviceLogin(this.#path);
         if (withoutTrailingSlashes(login.broker) !== this.#brokerUrl) {
-          throw new Error(
+          throw new SettingError(
             `${DEVICE_LOGIN_FILE_NAMED} was made at another secrets broker than ${BROKER_SETTING} names; log in at this one again with: ${deviceLoginCommand(login.dispatchScopes)}`
           );
         }
