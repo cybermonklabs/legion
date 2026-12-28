@@ -198,11 +198,12 @@ func (h Head) holds(name string, suiteID int64) bool {
 	})
 }
 
+// headRows takes the repository's id from an owner-run function: a policy keeps lower(repo) out of a request's search, which
+// would read every check run for it.
 const headRows = `select ` + runSelect + ` from ci_check_runs where lower(repo) = lower($1) and head_sha = $2
 	union all
-	select ` + runSelect + ` from ci_check_runs where head_sha = $2 and lower(repo) <> lower($1) and repository_id = (
-		select repository_id from ci_check_runs where lower(repo) = lower($1) and repository_id <> 0
-		order by lower(repo), head_sha limit 1)
+	select ` + runSelect + ` from ci_check_runs where head_sha = $2 and lower(repo) <> lower($1)
+		and repository_id = (select public.dispatch_ci_repository_id($1))
 	order by check_run_id`
 
 const headSuites = `select ` + suiteSelect + `,

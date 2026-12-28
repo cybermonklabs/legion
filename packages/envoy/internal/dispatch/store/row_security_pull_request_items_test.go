@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -69,6 +68,32 @@ func runTargets(t *testing.T, tx pgx.Tx, run int) []string {
 	return held[0]
 }
 
+func TestEveryRowThatFindsAnItemByItsNumberTakesTheLockOnIt(t *testing.T) {
+	finds := func(edge RowSecurityParent) bool { return edge.Table == "pull_request_items" && edge.Late }
+	found := 0
+	for name, table := range RowSecurityClasses {
+		if !slices.ContainsFunc(table.edges(), finds) {
+			continue
+		}
+		found++
+		if !table.SourceRule {
+			t.Errorf("%s finds an item by its number and takes no source rule, so its stamp takes no lock on the number", name)
+			continue
+		}
+		steps, err := RowSecurityClasses.stampValueSteps(name)
+		if err != nil || !strings.Contains(steps, "'pull_request_items '") {
+			t.Errorf("the stamp of %s locks no number: %v\n%s", name, err, steps)
+		}
+		table.PullRequests = ""
+		if _, err := (RowSecurityList{name: table}).stampValueSteps(name); err == nil {
+			t.Errorf("%s is accepted without the numbers that it holds", name)
+		}
+	}
+	if found == 0 {
+		t.Fatal("no table finds an item by its number")
+	}
+}
+
 func TestARunStoredBeforeItsCommitTakesThePullRequestThatBringsIt(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -120,9 +145,6 @@ func TestARunStoredBeforeItsCommitTakesThePullRequestThatBringsIt(t *testing.T) 
 	}
 }
 
-// keepsStoredCommits is the part of the settlement that gives a new item each commit that is stored for it.
-var keepsStoredCommits = regexp.MustCompile(`(?s)\n    if not exists \(select from public\.pull_request_items i where i\.repo = v_repo and i\.number = p_number\) then.*?\n    end if;`)
-
 func TestAPushThatMakesTheItemKeepsTheFormerCommits(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -131,20 +153,11 @@ func TestAPushThatMakesTheItemKeepsTheFormerCommits(t *testing.T) {
 	changeRow(t, database, `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 1, 'before')`)
 	seedItemRun(t, database, "acme/widgets", 7, "before")
 	settleItems(t, database)
-	var settles string
-	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.settle_pull_request_item_claim_marks(text, integer, jsonb)'::regprocedure)`).Scan(&settles); err != nil {
-		t.Fatal(err)
-	}
-	forgets := keepsStoredCommits.ReplaceAllString(settles, "")
-	if forgets == settles {
-		t.Fatal("the settlement has no part that keeps the stored commits")
-	}
-	for _, control := range []struct {
-		name, settles string
-		keeps         bool
-	}{{"as it is installed", settles, true}, {"without the stored commits", forgets, false}} {
+	for _, keeps := range []bool{true, false} {
 		inRolledBack(t, database, func(tx pgx.Tx) {
-			ownerExec(t, tx, control.settles)
+			if !keeps {
+				ownerExec(t, tx, `drop trigger pull_request_items_item_heads on pull_request_items`)
+			}
 			// The rows as the fill leaves them where it reaches the run before the pull request.
 			ownerExec(t, tx, `set local session_replication_role = replica`)
 			ownerExec(t, tx, `delete from pull_request_item_heads`)
@@ -156,8 +169,8 @@ func TestAPushThatMakesTheItemKeepsTheFormerCommits(t *testing.T) {
 			asWriter(t, tx, false, 1, `update pull_request_heads set head_sha = 'next', head_before_sha = 'now' where number = 1`,
 				`insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 1, 'now')`)
 			ownerExec(t, tx, `select public.fill_pull_request_item_claims('acme/widgets', 1)`)
-			if held := runTargets(t, tx, 7); slices.Contains(held, "SEEDA") != control.keeps {
-				t.Errorf("%s: after the push and the fill, the run of a former commit targets %v", control.name, held)
+			if held := runTargets(t, tx, 7); slices.Contains(held, "SEEDA") != keeps {
+				t.Errorf("where a new item records the stored commits %t: after the push and the fill, the run of a former commit targets %v", keeps, held)
 			}
 		})
 	}

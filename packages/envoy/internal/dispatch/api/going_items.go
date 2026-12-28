@@ -20,17 +20,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+// goingIssuePullRequests works out the number of a link before it looks up the pull request: a policy keeps a comparison
+// with a cast of another row's text out of the index.
 const goingIssuePullRequests = `
 	select h.repo, h.number, h.state from pull_request_heads h
 	where h.issue_key = i.key and ` + delivery.HeadWinsItsSpellings + `
 	union
-	select m.part[1] || '/' || m.part[2], m.part[3]::int,
+	select m.repo, m.number,
 		(select h.state from pull_request_heads h
-			where lower(h.repo) = lower(m.part[1] || '/' || m.part[2]) and h.number = m.part[3]::int
+			where lower(h.repo) = lower(m.repo) and h.number = m.number
 				and ` + delivery.HeadWinsItsSpellings + `)
 	from issue_external_links l
-	cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part offset 0) m
-	where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')`
+	cross join lateral (
+		select part[1] || '/' || part[2] as repo, part[2] as name, part[3]::int as number
+		from regexp_match(l.url, '` + refs.PullRequestURLPattern + `') part offset 0
+	) m
+	where l.issue_key = i.key and m.number is not null and m.name not in ('.', '..')`
 
 var goingItemTextQuery = `with wanted as (
   select w.kind, w.id, w.block, ` + store.CastableUUID("w.id") + ` as uuid

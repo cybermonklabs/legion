@@ -3,7 +3,6 @@ package store
 import (
 	"fmt"
 	"io/fs"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -12,9 +11,8 @@ import (
 )
 
 const (
-	repositoryRowColumns  = "20261227134600_repository_row_columns"
-	repositoryRowSecurity = "20261227134700_repository_row_security"
-	repositoryRowPolicies = "20261227134701_repository_row_policies"
+	repositoryRowFunctions = "20261227134659_repository_row_security_functions"
+	repositoryRowSecurity  = "20261227134700_repository_row_security"
 )
 
 // joinedMigrationRegistry is the registry that the joined stage installs, before the rows of repositories take the
@@ -98,7 +96,7 @@ func stagingOf(on string) RowSecurityParent {
 // rows are about as targets.
 func configureRepositoryRows(classes RowSecurityList) {
 	for name, table := range classes {
-		if !slices.Contains(table.Parents, repositoryOf) && name != "pull_request_items" && name != "pull_request_item_heads" {
+		if !slices.Contains(table.Parents, repositoryOf) && !slices.Contains(itemClaimTables, name) {
 			continue
 		}
 		if !table.TargetOnly {
@@ -258,7 +256,7 @@ const deliveryRunChangesText = `create or replace function public.delivery_runs_
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
     ignored constant text[] := array['jobs_complete', 'jobs_final_attempt', 'jobs_final_digest',
-        'project_key', 'owner', 'parties', 'target_project_key', 'target_project_keys', 'target_owner_required', 'target_parties',
+        'project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
         'copied_project_keys', 'copied_owner_required', 'copied_parties'<protection>];
 begin
     if tg_op = 'INSERT' then
@@ -275,7 +273,7 @@ end $$;
 create or replace function public.delivery_run_jobs_changed() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
-    ignored constant text[] := array['project_key', 'owner', 'parties', 'target_project_key', 'target_project_keys', 'target_owner_required', 'target_parties',
+    ignored constant text[] := array['project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
         'copied_project_keys', 'copied_owner_required', 'copied_parties'<protection>];
     r record;
     v_kind text;
@@ -299,7 +297,7 @@ func RowSecurityRepositoryRowMigrations() ([]RowSecurityMigration, error) {
 }
 
 func rowSecurityRepositoryRowMigrations(files fs.FS) ([]RowSecurityMigration, error) {
-	installed, _, err := installedObjects(files, repositoryRowColumns)
+	installed, _, err := installedObjects(files, repositoryRowFunctions)
 	if err != nil {
 		return nil, err
 	}
@@ -308,57 +306,61 @@ func rowSecurityRepositoryRowMigrations(files fs.FS) ([]RowSecurityMigration, er
 		return nil, err
 	}
 	changed, restored := changedObjects(names, texts, installed)
-	var columns, drops, grants, policies, opens strings.Builder
-	for _, name := range slices.Sorted(maps.Keys(repositoryRowRegistry)) {
-		table := repositoryRowRegistry[name]
-		if !table.SourceRule {
+	policies, opens := map[string]string{}, map[string]string{}
+	for name, table := range repositoryRowRegistry {
+		if !table.SourceRule || !table.sourceRuled() {
 			continue
 		}
-		var held []RowSecurityColumn
-		if joinedMigrationRegistry[name].installed() {
-			held = rowSecurityStoredColumns(joinedMigrationRegistry, name)
+		if policies[name], err = rowSecurityPolicySQL(repositoryRowRegistry, name); err != nil {
+			return nil, err
 		}
-		var added, dropped, readable []string
+		if opens[name], err = closedPolicies(repositoryRowRegistry, name); err != nil {
+			return nil, err
+		}
+	}
+	migrations, err := repositoryRowRegistry.reversedTableMigrations(repositoryRowPolicies, policies, opens)
+	if err != nil {
+		return nil, err
+	}
+	migrations = slices.Concat(migrations, SmallTableIndexMigrations(), RepositoryLinkIndexMigrations(),
+		stampMigrations(repositoryRowFunctions, repositoryRowSecurity, repositoryRowSecurityHeader,
+			viewerRepositoriesSQL()+deliveryRunChangesSQL("source_rule_required", "words_unread")+changed,
+			restored+deliveryRunChangesSQL()+viewerRepositoriesDownSQL()))
+	slices.SortFunc(migrations, func(a, b RowSecurityMigration) int { return strings.Compare(a.Name, b.Name) })
+	return migrations, nil
+}
+
+var repositoryRowPolicies = tableStage{
+	Step: "repository_row_policy", First: "20261227134701", Other: "20261227134750", Wait: "3s",
+	About:      "A request reads a row of %s where it may read each pull request that the row is about, or where its repository is open to it.",
+	AboutOther: "A request reads a row of these tables where it may read each pull request that the row is about, or where its repository is open to it.",
+}
+
+var repositoryColumns = tableStage{
+	Step: "repository_columns", First: "20261225191804", Other: "20261225191803", Wait: "3s",
+	About:      "A row of %s stores the projects of the pull requests that it is about, whether the source rule of its repository protects it, and whether some of those pull requests have words that are not read. The columns have no default: an earlier build writes without them.",
+	AboutOther: "A row of these tables stores the projects of the pull requests that it is about, whether the source rule of its repository protects it, and whether some of those pull requests have words that are not read. The columns have no default: an earlier build writes without them.",
+}
+
+// RowSecurityRepositoryColumnMigrations adds to every relation of a repository's rows the keys that all later stages stamp.
+// The item stage adds them to the tables that it creates.
+func RowSecurityRepositoryColumnMigrations() ([]RowSecurityMigration, error) {
+	columns := map[string]string{}
+	for name, table := range repositoryRowRegistry {
+		if !table.SourceRule || slices.Contains(itemClaimTables, name) {
+			continue
+		}
+		var added, readable []string
 		for _, column := range rowSecurityStoredColumns(repositoryRowRegistry, name) {
-			if slices.Contains(held, column) {
-				continue
-			}
 			quoted := pgx.Identifier{column.Name}.Sanitize()
 			added = append(added, "add column "+quoted+" "+column.Type)
-			dropped = append(dropped, "drop column "+quoted)
 			readable = append(readable, quoted)
 		}
 		relation := pgx.Identifier{"public", name}.Sanitize()
-		fmt.Fprintf(&columns, "alter table %s %s;\n", relation, strings.Join(added, ", "))
-		fmt.Fprintf(&drops, "alter table %s %s;\n", relation, strings.Join(dropped, ", "))
-		if !table.sourceRuled() {
-			continue
+		columns[name] = fmt.Sprintf("alter table %s %s;\n", relation, strings.Join(added, ", "))
+		if table.sourceRuled() {
+			columns[name] += readerColumnGrantsSQL(fmt.Sprintf("    grant select (%s) on %s to dispatch_reader;\n", strings.Join(readable, ", "), relation))
 		}
-		fmt.Fprintf(&grants, "    grant select (%s) on %s to dispatch_reader;\n", strings.Join(readable, ", "), relation)
-		policy, err := rowSecurityPolicySQL(repositoryRowRegistry, name)
-		if err != nil {
-			return nil, err
-		}
-		policies.WriteString(policy)
-		fmt.Fprintf(&opens, "drop policy dispatch_other_roles on %s;\ndrop policy %s on %[1]s;\nalter table only %[1]s disable row level security;\n",
-			relation, RowSecurityPolicyName)
 	}
-	migrations := []RowSecurityMigration{{
-		Name: repositoryRowColumns,
-		Up:   repositoryRowColumnsHeader + columns.String() + readerColumnGrantsSQL(grants.String()),
-		Down: "set local lock_timeout = '500ms';\n" + drops.String(),
-	}}
-	migrations = append(migrations, SmallTableIndexMigrations()...)
-	migrations = append(migrations, RepositoryLinkIndexMigrations()...)
-	migrations = append(migrations, RowSecurityMigration{
-		Name: repositoryRowSecurity,
-		Up:   repositoryRowSecurityHeader + viewerRepositoriesSQL() + deliveryRunChangesSQL("source_rule_required", "words_unread") + changed,
-		Down: "set local lock_timeout = '500ms';\n" + restored + deliveryRunChangesSQL() + viewerRepositoriesDownSQL(),
-	}, RowSecurityMigration{
-		Name: repositoryRowPolicies,
-		Up:   repositoryRowPoliciesHeader + policies.String(),
-		Down: "set local lock_timeout = '500ms';\n" + opens.String(),
-	})
-	slices.SortFunc(migrations, func(a, b RowSecurityMigration) int { return strings.Compare(a.Name, b.Name) })
-	return migrations, nil
+	return repositoryRowRegistry.tableMigrations(repositoryColumns, columns)
 }

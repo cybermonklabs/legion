@@ -25,7 +25,6 @@ var unsafeWithReason = map[string]string{
 	"dispatch_lock_going_inputs(uuid,text[],text[],uuid[],uuid[])": "it takes ordered key share locks and advisory locks",
 	"dispatch_lock_graph_inputs(text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],uuid[],text[],text[],uuid[],text[],text[],uuid[],text[],text[],uuid[],text[],text[])": "" +
 		"it takes ordered key share locks and advisory locks",
-	"request_pull_request_item_claim_marks()":        "it calls pg_current_xact_id_if_assigned(), which PostgreSQL leaves unsafe",
 	"dispatch_kept_ask_counts_v1(text[],text,jsonb)": "it calls user_threads_login(text), which `main` leaves unsafe and which the same count called on `main`",
 }
 

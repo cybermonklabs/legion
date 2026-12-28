@@ -32,6 +32,20 @@ func unstoredPullRequest(numbers, repository string) string {
 		"select from public.pull_request_items item where item.repo = lower(" + repository + ") and item.number = " + listedPullRequestNumber + "))"
 }
 
+// unrecordedCommit is whether a stored pull request has the commit of edge as its head or a former head, and no item
+// records it for row t yet. The record brings the claims of the pull request, so until then its words count as not read.
+func unrecordedCommit(edge RowSecurityParent, repository string) string {
+	return `exists (select from (select ` + edge.Value + ` as sha, lower(` + repository + `) as repo) named cross join lateral (
+		select h.repo, h.number from public.pull_request_heads h where lower(h.repo) = named.repo and h.head_sha = named.sha
+		union all select h.repo, h.number from public.pull_request_heads h
+			where h.read_via is not null and h.head_sha = named.sha and lower(h.read_via) = named.repo
+		union all select h.repo, h.number from public.pull_request_former_heads f
+			join public.pull_request_heads h on h.repo = f.repo and h.number = f.number
+			where f.head_sha = named.sha and (lower(h.repo) = named.repo or lower(h.read_via) = named.repo)
+		) stored where not exists (select from public.pull_request_item_heads p where (` + edge.On + `)
+			and p.repo = regexp_replace(lower(stored.repo), '\.git$', '') and p.number = stored.number))`
+}
+
 // sourceRuledRow is whether predicate holds for a row that edge gives row t, or whether there is one where predicate is
 // empty.
 func sourceRuledRow(edge RowSecurityParent, predicate string, read *stampSourceCache) string {
@@ -79,6 +93,13 @@ func (l RowSecurityList) sourceRuleOfRow(name string, read *stampSourceCache) (r
 		protected, words = protected+unstored, words+unstored
 	}
 	for _, edge := range table.Targets {
+		if edge.Table == "pull_request_item_heads" {
+			unrecorded := unrecordedCommit(edge, table.repository())
+			if read != nil {
+				unrecorded = read.ownerValue(unrecorded) + "::boolean"
+			}
+			protected, words = protected+" or "+unrecorded, words+" or "+unrecorded
+		}
 		if edge.Awaited != "" {
 			words += " or (" + edge.Awaited + ") and not " + sourceRuledRow(edge, "", read)
 		}
@@ -118,7 +139,7 @@ func sourceRulePredicate(table RowSecurityTable, name string, column func(string
 	if table.SourceRuleFor != "" {
 		return "case when " + ofRow(table.SourceRuleFor, column) + " then " + rule + " else true end"
 	}
-	return rowSecurityTargetPredicate(target, table.EachTarget, column, viewer) + " and " + rule
+	return rowSecurityTargetPredicate(table, column, viewer) + " and " + rule
 }
 
 // sourceRuleKeyCheck is whether a row holds its targets and both source-rule keys.

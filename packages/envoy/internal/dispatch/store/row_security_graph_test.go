@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -350,5 +351,115 @@ func TestGraphRowSecurityServerTablesRefuseTheRequestRole(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestATupleTakesTheProjectOfTheAgentThatItNames: an agent whose session every reader sees can still have worked under the
+// credential of a hidden project. The key fill gives a stored tuple the same keys as the stamp.
+func TestATupleTakesTheProjectOfTheAgentThatItNames(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	const (
+		person = `{"kind":"user","id":"carol"}`
+		hidden = `{"kind":"session","id":"worker","project":"HIDE"}`
+	)
+	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values
+		('VISA', 'Visible', 'carol', 'public'), ('HIDE', 'Hidden', 'dave', 'private')`)
+	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('VISA-1', 'VISA', 1, 'Visible', 'U', $1)`, person)
+	changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('issue', 'VISA-1', 'issue', 'project', 'live', now(), $1, 0)`, person)
+	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values ('worker', 'VISA', true, '{}')`)
+	var all, outside []string
+	for _, tuple := range []struct {
+		name, kind, toKind, toID, who string
+		retracted, hides              bool
+	}{
+		{name: "answered by the agent", kind: "answered_by", who: hidden, hides: true},
+		{name: "authored by the agent", kind: "authored_by", who: hidden, hides: true},
+		{name: "decided by the agent", kind: "decided_by", who: hidden, hides: true},
+		{name: "kept by the agent", kind: "kept_by", who: hidden, hides: true},
+		{name: "removed by the agent", kind: "removed_by", who: hidden, hides: true},
+		{name: "followed by the agent", kind: "followed_by", who: hidden},
+		{name: "a retraction", kind: "authored_by", who: hidden, retracted: true},
+		{name: "a statement of another agent", kind: "kept_by", who: `{"kind":"session","id":"helper","project":"HIDE"}`},
+		{name: "the agent under a visible project", kind: "authored_by", who: `{"kind":"session","id":"worker","project":"VISA"}`},
+		{name: "the agent under no project", kind: "authored_by", who: `{"kind":"session","id":"worker"}`},
+		{name: "the agent under a project that Dispatch does not have", kind: "authored_by", who: `{"kind":"session","id":"worker","project":"NONE"}`},
+		{name: "a person", kind: "authored_by", toKind: "person", toID: "dave", who: `{"kind":"user","id":"dave","project":"HIDE"}`},
+	} {
+		all = append(all, tuple.name)
+		if !tuple.hides {
+			outside = append(outside, tuple.name)
+		}
+		changeRow(t, database, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ('issue', 'VISA-1', $1, $2, $3, now(), $4::jsonb || jsonb_build_object('case', $5::text), $6, $7)`,
+			tuple.kind, cmp.Or(tuple.toKind, "session"), cmp.Or(tuple.toID, "worker"), tuple.who, tuple.name, len(all), !tuple.retracted)
+	}
+	const stored = `select who ->> 'case' || ' ' || jsonb_build_array(project_key, owner, parties, target_project_keys, target_owner_required, target_parties)
+		from graph_tuples order by source_event`
+	stamped := readNames(t, database.Pool, stored)
+	check := func(when string) {
+		t.Helper()
+		for projects, want := range map[string][]string{"VISA": outside, "HIDE,VISA": all} {
+			tx := graphRelationshipViewerOpen(t, database, projects, true)
+			if got := readNames(t, tx, `select who ->> 'case' from graph_tuples order by source_event`); !slices.Equal(got, want) {
+				t.Errorf("%s, a reader of %s reads %q, want %q", when, projects, got, want)
+			}
+		}
+		if got := readNames(t, database.Pool, stored); !slices.Equal(got, stamped) {
+			t.Errorf("%s, the tuples hold %q, want %q", when, got, stamped)
+		}
+	}
+	check("as stamped")
+	changeRow(t, database, `set session_replication_role = replica;
+		update graph_tuples set project_key = null, owner = null, parties = null, target_project_keys = null, target_owner_required = null,
+			target_parties = null, copied_project_keys = null, copied_owner_required = null, copied_parties = null;
+		reset session_replication_role`)
+	fillTuples(t, database)
+	check("as filled")
+}
+
+func fillTuples(t *testing.T, database *Store) {
+	t.Helper()
+	statement, err := RowSecurityClasses.fillStatement("graph_tuples")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, statement, "(0,0)", "(4294967295,0)")
+}
+
+// TestAFillGivesAMarkedValueTheKeysOfItsSource: a value keeps the home that it copied, so a stamp that took a marked value
+// for a filled one would leave it with the owner that it got while its source was missing.
+func TestAFillGivesAMarkedValueTheKeysOfItsSource(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	const writer = `{"kind":"user","id":"carol"}`
+	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values ('HIDE', 'Hidden', 'dave', 'private')`)
+	node := func(id string) {
+		changeRow(t, database, `insert into graph_nodes (kind, id, supertag, project_key, visibility, state, made_at, made_by, source_event)
+			values ('risk', $1, 'risk', 'HIDE', 'project', 'live', now(), $2, 0)`, id, writer)
+	}
+	value := func(id string) {
+		changeRow(t, database, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('risk', $1, 'status', 'value', 'open', now(), $2, 0)`, id, writer)
+	}
+	const (
+		held   = `select jsonb_agg(distinct to_jsonb(t) - 'seq' - 'from_id' - 'at')::text from graph_tuples t`
+		marked = `select from_id from graph_tuples where target_project_keys && '{!,*}'`
+	)
+	node("early")
+	value("early")
+	want := readNames(t, database.Pool, held)
+	value("late")
+	if got := readNames(t, database.Pool, marked); !slices.Equal(got, []string{"late"}) {
+		t.Fatalf("the values %q hold a marker, want the one whose source is missing", got)
+	}
+	node("late")
+	fillTuples(t, database)
+	if got := readNames(t, database.Pool, held); !slices.Equal(got, want) {
+		t.Errorf("after the fill the values hold %q, want both as the one whose source came first: %q", got, want)
+	}
+	if got := readNames(t, database.Pool, marked); len(got) != 0 {
+		t.Errorf("the values %q still hold a marker", got)
 	}
 }

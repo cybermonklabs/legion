@@ -1092,6 +1092,7 @@ To run the fill on an existing database, as the tables' owner:
 
 4. Start the key fill with `update key_fill_control set paused = false;`.
    The first batch can start up to five and a half minutes later, when the job next reads the row.
+   Pause it before you roll back to an older release, and start it again only once the newer release serves: the older server can take rows for not filled whose keys the newer triggers write, and then it writes them again without end.
 
 5. Watch the `dispatch: key fill` log, replication lag and free storage, and read `select table_name, next_block, filled, done_at from key_fills order by table_name;`.
    To pause the fill, run `update key_fill_control set paused = true;`.

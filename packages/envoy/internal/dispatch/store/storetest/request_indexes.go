@@ -27,10 +27,11 @@ import (
 // Table, whose policy for store.RequestRole is false: Postgres gives it no row and no error. Where Check is true, nothing
 // was lost for certain: the request's plan looks into Table fewer times than the owner's, and each of its lookups keeps
 // the columns of one of the owner's, so a person has to read both plans. Otherwise a search was lost: only the request
-// reads Table whole, or it searches Table without the columns of the owner's Index Cond in Without.
+// reads Table whole, or it searches Table without the columns of the owner's Index Cond in Without, and by those in Kept.
 type IndexFault struct {
 	Table      string
 	Without    []string
+	Kept       []string
 	Whole      bool
 	Check      bool
 	Closed     bool
@@ -228,6 +229,23 @@ var indexExceptions = append(repositoryListReads(), []indexException{
 	},
 }...)
 
+// repositoryKeyReads are the searches by a commit or by the number of a pull request that lack only the repository. The key
+// that is left finds few rows of each repository, and an index that begins with lower(repo) is searched once for each.
+func repositoryKeyReads() []indexException {
+	reads := []indexException{{
+		table: "pull_request_heads", statement: "from ci_repair_needs where lower(repo) = lower($1) and head_sha = $2",
+		reason:    "the view asks for the commit among the open heads and those merged last, which the check's plan reads through a partial index",
+		sizeBound: "the open heads; with 47,764 heads the whole statement took 2,773 buffers",
+	}}
+	for _, table := range []string{
+		"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_workflow_jobs", "ci_workflow_runs", "pull_request_former_heads", "pull_request_heads",
+	} {
+		reads = append(reads, indexException{table: table, lost: "repo", reason: "it still searches by the commit or by the number",
+			sizeBound: "one search for each repository; with 47,764 heads of 26 repositories it took 182 buffers"})
+	}
+	return reads
+}
+
 // repositoryListReads are the whole reads of the two repository lists and of the admissions, which ask by the same links,
 // each of a table or of a partial index with few rows. A statement asks once, only while a project is private.
 func repositoryListReads() []indexException {
@@ -265,13 +283,21 @@ func withoutExceptions(faults []IndexFault, exceptions []indexException) (kept [
 		return nil, err
 	}
 	for _, fault := range faults {
-		if !slices.ContainsFunc(exceptions, func(exception indexException) bool {
-			return exception.table == fault.Table && exception.function == fault.Function && !fault.Closed && (fault.Function != "" || fault.Refused == nil)
-		}) {
+		if !slices.ContainsFunc(exceptions, func(exception indexException) bool { return exception.admits(fault) }) {
 			kept = append(kept, fault)
 		}
 	}
 	return kept, nil
+}
+
+func (e indexException) admits(fault IndexFault) bool {
+	if e.table != fault.Table || e.function != fault.Function || fault.Closed || fault.Function == "" && fault.Refused != nil {
+		return false
+	}
+	if e.lost != "" && (len(fault.Kept) == 0 || !slices.Equal(fault.Without, []string{e.lost})) {
+		return false
+	}
+	return e.statement == "" || !fault.Whole && strings.Contains(strings.Join(strings.Fields(fault.SQL), " "), e.statement)
 }
 
 func checkRequestIndexes(bound time.Time, w io.Writer) bool {
@@ -535,8 +561,8 @@ func comparePlans(statement requestStatement, owner, request statementSearches, 
 			if whole {
 				found.add(statement, IndexFault{Table: table, Whole: true, Bitmaps: []string{bitmaps}})
 			}
-			for _, columns := range lost {
-				found.add(statement, IndexFault{Table: table, Without: columns, Bitmaps: []string{bitmaps}})
+			for _, search := range lost {
+				found.add(statement, IndexFault{Table: table, Without: search.without, Kept: search.kept, Bitmaps: []string{bitmaps}})
 			}
 			if !whole && len(lost) == 0 && len(searches) < len(wanted) {
 				found.add(statement, IndexFault{Table: table, Check: true, Bitmaps: []string{bitmaps}})
@@ -560,7 +586,8 @@ func (l faultList) add(statement requestStatement, fault IndexFault) {
 	case fault.Refused != nil:
 		about += "\x00" + fault.Refused.Error()
 	}
-	key := strings.Join([]string{fault.Table, fault.Function, strings.Join(fault.Without, ","), fmt.Sprint(fault.Whole, fault.Check, fault.Closed), about}, "\x00")
+	key := strings.Join([]string{fault.Table, fault.Function, strings.Join(fault.Without, ","), strings.Join(fault.Kept, ","),
+		fmt.Sprint(fault.Whole, fault.Check, fault.Closed), about}, "\x00")
 	held := l[key]
 	if held == nil {
 		fault.Place, fault.SQL = statement.place, statement.sql
@@ -585,7 +612,9 @@ func (l faultList) sorted() []IndexFault {
 	return faults
 }
 
-func lostSearches(owner, request []indexSearch) (whole bool, lost [][]string) {
+type lostSearch struct{ without, kept []string }
+
+func lostSearches(owner, request []indexSearch) (whole bool, lost []lostSearch) {
 	servedBy := make([]int, len(request))
 	for candidate := range servedBy {
 		servedBy[candidate] = -1
@@ -631,7 +660,7 @@ func lostSearches(owner, request []indexSearch) (whole bool, lost [][]string) {
 				}
 			}
 		}
-		lost = append(lost, nearest)
+		lost = append(lost, lostSearch{without: nearest, kept: weaker[by]})
 		unserved = slices.Delete(unserved, wanted, wanted+1)
 		weaker = slices.Delete(weaker, by, by+1)
 	}

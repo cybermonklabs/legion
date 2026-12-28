@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
 	"strings"
@@ -36,10 +37,6 @@ func init() {
 	messages.Targets = append(slices.Clone(messages.Targets), copiedRowOf(note), copiedRowOf(secondProjectOf(note)))
 	messages.CopyChanges = append(slices.Clone(messages.CopyChanges), "undelivered_role", "undelivered_event_ids")
 	RowSecurityClasses["messages"] = messages
-	events := RowSecurityClasses["events"]
-	source := requiredRowOf("events", "p.id = case when t.type = 'role.undelivered' and t.payload ->> 'event_id' ~ '^[0-9]{1,18}$' then (t.payload ->> 'event_id')::bigint end", "t.type = 'role.undelivered'")
-	events.Targets = append(slices.Clone(events.Targets), copiedRowOf(source), copiedRowOf(secondProjectOf(source)))
-	RowSecurityClasses["events"] = events
 	liveRowSecurityChanges = make(map[string]liveRowSecurityChange)
 	for name, table := range RowSecurityClasses {
 		old := before[name]
@@ -123,97 +120,74 @@ func RowSecurityLiveSQL() (string, error) {
 	return sql.String(), nil
 }
 
-var liveIsolatedTables = []string{
-	"artifact_versions", "artifacts", "ask_block_refs", "ask_block_texts", "ask_blocks", "asks",
-	"block_refs", "comment_block_refs", "comment_block_texts", "comment_blocks", "comments",
-	"components", "document_block_texts", "document_blocks", "document_search", "embeddings",
-	"events", "graph_nodes", "graph_tuples", "issue_component_members", "issue_components",
-	"issue_links", "issues", "message_block_refs", "message_blocks", "messages", "projects", "refs",
-}
-
-func liveColumnMigrationName(index int, table string) string {
-	return fmt.Sprintf("202612252249%02d_live_columns_%s", index+1, table)
-}
-
-func livePolicyMigrationName(index int, table string) string {
-	return fmt.Sprintf("202612252251%02d_live_policy_%s", index+1, table)
-}
+var (
+	liveColumns = tableStage{
+		Step: "live_columns", First: "20261225224901", Other: "20261225224940", Wait: "3s",
+		About:      "%s stores what an undelivered notice took from its sources.",
+		AboutOther: "The notes of undelivered notices store what they took from their sources.",
+	}
+	livePolicies = tableStage{
+		Step: "live_policy", First: "20261225225101", Other: "20261225225140", Wait: "3s",
+		About:      "A request reads a row of %s where it may read each source that the row copies.",
+		AboutOther: "A request reads the note of an undelivered notice where it may read each source that the note copies.",
+	}
+)
 
 const liveRowSecurity = "20261225225000_live_undelivered_source_protection"
 
-// RowSecurityLiveMigrations installs all source columns before stampers and isolates held-table locks.
+// RowSecurityLiveMigrations adds every source column before the stamps, and restates each policy that the sources change.
 func RowSecurityLiveMigrations() ([]RowSecurityMigration, error) {
-	statements, err := rowSecuritySQL(beforeSessionTuples(liveMigrationRegistry), liveRowSecurityTables())
+	return rowSecurityLiveMigrations(migrationFiles)
+}
+
+func rowSecurityLiveMigrations(files fs.FS) ([]RowSecurityMigration, error) {
+	classes := beforeSessionTuples(liveMigrationRegistry)
+	statements, err := rowSecuritySQL(classes, liveRowSecurityTables())
 	if err != nil {
 		return nil, err
 	}
-	statements.Columns["messages"] += "alter table public.messages add column if not exists undelivered_role text, add column if not exists undelivered_event_ids bigint[];\n"
-	for name, policy := range statements.Policies {
-		if policy == "" {
+	_, standing, err := installedObjects(files, "20261225224959")
+	if err != nil {
+		return nil, err
+	}
+	columns := map[string]string{"messages": "alter table public.messages add column undelivered_role text, add column undelivered_event_ids bigint[];\n"}
+	for name, added := range statements.Columns {
+		if name != "messages" {
+			columns[name] = added
+		}
+	}
+	changed := map[string]string{}
+	for name, sql := range statements.Policies {
+		if strings.Contains(standing, sql) {
 			continue
 		}
-		relation := pgx.Identifier{"public", name}.Sanitize()
-		var sql strings.Builder
-		fmt.Fprintf(&sql, "drop policy if exists %s on %s;\ndrop policy if exists dispatch_other_roles on %s;\n", RowSecurityPolicyName, relation, relation)
-		if evidence, found := goingEvidenceReadPolicy(name); found {
-			fmt.Fprintf(&sql, "drop policy if exists %s on %s;\n", evidence.Name, relation)
-			fmt.Fprintf(&sql, "drop policy if exists %s on %s;\n", goingEvidenceReaderPolicy(name).Name, relation)
+		policies, err := rowSecurityPolicies(classes, name)
+		if err != nil {
+			return nil, err
 		}
-		if marks, found := ownAgentMarkReadPolicy(name); found {
-			fmt.Fprintf(&sql, "drop policy if exists %s on %s;\n", marks.Name, relation)
+		for _, policy := range policies {
+			changed[name] += fmt.Sprintf("drop policy if exists %s on %s;\n", policy.Name, pgx.Identifier{"public", name}.Sanitize())
 		}
-		sql.WriteString(policy)
-		statements.Policies[name] = sql.String()
+		changed[name] += sql
 	}
-	var migrations []RowSecurityMigration
-	add := func(name, description, table, sql string) {
-		if sql == "" {
-			return
-		}
-		var up strings.Builder
-		fmt.Fprintf(&up, "-- %s\nset local lock_timeout = '500ms';\n", description)
-		if table != "" {
-			fmt.Fprintf(&up, "lock table only %s in access exclusive mode nowait;\n", pgx.Identifier{"public", table}.Sanitize())
-		}
-		up.WriteString(sql)
-		migrations = append(migrations, RowSecurityMigration{Name: name, Up: up.String()})
-	}
-	isolate := func(parts map[string]string, columns bool) {
-		for index, table := range liveIsolatedTables {
-			sql, found := parts[table]
-			if !found {
-				continue
-			}
-			name := livePolicyMigrationName(index, table)
-			description := "Live-source policies lock only " + table + "."
-			if columns {
-				name = liveColumnMigrationName(index, table)
-				description = "Nullable live-source columns on " + table + " precede every dependent stamper."
-			}
-			add(name, description, table, sql)
-			delete(parts, table)
-		}
-	}
-	isolate(statements.Columns, true)
-	var remaining strings.Builder
-	for _, table := range slices.Sorted(maps.Keys(statements.Columns)) {
-		remaining.WriteString(statements.Columns[table])
-	}
-	add("20261225224940_live_columns_other", "Nullable live-source columns precede every dependent stamper.", "", remaining.String())
-	stamps, err := leftToContentStages(liveRowSecurity, statements.Stamps)
+	added, err := classes.tableMigrations(liveColumns, columns)
 	if err != nil {
 		return nil, err
 	}
-	add(liveRowSecurity, "Undelivered role notices retain every copied source's project and owner protection.", "", stamps)
-	isolate(statements.Policies, false)
-	remaining.Reset()
-	for _, table := range slices.Sorted(maps.Keys(statements.Policies)) {
-		remaining.WriteString(statements.Policies[table])
+	stamps, err := stageStamps(files, "20261225224959", liveRowSecurity, "Undelivered role notices retain every copied source's project and owner protection.", statements.Stamps)
+	if err != nil {
+		return nil, err
 	}
-	add("20261225225140_live_policy_other", "Live-source policies preserve every copied-source restriction.", "", remaining.String())
-	add("20261225225141_live_reader_columns", "Named operator grants follow the policies that protect their rows.", "",
-		statements.Grants+readerColumnGrantsSQL("    grant select (undelivered_role, undelivered_event_ids) on public.messages to dispatch_reader;\n")+
-			"insert into public.backlink_pending (kind, key) values ('everything', '');\n")
+	policies, err := classes.tableMigrations(livePolicies, changed)
+	if err != nil {
+		return nil, err
+	}
+	migrations := slices.Concat(added, stamps, policies, []RowSecurityMigration{{
+		Name: "20261225225141_live_reader_columns",
+		Up: "-- Named operator grants follow the policies that protect their rows.\nset local lock_timeout = '500ms';\n" + statements.Grants +
+			readerColumnGrantsSQL("    grant select (undelivered_role, undelivered_event_ids) on public.messages to dispatch_reader;\n") +
+			"insert into public.backlink_pending (kind, key) values ('everything', '');\n",
+	}})
 	slices.SortFunc(migrations, func(left, right RowSecurityMigration) int { return strings.Compare(left.Name, right.Name) })
 	return migrations, nil
 }

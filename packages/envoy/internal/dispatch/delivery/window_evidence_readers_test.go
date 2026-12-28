@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func windowEvidenceRequest(t *testing.T, pool *store.Pool) (*store.Pool, context.Context) {
@@ -26,11 +27,7 @@ func windowEvidenceRequest(t *testing.T, pool *store.Pool) (*store.Pool, context
 			t.Fatal(err)
 		}
 	}
-	request, err := store.OpenRequestPoolForTest(t.Context(), pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(request.Close)
+	request := storetest.Request(t, &store.Store{Pool: pool}).Pool
 	// The rules that the route of the window's tail declares.
 	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Open: true}), t.Name(), []store.OwnerRule{
 		store.OwnerReadsRepositoryReferences, store.OwnerReadsMergeBatches,
@@ -106,6 +103,24 @@ func TestWindowReceiptCurrentnessNeedsItsNarrowOwnerBoundary(t *testing.T) {
 	requireClosed(t, "a window without the receipt boundary", err)
 	w.exec(`alter function public.dispatch_ci_receipts_current(text, text) security definer`)
 	w.requireDecision("restored receipt boundary", false, true)
+}
+
+func TestARequestFindsTheRepositoryOfCheckRunsThatItCannotRead(t *testing.T) {
+	t.Parallel()
+	w := newEventWindowTest(t)
+	w.exec(`insert into ci_check_runs (check_run_id, repo, repository_id, head_sha, stub, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+		values (1, 'acme/widgets', 517, $1, true, now(), now(), 1, 1, '')`, w.sha)
+	w.exec(`create policy window_check_runs_probe on ci_check_runs as restrictive to dispatch_app using (false)`)
+	var runs int
+	if err := w.reader.QueryRow(w.readCtx, `select count(*) from ci_check_runs`).Scan(&runs); err != nil || runs != 0 {
+		t.Fatalf("a request reads %d check runs, %v; want none", runs, err)
+	}
+	for repo, want := range map[string]int64{"Acme/Widgets": 517, "acme/unknown": 0} {
+		var id int64
+		if err := w.reader.QueryRow(w.readCtx, `select repository_id from public.ci_window_evidence_stamp($1, $2)`, repo, w.sha).Scan(&id); err != nil || id != want {
+			t.Errorf("a request finds repository %d of %s, %v; want %d", id, repo, err, want)
+		}
+	}
 }
 
 func TestWindowFilesReadHiddenInvalidationWithoutElevatingContent(t *testing.T) {
@@ -265,6 +280,7 @@ func TestCIEvidenceDefinersGrantOnlyOpaqueRequestReads(t *testing.T) {
 	for _, function := range []struct{ signature, call string }{
 		{"public.dispatch_ci_head_generation(text, text, bigint)", "select public.dispatch_ci_head_generation('acme/widgets', 'h1', 0)"},
 		{"public.dispatch_ci_receipts_current(text, text)", "select public.dispatch_ci_receipts_current('acme/widgets', 'h1')"},
+		{"public.dispatch_ci_repository_id(text)", "select public.dispatch_ci_repository_id('acme/widgets')"},
 		{"public.dispatch_window_file_list_current(text, text, timestamptz)", "select public.dispatch_window_file_list_current('acme/widgets', 'main', now())"},
 	} {
 		var app, other, definer, pinned, stable, scalar bool
@@ -324,6 +340,7 @@ func TestCIEvidenceInvokersKeepNonrequestSourcePrivileges(t *testing.T) {
 	for _, function := range []string{
 		"public.dispatch_ci_head_generation(text, text, bigint)",
 		"public.dispatch_ci_receipts_current(text, text)",
+		"public.dispatch_ci_repository_id(text)",
 		"public.dispatch_window_file_list_current(text, text, timestamptz)",
 	} {
 		var allowed bool

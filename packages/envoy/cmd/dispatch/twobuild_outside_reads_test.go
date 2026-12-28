@@ -153,7 +153,7 @@ func requireOutsideReadsAnswerAsThePreviousBuild(t *testing.T, builds *twoBuilds
 		previous := builds.startPrevious(t, group.settings)
 		awaitOutside(t, previous)
 		manifests[index] = recordManifest(t, readWithoutClocks(t, previous, group.caller), reads[index])
-		stopProcess(t, previous)
+		stop(t, previous)
 		for _, read := range group.reads {
 			if answer := manifests[index].answers[read.versionRead().key()]; answer.status != http.StatusOK || !strings.Contains(string(answer.body), read.holds) {
 				t.Errorf("GET %s: the %s answers %d %s, want 200 with %s", read.target, builds.previousName(), answer.status, abbreviatedBody(answer.body), read.holds)
@@ -167,13 +167,13 @@ func requireOutsideReadsAnswerAsThePreviousBuild(t *testing.T, builds *twoBuilds
 		previous := builds.startPrevious(t, group.settings)
 		awaitOutside(t, previous)
 		requirePreviousBuildKeepsItsAnswers(t, builds, manifests[index], readEvery(reads[index], readWithoutClocks(t, previous, group.caller)))
-		stopProcess(t, previous)
+		stop(t, previous)
 
 		current := builds.startCurrent(t, group.settings)
 		awaitOutside(t, current)
 		reading := readEvery(reads[index], readWithoutClocks(t, current, group.caller))
 		requireRowsWithoutKeys(t, builds, keys)
-		stopProcess(t, current)
+		stop(t, current)
 		lines, additions := manifests[index].differences(reading, acrossBuilds)
 		if len(lines) > 0 {
 			t.Errorf("%d of %d reads differ from the %s:\n%s", len(lines), len(reads[index]), builds.previousName(), strings.Join(lines, "\n"))

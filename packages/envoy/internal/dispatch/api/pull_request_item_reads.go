@@ -97,8 +97,15 @@ func (s *server) withRawItemViewer(ctx context.Context, q store.Queryer, read fu
 		return sees == strings.Join(keys, ",") && person == viewer.Person &&
 			session == viewer.Session && project == viewer.HeldTo && open == strconv.FormatBool(viewer.Open)
 	}
-	if role != store.RequestRole {
-		return errors.New("item candidate transaction does not run as the request role")
+	if !store.IsRequestRole(role) {
+		// The schema of a later release lets this build work as the tables' owner while everybody may see everything.
+		var limited bool
+		if err := tx.QueryRow(ctx, `select public.dispatch_privacy_active() or exists (select from public.people where member_kind = 'restricted')`).Scan(&limited); err != nil {
+			return err
+		}
+		if limited {
+			return errors.New("item candidate transaction does not run as a request's role")
+		}
 	}
 	if matches(lazy.viewer) {
 		return read(raw)

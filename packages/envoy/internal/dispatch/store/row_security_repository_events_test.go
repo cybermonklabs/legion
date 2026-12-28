@@ -623,8 +623,8 @@ func TestTheFillOfCopiedEventsTakesThemAloneAndResumes(t *testing.T) {
 
 func TestTheRowsThatTakeAnEventsTargetsKeepNoMarkerOfTheirOwn(t *testing.T) {
 	t.Parallel()
-	marked := RowSecurityClasses.everyProjectTables()
-	if !marked["events"] {
+	marked := RowSecurityClasses.reachableMarkers()
+	if !slices.Contains(marked["events"], EveryProjectTarget) {
 		t.Error("an event that copies a pull request with unread claims does not keep its '*'")
 	}
 	otherSources := map[string][]string{"outbox_role_copy_expiries": nil, "outbox_role_undelivered_notes": {"artifacts"}}
@@ -641,7 +641,7 @@ func TestTheRowsThatTakeAnEventsTargetsKeepNoMarkerOfTheirOwn(t *testing.T) {
 		if want, known := otherSources[name]; !known || !slices.Equal(others, want) {
 			t.Errorf("%s takes targets from an event and from %v, which the EveryProjectStops of events does not say", name, others)
 		}
-		if marked[name] {
+		if slices.Contains(marked[name], EveryProjectTarget) {
 			t.Errorf("%s keeps a '*' although events stop it", name)
 		}
 		delete(otherSources, name)

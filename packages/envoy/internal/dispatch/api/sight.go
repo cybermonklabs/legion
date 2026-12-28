@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type sightClass int
@@ -60,6 +61,20 @@ func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 }
 
 func cachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
+	if viewer, resolved := resolvedViewer(ctx, includeWriteScope); resolved {
+		return viewer, true
+	}
+	if resolve, ok := ctx.Value(viewerResolverKey{}).(func(context.Context)); ok && !poolguard.HoldsPooledConnection(ctx) {
+		resolve(ctx)
+		if viewer, resolved := resolvedViewer(ctx, includeWriteScope); resolved {
+			return viewer, true
+		}
+	}
+	reportLostReader(ctx)
+	return model.Viewer{Restricted: true}, true
+}
+
+func resolvedViewer(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried || !lazy.read.Load() {
 		return model.Viewer{}, false

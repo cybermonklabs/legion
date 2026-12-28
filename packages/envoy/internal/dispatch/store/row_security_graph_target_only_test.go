@@ -51,12 +51,14 @@ func seedMoveIssues(t *testing.T, database *Store) {
 		('KEYCASE-4', 'BETA', 4, 'beta source control', '00000000000000000004', '{"kind":"user","id":"carol"}')`)
 }
 
-func pullRequestTargetProblems(t *testing.T, q Queryer, first, shared, second string) []string {
+// pullRequestTargetProblems compares the stored keys of the seeded rows. rule is what each of them holds as
+// source_rule_required, or empty at a stage without that column.
+func pullRequestTargetProblems(t *testing.T, q Queryer, rule, first, shared, second string) []string {
 	t.Helper()
 	held := map[string]string{}
 	if err := q.QueryRow(t.Context(), `select jsonb_object_agg(place, concat_ws(' ',
 		held ->> 'target_project_keys', held ->> 'target_owner_required', held ->> 'target_parties',
-		held ->> 'project_key', held ->> 'owner', held ->> 'parties')) from (`+pullRequestTargetRows+`) stored`).Scan(&held); err != nil {
+		held ->> 'project_key', held ->> 'owner', held ->> 'parties', held ->> 'source_rule_required')) from (`+pullRequestTargetRows+`) stored`).Scan(&held); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{
@@ -72,8 +74,8 @@ func pullRequestTargetProblems(t *testing.T, q Queryer, first, shared, second st
 	}
 	var problems []string
 	for _, place := range slices.Sorted(maps.Keys(want)) {
-		if held[place] != want[place] {
-			problems = append(problems, fmt.Sprintf("%s holds %q, want %q", place, held[place], want[place]))
+		if want := strings.TrimSpace(want[place] + " " + rule); held[place] != want {
+			problems = append(problems, fmt.Sprintf("%s holds %q, want %q", place, held[place], want))
 		}
 	}
 	return problems
@@ -90,34 +92,33 @@ func pullRequestTargetSources(t *testing.T, q Queryer) string {
 
 func TestPullRequestTargetsReachEveryRunThroughTheInstalledStages(t *testing.T) {
 	t.Parallel()
+	type targets struct{ shared, second string }
+	attributed, moved := targets{`["SEEDA", "SEEDB"]`, `["SEEDB"]`}, targets{`["GAMMA", "SEEDA"]`, `["GAMMA"]`}
 	for _, stage := range []struct {
-		name        string
-		version     int
-		first       string
-		shared      string
-		second      string
-		movedShared string
-		movedSecond string
+		name    string
+		version int
+		rule    string
 	}{
-		{"graph stage", 20261225204641, `["SEEDA"]`, `["SEEDA", "SEEDB"]`, `["SEEDB"]`, `["GAMMA", "SEEDA"]`, `["GAMMA"]`},
-		{"newest schema", latestVersion, `["*", "SEEDA"]`, `["*", "SEEDA", "SEEDB"]`, `["*", "SEEDB"]`, `["*", "GAMMA", "SEEDA"]`, `["*", "GAMMA"]`},
+		{"graph stage", 20261225204641, ""},
+		// The words of these pull requests are unread, so only the source rule keeps the rows from a limited member.
+		{"newest schema", latestVersion, "true"},
 	} {
 		t.Run(stage.name, func(t *testing.T) {
 			t.Parallel()
 			database := openMigratedTestStore(t, stage.version)
 			require := func(when string, q Queryer, shared, second string) {
 				t.Helper()
-				for _, problem := range pullRequestTargetProblems(t, q, stage.first, shared, second) {
+				for _, problem := range pullRequestTargetProblems(t, q, stage.rule, `["SEEDA"]`, shared, second) {
 					t.Errorf("%s: %s", when, problem)
 				}
 			}
 			seedPullRequestTargets(t, database)
 			seedMoveIssues(t, database)
 			settleItems(t, database)
-			require("after the inserts", database.Pool, stage.first, `[]`)
+			require("after the inserts", database.Pool, `["SEEDA"]`, `[]`)
 			changeRow(t, database, attributeSecondPullRequest)
 			settleItems(t, database)
-			require("after the late attribution", database.Pool, stage.shared, stage.second)
+			require("after the late attribution", database.Pool, attributed.shared, attributed.second)
 
 			before := pullRequestTargetSources(t, database.Pool)
 			tx, err := database.Pool.Begin(t.Context())
@@ -131,14 +132,14 @@ func TestPullRequestTargetsReachEveryRunThroughTheInstalledStages(t *testing.T) 
 			if stage.version >= repositoryItemClaimsVersion {
 				settleItemIn(t, tx, 2)
 			}
-			require("inside the moving transaction", tx, stage.movedShared, stage.movedSecond)
+			require("inside the moving transaction", tx, moved.shared, moved.second)
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			require("after the move rolls back", database.Pool, stage.shared, stage.second)
+			require("after the move rolls back", database.Pool, attributed.shared, attributed.second)
 			changeRow(t, database, moveSecondPullRequest)
 			settleItems(t, database)
-			require("after the move commits", database.Pool, stage.movedShared, stage.movedSecond)
+			require("after the move commits", database.Pool, moved.shared, moved.second)
 			want := strings.Replace(before, `"issue_key": "KEYCASE-2"`, `"issue_key": "KEYCASE-3"`, 1)
 			if after := pullRequestTargetSources(t, database.Pool); after != want {
 				t.Errorf("the move changed more than the attribution and the targets: %s, want %s", after, want)
@@ -175,7 +176,7 @@ func TestPullRequestTargetsShowAStageWithoutATableOrItsPropagation(t *testing.T)
 			}
 			seedPullRequestTargets(t, database)
 			changeRow(t, database, attributeSecondPullRequest)
-			problems := pullRequestTargetProblems(t, database.Pool, `["SEEDA"]`, `["SEEDA", "SEEDB"]`, `["SEEDB"]`)
+			problems := pullRequestTargetProblems(t, database.Pool, "", `["SEEDA"]`, `["SEEDA", "SEEDB"]`, `["SEEDB"]`)
 			if want := fmt.Sprintf("ci_workflow_runs 10 holds %q, want %q", control.held, `["SEEDA", "SEEDB"] false []`); !slices.Contains(problems, want) {
 				t.Errorf("the comparison finds %q, want %q", problems, want)
 			}

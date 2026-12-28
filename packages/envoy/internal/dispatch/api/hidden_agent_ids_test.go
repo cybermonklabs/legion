@@ -28,7 +28,7 @@ var (
 	privateEntryAgent  = agentOfHiddenProject{"worker-whose-entries-note-the-private-project", brokerTestProject, privateTestProject}
 	privateHomeAgent   = agentOfHiddenProject{"worker-whose-entries-note-the-public-project", privateTestProject, brokerTestProject}
 	behindPersonAgent  = agentOfHiddenProject{session: "worker-that-acts-for-a-person", home: privateTestProject}
-	hiddenAgents       = []agentOfHiddenProject{privateAgent, privateEntryAgent, privateHomeAgent, behindPersonAgent}
+	everyHiddenAgent   = []agentOfHiddenProject{privateAgent, privateEntryAgent, privateHomeAgent, behindPersonAgent}
 	hiddenEntryWriters = []agentOfHiddenProject{privateAgent, privateEntryAgent, privateHomeAgent}
 	// A step stores the id alone, so nothing but the session's home can hide it.
 	hiddenStepWorkers = []agentOfHiddenProject{privateAgent, privateHomeAgent}
@@ -47,7 +47,7 @@ func (agent agentOfHiddenProject) fileAddress() string {
 func newHiddenAgentRig(t *testing.T) *privateProjectRig {
 	t.Helper()
 	rig := newHiddenHolderRig(t, testServerOptions{files: filestest.NewMemory(), lifetime: t.Context()})
-	for _, agent := range hiddenAgents {
+	for _, agent := range everyHiddenAgent {
 		seedBroadcastSession(t, rig, agent.session, agent.home)
 		answer := personScopedTokenAnswer(rig.caller.jkt)
 		if agent.credential != "" {
@@ -277,7 +277,7 @@ func TestNoAnswerNamesAHiddenAgentsID(t *testing.T) {
 					}
 				}
 				for _, path := range left.everyPath(t, rig) {
-					hidden := hiddenAgents
+					hidden := everyHiddenAgent
 					if strings.HasSuffix(path, "/collaborators") || strings.HasSuffix(path, "/followers") {
 						hidden = hiddenFromLists
 					}
@@ -299,7 +299,7 @@ func TestNoAnswerNamesAHiddenAgentsID(t *testing.T) {
 				break
 			}
 			if login != brokerTestPerson {
-				requireNoHiddenAgent(t, "the frame of "+event.Type, string(frame.Event), hiddenAgents)
+				requireNoHiddenAgent(t, "the frame of "+event.Type, string(frame.Event), everyHiddenAgent)
 			}
 			issue := event.IssueKey
 			if event.Type == model.StepRecordedEventType {
@@ -342,7 +342,7 @@ func TestNoAnswerNamesAHiddenAgentsID(t *testing.T) {
 				}
 				outside := bearerRequest(t, rig.handler, http.MethodPut, path, end(brokerTestProject))
 				requireTaken(t, "write the step again from outside", outside, http.StatusOK)
-				requireNoHiddenAgent(t, "PUT "+path, outside.Body.String(), hiddenAgents)
+				requireNoHiddenAgent(t, "PUT "+path, outside.Body.String(), everyHiddenAgent)
 				inside := rig.send(t, insideDaemonToken, http.MethodPut, path, end(privateTestProject))
 				requireTaken(t, "write the step again from inside", inside, http.StatusOK)
 				requireAgentsShown(t, "PUT "+path, inside.Body.String(), []string{hiddenStepWorkers[index].field()})
@@ -355,7 +355,7 @@ func TestNoAnswerNamesAHiddenAgentsID(t *testing.T) {
 			path := "/api/v2/results/" + result + "/state"
 			outside := dispatchRequest(t, rig.handler, http.MethodPut, path, body, fullOutsider)
 			requireTaken(t, "retract from outside", outside, http.StatusOK)
-			requireNoHiddenAgent(t, "PUT "+path, outside.Body.String(), hiddenAgents)
+			requireNoHiddenAgent(t, "PUT "+path, outside.Body.String(), everyHiddenAgent)
 			inside := dispatchRequest(t, rig.handler, http.MethodPut, "/api/v2/results/"+early.results[index]+"/state", body, brokerTestPerson)
 			requireTaken(t, "retract from inside", inside, http.StatusOK)
 			requireAgentsShown(t, "PUT "+path, inside.Body.String(), []string{hiddenEntryWriters[index].field()})

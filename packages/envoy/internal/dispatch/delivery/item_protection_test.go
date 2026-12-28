@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -309,7 +311,13 @@ func TestDeletingADeliveryKeepsTheClaimsOfItsWords(t *testing.T) {
 				claimMarkExec(t, rig.pool, `delete from pull_request_item_claim_marks where repo = $1 and number = $2`, gadgetsRepo, unreadRemovalNumber)
 			}
 			rig.recordRun(t, unreadRemovalNumber)
-			rig.requireHidden(t, "while only the delivery row holds the item", tc.hidden)
+			if tc.legacy {
+				// The run finds no item to give it keys yet.
+				rig.requireLiveHidden(t, "while only the delivery row holds the item", tc.hidden)
+				rig.requireRunRead(t, "while only the delivery row holds the item", !tc.hidden)
+			} else {
+				rig.requireHidden(t, "while only the delivery row holds the item", tc.hidden)
+			}
 			if err := DeletePullRequest(rig.ctx, rig.pool, gadgetsRepo, unreadRemovalNumber); err != nil {
 				t.Fatal(err)
 			}
@@ -766,4 +774,98 @@ func TestUnreadWordsWithholdAPullRequestOnlyWhereAProjectIsHiddenFromTheReader(t
 			}
 		}
 	}
+}
+
+// Its title is all that Dispatch holds of a merged pull request whose head it never stored and whose commits GitHub refuses.
+// So the title hides the pull request from who may not see the issue that it names, and shows it to nobody.
+func TestTheTitleOfAMergedPullRequestWithoutAHeadHidesItAndNeverShowsIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx, requests := t.Context(), storetest.Request(t, database).Pool
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	// PUB names every repository here, and HIDE names acme/both alone.
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, owner, visibility, default_repo) values
+			('PUB', 'Public', 'alice', 'alice', 'public', 'acme/first'), ('HIDE', 'Hidden', 'alice', 'alice', 'private', 'acme/both')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank, repo) values
+			('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '1', 'acme/second'),
+			('PUB-2', 'PUB', 2, 'Public work', 'todo', '{"kind":"system","id":"test"}', '2', 'acme/both'),
+			('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '1', null)`,
+		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at)
+		select 'acme/' || repo, number, title, 'https://github.com/acme/' || repo || '/pull/' || number, 'octocat', now()
+		from (values ('first', 1, 'HIDE-1: work'), ('second', 2, 'Work'), ('second', 3, 'PUB-1: work'), ('both', 4, 'PUB-1: work')) stored(repo, number, title)`,
+	} {
+		exec(statement)
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/{name}/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+		number, err := strconv.Atoi(r.PathValue("number"))
+		if err != nil {
+			t.Error(err)
+		}
+		mustEncode(t, w, firstSourcePullJSON(number, firstSourcePull{title: "Work", branch: "work", merged: true}))
+	})
+	fake.handle("GET /repos/acme/{name}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+	})
+	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	reconcile := NewReconcile(database.Pool, fake.newTestClient(), nil, NewAttributor())
+	reconcile.readsEveryWord = true
+	if err := reconcile.reconcileObservedItemClaims(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var refused int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from pull_request_items where item_claims_gone_since is not null and item_words_unread`).Scan(&refused); err != nil || refused != 4 {
+		t.Fatalf("GitHub refused the words of %d pull requests, %v, want 4", refused, err)
+	}
+
+	requireRead := func(when string, open bool, want ...int) {
+		t.Helper()
+		reader := store.WithOwnerRules(store.WithViewer(ctx, store.Viewer{Person: "reader@example.com", Sees: []string{"PUB"}, Open: open}), "a stored delivery read", nil)
+		rows, err := requests.Query(reader, `select number from delivery_pull_requests order by number`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read, err := pgx.CollectRows(rows, pgx.RowTo[int]); err != nil || !slices.Equal(read, want) {
+			t.Errorf("%s, a member of PUB who reads open work: %t reads %v, %v, want %v", when, open, read, err, want)
+		}
+	}
+	requireRead("GitHub refused", true, 2, 3)
+	requireRead("GitHub refused", false)
+
+	var claims string
+	if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.pull_request_item_claims(text, integer)'::regprocedure)`).Scan(&claims); err != nil {
+		t.Fatal(err)
+	}
+	for _, control := range []struct {
+		name, part, instead string
+		outsider, limited   []int
+	}{
+		{"without the title", "coalesce(ak.title_keys, '{}'::text[]) || coalesce(d.attribution_title_keys", "coalesce(d.attribution_title_keys", []int{1, 2, 3}, nil},
+		{"with the title taken for all the words", "from deliveries d where not d.unread\n    union all", "from deliveries d\n    union all", []int{2, 3, 4}, []int{3, 4}},
+	} {
+		if strings.Count(claims, control.part) != 1 {
+			t.Fatalf("the claims hold %q %d times, want once", control.part, strings.Count(claims, control.part))
+		}
+		exec(strings.Replace(claims, control.part, control.instead, 1))
+		exec(`select refresh_pull_request_item_claims(repo, number) from delivery_pull_requests`)
+		requireRead(control.name, true, control.outsider...)
+		requireRead(control.name, false, control.limited...)
+	}
+	exec(claims)
+	exec(`select refresh_pull_request_item_claims(repo, number) from delivery_pull_requests`)
+
+	exec(`update delivery_pull_requests set title = 'HIDE-1: work' where number = 2`)
+	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	requireRead("the second one renamed for HIDE", true, 3)
 }

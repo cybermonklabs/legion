@@ -113,6 +113,35 @@ func TestAnItemIsUnreadFromTheWriteAndNotFromItsSettlement(t *testing.T) {
 	requireFirst("settled after a write that followed the read", &third)
 }
 
+func TestTheKeyFillDatesUnreadWordsFromTheStoredHead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	eventAt := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
+	claimMarkExec(t, database.Pool, `alter table pull_request_heads disable trigger user;
+		alter table delivery_pull_requests disable trigger user`)
+	claimMarkExec(t, database.Pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at)
+		values ('Acme/Marks', 1, 'stored', 'work', 'main', 'open', $1)`, eventAt)
+	claimMarkExec(t, database.Pool, `insert into delivery_pull_requests (repo, number, title, url, author)
+		values ('acme/marks', 2, 'Work', 'https://github.com/acme/marks/pull/2', 'carol')`)
+	claimMarkExec(t, database.Pool, `alter table pull_request_heads enable trigger user;
+		alter table delivery_pull_requests enable trigger user`)
+
+	var filledAt time.Time
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		claimMarkExec(t, tx, `select fill_pull_request_item_claims('Acme/Marks', 1), fill_pull_request_item_claims('acme/marks', 2)`)
+		return tx.QueryRow(ctx, `select now()`).Scan(&filledAt)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for number, want := range map[int]time.Time{1: eventAt, 2: filledAt} {
+		var held *time.Time
+		if err := database.Pool.QueryRow(ctx, `select first_unread_at from pull_request_items where repo = 'acme/marks' and number = $1`, number).Scan(&held); err != nil || held == nil || !held.Equal(want) {
+			t.Errorf("the item of #%d is first unread at %v, %v, want %v", number, held, err, want)
+		}
+	}
+}
+
 func TestItemClaimMarksSkipLockedRowsWithoutPartialMutation(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -183,6 +183,62 @@ func TestItemRawViewerKeepsAnUninstalledHoldOutOfAReadOnlyTransaction(t *testing
 	assertSnapshotSettings(t, ctx, tx, brokerTestProject, snapshotReader, "every-project-session", privateTestProject, true)
 }
 
+func TestItemRawViewerReadsUnderEachRoleOfARequest(t *testing.T) {
+	requireRelationshipSnapshotDatabase(t)
+	const (
+		allPublic  = `update projects set visibility = 'public' where visibility <> 'public'`
+		noneBefore = `delete from project_privacy_preparations`
+		oneLimited = `insert into people (email, member_kind) values ('limited-beside-owner', 'restricted')`
+	)
+	for _, test := range []struct {
+		name, role string
+		world      []string
+		reads      bool
+	}{
+		{"the request role", store.RequestRole, nil, true},
+		{"the open role", store.OpenRole, nil, true},
+		{"the tables' owner beside a private project", "none", nil, false},
+		{"the tables' owner beside a limited member", "none", []string{allPublic, noneBefore, oneLimited}, false},
+		{"the tables' owner while everybody sees everything", "none", []string{allPublic, noneBefore}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rig := newEveryProjectRig(t)
+			served := rig.served
+			ctx := served.requestContext(withRequestViewer(t.Context(), scopedSnapshotReader(privateTestProject)))
+			ctx = store.WithOwnerRules(ctx, "item raw viewer role test", []store.OwnerRule{store.OwnerReadsAccess, store.OwnerReadsRepositoryReferences})
+			raw, err := served.requestViewer(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			holdListedProject(ctx, raw, privateTestProject)
+			if ctx.Value(requestViewerKey{}).(*lazyViewer).hold.Load() == nil {
+				t.Fatal("the request holds no listed project, so the read never asks for the role")
+			}
+			for _, statement := range test.world {
+				if _, err := rig.database.Pool.Exec(t.Context(), statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			tx, err := served.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
+			if _, err := tx.Exec(ctx, `select set_config('role', $1, true)`, test.role); err != nil {
+				t.Fatal(err)
+			}
+			read := false
+			err = served.withRawItemViewer(ctx, tx, func(context.Context) error {
+				read = true
+				return nil
+			})
+			if read != test.reads || (err == nil) != test.reads {
+				t.Errorf("as %s the candidate read ran = %t with %v, want %t", test.role, read, err, test.reads)
+			}
+		})
+	}
+}
+
 func TestItemRawViewerRollsBackWhenItCannotRestoreTheWriteHold(t *testing.T) {
 	requireRelationshipSnapshotDatabase(t)
 	rig := newEveryProjectRig(t)

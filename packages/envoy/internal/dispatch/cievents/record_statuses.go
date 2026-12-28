@@ -10,8 +10,10 @@ import (
 const headStatuses = `select ` + statusColumns + ` from ci_commit_statuses
 	where lower(repo) = lower($1) and head_sha = $2 order by context`
 
+// laneGapRule tests the state outside the search by commit: a request would otherwise read every open head.
 const laneGapRule = `select (select max(gap_to) from ci_event_gaps),
-	exists (select 1 from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 and state = 'open'),
+	exists (select 1 from (select state from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 offset 0) head
+		where head.state = 'open'),
 	exists (select 1 from ci_workflow_runs where lower(repo) = lower($1) and head_sha = $2 and event = 'merge_group'
 		and first_stored_at > now() - interval '30 days')`
 

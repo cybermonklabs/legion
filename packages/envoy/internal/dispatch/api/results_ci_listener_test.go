@@ -103,6 +103,7 @@ func readBridgeGateChecks(t *testing.T, served *server, repo string, pr mergewin
 		Modes: mergebot.Modes{repo: mergebot.ModePrint},
 		Results: func(ctx context.Context, issue, head, _, _ string, _ int) (mergebot.IssueResults, error) {
 			called = true
+			ctx = withHeldViewer(ctx, *model.ServerViewer)
 			body, _, readErr = NewGateReader(served.deps, nil).s.readIssueChecks(ctx, issue, head, false, newCIGate(repo, pr.Number), nil)
 			return mergebot.IssueResults{Read: true}, readErr
 		},

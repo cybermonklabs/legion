@@ -1,4 +1,5 @@
 -- Graph edges require access to both stored endpoints.
+set local lock_timeout = '3s';
 create or replace view public.graph_edges
 		(from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind)
 		with (security_invoker = true) as

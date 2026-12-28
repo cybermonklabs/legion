@@ -29,6 +29,8 @@ type keyFill struct {
 	run       func(context.Context, pgx.Tx, string, string) (int64, error)
 	firstUses string
 	places    string
+	// unsourced is the condition over row t that its key_fills row counts in unsourced. Empty counts nothing.
+	unsourced string
 	around    aroundBatch
 	// last says that the fill waits while any table is left out. A stamp drops a restriction whose source is gone, so a
 	// source that is widened before every row that names it holds its copies loses that restriction for good.
@@ -85,6 +87,9 @@ func (l RowSecurityList) keyFills() []keyFill {
 				where ctid >= $1::tid and ctid < $2::tid and (maker_key is null or filter_project_keys is null) returning 1
 			) select count(*) from changed`
 		}
+		if slices.Contains(sourcedLinks, name) {
+			fill.unsourced = table.keepsOwnMarker()
+		}
 		fills = append(fills, fill)
 	}
 	for _, name := range []string{"artifact_versions", "artifacts", "asks", "comments", "messages", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "message_deliveries", "events"} {
@@ -108,6 +113,9 @@ func undeliveredSource(name string, edge RowSecurityParent) bool {
 }
 
 const filledLast = "graph_tuples"
+
+// sourcedLinks are the links that hold a marker of their own while their source is not found.
+var sourcedLinks = []string{"graph_tuples", "priority_tuples", "refs"}
 
 const (
 	keyFillBlocks             = int64(64)
@@ -356,6 +364,15 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		return err
 	}
 	said := s.clk().Now()
+	var unsourced func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
+	if fill.unsourced != "" {
+		count := `select count(*) from ` + pgx.Identifier{"public", fill.over}.Sanitize() + ` t
+			where t.ctid >= $1::tid and t.ctid < $2::tid and ` + fill.unsourced
+		unsourced = func(ctx context.Context, tx pgx.Tx, first, past string) (found int64, err error) {
+			err = tx.QueryRow(ctx, count, first, past).Scan(&found)
+			return found, err
+		}
+	}
 	var peek func(context.Context, pgx.Tx) (blockPlace, error)
 	var prepare func(context.Context, pgx.Tx, string, string) error
 	if fill.firstUses != "" {
@@ -390,8 +407,8 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		around:    fill.around,
 		statement: statement,
 		load: func(ctx context.Context, tx pgx.Tx) (place blockPlace, err error) {
-			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled from key_fills where table_name = $1 for update`, progress).
-				Scan(&place.next, &place.stale, &place.done, &place.filled)
+			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled, coalesce(unsourced, 0) from key_fills where table_name = $1 for update`, progress).
+				Scan(&place.next, &place.stale, &place.done, &place.filled, &place.unsourced)
 			return place, progressRowGone(ErrKeyFillsGone, err)
 		},
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
@@ -411,10 +428,15 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			err = tx.QueryRow(ctx, keyFillStatement, first, past).Scan(&stale, &changed)
 			return stale, err
 		},
+		unsourced: unsourced,
 		save: func(ctx context.Context, tx pgx.Tx, reached blockPlace) error {
+			var counted *int64
+			if unsourced != nil {
+				counted = &reached.unsourced
+			}
 			if _, err := tx.Exec(ctx, `
-				update key_fills set next_block = $2, stale = $3, filled = $4, done_at = case when $5 then now() end where table_name = $1`,
-				progress, reached.next, reached.stale, reached.filled, reached.done); err != nil {
+				update key_fills set next_block = $2, stale = $3, filled = $4, done_at = case when $5 then now() end, unsourced = $6 where table_name = $1`,
+				progress, reached.next, reached.stale, reached.filled, reached.done, counted); err != nil {
 				return err
 			}
 			if now := s.clk().Now(); reached.done || now.Sub(said) >= keyFillProgressEvery {
@@ -432,6 +454,11 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return s.fillFollowers(ctx, fill, progress, follow, reached, passed)
 		},
 		settings: settings,
+		committed: func(reached blockPlace) {
+			if reached.done && unsourced != nil {
+				log.Info("dispatch: the key fill leaves links without their source", "table", fill.table, "links", reached.unsourced)
+			}
+		},
 	}); err != nil {
 		return err
 	}
@@ -487,8 +514,8 @@ func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress strin
 }
 
 type blockPlace struct {
-	next, stale, filled int64
-	done                bool
+	next, stale, filled, unsourced int64
+	done                           bool
 }
 
 type blockStep struct {
@@ -568,6 +595,7 @@ type blockWalk struct {
 	// planned inside the bound.
 	statement string
 	run       func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
+	unsourced func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
 	save      func(context.Context, pgx.Tx, blockPlace) error
 	committed func(blockPlace)
 	after     func(context.Context) error
@@ -699,10 +727,25 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 		}
 		place.stale += stale
 		place.filled += stale
+		// A process that stops inside a block takes that block again, so a block is counted once it is whole.
+		if walk.unsourced != nil && span.row == 0 {
+			if err := boundStatement(ctx, tx); err != nil {
+				return false, err
+			}
+			found, err := walk.unsourced(ctx, tx, fmt.Sprintf("(%d,0)", place.next), span.past)
+			if err != nil {
+				return false, err
+			}
+			place.unsourced += found
+		}
 	}
 	place.next = span.next
 	if span.row == 0 && place.next >= blocks {
-		place = blockPlace{filled: place.filled, done: place.stale == 0}
+		done := place.stale == 0
+		if !done {
+			place.unsourced = 0
+		}
+		place = blockPlace{filled: place.filled, unsourced: place.unsourced, done: done}
 	}
 	if walk.save != nil {
 		if err := walk.save(ctx, tx, place); err != nil {

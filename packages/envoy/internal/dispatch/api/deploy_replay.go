@@ -37,7 +37,7 @@ func (s *server) admitSavedDeploy(w http.ResponseWriter, r *http.Request, status
 	if !s.callerMissesRows(r) {
 		return true
 	}
-	if actor, _, ok := admittedCallerOf(r); ok && s.deps.DeployRecorderRows.allows(actor, deploy.Repo, deploy.Program) {
+	if actor, _, err := s.optionalActor(r); err == nil && s.deps.DeployRecorderRows.allows(actor, deploy.Repo, deploy.Program) {
 		return true
 	}
 	admitted, err := s.deployAdmitted(r.Context(), deploy.ID)

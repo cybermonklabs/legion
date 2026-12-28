@@ -39,7 +39,10 @@ const pullRequestLinksEnd = `) l
 
 const pullRequestURLPattern = refs.PullRequestURLPattern
 
-const linkedHeadJoin = `join pull_request_heads h on lower(h.repo) = lower(l.repo) and h.number = l.number`
+// linkedHeadJoin finds a head by its number, which each repository has once, and only then compares the repository: a
+// policy keeps lower(repo) out of a request's search.
+const linkedHeadJoin = `join lateral (select stored.* from pull_request_heads stored where stored.number = l.number offset 0) h
+			on lower(h.repo) = lower(l.repo)`
 
 // LinkedPullRequest is one pull request an issue's external links name in a repository the
 // issue does not resolve to (linkedPullRequestTerms).

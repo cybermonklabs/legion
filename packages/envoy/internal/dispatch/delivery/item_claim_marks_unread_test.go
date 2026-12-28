@@ -105,6 +105,18 @@ func (r *unreadRemovalRig) requireStoredHidden(t *testing.T, when string, want b
 	}
 }
 
+// requireRunRead is what the outsider reads of the checks run, whether its keys or its unread words decide it.
+func (r *unreadRemovalRig) requireRunRead(t *testing.T, when string, want bool) {
+	t.Helper()
+	var runs int
+	if err := r.requests.QueryRow(r.outsider, `select count(*) from delivery_runs where repo = $1 and pr_number = $2`, gadgetsRepo, unreadRemovalNumber).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if (runs != 0) != want {
+		t.Errorf("%s, the outsider reads %d checks runs, want them read: %t", when, runs, want)
+	}
+}
+
 func (r *unreadRemovalRig) requireHidden(t *testing.T, when string, want bool) {
 	t.Helper()
 	r.requireLiveHidden(t, when, want)

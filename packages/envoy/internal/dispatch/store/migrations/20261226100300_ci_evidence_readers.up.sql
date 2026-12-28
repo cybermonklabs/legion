@@ -1,4 +1,5 @@
 -- Request freshness reads need hidden invalidations, not owner access to CI or file content.
+set local lock_timeout = '3s';
 create function public.dispatch_ci_head_generation(p_repo text, p_head text, p_repository_id bigint)
 returns bigint language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
@@ -33,12 +34,24 @@ $$;
 revoke all on function public.dispatch_window_file_list_current(text, text, timestamptz) from public, dispatch_row_limited;
 grant execute on function public.dispatch_window_file_list_current(text, text, timestamptz) to dispatch_app;
 
+-- A policy on ci_check_runs keeps a search by lower(repo) out of its index, so a request would read the runs one by one.
+create function public.dispatch_ci_repository_id(p_repo text)
+returns bigint language sql stable parallel safe security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+    select repository_id from public.ci_check_runs where lower(repo) = lower(p_repo) and repository_id <> 0
+    order by lower(repo), head_sha limit 1
+$$;
+revoke all on function public.dispatch_ci_repository_id(text) from public, dispatch_row_limited;
+grant execute on function public.dispatch_ci_repository_id(text) to dispatch_app;
+
 do $$
 begin
     if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
         revoke all on function public.dispatch_ci_head_generation(text, text, bigint) from dispatch_reader;
         revoke all on function public.dispatch_ci_receipts_current(text, text) from dispatch_reader;
         revoke all on function public.dispatch_window_file_list_current(text, text, timestamptz) from dispatch_reader;
+        revoke all on function public.dispatch_ci_repository_id(text) from dispatch_reader;
     end if;
 end
 $$;
@@ -55,7 +68,7 @@ begin
             select public.dispatch_ci_head_generation(p_repo, p_head, r.id), coalesce(r.id, 0),
                 coalesce((select max(c.generation) from public.ci_lane_controls c), 0),
                 (select max(g.gap_to) from public.ci_event_gaps g)
-            from public.ci_evidence_repository_id(p_repo) as r(id);
+            from public.dispatch_ci_repository_id(p_repo) as r(id);
     else
         return query
             select coalesce(named.generation, 0) + coalesce(aliased.generation, 0), coalesce(r.id, 0),

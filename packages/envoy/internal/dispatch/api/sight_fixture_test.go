@@ -30,7 +30,7 @@ type sightFixture struct {
 	hiddenSession, hiddenFile           string
 	hiddenHandoff                       string
 	walkValues, seenValues, emptyValues map[string]string
-	walkMarkers                         []string
+	walkMarkers, walkReads              []string
 	hiddenNoLonger                      func(t *testing.T)
 }
 

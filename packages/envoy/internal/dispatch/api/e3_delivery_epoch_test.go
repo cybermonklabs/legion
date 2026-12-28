@@ -177,12 +177,14 @@ func TestADeliveryViewHidesTheTitleOfAHiddenIssue(t *testing.T) {
 	patchHubIssue(t, rig.handler, hidden, map[string]any{"title": hiddenTitle})
 	seedMember(t, database, rig.served.deps, carol, "full", "VAULT")
 	makeMessageProjectPrivate(t, rig.served.deps)
+	// VAULT's pull request names the repository, which closes it to bob unless a project he sees opens it.
+	seedExec(t, database, "let OPEN open the repository", `update projects set default_repo = 'acme/widgets' where key = 'OPEN'`)
 	seedHubSettings(t, database)
 	now := time.Now().UTC()
 	for n, issue := range []string{public, hidden} {
 		pr := hubPR(n+1, now.Add(-time.Duration(n+1)*time.Hour))
 		pr.IssueKey = &issue
-		upsertPR(t, database, pr)
+		upsertReadPR(t, database, pr)
 	}
 
 	for _, reader := range []struct {
@@ -420,6 +422,8 @@ func newDeliveryEpochRig(t *testing.T, tracer pgx.QueryTracer, listen func(net.L
 		}
 	}
 	rig.open = createPlainIssue(t, rig.handler, "OPEN")
+	// VAULT's pull request names the repository, which closes it to bob without VAULT unless a project he sees opens it.
+	seedExec(t, database, "let OPEN open the repository", `update projects set default_repo = 'acme/widgets' where key = 'OPEN'`)
 	vault := createPlainIssue(t, rig.handler, "VAULT")
 	makeMessageProjectPrivate(t, rig.served.deps)
 	seedMember(t, database, rig.served.deps, epochBob, "full", "VAULT")
@@ -447,6 +451,25 @@ func (rig *deliveryEpochRig) subscribe(t *testing.T, person string, subs ...stri
 	for _, sub := range subs {
 		client.send(t, deliverySubscribe(sub, rig.view(sub)))
 	}
+}
+
+// endBobsSubs ends subs of bob's page, and returns once the hub holds the left others alone.
+func (rig *deliveryEpochRig) endBobsSubs(t *testing.T, left int, subs ...string) {
+	t.Helper()
+	for _, sub := range subs {
+		rig.clients["bob"].send(t, LiveUnsubscribe{Type: "unsubscribe", Sub: sub})
+	}
+	waitUntil(t, "bob's page to leave its views "+strings.Join(subs, " and "), func() bool {
+		rig.hub.hub.mu.Lock()
+		defer rig.hub.hub.mu.Unlock()
+		held := 0
+		for key, view := range rig.hub.hub.generation.views {
+			if strings.Contains(key, epochBobView) {
+				held += len(view.subs)
+			}
+		}
+		return held == left
+	})
 }
 
 func (rig *deliveryEpochRig) view(sub string) DeliveryLiveView {
@@ -720,8 +743,10 @@ func TestADeliveryViewReadWhileItsReaderLosesAndRegainsAProjectIsMadeAgain(t *te
 	rig.atNote.Store(&lose)
 	due := rig.hub.mark()
 	rig.hub.clock.Advance(viewQuiet)
-	rig.hub.waitFor(t, due, "bob's views read while he was off VAULT", func(note deliveryHubNote) bool {
-		return note.what == "recompute end" && rig.recomputes(due, epochBobView) == 2
+	waitUntil(t, "both of bob's views read while he was off VAULT", func() bool {
+		return rig.hub.count(due, func(note deliveryHubNote) bool {
+			return note.what == "recompute end" && strings.Contains(note.view, epochBobView)
+		}) >= 2
 	})
 	rig.hub.settle(t)
 	rig.atNote.Store(nil)
@@ -789,18 +814,7 @@ func TestADeliverySubscriptionResumedAfterItsFrameWasDiscardedIsAnswered(t *test
 		rig.hub.settlePastQuiet(t)
 	}
 	waitUntil(t, "a write of each socket held", func() bool { return held.waiting.Load() == 2 })
-	rig.clients["bob"].send(t, LiveUnsubscribe{Type: "unsubscribe", Sub: "near"})
-	waitUntil(t, "bob's page to leave its near view", func() bool {
-		rig.hub.hub.mu.Lock()
-		defer rig.hub.hub.mu.Unlock()
-		pages := 0
-		for key, view := range rig.hub.hub.generation.views {
-			if strings.Contains(key, epochBobView) {
-				pages += len(view.subs)
-			}
-		}
-		return pages == 1
-	})
+	rig.endBobsSubs(t, 1, "near")
 	rig.takeBobOff(t, "VAULT")
 	changed := rig.hub.mark()
 	rig.changeAccess()
@@ -891,6 +905,9 @@ func (rig *epochBoardRig) requireBoardCost(t *testing.T, since, recomputes int) 
 func TestALegionBoardIsMadeOnceForEachOfTwoAccessChangesUnderOneNotice(t *testing.T) {
 	t.Parallel()
 	rig := newEpochBoardRig(t)
+	// The hub reads the views that are due at once in any order. A delivery view that it read after CELLAR was gone
+	// would be owed another read until the second change is noticed, so bob's page keeps its board alone.
+	rig.endBobsSubs(t, 1, "near", "far")
 	rig.takeBobOff(t, "VAULT")
 	reached, release := rig.holdAt(t, func(note deliveryHubNote) bool {
 		return note.what == "recompute begin" && strings.HasPrefix(note.view, legionBoardView+"|")
@@ -900,9 +917,9 @@ func TestALegionBoardIsMadeOnceForEachOfTwoAccessChangesUnderOneNotice(t *testin
 	testwait.Receive(t, "the board under way for the first change", reached)
 	rig.takeBobOff(t, "CELLAR")
 	release()
-	rig.awaitNothingOwed(t, changed, 4, "")
+	rig.awaitNothingOwed(t, changed, 2, "")
 	rig.held.release()
-	rig.settleAtMost(t, changed, 4, "")
+	rig.settleAtMost(t, changed, 2, "")
 	rig.requireBoardCost(t, changed, 2)
 	rig.requireBoard(t, "after both changes", "testing", false)
 }

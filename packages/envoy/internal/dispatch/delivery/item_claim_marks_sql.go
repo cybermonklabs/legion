@@ -4,8 +4,11 @@ import "github.com/sjawhar/envoy/internal/dispatch/refs"
 
 func itemClaimMarksSQL() string {
 	return `create table public.pull_request_item_claim_marks (
-    id bigserial primary key,
+    id bigint generated always as identity primary key,
     repo text not null,
+    -- GitHub PullRequest.number is a signed 32-bit GraphQL Int.
+    -- https://docs.github.com/en/graphql/reference/other#int
+    -- squawk-ignore prefer-bigint-over-int
     number integer not null,
     writer_xid xid8 not null default pg_current_xact_id(),
     created_at timestamptz not null default now(),
@@ -20,7 +23,7 @@ create index pull_request_item_claim_marks_item on public.pull_request_item_clai
 create index pull_request_item_claim_marks_writer on public.pull_request_item_claim_marks (writer_xid, id);
 alter table only public.pull_request_item_claim_marks enable row level security;
 create policy dispatch_row_security on public.pull_request_item_claim_marks to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.pull_request_item_claim_marks using (not (select public.dispatch_request_role()));
+create policy dispatch_other_roles on public.pull_request_item_claim_marks using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke all on public.pull_request_item_claim_marks from public, dispatch_app, dispatch_row_limited;
 
 create function public.pull_request_item_claim_marks_notify() returns trigger
@@ -28,26 +31,12 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 begin
     if exists (select from inserted_marks) then
         perform pg_notify('dispatch_item_claim_marks', '');
-        raise info 'dispatch_item_claim_marks';
+        raise info 'dispatch_item_claim_marks' using detail = pg_current_xact_id()::text;
     end if;
     return null;
 end $$;
 create trigger pull_request_item_claim_marks_notify after insert on public.pull_request_item_claim_marks
     referencing new table as inserted_marks for each statement execute function public.pull_request_item_claim_marks_notify();
-
-create function public.request_pull_request_item_claim_marks() returns text
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-    v_xid xid8 := pg_current_xact_id_if_assigned();
-begin
-    if v_xid is null or not exists (select from public.pull_request_item_claim_marks where writer_xid = v_xid) then
-        return null;
-    end if;
-    if public.dispatch_privacy_active() or exists (select from public.people where member_kind = 'restricted') then
-        return v_xid::text;
-    end if;
-    return null;
-end $$;
 
 create function public.settle_pull_request_item_claim_marks(p_repo text, p_number integer, p_writes jsonb default '[]') returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -70,9 +59,11 @@ begin
     -- A new item takes its claims with its first keys. A later update of them would stamp every row about the pull request.
     -- A link or an issue can bring the first settlement. It gives the stored rows their claims, and the fill then passes
     -- over them, so it makes their item too.
-    insert into public.pull_request_items (repo, number, item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread)
-    select v_repo, p_number, c.issue_keys, c.unread, c.own_claimed, c.words_unread
-    from public.pull_request_item_claims(v_repo, p_number) c
+    insert into public.pull_request_items (repo, number, item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread,
+        unfound_issue_keys, first_unread_at)
+    select v_repo, p_number, c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys,
+        (select min(w.first_unread_at) from jsonb_to_recordset(v_writes) w(first_unread_at timestamptz))
+    from public.settled_pull_request_item_claims(v_repo, p_number) c
     where (exists (select from jsonb_to_recordset(v_writes) w(head_sha text) where w.head_sha is not null)
             or exists (select from public.pull_request_heads h
                 where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number)
@@ -82,11 +73,13 @@ begin
                 where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number))
         and not exists (select from public.pull_request_items i where i.repo = v_repo and i.number = p_number)
     on conflict do nothing;
+    -- Each record of a commit stamps every row about it, so a former head adds none to a commit that has one.
     insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
-    select distinct v_repo, p_number, lower(w.head_sha), coalesce(w.head_ref, ''),
-        regexp_replace(lower(coalesce(w.read_via, '')), '\.git$', '')
+    select distinct v_repo, p_number, lower(w.head_sha), coalesce(w.head_ref, ''), through.repo
     from jsonb_to_recordset(v_writes) w(head_sha text, head_ref text, read_via text)
-    where w.head_sha <> ''
+    cross join lateral (select regexp_replace(lower(coalesce(w.read_via, '')), '\.git$', '') as repo) through
+    where w.head_sha <> '' and (w.head_ref <> '' or not exists (select from public.pull_request_item_heads held
+        where held.repo = v_repo and held.number = p_number and held.head_sha = lower(w.head_sha) and held.read_via = through.repo))
     on conflict do nothing;
     -- The repository that a head is read through holds rows of its former commits too.
     insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
@@ -167,18 +160,15 @@ end $$;
 
 revoke all on function
     public.pull_request_item_claim_marks_notify(),
-    public.request_pull_request_item_claim_marks(),
     public.settle_pull_request_item_claim_marks(text, integer, jsonb),
     public.maintain_pull_request_item_claims(jsonb, boolean)
 from public, dispatch_app, dispatch_row_limited;
-grant execute on function public.request_pull_request_item_claim_marks() to dispatch_app;
 `
 }
 
 func itemClaimMarksDownSQL() string {
 	return `drop function if exists public.maintain_pull_request_item_claims(jsonb, boolean);
 drop function if exists public.settle_pull_request_item_claim_marks(text, integer, jsonb);
-drop function if exists public.request_pull_request_item_claim_marks();
 drop table if exists public.pull_request_item_claim_marks;
 drop function if exists public.pull_request_item_claim_marks_notify();
 `

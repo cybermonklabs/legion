@@ -551,7 +551,7 @@ func TestTheOlderSchemaParsesEveryStatementOfTheSeed(t *testing.T) {
 	}
 	t.Cleanup(unbounded.Pool.Close)
 	var sent storetest.SentStatements
-	seedAtOnce(t, oldSchemaScale, storetest.SentStore(t, unbounded, &sent))
+	seedAtOnce(t, smallScale, storetest.SentStore(t, unbounded, &sent))
 	older, err := storetest.OpenBeforeVersionForm(t).Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)

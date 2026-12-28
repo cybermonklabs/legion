@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,7 +27,8 @@ type systemWorker struct {
 
 // TestTheServersOwnWorkRunsAsSystemWork: each loop that cmd/dispatch runs through Background, and each worker of this
 // package that it starts beside a registered server, sends its statements as the tables' owner, though the server's
-// Store is a request store, which refuses a statement with no viewer.
+// Store is a request store, which refuses a statement with no viewer, and names the server as its reader. Control: take
+// withHeldViewer out of repairParentStatuses, and its row fails.
 func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 	t.Parallel()
 	listener := startResumeListener(t)
@@ -231,7 +233,12 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 	}
 	for _, row := range workers {
 		t.Run(row.path, func(t *testing.T) {
-			if err := row.run(t.Context(), t); err != nil {
+			lost := new(atomic.Pointer[string])
+			err := row.run(context.WithValue(t.Context(), expectsLostReader{}, lost), t)
+			if place := lost.Load(); place != nil {
+				t.Errorf("%s names no reader, so it writes as for one who sees nothing, at %s", row.path, *place)
+			}
+			if err != nil {
 				if errors.Is(err, store.ErrNoViewer) {
 					t.Fatalf("%s sent a statement on the request store with neither a viewer nor the system-work mark: %v", row.path, err)
 				}

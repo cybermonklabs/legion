@@ -1667,7 +1667,7 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if read.listed != nil {
-		if err := s.judgeIssueItemsV2(ctx, *read.listed, items); err != nil {
+		if err := s.judgeIssueItemsV2(r.Context(), *read.listed, items); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

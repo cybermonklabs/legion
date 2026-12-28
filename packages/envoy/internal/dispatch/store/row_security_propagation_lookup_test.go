@@ -103,7 +103,9 @@ func propagationLookupsIn(source, body string) ([]propagationLookup, error) {
 				return nil, fmt.Errorf("the propagation of %s holds a lookup of no table: %s", source, found)
 			}
 			lookup := propagationLookup{source: source, child: child[1], alias: child[2],
-				row: propagationRow.FindStringSubmatch(found)[1], sql: strings.TrimSuffix(found, ";"),
+				row: propagationRow.FindStringSubmatch(found)[1],
+				// The function's list of the tables whose fill has begun is null for a row that already had its keys.
+				sql:    strings.ReplaceAll(strings.TrimSuffix(found, ";"), "any(started)", "any(null::text[])"),
 				insert: index == 0, update: strings.HasPrefix(found, "update")}
 			if upper := propagationUpper.FindStringSubmatch(found); upper != nil {
 				lookup.upper = upper[1]

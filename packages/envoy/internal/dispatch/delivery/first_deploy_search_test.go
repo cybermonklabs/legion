@@ -48,6 +48,10 @@ func TestARequestFindsEachFirstDeployWithoutReadingEveryDeploy(t *testing.T) {
 			t.Fatalf("seed the %s: %v", seed.what, err)
 		}
 	}
+	// A pull request whose claims are not settled is hidden from everyone who does not see every project.
+	if err := settleItemMarks(ctx, database.Pool); err != nil {
+		t.Fatal(err)
+	}
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze deploys, delivery_pull_requests, projects`); err != nil {
 		t.Fatal(err)
 	}

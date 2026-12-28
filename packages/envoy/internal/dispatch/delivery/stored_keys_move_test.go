@@ -445,18 +445,47 @@ func TestAWriteThatMovesNoClaimReadsNoRowBelowThePullRequest(t *testing.T) {
 }
 
 // A row about a pull request reads its item or its commit alone. So a statement stamps it once, whatever else of the pull
-// request changes with it. Only a row that follows the pull request in several ways is stamped once for each.
+// request changes with it. Only a row with several sources that change is stamped once for each: by number, by commit, and
+// through the batch, the run (stored in two tables) and the merge group that change with the pull request.
+// stampsOf counts the updates of each table that the session has not reported yet. PostgreSQL reports at most once a second,
+// so the count can hold those of earlier transactions.
+func stampsOf(t *testing.T, ctx context.Context, tx pgx.Tx) map[string]int {
+	t.Helper()
+	rows, err := tx.Query(ctx, `select relname, n_tup_upd from pg_stat_xact_user_tables where schemaname = 'public'`)
+	if err != nil {
+		t.Fatalf("count the stamps: %v", err)
+	}
+	counts, name, stamps := map[string]int{}, "", 0
+	if _, err := pgx.ForEachRow(rows, []any{&name, &stamps}, func() error { counts[name] = stamps; return nil }); err != nil {
+		t.Fatalf("count the stamps: %v", err)
+	}
+	return counts
+}
+
 func TestAWriteStampsEachRowAboutThePullRequestOnce(t *testing.T) {
 	t.Parallel()
 	m, _, _ := newKeyedPullRequest(t, true, "")
 	sources := []string{"pull_request_heads", "pull_request_items", "pull_request_item_heads", "delivery_pull_requests"}
 	for _, write := range []struct {
-		name, change string
-		value        any
-		repeated     map[string]int
+		name     string
+		run      func(tx pgx.Tx) error
+		repeated map[string]int
+		stamps   bool
 	}{
-		{"a move to another project", `update pull_request_heads set issue_key = $1 where repo = 'acme/gadgets' and number = $2`, movedToProject, map[string]int{}},
-		{"a push that moves nothing", `update pull_request_heads set head_sha = $1 where repo = 'acme/gadgets' and number = $2`, pushedCommit, map[string]int{}},
+		{"a move to another project", func(tx pgx.Tx) error {
+			_, err := tx.Exec(m.ctx, `update pull_request_heads set issue_key = $1 where repo = $2 and number = $3`, movedToProject, gadgetsRepo, keyedPullRequest)
+			return err
+		}, map[string]int{"merge_bot_merges": 2, "merge_bot_stagings": 2, "merge_bot_tree_checks": 2, "merge_window_merge_groups": 2,
+			"merge_bot_staging_cancels": 5, "merge_bot_run_causes": 6}, true},
+		// No row is about the pushed commit yet, and the rows about the replaced one keep their keys.
+		{"a push that moves nothing", func(tx pgx.Tx) error {
+			_, err := tx.Exec(m.ctx, `with replaced as (
+					insert into pull_request_former_heads (repo, number, head_sha, event_at)
+					select repo, number, head_sha, now() from pull_request_heads where repo = $1 and number = $2
+					on conflict (repo, number, head_sha) do nothing)
+				update pull_request_heads set head_before_sha = head_sha, head_sha = $3 where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest, pushedCommit)
+			return err
+		}, map[string]int{}, false},
 	} {
 		tx, err := m.pool.Begin(m.ctx)
 		if err != nil {
@@ -465,18 +494,21 @@ func TestAWriteStampsEachRowAboutThePullRequestOnce(t *testing.T) {
 		if err := LockPullRequestHead(m.ctx, tx, gadgetsRepo, keyedPullRequest); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(m.ctx, write.change, write.value, keyedPullRequest); err != nil {
+		before := stampsOf(t, m.ctx, tx)
+		if err := write.run(tx); err != nil {
 			t.Fatal(err)
 		}
+		after := stampsOf(t, m.ctx, tx)
 		repeated, stamped := map[string]int{}, 0
 		for _, name := range sourceRuledTables() {
 			if slices.Contains(sources, name) {
 				continue
 			}
-			var rows, stamps int
-			if err := tx.QueryRow(m.ctx, `select (select count(*) from `+name+`), n_tup_upd from pg_stat_xact_user_tables where relname = $1`, name).Scan(&rows, &stamps); err != nil {
-				t.Fatalf("count the stamps of %s: %v", name, err)
+			var rows int
+			if err := tx.QueryRow(m.ctx, `select count(*) from `+name).Scan(&rows); err != nil {
+				t.Fatalf("count the rows of %s: %v", name, err)
 			}
+			stamps := after[name] - before[name]
 			stamped += stamps
 			if stamps > rows {
 				repeated[name] = stamps / rows
@@ -488,8 +520,8 @@ func TestAWriteStampsEachRowAboutThePullRequestOnce(t *testing.T) {
 		if !maps.Equal(repeated, write.repeated) {
 			t.Errorf("%s stamps a row this often: %v, want %v and every other row once", write.name, repeated, write.repeated)
 		}
-		if stamped == 0 {
-			t.Errorf("%s stamps no row, so the count sees nothing", write.name)
+		if stamped != 0 != write.stamps {
+			t.Errorf("%s stamps %d rows, want any: %t", write.name, stamped, write.stamps)
 		}
 	}
 }
@@ -606,6 +638,8 @@ func commitsAnOutsiderReads(t *testing.T, steps ...func(m *everyMove)) (head str
 	settling(m)
 	emptyStoredKeys(t, m.ctx, m.pool)
 	head = readHead(t, m.ctx, m.pool, gadgetsRepo, keyedPullRequest).HeadSHA
+	// A stored commit that no record holds hides its rows too, so only the keys tell a lost record.
+	readUnrecordedCommits(t, m.ctx, m.pool, "ci_check_runs", "ci_workflow_jobs")
 	for _, step := range append(steps, closing, settling) {
 		step(m)
 	}
@@ -626,11 +660,13 @@ func commitsAnOutsiderReads(t *testing.T, steps ...func(m *everyMove)) (head str
 	if !reads("a commit of no pull request") {
 		t.Fatal("an outsider reads no row of a commit that no pull request names, so the reads show nothing")
 	}
-	commits := []string{head, formerCommit}
-	if now := readHead(t, m.ctx, m.pool, gadgetsRepo, keyedPullRequest).HeadSHA; now != head {
-		commits = append(commits, now)
+	// The write may have moved the head row to another repository, or ended it.
+	var pushed []string
+	if err := m.pool.QueryRow(m.ctx, `select coalesce(array_agg(head_sha order by head_sha), '{}') from pull_request_heads where number = $1 and head_sha <> $2`,
+		keyedPullRequest, head).Scan(&pushed); err != nil {
+		t.Fatal(err)
 	}
-	for _, commit := range commits {
+	for _, commit := range append([]string{head, formerCommit}, pushed...) {
 		if reads(commit) {
 			read = append(read, commit)
 		}

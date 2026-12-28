@@ -548,6 +548,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		},
 		Calls: ownerCalls(`select public.dispatch_ci_receipts_current('acme/catalogue', 'cat-head')`),
 	},
+	"dispatch_ci_repository_id": {
+		Rows: []string{`insert into public.ci_check_runs (check_run_id, repo, repository_id, head_sha, stub, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+			values (900000001, 'acme/catalogue', 1, 'cat-head', true, now(), now(), 1, 1, '')`},
+		Calls: ownerCalls(`select public.dispatch_ci_repository_id('acme/catalogue')`),
+	},
 	"dispatch_comment_anchor_keys": {
 		Rows:  []string{catalogueComments},
 		Calls: ownerCalls(`select * from public.dispatch_comment_anchor_keys(array['` + catalogueArtifactID + `']::uuid[])`),
@@ -699,8 +704,8 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_role_for_build": {
 		Rows: []string{catalogueProject},
 		Calls: []OwnerFunctionCall{
-			{SQL: `select public.dispatch_role_for_build(2)`},
-			{Setup: []string{cataloguePublicProjects}, SQL: `select public.dispatch_role_for_build(2)`},
+			{SQL: `select public.dispatch_role_for_build(3)`},
+			{Setup: []string{cataloguePublicProjects}, SQL: `select public.dispatch_role_for_build(3)`},
 		},
 	},
 	"dispatch_search_coverage_facts": {
@@ -810,13 +815,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"pull_request_items_admission": {
 		Calls: cataloguePullRequestCalls(`select a.* from (select array_agg(repo) as repos, array_agg(number) as numbers from listed) l
 			cross join lateral public.pull_request_items_admission(l.repos, l.numbers) a`),
-	},
-	"request_pull_request_item_claim_marks": {
-		Rows: []string{`insert into public.pull_request_item_claim_marks (repo, number) values ('acme/catalogue', 1)`},
-		Calls: []OwnerFunctionCall{
-			{SQL: `select public.request_pull_request_item_claim_marks()`},
-			{Setup: []string{cataloguePublicProjects, catalogueNothingPrepared}, SQL: `select public.request_pull_request_item_claim_marks()`},
-		},
 	},
 	"session_clause_visible": {
 		Rows: []string{

@@ -36,6 +36,7 @@ language sql stable security invoker as $$
     left join ci_head_evidence aliased on aliased.repo = 'id:' || r.id and aliased.head_sha = p_head
 $$;
 
+drop function public.dispatch_ci_repository_id(text);
 drop function public.dispatch_window_file_list_current(text, text, timestamptz);
 drop function public.dispatch_ci_receipts_current(text, text);
 drop function public.dispatch_ci_head_generation(text, text, bigint);

@@ -107,6 +107,8 @@ The three share one module, which pins their dependency versions, and one image;
   The conditions that a propagation adds so that an index finds its rows (`lookupHints`) follow from the edge's own condition, or a row would keep its old keys; they search a block's id, which is its owner's, `#` and the block, as a range in byte order.
   A row that finds its source by a value alone, such as a commit or a pull request's number, can be stored while another transaction stores the source.
   Both take an advisory lock on the value first, so the later of the two sees the other's row (`store/row_security_value_locks.go`).
+  Its own head and delivery row are for a reader of every project until then, because a title can name an issue of any project.
+  A later change of the claims leaves a mark, and until that is settled the policy still shows what it showed before: a request asks `pull_request_items_admission`, which reads the marks.
   A row takes it in shared mode, for each commit and for each number whose item is missing; the insert of the source takes it alone.
   A row whose commit a stored pull request has, but no item records yet, counts as unread, as a row does whose number has no item; the item's record then gives it its keys.
   Such a pull request is one that the key fill has not reached, or one that a build without the writer's mark stored and that is not settled yet.
@@ -314,8 +316,12 @@ The three share one module, which pins their dependency versions, and one image;
   The first settled write of a stored pull request makes its item, because the key fill passes over a pull request whose claims are settled.
   A repository that the head is read through holds every recorded commit too.
   Removed unread words keep the item unread until a complete authenticated read of its present words.
+  The title of a merged pull request without a stored head hides it from who may not see the issue that it names, and shows it to nobody while its words are unread.
   A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
   `first_unread_at` is the time of the write that left an item with something to read, also where its mark is settled later, and it is empty once all is read.
+  Where the key fill makes the item, it is the time of the stored head's last event.
+  An item keeps the keys that its words name and no issue has (`unfound_issue_keys`), and the creation of an issue claims the pull requests that hold its key there.
+  Only a creation has to look, because no statement changes an issue's key, project or number.
   A new link, and an issue that the head row itself names, claim it at once.
   A read that GitHub refuses and a commit list that GitHub cuts off make the words unread again; an outage does not.
   The passes read commits only where attribution does (`Reconcile.readsEveryWord`), because the Apps share one hourly budget, so a linked pull request that was never read whole stays unread.

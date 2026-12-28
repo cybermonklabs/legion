@@ -19,3 +19,8 @@ const OwnerChecksDocumentRemoval OwnerRule = "check every dependent before remov
 // issue. A placement the caller cannot see must refuse a pointer as a visible one does, and the
 // answer is that refusal alone, never the issue.
 const OwnerChecksConstraintPlacement OwnerRule = "check which issue a constraint stands on"
+
+// OwnerHoldsWorkflowNode makes or locks the workflow node of the id that a write names. An id is one
+// key for the nodes of every issue, so a node of a hidden issue must refuse the write as a visible
+// one does, and the answer is that refusal, which does not name the hidden issue.
+const OwnerHoldsWorkflowNode OwnerRule = "hold the workflow node that a write names"
