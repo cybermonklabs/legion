@@ -345,17 +345,19 @@ const storedNodeAlias = "stored_row"
 // names the column: null where the store holds no row of the node.
 const StoredState = storedNodeAlias + ".stored_state"
 
-// storedNode is what every loader of kind adds to its statement to answer the stored state and
-// visibility of the node whose id address names, as `graph_nodes` keys it - the address that
-// kind's predicate reads (VisibleKind): StoredNodeJoin of the kind the store keys kind by.
+// storedNode is what a loader that answers a handful of nodes of kind adds to its statement (a
+// component's, a result's, a removed block's) to answer the stored state and visibility of the
+// node whose id address names, as `graph_nodes` keys it - the address that kind's predicate reads
+// (VisibleKind): StoredNodeJoin of the kind the store keys kind by.
 //
 // It is a join that answers the row a read's own filters kept and nothing else: one more probe
 // of the `graph_nodes` primary key for each node a read answers, beside the predicate's own probe
-// of the same row. That is a choice for a loader that answers a handful of nodes. The block
-// loader answers thousands - every block of an 8,001-block document, the 5,000 blocks a list of
-// links points from - where the second probe cost a read of 5,001 blocks a fifth of its time
-// (check c-read-cost), so it reads both from one probe (visibleStoredKind), as the loaders of an
-// item's and a message's blocks do.
+// of the same row. The block loader answers thousands - every block of an 8,001-block document,
+// the 5,000 blocks a list of links points from - where the second probe cost a read of 5,001
+// blocks a fifth of its time (check c-read-cost), so it reads both from one probe
+// (visibleStoredKind), as the loaders of an item's and a message's blocks do. The loaders of
+// issues, documents, comments, asks and messages read both for their whole list at once, from the
+// rows that are not live or not visible to the project (visibleStoredRows).
 func storedNode(kind, address string) (join, columns string) {
 	return StoredNodeJoin(`'`+StoredKindOf(kind)+`'`, address)
 }
@@ -407,14 +409,6 @@ func visibleStoredRows(kind, address, idsExpr, param string) (with, join, column
 	lookup := `((select ` + alias + `.rows from ` + alias + `) -> ` + address + `)`
 	columns = lookup + ` ->> 0, ` + lookup + ` ->> 1`
 	return with, "", columns, `coalesce((` + lookup + ` ->> 2)::boolean, true)`
-}
-
-func withStored(with string) string {
-	if with == "" {
-		return ""
-	}
-	return `with ` + with + `
-		`
 }
 
 func unlikeAbsentRow(kind, alias string) string {

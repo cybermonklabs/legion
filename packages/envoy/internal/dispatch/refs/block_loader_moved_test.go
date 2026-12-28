@@ -74,7 +74,7 @@ func TestTheBlockLoaderAnswersAsMainOnceADocumentMoves(t *testing.T) {
 		{"a block of each document", []string{"MOV-1/moved#b1", "MOV-1/stays#b1"}, []string{"MOV-1/stays#b1"}},
 		{"a block of the moved document, and its new ref_key named", []string{"MOV-1/moved#b1", "MOV-2/moved#b1"}, []string{"MOV-1/moved#b1"}},
 		{"eight blocks of each document", append(blocksOf("MOV-1/moved", 8), blocksOf("MOV-1/stays", 8)...), []string{"MOV-1/stays#b1", "MOV-1/stays#b2", "MOV-1/stays#b3"}},
-		{"a block of each of 120 documents, more than blockNodesKeptPlan", append([]string{"MOV-1/moved#b1", "MOV-1/stays#b1"}, strangers(118)...), []string{"MOV-1/stays#b1"}},
+		{"a block of each of 120 documents", append([]string{"MOV-1/moved#b1", "MOV-1/stays#b1"}, strangers(118)...), []string{"MOV-1/stays#b1"}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			nodes := map[[2]string]resolvedNode{}
@@ -103,7 +103,7 @@ func TestTheEdgeReadResolvesBlocksAsMainC38ec898(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read MOV-1's edges for %q: %v", who.ID, err)
 		}
-		mains := requireMainsNodes(t, ctx, database.Pool, who, false, rows, "MOV-1's edges")
+		mains := requireMainsNodes(t, ctx, database.Pool, who, false, allScopes, rows, "MOV-1's edges")
 		for id, answered := range map[string]bool{"MOV-1/moved#b1": false, "MOV-1/stays#b1": true} {
 			if !slices.ContainsFunc(rows, func(row edgeRow) bool { return row.otherKind == BlockNodeKind && row.otherID == id }) {
 				t.Fatalf("no edge into MOV-1 for %q is from %s, so the read resolves no such block", who.ID, id)

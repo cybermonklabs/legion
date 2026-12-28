@@ -1195,6 +1195,27 @@ func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byR
 	return nodes, nil
 }
 
+const (
+	listedTexts = `(select $1::text[])::text[]`
+	listedUUIDs = `(select $1::uuid[])::uuid[]`
+)
+
+const listedDocuments = `documents as materialized (
+			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary, doc.name
+			from artifacts doc
+			where doc.id = any(array(select artifact_id from listed union select document_id from listed))
+		)`
+
+func withQueries(queries ...string) string {
+	queries = slices.DeleteFunc(queries, func(query string) bool { return query == "" })
+	if len(queries) == 0 {
+		return ""
+	}
+	return `with ` + strings.Join(queries, `,
+		`) + `
+		`
+}
+
 func itemIDs(ids []string) []string {
 	for at, id := range ids {
 		if spelled, ok := canonicalUUID(id); ok && spelled == id {
@@ -1256,7 +1277,7 @@ var _ = declareNodeKind("issue", resolvedKind(loadIssueNodes))
 // issue, which has no versions. Its status is read in the same statement, for TargetNames.
 func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, keys []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("issue", "i.key", "$1::text[]", "$2")
-	rows, err := q.Query(ctx, withStored(storedWith)+`
+	rows, err := q.Query(ctx, withQueries(storedWith)+`
 		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, i.parent_key, change.actor, change.created_at,
 		       `+storedColumns+`
 		from issues i
@@ -1266,7 +1287,7 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 			order by e.seq desc limit 1
 		) change on true
 		`+storedJoin+`
-		where i.key = any($1::text[]) and `+seen, keys, VisibilityArg(who))
+		where i.key = any(`+listedTexts+`) and `+seen, keys, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load issue nodes: %w", err)
 	}
@@ -1313,32 +1334,28 @@ var _ = declareNodeKind("artifact", resolvedKind(loadArtifactNodes))
 // exists in the select list, like a flattened join, is hashed over the whole table once the
 // planner expects enough documents.
 //
-// One artifact is bound as itself, as one block is (blockNodesAddressed): that is what every read
-// of one node asks for - the document a block's address names, read before the block - and an
-// equality on an index each of whose values is one row's (artifacts_ref_key_key for a ref_key,
-// artifacts_id_text for a uuid) is a plan Postgres builds the same whether or not it knows the
-// value, so it keeps one plan for the statement. Bound as an array of one, the plan made for the
-// value in hand, which reads one element, was costed below the generic plan, which reads an array
-// of unknown length as one of ten, so the read of one document was planned again on every
-// execution: 0.5 to 1.0 ms of planning against 0.2 ms to run, over the read-cost corpus (check
-// c-read-cost).
+// One artifact is bound as itself: that is what every read of one node asks for - the document a
+// block's address names, read before the block - and an equality on an index each of whose values
+// is one row's (artifacts_ref_key_key for a ref_key, artifacts_id_text for a uuid) is a plan
+// Postgres builds the same whether or not it knows the value, so it keeps one plan for the
+// statement. Bound as an array of one, the plan made for the value in hand, which reads one
+// element, was costed below the generic plan, which reads an array of unknown length as one of
+// ten, so the read of one document was planned again on every execution: 0.5 to 1.0 ms of
+// planning against 0.2 ms to run, over the read-cost corpus (check c-read-cost).
 func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, byRefKey bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	column := `a.id::text`
 	if byRefKey {
 		column = `a.ref_key`
 	}
-	var predicate, listed string
-	var addressed any
+	predicate, listed, addressed := column+` = any(`+listedTexts+`)`, `$1::text[]`, any(ids)
 	if len(ids) == 1 {
 		predicate, listed, addressed = column+` = $1`, `array[$1::text]`, ids[0]
-	} else {
-		predicate, listed, addressed = column+` = any($1::text[])`, `$1::text[]`, ids
 	}
 	if !byRefKey {
-		listed = `array(select named.ref_key from artifacts named where named.id::text = any(` + listed + `))`
+		listed = `array(select a.ref_key from artifacts a where ` + predicate + `)`
 	}
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("artifact", "a.ref_key", listed, "$2")
-	rows, err := q.Query(ctx, withStored(storedWith)+`
+	rows, err := q.Query(ctx, withQueries(storedWith)+`
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
 		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null
 		from artifacts a
@@ -1444,15 +1461,13 @@ var _ = declareNodeKind("block", resolvedKind(loadBlockNodes))
 //
 // Its joins to artifacts and artifact_versions are lateral probes by key (nodeLoader).
 func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-	held, owned, args := blockNodesAddressed(ids, who)
-	if owned != "" {
-		owned = "\n\t\t\t\tand " + owned
-	}
+	owned, args := blockNodesAddressed(ids, who)
 	storedJoin, storedColumns, seen := visibleStoredKind("block", "d.node_id", "$2")
 	rows, err := q.Query(ctx, `
 		select d.node_id, d.block_id, d.excerpt, d.text_sha256, d.changed_version, d.changed_at, changed.authors,
 		       `+documentColumns("a")+`, `+blockFirstColumns("first")+`, `+storedColumns+`
-		from document_blocks d
+		from unnest(`+listedTexts+`) named (id)
+		cross join lateral (select d.* from document_blocks d where d.node_id = named.id offset 0) d
 		cross join lateral (
 			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary
 			from artifacts a where a.id = d.artifact_id`+owned+`
@@ -1465,7 +1480,7 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 		) changed on true
 		`+blockFirstVersion("first", "d.artifact_id", "d.block_id")+`
 		`+storedJoin+`
-		where `+held+` and `+seen, args...)
+		where `+seen, args...)
 	if err != nil {
 		return fmt.Errorf("load block nodes: %w", err)
 	}
@@ -1510,36 +1525,13 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 	return rows.Err()
 }
 
-func blockNodesAddressed(ids []string, who model.Actor) (held, owned string, args []any) {
+func blockNodesAddressed(ids []string, who model.Actor) (owned string, args []any) {
 	if len(ids) == 1 {
-		return `d.node_id = $1`, "", []any{ids[0], VisibilityArg(who)}
+		return "", []any{ids, VisibilityArg(who)}
 	}
-	documents := blockDocuments(ids)
-	byDocument := len(documents) > 0 && len(ids) >= blockNodesPerDocument*len(documents)
-	kept := len(ids) <= blockNodesKeptPlan
-	idsExpr, documentsExpr := `$1::text[]`, `$3::text[]`
-	if kept {
-		idsExpr, documentsExpr = `(select $1::text[])::text[]`, `(select $3::text[])::text[]`
-	}
-	held = `d.node_id = any(` + idsExpr + `)`
-	if byDocument {
-		held += ` and d.artifact_id = any(array(select named.id from artifacts named where named.ref_key = any(` + documentsExpr + `)))`
-	}
-	owned = `a.ref_key = any(` + documentsExpr + `)`
-	args = []any{ids, VisibilityArg(who), documents}
-	if !kept {
-		args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
-	}
-	return held, owned, args
+	return `
+				and (a.ref_key in (select unnest($3::text[]))) is true`, []any{ids, VisibilityArg(who), blockDocuments(ids)}
 }
-
-const blockNodesPerDocument = 8
-
-// blockNodesKeptPlan is the most blocks loadBlockNodes reads under one plan Postgres keeps rather
-// than one it makes for the values in hand (blockNodesAddressed). Measured on this pod over the
-// read-cost corpus, the kept plan read 2, 20 and 50 blocks in 0.3, 0.7 and 2.4 ms against 1.7, 4.6
-// and 6.0 ms planned each time, and the two met at 100: 5.9 ms against 5.6.
-const blockNodesKeptPlan = 100
 
 // blockDocuments is the ref_key of the document each block node id of ids names, each once: the
 // part of the id before its first '#', since a ref_key holds none.
@@ -1597,7 +1589,19 @@ var _ = declareNodeKind("ask", resolvedKind(loadAskNodes))
 func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("ask", "k.id::text", "$1::uuid[]::text[]", "$2")
-	rows, err := q.Query(ctx, withStored(storedWith)+`
+	listed := `listed as materialized (
+			select k.id, k.issue_key, k.artifact_id, k.question, k.author, k.created_at, k.edited_at, k.anchor, k.block_artifact_id, k.block_id, k.written_version,
+			       case
+			         when ` + anchorArtifact + ` is not null then ` + anchorArtifact + `
+			         when k.block_artifact_id is not null then k.block_artifact_id
+			         when k.kind = 'approval' then (k.approval->>'artifact_id')::uuid
+			         else k.artifact_id
+			       end as document_id
+			from asks k
+			` + storedJoin + `
+			where k.id = any(` + listedUUIDs + `) and ` + seen + `
+		)`
+	rows, err := q.Query(ctx, withQueries(storedWith, listed, listedDocuments)+`
 		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, `+documentColumns("doc")+`,
 		       case
@@ -1606,15 +1610,10 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		         else k.written_version
 		       end,
 		       `+scopes.column(askNodeScope)+`, `+storedColumns+`
-		from asks k
+		from listed k
 		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
-		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = k.artifact_id limit 1) a on true
-		left join artifacts doc on doc.id = case
-		  when `+anchorArtifact+` is not null then `+anchorArtifact+`
-		  when k.block_artifact_id is not null then k.block_artifact_id
-		  when k.kind = 'approval' then (k.approval->>'artifact_id')::uuid
-		  else k.artifact_id
-		end
+		left join documents a on a.id = k.artifact_id
+		left join documents doc on doc.id = k.document_id
 		left join lateral (
 			select e.payload->'edited_by' as edited_by from events e
 			where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and e.type = 'ask.edited'
@@ -1622,8 +1621,7 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 			order by e.id desc limit 1
 		) edit on k.edited_at is not null
 		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
-		`+storedJoin+`
-		where k.id = any($1::uuid[]) and `+seen, itemIDs(ids), VisibilityArg(who))
+		`+storedJoin, itemIDs(ids), VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load ask nodes: %w", err)
 	}
@@ -1660,18 +1658,25 @@ var _ = declareNodeKind("comment", resolvedKind(loadCommentNodes))
 
 func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("comment", "c.id::text", "$1::uuid[]::text[]", "$2")
-	rows, err := q.Query(ctx, withStored(storedWith)+`
+	listed := `listed as materialized (
+			select c.id, c.issue_key, c.artifact_id, c.body, c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by,
+			       c.reply_to, c.replies_to_block, c.ask_id, c.anchor, c.written_version,
+			       coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) as document_id
+			from comments c
+			` + storedJoin + `
+			where c.id = any(` + listedUUIDs + `) and ` + seen + `
+		)`
+	rows, err := q.Query(ctx, withQueries(storedWith, listed, listedDocuments)+`
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
 		       `+scopes.column(commentNodeScope)+`, `+scopes.column(commentParentScope)+`,
 		       `+storedColumns+`
-		from comments c
+		from listed c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
-		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true
-		left join artifacts doc on doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id)
-		`+storedJoin+`
-		where c.id = any($1::uuid[]) and `+seen, itemIDs(ids), VisibilityArg(who))
+		left join documents a on a.id = c.artifact_id
+		left join documents doc on doc.id = c.document_id
+		`+storedJoin, itemIDs(ids), VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
 	}
@@ -1720,14 +1725,14 @@ var _ = declareNodeKind("message", resolvedKind(loadMessageNodes))
 
 func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("message", "m.id::text", "$1::uuid[]::text[]", "$2")
-	rows, err := q.Query(ctx, withStored(storedWith)+`
+	rows, err := q.Query(ctx, withQueries(storedWith)+`
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
 		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block,
 		       `+scopes.column(messageNodeScope)+`, `+scopes.column(messageParentScope)+`, `+storedColumns+`
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		`+storedJoin+`
-		where m.id = any($1::uuid[]) and `+seen, itemIDs(ids), VisibilityArg(who))
+		where m.id = any(`+listedUUIDs+`) and `+seen, itemIDs(ids), VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load message nodes: %w", err)
 	}

@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const mainsKeptBlocks = 100
+
 type mainsLoaderText struct {
 	store.Queryer
 	statement recordedStatement
@@ -39,13 +41,37 @@ func mainC38ec898Registry(t *testing.T) map[string]nodeKind {
 	for _, kind := range []string{"issue", "artifact", "comment", "ask", "message", BlockNodeKind} {
 		entry := registry[kind]
 		load := entry.load
-		entry.load = func(ctx context.Context, q store.Queryer, who model.Actor, kind string, byRefKey bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-			sending := &mainsLoaderText{Queryer: q, statement: mainC38ec898Statement(frozen, who, kind, byRefKey, ids), issues: frozen.Issue}
-			return load(ctx, sending, who, kind, byRefKey, noScopes, ids, nodes)
+		entry.load = func(ctx context.Context, q store.Queryer, who model.Actor, kind string, byRefKey bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+			statement := mainC38ec898Statement(frozen, who, kind, byRefKey, ids)
+			statement.sql = withMainsScopes(t, statement.sql, kind, scopes)
+			sending := &mainsLoaderText{Queryer: q, statement: statement, issues: frozen.Issue}
+			return load(ctx, sending, who, kind, byRefKey, scopes, ids, nodes)
 		}
 		registry[kind] = entry
 	}
 	return registry
+}
+
+func withMainsScopes(t *testing.T, sql, kind string, scopes nodeScopes) string {
+	t.Helper()
+	columns := map[string][]func() string{
+		"ask":     {askNodeScope},
+		"comment": {commentNodeScope, commentParentScope},
+		"message": {messageNodeScope, messageParentScope},
+	}[kind]
+	parts := strings.Split(sql, "null::text")
+	if len(parts) != len(columns)+1 {
+		t.Fatalf("main's %s loader selects %d columns of a text's document, not %d", kind, len(parts)-1, len(columns))
+	}
+	var scoped strings.Builder
+	for at, column := range columns {
+		scoped.WriteString(parts[at] + scopes.column(column))
+	}
+	return scoped.String() + parts[len(columns)]
+}
+
+func mainsArtifactsByUUID(sql string) string {
+	return strings.Replace(sql, "where a.ref_key = ", "where a.id::text = ", 1)
 }
 
 func mainC38ec898Statement(frozen refstest.MainC38ec898LoaderStatements, who model.Actor, kind string, byRefKey bool, ids []string) recordedStatement {
@@ -65,14 +91,14 @@ func mainC38ec898Statement(frozen refstest.MainC38ec898LoaderStatements, who mod
 			statement = recordedStatement{frozen.ArtifactOne, []any{ids[0], seen}}
 		}
 		if !byRefKey {
-			statement.sql = strings.Replace(statement.sql, "where a.ref_key = ", "where a.id::text = ", 1)
+			statement.sql = mainsArtifactsByUUID(statement.sql)
 		}
 		return statement
 	}
 	switch {
 	case len(ids) == 1:
 		return recordedStatement{frozen.BlockOne, []any{ids[0], seen}}
-	case len(ids) <= blockNodesKeptPlan:
+	case len(ids) <= mainsKeptBlocks:
 		return recordedStatement{frozen.BlockKept, []any{ids, seen, blockDocuments(ids)}}
 	}
 	return recordedStatement{frozen.BlockDescribed, []any{pgx.QueryExecModeDescribeExec, ids, seen, blockDocuments(ids)}}
@@ -93,14 +119,14 @@ func edgeRowsAt(kind string, ids []string) []edgeRow {
 	return rows
 }
 
-func requireMainsNodes(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, rows []edgeRow, subject string) map[[2]string]resolvedNode {
+func requireMainsNodes(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, rows []edgeRow, subject string) map[[2]string]resolvedNode {
 	t.Helper()
 	subject += " for " + cmp.Or(who.ID, "a caller who proves nobody")
-	got, err := resolveNodes(ctx, q, who, byRefKey, noScopes, rows)
+	got, err := resolveNodes(ctx, q, who, byRefKey, scopes, rows)
 	if err != nil {
 		t.Fatalf("load %s: %v", subject, err)
 	}
-	mains, err := resolveNodesWith(ctx, q, who, byRefKey, noScopes, rows, mainC38ec898Registry(t))
+	mains, err := resolveNodesWith(ctx, q, who, byRefKey, scopes, rows, mainC38ec898Registry(t))
 	if err != nil {
 		t.Fatalf("load %s as main c38ec898 did: %v", subject, err)
 	}

@@ -21,15 +21,15 @@ import (
 
 const (
 	loaderComments            = 2000
-	loaderAsks                = 1200
-	loaderMessages            = 600
+	loaderAsks                = 2000
+	loaderMessages            = 2000
 	loaderIssues              = 300
 	loaderBlockDocuments      = 300
 	loaderDocumentBlocks      = 1000
 	loaderOtherDocuments      = 600
 	loaderOtherDocumentBlocks = 50
 	loaderOtherNodes          = 40000
-	loaderOtherItems          = 5000
+	loaderOtherItems          = 500
 )
 
 func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
@@ -124,7 +124,8 @@ func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
 
 type readCostList struct {
 	name, kind string
-	ids        []string
+	byUUID     bool
+	ids, apart []string
 	documents  int
 	frozen     string
 }
@@ -139,37 +140,69 @@ func readCostLists(t *testing.T, ctx context.Context, pool *store.Pool) []readCo
 		`, StoredKindOf(kind)).Scan(&listed.ids); err != nil {
 			t.Fatalf("list %s: %v", name, err)
 		}
+		if len(listed.ids) == 0 {
+			t.Fatalf("the fixture holds none of %s", name)
+		}
 		return listed
 	}
 	frozen := refstest.MainC38ec898Loaders(t)
+	byUUID := readCostList{name: "every document of LDR-1 by uuid", kind: "artifact", byUUID: true, frozen: mainsArtifactsByUUID(frozen.ArtifactMany)}
+	if err := pool.QueryRow(ctx, `
+		select array_agg(a.id::text order by stored.visibility, a.ref_key)
+		from artifacts a join graph_nodes stored on stored.kind = 'artifact' and stored.id = a.ref_key where a.issue_key = 'LDR-1'
+	`).Scan(&byUUID.ids); err != nil {
+		t.Fatalf("list %s: %v", byUUID.name, err)
+	}
+	comments := list("every comment of LDR-1/doc", "comment", `select id::text from comments where artifact_id is not null`, 2, frozen.Comment)
+	comments.apart = list("the comments anchored in another document", "comment", `select id::text from comments where artifact_id is not null and anchor is not null`, 0, "").ids
+	asks := list("every ask of LDR-1/doc", "ask", `select id::text from asks where artifact_id is not null`, 4, frozen.Ask)
+	asks.apart = list("the asks of another document", "ask", `
+		select id::text from asks where artifact_id is not null and (anchor is not null or block_artifact_id is not null or kind = 'approval')`, 0, "").ids
 	return []readCostList{
-		list("every comment of LDR-1/doc", "comment", `select id::text from comments where artifact_id is not null`, 2, frozen.Comment),
-		list("every ask of LDR-1/doc", "ask", `select id::text from asks where artifact_id is not null`, 4, frozen.Ask),
+		comments,
+		asks,
 		list("every message of LDR-1", "message", `select id::text from messages where issue_key = 'LDR-1'`, 0, frozen.Message),
 		list("every issue but LDR-1", "issue", `select key from issues where key <> 'LDR-1'`, 0, frozen.Issue),
 		list("every document of LDR-1", "artifact", `select ref_key from artifacts where issue_key = 'LDR-1'`, 0, frozen.ArtifactMany),
+		byUUID,
 		list("a block of each of 256 documents", BlockNodeKind, `select node_id from document_blocks where block_id = 'b1' and node_id like 'LDR-1/b%' order by node_id limit 256`, 0, ""),
 		list("the blocks of LDR-1/many", BlockNodeKind, `select node_id from document_blocks where node_id like 'LDR-1/many#%'`, 0, ""),
 	}
 }
 
-func requireListAsMain(t *testing.T, ctx context.Context, pool *store.Pool, name, kind string, byRefKey bool, ids []string) {
+func requireListAsMain(t *testing.T, ctx context.Context, pool *store.Pool, list readCostList) {
 	t.Helper()
 	var some []string
-	for at := 0; at < len(ids); at += 15 {
-		some = append(some, ids[at])
+	for at := 0; at < len(list.ids); at += 15 {
+		some = append(some, list.ids[at])
 	}
 	for _, who := range loaderReaders {
-		for _, ids := range [][]string{ids, some, ids[:1]} {
-			mains := requireMainsNodes(t, ctx, pool, who, byRefKey, edgeRowsAt(kind, ids), fmt.Sprintf("%d of %s", len(ids), name))
-			if _, found := mains[[2]string{kind, ids[0]}]; found != (who.ID == "alice") {
-				t.Errorf("main's %s loader answers %q the first of %s: %v, so the list holds no node reserved for alice", kind, who.ID, name, found)
+		for _, scopes := range []nodeScopes{noScopes, allScopes} {
+			for _, ids := range [][]string{list.ids, some, list.ids[:1]} {
+				mains := requireMainsNodes(t, ctx, pool, who, !list.byUUID, scopes, edgeRowsAt(list.kind, ids), fmt.Sprintf("%d of %s", len(ids), list.name))
+				if _, found := mains[[2]string{list.kind, ids[0]}]; found != (who.ID == "alice") {
+					t.Errorf("main's %s loader answers %q the first of %s: %v, so the list holds no node reserved for alice", list.kind, who.ID, list.name, found)
+				}
+			}
+			if len(list.apart) > 0 {
+				requireMainsNodes(t, ctx, pool, who, true, scopes, edgeRowsAt(list.kind, list.apart), fmt.Sprintf("the %d of %s whose document is not their owner", len(list.apart), list.name))
 			}
 		}
 	}
 }
 
 const storedUnlikeAbsentIndex = "graph_nodes_unlike_absent"
+
+var growingTables = []string{"artifacts", "artifact_versions", "asks", "comments", "document_blocks", "graph_nodes", "issues", "messages"}
+
+func withItsListShown(t *testing.T, sql string) string {
+	t.Helper()
+	shown := strings.NewReplacer(listedTexts, "$1::text[]", listedUUIDs, "$1::uuid[]", " = named.id offset 0)", " = named.id)").Replace(sql)
+	if shown == sql {
+		t.Fatalf("the statement shows the planner its list already:\n%s", sql)
+	}
+	return shown
+}
 
 func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testing.T) {
 	t.Parallel()
@@ -180,20 +213,27 @@ func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testin
 	for _, list := range readCostLists(t, ctx, database.Pool) {
 		recorder := &statementRecorder{Queryer: database.Pool}
 		nodes := map[[2]string]resolvedNode{}
-		if err := nodeRegistry[list.kind].load(ctx, recorder, bob, list.kind, list.kind == "artifact", noScopes, list.ids, nodes); err != nil {
+		if err := nodeRegistry[list.kind].load(ctx, recorder, bob, list.kind, !list.byUUID, noScopes, list.ids, nodes); err != nil {
 			t.Fatalf("load %s: %v", list.name, err)
 		}
 		if len(recorder.statements) != 1 {
 			t.Fatalf("the %s loader sent %d statements for %s, not one", list.kind, len(recorder.statements), list.name)
 		}
-		requireStoredRowsAnswered(t, ctx, database.Pool, list, nodes, alice)
-		requireListAsMain(t, ctx, database.Pool, list.name, list.kind, true, list.ids)
+		if !list.byUUID {
+			requireStoredRowsAnswered(t, ctx, database.Pool, list, nodes, alice)
+		}
+		requireListAsMain(t, ctx, database.Pool, list)
 		check := func(tb testing.TB, mode string, plan json.RawMessage) {
 			tb.Helper()
 			var faults []string
-			artifactLoops := 0.0
+			for _, table := range growingTables {
+				for _, scan := range explaintest.ScansWithoutIndexCondOf(tb, plan, table) {
+					faults = append(faults, fmt.Sprintf("  %s reads %s whole", scan, table))
+				}
+			}
+			artifactRows := 0.0
 			for _, read := range explaintest.ScanReads(t, plan) {
-				if strings.HasSuffix(read.Node.Index, "_id_text") {
+				if strings.HasSuffix(read.Node.Index, "_id_text") && !list.byUUID {
 					faults = append(faults, fmt.Sprintf("  %s reads by the text of an id", read))
 				}
 				switch read.Relation {
@@ -203,24 +243,27 @@ func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testin
 					}
 				case "artifacts":
 					if read.Node.Type != "Bitmap Heap Scan" {
-						artifactLoops += read.Node.Loops
+						artifactRows += read.RowsRead
 					}
 				case "document_blocks":
-					if read.Node.Type != "Seq Scan" && read.RowsRead > float64(len(list.ids)) {
+					if read.RowsRead > float64(len(list.ids)) {
 						faults = append(faults, fmt.Sprintf("  %s, more than the %d ids", read, len(list.ids)))
 					}
 				}
 			}
 			for _, node := range explaintest.Nodes(t, plan) {
-				if node.Type == "CTE Scan" && node.CTE == "stored_visible" && node.Loops > 1 {
+				if node.Type == "CTE Scan" && node.Loops > 1 {
 					faults = append(faults, fmt.Sprintf("  %s ran %.0f times", node, node.Loops))
 				}
 			}
-			if most := 2 * float64(list.documents); mode == "force_custom_plan" && list.documents > 0 && artifactLoops > most {
-				faults = append(faults, fmt.Sprintf("  the scans of artifacts ran %.0f times for the %d documents the rows name", artifactLoops, list.documents))
+			if list.kind == BlockNodeKind && !strings.Contains(string(plan), "hashed SubPlan") {
+				faults = append(faults, "  each block is compared with every document the list names")
+			}
+			if list.documents > 0 && artifactRows > float64(list.documents) {
+				faults = append(faults, fmt.Sprintf("  the scans of artifacts read %.0f rows for the %d documents the rows name", artifactRows, list.documents))
 			}
 			if len(faults) > 0 {
-				tb.Errorf("under %s the %s loader's read of %s reads more than once a list:\n%s", mode, list.kind, list.name, strings.Join(faults, "\n"))
+				tb.Errorf("under %s the %s loader's read of %s reads a table whole, or more than once a list:\n%s", mode, list.kind, list.name, strings.Join(faults, "\n"))
 			}
 		}
 		var args []any
@@ -232,6 +275,18 @@ func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testin
 		statement := explaintest.Statement{SQL: recorder.statements[0].sql, Args: args}
 		for _, mode := range explaintest.PlanCacheModes {
 			check(t, mode, explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json"))
+			if mode == "force_custom_plan" {
+				shown := explaintest.ExplainBuffered(t, ctx, database.Pool, explaintest.Statement{SQL: withItsListShown(t, statement.SQL), Args: args}, mode, "json")
+				whole := func(tb testing.TB) {
+					for _, table := range growingTables {
+						if scans := explaintest.ScansWithoutIndexCondOf(tb, shown, table); len(scans) > 0 {
+							tb.Errorf("%v read %s whole", scans, table)
+						}
+					}
+				}
+				explaintest.RequireControlFails(t, "the "+list.kind+" loader with its list shown to the planner over "+list.name, "the control",
+					"a list short enough to probe from one the planner reads a whole table for", shown, whole)
+			}
 			if list.frozen == "" {
 				continue
 			}
@@ -240,14 +295,6 @@ func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testin
 				"a read once a list from a read once a row", plan, func(tb testing.TB) { check(tb, mode, plan) })
 		}
 	}
-	var documents []string
-	if err := database.Pool.QueryRow(ctx, `
-		select array_agg(a.id::text order by stored.visibility, a.ref_key)
-		from artifacts a join graph_nodes stored on stored.kind = 'artifact' and stored.id = a.ref_key where a.issue_key = 'LDR-1'
-	`).Scan(&documents); err != nil {
-		t.Fatalf("list the documents of LDR-1 by uuid: %v", err)
-	}
-	requireListAsMain(t, ctx, database.Pool, "every document of LDR-1 by uuid", "artifact", false, documents)
 }
 
 func TestItemIDsKeepsTheCanonicalUUIDsAndTheListItWasPassed(t *testing.T) {
