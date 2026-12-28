@@ -31,6 +31,10 @@ func (p FillPacing) pause(elapsed time.Duration, walBytes int64) time.Duration {
 	return time.Duration(wait)
 }
 
+func keyFillWait(share float64, walBytesPerSecond int64, elapsed time.Duration, walBytes int64) time.Duration {
+	return FillPacing{Duty: share, WALBytesPerSecond: walBytesPerSecond}.pause(elapsed, walBytes)
+}
+
 type fillLoop struct {
 	fill                                 func(context.Context) (int64, error)
 	done                                 func(context.Context) (bool, error)

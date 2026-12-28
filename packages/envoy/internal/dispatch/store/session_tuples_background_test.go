@@ -24,7 +24,7 @@ func TestSessionTuplesProof10WorkerRunsAfterFillsAndWhilePausedPrivate(t *testin
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		database.RunSessionTuplesInBackground(ctx, discardLog, clock, func(time.Duration, int64) time.Duration {
+		database.RunSessionTuplesInBackground(ctx, discardLog, clock, func(float64, int64, time.Duration, int64) time.Duration {
 			t.Error("private worker used the public pace")
 			return 0
 		})
