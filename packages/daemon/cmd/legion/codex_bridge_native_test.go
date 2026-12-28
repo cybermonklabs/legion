@@ -459,7 +459,8 @@ if [ -n "$LEGION_TEST_CODEX_EMPTY_ROLLOUT" ] && [ -f "$CODEX_HOME/thread-opening
             IFS= read -r pid < "$LEGION_TEST_CODEX_PROCESS"
             kill -STOP "$pid" || exit 1
             printf '%s\n' "$rollout" > "$LEGION_TEST_CODEX_EMPTY_ROLLOUT"
-            while kill -0 "$pid" 2>/dev/null; do sleep 0.01; done
+            ticks=0
+            while [ "$ticks" -lt 6000 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.01; ticks=$((ticks+1)); done
             exit 1
         fi
     done

@@ -122,6 +122,7 @@ exit 1
 	}
 }
 
+//nolint:paralleltest // each case changes the working directory, and signal.Notify the signals, of the whole process.
 func TestCodexBridgeReportsItsOwnStopWhenCodexEndsFirst(t *testing.T) {
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)
@@ -179,17 +180,20 @@ while [ "$ticks" -lt 3000 ]; do sleep 0.01; ticks=$((ticks+1)); done
 			t.Cleanup(func() { _ = refusing.Close() })
 			go func() { _ = refusing.Serve(listener) }()
 
+			asked := time.Now()
 			if got, err := said.ReadString('\n'); got != "interrupted\n" || err != nil {
 				t.Fatalf("the bridge did not end Codex after the refused connection: %q, %v", got, err)
 			}
 			if tc.stopped {
 				stop()
 			}
+			held := time.Since(asked)
 			if _, err := io.WriteString(pipes["release"], "\n"); err != nil {
 				t.Fatal(err)
 			}
 			if err := <-done; err == nil || err.Error() != tc.status {
-				t.Fatalf("the bridge returned %v, want %s: %s", err, tc.status, &diagnostic)
+				t.Fatalf("the bridge returned %v, want %s; it kills the stand-in 3s after its interrupt, and the test let it go after at most %v: %s",
+					err, tc.status, held, &diagnostic)
 			}
 			if reported := strings.Contains(diagnostic.String(), "refused the Unix socket handshake"); reported == tc.stopped {
 				t.Fatalf("the bridge reported a failure of Codex: %v, want %v: %s", reported, !tc.stopped, &diagnostic)
