@@ -7,7 +7,6 @@ _LOCAL_GROUPS = {
     "go_validation": ["go_tree_srcs"],
     "imports": ["go_import_files"],
     "migrations": ["envoy_migration_up_sql"],
-    "sleeps": ["go_sleeps"],
 }
 _MODULE_BY_PACKAGE = dict(PACKAGES)
 
