@@ -386,3 +386,86 @@ export const lastCard = (raw: string, words: string): string =>
   jsonl(raw)
     .map((row) => JSON.stringify(row))
     .find((row) => row.includes(words) && row.includes("mark: ")) ?? "";
+
+export type ScaleProbe = Probe & {
+  startOn(build: "base" | "head"): Promise<void>;
+  readTranscript(): Promise<string>;
+  writeTranscript(raw: string): Promise<void>;
+};
+
+/** The first start of this build on a long conversation of today's release: how long mail waits until the takeover is done. */
+export async function takeoverScale(
+  probe: ScaleProbe,
+  first: { words: string; delivery: Json },
+  clone: (raw: string, count: number) => { raw: string; clones: { words: string; id: string }[] }
+): Promise<void> {
+  const count = Number(process.env.TESTER_SCALE ?? "3000");
+  await probe.kill();
+  const { raw, clones } = clone(await probe.readTranscript(), count);
+  await probe.writeTranscript(raw);
+  const timed = async (name: string, build: "base" | "head"): Promise<number> => {
+    const words = tag(`scale-${name}`);
+    const from = Date.now();
+    await probe.startOn(build);
+    const started = Date.now() - from;
+    await probe.relay.publish(probe.id, words);
+    await until(
+      `a new message after the start ${name}`,
+      async () => ((await probe.rows(words)) === 1 ? true : undefined),
+      1_800_000
+    );
+    const took = Date.now() - from;
+    record(join(probe.dir, "scale.jsonl"), { name, build, cards: count, bytes: raw.length, started, shownAfterMs: took });
+    console.log(`LIST scale ${JSON.stringify({ dir: probe.dir.split("/").slice(-3).join("/"), name, build, cards: count, bytes: raw.length, started, shownAfterMs: took })}`);
+    await probe.settle?.();
+    await Bun.sleep(3_000);
+    return took;
+  };
+  const base = await timed("base", "base");
+  await probe.kill();
+  const head = await timed("first-on-head", "head");
+  for (const index of [0, Math.floor(count / 2), count - 1]) {
+    const { words, id } = clones[index]!;
+    const floor = probe.relay.deliveries.length;
+    await probe.relay.publish(probe.id, words, { event_id: id, source_event_id: id });
+    await probe.relay.done(await probe.relay.delivery(probe.id, words, floor));
+    assert.equal(await probe.rows(words), 1, `Card ${index} of the old conversation showed again`);
+  }
+  await probe.kill();
+  const second = await timed("second-on-head", "head");
+  assert(
+    head - base <= 60_000 && second - base <= 60_000,
+    `Mail waited ${head} ms at the first start and ${second} ms at the second, against ${base} ms on today's release (${count} cards)`
+  );
+}
+
+export function cloneLines(
+  words: string,
+  id: string,
+  isCard: (line: string) => boolean,
+  chain: boolean
+): (raw: string, count: number) => { raw: string; clones: { words: string; id: string }[] } {
+  return (raw, count) => {
+    const lines = raw.split("\n");
+    const cards = lines.filter(isCard);
+    assert(cards.length > 0, "The conversation of today's release holds no card to copy");
+    const clones = Array.from({ length: count }, () => ({
+      words: `HOST-RECORDS-tester-old-${randomUUID()}`,
+      id: randomUUID(),
+    }));
+    let parent: string | null = null;
+    const copies = clones.flatMap((each) =>
+      cards.map((line) => {
+        const copied = line.replaceAll(words, each.words).replaceAll(id, each.id);
+        if (!chain) return copied;
+        const row = JSON.parse(copied) as Json;
+        row.parentUuid = parent;
+        row.uuid = randomUUID();
+        parent = row.uuid;
+        return JSON.stringify(row);
+      })
+    );
+    const at = lines.findIndex(isCard);
+    return { raw: [...lines.slice(0, at), ...copies, ...lines.slice(at)].join("\n"), clones };
+  };
+}

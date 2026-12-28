@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { delayedPerson, firstRowOnly, goBack, queueRefused } from "./host-records-codex-captures";
 import {
@@ -32,7 +39,16 @@ import type { Schedule, Selection } from "./host-records-options";
 import { outageLine } from "./host-records-outage-line";
 import type { Relay } from "./host-records-relay-wire";
 import { roleMessage } from "./host-records-role";
-import { chaos, copies, damaged, forgedCards, lastCard, type Probe } from "./host-records-tester";
+import {
+  chaos,
+  cloneLines,
+  copies,
+  damaged,
+  forgedCards,
+  lastCard,
+  type Probe,
+  takeoverScale,
+} from "./host-records-tester";
 import { type Json, Refusal, record, until } from "./host-records-runtime";
 
 export type CodexContext = {
@@ -789,6 +805,33 @@ export class CodexScenarios {
           probe.topic = `notifications.team.host-records-chaos-${randomUUID()}`;
           await host.follow(probe.topic);
           await chaos(probe, 6, ["session", "topic", "steer", "session"]);
+          break;
+        }
+        case "upgrade/tester-scale": {
+          assert(this.install.base, "upgrade/tester-scale needs --base");
+          const host = this.host(dir);
+          await host.start(this.install.base);
+          const words = marker("an-old-card");
+          const sent = await this.send(host, words);
+          await this.shown(host, words);
+          await this.relay.done(sent.delivery);
+          await host.idle();
+          let build = "base";
+          const path = (): string => host.rollouts().at(-1)!.path;
+          await takeoverScale(
+            {
+              ...this.probe(host),
+              startOn: async (next) => {
+                if (next !== build) await host.installPlugin(this.install.head, "upgrade");
+                build = next;
+                await host.resume(false);
+              },
+              readTranscript: async () => readFileSync(path(), "utf8"),
+              writeTranscript: async (raw) => writeFileSync(path(), raw),
+            },
+            { words, delivery: sent.delivery },
+            cloneLines(words, sent.id, (line) => line.includes(words), false)
+          );
           break;
         }
         case "handled/tester-copies":

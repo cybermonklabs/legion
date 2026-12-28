@@ -56,7 +56,17 @@ import {
   rollback,
   stopRetry,
 } from "./host-records-transitions";
-import { chaos, copies, damaged, forgedCards, lastCard, type Probe, subagentList } from "./host-records-tester";
+import {
+  chaos,
+  cloneLines,
+  copies,
+  damaged,
+  forgedCards,
+  lastCard,
+  type Probe,
+  subagentList,
+  takeoverScale,
+} from "./host-records-tester";
 import { unreadLosses } from "./host-records-unread-losses";
 
 type CrashInput = "session" | "steer" | "aside" | { readonly topic: string };
@@ -703,14 +713,14 @@ export class Scenarios {
     }
     const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
     const terminal =
-      schedule.base ||
+      (schedule.base && schedule.name !== "tester-scale-keeper") ||
       ["terminal-retained-handle", "side-question", "terminal-save", "outage-line", "tester-chaos-terminal", "tester-list-terminal"].includes(
         schedule.name
       );
     const host = this.host(dir, terminal);
     host.localKeeper =
       host.placement === "local" &&
-      ["keeper-message", "database-save", "periodic-save-control"].includes(schedule.name);
+      ["keeper-message", "database-save", "periodic-save-control", "tester-scale-keeper"].includes(schedule.name);
     await host.start(false, schedule.base ? this.rig.basePlugin : this.rig.plugin);
     const inputs =
       schedule.case === "handled" && this.selection.host === "claude"
@@ -927,6 +937,43 @@ export class Scenarios {
           probe.topic = `notifications.team.host-records-chaos-${randomUUID()}`;
           await follow(this, host, probe.topic);
           await chaos(probe, 9, ["session", "topic", "steer", "aside"]);
+          break;
+        }
+        case "tester-scale":
+        case "tester-scale-keeper": {
+          const words = marker("an-old-card");
+          const delivery = await this.send(host, words);
+          await this.shown(host, words);
+          await this.relay.done(delivery);
+          await Bun.sleep(4_000);
+          const { event_id: id } = JSON.parse(delivery.data);
+          await takeoverScale(
+            {
+              ...this.probe(host),
+              startOn: (build) =>
+                host.start(true, build === "base" ? this.rig.basePlugin : this.rig.plugin, false),
+              readTranscript: () => host.stored("transcript"),
+              writeTranscript: async (raw) => {
+                if (host.localKeeper) {
+                  const path = await host.sqlTranscriptPath();
+                  await host.sql(
+                    `begin; delete from public.omp_session_files_parts where path='${path}'; update public.omp_session_files set content='${raw.replaceAll("'", "''")}',byte_len=${Buffer.byteLength(raw)} where path='${path}'; commit;`
+                  );
+                }
+                writeFileSync(host.localTranscript(), raw);
+              },
+            },
+            { words, delivery },
+            cloneLines(
+              words,
+              id,
+              (line) =>
+                line.includes(words) &&
+                eligible(JSON.parse(line), host.id) &&
+                JSON.parse(line).type === "user",
+              true
+            )
+          );
           break;
         }
         case "tester-copies":

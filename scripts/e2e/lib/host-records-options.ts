@@ -47,6 +47,8 @@ export const schedules: readonly Schedule[] = [
   { case: "outage", name: "after-exposure", placement: ["local"] },
   { case: "upgrade", name: "legacy-takeover", placement: ["local"], base: true },
   { case: "upgrade", name: "return-and-back", placement: ["local"], base: true },
+  { case: "upgrade", name: "tester-scale", placement: ["local"], base: true },
+  { case: "upgrade", name: "tester-scale-keeper", placement: ["local"], base: true },
   { case: "upgrade", name: "keeper-blank-line", placement: ["local", "pod"] },
   { case: "lost-record", name: "marked-card-fork", placement: ["local"] },
   { case: "lost-record", name: "record-deleted", placement: ["local", "pod"] },
