@@ -838,6 +838,7 @@ func TestMergeStateRefusalAfterALiveLookupFindsALaterSuspensionWithinFewRetries(
 				t.Fatal(err)
 			}
 			reader.Pass(ctx)
+			_, cold := counted() // the first try's token mint looks the installation up, cold
 			now = now.Add(mergestate.LadderWait)
 			if err := listener.Scan(); err != nil {
 				t.Fatal(err)
@@ -851,8 +852,9 @@ func TestMergeStateRefusalAfterALiveLookupFindsALaterSuspensionWithinFewRetries(
 			if err := json.Unmarshal(warm, &warmed); err != nil {
 				t.Fatal(err)
 			}
-			if read, looked := counted(); read != 1 || looked != 1 || warmed.AwaitsEvent != "" {
-				t.Fatalf("UNKNOWN: the first two passes sent %d queries and %d installation lookups and left the record waiting for %q, want 1 query answered 403, then 1 lookup that finds the installation live, and no wait", read, looked, warmed.AwaitsEvent)
+			if read, looked := counted(); read != 1 || looked-cold != 1 || warmed.AwaitsEvent != "" {
+				t.Fatalf("UNKNOWN: the first pass sent %d queries and its token mint %d installation lookups, the second pass sent %d installation lookups, and the record waits for %q; want 1 query answered 403, then 1 lookup in place of the next query that finds the installation live, and no wait",
+					read, cold, looked-cold, warmed.AwaitsEvent)
 			}
 			now = now.Add(mergestate.LadderWait)
 			mu.Lock()
