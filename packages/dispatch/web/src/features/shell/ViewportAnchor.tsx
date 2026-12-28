@@ -940,7 +940,10 @@ export class ViewportAnchor extends Component<
       const now = this.rowById(id);
       const above =
         now !== null && (row.compareDocumentPosition(now) & Node.DOCUMENT_POSITION_PRECEDING) !== 0;
-      if (above) continue;
+      if (above) {
+        freed += by - spaceTaken(now);
+        continue;
+      }
       freed += by;
       freed += freedBy(lead);
       freed += freedBy(trail);
