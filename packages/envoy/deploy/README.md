@@ -439,7 +439,8 @@ A Dispatch that connects as one writes no bucket and logs `dispatch: the private
 
 `envoy_private_projects` and Dispatch's Postgres have separate backups, so a restored database can call a project public that a person has made private since the backup.
 The first comparison after the restore makes each such project private again.
-A Dispatch that starts on the restored database makes it before it serves a request, unless it logs the third line below; one that ran through the restore makes it within 10 seconds, while NATS answers.
+A Dispatch that starts on the restored database makes it before it serves a request, unless it logs the third line below.
+One that ran through the restore makes it within 10 seconds while NATS answers, or, where another write holds the project locked for longer, as soon as that write has ended.
 Keep the bucket as it is during a restore of the database: it is the only record of those projects.
 
 Alert on these three WARN lines, and after a restore read each one:
