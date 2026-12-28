@@ -72,6 +72,14 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"label-write-in-the-decisions-second", 0, "PASS: verdict-time"},
 		{"label-write-in-the-next-second", 0, "PASS: verdict-time"},
 		{"label-write-after-opposite-decision", 1, "#12 changed to held at 2026-12-07T10:00:06.3Z, and no merge-window:held labeled by App 5341240 follows it in its timeline before its free decision at 2026-12-07T10:40:05Z"},
+		{"label-closer-next-day", 1, "#12 stayed held at 2026-12-07T17:10:02Z while merge-window:held did not match it, and no merge-window:held labeled by App 5341240 follows it in its timeline before its free decision at 2026-12-08T00:05:03Z"},
+		{"label-closer-same-day", 1, "#12 stayed held at 2026-12-07T17:10:02Z while merge-window:held did not match it, and no merge-window:held labeled by App 5341240 follows it in its timeline before its free decision at 2026-12-07T17:20:03Z"},
+		{"label-write-after-read-decisions", 3, "#12's held decision at 2026-12-07T17:10:02Z cannot tell whether App 5341240's merge-window:held labeled at 2026-12-09T00:20:00Z came before the decisions from 2026-12-09T00:00:00Z on, which it does not read"},
+		{"label-write-before-unread-decisions", 0, "PASS: verdict-time"},
+		{"peer-gap-rewritten-after-midnight", 1, "#12 read unread at 2026-12-07T23:59:52Z in a gap in another pull request's facts, before its peer_read_until 2026-12-08T00:05:00Z, and App 5341240's merge-window:held unlabeled at 2026-12-08T00:00:02Z came before its next decision: the gap keeps the label"},
+		{"peer-gap-rewritten-before-midnight", 1, "#12 read unread at 2026-12-07T23:59:52Z in a gap in another pull request's facts, before its peer_read_until 2026-12-08T00:05:00Z, and App 5341240's merge-window:held unlabeled at 2026-12-07T23:59:57Z came before its next decision: the gap keeps the label"},
+		{"peer-gap-write-after-deadline", 0, "PASS: verdict-time"},
+		{"peer-gap-write-before-deadline", 1, "#12 read unread at 2026-12-07T14:00:01Z in a gap in another pull request's facts, before its peer_read_until 2026-12-07T14:05:00Z, and App 5341240's merge-window:held unlabeled at 2026-12-07T14:04:59Z came before its next decision: the gap keeps the label"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -855,6 +863,23 @@ func TestVerdictTimeBounds(t *testing.T) {
 		labelEvent("unlabeled", day.Add(14*time.Hour+time.Second), labelWriterAppID),
 		labelEvent("labeled", day.Add(14*time.Hour+3*time.Second), labelWriterAppID),
 	}}}, nil, &gapScan)
+	gapWrite := func(opened, until, write time.Time, later ...time.Time) result {
+		var out result
+		rows := []journalRow{{Source: "dispatch", Kind: "rank", Number: 12, EventAt: opened.Add(-time.Second), DecidedAt: &opened, Verdict: "unread", PeerReadUntil: &until}}
+		for _, at := range later {
+			at, ends := at, at.Add(15*time.Minute)
+			rows = append(rows, journalRow{Source: "dispatch", Kind: "rank", Number: 12, EventAt: at.Add(-time.Second), DecidedAt: &at, Verdict: "unread", PeerReadUntil: &ends})
+		}
+		(&verdictTimeRecord{Decisions: rows}).checkLabelWrites(day, end, map[int]*dayPull{12: {Number: 12, IssueEvents: []issueEvent{
+			labelEvent("labeled", day.Add(10*time.Hour), labelWriterAppID), labelEvent("unlabeled", write, labelWriterAppID),
+		}}}, nil, &out)
+		return out
+	}
+	deadline := day.Add(14*time.Hour + 5*time.Minute)
+	atDeadline := gapWrite(gapOpened, deadline, deadline)
+	inDeadlineSecond := gapWrite(gapOpened, deadline.Add(500*time.Millisecond), deadline)
+	nightGap := end.Add(-8 * time.Second)
+	afterNextDayDecision := gapWrite(nightGap, end.Add(5*time.Minute), end.Add(6*time.Second), end.Add(4*time.Second))
 	for _, tc := range []struct {
 		name      string
 		got, want bool
@@ -907,6 +932,9 @@ func TestVerdictTimeBounds(t *testing.T) {
 		{"a later decision whose head is not read may close it, so an add after it leaves the held decision UNKNOWN", len(addAfterUnreadHead.failures) == 0 && len(addAfterUnreadHead.unknown) == 1 && names(addAfterUnreadHead, "whose head is not read"), true},
 		{"an App removal does not meet a held decision that needs the label added", len(removalOnly.unknown) == 0 && len(removalOnly.failures) == 1, true},
 		{"in a gap, an App write GitHub puts after the decision fails though one in the decision's second cannot be ordered", len(gapScan.failures) == 1 && len(gapScan.unknown) == 0, true},
+		{"a gap ends at its peer_read_until, so an App write at that instant is outside it", len(atDeadline.failures)+len(atDeadline.unknown) == 0, true},
+		{"an App write in the second of a peer_read_until within it cannot be ordered against it", len(inDeadlineSecond.failures) == 0 && len(inDeadlineSecond.unknown) == 1, true},
+		{"a decision of the next day ends a gap, so an App write after it is outside the gap", len(afterNextDayDecision.failures)+len(afterNextDayDecision.unknown) == 0, true},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%s: got %t, want %t", tc.name, tc.got, tc.want)
