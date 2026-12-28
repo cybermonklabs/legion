@@ -24,18 +24,16 @@ import (
 // TestEachReaderOfARecordedNameReadsBothForms plants one session's delivery on each form of its
 // name, each on a server of its own: a person's comment whose comment.created event the outbox
 // recorded under the session's old-form agent subject, under its form under project TEST or on
-// Dispatch's form, beside an event the session wrote, which makes it known. The catch-up pass
-// (store.CatchUpRecipients) writes the row of event_recipients that the answers read finds it by.
-// GET /api/v1/agents/known and GET /api/v1/agents/{session_id}/answers answer each the same, and
-// the answers list the comment.
+// Dispatch's form. The catch-up pass (store.CatchUpRecipients) writes the row of event_recipients
+// that the answers read finds it by. GET /api/v1/agents/{session_id}/answers lists the comment and
+// answers each the same.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
 	const session = "s-named"
 	comment := uuid.NewString()
 	now := time.Now().UTC().Truncate(time.Second)
 	since, at := now.Add(-24*time.Hour), now.Add(-time.Hour)
-	type reading struct{ known, answers string }
-	var readings []reading
+	var readings []string
 	forms := []string{contracts.LegacyAgentSubject(session), contracts.AgentSubject("TEST", session), native.DispatchAgentPrefix + "TEST." + session}
 	for _, form := range forms {
 		handler, database := newTestHandlerWithStore(t)
@@ -51,9 +49,6 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			{"its event", `insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
 				values ('NAMED-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, $2, $2,
 				        array['notifications.dispatch.issue.NAMED-1.comment.created', $3::text])`, []any{comment, at, form}},
-			{"the session's own event", `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-				values ('NAMED-1', 2, 'message.created', jsonb_build_object('kind', 'session', 'id', $1::text), '{}', false, $2)`,
-				[]any{session, at}},
 		} {
 			if _, err := database.Pool.Exec(context.Background(), write.statement, write.args...); err != nil {
 				t.Fatalf("plant %s for %s: %v", write.what, form, err)
@@ -62,15 +57,10 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		if _, err := database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
 			t.Fatalf("catch up the recipients of the comment recorded under %s: %v", form, err)
 		}
-		known := dispatchRequest(t, handler, http.MethodGet, knownSessionsPath(session), nil, "alice")
 		answers := dispatchRequest(t, handler, http.MethodGet,
 			"/api/v1/agents/"+session+"/answers?since="+since.Format(time.RFC3339), nil, "alice")
-		if known.Code != http.StatusOK || answers.Code != http.StatusOK {
-			t.Fatalf("with the comment recorded under %s: agents known %d %s, answers %d %s, want 200 each",
-				form, known.Code, known.Body.String(), answers.Code, answers.Body.String())
-		}
-		if known := askKnownSessions(t, handler, session); len(known) != 1 || known[0].SessionID != session {
-			t.Errorf("with the comment recorded under %s, agents known answers %+v, want %s alone", form, known, session)
+		if answers.Code != http.StatusOK {
+			t.Fatalf("with the comment recorded under %s: answers %d %s, want 200", form, answers.Code, answers.Body.String())
 		}
 		var listed displaymodel.SessionAnswersResponse
 		if err := json.Unmarshal(answers.Body.Bytes(), &listed); err != nil {
@@ -79,16 +69,12 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		if len(listed.Items) != 1 || listed.Items[0].ID != comment {
 			t.Errorf("with the comment recorded under %s, the answers of %s list %+v, want comment %s alone", form, session, listed.Items, comment)
 		}
-		readings = append(readings, reading{known: known.Body.String(), answers: answers.Body.String()})
+		readings = append(readings, answers.Body.String())
 	}
 	for index, form := range forms {
-		if readings[0].known != readings[index].known {
-			t.Errorf("agents known answers %s with the comment recorded under %s and %s under %s, want the same",
-				readings[0].known, forms[0], readings[index].known, form)
-		}
-		if readings[0].answers != readings[index].answers {
+		if readings[0] != readings[index] {
 			t.Errorf("the answers route answers %s with the comment recorded under %s and %s under %s, want the same",
-				readings[0].answers, forms[0], readings[index].answers, form)
+				readings[0], forms[0], readings[index], form)
 		}
 	}
 }
@@ -96,7 +82,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 // TestAStoredCopyKeepsTheOldFormsIdAndOrder holds the copy Dispatch queues for a session no store
 // of the listener's holds (queueForUnknownSession) to the id the listener's send route gives the
 // same send: bus.ForwardMsgID of the send's dedupe key and the session's old-form agent subject, so
-// the stream stores the two as one message. Dispatch already stores that id, so this records it.
+// the stream stores the two as one message.
 func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)

@@ -145,14 +145,6 @@ destinations as (
     from base b
     cross join lateral unnest(b.destinations) as d(subject)
 ),
--- The target each destination of the comment's event names, read as Dispatch reads a name it
--- recorded (internal/dispatch/subjectnames). A session's agent subject in the old form, or under a
--- project key, _ or *, names the session, its last token; Dispatch's form of a session's copy names
--- the session its grammar gives. A role topic names the key of the claim
--- the listener reads it by: one token is the role; two tokens whose first is _ or a project key
--- are the bare role when the first is _ or the role is a Legion role whose token is a project's
--- (legion-<token>-...), and <project>.<role> otherwise; any other shape is the name after the
--- prefix. A name holding a wildcard, and an agent subject of any other shape, names nothing.
 readings as (
     select d.comment_id,
            case
