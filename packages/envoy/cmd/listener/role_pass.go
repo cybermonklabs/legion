@@ -34,6 +34,7 @@ const (
 var (
 	errRolePassRefused    = errors.New("role pass subscription refused")
 	errRolePassUnanswered = errors.New("role pass subscription not confirmed")
+	errRolePassUnguarded  = errors.New("the NATS server asks its clients for no credential, so anyone could publish a hand-over")
 )
 
 type rolePass struct {
@@ -138,6 +139,11 @@ func (p *rolePass) note(err error) {
 		p.logger.Info("role pass subscribed", attrs...)
 		return
 	}
+	if errors.Is(err, errRolePassUnguarded) {
+		p.logger.Error("role pass stopped: this listener takes no role send from the role service until its NATS server asks for a credential again, and serves everything else as before",
+			append(attrs, slog.String("error", err.Error()))...)
+		return
+	}
 	p.logger.Error("role pass refused: this listener takes no role send from the role service, and serves everything else as before; "+
 		"upgrade the secrets broker, whose NATS auth service gives the grant: this listener takes role sends within 15 minutes of that, when it signs in to NATS again, or at once after a restart",
 		append(attrs, slog.String("error", err.Error()))...)
@@ -154,7 +160,7 @@ func takesNoRolePass(deps *listenerDeps, environment func(string) (string, bool)
 	case !tokenFile && !googleAudience:
 		return "this listener connects to NATS with no service credential of its own, so no auth service says who may publish a hand-over"
 	case !deps.client.Connection().AuthRequired():
-		return "the NATS server asks its clients for no credential, so anyone could publish a hand-over"
+		return errRolePassUnguarded.Error()
 	}
 	return ""
 }
@@ -171,6 +177,9 @@ func (p *rolePass) subscribe() error {
 }
 
 func (p *rolePass) confirm(conn *nats.Conn) error {
+	if !conn.AuthRequired() {
+		return errRolePassUnguarded
+	}
 	ctx, cancel := clock.WithShownTimeout(p.deps.clk(), p.stopping, bus.RequestTimeout)
 	defer cancel()
 	if err := conn.FlushWithContext(ctx); err != nil {
@@ -211,6 +220,10 @@ func (p *rolePass) await(ctx context.Context) bool {
 func (p *rolePass) take(msg *nats.Msg) {
 	if !strings.HasPrefix(msg.Reply, natsgrant.RoleServiceInbox+".") {
 		p.logger.Warn("role pass ignored: its reply address is not the role service's own", slog.String("reply", msg.Reply))
+		return
+	}
+	if !p.deps.client.Connection().AuthRequired() {
+		p.refuse(msg, "this listener takes no role send now: "+errRolePassUnguarded.Error())
 		return
 	}
 	arrived := p.deps.clk().Now()
