@@ -503,9 +503,7 @@ its CI-lane publishes alike.
 
 `EdgePermissions(machineID, projects)` is the grant of an edge listener's own NATS user: the
 listener that serves the sessions of an outside person's projects (`ENVOY_EDGE_PROJECTS`), which no
-session and no other listener shares. It is `ListenerPermissions(machineID)` with these changes and
-no other, its publish deny included: it denies Dispatch's lane, GitHub's lane and the CI lane, as
-every set built on the listener grant does, since an edge listener publishes none of them. Its
+session and no other listener shares. It is `ListenerPermissions(machineID)` with these changes, its publish deny included: it denies Dispatch's lane, GitHub's lane and the CI lane, since an edge listener publishes none of them. Its
 publish list names none of them, so the deny refuses nothing that list admits today; it keeps each
 lane refused if the list grows.
 It holds none of the subjects of the listener state, refusal-history or last-seen buckets
@@ -583,13 +581,12 @@ that relayed the frame, under which that machine's session relay names it. Since
 publishes every machine's receipts and subscribes every session's relay subject, which carries
 each frame's receipt subject, one edge machine can forge a receipt for another machine's frame. It
 is not the only user that can: every grant built on the listener grant (`Listener`,
-`ListenerHost`, `Dispatch` and `Host`) publishes all of `notifications.>`, the receipt family
-included, and `ListenerHost` and `Host` also subscribe `notifications.>`, so they read each frame's
+`ListenerHost`, `WebhookListener`, `WebhookListenerHost`, `Dispatch` and `Host`) publishes `notifications.>`, the receipt family included, but for the lanes it denies, and `ListenerHost`, `WebhookListenerHost` and `Host`
+also subscribe `notifications.>`, so they read each frame's
 receipt subject as it is relayed and can answer it too. A forged `done` acknowledges a frame its
 session then never receives. For an edge machine and a `ListenerHost` user that adds nothing past
 the reach below, since each can already update or delete any session consumer; a `Host` user holds
-no session-consumer call, so for it the receipt is reach it would not have otherwise, which a deny
-of `notifications.envoy.relayreply.>` on every grant but the edge's would take away.
+no session-consumer call, so for it the receipt is reach it would not have otherwise.
 
 An edge listener holds itself to that list. It keeps no role message for a role's next holder and
 hands no kept lane over, so a publish to a role no session holds is answered 404 with its refusal's
@@ -851,11 +848,9 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   through a source, and writes any KV bucket of the account through a RePublish whose destination
   is a KV subject: the server checks only that the destination does not loop into the stream itself
   (measured on 2.15.1 and 2.10.29 with a user holding exactly the measurement job's old grant), so
-  it writes chosen self-keyed records and a bucket's sentinel. The streams change (#4687) removes
-  stream creates and updates from every callout answer but the held operator's and narrows every
-  static user on a callout hub, so after the cutover the held operator is their only holder. Naming
+  it writes chosen self-keyed records and a bucket's sentinel. Naming
   no write subject does not keep a grant from writing:
-  the boundary is one bus, a grant per connection, and every client in `$G`, and any grant that
+  the boundary is one bus, a grant per connection, and, without a layout step, every client in `$G`, and any grant that
   holds a JetStream API request can have the server store a JetStream answer on any subject a
   stream in `$G` captures, by naming it as the request's reply. The writers of a bucket by design
   (today Listener, ListenerHost, Dispatch, and Host, which retires) can choose those bytes, by
@@ -886,9 +881,9 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   `CONSUMER.LIST.*`; the consumer delete on `ENVOY_NOTIFICATIONS`; the create of `ENVOY_MEASURE`;
   the session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
   create, update, delete, snapshot and restore with its chunks, and its barrier key
-  `$KV.<bucket>.hold.barrier.*`; the create and update of `ENVOY_NOTIFICATIONS` and every other
-  bucket; every stream's and consumer's delete; the stored-message get and the purge of
-  `ENVOY_CI_COPIES`, which `envoy-dispatch ci-purge` uses to inspect and then record each range
+  `$KV.<bucket>.hold.barrier.*`; the create and update of `ENVOY_NOTIFICATIONS` and the buckets
+  `prepare` names; every stream's and consumer's delete; the stored-message get and the purge of
+  `ENVOY_CI_COPIES`, which `envoy-dispatch ci-purge` uses, on a hub with no layout step, to inspect and then record the range
   `dispatch-ci` may still need before purging
   ([Purging the CI copy stream](nats-hub.md#purging-the-ci-copy-stream)); the snapshot and restore
   of every other protected stream; and last the publishes of the two stream barriers,
@@ -897,8 +892,7 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   `ENVOY_NOTIFICATIONS`, `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, with which the hold reads
   the last message of a family it moves and the storage scrub reads the stream, and the put of the
   role-lease bucket's key `$KV.envoy_role_leases.accounts.moved`, which records that a step's stores
-  sit in their new accounts. Every snapshot, and so every backup of a copied bucket (`envoy-infra
-  buckets backup`), and every purge of the CI copy stream is taken under a hold.
+  sit in their new accounts. Each of the operator's snapshots, and so each backup of a copied bucket, and each purge of the CI copy stream is taken under a hold.
 
 Every phase's grant also takes the flow-control deny and the role-lease deny every grant
 `natsgrant` builds takes: an explicit deny of each flow-control form of the context records and of

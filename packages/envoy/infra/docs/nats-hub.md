@@ -11,7 +11,8 @@ document, says how it differs in running, updating and watching it.
 ## Purging the CI copy stream
 
 Use `envoy-dispatch ci-purge --token-file <file> --seq <n>` or `--all` to purge
-`ENVOY_CI_COPIES`, under a writer hold (`envoy-infra hold`, while the hold row reads `held`).
+`ENVOY_CI_COPIES`, under a writer hold, while the hold row reads `held`; this build of `envoy-infra` has no command that starts one.
+The purge is refused also while the row reads `held` where the broker runs with `BROKER_NATS_HOLD_READ` unset or on a hub with a layout step.
 The command connects as the deployment's operator, the `BROKER_NATS_SERVICES`
 entry of kind `operator`: it presents the operator's platform identity token, read once from
 `<file>`, as the password of the user `service`, and takes its replies under the operator's inbox
@@ -676,13 +677,12 @@ client had already replaced sent nothing, and is made at once on the current con
 up, or answers the loss, unsent, when it is down. `/v1/messages/send` and `/v1/messages/publish`
 answer that `503` with `code: "maybe_stored"` and `Retry-After: 1`. A retry under the same
 event-naming key answers the stored copy with `duplicate: true` and costs nothing if the first send
-landed. Otherwise it stores the first copy and costs one. A role
+landed, or one for a role send that the listener forwards to a live holder again. Otherwise it stores the first copy and costs one. A role
 send's `504` costs one whether or not a forward went out, also when the window ended before the
-first forward. The listener does not tell a `504` that forwarded nothing from one whose forward
-the stream may hold. A refusal before any store or wake report, such as a `400`, `403`, `413` or
+first forward. A refusal before any store or wake report, such as a `400`, `403`, `413` or
 a `503` before the listener sent anything (one while it waits for NATS to reconnect), costs
-nothing. A repeat the listener recognises costs nothing too: the stream's `duplicate` answer, a
-repeat of a role message kept for the role's next holder, and a repeat of a role forward the route
+nothing. A repeat the listener recognises costs nothing too: the stream's `duplicate` answer to
+a send or a topic publish, a repeat of a role message kept for the role's next holder, and a repeat of a role forward the route
 made in the last 10 minutes. So does an echo, a role message from the session that holds the role.
 A `duplicate` that answers the listener's own second send, the bus's resend after the connection's
 loss took the first send's answer or a publish made again after an unanswered send was refused as
