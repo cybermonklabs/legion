@@ -23,5 +23,4 @@ var _ = declareRoute(routeDecl{
 		Status: http.StatusCreated, Response: model.ArtifactReview{}, Request: createArtifactReviewInput{},
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 	},
-	DecisionBlockExempt: reviewExemption,
 })
