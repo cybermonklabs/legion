@@ -3,15 +3,7 @@
 # must fail: TestAReadCountsOnlyWhereItSaysSomethingOfTheDatabase/a_caller_that_leaves
 --- a/packages/envoy/internal/cipher/natscallout/metrics.go
 +++ b/packages/envoy/internal/cipher/natscallout/metrics.go
-@@ -2,7 +2,6 @@
- 
- import (
- 	"context"
--	"errors"
- 	"time"
- 
- 	"github.com/jackc/pgx/v5"
-@@ -105,7 +104,7 @@
+@@ -105,7 +105,7 @@
  	late := ctx.Err() != nil
  	return func(answered ReadResult, err error) {
  		switch {

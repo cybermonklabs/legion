@@ -1,6 +1,6 @@
 # nats-session-path-login-pool-keeps-an-ended-connection: a sign-in is given a connection that the server has ended.
 # package: ./internal/cipher/logindb/
-# must fail: TestASignInPassesOverTheConnectionsThatTheServerEnded
+# must fail: TestAPoolIsWholeAgainAfterTheServerEndedItsConnections
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
 @@ -115,7 +115,7 @@
