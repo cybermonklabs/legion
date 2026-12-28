@@ -252,30 +252,30 @@ func newHiddenPairRig(t *testing.T, fixture storetest.Filled, className string) 
 	cut := asof.CutAt(databaseClock(t, check.database).Add(-time.Hour))
 	rig := capabilityRig{check: check, call: call, classes: credentialClasses(t, issuer, cut, check, call)}
 	if className == "browser-outsider" {
-		return rig, unlistedBrowserClass(t, check, call)
+		return rig, browserClassOf(t, className, unlistedPerson, check, call)
 	}
 	return rig, rig.class(t, className)
 }
 
-func unlistedBrowserClass(t *testing.T, check, call *brokerTokenRig) credentialClass {
+func browserClassOf(t *testing.T, name, login string, check, call *brokerTokenRig) credentialClass {
 	t.Helper()
-	checkGen, err := peoplestore.NewPgSessionStore(check.database.Pool).EnsureSession(t.Context(), unlistedPerson)
+	checkGen, err := peoplestore.NewPgSessionStore(check.database.Pool).EnsureSession(t.Context(), login)
 	if err != nil {
-		t.Fatalf("ensure %s browser session on check twin: %v", unlistedPerson, err)
+		t.Fatalf("ensure %s browser session on check twin: %v", login, err)
 	}
-	callGen, err := peoplestore.NewPgSessionStore(call.database.Pool).EnsureSession(t.Context(), unlistedPerson)
+	callGen, err := peoplestore.NewPgSessionStore(call.database.Pool).EnsureSession(t.Context(), login)
 	if err != nil {
-		t.Fatalf("ensure %s browser session on call twin: %v", unlistedPerson, err)
+		t.Fatalf("ensure %s browser session on call twin: %v", login, err)
 	}
 	if checkGen != callGen {
-		t.Fatalf("%s session generation differs across twins: check=%d call=%d", unlistedPerson, checkGen, callGen)
+		t.Fatalf("%s session generation differs across twins: check=%d call=%d", login, checkGen, callGen)
 	}
-	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(unlistedPerson, checkGen, testSigningKey, true))
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, checkGen, testSigningKey, true))
 	if err != nil {
-		t.Fatalf("parse %s session cookie: %v", unlistedPerson, err)
+		t.Fatalf("parse %s session cookie: %v", login, err)
 	}
 	return credentialClass{
-		name: "browser-outsider",
+		name: name,
 		request: func(t *testing.T, method, path string, body any) *http.Request {
 			request := brokerRequest(t, method, path, body, "", "")
 			request.AddCookie(cookie)

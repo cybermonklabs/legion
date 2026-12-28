@@ -282,6 +282,11 @@ func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
 	t.Parallel()
 	rig := newCapabilityRig(t, testServerOptions{})
 	person, personal, shared, browser := rig.class(t, "person-broker"), rig.class(t, "writing-personal"), rig.class(t, "shared-agent"), rig.class(t, "browser")
+	longLogin := strings.Repeat("abcdefgh", 30)
+	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+		seedMember(t, twin.database, twin.deps, longLogin, "full", "")
+	}
+	longNamed := browserClassOf(t, "browser-long-login", longLogin, rig.check, rig.call)
 	random := rand.New(rand.NewPCG(1, 2))
 	noise := func(length int) string {
 		const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -341,7 +346,8 @@ func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
 		{name: "a long path that spends a proof", command: "dispatch_send_to_agent", class: person, targets: session(noise(6000)), policy: message,
 			want: atCall("PROOF_STORE_UNAVAILABLE", http.StatusServiceUnavailable)},
 		{name: "a long session of a browser's message", command: "dispatch_send_to_agent", class: browser, targets: session(noise(6000)), policy: message, want: atCall("MESSAGE_INPUT", http.StatusBadRequest)},
-		{name: "a session that fits", command: "dispatch_send_to_agent", class: browser, targets: session(noise(2400)), policy: message, want: wantAllowed()},
+		{name: "a session that fits beside a long login", command: "dispatch_send_to_agent", class: longNamed, targets: session(noise(2000)), policy: message, want: wantAllowed()},
+		{name: "a session that fits only beside a short login", command: "dispatch_send_to_agent", class: longNamed, targets: session(noise(2490)), policy: message, want: atCall("MESSAGE_INPUT", http.StatusBadRequest)},
 		{name: "a long session that compresses", command: "dispatch_send_to_agent", class: personal, targets: session(strings.Repeat("ses_", 1500)), policy: message, want: atCall("MESSAGE_INPUT", http.StatusCreated)},
 		{name: "a long actor of a comment", command: "dispatch_comment", class: personal, targets: issue, policy: comment, actor: noise(6000), want: atCall("ACTOR_KIND", http.StatusBadRequest)},
 		{name: "a longer actor of a comment", command: "dispatch_comment", class: shared, targets: issue, policy: comment, actor: noise(20_000), want: atCall("ACTOR_KIND", http.StatusBadRequest)},
