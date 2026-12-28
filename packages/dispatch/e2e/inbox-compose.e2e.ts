@@ -222,11 +222,45 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
         request.method() === "POST" &&
         new URL(request.url()).pathname === `/api/v1/agents/${builder.session_id}/messages`
     );
+    const heldSend = await holdRequests(
+      page,
+      "POST",
+      new RegExp(`/api/v1/agents/${builder.session_id}/messages$`)
+    );
+    const sent = row
+      .getByRole("list", { name: `Conversation with ${builder.title}` })
+      .getByText(single, { exact: true });
+    const recipient = (title: string) =>
+      page.getByRole("checkbox", { name: `Select ${title} for broadcast` });
+    const checkerBox = recipient(checker.title);
     await rowBox.press("Control+Enter");
     const agentsSingleInput = keyedWrite(await agentsSingle).input;
-    for (const each of [builder, checker, scribe]) {
-      await page.getByRole("checkbox", { name: `Select ${each.title} for broadcast` }).check();
+    await expect.poll(heldSend.count).toBe(1);
+    await expect(sent).toHaveCount(0);
+    await recipient(builder.title).check();
+    await checkerBox.check({ trial: true });
+    const point = await checkerBox.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    });
+    await page.mouse.move(point.x, point.y);
+    expect(
+      await checkerBox.evaluate(
+        (node, { x, y }) => document.elementFromPoint(x, y) === node,
+        point
+      ),
+      "Checker receives the pointer before the direct send lands"
+    ).toBe(true);
+    await page.mouse.down();
+    try {
+      await heldSend.release();
+      await expect(sent).toBeVisible();
+      await frameAndTask(page);
+    } finally {
+      await page.mouse.up();
     }
+    await expect(checkerBox, "Checker's press survives the direct send landing").toBeChecked();
+    await recipient(scribe.title).check();
     const composer = page.getByRole("region", { name: "Broadcast" });
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill(many);
     const agentsMany = page.waitForRequest(

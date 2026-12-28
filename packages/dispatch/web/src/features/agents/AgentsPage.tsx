@@ -89,6 +89,7 @@ import { textSourceOf } from "../refs/text-references";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { MD_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { quoteInto } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -1325,32 +1326,34 @@ function WindowedList({
     kept
   );
   return (
-    <ul
-      className="relative"
-      data-agents-list=""
-      ref={list.containerRef}
-      style={{ height: `${list.height}px` }}
-    >
-      {[
-        ...list.drawn.flatMap((index) => {
-          const item = items[index];
-          if (item === undefined) return [];
-          return [
-            <li
-              aria-posinset={index + 1}
-              aria-setsize={items.length}
-              className="absolute inset-x-0 pb-3"
-              data-row-key={item.key}
-              key={item.key}
-              style={{ top: `${list.tops[index] ?? 0}px` }}
-            >
-              {renderItem(item)}
-            </li>,
-          ];
-        }),
-        ...keptAside,
-      ]}
-    </ul>
+    <ViewportAnchor item="data-agent-row">
+      <ul
+        className="relative"
+        data-agents-list=""
+        ref={list.containerRef}
+        style={{ height: `${list.height}px` }}
+      >
+        {[
+          ...list.drawn.flatMap((index) => {
+            const item = items[index];
+            if (item === undefined) return [];
+            return [
+              <li
+                aria-posinset={index + 1}
+                aria-setsize={items.length}
+                className="absolute inset-x-0 pb-3"
+                data-row-key={item.key}
+                key={item.key}
+                style={{ top: `${list.tops[index] ?? 0}px` }}
+              >
+                {renderItem(item)}
+              </li>,
+            ];
+          }),
+          ...keptAside,
+        ]}
+      </ul>
+    </ViewportAnchor>
   );
 }
 
