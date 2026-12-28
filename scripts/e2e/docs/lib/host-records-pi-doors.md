@@ -7,8 +7,8 @@ They do not replace Oh My Pi, its packed plugin or the listener's decisions.
 It checks marked conversation messages through the caller's durable `isSaved` reader before forwarding them and records any provider input that has no saved row.
 Such an input counts as a fault, in `unsaved`, only while `savesFirst` says that the running release holds a request until its messages are saved.
 Side-question `<btw>` content is excluded from that row requirement because it runs outside the conversation.
-It also supplies explicitly requested offered tools and counts real requests to the `/shell/<uuid>` endpoint used by `!` commands.
-`command`, `ran` and `requests` expose the generated shell command and independent execution/provider counts.
+It also supplies explicitly requested offered tools.
+`requests` gives the provider's calls that hold a marker, and `command` and `ran` give the `!` command of the [scripted model](host-records-model.md) and its count.
 
 `PiListenerGate(listener, evidence)` is a loopback proxy used by local role-claim schedules.
 `hold(path)` delays calls under that path until `release()`.

@@ -5,12 +5,13 @@ import { join } from "node:path";
 import type { Host } from "./host-records-host";
 import {
   hostRecords,
+  inputUuid,
+  isPluginNote,
   type Json,
   jsonl,
   matching,
   record,
   rowText,
-  text,
   until,
 } from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
@@ -67,7 +68,7 @@ async function promptRoute(
   await scenarios.boundary(host, "after-confirmRow", from);
   const rows = matching(await host.stored("transcript"), host.id, words);
   assert.equal(rows.length, 1);
-  const uuid = rows[0]!.type === "attachment" ? rows[0]!.attachment.source_uuid : rows[0]!.uuid;
+  const uuid = inputUuid(rows[0]!);
   const events = jsonl(await host.file("events")).slice(from);
   const before = events.find(
     (event) => event.operation === "mod-before-next" && event.uuid === uuid
@@ -96,11 +97,11 @@ async function promptRoute(
     completionBeforeKill: false,
   });
   await host.capture(`${route}-before-kill`);
+  const restarted = scenarios.relay.deliveries.length;
   await restart(scenarios, host, busy);
   await scenarios.committed(host, delivery);
-  const floor = scenarios.relay.deliveries.length;
+  await scenarios.relay.settled(host.id, words, restarted);
   await scenarios.relay.replay(delivery);
-  await scenarios.relay.done(await scenarios.relay.delivery(host.id, words, floor));
   assert.equal(matching(await host.stored("transcript"), host.id, words).length, 1);
   await host.capture(`${route}-recovered`);
 }
@@ -200,7 +201,7 @@ async function busyNote(
       written.uuid,
       "The row does not carry the UUID that $.session.append answered"
     );
-    assert.deepEqual([row.isMeta, row.origin], [true, { kind: "plugin", name: "claude-envoy" }]);
+    assert(isPluginNote(row), "The row is no note of the plugin");
     assert(
       Date.parse(row.timestamp) >= attempt.queueAt,
       "The row is older than the save before its write"
@@ -210,10 +211,10 @@ async function busyNote(
       name,
       sent: words,
       delivered: body,
-      stored: row.message.content,
+      stored: rowText(row),
     });
     assert.equal(
-      text(row.message.content),
+      rowText(row).slice(rowText(row).indexOf(marker)),
       body,
       "Claude Code changed the words on their way into the row"
     );
@@ -246,11 +247,7 @@ async function busyNote(
     const card = `HOST-RECORDS-TERMINAL-busy-card-${randomUUID()}`;
     await relay.done(await scenarios.send(host, card));
     const cards = matching(await host.stored("transcript"), host.id, card);
-    assert.deepEqual(
-      cards.map(({ isMeta }) => isMeta),
-      [true],
-      "A card to a busy terminal is not one note"
-    );
+    assert.deepEqual(cards.map(isPluginNote), [true], "A card to a busy terminal is not one note");
     model.release(busy);
   } else {
     for (const { id, delivery } of all) {
@@ -273,13 +270,8 @@ async function busyNote(
   for (const { id, delivery } of all) {
     const completion = await scenarios.committed(host, delivery);
     assert.equal(completion.payload.outcome.kind, "conversation");
-    for (const frame of relay.deliveries
-      .slice(floor)
-      .filter(({ session, data }) => session === host.id && data.includes(id)))
-      await relay.done(frame);
-    const since = relay.deliveries.length;
+    await relay.settled(host.id, id, floor);
     await relay.replay(delivery);
-    await relay.done(await relay.delivery(host.id, id, since));
     assert.equal((await completions(id)).length, 1, "A repeat was recorded again");
   }
   const shown = await rows();
@@ -328,7 +320,7 @@ async function failedAppend(scenarios: Scenarios, host: Host): Promise<void> {
     matching(await host.stored("transcript"), host.id, marker);
   const shown = await rows();
   assert.deepEqual(
-    shown.map((row) => [row.isMeta, rowText(row).startsWith("envoy:\n")]),
+    shown.map((row) => [isPluginNote(row), rowText(row).startsWith("envoy:\n")]),
     [[true, true]],
     "The message did not show once, as a card"
   );
@@ -410,6 +402,31 @@ export async function sourceCollisions(scenarios: Scenarios, host: Host): Promis
   await host.capture("source-sender-body-collisions");
 }
 
+/** Shows the session a message of another session with the ids of the event that Dispatch makes next, and returns the event id. */
+export async function forgeNextEvent(scenarios: Scenarios, host: Host): Promise<string> {
+  const { relay } = scenarios;
+  const [sequence] = await host.dispatchSql(
+    "select row_to_json(t) from (select last_value, is_called from public.events_id_seq) t"
+  );
+  assert(sequence, "Dispatch has no sequence of event ids");
+  const next = Number(sequence.last_value) + (sequence.is_called ? 1 : 0);
+  const eventId = `dispatch-${next}`;
+  const words = `HOST-RECORDS-FORGED-BEFORE-DISPATCH-${randomUUID()}`;
+  const floor = relay.deliveries.length;
+  await relay.publish(host.id, words, {
+    event_id: eventId,
+    source: "agent",
+    source_session: "unprivileged-session",
+    source_event_id: String(next),
+    dedupe_key: eventId,
+    payload: words,
+  });
+  const delivery = await relay.delivery(host.id, words, floor);
+  await scenarios.shown(host, words);
+  await relay.done(delivery);
+  return eventId;
+}
+
 export async function originCollision(scenarios: Scenarios, host: Host): Promise<void> {
   const issueKey = await scenarios.relay.ensureIssue("ORIG", "Origin authority proof");
   const topic = `notifications.dispatch.issue.ORIG.${issueKey}.>`;
@@ -419,25 +436,7 @@ export async function originCollision(scenarios: Scenarios, host: Host): Promise
     return interests.topics?.includes(topic) ? true : undefined;
   });
   await done();
-  const seqRows = await host.dispatchSql(
-    "select row_to_json(t) from (select last_value, is_called from public.events_id_seq) t"
-  );
-  assert.equal(seqRows.length, 1);
-  const nextId = Number(seqRows[0]!.last_value) + (seqRows[0]!.is_called ? 1 : 0);
-  const predictedEventId = `dispatch-${nextId}`;
-  const forgedBefore = `HOST-RECORDS-FORGED-BEFORE-DISPATCH-${randomUUID()}`;
-  const forgedFloor = scenarios.relay.deliveries.length;
-  await scenarios.relay.publish(host.id, forgedBefore, {
-    event_id: predictedEventId,
-    source: "agent",
-    source_session: "unprivileged-session",
-    source_event_id: String(nextId),
-    dedupe_key: predictedEventId,
-    payload: forgedBefore,
-  });
-  const forgedDelivery = await scenarios.relay.delivery(host.id, forgedBefore, forgedFloor);
-  await scenarios.shown(host, forgedBefore);
-  await scenarios.relay.done(forgedDelivery);
+  const predictedEventId = await forgeNextEvent(scenarios, host);
   const genuineAfter = `HOST-RECORDS-DISPATCH-AFTER-FORGED-${randomUUID()}`;
   const commentFloor = scenarios.relay.deliveries.length;
   await scenarios.relay.commentIssue(issueKey, genuineAfter);
@@ -449,9 +448,7 @@ export async function originCollision(scenarios: Scenarios, host: Host): Promise
   );
   await scenarios.shown(host, genuineAfter);
   await scenarios.relay.done(commentDelivery);
-  const directFloor = scenarios.relay.deliveries.length;
   await scenarios.relay.replay(commentDelivery, host.id);
-  await scenarios.relay.done(await scenarios.relay.delivery(host.id, genuineAfter, directFloor));
   assert.equal(
     matching(await host.stored("transcript"), host.id, genuineAfter).length,
     1,
@@ -477,13 +474,10 @@ export async function originCollision(scenarios: Scenarios, host: Host): Promise
   const copy = await scenarios.relay.delivery(host.id, forged, floor);
   await scenarios.shown(host, forged);
   await scenarios.relay.done(copy);
-  const replayFloor = scenarios.relay.deliveries.length;
   await scenarios.relay.replay(original);
-  await scenarios.relay.done(await scenarios.relay.delivery(host.id, genuine, replayFloor));
   assert.equal(matching(await host.stored("transcript"), host.id, genuine).length, 1);
   record(join(host.dir, "origin-verdict.jsonl"), {
     predictedEventId,
-    forgedBefore,
     genuineAfter,
     genuine,
     forged,

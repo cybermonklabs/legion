@@ -14,7 +14,11 @@ The first is withdrawn and never written, also once the held write is released; 
 After a restart none of them changes the conversation again, and a Retry of the first and of the third runs once.
 The note that tells the agent of a withdrawal quotes the message, so it does not count as a row of that message.
 A terminal under gVisor refuses a Stop, so this half needs an ordinary Linux kernel.
+Another session's message and a person's comment that mentions the session wait too, at the first Stop, at each Stop of the bridge half and at each point of the terminal half.
+No Stop takes them away: each of them shows once, also after the restart.
 `legacyTakeover` starts from the packed base plugin's files, adds interrupted-state fixtures while the host is stopped, and checks that the candidate neither reruns commands nor keeps writing the old state files.
+Under the base plugin the session also handles a session's message with the ids of the next Dispatch event, and that event must show after the upgrade.
+The one change that it allows there is the mark of the command that ran after the upgrade.
 Claude Code lists every command to the model with its description, so the probe command's marker stands only in its body.
 `quotedNative` deletes records and requires real marked cards, but not quoted card text or native-looking text, to suppress repeats.
 

@@ -1,0 +1,12 @@
+# lib/host-records-claude-version.ts
+
+`claudeInstall` says which package files install a version of Claude Code for the [relay proof](../host-records-relay.md).
+Without a version they are the worker's own, in `packages/daemon/docker/claude-code`.
+For `--claude-version` they are in `scripts/e2e/testdata/host-records-claude/<version>`.
+
+Each directory has a `package.json` that pins the one version, and a `package-lock.json` with the digest of each archive.
+`npm ci --ignore-scripts` in the [stack helper](host-records-stack.md) refuses an archive with another digest.
+A version without both files is refused before anything starts.
+To add one, make the lock file with `npm install --package-lock-only --ignore-scripts` beside such a `package.json`.
+
+`isClaudeAtLeast` compares two versions, for the schedules that need a newer Claude Code than the worker's.
