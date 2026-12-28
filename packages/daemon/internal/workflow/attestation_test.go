@@ -858,6 +858,37 @@ func TestStartedDependentsReceiveEachHeadOnceAcrossReplayAndRestart(t *testing.T
 	}
 }
 
+func TestAnInputsHeadIsNotToldToTheWorkerOfARoleThatLeftThePlace(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "m", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-m", "test-m"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
+	seedRunAt(t, f.pool, f.issue.Key, 1, record.StepPlace{Task: "m", Kind: record.PlaceStep, Place: 1}, agentClaim(t, f.issue.Key, "impl-m"),
+		record.RunEntry{Entry: 1, Task: "implement"}, stepClock, false)
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `update step_starts set role = 'reviewer', claim = $2, run = 'ended', entry = 3, entry_task = 'review'
+			where issue = $1 and task = 'm' and place = 2`, f.issue.Key, string(agentClaim(t, f.issue.Key, "review-m"))); err != nil {
+			return err
+		}
+		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "m", record.StepWaitAgent, &stepClock)
+	})
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := f.engine.store.Issue(ctx, tx, f.issue.Key)
+		if err != nil {
+			return err
+		}
+		stored, err := f.engine.store.Plan(ctx, tx, f.issue.Key, 1)
+		if err != nil {
+			return err
+		}
+		return f.engine.tellInputHead(ctx, tx, *issue, stored, "a", "head-a", "passed", "head-k")
+	})
+	messages := attestationMessages(t, f.pool, f.issue.Key)
+	if want := agentClaim(t, f.issue.Key, "impl-m"); len(messages) != 1 || messages[0].Claim != want || messages[0].Role != claim.RoleImplementer {
+		t.Fatalf("A's attested head was told in %+v; want one message to %s, and none to the reviewer that stood where M's tester waits for its agent", messages, want)
+	}
+}
+
 func TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,

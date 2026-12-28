@@ -208,11 +208,11 @@ class DeclaredSkipTests(unittest.TestCase):
     def test_reads_the_real_database_skips(self):
         rows = {(row["test"], row["import_path"]): row for row in evidence.read_declared_skips(DATABASE_SKIPS)}
         dispatch = "github.com/sjawhar/envoy/cmd/dispatch"
-        parent = rows[("TestIncludeParentPatchAcrossTwoBuilds", dispatch)]
-        self.assertEqual(parent["configuration"], ["DISPATCH_INCLUDE_PARENT_BUILD"])
-        self.assertEqual(parent["runs_in"], ["//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test"])
-        self.assertIn('"TestIncludeParentPatchAcrossTwoBuilds"',
-                      DATABASE_SKIPS.read_text().split("\n")[parent["line"] - 1])
+        floor_test = "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe/rollback-floor"
+        floor = rows[(floor_test, dispatch)]
+        self.assertEqual(floor["configuration"], ["DISPATCH_ROLLBACK_FLOOR_BUILD"])
+        self.assertEqual(floor["runs_in"], ["//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test"])
+        self.assertIn(f'"{floor_test}"', DATABASE_SKIPS.read_text().split("\n")[floor["line"] - 1])
         client = rows[("TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer",
                        "github.com/sjawhar/envoy/cmd/cipherd")]
         self.assertEqual(client["configuration"], ["BROKER_TEST_RELEASED_CLIENT"])
