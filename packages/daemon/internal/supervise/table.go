@@ -340,6 +340,11 @@ type RequestRetry struct {
 	Readmission    Readmission
 	OneAttemptLeft bool
 	Start          StartWork
+	// Row is the outbox start row the retry runs, which StartedBy recorded first. A retry with a row is a
+	// queued start: a person's or the controller's stop refuses it while the stop mark holds (Claim.StopHolds).
+	// A retry with no row is asked now, after any stop, and lifts the stop (spec R36: only an older queued
+	// start, wait or retry stays refused).
+	Row int64
 }
 
 type RequestAskedRetry struct {
@@ -2114,8 +2119,10 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	var start StartWork
 	if r, ok := ev.(RequestRetry); ok {
 		start = r.Start
-		if err := m.stopHeldStart("retry"); err != nil {
-			return err
+		if r.Row != 0 {
+			if err := m.stopHeldStart("retry"); err != nil {
+				return err
+			}
 		}
 	}
 	if err := m.startHolds(ctx, start); err != nil {
@@ -2155,6 +2162,11 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 			m.claim.StoppedStartRow = 0
 		case RequestRetry:
 			m.takeReadmission(ev.Readmission)
+			if ev.Row == 0 && m.claim.StoppedStartRow != 0 {
+				m.log.Info("supervise: a retry asked after the stop lifts the stop of this claim",
+					"lastStartRow", m.claim.LastStartRow, "stoppedStartRow", m.claim.StoppedStartRow)
+				m.claim.StoppedStartRow = 0
+			}
 		}
 	})
 }

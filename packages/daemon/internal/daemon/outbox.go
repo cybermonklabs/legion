@@ -2730,9 +2730,11 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 	return nil
 }
 
-func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork) supervise.RequestRetry {
+// startRetry is the retry of an outbox start row, which StartedBy recorded first. It names the row, so a person's
+// or the controller's stop still refuses it when the row was written before the stop (spec R36).
+func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork, row int64) supervise.RequestRetry {
 	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession,
-		Readmission: readmissionOf(payload), Start: work}
+		Readmission: readmissionOf(payload), Start: work, Row: row}
 }
 
 func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
@@ -3242,7 +3244,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 			if payload.FreshSession || (current.Session != "" && !payload.RuleResume) {
-				if err := machine.Handle(ctx, startRetry(token, payload, work)); err != nil {
+				if err := machine.Handle(ctx, startRetry(token, payload, work, row.ID)); err != nil {
 					brought = fmt.Errorf("retry claim %s: %w", token, err)
 				}
 			} else if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload)}); err != nil {
@@ -3252,7 +3254,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if wake := machine.View().WakeWaiting; payload.Readmission == nil || wake == nil || wake.Kind != supervise.WakeLaunchHeld {
 				break
 			}
-			if err := machine.Handle(ctx, startRetry(token, payload, work)); err != nil {
+			if err := machine.Handle(ctx, startRetry(token, payload, work, row.ID)); err != nil {
 				brought = fmt.Errorf("release the held launch of claim %s: %w", token, err)
 			}
 			readmission := readmissionOf(payload)
@@ -3262,7 +3264,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
 				return nil
 			}
-			again := startRetry(token, payload, work)
+			again := startRetry(token, payload, work, row.ID)
 			again.OneAttemptLeft = payload.CheckLook > 0
 			if err := machine.Handle(ctx, again); err != nil {
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
