@@ -88,12 +88,19 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	}
 	controller := &p0StartLive{liveProof: r.liveProof}
 	controller.registerController()
+	if !slotHeld(t, r.st.Pool(), stopped.issue) {
+		t.Fatalf("%s holds no admission slot before its stop; this test is of the stop releasing it", stopped.issue)
+	}
 	r.setIssueStatus(stopped.issue, "done")
 	r.controllerAction(controller, "/legion/v1/agents/stop", stopped)
 	r.awaitClaimState(stopped.key.claim, supervise.StateQueued)
 	stopped.waiting = false
 	r.wantOver(stopped.key.claim)
 	r.awaitEvicted(stopped.key.claim, "the stopped claim's machine to leave the supervisor")
+	testwait.Eventually(t, "the stopped issue to release its admission slot", func() bool {
+		return !slotHeld(t, r.st.Pool(), stopped.issue)
+	})
+	launched := r.rt.launchesOf(stopped.key.claim)
 	r.d.stop()
 	r.setIssueStatus(stopped.issue, "in_progress")
 	rebindHeldPorts(t, &r.cfg)
@@ -101,14 +108,23 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	r.sup = nil
 	r.mu.Unlock()
 	r.boot()
+	r.checkpoint("stopped launch still absent after daemon restart")
+	if got := r.rt.launchesOf(stopped.key.claim); got != launched {
+		t.Fatalf("the restarted daemon launched the stopped claim %d times before any restart of it, want %d", got, launched)
+	}
+	controller.liveProof = r.liveProof
+	r.controllerAction(controller, "/legion/v1/agents/retry", stopped)
 	stopped.waiting, stopped.kept = true, true
-	due = r.checkpoint("stopped launch back at its place after daemon restart")
+	due = r.checkpoint("stopped launch back at its place after the controller's retry")
 	if !due[stopped.key].Before(due[later.key]) {
 		t.Fatalf("restarted launch's estimate %s is not before later launch's %s", due[stopped.key], due[later.key])
 	}
 	r.turnOut()
 	r.turnOut()
 	r.before(stopped, later)
+	if got := r.rt.launchesOf(stopped.key.claim); got != launched+1 {
+		t.Fatalf("the controller's retry launched the stopped claim %d times, want %d", got, launched+1)
+	}
 }
 
 func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.T) {
