@@ -262,6 +262,29 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 	return nil
 }
 
+// ConflictNoticesAtTaskLaunch tells a task worker's new launch each conflict notice its pull requests still
+// owe it: the merger reports a conflict to the agent that can act (spec R13), and a relaunch of that agent is
+// told again once. A task claim's ready never reaches claimReady, so the task workflow calls this at the
+// ready of the claim it holds.
+func (e *Engine) ConflictNoticesAtTaskLaunch(ctx context.Context, tx pgx.Tx, fact intake.ClaimReady) error {
+	if fact.Role == claim.RoleArchitect || fact.Launch == 0 {
+		return nil
+	}
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil {
+		return err
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	token, err := claimOf(*issue, fact.Role, fact.Claim)
+	if err != nil {
+		return err
+	}
+	return e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, token)
+}
+
 func ofAgentTask(pr record.PullRequest, task, merging string) bool {
 	return pr.Task == task || pr.Task == "" && task == merging
 }

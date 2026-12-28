@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const readyReleaseTimeout = 30 * time.Second
@@ -48,6 +49,9 @@ func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Cla
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
 	if w.taskClaimObservation(c, state) {
+		if state == supervise.StateReady {
+			w.taskLaunchConflictNotices(c)
+		}
 		return
 	}
 	if state == supervise.StateWorking || state == supervise.StateFailed {
@@ -55,6 +59,24 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	}
 	if state == supervise.StateReady || state == supervise.StateFailed {
 		w.terminal(c, state)
+	}
+}
+
+// taskLaunchConflictNotices tells the ready launch of a task claim the conflict notices its pull requests
+// still owe it. A task claim's ready applies no ClaimReady fact, so this is the one place its relaunch is
+// told the conflict again.
+func (w *workflowRuntime) taskLaunchConflictNotices(c supervise.Claim) {
+	if c.Issue == "" || c.Role == claim.RoleArchitect || c.Role == claim.RoleController || w.engine == nil || w.pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
+	defer cancel()
+	fact := intake.ClaimReady{Issue: c.Issue, Role: c.Role, Claim: intake.NamedClaim(c), Launch: c.Generation}
+	err := store.TransactScoped(ctx, w.pool, "tell a task launch its conflict notices", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		return w.engine.ConflictNoticesAtTaskLaunch(ctx, tx, fact)
+	})
+	if err != nil {
+		w.log.Warn("tell a task launch its conflict notices", "claim", c.Token, "launch", c.Generation, "error", err)
 	}
 }
 
