@@ -320,7 +320,7 @@ func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking,
 			return false, stepReadError(locking, migration, err)
 		}
 	}
-	if limit := s.LargeTableBytes(); bytes > limit {
+	if limit := s.LargeTableBytes(); bytes > limit && migration.Version < 0 {
 		return recordMarkedBuild(ctx, conn, build, "dispatch: recorded an index build on a large table as owed; the background job builds it",
 			"table_bytes", bytes, "limit_bytes", limit)
 	}
