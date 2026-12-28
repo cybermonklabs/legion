@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -79,28 +80,39 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 		return 1
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var gapID int64
+	var wrote []delivery.CIGapRange
 	if gap := plan.Gap; gap != nil {
-		err = tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
-			values ($1, $2, $3, $4, $5, $5) returning id`,
-			plan.Epoch, int64(gap.First), int64(gap.Last), gap.From, plan.At).Scan(&gapID)
-		if err != nil {
+		if err = delivery.LockCIIntakePosition(ctx, tx); err != nil {
+			fmt.Fprintf(errOut, "ci-purge: lock the CI intake's position: %v\n", err)
+			return 1
+		}
+		if err = operator.RecheckCIPurgeGap(ctx, plan); err != nil {
+			fmt.Fprintf(errOut, "ci-purge: %v; it wrote no gap and purged nothing, so run it again\n", err)
+			return 1
+		}
+		if wrote, err = delivery.RecordCIPurgeGap(ctx, tx, plan.Epoch, gap.First, gap.Last, gap.From, plan.At); err != nil {
 			fmt.Fprintf(errOut, "ci-purge: write gap: %v\n", err)
 			return 1
 		}
-		if err = cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
-			fmt.Fprintf(errOut, "ci-purge: mark the open heads owed: %v\n", err)
-			return 1
+		if len(wrote) > 0 {
+			if err = cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
+				fmt.Fprintf(errOut, "ci-purge: mark the open heads owed: %v\n", err)
+				return 1
+			}
 		}
 	}
 	if err = tx.Commit(ctx); err != nil {
 		fmt.Fprintf(errOut, "ci-purge: commit gaps: %v\n", err)
 		return 1
 	}
-	if plan.Gap == nil {
+	switch {
+	case plan.Gap == nil:
 		fmt.Fprintln(out, "ci-purge: no pending CI messages found in the inspected range")
-	} else {
-		fmt.Fprintf(out, "ci-purge: committed the gap %d..%d; messages in it may already be acknowledged out of order\n", plan.Gap.First, plan.Gap.Last)
+	case len(wrote) == 0:
+		fmt.Fprintf(out, "ci-purge: gap rows already hold %d..%d, so it wrote none\n", plan.Gap.First, plan.Gap.Last)
+	}
+	for _, part := range wrote {
+		fmt.Fprintf(out, "ci-purge: committed the gap %d..%d; messages in it may already be acknowledged out of order\n", part.First, part.Last)
 	}
 	if err = operator.CheckCIPurgePlan(ctx, plan); err != nil {
 		fmt.Fprintf(errOut, "ci-purge: gap rows retained, not marked as purged; %v\n", err)
@@ -111,11 +123,10 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 		return 1
 	}
 	fmt.Fprintf(out, "ci-purge: purged stream messages before sequence %d\n", plan.Cutoff)
-	if plan.Gap != nil {
-		if _, err = db.Pool.Exec(ctx, `update ci_event_gaps set operator_purge = true where id = $1`, gapID); err != nil {
-			fmt.Fprintf(errOut, "ci-purge: the purge succeeded, but its gap row %d is not marked as purged, so the intake counts the loss again: %v\n", gapID, err)
-			return 1
-		}
+	if err = delivery.MarkCIPurged(ctx, db.Pool, plan.Epoch, plan.Cutoff); err != nil {
+		fmt.Fprintf(errOut, "ci-purge: the purge succeeded, but its gap rows are not marked as purged: %v; "+
+			"the CI intake marks them once it finds their copies gone, or run the command again\n", err)
+		return 1
 	}
 	return 0
 }

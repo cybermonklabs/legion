@@ -62,7 +62,7 @@ func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 			wantStderr: "ci-purge: gap rows retained, not marked as purged; purge failed: "},
 		{name: "gap write refused", denyGap: true, wantCode: 1, wantMessages: 3},
 		{name: "mark refused after the purge", denyMark: true, wantCode: 1, wantGaps: 1, wantMessages: 1,
-			wantStderr: "is not marked as purged, so the intake counts the loss again: "},
+			wantStderr: "ci-purge: the purge succeeded, but its gap rows are not marked as purged: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := storetest.Open(t)

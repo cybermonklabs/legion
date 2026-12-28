@@ -1,0 +1,11 @@
+-- ci_event_gaps.reason says who wrote a gap row and why: the CI intake writes the reason of its
+-- finding (retention_prefix, consumer_recreated, oldest_uncommitted or stream_recreated), and
+-- `envoy-dispatch ci-purge` writes ci_purge. A null reason is a row written before this column, by
+-- the release before, or by hand.
+-- The intake reads it (delivery's uncoveredCIGaps) to tell the row of a purge whose mark failed from
+-- a marker row it closed itself, and an open marker row from an open row of a lost prefix.
+-- The column is nullable with no default, so the statement rewrites no row; it takes ACCESS
+-- EXCLUSIVE on ci_event_gaps for the catalog change alone. The release before writes no reason, and
+-- the intake of this release reads such a row as it read every row before.
+-- Rollback: run the .down.sql beside this file.
+alter table ci_event_gaps add column reason text;

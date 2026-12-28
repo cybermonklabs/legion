@@ -249,18 +249,23 @@ func TestALaterLossWritesOnlyWhatNoMarkedPurgeHolds(t *testing.T) {
 	t.Parallel()
 	type span struct{ first, last int64 }
 	for _, row := range []struct {
-		name   string
-		purges []span
-		marked bool
-		lost   int64
-		want   []span
+		name      string
+		purges    []span
+		reason    any
+		marked    bool
+		lost      int64
+		want      []span
+		confirmed bool
 	}{
-		{"a purge left unmarked by its failed purge holds nothing", []span{{1, 2}}, false, 2, []span{{1, 2}}},
-		{"a marked purge holds its own range", []span{{1, 2}}, true, 2, nil},
-		{"two adjacent marked purges hold their union", []span{{1, 2}, {3, 4}}, true, 4, nil},
-		{"a marked purge holds the start of a longer loss", []span{{1, 2}}, true, 4, []span{{3, 4}}},
-		{"a marked purge holds the middle of a longer loss", []span{{3, 4}}, true, 6, []span{{1, 2}, {5, 6}}},
-		{"marked purges around a hole leave the hole", []span{{1, 2}, {5, 6}}, true, 6, []span{{3, 4}}},
+		{"an unmarked row that no ci-purge wrote holds nothing", []span{{1, 2}}, nil, false, 2, []span{{1, 2}}, false},
+		{"an unmarked ci-purge row whose copies are gone holds its range and is marked", []span{{1, 2}}, CIGapPurged, false, 2, nil, true},
+		{"an unmarked ci-purge row holds only its own range", []span{{1, 2}}, CIGapPurged, false, 4, []span{{3, 4}}, true},
+		{"an unmarked ci-purge row that reaches past the loss holds nothing", []span{{1, 4}}, CIGapPurged, false, 2, []span{{1, 2}}, false},
+		{"a marked purge holds its own range", []span{{1, 2}}, nil, true, 2, nil, true},
+		{"two adjacent marked purges hold their union", []span{{1, 2}, {3, 4}}, nil, true, 4, nil, true},
+		{"a marked purge holds the start of a longer loss", []span{{1, 2}}, nil, true, 4, []span{{3, 4}}, true},
+		{"a marked purge holds the middle of a longer loss", []span{{3, 4}}, nil, true, 6, []span{{1, 2}, {5, 6}}, true},
+		{"marked purges around a hole leave the hole", []span{{1, 2}, {5, 6}}, nil, true, 6, []span{{3, 4}}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -281,8 +286,8 @@ func TestALaterLossWritesOnlyWhatNoMarkedPurgeHolds(t *testing.T) {
 			var purgeIDs []int64
 			for _, purge := range row.purges {
 				var id int64
-				if err := pool.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
-					values (101, $1, $2, $3, $4, $4, $5) returning id`, purge.first, purge.last, now, purgedAt, row.marked).Scan(&id); err != nil {
+				if err := pool.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge, reason)
+					values (101, $1, $2, $3, $4, $4, $5, $6) returning id`, purge.first, purge.last, now, purgedAt, row.marked, row.reason).Scan(&id); err != nil {
 					t.Fatal(err)
 				}
 				purgeIDs = append(purgeIDs, id)
@@ -312,7 +317,11 @@ func TestALaterLossWritesOnlyWhatNoMarkedPurgeHolds(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !slices.Equal(got, row.want) {
-				t.Fatalf("the loss of 1..%d beside the purges %v (marked %t) wrote the rows %v, want %v", row.lost, row.purges, row.marked, got, row.want)
+				t.Fatalf("the loss of 1..%d beside the purges %v (reason %v, marked %t) wrote the rows %v, want %v", row.lost, row.purges, row.reason, row.marked, got, row.want)
+			}
+			var confirmed bool
+			if err := pool.QueryRow(ctx, `select bool_and(operator_purge) from ci_event_gaps where id = any($1)`, purgeIDs).Scan(&confirmed); err != nil || confirmed != row.confirmed {
+				t.Fatalf("after the loss, the purge rows are marked %t (err=%v), want %t", confirmed, err, row.confirmed)
 			}
 		})
 	}

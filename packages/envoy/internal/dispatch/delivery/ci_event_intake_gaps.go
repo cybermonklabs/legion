@@ -24,6 +24,9 @@ const (
 	ciGapRetentionPrefix   = "retention_prefix"
 )
 
+// CIGapPurged is the reason of a gap row that `envoy-dispatch ci-purge` writes (RecordCIPurgeGap).
+const CIGapPurged = "ci_purge"
+
 type ciStreamReading struct {
 	firstSeq, lastSeq   uint64
 	firstTime, lastTime time.Time
@@ -251,12 +254,15 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 		parts := []ciGap{found}
 		if found.reason == ciGapRetentionPrefix {
 			var err error
-			if parts, err = uncoveredCIGaps(ctx, tx, found); err != nil {
+			if parts, err = uncoveredCIGaps(ctx, tx, found, false); err != nil {
 				return nil, nil, false, err
 			}
 		}
 		for _, gap := range parts {
 			var id int64
+			// A lost part extends the newest open row only where that row is a lost prefix's and
+			// meets it: an open marker said a copy might be redelivered, and the copy's later loss
+			// is a new finding.
 			err := tx.QueryRow(ctx, `with prior as materialized (
 				select id from ci_event_gaps where stream_epoch = $1 and closed_at is null
 				order by id desc limit 1 for update
@@ -264,9 +270,11 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 			update ci_event_gaps set
 				first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
 				gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
-			where id = (select id from prior) and (not $6 or (first_seq <= $3 + 1 and last_seq + 1 >= $2))
+			where id = (select id from prior)
+				and (not $6 or ((reason is null or reason = $7) and first_seq <= $3 + 1 and last_seq + 1 >= $2))
 			returning id`,
-				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix).Scan(&id)
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix,
+				ciGapRetentionPrefix).Scan(&id)
 			wrote := false
 			if errors.Is(err, pgx.ErrNoRows) {
 				id, err = insertCIGap(ctx, tx, gap)
@@ -287,20 +295,35 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 	return inserted, counted, changed, nil
 }
 
-func uncoveredCIGaps(ctx context.Context, tx pgx.Tx, gap ciGap) ([]ciGap, error) {
-	rows, err := tx.Query(ctx, `select first_seq, last_seq from ci_event_gaps
-		where stream_epoch = $1 and first_seq <= $3 and last_seq >= $2 and (closed_at is null or operator_purge)
-		order by first_seq`, gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq))
+// uncoveredCIGaps returns the parts of gap that no row of its stream epoch holds. A row holds its
+// range where it is marked as a purge; where it is open and records a lost prefix, or was written
+// before rows carried a reason (an open marker holds nothing); and where `envoy-dispatch ci-purge`
+// wrote it and has not marked it, if its copies are gone. For the intake that last kind of row must
+// end at or below the end of gap, which is below the stream's first retained sequence, so its purge
+// or the stream's age limit removed all its copies: the intake marks it as a purge in tx. For a run of
+// ci-purge (purgeRun) every such row holds its range, since the run's copies are still stored and
+// a run that plans copies an earlier run planned finishes that run.
+func uncoveredCIGaps(ctx context.Context, tx pgx.Tx, gap ciGap, purgeRun bool) ([]ciGap, error) {
+	rows, err := tx.Query(ctx, `select id, first_seq, last_seq, coalesce(reason = $4 and not operator_purge, false) from ci_event_gaps
+		where stream_epoch = $1 and first_seq <= $3 and last_seq >= $2 and (operator_purge
+			or (closed_at is null and (reason is null or reason = $5))
+			or (reason = $4 and ($6 or last_seq <= $3)))
+		order by first_seq`, gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), CIGapPurged, ciGapRetentionPrefix, purgeRun)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var parts []ciGap
+	var unmarked []int64
 	next := gap.firstSeq
 	for rows.Next() {
-		var first, last int64
-		if err := rows.Scan(&first, &last); err != nil {
+		var id, first, last int64
+		var purge bool
+		if err := rows.Scan(&id, &first, &last, &purge); err != nil {
 			return nil, err
+		}
+		if purge {
+			unmarked = append(unmarked, id)
 		}
 		if uint64(first) > next {
 			part := gap
@@ -309,6 +332,7 @@ func uncoveredCIGaps(ctx context.Context, tx pgx.Tx, gap ciGap) ([]ciGap, error)
 		}
 		next = max(next, uint64(last)+1)
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -317,15 +341,60 @@ func uncoveredCIGaps(ctx context.Context, tx pgx.Tx, gap ciGap) ([]ciGap, error)
 		part.firstSeq = next
 		parts = append(parts, part)
 	}
+	if !purgeRun && len(unmarked) > 0 {
+		if _, err := tx.Exec(ctx, `update ci_event_gaps set operator_purge = true where id = any($1)`, unmarked); err != nil {
+			return nil, err
+		}
+	}
 	return parts, nil
 }
 
 func insertCIGap(ctx context.Context, tx pgx.Tx, gap ciGap) (int64, error) {
 	var id int64
-	err := tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
-		values ($1, $2, $3, $4, $5) returning id`,
-		gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to).Scan(&id)
+	err := tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, reason)
+		values ($1, $2, $3, $4, $5, $6) returning id`,
+		gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason).Scan(&id)
 	return id, err
+}
+
+// LockCIIntakePosition locks the copy intake's position row in tx, as each check of the intake
+// does (watchCIPosition), so the gap rows that tx writes and the intake's come one after the other.
+// It locks nothing where the intake has stored no position yet.
+func LockCIIntakePosition(ctx context.Context, tx pgx.Tx) error {
+	_, err := readCIPosition(ctx, tx, bus.DispatchCICopiesPosition, true)
+	return err
+}
+
+// CIGapRange is the range of stream sequences of one gap row, first to last inclusive.
+type CIGapRange struct{ First, Last uint64 }
+
+// RecordCIPurgeGap writes, in tx, the closed ci_purge rows of the copies first to last of the
+// stream epoch that `envoy-dispatch ci-purge` is about to purge: one row for each part that no row
+// of the epoch holds (uncoveredCIGaps), from the first pending copy's time, from, to the command's
+// inspection, at. It returns the ranges it wrote. Call it under LockCIIntakePosition.
+func RecordCIPurgeGap(ctx context.Context, tx pgx.Tx, epoch int64, first, last uint64, from, at time.Time) ([]CIGapRange, error) {
+	parts, err := uncoveredCIGaps(ctx, tx, ciGap{epoch: epoch, firstSeq: first, lastSeq: last, count: 1, from: from, to: at, reason: CIGapPurged}, true)
+	if err != nil {
+		return nil, err
+	}
+	wrote := make([]CIGapRange, 0, len(parts))
+	for _, part := range parts {
+		if _, err := tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, reason)
+			values ($1, $2, $3, $4, $5, $5, $6)`, part.epoch, int64(part.firstSeq), int64(part.lastSeq), part.from, part.to, part.reason); err != nil {
+			return nil, err
+		}
+		wrote = append(wrote, CIGapRange{First: part.firstSeq, Last: part.lastSeq})
+	}
+	return wrote, nil
+}
+
+// MarkCIPurged marks as a purge every ci_purge row of the stream epoch below cutoff that is not
+// marked yet, after a purge of the stream below cutoff succeeded: that purge removed all its copies,
+// whichever run of ci-purge wrote it.
+func MarkCIPurged(ctx context.Context, pool *store.Pool, epoch int64, cutoff uint64) error {
+	_, err := pool.Exec(ctx, `update ci_event_gaps set operator_purge = true
+		where stream_epoch = $1 and reason = $2 and not operator_purge and last_seq < $3`, epoch, CIGapPurged, int64(cutoff))
+	return err
 }
 
 func countCIGaps(ctx context.Context, tx pgx.Tx, now time.Time, inserted map[int64]string, epochs []int64) ([]ciGap, error) {
