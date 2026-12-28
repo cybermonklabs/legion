@@ -8,6 +8,17 @@ import {
 } from "./envoy-config";
 import { readSecretFile, sendable } from "./secret-file";
 
+export const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
+
+export function brokerTokenNotActive(body: unknown): boolean {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    "code" in body &&
+    body.code === BROKER_TOKEN_NOT_ACTIVE
+  );
+}
+
 export interface FileBearer {
   readonly token: string;
   readonly field: string;
@@ -34,7 +45,7 @@ export interface RequestCredential {
     session?: string,
     signal?: AbortSignal
   ): Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
-  stale?(session?: string, presented?: Readonly<Record<string, string>>): void;
+  stale?(session?: string, presented?: Readonly<Record<string, string>>): boolean;
   identity?(presented: Readonly<Record<string, string>>): string | undefined;
   approveRoute?(signal?: AbortSignal): Promise<ApproveRoute | undefined>;
   secret(): string;

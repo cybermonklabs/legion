@@ -30,6 +30,7 @@ go_test(
         "client_transport_test.go",
         "google_identity_test.go",
         "identity_unchecked_test.go",
+        "stream_refused_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/envoy/envoy_test.tsv",
     data = glob(["testdata/**"]),
@@ -45,8 +46,6 @@ go_test(
     ],
 )
 
-# Real listener answers decoded by //packages/envoy/listenerwire:listenerwire_test
-# (fixtures_test.go), named in its data.
 # keep
 filegroup(
     name = "reads_listenerwire",

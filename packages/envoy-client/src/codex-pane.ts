@@ -186,6 +186,6 @@ export function bindCodexCredential(
       }
       return credential.headers(method, url, thread, signal);
     },
-    stale: (_acting, headers) => credential.stale?.(thread, headers),
+    stale: (_acting, headers) => credential.stale?.(thread, headers) ?? false,
   };
 }

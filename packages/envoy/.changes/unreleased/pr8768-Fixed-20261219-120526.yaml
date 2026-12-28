@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch's removal of a session from an issue's or a document's subscribers now reports a 409 `stream_refused` from the Envoy listener as the listener's refusal, in the listener's own words, in its 502 `ENVOY_UNSUBSCRIBE_FAILED` answer.
+  Before, that answer said the listener was unavailable, which tells the caller to ask again; the listener refuses the removal however often it is asked, until an operator changes the message bus stream.
+  Every other answer that is not 200 is still reported as the listener being unavailable.
+time: 2026-12-19T12:05:26Z
+custom:
+  Issue: pr8768

@@ -695,8 +695,11 @@ test("stale() for a presentation drops that presentation's token alone, never th
   session = "session-two";
   const two = await credential.headers("GET", url);
   expect(broker.trades).toHaveLength(2);
+  expect(credential.stale?.(undefined, { Authorization: deadOne.Authorization })).toBe(false);
+  expect((await credential.headers("GET", url)).Authorization).toBe(two.Authorization);
+  expect(broker.trades).toHaveLength(2);
 
-  credential.stale?.(undefined, deadOne);
+  expect(credential.stale?.(undefined, deadOne)).toBe(true);
   expect((await credential.headers("GET", url)).Authorization).toBe(two.Authorization);
   expect(broker.trades).toHaveLength(2);
   session = "session-one";
@@ -706,7 +709,7 @@ test("stale() for a presentation drops that presentation's token alone, never th
   expect(broker.trades).toHaveLength(3);
 
   const fresher = await credential.headers("GET", url);
-  credential.stale?.(undefined, deadOne);
+  expect(credential.stale?.(undefined, deadOne)).toBe(true);
   expect((await credential.headers("GET", url)).Authorization).toBe(fresher.Authorization);
   expect(broker.trades).toHaveLength(3);
 });

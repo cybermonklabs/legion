@@ -55,6 +55,12 @@ exports_files(
 
 # keep
 exports_files(
+    ["testdata/publish/409-stream-refused.json"],
+    visibility = ["//packages/pi-shared:__pkg__"],
+)
+
+# keep
+exports_files(
     ["notify.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )

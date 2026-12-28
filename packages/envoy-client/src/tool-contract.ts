@@ -288,6 +288,8 @@ export const envoyToolSpecs = [
       "- `kept` means Envoy stored the message for the role. The next live holder can receive it before `kept_until`, " +
       "normally one hour after storage. A named sending session can get an expiry notice. " +
       "Without a sending session, Envoy normally refuses to keep it.\n" +
+      "- If the stream refuses the message itself (it is too large, or the stream is sealed), sending it again unchanged fails again. " +
+      "If the message bus did not answer or its stream is full, send the message again once nothing was stored.\n" +
       "- If storage is uncertain, check whether the message arrived before publishing again. " +
       "If Envoy confirms nothing was stored or handed off, use another authorized route if needed. " +
       "Each new publish uses a new key. Envoy refuses topics it confirms are uncaptured.\n" +

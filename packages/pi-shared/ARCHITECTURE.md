@@ -77,6 +77,8 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   The daemon keeps the record of each step and its task and sends no task because an agent is silent.
   No task is read while a declared wait stands.
 
+- The phase reminder saves a 429's `Retry-After` floor as its report key's not-before time, and a floor too long for a number is saved as `Number.MAX_VALUE`, not `Infinity`: the record's JSON writes `Infinity` as `null`, which the restore drops, so a relaunched host would tell the architect before the wait ends.
+
 - Shared real-host test caches publish under locks bounded by the test or proof's deadline.
   Which of the two forms a plugin's tests take follows from how its targets are cut:
   pi-legion's plugin tests are one long target (`bun_test_plugin`), so its `before` hook prepares the cache, and preparation and workers use the same writable cache root inside that target's deadline; cold extraction, plugin parsing, acquisition and normal cleanup share that boundary.
