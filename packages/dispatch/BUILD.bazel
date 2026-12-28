@@ -878,6 +878,10 @@ _BROWSER_BUILT_RUNFILES = {
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
 
+_PG_TEMPLATE_RUNFILE = {
+    "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
+}
+
 [
     bun_script_test(
         name = "e2e_full_shard_%d" % group["number"],
@@ -939,6 +943,7 @@ _BROWSER_BUILT_RUNFILES = {
         tools = ["node"] + ([
             "playwright_all",
             "postgresql_server",
+            "tar",
             "weed",
             "wget",
         ] if group["mode"] == "real" else ["playwright_chromium"]),
@@ -1060,12 +1065,6 @@ _SEALED_BROWSER_ENV = [
     "LC_ALL",
 ]
 
-_PG_TEMPLATE_RUNFILE = {
-    "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
-}
-
-_SEALED_TEMPLATE_RUNFILES = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE
-
 _SEALED_BROWSER_BEFORE = "date +'startup phase %s.%N workspace copied' >&2\n" + _HOST_BROWSER_BEFORE
 
 bun_script_test(
@@ -1098,7 +1097,7 @@ bun_script_test(
 bun_script_test(
     name = "e2e_chromium_bus",
     size = "small",
-    before = _HOST_BROWSER_BEFORE,
+    before = _SEALED_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1109,9 +1108,12 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "chromium-bus",
     ],
-    data = _SEALED_BROWSER_DATA + ["e2e/answer-parties.bus.e2e.ts"],
+    data = _SEALED_BROWSER_DATA + [
+        "e2e/answer-parties.bus.e2e.ts",
+        ":layout_postgres_template",
+    ],
     directory = "packages/dispatch",
-    env = _BROWSER_BUILT_RUNFILES,
+    env = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1120,7 +1122,7 @@ bun_script_test(
         "requires-userns",
         "x86_64",
     ],
-    tools = _HOST_BROWSER_TOOLS,
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
 )
 
 bun_script_test(
@@ -1139,7 +1141,7 @@ bun_script_test(
     ],
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + [":layout_postgres_template"],
     directory = "packages/dispatch",
-    env = _SEALED_TEMPLATE_RUNFILES,
+    env = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1236,7 +1238,7 @@ bun_script_test(
         ":layout_postgres_template",
     ],
     directory = "packages/dispatch",
-    env = _SEALED_TEMPLATE_RUNFILES,
+    env = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1898,7 +1900,6 @@ e2e_import_closure(
 
 exports_files(
     [
-        "ARCHITECTURE.md",
         "e2e/package.json",
         "package.json",
     ],
