@@ -14,7 +14,7 @@ const staleTodoKeptLine = "workflow: a controller turn's todo of a closed member
 
 const consumedTodoKeptLine = "workflow: a controller turn's todo of a closed member carries no status change past its record; the record keeps its close"
 
-const unprovenTodoLine = "workflow: a controller turn's todo of a closed member proves no stale write; the mirror's todo holds its parent"
+const unprovenTodoLine = "workflow: a controller turn's todo of a closed member proves no stale write; the mirror's todo stands ahead of the record, and the member counts as open"
 
 func (e *Engine) keepStaleTodo(ctx context.Context, tx pgx.Tx, observed []intake.IssueStatus) error {
 	for _, status := range observed {

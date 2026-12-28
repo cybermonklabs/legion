@@ -372,7 +372,9 @@ In the deciding transaction, `keepStaleTodoReading` re-reads the current record 
 The consumed-source branch runs first: a decoded actual change with `0 < S <= L` is already consumed, as `record.Issue.Outdates(EventSeq, S)` and workflow's `statusMoved` define it.
 While the record remains a done/done member, the reading keeps that decision without an identity the native sweep may have retired.
 For `S > L`, the positive witness instead requires the newest change's exact WriteID, a kept identity of this same issue, `ReadSeq < S`, and `MatchedSeq == 0` or `MatchedSeq == S`, with current phase done, status done and NextChange zero.
-Anything missing, failed or inconclusive leaves the mirror row ahead and holds the parent, including a fresh person's todo and a route's unmarked todo.
+Anything missing, failed or inconclusive leaves the mirror row ahead, and the member counts as open, including on a fresh person's todo and a route's unmarked todo.
+An open member whose merge no `StartNextChange` has acted on, a bare done among them, holds the parent.
+A member whose merge `StartNextChange` acted on (`NextChanges` above zero, `record.FinishedMember`) reopens as its next change, which neither stops the parent's task nor retires its worker (R22; the owner's ruling of 2026-12-27 19:24:56Z).
 
 Only `StartNextChange` queues the marked row, atomically writing its generation, NextChange and status todo.
 Its marked event never moves the record: `ownNextChangeWrite` consumes it before re-entry.
@@ -398,13 +400,13 @@ A later person's same-status todo supplies no changed-status event.
 The actual controller channel drives HTTP listing and source recovery; `parentKeeps` then drives admission passes with no reading and compares phase, entry, slot, admission time, confirmed delivery and task, plus durable parent effects.
 The native marked envelope then applies, and the same assertions run again.
 The native status repair retires the finished identity, a real non-status comment advances V, and a new real reading must preserve the consumed S and the same parent work through another no-read pass.
-Finally a person moves away and back to todo in retained history: that fresh source must hold before native application even though the endpoint equals DispatchStatus, and its native events keep the parent held.
+Finally a person moves away and back to todo in retained history: that fresh source opens the child before native application even though the endpoint equals DispatchStatus, and since `StartNextChange` acted on the child's merge it is the child's next change, so `parentKeeps` keeps the same parent work before native application and again once the native events start that next change (R22).
 
 `unmarked-mirror-todo` takes a real checks close, reads a fresh person's unmarked todo through the actual controller source, and requires a hold before native delivery and afterward.
 `rerun-before-apply` takes the real change/end/close setup and applies the real close echo without a tick sweeping the earlier unmatched identity.
 The architect's actual rerun_child PATCH then records a new unmarked todo, and the board holds its HTTP reply before the route can apply it.
-A real controller read must hold the parent while the child still records done.
-Releasing the reply applies the native route fact and the parent stays held.
+A real controller read must leave the child recording done while the parent keeps its work: the child's merge was acted on by `StartNextChange`, so the reopening is its next change (R22).
+Releasing the reply applies the native route fact, which starts that next change, and the parent keeps the same work.
 
 Four additional negative controls run on separate fresh brokers, with no test changes:
 

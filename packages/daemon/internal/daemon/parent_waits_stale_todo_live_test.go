@@ -56,10 +56,11 @@ func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testi
 	r.board.retainStatusChange(r.child, comment.seq+2, "todo", r.key, false)
 	back := r.retainedStatus("todo", false)
 	r.readControllerTurn()
-	r.assertTodoHolds("the person's newer same-endpoint todo did not hold its parent before native apply", comment.seq, back.seq)
+	r.assertDeliveredTodoKeeps("the person's newer same-endpoint todo of the delivered child interrupted its parent's work before native apply",
+		before, mark, comment.seq, back.seq)
 	r.publishRetained(away)
 	r.publishRetained(back)
-	r.assertAppliedTodoHolds(back.seq)
+	r.assertAppliedChangeKeeps("the next change the person's todo started interrupted its parent's work", before, mark, back.seq)
 }
 
 //nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
@@ -84,7 +85,7 @@ func TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive(t *testing.T)
 
 //nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive(t *testing.T) {
-	r, _, _, marked := closedAfterRealNextChange(t)
+	r, before, mark, marked := closedAfterRealNextChange(t)
 	r.releaseClose()
 	r.holdChangeWrites.Store(false)
 	r.holdDone.Store(false)
@@ -120,13 +121,14 @@ func TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive(t *testin
 	}
 	r.note("rerun_child's actual unmarked todo landed at %d after marked source %d; the HTTP answer, route apply and native event are withheld", rerun.seq, marked.seq)
 	r.readControllerTurn()
-	r.assertTodoHolds("the real rerun_child todo did not hold its parent before route apply", done.seq, rerun.seq)
+	r.assertDeliveredTodoKeeps("the real rerun_child todo of the delivered child interrupted its parent's work before route apply",
+		before, mark, done.seq, rerun.seq)
 	release()
 	answer := testwait.Receive(t, "rerun_child's response after its own status fact applies", answered)
 	if answer.status != http.StatusOK {
 		t.Fatalf("rerun_child = %d %s, want 200", answer.status, answer.body)
 	}
-	r.assertAppliedTodoHolds(rerun.seq)
+	r.assertAppliedChangeKeeps("the next change rerun_child's todo started interrupted its parent's work", before, mark, rerun.seq)
 }
 
 const staleMarkedTodoLine = "workflow: a controller turn's todo of a closed member is its own next change's stale todo write; the record keeps its close"
@@ -301,4 +303,30 @@ func (r *parentWaitsCloseLive) assertAppliedTodoHolds(seq int64) {
 		r.tick()
 		r.heldOn(r.child, "the applied todo still holds its parent")
 	}
+}
+
+// assertDeliveredTodoKeeps reads a newer todo of the child whose merge StartNextChange acted on, before
+// the record applies it. That reopening is the child's next change, which neither stops the parent's
+// task nor retires its worker (R22; the owner's ruling of 2026-12-27 19:24:56Z), while the record
+// keeps its close.
+func (r *parentWaitsCloseLive) assertDeliveredTodoKeeps(what string, before parentWaitsWork, mark, recorded, observed int64) {
+	r.t.Helper()
+	child, mirror := r.childAndMirror(r.child)
+	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.LastDispatchSeq != recorded ||
+		child.NextChanges == 0 || mirror.Status != "todo" || mirror.Seq != observed {
+		r.t.Fatalf("%s: the record of the delivered child moved, or its delivery is unproven: child %+v, mirror %+v", what, child, mirror)
+	}
+	r.parentKeeps(before, mark, what)
+}
+
+// assertAppliedChangeKeeps waits for the record to apply the todo as the child's next change, which
+// neither stops the parent's task nor retires its worker (R22; the owner's ruling of 2026-12-27
+// 19:24:56Z).
+func (r *parentWaitsCloseLive) assertAppliedChangeKeeps(what string, before parentWaitsWork, mark, seq int64) {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the native todo to start the child's next change", func() bool {
+		child, _ := r.childAndMirror(r.child)
+		return child != nil && child.LastDispatchSeq >= seq && child.Phase != phase.Done && record.InWorkflow(*child) && record.OnNextChange(*child)
+	})
+	r.parentKeeps(before, mark, what)
 }

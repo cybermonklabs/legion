@@ -231,3 +231,48 @@ func TestOnlyAFinishedMembersLaterCopyRowIsANextChange(t *testing.T) {
 		})
 	}
 }
+
+func TestAMemberWhoseMergeANextChangeActedOnReopensAsANextChange(t *testing.T) {
+	t.Parallel()
+	const parent, child = "LEGION-780", "LEGION-781"
+	delivered := func(dispatched string) *Issue {
+		return &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Done, Status: DoneStatus, DispatchStatus: dispatched,
+			Generation: 2, NextChanges: 1, LastDispatchSeq: 40}
+	}
+	for _, tc := range []struct {
+		name     string
+		recorded *Issue
+		status   string
+		next     bool
+	}{
+		{name: "its next change ended and closed, the close echoed, with a later todo", recorded: delivered(DoneStatus), status: "todo", next: true},
+		{name: "its next change ended and closed, the close not echoed yet, with a later todo", recorded: delivered("testing"), status: "todo", next: true},
+		{name: "its next change ended and closed, the close echoed, with a later in_progress", recorded: delivered(DoneStatus), status: "in_progress", next: true},
+		{name: "control: a bare done member with a later todo", status: "todo",
+			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Done, Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 40}},
+		{name: "control: a re-entered member closed again, whose fresh record counts no next change", status: "todo",
+			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Done, Status: DoneStatus, DispatchStatus: DoneStatus,
+				Generation: 2, LastDispatchSeq: 40}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			working := Issue{Key: parent, Tree: parent, Phase: phase.Implementing, Status: "in_progress"}
+			row := DispatchIssueRow{Key: child, Parent: parent, Status: tc.status, Seq: 42}
+			waits := childWaits(&passChain{issues: []Issue{working}}, map[string][]DispatchIssueRow{parent: {row}}, map[string]Issue{child: *tc.recorded})
+			open := waits[parent].Open
+			if len(open) != 1 || open[0].Key != child || open[0].NextChange != tc.next {
+				t.Fatalf("the open children of %s = %+v, want %s open with NextChange %t: a member whose merge StartNextChange acted on "+
+					"(NextChanges %d) reopens as its next change, which retires no parent worker (R22; the owner's ruling of 2026-12-27 "+
+					"19:24:56Z), while a bare done stays a plain open child (the owner's ruling of 2026-12-27 19:58:01Z)",
+					parent, open, child, tc.next, tc.recorded.NextChanges)
+			}
+			daemon := len(HoldingChildren(working, "a", open)) > 0
+			state := coreflow.State{OpenChildren: []coreflow.OpenChild{{Key: open[0].Key, Status: open[0].Status, NextChange: open[0].NextChange}}}
+			pure := len(coreflow.HoldingChildren(state, coreflow.Task{ID: "a"})) > 0
+			if daemon == tc.next || pure == tc.next {
+				t.Errorf("%s holds the working parent's task in the daemon %t and in the core %t, want %t in both: a delivered member's next "+
+					"change interrupts no current task (R22), and a bare done child holds as it always did", child, daemon, pure, !tc.next)
+			}
+		})
+	}
+}

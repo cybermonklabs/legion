@@ -145,14 +145,16 @@ func ClosedMemberTodo(recorded Issue, status string, seq int64) bool {
 		!claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Behind(seq)
 }
 
-// FinishedMember says whether recorded is a member whose delivery is proven: it runs a next change that
-// StartNextChange opened on its merged work (OnNextChange). A bare done proves nothing, nor do passing
-// attestations. Never a tree root nor a handed-over member.
+// FinishedMember says whether recorded is a member whose delivery is proven: StartNextChange acted on
+// its merge, so it runs the next change that StartNextChange opened (OnNextChange) or has run one
+// (NextChanges, the count StartNextChange alone raises, which ReenterChild's fresh record starts at
+// zero). A bare done proves nothing, nor do passing attestations. Never a tree root nor a handed-over
+// member.
 func FinishedMember(recorded Issue) bool {
 	if recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
 		return false
 	}
-	return OnNextChange(recorded)
+	return OnNextChange(recorded) || recorded.NextChanges > 0
 }
 
 func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue) map[string]ChildWait {
