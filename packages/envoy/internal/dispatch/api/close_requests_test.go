@@ -171,6 +171,52 @@ func TestARereadOfACloseComparesNoCommitsTheRequestCompared(t *testing.T) {
 	}
 }
 
+// A read a close request takes again asks GitHub for the pull requests of no commit the request
+// already asked about, even where storing that answer failed.
+func TestARereadOfACloseAsksForNoCommitsPullRequestsTheRequestAsked(t *testing.T) {
+	t.Parallel()
+	const oldPass = "4f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+	for _, path := range closeRequestPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, served, fake := readThroughGitHub(t, closeCheckRepo)
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "An answer the close cannot store").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+			other := createOutcomeIssue(t, handler, "CLOSE", "Another issue the answer credits")
+			merged := closeCheckStoredMerge(t, database, issue)
+			closeCheckResult(t, handler, issue, "k1", "pass", merged)
+			writeHead(t, database, closeCheckRepo, 91, headCommit, "open", issue)
+			seedExec(t, database, "allow the fetched pull request answer to overlay the stored head", `
+				update pull_request_heads set event_at = null where repo = $1 and number = 91
+			`, closeCheckRepo)
+			closeCheckResult(t, handler, issue, "k1", "fail", headCommit)
+			closeCheckResult(t, handler, issue, "k1", "pass", oldPass)
+			fake.answers(func(repo, sha string) string {
+				if sha != oldPass {
+					return "[]"
+				}
+				return openPullAt(91, other)(repo, headCommit)
+			})
+			forgetCommitPullReads(t, served)
+			refuseHeadWrites(t, database, 91)
+			if stands := checkOf(t, readResults(t, handler, issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
+				t.Fatalf("before the close k1 stands %+v, want yes", stands)
+			}
+			forgetCommitPullReads(t, served)
+			before := fake.asks(closeCheckRepo)
+			reads := closeRequestLiveReads(served)
+
+			answer := closeRequestClose(t, handler, issue, path.statusChange)
+			if got := reads.Load(); got < 2 {
+				t.Fatalf("the close read %d times (answer %d %s), want a read again after a stale confirmation", got, answer.Code, answer.Body.String())
+			}
+			if got := fake.asks(closeCheckRepo) - before; got != 1 {
+				t.Errorf("the close asked GitHub for the pull requests of %s's commits %d times in one request, want once", closeCheckRepo, got)
+			}
+		})
+	}
+}
+
 // A read a close request takes again refreshes from GitHub no merged pull request the request
 // already refreshed: it reads the pull request from storage as it stands.
 func TestARereadOfACloseRefreshesNoMergedPullRequestTheRequestRefreshed(t *testing.T) {
