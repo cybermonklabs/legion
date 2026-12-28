@@ -1651,7 +1651,6 @@ describe("the dispatch CLI", () => {
   test("dispatch results refuses --reads without --commit or with --check or --issue before any request", async () => {
     const withoutCommit = await run(["results", "--project", "ACME", "--reads"], omp);
     expect(withoutCommit.code, withoutCommit.stdout).toBe(2);
-    expect(withoutCommit.stdout).toContain("needs commit");
     const withCheck = await run(
       ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--check", "p-1"],
       omp

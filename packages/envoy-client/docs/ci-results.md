@@ -126,8 +126,9 @@ print by the rule in JSON's escapes (`printableJson`).
 
 ## Recorded check runs
 
-Dispatch verifies the job's check-run name and commit against its CI record.
-If that record has yet to arrive, the result write returns `503 CHECK_RUN_UNREADABLE` and the job can retry.
+Dispatch verifies the job's check-run name and commit against its CI record in either CI serving mode.
+For new check runs, enable `ENVOY_GITHUB_CI_COPIES=on` on the listener replicas that receive webhooks and run Dispatch's CI intake so it can store those deliveries.
+The result write returns `503 CHECK_RUN_UNREADABLE` until Dispatch holds that check run.
 Dispatch reads the spec files at the tested commit and the workflow file at the commit named by the token.
 
 ## The Go producer and the broker's grant

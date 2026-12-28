@@ -2,7 +2,9 @@ kind: Changed
 body: |-
   Dispatch stops fetching the runs and artifacts of the retired CI-results workflows.
   Historical results and read receipts remain available.
-  Spec-file result writes use Dispatch's recorded check run and return a retryable 503 while it is unavailable.
+  Spec-file result writes use Dispatch's recorded check run. Enable ENVOY_GITHUB_CI_COPIES=on on
+  the webhook listeners and run the CI intake before using this route for new check runs.
+  Writes return 503 CHECK_RUN_UNREADABLE until Dispatch holds the named check run.
   CI repair still recovers check-run records from missed webhook deliveries.
   The listener applies its usual pull-request workflow filter to the retired workflows. Subscribers
   can use pull-request check events or the raw CI event stream for those runs.

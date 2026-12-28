@@ -481,7 +481,7 @@ func TestOnlyTheNamedJobOrLegWritesASpecCheck(t *testing.T) {
 	}{
 		{label: "sibling job", runName: "envoy-go", workflow: specResultsWorkflowPath, check: probeCheck, id: 101},
 		{label: "leg of a job that does not run the check", runName: "m (b)", workflow: specResultsWorkflowPath, check: probeCheck, id: 102},
-		{label: "run of another workflow", runName: "m (a)", workflow: otherWorkflow, check: matrixCheck, id: 103},
+		{label: "run of a workflow without the named matrix job", runName: "m (a)", workflow: otherWorkflow, check: matrixCheck, id: 103},
 		{label: "named job", runName: "go-checks", workflow: specResultsWorkflowPath, check: probeCheck, id: 104, wantJob: "go-checks"},
 		{label: "leg of the named matrix job", runName: "m (a)", workflow: specResultsWorkflowPath, check: matrixCheck, id: 105, wantJob: "m", wantLeg: "a"},
 	} {

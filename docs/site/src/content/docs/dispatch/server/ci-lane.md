@@ -24,12 +24,15 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 - The CI record: the tables in Dispatch's database (`DATABASE_URL`) that hold each head's CI.
   A head is a commit a pull request points to; it reads whole when the record can show all of its CI.
 
-- Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs for the results routes.
+- Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs when it reads results for an issue.
   It keeps both legacy polling loops where NATS and a GitHub App key are configured.
   This remains the default until `ci-lane serve`.
 
 - A control: an activation or a suspension.
   The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it parks the message).
+
+Spec-file result writes use Dispatch's recorded check runs in both serving modes.
+To record new check runs, enable copies on every listener that receives the webhooks and run Dispatch's CI intake.
 
 ## Activations and suspensions
 
@@ -165,8 +168,9 @@ Record the activation only where every replica of every path publishes the copie
 
 Before anything turns the copies off, such as a listener rollback or a roll back of `ENVOY_GITHUB_CI_COPIES`:
 
-1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers and the CI reconcile and verify loops.
-   This changes serving only; copies still arrive and the intake still stores them.
+1. Run `envoy-dispatch ci-lane legacy` to restore the issue results and merge readers and the CI reconcile and verify loops.
+   This changes serving only, so copies still arrive and the intake still stores them.
+   Where copies are off, spec-file result writes return `503 CHECK_RUN_UNREADABLE` until the intake stores the named check run.
 
 2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 
