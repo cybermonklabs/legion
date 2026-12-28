@@ -2440,7 +2440,10 @@ could not be read or used, each exiting 2. `DISPATCH_HOST` unset with
 `CLAUDE_CODE_CHILD_SESSION=1` is host `claude`. stdout carries what
 the model reads: the result, one `- picture: <path>` line per image (written under the session
 directory; with no host, the line above in their place), the follow notice the first time a call
-follows an ask, and every refusal. It exits 0
+follows an ask, and every refusal but one kind: a refusal for a host, session, session state or
+Dispatch configuration that is missing or cannot be used goes to stderr alone and leaves stdout
+empty, so a script that reads stdout does not take the refusal for the answer. So does the refusal
+of a CI job's `dispatch result --project` with no Dispatch set (below). It exits 0
 on success. It exits 1 when Dispatch refused the call, Dispatch failed, the command could
 not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer
 for a call that writes nothing. It exits 2 on a usage error or on a session or configuration it
@@ -2532,11 +2535,11 @@ At a cut the first line of the output is always `Left out at <cut>: …`, except
 where the line goes to stderr and stdout is the JSON alone (`withLeftOut`). It names each part
 that the command did not read, and each field that an answer named in `Dispatch-As-Of-Absent`, in
 words (`absentFieldWords`), or it says `nothing`. `ABSENT_FIELD_WORDS` holds words for each
-member that `asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a
-test of `dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words
-for no member.
+member that a Dispatch route's declaration names in its `AbsentFields`, and a test of
+`dispatch-as-of.test.ts` reads those lists in `packages/envoy/internal/dispatch/asof/testdata/absent-fields.json`
+and fails on a member with no words and on words for no member.
 It also holds words for members that a later server leaves out, so that the readers already deployed can read that server's answers.
-The test's reader-first list names those keys, and the test fails once `AbsentFields` names one of them, until that key leaves the list.
+The test's reader-first list names those keys, and the test fails once a declaration names one of them, until that key leaves the list.
 The matcher also supports a pointer that names an array element by its index, such as
 `/open_asks/0/options/1/id`.
 It treats that index as `*` (`options/*/id`) and selects the longest matching suffix.
