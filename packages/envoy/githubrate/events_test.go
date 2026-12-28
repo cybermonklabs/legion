@@ -250,7 +250,7 @@ func TestTheCountersHoldTakesTheRulesReading(t *testing.T) {
 			none, none, []string{"kind=unauthorized"}, false},
 		{"a permission 403 whose errors name a limit, with Retry-After 120", http.StatusForbidden, http.Header{"Retry-After": {"120"}},
 			`{"message":"Resource not accessible by integration","errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7."}]}`,
-			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), nil, true},
+			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), []string{"kind=permission"}, false},
 		{"a headerless 422 of a validation failure", http.StatusUnprocessableEntity, http.Header{}, validation, none, none, nil, false},
 		{"a 422 with Retry-After 120", http.StatusUnprocessableEntity, http.Header{"Retry-After": {"120"}}, validation,
 			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), []string{"class=secondary"}, false},
