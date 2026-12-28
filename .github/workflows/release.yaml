@@ -594,10 +594,7 @@ jobs:
         run: .github/scripts/release-dispatch-host-manifest.sh
 
       - name: Build dist
-        run: |
-          bun build src/dispatch-server.ts --outfile dist/dispatch-server.js --target bun --format esm
-          bun build src/dispatch-hook.ts --outfile dist/dispatch-hook.js --target bun --format esm
-          "$GITHUB_WORKSPACE/packages/envoy-client/scripts/build-dispatch-cli.sh" dist
+        run: bun run build
         working-directory: plugins/codex-dispatch
 
       - name: Pack plugin
