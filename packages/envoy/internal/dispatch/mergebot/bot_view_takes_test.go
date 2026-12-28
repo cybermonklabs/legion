@@ -591,3 +591,44 @@ func TestWouldTakeCountsOwnCIForRunningHoldersAfterCutover(t *testing.T) {
 		})
 	}
 }
+
+func TestWouldTakeRefusesStandingGateFailureInBothCIModes(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []struct {
+		name  string
+		event bool
+	}{{"listener", false}, {"event", true}} {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			for _, row := range []struct {
+				name   string
+				failed bool
+			}{{"unfinished", false}, {"failure beside unfinished", true}} {
+				t.Run(row.name, func(t *testing.T) {
+					t.Parallel()
+					const check = "go-checks"
+					pr := readyPull(1, 1)
+					pr.ReviewDecision = mergewindow.ReviewDecisionApproved
+					if row.failed {
+						pr.FailedChecks = []string{check}
+					}
+					s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch,
+						RequiredChecks: []string{mergebot.CIOKCheck}, EventCIEvidence: mode.event}
+					bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint},
+						Results: func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+							result := mergebot.IssueResults{Read: true, Failing: []string{"c1"}}
+							if !slices.Contains(mergebot.WindowCheckFailuresAt(ctx, repo, head), check) {
+								result.NotCompleted = []string{"c1"}
+							}
+							return result, nil
+						},
+					}
+					take := (mergebot.View{Bot: bot}).WouldTake(t.Context(), s, pr)
+					if take.Take || take.Running != !row.failed || take.Unread != "" {
+						t.Fatalf("WouldTake = %+v, want only Running=%t", take, !row.failed)
+					}
+				})
+			}
+		})
+	}
+}

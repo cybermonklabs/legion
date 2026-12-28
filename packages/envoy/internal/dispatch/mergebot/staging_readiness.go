@@ -172,7 +172,7 @@ func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr 
 		return IssueResults{}, errors.New("the bot has no issue results reader")
 	}
 	ctx = withWindowCIServing(githubrate.WithCaller(ctx, GitHubCaller), event)
-	if event && pr.ChecksHead == head && len(pr.FailedChecks) > 0 {
+	if pr.ChecksHead == head && len(pr.FailedChecks) > 0 {
 		ctx = WithWindowCheckFailures(ctx, repo, head, pr.FailedChecks)
 	}
 	results, err := b.Results(ctx, pr.Rank.IssueKey, head, repo, base, pr.Number)
