@@ -28,7 +28,7 @@ func seedTaskPRs(t *testing.T, pool *pgxpool.Pool, key string, tasks ...string) 
 	})
 	for i, task := range tasks {
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 44 + i,
-			Branch: branches[i], HeadSHA: "head-" + task, Failing: []string{}})
+			Branch: branches[i], Base: "main", HeadSHA: "head-" + task, Failing: []string{}})
 	}
 }
 
