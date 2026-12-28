@@ -11,6 +11,7 @@ import {
 import { stripComments } from "../__tests__/strip-comments";
 import { SHELL_CLASS_FUNCTION_BRANCHES } from "./class-strings";
 import * as classes from "./classes";
+import * as palette from "./palette";
 import * as shellClasses from "./shell-classes";
 
 const THEME_DIR = import.meta.dir;
@@ -1201,6 +1202,11 @@ describe("the colour tokens of the web app's classes", () => {
     }
     for (const [token, , dark] of [...TINT_TOKENS, ...PROSE_TOKENS, ...RULE_TOKENS]) {
       expected.set(`--color-${token}`, { block: "@theme", dark: dark !== undefined });
+    }
+    for (const swatch of Object.values(palette)) {
+      if (swatch.oklch === null) {
+        expected.set(`--color-${swatch.name}`, { block: "@theme", dark: false });
+      }
     }
     const problems: string[] = [];
     const seen = new Map<string, number>();

@@ -5,12 +5,14 @@ import { kbdHint, railHoverBg, railHoverText, railSecondaryText } from "../../th
 export function RailButton({
   ariaKeyshortcuts,
   className,
+  icon,
   label,
   onOpen,
   shortcut,
 }: {
   ariaKeyshortcuts: string;
   className: string;
+  icon?: ReactNode;
   label: string;
   onOpen: () => void;
   shortcut: string;
@@ -22,7 +24,10 @@ export function RailButton({
       onClick={onOpen}
       type="button"
     >
-      <span>{label}</span>
+      <span className="inline-flex items-center gap-2">
+        {icon}
+        {label}
+      </span>
       <kbd className={`rounded px-1.5 py-0.5 text-xs font-medium ${kbdHint}`}>{shortcut}</kbd>
     </button>
   );

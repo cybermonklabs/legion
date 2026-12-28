@@ -294,7 +294,8 @@
 }
 
 :root {
-  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-family: "Dispatch Inter", "Inter fallback", ui-sans-serif, system-ui, sans-serif;
+  font-optical-sizing: auto;
   color: var(--color-root-ink);
   background: var(--color-root-canvas);
   color-scheme: light dark;
@@ -310,6 +311,266 @@ a {
     color 150ms ease,
     background-color 150ms ease,
     border-color 150ms ease;
+}
+
+@theme {
+  --color-slate-50: #f5f6fa;
+  --color-slate-100: #edf2f8;
+  --color-slate-200: #d5dfeb;
+  --color-slate-300: #c1cfdf;
+  --color-slate-400: #a6b6cd;
+  --color-slate-500: #53647b;
+  --color-slate-600: #435670;
+  --color-slate-700: #33425c;
+  --color-slate-800: #212e46;
+  --color-slate-900: #17243b;
+  --color-slate-950: #101829;
+  --color-sky-50: #edfbfa;
+  --color-sky-100: #dff4f2;
+  --color-sky-200: #adf0e9;
+  --color-sky-300: #75e3e6;
+  --color-sky-400: #51ccd0;
+  --color-sky-500: #22a9b1;
+  --color-sky-600: #087c86;
+  --color-sky-700: #056674;
+  --color-sky-800: #16555e;
+  --color-sky-900: #103f50;
+  --color-sky-950: #102f3b;
+}
+
+.navigation-brand {
+  min-height: 4.5rem;
+  flex: none;
+  padding-inline: 0.75rem;
+  border-radius: 0.5rem;
+  background:
+    linear-gradient(
+      94deg,
+      var(--color-rail),
+      color-mix(in srgb, var(--color-rail) 72%, transparent) 43%,
+      transparent
+    ),
+    url("./soundings/chart.svg") left -66px top -263px / 500px 560px,
+    var(--color-rail);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-rail-accent) 15%, transparent);
+}
+
+.navigation-brand > a {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  font-size: 1.25rem;
+  letter-spacing: -0.035em;
+}
+
+.navigation-brand > a::before {
+  content: "";
+  width: 2rem;
+  height: 2rem;
+  background: url("./soundings/rose.svg") center / contain no-repeat;
+}
+
+.navigation-brand > button,
+aside[aria-label="Navigation"] button[aria-label="Hide sidebar"] {
+  background-color: color-mix(in srgb, var(--color-rail) 80%, transparent);
+}
+
+aside[aria-label="Navigation"] nav {
+  margin-top: 1.25rem;
+}
+
+aside[aria-label="Navigation"] nav h2 {
+  font-size: 0.6875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+}
+
+aside[aria-label="Navigation"] nav a {
+  border-radius: 0.375rem;
+}
+
+aside[aria-label="Navigation"] nav [aria-current="page"] {
+  background-color: color-mix(in srgb, var(--color-rail-accent) 12%, var(--color-rail));
+  box-shadow: inset 3px 0 var(--color-rail-accent);
+  color: var(--color-rail-ink);
+}
+
+aside[aria-label="Navigation"] button[aria-keyshortcuts] {
+  border-radius: 0.4375rem;
+  border: 1px solid color-mix(in srgb, var(--color-rail-ink-muted) 24%, transparent);
+}
+
+aside[aria-label="Navigation"] kbd {
+  background: var(--color-rail-raised);
+  color: var(--color-rail-ink-secondary);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 16%, transparent);
+}
+
+@media (pointer: fine) and (min-width: 80rem) {
+  aside[aria-label="Navigation"] button[aria-keyshortcuts] {
+    min-height: 2.25rem;
+  }
+  [data-table-frame] [data-issue-row] > td {
+    padding-block: 0.5rem;
+  }
+  [data-table-frame] th {
+    padding-block: 0.375rem;
+  }
+}
+
+aside[aria-label="Navigation"] button[aria-keyshortcuts="C"]:not(:hover) {
+  background-color: color-mix(in srgb, var(--color-rail-accent) 10%, var(--color-rail-raised));
+}
+
+main#main-content {
+  --wash: color-mix(in srgb, var(--color-canvas) 78%, transparent);
+  --mesh: color-mix(in srgb, var(--color-ink-muted) 10%, transparent);
+  background-image:
+    linear-gradient(transparent, var(--color-canvas) 11rem),
+    linear-gradient(100deg, var(--color-canvas) 10%, var(--wash) 74%, var(--color-canvas)),
+    url("./soundings/isolines.svg"), radial-gradient(var(--mesh) 0.8px, transparent 1px);
+  background-size:
+    100% 11rem,
+    100% 11rem,
+    100% 28rem,
+    9px 9px;
+  background-position:
+    top,
+    top,
+    center -17rem,
+    0 0;
+  background-repeat: no-repeat, no-repeat, no-repeat, repeat;
+  accent-color: var(--color-link);
+}
+
+main h1:not(.truncate) {
+  letter-spacing: -0.032em;
+  text-wrap: balance;
+}
+
+[data-issue-header] h1 {
+  font-weight: 650;
+  line-height: 1.22;
+}
+
+:where(main) :where(.dispatch-markdown, .dispatch-doc) :where(p, li) {
+  text-wrap: pretty;
+  line-height: 1.6;
+}
+
+main :is([role="tab"], button.border, select.border, input.border) {
+  letter-spacing: -0.01em;
+}
+
+main :is(button.border, select.border, input.border):not(:focus-visible, .rounded-full) {
+  border-radius: 0.4375rem;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-ink-primary) 6%, transparent);
+}
+
+main button.border:active:enabled:not(:focus-visible) {
+  box-shadow: inset 0 1px 3px color-mix(in srgb, var(--color-ink-primary) 15%, transparent);
+}
+
+main [role="tab"][aria-selected="true"]:not(:disabled) {
+  color: var(--color-link);
+  border-bottom-color: currentColor;
+}
+
+@media (max-width: 30rem) {
+  .issue-totals {
+    font-size: 0.75rem;
+  }
+  .issue-totals > span:not(:last-child) {
+    margin-inline-end: 0.5rem;
+  }
+  .issue-totals b {
+    font-size: 0.875rem;
+  }
+}
+
+@media (min-width: 48rem) {
+  .issue-totals {
+    display: flex;
+  }
+
+  .issue-totals > span {
+    flex: 1 0 auto;
+  }
+
+  .issue-totals > span + span {
+    padding-inline-start: 1.5rem;
+    border-inline-start: 1px solid var(--color-line);
+  }
+}
+
+[data-table-frame] table {
+  background-color: var(--color-surface);
+}
+
+[data-table-frame] fieldset[aria-label="Issues by status"] button:only-child {
+  background-color: var(--color-surface-muted);
+  color: var(--color-link);
+  box-shadow: inset 3px 0 currentColor;
+  border-radius: 0.5rem;
+  font-weight: 600;
+}
+
+[data-table-frame] th {
+  font-weight: 600;
+  font-size: 0.8125rem;
+  letter-spacing: 0.01em;
+}
+
+[data-issue-row] [data-issue-link] {
+  font-size: 0.9375rem;
+  letter-spacing: -0.012em;
+  text-underline-offset: 3px;
+}
+
+[data-issue-row]:is(:hover, :focus-within) > td:not(:first-child) {
+  background-image: linear-gradient(color-mix(in srgb, var(--color-link) 7%, transparent) 0 0);
+}
+
+[data-inbox-row] time,
+[data-issue-header] time {
+  font-variant-numeric: tabular-nums;
+}
+
+[data-inbox-row][data-inbox-selected="true"] {
+  box-shadow: inset 3px 0 var(--color-link);
+}
+
+#issue-conversation-panel li[data-turn] {
+  margin-block: 0;
+  padding-block: 0.25rem;
+}
+
+#issue-conversation-panel [data-turn] + [data-turn] {
+  border-top: 1px solid var(--color-line);
+}
+
+#issue-conversation-panel
+  [data-turn]
+  > article[data-margin-item]:not([aria-current="true"], [data-hovered]) {
+  border-color: transparent;
+  border-radius: 0.375rem;
+  box-shadow: none;
+}
+
+:where(#issue-conversation-panel [data-turn]) .dispatch-markdown {
+  font-size: 1rem;
+}
+
+#issue-conversation-panel [data-ask-card] {
+  border-radius: 0.625rem;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--color-ink-primary) 9%, transparent);
+}
+
+@media (forced-colors: active), (prefers-contrast: more) {
+  main#main-content,
+  .navigation-brand {
+    background-image: none;
+  }
 }
 
 .component-map:has(.component-connections) {
