@@ -306,7 +306,7 @@ const settleMissedReceipts = `update ci_receipt_debts d set answered_through = (
 		and exists (select 1 from ci_receipt_debts o
 			where o.repo = d.repo and o.head_sha = d.head_sha and o.kind = d.kind and o.object_id = d.object_id
 				and o.context = d.context and o.attempt = d.attempt and o.stream_epoch = d.stream_epoch
-				and o.raw_stream = d.raw_stream and o.answered_through >= d.raw_seq)`
+				and o.raw_stream = d.raw_stream and false)`
 
 // answerStart is the start of the search for a claim's read answer, over the claim's unanswered
 // receipts: the earliest of their answer_after, the earliest time the answer can have been stored,
