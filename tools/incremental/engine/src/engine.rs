@@ -718,39 +718,78 @@ impl<'a> Engine<'a> {
         of_asker.iter().try_for_each(|(asker, questions)| self.find(*asker, questions))
     }
 
-    /// Finds all that has to be known to decide about these units, and looks at each list of notes once.
+    /// Finds all that has to be known to decide about these units, and looks at each list of notes once. What only the plug-in
+    /// answers is asked first, for all lists at once, so this asks it no more often. A record holds up to its first note that
+    /// does not, and nothing after that note decides: so the engine looks at what it answers itself only up to the first
+    /// answer of the plug-in that is another one, and at a record's later lists only while the lists before them hold.
     fn look(&mut self, candidates: &[Candidate]) -> Result<Map<*const NoteNo, Look>> {
         let records = candidates.iter().flat_map(|candidate| &candidate.records);
-        let lists = records
-            .filter(|(_, excluded)| excluded.is_none())
-            .map(|(record, _)| record)
-            .flat_map(|record| &record.notes)
-            .map(|list| (list.as_ptr(), list));
-        let lists: Map<*const NoteNo, &Notes> = lists.collect();
+        let records = records.filter(|(record, excluded)| excluded.is_none() && !record.notes.is_empty());
+        let records: Vec<&Record> = records.map(|(record, _)| &**record).collect();
         let mut states = std::mem::take(&mut self.states);
         states.resize(self.store.facts.notes.len(), State::NotAsked);
-        let mut notes = Vec::new();
-        for note in lists.values().flat_map(|list| list.iter()) {
-            if std::mem::replace(&mut states[*note as usize], State::Fails) == State::NotAsked {
-                notes.push(*note);
+        let mut asked = Vec::new();
+        let all = records.iter().flat_map(|record| record.notes.iter()).flat_map(|list| list.iter());
+        let of_plugin: Vec<NoteNo> = all.copied().filter(|note| !self.engine_answers(*note)).collect();
+        self.find_notes(&mut states, &mut asked, of_plugin)?;
+        let mut looks: Map<*const NoteNo, Look> = Map::default();
+        let mut open: Vec<(&Record, usize)> = records.iter().map(|record| (*record, 0)).collect();
+        while !open.is_empty() {
+            let lists = open.iter().map(|(record, place)| &record.notes[*place]);
+            let lists: Map<*const NoteNo, &Notes> =
+                lists.filter(|list| !looks.contains_key(&list.as_ptr())).map(|list| (list.as_ptr(), list)).collect();
+            let mut notes = Vec::new();
+            for list in lists.values() {
+                // All of the plug-in's answers are known now, so a failed one is a real failure, not one still asked.
+                let fails = |note: &NoteNo| states[*note as usize] == State::Fails && !self.engine_answers(*note);
+                notes.extend(list.iter().take(list.iter().position(fails).unwrap_or(list.len())));
             }
+            self.find_notes(&mut states, &mut asked, notes)?;
+            looks.extend(lists.iter().map(|(place, list)| (*place, Look::at(list, &states))));
+            open.retain_mut(|(record, place)| {
+                let holds = looks[&record.notes[*place].as_ptr()].fails.is_none();
+                *place += 1;
+                holds && *place < record.notes.len()
+            });
         }
-        let questions = notes.iter().map(|note| self.store.facts.notes.get(*note).question);
-        let mut questions: Vec<QuestionNo> = questions.collect();
-        questions.sort_unstable();
-        questions.dedup();
-        self.find(None, &questions)?;
-        for note in &notes {
-            states[*note as usize] = self.state(self.store.facts.notes.get(*note));
-        }
-        let looks: Map<*const NoteNo, Look> =
-            lists.iter().map(|(place, list)| (*place, Look::at(list, &states))).collect();
-        for note in notes {
+        for note in asked {
             states[note as usize] = State::NotAsked;
         }
         self.states = states;
         self.ask_askers(candidates, &looks)?;
         Ok(looks)
+    }
+
+    /// Whether the engine answers the question of this note itself.
+    fn engine_answers(&self, note: NoteNo) -> bool {
+        World::answers(self.store.facts.questions.get(self.store.facts.notes.get(note).question))
+    }
+
+    /// Finds the answers to the questions of those of these notes that nobody asked yet in this look, and what each comes to.
+    fn find_notes(
+        &mut self,
+        states: &mut [State],
+        asked: &mut Vec<NoteNo>,
+        notes: impl IntoIterator<Item = NoteNo>,
+    ) -> Result<()> {
+        let mut new = Vec::new();
+        for note in notes {
+            // A note found in an earlier round keeps its state; one that is new is marked so it comes once.
+            if states[note as usize] == State::NotAsked {
+                states[note as usize] = State::Fails;
+                new.push(note);
+            }
+        }
+        asked.extend(&new);
+        let mut questions: Vec<QuestionNo> =
+            new.iter().map(|note| self.store.facts.notes.get(*note).question).collect();
+        questions.sort_unstable();
+        questions.dedup();
+        self.find(None, &questions)?;
+        for note in new {
+            states[note as usize] = self.state(self.store.facts.notes.get(note));
+        }
+        Ok(())
     }
 
     /// Asks what the records of these units need for one asker. A unit runs at the first answer that differs, so it is asked
