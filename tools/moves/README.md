@@ -416,6 +416,7 @@ This example folds the modules of the Bazel preparation tree at the recorded `pa
 Create `diffs/configuration.diff` against that commit's kind-transformed tree, as the patch procedure below describes.
 It changes `go_sdk.from_file` and `go_deps.from_file` in `MODULE.bazel` from `go_work = "//:go.work"` to `go_mod = "//:go.mod"`, and the `srcs` of `//:go_work` to `["go.mod", "go.sum"]`.
 Those changes must be in the patch before native Bazel evaluates the merged graph.
+`//tools/moves/registry:registry_format_test` checks such a map, whose head has no `go.work`, as it checks each other map with `bazel_format`.
 
 - `sources` names the module-root directories to fold.
   Nested module roots are allowed.
@@ -780,19 +781,21 @@ A manual CI run on `main` is a merged-range run too, whose base is the supplied 
 That base must be on the tested commit's first-parent history.
 The registry test checks each registry-changing commit against its own first parent.
 A map `main` has merged is never edited: fix one with a new move.
-Bazel uses the Go software development kit selected by `go.work` to collect the range's registry facts and complete base and head trees for new maps.
+Bazel uses the Go software development kit that `MODULE.bazel` selects to collect the range's registry facts and complete base and head trees for new maps.
 For each added map with `patches`, it also packs each eligible `patches_base` commit and its tree, but not its history, and records the eligible bases separately for each comparison.
 The test refuses a base that the comparison's `main` (the base, or a merged-range entry's first parent) does not reach, even when another comparison put that commit in the shared pack.
 For each added `module_merge` map, it keeps the root `go.work.sum` and the `go.sum` of each folded module at the entry's base and, where the map has `patches`, at `patches_base`, and the head's root `go.sum`.
 Bazel downloads every module version these files name into a module tree (`bazel/go/module_proxy.bzl`, mode `sums`), and the map's `go mod tidy` reads only that tree, with `GOPROXY=off` and `GOSUMDB=off`, so a fold whose tidy needs a version none of them names fails the test.
 A map that sets `bazel_format` runs the head's `//:gazelle` with a nested Bazel of the head's own module graph, which reads no network.
 `@registry_head_bazel` (`tools/moves/registry/inputs.bzl`) makes that Bazel's inputs from the checkout's pins, as the native clock proof's are made (`tools/moves/internal/sealedbazel/repository_cache.bzl`): a repository cache of each file `MODULE.bazel.lock` names by digest, with the Go SDKs of its facts, the coverage tools archive, the Bun binary that `.github/ci-tools.yaml` pins and the archives the graph's module extensions download by a digest the lock does not hold, among them the zig SDK that hermetic_cc_toolchain's own pins name for the machine; and the Bazel of `.bazelversion` for the machine, held to the digest of its `.github/ci-tools.yaml` row.
-`//tools/moves/registry:head_modules` downloads the module versions that `go.work.sum`, the `go.sum` of each module `go.work` uses and the lock's Gazelle module's `go.sum` name.
+`//tools/moves/registry:head_modules` downloads the module versions that the head's sums and the `go.sum` of the lock's Gazelle module name.
+The head's sums are `go.work.sum` and the `go.sum` of each module `go.work` uses, or, in a head that has no `go.work`, the root `go.sum`.
 The test gives that Bazel a `~/.bazelrc` of its own that names them, with downloads off, and puts it, with this repository's buildozer and buildifier, on `PATH` (`tools/moves/internal/sealedbazel`); it leaves out each other directory of `PATH` that holds one of the three, so a program the target does not declare is a `no-bazel-tool` refusal.
 That rc also stands rules_go's default analyzer in for the head's `go_sdk.nogo`, which builds from the head's own packages that the tree lacks, since Gazelle runs no analyzer.
 A merged-range entry whose tree pins a module version the head's lock does not fails offline, naming that repository.
 `TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph`, the `bazel_format` fixture, runs in `registry_format_test`.
-Its tree holds the head's own `MODULE.bazel`, `MODULE.bazel.lock`, `.bazelversion`, `.bazelrc`, `REPO.bazel`, `go.work` and root `BUILD.bazel`, the `go.mod` and `go.sum` of each module `go.work` uses, each file that `MODULE.bazel` or a file it includes names by a label, such as an include, a patch or the `.bzl` file of a `use_repo_rule`, the `BUILD.bazel` of each package of this repository that a line added by one of those patches names, each file that a `load` of those files names, and each file that an option or an `import` of `.bazelrc` names by its path, such as the downloader config, which `@registry_head_bazel` finds from them, copies and watches.
+Its tree holds the head's own `MODULE.bazel`, `MODULE.bazel.lock`, `.bazelversion`, `.bazelrc`, `REPO.bazel` and root `BUILD.bazel`, its Go module files, each file that `MODULE.bazel` or a file it includes names by a label, such as an include, a patch or the `.bzl` file of a `use_repo_rule`, the `BUILD.bazel` of each package of this repository that a line added by one of those patches names, each file that a `load` of those files names, and each file that an option or an `import` of `.bazelrc` names by its path, such as the downloader config, which `@registry_head_bazel` finds from them, copies and watches.
+Its Go module files are `go.work`, `go.work.sum` and the `go.mod` and `go.sum` of each module `go.work` uses, or, in a head that has no `go.work`, such as one after a root-module fold, the root `go.mod` and `go.sum`.
 A file or a target of this repository that they come to need and the tree lacks fails `//tools/moves/registry:gazelle_cache`, with Bazel's error naming it; the repair is in `_registry_head_tree` of `tools/moves/registry/inputs.bzl`.
 It also holds an empty `BUILD.bazel` at each other package of the head, as `@legion_workspace_packages` (`bazel/go/workspace_packages_repository.bzl`) lists them, and at no other directory, so a macro of the root package that reads that list, such as `private_name_tests`, loads in the tree as it does in the head, and a glob stops at the head's package boundaries.
 The tree's `.bazelrc` is the head's with one more line, which lets a glob match nothing, since the tree lacks most of the files that the root package's globs match.

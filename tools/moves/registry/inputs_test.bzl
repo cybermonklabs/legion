@@ -9,6 +9,7 @@ def _patch_build_files_test_impl(ctx):
         "+    \"@@//a:flag\": Label(\"@//b/c:none\"),": ["a/BUILD.bazel", "b/c/BUILD.bazel"],
         "+load('@//d')": ["d/BUILD.bazel"],
         "+    \"@@//:root\",": ["BUILD.bazel"],
+        "+    \"@@//f\",": ["f/BUILD.bazel"],
         "+    \"@other//e:flag\",": [],
         "-    \"@@//removed:flag\",": [],
         "     \"@@//context:flag\",": [],

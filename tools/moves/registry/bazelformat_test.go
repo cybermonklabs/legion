@@ -55,6 +55,14 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 	fixtureGo(t, "")
 	cache := sealedBazel(t)
 	cached := sealedbazel.Cached(t, cache)
+	if os.Getenv("LEGION_REGISTRY_GAZELLE_VENDOR") != "" {
+		vendor := runfile(t, "LEGION_REGISTRY_GAZELLE_VENDOR")
+		for _, repository := range []string{"hermetic_cc_toolchain++toolchains+zig_config", "gazelle++non_module_deps+bazel_gazelle_go_repository_tools"} {
+			if info, err := os.Stat(filepath.Join(vendor, repository)); err != nil || !info.IsDir() {
+				t.Fatalf("the declared vendor directory holds no %s, so the nested Bazel compiles that repository's programs: %v", repository, err)
+			}
+		}
+	}
 	events := filepath.Join(t.TempDir(), "gazelle-bep.json")
 	if os.Getenv("LEGION_REGISTRY_GAZELLE_CACHE") != "" {
 		rc, err := os.OpenFile(filepath.Join(os.Getenv("HOME"), ".bazelrc"), os.O_WRONLY|os.O_APPEND, 0)
