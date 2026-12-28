@@ -172,7 +172,7 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 		return nil, err
 	}
 	beforeCommit := beforeCommitOf(ctx)
-	if !poolguard.Tracked(ctx) && beforeCommit == nil && accesslog.RouteOf(ctx) == "" {
+	if !poolguard.Tracked(ctx) && beforeCommit == nil {
 		return tx, nil
 	}
 	return &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}, nil
