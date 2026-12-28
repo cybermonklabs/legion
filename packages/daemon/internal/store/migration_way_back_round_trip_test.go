@@ -22,7 +22,7 @@ var sliceRoundTripVersions = []int{
 
 const deliveryShimRecordVersion = 20261215202014
 
-const wakeTrustPrivacyVersion = 20261224231503
+const wakeTrustPrivacyVersion = 20261228070143
 
 const (
 	suspensionRemovedVersion    = 20261225235259

@@ -11,7 +11,7 @@
 -- alter table wake_trust add column private boolean not null default false;
 -- alter table wake_trust alter column private drop default;
 -- alter table wake_ack_floors drop column filter_subject;
--- delete from schema_version where version = 20261224231503;
+-- delete from schema_version where version = 20261228070143;
 -- commit;
 alter table wake_trust drop column private;
 alter table wake_ack_floors add column filter_subject text not null default '';
