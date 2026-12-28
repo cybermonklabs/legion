@@ -43,7 +43,10 @@ func (m *Machine) pauseHeldTry(ctx context.Context, l launchTry, pause int64) er
 
 func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 	waiting := m.wake
-	if waiting == nil || waiting.pause == 0 {
+	if waiting == nil {
+		return m.endCutShortAgain(ctx)
+	}
+	if waiting.pause == 0 {
 		return nil
 	}
 	pause, holds := m.pauseHolds()

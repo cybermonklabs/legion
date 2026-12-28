@@ -2,12 +2,16 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type owedLaunches struct {
@@ -130,6 +134,93 @@ func TestTheGatesEndOfAWorkersHeldLaunchRecordsTheLaunchItsPauseOwes(t *testing.
 			follow.by(h)
 			h.wantStarts(h.token, 1)
 			owed.want(t, pause, false)
+		})
+	}
+}
+
+type spawnUntilCut struct {
+	*fake.Runtime
+	entered chan struct{}
+}
+
+func (s *spawnUntilCut) Spawn(ctx context.Context, _ runtime.SpawnSpec) (runtime.Locator, error) {
+	s.entered <- struct{}{}
+	<-ctx.Done()
+	return runtime.Locator{}, ctx.Err()
+}
+
+func TestAPausesEndThatCutAStartShortAndFailedEndsTheStartAgainAtTheProbe(t *testing.T) {
+	const pause = int64(7)
+	readFault := errors.New("planted: the store cannot be reached")
+	for _, tc := range []struct {
+		name      string
+		readFails bool
+		resumed   bool
+		owed      bool
+	}{
+		{name: "the pause's read fails and the pause stays open", readFails: true, owed: true},
+		{name: "the pause's read fails and the resume lands before the probe", readFails: true, resumed: true},
+		{name: "the end's claim write fails and the pause stays open", owed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			flag := &pauseFlag{}
+			owed := &owedLaunches{}
+			var mu sync.Mutex
+			failing := true
+			faulted := func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return failing
+			}
+			gated := &spawnUntilCut{Runtime: h.rt, entered: make(chan struct{}, 1)}
+			h.deps.Runtime = gated
+			h.deps.Paused, h.deps.PausedController = flag.Paused, flag.ControllerPaused
+			h.deps.PauseStands = func(ctx context.Context, p int64) error {
+				if tc.readFails && faulted() {
+					return readFault
+				}
+				return owed.stands(ctx, p)
+			}
+			h.deps.PauseLaunchOwed = func(ctx context.Context, c Claim, p int64, write func(context.Context) error) error {
+				if !tc.readFails && faulted() {
+					return brokenConnection()
+				}
+				return owed.record(ctx, c, p, write)
+			}
+			if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+				t.Fatal(err)
+			}
+			h.start(queuedClaim())
+			launched := make(chan error, 1)
+			go func() { launched <- h.m.Handle(h.ctx, RequestSpawn{Claim: testToken}) }()
+			testwait.Receive(t, "the launch reaching the runtime", gated.entered)
+			flag.set(pause)
+			ended := make(chan error, 1)
+			go func() { ended <- h.m.Handle(h.ctx, pauseEnd(testToken, pause)) }()
+			testwait.Receive(t, "the cut-short launch's answer", launched)
+			endErr := testwait.Receive(t, "the end's answer", ended)
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+			if endErr == nil {
+				t.Fatalf("premise: the end over the planted fault answered nil")
+			}
+			first := h.store.load(testToken)
+			mu.Lock()
+			failing = false
+			mu.Unlock()
+			if tc.resumed {
+				flag.set(0)
+			}
+
+			h.advance(h.deps.Timeouts.Probe)
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+
+			c, stored := h.claim(), h.store.load(testToken)
+			if c.State != StateQueued || stored.State != StateQueued || c.Locator != nil || h.starts(testToken) != 0 {
+				t.Fatalf("the end answered %v and left the claim stored %s; one probe interval after the fault cleared the claim is %s, stored %s, process %v, starts %d; want the start ended again, queued with no process",
+					endErr, first.State, c.State, stored.State, c.Locator, h.starts(testToken))
+			}
+			owed.want(t, pause, tc.owed)
 		})
 	}
 }
