@@ -106,7 +106,7 @@ func (i *Importer) unreadSources(ctx context.Context) ([]EnabledSource, error) {
 	rows, err := i.store.Pool.Query(ctx, `
 		select project_key, repo from architecture_sources
 		where enabled and (succeeded_at is null or last_sync_at is null
-		                   or last_sync_at < now() - make_interval(secs => $1::double precision))
+		                   or $1::double precision < 0)
 		order by project_key, id
 	`, staleAfter.Seconds())
 	var sources []EnabledSource
