@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -101,7 +102,7 @@ func (p *planner) intent() (intent, error) {
 		}
 	}
 	asked := intent{
-		create: found.yes("op:create") || fileSaid.MatchString(p.said), fields: map[string]bool{}, this: found.yes("this"),
+		create: found.yes("op:create") || p.filed, fields: map[string]bool{}, this: found.yes("this"),
 		children: found.yes("children"), described: found.yes("described"),
 		relies: found["relies"].Noul > sure, beyond: found["beyond"].Noul > sure,
 		perhapsDescribed: found["described"].Noul > perhaps, mixed: found.yes("mixed"), strongly: map[string]bool{},
@@ -116,10 +117,11 @@ func (p *planner) intent() (intent, error) {
 		asked.strongly[operation.id] = found["op:"+operation.id].Noul > firmly
 	}
 	for _, said := range []string{"block", "unblock", "release"} {
-		if nearWord(p.said, said) && found["op:"+said].Noul > perhaps && (said != "release" || !found.yes("op:label_add")) {
+		if nearWord(p.said, said) && found["op:"+said].Noul > perhaps {
 			asked.fields[said] = true
 		}
 	}
+	p.releaseDoubted = asked.fields["release"] && !found.yes("op:release") && found.yes("op:label_add")
 	if newSaid.MatchString(p.said) && found["op:create"].Noul > perhaps {
 		asked.create = true
 	}
@@ -442,7 +444,7 @@ func (p *planner) readTexts() error {
 func (p *planner) noteUnplanned(asked intent) error {
 	var missing []string
 	for _, operation := range operations {
-		if !asked.strongly[operation.id] || slices.ContainsFunc(operation.rows, func(row string) bool { return p.planned[row] }) || operation.change == "" {
+		if !asked.strongly[operation.id] || slices.ContainsFunc(operation.rows, func(row string) bool { return p.planned[row] }) || operation.change == "" || len(p.doubted(operation.id)) != 0 {
 			continue
 		}
 		if operation.id == "status" && len(p.created) != 0 {
@@ -468,10 +470,123 @@ func (p *planner) values(asked intent) error {
 	if err := p.createValues(); err != nil {
 		return err
 	}
-	if len(asked.fields) == 0 {
-		return nil
+	found, written, words := answers{}, []string(nil), []string(nil)
+	if len(asked.fields) != 0 {
+		var err error
+		if found, written, words, err = p.fieldValues(asked); err != nil {
+			return err
+		}
 	}
-	return p.fieldValues(asked)
+	if err := p.statusRows(found, written, func(from, _ string) bool { return from == "done" }); err != nil {
+		return err
+	}
+	if err := p.creates(); err != nil {
+		return err
+	}
+	for _, key := range slices.Sorted(maps.Keys(p.freed)) {
+		if err := p.change("dispatch_issue_blocker_remove", map[string]any{"issue": key, "blocked_by": p.freed[key]}); err != nil {
+			return err
+		}
+	}
+	for _, key := range written {
+		if err := p.fieldChanges(found, key, words); err != nil {
+			return err
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(p.issues)) {
+		if err := p.addBlockers(key); err != nil {
+			return err
+		}
+	}
+	if err := p.statusRows(found, written, func(_, to string) bool { return to == "done" }); err != nil {
+		return err
+	}
+	return p.noteDoubts()
+}
+
+func (p *planner) creates() error {
+	for index, arguments := range p.drafted {
+		var needs []int
+		if blockers, listed := arguments["blocked_by"].([]string); listed {
+			for at, other := range blockers {
+				var made []int
+				blockers[at], made = p.row(other)
+				needs = append(needs, made...)
+			}
+		}
+		if parent, set := arguments["parent"].(string); set {
+			var made []int
+			arguments["parent"], made = p.row(parent)
+			needs = append(append(needs, made...), p.reopened(parent)...)
+		}
+		p.createdRow[index] = len(p.changes)
+		if err := p.change("dispatch_issue", arguments, needs...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *planner) row(reference string) (string, []int) {
+	if made := needed(reference); len(made) != 0 {
+		at := p.createdRow[made[0]]
+		return "$" + strconv.Itoa(at), []int{at}
+	}
+	return reference, nil
+}
+
+func (p *planner) reopened(key string) []int {
+	if at, held := p.reopenRow[key]; held {
+		return []int{at}
+	}
+	return nil
+}
+
+var doubtNames = map[string]string{"status": "status", "priority": "priority", "assignee": "assignee", "due": "due date"}
+
+func (p *planner) doubted(field string) []string {
+	var keys []string
+	for key, choice := range p.doubts[field] {
+		if !p.holds(key, field, choice) {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func (p *planner) holds(key, field, choice string) bool {
+	issue := p.issues[key]
+	switch field {
+	case "status":
+		return issue.Status == choice
+	case "priority":
+		return choice == none && issue.Priority == nil || issue.Priority != nil && strconv.Itoa(*issue.Priority) == choice
+	case "assignee":
+		return choice == nobody && issue.Assignee == nil || issue.Assignee != nil && *issue.Assignee == choice
+	default:
+		return choice == none && issue.DueDate == nil || issue.DueDate != nil && *issue.DueDate == choice
+	}
+}
+
+func (p *planner) noteDoubts() error {
+	for _, field := range []string{"status", "priority", "assignee", "due"} {
+		if keys := p.doubted(field); len(keys) != 0 {
+			if err := p.source.Note(p.ctx, "Left out: I was not sure of the "+doubtNames[field]+" of "+joined(keys)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+var thisWord = regexp.MustCompile(`(?i)\bthis\b`)
+
+func (p *planner) thisNamed() string {
+	if p.issues[p.request.Issue] == nil {
+		return p.request.Words
+	}
+	return thisWord.ReplaceAllString(p.request.Words, "$0 ("+p.request.Issue+")")
 }
 
 func (p *planner) personOptions(whenNobody string) map[string]string {
@@ -540,7 +655,7 @@ func (p *planner) blocks(asked intent) error {
 	var best pair
 	var doubted []pair
 	strongest := likely
-	state := map[string]any{}
+	state := map[string]any{"request": p.thisNamed()}
 	if len(p.created) != 0 {
 		state["new_issues"] = p.newTitles()
 	}
@@ -703,7 +818,6 @@ func (p *planner) createValues() error {
 	for index, issue := range p.created {
 		id := "$" + strconv.Itoa(index)
 		arguments := map[string]any{"title": issue.Title, "project": found.pick("project:" + id)}
-		var needs []int
 		var blockers []string
 		for _, other := range slices.Sorted(slices.Values(p.waits[id])) {
 			made := needed(other)
@@ -714,14 +828,12 @@ func (p *planner) createValues() error {
 				continue
 			}
 			blockers = append(blockers, other)
-			needs = append(needs, made...)
 		}
 		if len(blockers) != 0 {
 			arguments["blocked_by"] = blockers
 		}
 		if parent := found.pick("parent:" + id); parent != none && parent != "" && !slices.Contains(blockers, parent) {
 			arguments["parent"] = parent
-			needs = append(needs, needed(parent)...)
 		}
 		stated := func(field string) string {
 			if answer := found[field+":"+id]; answer.Confidence > clearly {
@@ -758,9 +870,7 @@ func (p *planner) createValues() error {
 		if len(carried) != 0 {
 			arguments["labels"] = carried
 		}
-		if err := p.change("dispatch_issue", arguments, needs...); err != nil {
-			return err
-		}
+		p.drafted = append(p.drafted, arguments)
 	}
 	return nil
 }
@@ -799,8 +909,12 @@ func (p *planner) sharedQuestions(asked intent, key, subject string, words []str
 			"Which priority does `request` ask %s to have after the change?", subject)
 	}
 	if asked.fields["assignee"] {
+		contrast := ""
+		if asked.fields["release"] {
+			contrast = " To release or drop a claim alone leaves the assignee unchanged; to give or hand the issue to a person changes it."
+		}
 		questions["assignee:"+key] = choice(with(p.personOptions("Nobody: there is to be no assignee."), unchanged, "`request` does not ask to change the assignee."),
-			"Who does `request` ask to be the assignee of %s after the change?", subject)
+			"Who does `request` ask to be the assignee of %s after the change?%s", subject, contrast)
 	}
 	if asked.fields["due"] {
 		days := map[string]string{none: "The due date is to be cleared.", unchanged: "`request` does not ask to change the due date."}
@@ -838,7 +952,11 @@ func (p *planner) ownQuestions(asked intent, key string) map[string]agentloop.Qu
 		}
 	}
 	if asked.fields["release"] && issue.Claimed {
-		questions["release:"+key] = noul("Does `request` ask to release the claim on issue `issues.%s`?", key)
+		contrast := ""
+		if p.releaseDoubted {
+			contrast = " Answer no when release is only the name of a label that it adds."
+		}
+		questions["release:"+key] = noul("Does `request` ask to release the claim on issue `issues.%s`?%s", key, contrast)
 	}
 	if asked.fields["claim"] {
 		questions["claim:"+key] = noul("Does `request` ask to claim issue `issues.%s`?", key)
@@ -878,10 +996,10 @@ func (p *planner) labelsNamed() ([]string, error) {
 	return named, nil
 }
 
-func (p *planner) fieldValues(asked intent) error {
+func (p *planner) fieldValues(asked intent) (answers, []string, []string, error) {
 	words, err := p.labelsNamed()
 	if err != nil {
-		return err
+		return nil, nil, nil, err
 	}
 	found := answers{}
 	put := func(shown []string, questions map[string]agentloop.Question) error {
@@ -902,7 +1020,7 @@ func (p *planner) fieldValues(asked intent) error {
 	if p.grouped && len(p.targets) != 0 {
 		sample := p.targets[:min(len(p.targets), groupSample)]
 		if err := put(sample, p.sharedQuestions(asked, group, p.subject(""), words)); err != nil {
-			return err
+			return nil, nil, nil, err
 		}
 	}
 	for batch := range slices.Chunk(p.targets, batchSize) {
@@ -920,29 +1038,10 @@ func (p *planner) fieldValues(asked intent) error {
 			}
 		}
 		if err := put(batch, questions); err != nil {
-			return err
+			return nil, nil, nil, err
 		}
 	}
-	written := p.inWritingOrder(found)
-	if err := p.statusRows(found, written, func(from, _ string) bool { return from == "done" }); err != nil {
-		return err
-	}
-	for _, key := range slices.Sorted(maps.Keys(p.freed)) {
-		if err := p.change("dispatch_issue_blocker_remove", map[string]any{"issue": key, "blocked_by": p.freed[key]}); err != nil {
-			return err
-		}
-	}
-	for _, key := range written {
-		if err := p.fieldChanges(found, key, words); err != nil {
-			return err
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(p.issues)) {
-		if err := p.addBlockers(key); err != nil {
-			return err
-		}
-	}
-	return p.statusRows(found, written, func(_, to string) bool { return to == "done" })
+	return found, p.inWritingOrder(found), words, nil
 }
 
 func (p *planner) rolesDiffer(asked intent) bool {
@@ -994,7 +1093,10 @@ func onlyNamed(found answers, key string) bool {
 }
 
 func (p *planner) released(found answers, key string) bool {
-	return p.issues[key].Claimed && (found.yes("release:"+key) || nearWord(p.said, "release") && found["release:"+key].Noul > perhaps)
+	if !p.issues[key].Claimed {
+		return false
+	}
+	return found.yes("release:"+key) || !p.releaseDoubted && nearWord(p.said, "release") && found["release:"+key].Noul > perhaps
 }
 
 func (p *planner) picked(found answers, key, field string) (string, bool) {
@@ -1005,7 +1107,14 @@ func (p *planner) picked(found answers, key, field string) (string, bool) {
 	case p.released(found, key):
 		enough = clearly
 	}
-	return answer.Choice, answer.Choice != "" && answer.Choice != unchanged && answer.Confidence > enough
+	change := answer.Choice != "" && answer.Choice != unchanged
+	if change && answer.Confidence <= enough && !onlyNamed(found, key) && !p.grouped {
+		if p.doubts[field] == nil {
+			p.doubts[field] = map[string]string{}
+		}
+		p.doubts[field][key] = answer.Choice
+	}
+	return answer.Choice, change && answer.Confidence > enough
 }
 
 func (p *planner) newStatus(found answers, key string) (string, bool) {
@@ -1016,6 +1125,9 @@ func (p *planner) newStatus(found answers, key string) (string, bool) {
 func (p *planner) statusRows(found answers, keys []string, when func(from, to string) bool) error {
 	for _, key := range keys {
 		if status, moved := p.newStatus(found, key); moved && when(p.issues[key].Status, status) {
+			if p.issues[key].Status == "done" {
+				p.reopenRow[key] = len(p.changes)
+			}
 			if err := p.change("dispatch_issue_update", map[string]any{"issue": key, "status": status}); err != nil {
 				return err
 			}
@@ -1042,9 +1154,13 @@ func (p *planner) fieldChanges(found answers, key string, words []string) error 
 		if err := p.change("dispatch_claim", map[string]any{"issue": key, "release": true}); err != nil {
 			return err
 		}
+	} else if p.releaseDoubted && issue.Claimed && found["release:"+key].Noul > perhaps {
+		if err := p.source.Note(p.ctx, "Left out: I was not sure that you asked to release "+key); err != nil {
+			return err
+		}
 	}
 	if found.yes("claim:" + key) {
-		if err := p.change("dispatch_claim", map[string]any{"issue": key}); err != nil {
+		if err := p.change("dispatch_claim", map[string]any{"issue": key}, p.reopened(key)...); err != nil {
 			return err
 		}
 	}
@@ -1115,7 +1231,8 @@ func (p *planner) fieldChanges(found answers, key string, words []string) error 
 				}
 			}
 		} else if parent != key && !slices.Contains(p.waits[key], parent) && (issue.Parent == nil || *issue.Parent != parent) {
-			if err := update("parent", parent, needed(parent)...); err != nil {
+			row, needs := p.row(parent)
+			if err := update("parent", row, append(needs, p.reopened(parent)...)...); err != nil {
 				return err
 			}
 		}
@@ -1128,8 +1245,9 @@ func (p *planner) addBlockers(key string) error {
 	var needs []int
 	for _, other := range slices.Sorted(slices.Values(p.waits[key])) {
 		if !slices.Contains(p.issues[key].BlockedBy, other) {
-			blockers = append(blockers, other)
-			needs = append(needs, needed(other)...)
+			row, made := p.row(other)
+			blockers = append(blockers, row)
+			needs = append(needs, made...)
 		}
 	}
 	if len(blockers) == 0 {

@@ -126,6 +126,18 @@ func (r Request) whole() (words, said string, done []string) {
 	return b.String(), strings.Join(own, "\n"), done
 }
 
+func (r Request) filed() bool {
+	if fileSaid.MatchString(r.Words) {
+		return true
+	}
+	for at := len(r.Earlier) - 1; at >= 0 && r.Earlier[at].Reply != "" && !r.Earlier[at].Done && !r.Earlier[at].Dropped; at-- {
+		if fileSaid.MatchString(r.Earlier[at].Words) {
+			return true
+		}
+	}
+	return false
+}
+
 type Outcome struct {
 	Proposal *agentwire.PlanProposal
 	Question string
@@ -138,11 +150,12 @@ func (e askError) Error() string { return e.question }
 func ask(format string, args ...any) error { return askError{fmt.Sprintf(format, args...)} }
 
 func Plan(ctx context.Context, source Source, request Request) (Outcome, error) {
-	latest, typed := issueKeys(request.Words), request.Words
+	latest, typed, filed := issueKeys(request.Words), request.Words, request.filed()
 	words, said, done := request.whole()
 	request.Words = words
-	p := &planner{ctx: ctx, source: source, request: request, typed: typed, said: said, latest: latest, done: done,
-		issues: map[string]*Issue{}, waits: map[string][]string{}, freed: map[string][]string{}, children: map[string]bool{}, planned: map[string]bool{}}
+	p := &planner{ctx: ctx, source: source, request: request, typed: typed, said: said, latest: latest, done: done, filed: filed,
+		issues: map[string]*Issue{}, waits: map[string][]string{}, freed: map[string][]string{}, children: map[string]bool{}, planned: map[string]bool{},
+		createdRow: map[int]int{}, reopenRow: map[string]int{}, doubts: map[string]map[string]string{}}
 	proposal, err := p.plan()
 	var asked askError
 	if errors.As(err, &asked) {
@@ -155,28 +168,34 @@ func Plan(ctx context.Context, source Source, request Request) (Outcome, error) 
 }
 
 type planner struct {
-	ctx      context.Context
-	source   Source
-	request  Request
-	typed    string
-	said     string
-	planned  map[string]bool
-	waits    map[string][]string
-	freed    map[string][]string
-	latest   []string
-	unknown  []string
-	done     []string
-	issues   map[string]*Issue
-	named    []string
-	projects []string
-	people   []Person
-	labels   []string
-	targets  []string
-	children map[string]bool
-	grouped  bool
-	created  []draftIssue
-	texts    map[string]string
-	changes  []agentwire.PlanChange
+	ctx            context.Context
+	source         Source
+	request        Request
+	typed          string
+	said           string
+	filed          bool
+	releaseDoubted bool
+	planned        map[string]bool
+	waits          map[string][]string
+	freed          map[string][]string
+	latest         []string
+	unknown        []string
+	done           []string
+	issues         map[string]*Issue
+	named          []string
+	projects       []string
+	people         []Person
+	labels         []string
+	targets        []string
+	children       map[string]bool
+	grouped        bool
+	created        []draftIssue
+	drafted        []map[string]any
+	createdRow     map[int]int
+	reopenRow      map[string]int
+	doubts         map[string]map[string]string
+	texts          map[string]string
+	changes        []agentwire.PlanChange
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {
@@ -271,7 +290,9 @@ func (p *planner) load(key string) (bool, error) {
 }
 
 func (p *planner) decide(state map[string]any, questions map[string]agentloop.Question) (answers, error) {
-	state["request"] = p.request.Words
+	if _, set := state["request"]; !set {
+		state["request"] = p.request.Words
+	}
 	if len(p.done) != 0 {
 		state["already_done"] = p.done
 	}
