@@ -2955,6 +2955,7 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 	ran.Phases[0].Duration = window
 	stub := ran.Phases[0].Profiles[0]
 	stub.Axes.RegistrationsPerS.Value, stub.Axes.RoleSendsPerS.Value = 0, 1/window.Seconds()
+	stub.Axes.SessionStartsAndEndsPerMin.Value, stub.Axes.TopicsPerSession.Value = 0, nil
 	ran.Phases[0].Profiles = []ResolvedProfile{stub}
 	verdicts, err := judgeReplay(ctx, &JudgeInput{Record: &published, Run: &ran, Attempt: run.store})
 	if err != nil {

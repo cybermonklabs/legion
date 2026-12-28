@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/harnessdrop"
 )
 
 const (
@@ -51,8 +52,8 @@ func wholeIssues(ctx context.Context, in *JudgeInput, v *judgeView) []string {
 	}
 	servers, replicas := clusterIssues(v)
 	return slices.Concat(issues, harnessIdentityIssues(v), targetIdentityIssues(v), profileVersionIssues(v, in), servers, replicas, chartIssues(v), v.programIssues(), v.routeIssues(),
-		v.outputIssues(), in.outputPartIssues(ctx), v.endIssues(), in.artifactIssues(ctx), in.eventRowIssues(ctx, v), v.endStopIssues(), v.evaluatorIssues(), v.unscheduledIssues(), v.eventIssues(),
-		durableIssues(ctx, in, v), in.answerIssues(ctx, v), in.storedRowIssues(ctx, v), in.auditReadIssues(ctx, v.audit), v.phaseTimeIssues(), in.transcriptIssues(ctx, v), v.measureIssues(), v.serviceConsumerIssues(), in.followIssues(v))
+		v.outputIssues(), in.outputPartIssues(ctx), v.endIssues(), in.artifactIssues(ctx), in.eventRowIssues(ctx, v), v.endStopIssues(), v.evaluatorIssues(), v.unscheduledIssues(), v.eventIssues(), in.eventCopyIssues(ctx, v),
+		durableIssues(ctx, in, v), in.answerIssues(ctx, v), in.storedRowIssues(ctx, v), in.auditReadIssues(ctx, v.audit), in.auditRecordIssues(ctx, v), in.driveRecordIssues(ctx, v), v.phaseTimeIssues(), in.transcriptIssues(ctx, v), in.measureIssues(v), v.serviceConsumerIssues(), in.followIssues(ctx, v))
 }
 
 func (v *judgeView) brokenBuildIssues() []string {
@@ -175,6 +176,35 @@ func openedClientNames(program RunProgram, generation RunGeneration, beforeCount
 
 const clientVersion = " legion@"
 
+// driveClientNames are the connections of a program that a drive starts for itself, each with its
+// build's version.
+func driveClientNames(program, drive, instance string, build BuildSpec) []string {
+	names := openedClientNames(RunProgram{Program: program}, RunGeneration{InstanceID: instance}, build.BeforeCounters)
+	if program == programDispatch {
+		names = []string{"dispatch", "dispatch-agent-stream"}
+		if drive == handbackDrive {
+			names = append(names, "dispatch-intake", "dispatch-job-intake")
+		}
+		if !build.BeforeCounters {
+			names = append(names, "dispatch-ci-intake", "dispatch-legion-intake", "dispatch-private-projects")
+		}
+		slices.Sort(names)
+	}
+	for i := range names {
+		names[i] += clientVersion + build.revision()
+	}
+	return names
+}
+
+func clientsOf(names []string) []string {
+	clients := make([]string, 0, len(names))
+	for _, name := range names {
+		client, _, _ := strings.Cut(name, clientVersion)
+		clients = append(clients, client)
+	}
+	return clients
+}
+
 func (v *judgeView) opened(program string, clients, names []string) bool {
 	var shown, versions []string
 	for _, name := range names {
@@ -231,6 +261,21 @@ func (v *judgeView) processIdentityIssues(p jvProgram) []string {
 		issues.addf("%s %s has no end", p.Program, p.InstanceID)
 	case p.EndedAt != nil && !p.EndedAt.Equal(o.WaitResult.At):
 		issues.addf("%s %s ended at %s, and its Wait returned at %s", p.Program, p.InstanceID, *p.EndedAt, o.WaitResult.At)
+	}
+	if ended := v.rec.Attempt.EndedAt; o.WaitResult.At.Before(o.StartedAt) || o.WaitResult.At.After(ended) {
+		issues.addf("the Wait for %s %s returned at %s, outside of its run, which ended at %s", p.Program, p.InstanceID, o.WaitResult.At, ended)
+	}
+	if build, built := buildFor(v.run.Builds, p.Program, p.Drive); p.Drive != "" && built {
+		want := driveClientNames(p.Program, p.Drive, p.InstanceID, build)
+		// Not each build before the counters gives its version with a client's name.
+		if named := clientsOf(want); !slices.Equal(p.ConnectionNames, want) && !(build.BeforeCounters && slices.Equal(p.ConnectionNames, named)) {
+			issues.addf("the record names the connections %q of the drive's %s %s, and its build opens %q", p.ConnectionNames, p.Program, p.InstanceID, want)
+		}
+	}
+	if p.Drive != "" && !slices.ContainsFunc(v.drives[p.Drive], func(d jvDrive) bool {
+		return !p.StartedAt.Before(d.StartedAt) && p.EndedAt != nil && !p.EndedAt.After(deref(d.EndedAt))
+	}) {
+		issues.addf("%s %s of the drive %s ran from %s to %v, and no record of the drive holds that time", p.Program, p.InstanceID, p.Drive, p.StartedAt, p.EndedAt)
 	}
 	if p.R7ProcessID != nil {
 		issues.addf("%s %s names the process id %q of another harness", p.Program, p.InstanceID, *p.R7ProcessID)
@@ -313,7 +358,7 @@ func (v *judgeView) outputIssues() []string {
 			case *w.ExitCode != 0:
 				want = fmt.Sprintf("exit status %d", *w.ExitCode)
 			}
-			if deref(w.Error) != want || w.At.Before(o.StartedAt) {
+			if deref(w.Error) != want || w.At.Before(o.StartedAt) || w.Signal != nil && w.ExitCode != nil {
 				issues.addf("the Wait of %s returned %q at %s, after its start at %s, which is not %q", o.InstanceID, deref(w.Error), w.At, o.StartedAt, want)
 			}
 		}
@@ -537,8 +582,8 @@ func (v *judgeView) evaluatorIssues() []string {
 			issues.addf("the evaluator never scraped %s", target.ScrapePool)
 		}
 		for i, scrape := range target.Scrapes {
-			if scrape.At.IsZero() || scrape.At.After(scrape.ReadAt) || (scrape.Health == "up") != (scrape.Error == "") ||
-				i > 0 && (!scrape.At.After(target.Scrapes[i-1].At) || scrape.At.Sub(target.Scrapes[i-1].At).Seconds() > scrapeGapSlack*interval.Seconds() && scrape.Error == "") {
+			if scrape.At.IsZero() || scrape.At.After(scrape.ReadAt) || (scrape.Health == "up") != (scrape.Error == "") || scrape.Health != "up" && scrape.Health != "down" ||
+				i > 0 && (!scrape.At.After(target.Scrapes[i-1].At) || scrape.At.Sub(target.Scrapes[i-1].At).Seconds() > scrapeGapSlack*interval.Seconds()) {
 				issues.addf("the scrape %d of %s reads %+v, which does not follow the scrape before it by its interval", i, target.ScrapePool, scrape)
 			}
 		}
@@ -555,7 +600,6 @@ func (v *judgeView) alertIssues() []string {
 	var issues issueList
 	e := v.evaluator
 	var first time.Time
-	reached := map[string][]string{}
 	for _, rule := range e.Rules {
 		name := rule.Group + "/" + rule.Alert
 		if rule.Status != ruleNotRun && (rule.Health != "ok" || rule.LastError != "" || len(rule.Transitions) == 0) {
@@ -565,7 +609,6 @@ func (v *judgeView) alertIssues() []string {
 			issues.addf("rule %s was not run, and reads health %q after %d transitions", name, rule.Health, len(rule.Transitions))
 		}
 		for i, t := range rule.Transitions {
-			reached[rule.Alert] = append(reached[rule.Alert], t.State)
 			if first.IsZero() || t.ReadAt.Before(first) {
 				first = t.ReadAt
 			}
@@ -574,16 +617,7 @@ func (v *judgeView) alertIssues() []string {
 			}
 		}
 	}
-	for _, alert := range e.Alerts {
-		for _, state := range alert.States {
-			if !slices.Contains(reached[alert.Labels["alertname"]], state.State) {
-				issues.addf("an alert %v was %s, and its rule never was", alert.Labels, state.State)
-			}
-		}
-		if len(alert.States) == 0 {
-			issues.addf("an alert %v was in no state", alert.Labels)
-		}
-	}
+	issues = append(issues, v.activeAlertIssues()...)
 	if f := v.rec.Finalization; f != nil && f.WorkloadCutAt != nil && !first.IsZero() {
 		if due := f.WorkloadCutAt.Sub(first).Seconds() / alertReadInterval.Seconds(); relDiff(float64(e.Reads), due) > evaluatorReadSlack && relDiff(float64(e.Reads)-1, due) > evaluatorReadSlack {
 			issues.addf("the evaluator read its rules and alerts %d times, and its run asks for %.0f", e.Reads, due)
@@ -597,8 +631,80 @@ func (v *judgeView) alertIssues() []string {
 	return issues
 }
 
+var alertLevels = map[string]int{"pending": 1, "firing": 2}
+
+// activeAlertIssues holds each alert to the states of its rule, and each rise of a rule to an alert
+// that the same read saw rise.
+func (v *judgeView) activeAlertIssues() []string {
+	var issues issueList
+	rules, rose := map[string][]RuleTransition{}, map[string]bool{}
+	for _, rule := range v.evaluator.Rules {
+		rules[rule.Alert] = append(rules[rule.Alert], rule.Transitions...)
+	}
+	levelAt := func(name string, at time.Time) int {
+		level := 0
+		for _, t := range rules[name] {
+			if !t.ReadAt.After(at) {
+				level = alertLevels[t.State]
+			}
+		}
+		return level
+	}
+	for i, alert := range v.evaluator.Alerts {
+		if slices.ContainsFunc(v.evaluator.Alerts[:i], func(a ActiveAlert) bool {
+			return a.ActiveAt.Equal(alert.ActiveAt) && maps.Equal(a.Labels, alert.Labels)
+		}) {
+			issues.addf("the alert %v that was active from %s is listed twice", alert.Labels, alert.ActiveAt)
+		}
+		name, last := alert.Labels["alertname"], AlertStateRead{}
+		for _, state := range alert.States {
+			if level := alertLevels[state.State]; level == 0 || level > levelAt(name, state.ReadAt) || state.State == last.State || !state.ReadAt.After(last.ReadAt) {
+				issues.addf("an alert %v was %s at %s, after it was %q at %s, and its rule was not", alert.Labels, state.State, state.ReadAt, last.State, last.ReadAt)
+			}
+			rose[name+" "+state.State+" "+state.ReadAt.Format(time.RFC3339Nano)], last = true, state
+		}
+		if len(alert.States) == 0 {
+			issues.addf("an alert %v was in no state", alert.Labels)
+			continue
+		}
+		if seen := alert.States[0].ReadAt; alert.ActiveAt.After(seen) || seen.Sub(alert.ActiveAt) > evaluationInterval+2*alertReadInterval {
+			issues.addf("an alert %v was active from %s, and first read at %s", alert.Labels, alert.ActiveAt, seen)
+		}
+		if alert.LastReadAt.Before(last.ReadAt) || alert.LastReadAt.After(v.rec.Attempt.EndedAt) || levelAt(name, alert.LastReadAt) < alertLevels[last.State] {
+			issues.addf("an alert %v was %s at %s and last read at %s, when its rule was not", alert.Labels, last.State, last.ReadAt, alert.LastReadAt)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(rules)) {
+		level := 0
+		for _, t := range rules[name] {
+			if at := alertLevels[t.State]; at > level && !rose[name+" "+t.State+" "+t.ReadAt.Format(time.RFC3339Nano)] {
+				issues.addf("rule %s was %s at %s, and no alert of it", name, t.State, t.ReadAt)
+			}
+			level = alertLevels[t.State]
+		}
+	}
+	return issues
+}
+
 func (v *judgeView) unscheduledIssues() []string {
 	var issues issueList
+	for _, p := range v.phases {
+		i := slices.IndexFunc(v.run.Run.Phases, func(phase RunPhase) bool { return phase.Name == p.Name })
+		if i < 0 || len(v.run.Run.Phases[i].Steps) > 0 && len(v.run.Run.Phases[i].Events) > 0 {
+			continue
+		}
+		var events []string
+		for _, e := range v.run.Run.Phases[i].Events {
+			events = append(events, e.Event)
+		}
+		fault := ""
+		if f := v.run.Run.Phases[i].Fault; f != nil {
+			fault, events = f.Fault, append(events, f.Fault)
+		}
+		if !slices.Equal(slices.Sorted(slices.Values(p.Events)), slices.Sorted(slices.Values(events))) || deref(p.Fault) != fault {
+			issues.addf("phase %s names the events %v and the fault %q, and its run file %v and %q", p.Name, p.Events, deref(p.Fault), events, fault)
+		}
+	}
 	scheduled := map[string]bool{"run_end_stop": true}
 	planted := map[string]bool{}
 	for _, p := range v.run.Run.Phases {
@@ -655,30 +761,87 @@ func (v *judgeView) phaseTimeIssues() []string {
 	return issues
 }
 
-func (v *judgeView) measureIssues() []string {
-	var issues issueList
-	excusing := slices.ContainsFunc(v.run.Builds, func(b BuildSpec) bool { return b.BeforeCounters })
-	for _, p := range v.phases {
-		if p.Load == nil {
-			continue
-		}
-		for _, axis := range slices.Sorted(maps.Keys(p.Load.Steady)) {
-			held := axis == "live_sessions" || axis == "roles_held"
-			if c := p.Load.Steady[axis]; c.Sent < c.Accepted || !held && c.Sent > c.Planned {
-				issues.addf("phase %s sent %g of %s, and planned %g and had %g accepted", p.Name, c.Sent, axis, c.Planned, c.Accepted)
+// readFailureIssues holds the failures that a step lists of its reads to the reads themselves: one for
+// each that did not complete, in its words, and one where they took longer than five seconds.
+func readFailureIssues(s StepRecord) []string {
+	issues := issueList(repeatedFailures(stepName(s), s.Failures))
+	var owed []string
+	for i := range s.Servers {
+		for _, read := range stepReads(&s.Servers[i]) {
+			if read.StartedAt.Before(s.StartedAt) || read.StartedAt.After(s.EndedAt) {
+				issues.addf("%s has a read of %s from %s, outside of its own time from %s to %s", stepName(s), s.Servers[i].Server, read.StartedAt, s.StartedAt, s.EndedAt)
+			}
+			if read.CompletedAt == nil || read.Error != nil {
+				owed = append(owed, cmp.Or(deref(read.Error), "missing required read"))
 			}
 		}
+		if len(s.Servers[i].JSZPages) == 0 {
+			owed = append(owed, "missing jsz account pages")
+		}
+	}
+	if span := deref(s.Collection.SpanS); span > stepReadSpan.Seconds() {
+		owed = append(owed, fmt.Sprintf("required read span is %.6fs, above 5s", span))
+	}
+	left := slices.DeleteFunc(slices.Clone(s.Failures), func(f FailureRecord) bool { return strings.HasPrefix(f.Kind, "audit-") })
+	for _, words := range owed {
+		at := slices.IndexFunc(left, func(f FailureRecord) bool { return f.Kind == "step_read" && strings.Contains(f.Detail, words) })
+		if at < 0 {
+			issues.addf("%s lists no failure of its reads for %q", stepName(s), words)
+			continue
+		}
+		left = slices.Delete(left, at, at+1)
+	}
+	for _, f := range left {
+		issues.addf("%s lists the failure %s that none of its reads shows: %s", stepName(s), f.Kind, clipMessage([]byte(f.Detail)))
+	}
+	return issues
+}
+
+func (in *JudgeInput) measureIssues(v *judgeView) []string {
+	var issues issueList
+	excusing := slices.ContainsFunc(v.run.Builds, func(b BuildSpec) bool { return b.Drive == "" && b.BeforeCounters })
+	planned := owedSteps(v.run)
+	for i, p := range v.phases {
+		if p.Load == nil || i >= len(planned) {
+			continue
+		}
+		step, partly := planned[i], excusing || planned[i].phase.ReplayRatePerS != nil
+		scheduled := cached(in.cache, "scheduled families", inputOf(step.profile.Version, step.profile.Axes, v.run.Run.Seed, step.ramp, step.duration, step.phase.ReplayRatePerS, excusing), func() map[string]FamilyStores {
+			return step.scheduledFamilies(v.run.Run.Seed, excusing)
+		})
 		for _, family := range slices.Sorted(maps.Keys(p.Load.StoredByFamily)) {
-			if f := p.Load.StoredByFamily[family]; f.Excused != 0 && !excusing {
+			f := p.Load.StoredByFamily[family]
+			_, profiled := step.profile.Axes.StoredPerSByFamily.Value[family]
+			switch want := scheduled[family]; {
+			case f.Excused != 0 && !excusing:
 				issues.addf("phase %s excuses %g of the family %s, and no build of its run may leave a message out", p.Name, f.Excused, family)
+			case !profiled && f.Profile != 0:
+				issues.addf("phase %s sets the family %s beside %g messages of its profile, which has none of it", p.Name, family, f.Profile)
+			case partly && scheduled != nil && (f.Excused != want.Excused || relDiff(f.Profile, want.Profile) > 1e-9):
+				issues.addf("phase %s sets the family %s beside %g messages and excuses %g, and its schedule %g and %g", p.Name, family, f.Profile, f.Excused, want.Profile, want.Excused)
 			}
 		}
 		if s := p.Sessions; (s.Dropped > 0) != (s.DropsStartedAt != nil) || (s.Dropped > 0) != (s.DropsEndedAt != nil) {
 			issues.addf("phase %s dropped %d sessions, and the times of its drops say otherwise", p.Name, s.Dropped)
 		}
+		if s := p.Sessions; s.DropsStartedAt != nil && s.DropsEndedAt != nil {
+			var stops []StopTranscript
+			before := v.rec.Attempt.StartedAt
+			if i > 0 {
+				before = v.phases[i-1].ComparisonCutAt
+			}
+			err := json.Unmarshal(p.Stops, &stops)
+			dropped := countOf(stops, func(stop StopTranscript) bool {
+				return !stop.StartedAt.Before(*s.DropsStartedAt) && !stop.Delete.AnsweredAt.After(*s.DropsEndedAt)
+			})
+			if err != nil || dropped != s.Dropped || s.DropsStartedAt.Before(before) || s.DropsEndedAt.After(p.PreparedAt) {
+				issues.addf("phase %s dropped %d sessions from %s to %s, and its stops show %d of them, after the phase before at %s and before its own preparation at %s", p.Name, s.Dropped, s.DropsStartedAt, s.DropsEndedAt, dropped, before, p.PreparedAt)
+			}
+		}
 	}
 	owed := slices.Sorted(slices.Values(clusterAccounts(v.run)))
 	for _, s := range v.steps {
+		issues = append(issues, readFailureIssues(s)...)
 		if s.IncludingAuditAdvisories != (v.audit != nil) {
 			issues.addf("%s says %v that it holds the audit's advisories", stepName(s), s.IncludingAuditAdvisories)
 		}
@@ -751,7 +914,7 @@ func (p jvPhase) followTranscripts() followTranscripts {
 	return read
 }
 
-func (in *JudgeInput) followIssues(v *judgeView) []string {
+func (in *JudgeInput) followIssues(ctx context.Context, v *judgeView) []string {
 	var issues issueList
 	if v.changes == nil {
 		return issues
@@ -775,7 +938,7 @@ func (in *JudgeInput) followIssues(v *judgeView) []string {
 			stopped[key] = s
 		}
 	}
-	v.noteTopics(registered, wrong)
+	v.noteTopics(registered, in.eventRows(ctx).failed, wrong)
 	for _, c := range v.changes.Follows {
 		key, shown := askedFollow{c.SessionID, c.AskedAt.UnixNano()}, true
 		switch c.Change {
@@ -814,10 +977,12 @@ type readTranscripts struct {
 	issues     issueList
 	streams    map[string]bool
 	sessions   int
+	ready      int                   // those that registered by the start of the phase's clock
 	clients    map[sessionClient]int // the starts of the consumer of each
 	stops      map[sessionClient]stopSpan
 	keepAlives int
 	delivered  StreamReads
+	again      int // the receipts numbered 1 that were not their session's first of the message
 }
 
 type sessionClient struct{ session, instance string }
@@ -878,25 +1043,63 @@ func (in *JudgeInput) transcriptIssues(ctx context.Context, v *judgeView) []stri
 		maps.Copy(stops, read.stops)
 		issues = append(issues, p.streamReadIssues(read, p.sessionConsumers(read.clients, clients, stops))...)
 		s := p.Sessions
-		if s.Carried+s.Dropped != before.Carried+before.Started && (i == 0 || v.phases[i-1].undisturbed()) || s.Started > read.sessions || read.sessions > s.Started+s.Carried && p.undisturbed() {
-			issues.addf("phase %s started %d sessions beside %d carried and %d dropped, after a phase that had %d, and %d registered in it", p.Name, s.Started, s.Carried, s.Dropped, before.Carried+before.Started, read.sessions)
+		if s.Carried+s.Dropped != before.Carried+before.Started && (i == 0 || v.phases[i-1].undisturbed()) || s.Started > read.sessions || read.sessions > s.Started+s.Carried && p.undisturbed() || s.Carried == 0 && s.Started != read.ready {
+			issues.addf("phase %s started %d sessions beside %d carried and %d dropped, after a phase that had %d, and %d registered in it, %d of them before its clock", p.Name, s.Started, s.Carried, s.Dropped, before.Carried+before.Started, read.sessions, read.ready)
 		}
 		before = s
 		if offered := offeredOf(p); offered.err == nil && math.Abs(offered.measures.KeepAlivesPerS*p.EndedAt.Sub(p.RampEndAt).Seconds()-float64(read.keepAlives)) > 0.01 {
 			issues.addf("phase %s offered %g keep-alives a second, and its transcripts hold %d", p.Name, offered.measures.KeepAlivesPerS, read.keepAlives)
 		}
+		issues = append(issues, p.offeredRegistrationIssues()...)
 	}
-	if faulted := slices.ContainsFunc(v.run.Phases, func(p EffectivePhase) bool { return p.Fault != nil }); !faulted && len(streams) > 1 {
+	if len(streams) > 1 {
 		issues.addf("the transcripts name the streams %v, and nothing replaced the run's one", slices.Sorted(maps.Keys(streams)))
-	} else if !faulted {
-		if id, err := in.storedStreamID(ctx, v); err != nil || !streams[id] {
-			issues.addf("the transcripts name the stream %v, and the stored /jsz answers %q: %v", slices.Sorted(maps.Keys(streams)), id, err)
+	} else if id, err := in.storedStreamID(ctx, v); err != nil || !streams[id] {
+		issues.addf("the transcripts name the stream %v, and the stored /jsz answers %q: %v", slices.Sorted(maps.Keys(streams)), id, err)
+	}
+	return append(issues, v.copyOfIssues()...)
+}
+
+// copyOfIssues holds each message on a kept lane to the one that it is a copy of.
+func (v *judgeView) copyOfIssues() []string {
+	var issues issueList
+	originals := map[uint64]StoredMessage{}
+	for _, p := range v.phases {
+		for _, m := range p.StoredMessages {
+			if m.CopyOf != 0 {
+				originals[m.CopyOf] = StoredMessage{}
+			}
+		}
+	}
+	for _, p := range v.phases {
+		for _, m := range p.StoredMessages {
+			if _, copied := originals[m.StreamSeq]; copied {
+				originals[m.StreamSeq] = m
+			}
+			if original := originals[m.CopyOf]; m.CopyOf != 0 && (original.StreamSeq == 0 || original.EventID != m.EventID || original.Role != m.Role) {
+				issues.addf("phase %s calls message %d on %s a copy of message %d, which is no earlier message of its role and id", p.Name, m.StreamSeq, m.Subject, m.CopyOf)
+			}
+			if m.EventID != "" && strings.HasPrefix(m.Subject, bus.TakeoverSubjectPrefix) {
+				issues.addf("phase %s gives the takeover record %d the event id %s, and such a record has none", p.Name, m.StreamSeq, m.EventID)
+			}
 		}
 	}
 	return issues
 }
 
-func (p jvPhase) undisturbed() bool { return len(p.Events) == 0 && p.Fault == nil }
+// undisturbed is false beside an event that ends a session, a listener or a server: load can then be
+// refused, and a delivery be lost, late or made again. A drive, a planted fault and the requests of an
+// account without JetStream leave the load as it is.
+func (p jvPhase) undisturbed() bool {
+	return !slices.ContainsFunc(p.Events, func(name string) bool {
+		return name != noJSRequestsEvent && slices.ContainsFunc(sideAEvents, func(e namedWaits) bool { return e.name == name })
+	})
+}
+
+// registersMore is true where the phase's fault or drive registers a session beside the schedule.
+func (p jvPhase) registersMore() bool {
+	return slices.ContainsFunc(storeFaults, func(f namedWaits) bool { return f.name == deref(p.Fault) }) || slices.Contains(p.Events, "role_holder_kill")
+}
 
 // An event or a fault can keep a delivery from its session, or end a consumer between two reads.
 const disturbedReads = 0.1
@@ -951,10 +1154,15 @@ func (p jvPhase) sessionConsumers(registered map[sessionClient]int, all map[sess
 
 func (p jvPhase) streamReadIssues(read readTranscripts, sessions readRange) []string {
 	var issues issueList
-	missed, slack := len(p.LostDeliveries)+len(p.UndecidedDeliveries), 0.0
-	taken := readRange{read.delivered.Deliveries, read.delivered.Deliveries + missed}
+	missed := len(p.LostDeliveries) + len(p.UndecidedDeliveries)
+	taken := readRange{read.delivered.Deliveries - read.again, read.delivered.Deliveries + missed}
+	slack := map[string]float64{}
+	if len(p.Events) > 0 {
+		slack[StreamReadSession] = disturbedReads
+	}
 	if !p.undisturbed() {
-		slack, taken.most = disturbedReads, math.MaxInt
+		slack[StreamReadListener], slack[StreamReadService], slack[StreamReadStandIn] = disturbedReads, disturbedReads, disturbedReads
+		taken.most = math.MaxInt
 	}
 	consumers := map[string]readRange{StreamReadSession: sessions, StreamReadListener: {}, StreamReadService: {}, StreamReadStandIn: {}}
 	deliveries := map[string]readRange{StreamReadSession: taken}
@@ -964,26 +1172,44 @@ func (p jvPhase) streamReadIssues(read readTranscripts, sessions readRange) []st
 			consumers[kind] = readRange{shown.least + 1, shown.most + 1}
 			// stream_reads goes on after the last read of this comparison, until the phase has settled. A
 			// new consumer can begin at messages that were stored before it, and a minute in which nobody
-			// read the consumer's filter shows no message that it took.
-			more := c.Excluded[exclusionUnreadConsumer] + c.Excluded[exclusionCreatedAfterMessage] + c.Excluded[exclusionNoMinuteFilter]
+			// read the consumer's filter shows no message that it took. One that took no message is read
+			// by nobody.
+			more := 0
+			if c.Eligible > 0 {
+				more = c.Excluded[exclusionUnreadConsumer] + c.Excluded[exclusionCreatedAfterMessage] + c.Excluded[exclusionNoMinuteFilter]
+			}
 			deliveries[kind] = readRange{first.least + c.Eligible, first.most + c.Eligible + more}
 		}
 	}
-	if got, want := p.StreamReads[StreamReadSession], read.delivered; p.undisturbed() && missed == 0 {
-		if got.Redelivered != want.Redelivered {
+	if got, want := p.StreamReads[StreamReadSession], read.delivered; p.undisturbed() {
+		// A relay that starts again on the same consumer numbers what comes again from 1, and NATS
+		// counts it as a second delivery. A message that its role's next holder took came to the relay of
+		// a session that read nothing, which no transcript shows.
+		if again := got.Redelivered - want.Redelivered; again < 0 || again > missed+read.again+len(p.RoleForwards) {
 			issues.addf("phase %s holds %d second deliveries to sessions, and its transcripts %d", p.Name, got.Redelivered, want.Redelivered)
 		}
-		if want.Redelivered == 0 && got.Bytes != want.Bytes {
-			issues.addf("phase %s holds %d bytes of deliveries to sessions, and its stored messages %d", p.Name, got.Bytes, want.Bytes)
+		if got.Redelivered == 0 && got.Deliveries == want.Deliveries+missed && got.Bytes != want.Bytes+p.missedBytes() {
+			issues.addf("phase %s holds %d bytes of deliveries to sessions, and its stored messages %d", p.Name, got.Bytes, want.Bytes+p.missedBytes())
 		}
 	}
 	for _, kind := range slices.Sorted(maps.Keys(consumers)) {
 		got := p.StreamReads[kind]
-		if !consumers[kind].holds(got.Consumers, slack) || !deliveries[kind].holds(got.Deliveries-got.Redelivered, slack) || got.Redelivered < 0 || (got.Deliveries == 0) != (got.Bytes == 0) {
+		if !consumers[kind].holds(got.Consumers, slack[kind]) || !deliveries[kind].holds(got.Deliveries-got.Redelivered, slack[kind]) || got.Redelivered < 0 || (got.Deliveries == 0) != (got.Bytes == 0) {
 			issues.addf("phase %s says that %d consumers of the kind %s took %d deliveries, %d of them second ones, of %d bytes, and its other parts show %v with %v first ones", p.Name, got.Consumers, kind, got.Deliveries, got.Redelivered, got.Bytes, consumers[kind], deliveries[kind])
 		}
 	}
 	return issues
+}
+
+func (p jvPhase) missedBytes() uint64 {
+	stored, sum := map[uint64]int{}, uint64(0)
+	for _, m := range p.StoredMessages {
+		stored[m.StreamSeq] = m.Bytes
+	}
+	for _, d := range slices.Concat(p.LostDeliveries, p.UndecidedDeliveries) {
+		sum += uint64(stored[d.StreamSeq])
+	}
+	return sum
 }
 
 func (p jvPhase) readTranscripts(addresses map[string]string, plugins []sessionPlugin, nameless []programSpan) readTranscripts {
@@ -995,6 +1221,7 @@ func (p jvPhase) readTranscripts(addresses map[string]string, plugins []sessionP
 	}
 	wrong := sessionFaults{}
 	note := wrong.note
+	ready := map[string]bool{}
 	sessions, starts, asked := map[string]bool{}, map[clientStartedAt]bool{}, map[askedFollow]bool{}
 	for _, r := range registrations {
 		address, started := addresses[r.ListenerInstance]
@@ -1009,7 +1236,14 @@ func (p jvPhase) readTranscripts(addresses map[string]string, plugins []sessionP
 		note(plugin != (sessionPlugin{}) && !slices.Contains(plugins, plugin) || plugin == (sessionPlugin{}) && len(plugins) > 0, "registrations of a plugin that the run file does not name", r.SessionID, r.SentAt)
 		key := askedFollow{r.SessionID, r.SentAt.UnixNano()}
 		note(asked[key], "registrations that stand in it twice", r.SessionID, r.SentAt)
-		asked[key], sessions[r.SessionID] = true, true
+		asked[key] = true
+		if strings.HasPrefix(r.SessionID, harnessdrop.SessionPrefix) {
+			sessions[r.SessionID] = true
+			if !r.SentAt.After(p.StartedAt) {
+				ready[r.SessionID] = true
+			}
+		}
+		note(r.KeepAlive != (r.KeepAliveLagMS > 0), "registrations that are late as a keep-alive and are none, or the reverse", r.SessionID, r.SentAt)
 		if r.Status == http.StatusOK {
 			client := sessionClient{r.SessionID, r.ClientInstanceID}
 			if start := (clientStartedAt{client, r.ConsumerStart}); !starts[start] {
@@ -1024,7 +1258,7 @@ func (p jvPhase) readTranscripts(addresses map[string]string, plugins []sessionP
 			read.streams[r.ResumeStreamID] = true
 		}
 	}
-	read.sessions = len(sessions)
+	read.sessions, read.ready = len(sessions), len(ready)
 	var stops []StopTranscript
 	if err := json.Unmarshal(p.Stops, &stops); err != nil {
 		read.issues.addf("the stops of phase %s do not read: %v", p.Name, err)
@@ -1043,11 +1277,15 @@ func (p jvPhase) readTranscripts(addresses map[string]string, plugins []sessionP
 			note(back.Role == "" || (back.Status == http.StatusOK) != (back.Err == "") || back.AnsweredAt.Before(s.StartedAt) || back.AnsweredAt.After(s.Delete.AnsweredAt), "role hand-backs that are not part of their stop", s.SessionID, s.StartedAt)
 		}
 	}
-	stored := map[uint64][]StoredMessage{}
+	stored, receipts := map[uint64][]StoredMessage{}, map[faultDeliveryKey]int{}
 	for _, m := range p.StoredMessages {
 		stored[m.StreamSeq] = append(stored[m.StreamSeq], m)
 	}
+	slices.SortStableFunc(frames, func(a, b FrameTranscript) int { return a.ReceivedAt.Compare(b.ReceivedAt) })
 	for _, f := range frames {
+		receipt := faultDeliveryKey{f.SessionID, f.StreamSeq}
+		receipts[receipt]++
+		note(p.undisturbed() && f.Delivered > receipts[receipt], "receipts of a later delivery than their session had, with nothing that kept the others from it", f.SessionID, f.ReceivedAt)
 		_, started := addresses[f.ListenerInstance]
 		messages, settled := stored[f.StreamSeq], f.AnswerWord == bus.RelayReplyDone && f.ReceiptAt != nil && f.AnswerErr == ""
 		note(!started, "receipts from no listener of the run", f.SessionID, f.ReceivedAt)
@@ -1058,6 +1296,9 @@ func (p jvPhase) readTranscripts(addresses map[string]string, plugins []sessionP
 		note((f.AnswerWord == "") != f.AnsweredAt.IsZero() || f.AnswerWord != "" && (f.AnsweredAt.Before(f.ReceivedAt) || f.AnsweredAt.After(p.ComparisonCutAt)), "receipts whose answer has no time between them and the cut", f.SessionID, f.ReceivedAt)
 		note(f.ReceiptAt != nil && (f.AnswerWord != bus.RelayReplyDone || f.ReceiptAt.Before(f.ReceivedAt) || f.ReceiptAt.After(f.AnsweredAt)), "receipts told outside of their answer", f.SessionID, f.ReceivedAt)
 		note(p.undisturbed() && !settled, "receipts that a session did not settle, with nothing that kept it from it", f.SessionID, f.ReceivedAt)
+		next, _ := slices.BinarySearchFunc(p.StoredMessages, f.StreamSeq, func(m StoredMessage, seq uint64) int { return cmp.Compare(m.StreamSeq, seq) })
+		note(p.Fault == nil && (next > 0 && f.StoredAt.Before(p.StoredMessages[next-1].StoredAt) || next < len(p.StoredMessages) && f.StoredAt.After(p.StoredMessages[next].StoredAt)),
+			"receipts of a message at another place in the stream than its time gives", f.SessionID, f.ReceivedAt)
 		note(len(messages) > 0 && !slices.ContainsFunc(messages, func(m StoredMessage) bool {
 			return m.Subject == f.Subject && m.StoredAt.Equal(f.StoredAt) && m.EventID == f.EventID
 		}),
@@ -1070,6 +1311,9 @@ func (p jvPhase) readTranscripts(addresses map[string]string, plugins []sessionP
 			read.delivered.Redelivered++
 		} else {
 			read.delivered.Deliveries++
+			if receipts[receipt] > 1 {
+				read.again++
+			}
 		}
 		if len(messages) > 0 {
 			read.delivered.Bytes += uint64(messages[0].Bytes)
@@ -1104,7 +1348,10 @@ func (in *JudgeInput) answerIssues(ctx context.Context, v *judgeView) []string {
 		answers := in.phaseAnswers(ctx, p)
 		all[i] = answers
 		issues = append(issues, answers.issues...)
-		issues = append(issues, p.sentIssues(answers.sent, copies)...)
+		issues = append(issues, p.sentIssues(answers, copies)...)
+		if owed := owedSteps(v.run); p.Load != nil && i < len(owed) {
+			issues = append(issues, in.crossedIssues(p, owed[i], v.run.Run.Seed, answers.sent)...)
+		}
 		for _, s := range v.steps {
 			if s.Phase == p.Name && p.Step != nil && s.Index == *p.Step && !sameLatency(answers.acks, s.PublishAck) {
 				issues.addf("%s records other publish-acknowledgement times than its phase's stored answers show", stepName(s))

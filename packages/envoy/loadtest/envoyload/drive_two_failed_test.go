@@ -35,28 +35,34 @@ func failedTestDenial(subject string) string {
 	return `bus: NATS denied the publish to "` + subject + `": nats: permissions violation: Permissions Violation for Publish to "` + subject + `"`
 }
 
-func failedTestLogLine(text string) *DriveLogLine {
-	return &DriveLogLine{Log: "drive-listener", Line: 41, Level: "WARN", Msg: leaderReadFailedLine, Attrs: map[string]string{
-		"session_id": "ses-b", "error": text, "time": judgeT0.Add(12500 * time.Millisecond).Format(time.RFC3339Nano),
+func failedTestLogLine(text string) *DriveLogLine { return failedTestLogLineAt(judgeT0, text) }
+
+func failedTestLogLineAt(begun time.Time, text string) *DriveLogLine {
+	return &DriveLogLine{Log: madeOwnListener, Line: 1, Level: "WARN", Msg: leaderReadFailedLine, Attrs: map[string]string{
+		"session_id": "ses-b", "error": text, "time": begun.Add(12500 * time.Millisecond).Format(time.RFC3339Nano),
 	}}
 }
 
-func failedTestRequests() []FailedRequest {
-	at := func(ms int) time.Time { return judgeT0.Add(time.Duration(ms) * time.Millisecond) }
+func failedTestRequests() []FailedRequest { return failedTestRequestsAt(judgeT0) }
+
+func failedTestRequestsAt(begun time.Time) []FailedRequest {
+	at := func(ms int) time.Time { return begun.Add(time.Duration(ms) * time.Millisecond) }
 	refusedAt := at(7502)
 	return []FailedRequest{
 		{Route: "GET /v1/registry/ses-a", Subject: failedTestDirect, Connection: 1, Outcome: requestUnanswered, SeenAt: at(0), EndedAt: at(10000),
 			Status: 503, Body: `{"error":"envoy: the message bus did not answer: read session ses-a from the bucket: context deadline exceeded"}`,
 			AnsweredAt: at(2000), AnswerFrom: answeredInHTTP, Names: []string{}},
 		{Route: "DELETE /v1/sessions/ses-b", Subject: failedTestLeader, Connection: 1, Outcome: requestRefused, SeenAt: at(7501), RefusedAt: &refusedAt, EndedAt: at(12500),
-			Status: 200, AnsweredAt: at(7500), AnswerFrom: answeredInLog, LogLine: failedTestLogLine("read key ses-b of KV bucket envoy_sessions from its stream's leader: " + failedTestDenial(failedTestLeader)),
+			Status: 200, AnsweredAt: at(7500), AnswerFrom: answeredInLog, LogLine: failedTestLogLineAt(begun, "read key ses-b of KV bucket envoy_sessions from its stream's leader: "+failedTestDenial(failedTestLeader)),
 			Names: []string{failedTestLeader}, AnsweredAfterRefusal: true},
 	}
 }
 
-func parentTestRequests() []FailedRequest {
-	requests := failedTestRequests()
-	requests[1].LogLine = failedTestLogLine("read session ses-b from the bucket: read key ses-b of KV bucket envoy_sessions from its stream's leader: context deadline exceeded")
+func parentTestRequests() []FailedRequest { return parentTestRequestsAt(judgeT0) }
+
+func parentTestRequestsAt(begun time.Time) []FailedRequest {
+	requests := failedTestRequestsAt(begun)
+	requests[1].LogLine = failedTestLogLineAt(begun, "read session ses-b from the bucket: read key ses-b of KV bucket envoy_sessions from its stream's leader: context deadline exceeded")
 	requests[1].Names = []string{}
 	return requests
 }

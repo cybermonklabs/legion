@@ -98,25 +98,6 @@ func TestNoCapturedFileNamesABucketOrAHost(t *testing.T) {
 	}
 }
 
-func TestNoShortRunNamesABucketOrAHost(t *testing.T) {
-	t.Parallel()
-	scrub := newScrubber(nil)
-	err := filepath.WalkDir(shortRunsDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || filepath.Ext(path) != ".zst" {
-			return err
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		namesNothingPrivate(t, scrub, filepath.ToSlash(path), data)
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
 func namesNothingPrivate(t *testing.T, scrub *scrubber, rel string, data []byte) {
 	t.Helper()
 	switch filepath.Ext(rel) {

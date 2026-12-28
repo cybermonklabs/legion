@@ -196,6 +196,11 @@ func (v *judgeView) countReads(ctx context.Context, in *JudgeInput, p *jvPhase, 
 		reads[when] = held
 	}
 	listeners := v.listenerPrograms()
+	for when, held := range reads {
+		if !slices.EqualFunc(held, listeners, func(read ListenerMetricsRead, listener jvProgram) bool { return read.InstanceID == listener.InstanceID }) {
+			issues.addf("its metrics_%s evidence is not one read of each listener", when)
+		}
+	}
 	return &FaultContext{
 		ReadListenerMetrics: func(_ context.Context, when string) ([]ListenerMetricsRead, error) { return reads[when], nil },
 		CountAtSendBuild: func() (any, error) {
@@ -245,8 +250,12 @@ func (v *judgeView) dropReads(p *jvPhase, r jvFault, streamID string) *FaultCont
 			return processes, nil
 		},
 		ReadListenerDiscards: func(context.Context) ([]StoredDiscard, error) {
-			process := map[string]string{}
+			process, attempts := map[string]string{}, map[faultDeliveryKey]uint64{}
 			for _, discard := range r.DiscardRecords {
+				attempt := faultDeliveryKey{discard.SessionID, discard.StreamSeq}
+				if attempts[attempt]++; discard.Delivered != attempts[attempt] {
+					return nil, fmt.Errorf("the discard %d of message %d to session %s calls it delivery %d", attempts[attempt], discard.StreamSeq, discard.SessionID, discard.Delivered)
+				}
 				i := slices.IndexFunc(v.programs, func(program jvProgram) bool { return program.InstanceID == discard.InstanceID })
 				if i < 0 || discard.MachineID != deref(v.programs[i].MachineID) {
 					return nil, fmt.Errorf("a discard names listener %s on machine %s, which the run started none of", discard.InstanceID, discard.MachineID)
@@ -284,6 +293,9 @@ func (p jvPhase) wholeStoredIssues(stored []StoredMessage, sent []sentRequest) [
 		}
 		if m.Family != eventline.SubjectFamily(m.Subject) || m.Bytes <= 0 {
 			issues.addf("message %d has another family than its subject %s, or no size", m.StreamSeq, m.Subject)
+		}
+		if m.Role != "" || m.RecipientKind != "" || m.SenderSession != "" && !slices.ContainsFunc(sent, func(s sentRequest) bool { return s.seq == m.StreamSeq }) {
+			issues.addf("message %d on %s, which no session follows, names the role %q, the recipient %q and the sender %q", m.StreamSeq, m.Subject, m.Role, m.RecipientKind, m.SenderSession)
 		}
 		others[m.Subject]++
 	}
@@ -422,8 +434,34 @@ func (r storeFaultReads) sendIssues(own []sentRequest) issueList {
 	return issues
 }
 
-func (r storeFaultReads) storedIssues(name string, p *jvPhase, lastBefore uint64) issueList {
+// carriedIssues holds each stored message to the send whose text it carries: the stream stores the
+// first of them before that send's answer, and later ones as copies.
+func (r storeFaultReads) carriedIssues() issueList {
 	var issues issueList
+	first := map[int]bool{}
+	for _, m := range r.act.Stored {
+		if m.Send == nil || *m.Send < 0 || *m.Send >= len(r.act.Sends) {
+			issues.addf("message %d carries the text of none of its %d sends", m.StreamSeq, len(r.act.Sends))
+			continue
+		}
+		n, since := *m.Send, r.act.ActedAt
+		if n > 0 {
+			since = r.act.Sends[n-1].At
+		}
+		if !first[n] && (m.StoredAt.Before(since) || m.StoredAt.After(r.act.Sends[n].At)) {
+			issues.addf("message %d carries the text of send %d, and was not stored during it", m.StreamSeq, n)
+		}
+		first[n] = true
+	}
+	for n, send := range r.act.Sends {
+		if send.Outcome == "accepted" && !first[n] {
+			issues.addf("no message carries the text of send %d, which was accepted", n)
+		}
+	}
+	return issues
+}
+
+func (r storeFaultReads) storedIssues(name string, p *jvPhase, lastBefore uint64) issueList {
 	stored, gone := map[uint64]StoredMessage{}, []uint64{}
 	for _, m := range p.StoredMessages {
 		stored[m.StreamSeq] = m
@@ -431,6 +469,7 @@ func (r storeFaultReads) storedIssues(name string, p *jvPhase, lastBefore uint64
 	if r.act.Expiry != nil {
 		gone = r.act.Expiry.Gone
 	}
+	issues := r.carriedIssues()
 	last := r.act.Fence
 	if first := slices.Concat(r.act.Stored, r.committed.Copies); r.act.Fence < lastBefore || len(first) > 0 && r.act.Fence >= first[0].StreamSeq {
 		issues.addf("the stream's last sequence %d before its first send is not between %d, stored before it, and its first message", r.act.Fence, lastBefore)
@@ -515,6 +554,24 @@ func (v *judgeView) roleActIssues(name string, act StoreFaultAct) issueList {
 	return issues
 }
 
+// followedAt is what a session's last accepted registration before a time follows, with its own subject.
+func (v *judgeView) followedAt(session string, at time.Time) []string {
+	own := []string{contracts.AgentTopicPrefix + session}
+	topics, last := own, time.Time{}
+	for i := range v.phases {
+		registrations, _, err := v.phases[i].transcripts()
+		if err != nil {
+			continue
+		}
+		for _, r := range registrations {
+			if r.SessionID == session && r.Status == http.StatusOK && !r.At.After(at) && r.At.After(last) {
+				topics, last = slices.Concat(own, r.Topics), r.At
+			}
+		}
+	}
+	return topics
+}
+
 func (v *judgeView) unreadIssues(act StoreFaultAct) issueList {
 	var issues issueList
 	read := act.Unread
@@ -542,6 +599,20 @@ func (v *judgeView) unreadIssues(act StoreFaultAct) issueList {
 				acknowledged = max(acknowledged, frame.StreamSeq)
 			}
 		}
+	}
+	if act.PolicyRestoredAt == nil || act.HoldersBefore == nil || len(act.Sends) == 0 || !slices.ContainsFunc(v.changes.Absences, func(a SessionAbsence) bool {
+		return a.SessionID == act.Target && !a.From.Before(act.HoldersBefore.At) && !a.From.After(act.Sends[0].At) && a.Until != nil && a.Until.After(read.At) && !a.Until.After(*act.PolicyRestoredAt)
+	}) {
+		issues.addf("the record holds no absence of %s while its answers were withheld", act.Target)
+	}
+	most, topics := 0, v.followedAt(act.Target, act.ActedAt)
+	for i := range v.phases {
+		most += countOf(v.phases[i].StoredMessages, func(m StoredMessage) bool {
+			return m.StreamSeq > read.AckFloor && !m.StoredAt.After(read.At) && slices.ContainsFunc(topics, func(topic string) bool { return subjectMatches(topic, m.Subject) })
+		})
+	}
+	if waiting := read.NumPending + uint64(max(0, read.NumAckPending)); waiting > uint64(most) {
+		issues.addf("consumer %s of %s held %d messages above %d, and the stream stored %d for it", read.Consumer, read.Session, waiting, read.AckFloor, most)
 	}
 	if read.Session != act.Target || read.Consumer != consumer || read.Unread != unread || read.AckFloor < acknowledged || first > 0 && read.AckFloor >= first ||
 		read.NumPending+uint64(max(0, read.NumAckPending)) < uint64(unread) {

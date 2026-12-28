@@ -24,6 +24,7 @@ const (
 	keptJob      = "job.json"
 	keptAttempts = "attempts.json"
 	keptSums     = "sums.json"
+	keptLines    = "lines.json"
 	keptWindow   = 64 << 20
 )
 
@@ -52,6 +53,29 @@ func (p keptParts) SumObject(_ context.Context, object, generation string) (Obje
 		return ObjectRef{}, fmt.Errorf("%s: %w", object, fs.ErrNotExist)
 	}
 	return sums[at], nil
+}
+
+// FindLines finds what the archive kept of a process's output in place of the whole: the lines that
+// the judge which made the archive looked for.
+func (p keptParts) FindLines(_ context.Context, refs []ObjectRef, cited map[string]bool) ([]DriveLogLine, error) {
+	var kept map[string][]DriveLogLine
+	if data, held := p[keptLines]; held {
+		if err := json.Unmarshal(data, &kept); err != nil {
+			return nil, fmt.Errorf("%s: %w", keptLines, err)
+		}
+	}
+	lines, held := kept[outputName(refs)]
+	if !held {
+		return nil, fmt.Errorf("%s: %w", outputName(refs), fs.ErrNotExist)
+	}
+	return slices.DeleteFunc(lines, func(l DriveLogLine) bool { return !cited[l.words()] }), nil
+}
+
+func outputName(refs []ObjectRef) string {
+	if len(refs) == 0 {
+		return ""
+	}
+	return refs[0].Object
 }
 
 func sumOf(object, generation string, data []byte) ObjectRef {
@@ -133,6 +157,7 @@ type keptReads struct {
 	mu    sync.Mutex
 	parts keptParts
 	sums  map[string]ObjectRef
+	lines map[string][]DriveLogLine
 }
 
 func keepReads(store ObjectReader, job []byte, state *RunState) (*keptReads, error) {
@@ -140,7 +165,7 @@ func keepReads(store ObjectReader, job []byte, state *RunState) (*keptReads, err
 	if err != nil {
 		return nil, err
 	}
-	return &keptReads{ObjectReader: store, sums: map[string]ObjectRef{}, parts: keptParts{keptJob: encodedLine(own), keptAttempts: encodedLine(attemptNames(state))}}, nil
+	return &keptReads{ObjectReader: store, sums: map[string]ObjectRef{}, lines: map[string][]DriveLogLine{}, parts: keptParts{keptJob: encodedLine(own), keptAttempts: encodedLine(attemptNames(state))}}, nil
 }
 
 func encodedLine(value any) []byte { return append(workloadRaw(value), '\n') }
@@ -167,7 +192,21 @@ func (k *keptReads) SumObject(ctx context.Context, object, generation string) (O
 	return sum, nil
 }
 
+func (k *keptReads) FindLines(ctx context.Context, refs []ObjectRef, cited map[string]bool) ([]DriveLogLine, error) {
+	lines, err := findLines(ctx, k.ObjectReader, refs, cited)
+	if err != nil {
+		return nil, err
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.lines[outputName(refs)] = lines
+	return lines, nil
+}
+
 func (k *keptReads) write(file string) error {
+	if len(k.lines) > 0 {
+		k.parts[keptLines] = encodedLine(k.lines)
+	}
 	if len(k.sums) > 0 {
 		k.parts[keptSums] = encodedLine(slices.SortedFunc(maps.Values(k.sums), func(a, b ObjectRef) int { return strings.Compare(a.Object, b.Object) }))
 	}

@@ -206,6 +206,13 @@ Prometheus supplies pending/firing alerts through `/api/v1/alerts` and the inact
 
 ## Running a run
 
+The harness is on the branch `legion/INFRA-8500.rig` and not on `main`, so check out that branch, or a branch of your own from it.
+No `ci` watches it: where `main` changed something that the harness reads, merge `main` into the branch and run this package's tests once before you trust a run.
+A run names the harness's commit and each build under test apart, so a run file can measure any build of the listener and of Dispatch, by `commit` or `digest` ("Builds"), without a change of the harness.
+
+Take the run file of the check that you need from "The checks of side A", or write one of your own ("The run file").
+A run file of your own stands in `runs/` and is committed before its run, because the judge holds the record to the committed file.
+
 Run each command from `packages/envoy`.
 The harness commit must be pushed, or held by a git bundle staged under `gs://<bucket>/in/<folder>/envoy-harness/`.
 
@@ -255,6 +262,9 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
    ```
 
    The judge reads storage with the issue pod's metadata credential, never from the worker after the Job ends.
+   Judge a full run in a Job of the build farm too, with 2 CPUs and 8 GiB, which is enough for this command's build as well.
+   The judge's process held 3.1 GiB at most, on the full `h-v-memory` and `h-v-api-audit` records with their ten-times step, and took about 3 minutes with 8 CPUs.
+   With 2 CPUs the whole command took 13 minutes on a full `h-v-profiles` record, its build included.
    It refuses a Job record that is still active or that names another run.
    It prints a verdict for every clause the run requires and exits 0 only when every required clause passes, or when the control's exact expected-failure set fails and every other required clause passes.
    `-record <file>` judges a committed record in place of a run; `-copy <kind>` judges a registered copy of a run's record.
@@ -705,6 +715,13 @@ Where that action's HTTP call got a connection, the line's `connection` says wha
 A call that the client's own limit ended has the same fields in its `error` text alone.
 They explain a refusal and never excuse one.
 A 404 for a message to a session, or to the role it holds, counts the same where the system refused each registration the session made at that time: the session lapsed because of those refusals.
+A refused registration stays in `registration_transcripts` with its status, and the judge looks for the transcript of each such `load_error` line.
+The judge holds each registration to the topics that its session follows, and leaves out a refused one only where all of this is so:
+- its `load_error` line names an event, a drive or a planted fault that ran at the time of the call;
+- the session's next follow asks for the same topics and was accepted;
+- its phase lists no lost and no undecided delivery to that session.
+
+So a session that was refused after a stop and never came back fails the run.
 A keep-alive that the listener did not accept counts in `refused_actions` whatever its status, and ends no run; its line names its session and its listener.
 A step counts those from the last step's record to its own, so the few between two steps are the later step's, and none is counted after the last step's record, when the load has ended.
 An action that depends on a refused one is not made: the claim of a role whose kept send was refused, and a Slack retry whose original was refused.
@@ -1185,31 +1202,43 @@ A new control needs its entry there.
 
 #### The short runs
 
-`testdata/short/` holds a short real run of each committed run file that a Job runs, controls included: `runs/<name>.yaml`, the committed file with less load and store volumes of a size for it, and `runs/<name>.tar.zst`, what the judge reads of its record.
-`runs/controls/audit-close-after-10s.yaml` runs the ten-times step of the short `h-v-memory.yaml`: its control loses about 1,600 advisories at any load, which must stay below the 5% that `audit.step-total` allows a step.
+`testdata/short/runs/<name>.yaml` is a short run file for each committed run file that a Job runs, controls included: the committed file with less load, and store volumes of a size for it.
+The records of these 36 runs are in the results bucket, in one folder, as `runs/<name>.tar.zst`: what the judge reads of that run.
+They show that no value of a record can change without the judge noticing.
+
 For each check, `TestEachValueOf…Counts` first judges the unchanged record against its own run file, which must pass.
 It then changes one value at a time in the record, in the Job's record, in the run file together with `run.effective`, and in each stored part, and the judge must fail each time.
-It removes, empties and changes each field once, fills each empty list, and drops, repeats and changes one row of each list; a value that stands in several places is changed in all of them together.
-`valuesThatMayChange` in `judge_may_change_test.go` names each change that may pass, one a line: the check or the run file, the field, the kind of change and the reason.
+It removes, empties and changes each field once, fills each empty list, and drops, repeats and changes one row of each list; a value that stands in several places is also changed in all of them together.
+`testdata/short/may-change.json` names each change that may pass, one a line: the check or the run file, the field, the kind of change and the reason.
 A line excuses no other kind of change of its field and no other check, and a line that no record needs fails the test.
 A change that makes no JSON fails the test too, because the judge never saw it.
 `TestAShortRunFailsTheCommittedRunFile` judges the same record against the committed run file, where it must fail.
+`TestARefusedStartOfARealRunIsLeftOutOnlyWhereItsSessionLostNothing` takes each condition of a refused registration away from the record of `runs/h-v-events.yaml`.
 
-To make or replace a short run, run its file as a Job, save the Job's final record, and from `packages/envoy`:
+After a change of what the judge reads, or of a rule, sweep all of them with one command, in a Job of the build farm:
+
+```sh
+ENVOYLOAD_SHORT_RUNS=gs://<bucket>/<short runs folder> go test ./loadtest/envoyload -count 1 -timeout 120m \
+  -run '^(TestEachValueOf.*|TestAShortRunFailsTheCommittedRunFile|TestEachShortRunHasItsRecord|TestARefusedStart.*)$'
+```
+
+With 30 CPUs the sweep takes about 30 minutes and holds 45 GiB at most, so give its Job 64 GiB. `h-v-events.yaml` and `h-v-profiles-axes.yaml` take most of it.
+`ENVOYLOAD_SHORT_RUNS` also takes a folder of the machine. Without it these tests are skipped.
+
+To make or replace a short run, run its file as a Job, save the Job's final record ("Running a run"), and from `packages/envoy`:
 
 ```sh
 go run ./loadtest envoy-judge -check <check id> -bucket <bucket> -results-folder <folder> -run <run id> \
-  -job-record <job.json> -keep <raw.tar.zst> -run-files loadtest/envoyload/testdata/short
-mkdir <raw dir> && zstd -dc --long=26 <raw.tar.zst> | tar -xf - -C <raw dir>
-go run ./loadtest envoy-capture scrub -in <raw dir> -out <scrubbed dir> -rules <private-rules-file>
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=./scrub-manifest.json \
-  -C <scrubbed dir> -cf - . | zstd -19 --long=26 -o loadtest/envoyload/testdata/short/runs/<name>.tar.zst
+  -job-record <job.json> -keep <name>.tar.zst -run-files loadtest/envoyload/testdata/short
+gcloud storage cp <name>.tar.zst gs://<bucket>/<short runs folder>/runs/<name>.tar.zst
 ```
 
 `-keep` writes each part that the judge opens and no other, so the archive holds nothing that no clause reads.
-Of the programs' output it writes the sizes and sums alone, in `sums.json`, because the judge only holds them to the record, and of the Job's record only the fields that the judge reads.
-The scrub may change the record, its Job's record and nothing else: each other part stands under the SHA-256 that the record cites, so a private value in one of them has to be kept out of the run.
-`TestNoShortRunNamesABucketOrAHost` holds each archive to the scrub's refusals.
+Of the programs' output it writes the sizes and sums, in `sums.json`, and the lines that a drive's record cites, in `lines.json`, because the judge reads nothing else of it.
+Of the Job's record it writes only the fields that the judge reads.
+A record holds the names of its bucket and hosts, so it stays in the bucket and is never committed.
+A record that lacks a field which the driver writes today is refused, so a new required field means making every short run again.
+`runs/controls/audit-close-after-10s.yaml` runs the ten-times step of the short `h-v-memory.yaml`: its control loses about 1,600 advisories at any load, which must stay below the 5% that `audit.step-total` allows a step.
 
 `go run ./loadtest envoy-judge -make-control-record`, from `packages/envoy`, writes the audit's made record and its two copies.
 The record holds five steps of 2,000 advisories, each step equal to its change of `api.total`, and every other part of a complete audit run's record.
@@ -1534,6 +1563,15 @@ The judge takes nothing from the record that the record should be held to.
   `h-v-api-audit` holds each step to `runs/h-v-memory.yaml` too, and the seed, builds, programs, session shares and NATS settings of its run file.
 - A clause works out each count, time and comparison again from the record's frames, registrations, log lines, reads and event parts.
   `load_point`, `within_5s`, `minimum_met`, `within_tolerance`, `shown`, `agree`, `detected`, `excess` and `fault_seen` are the driver's own, and no clause passes on one.
+- What the record says of one moment is held to each other place where the run shows it.
+  A drive's reads are held to its phase's transcripts, stored messages, calls and role claims and to the programs' output, a planted fault to the transcripts that its own code reads again, and the audit's tally to its stored counts by API subject.
+  A difference fails the whole record and not one clause, so no control passes with it.
+- The evidence of an event is held to the run too (`judge_copies.go`).
+  Each registration, receipt and stored message that an event keeps is its phase's own row, in the phase's order and from the phase's first row of the event's sessions on.
+  A copy goes on at least to the last row on which the event's counts and times rest, and to the last row from before the event began.
+  For the registrations of `slow_recipients`, `absent_recipients` and `revoke_credential`, and the receipts of `absent_recipients`, no number of the event names a later end: such a copy can lack rows from during the event, which the judge reads from the phase's own list.
+  What the event says of a process, a server or a refused send is held to that process's output, the cluster's servers and the stored answers.
+  Its `params` are those of the run file, its `load_errors` and `hand_over_errors` are counted again from the stored `load_error` lines that name it, and each of its `harness_reloads` ended just before the revocation that it made.
 - Every run but one of `variant: invalid_build` fails where its Job did not complete, a control's too, and every run fails where the Job ran more pods than storage holds attempts of.
 - What a run owes is worked out from its run file and this repository, never from what the record lists: each axis and family of the profile, each build at the commit or digest asked for, each rule of `alerts/delivery.rules.yaml`, and each `/metrics` answer of the run's start, whose stored body says which series the build serves.
 
@@ -1674,8 +1712,18 @@ It works each kind of `stream_reads` out again.
 `listener`, `service` and `stand_in` come from `service_consumers`: the first deliveries are at least the `eligible` messages, and at most those with the `unread` ones, which a consumer can still take between the last read of the comparison and `stream_reads_through_at`.
 `session` comes from the phase's registrations, stops, frames and stored messages.
 In a phase with no event and no fault it is exact, but for each lost or undecided delivery and for each consumer that ended between `ramp_end_at` and the first consumer read after it.
-Beside an event or a fault the transcripts give a lower bound alone, less 10%: an event can make a session's consumer again, which then counts as another consumer and takes its messages again.
+Beside a drive, a planted fault or `nojs_requests`, the sessions' numbers may be 10% outside of that.
+Beside any other event the transcripts give a lower bound alone, less 10%.
+A relay that starts again keeps its session's consumer, and only the unconfirmed messages come back: NATS counts each as a second delivery, and the relay numbers it from 1 again.
+A role message that the role's next holder took can come a second time to the relay of the holder before it, whose session read neither: so each of the phase's `role_forwards` allows one second delivery that no transcript shows.
+The listener still makes the consumer again where a pull request waits on it, its filter changed, it has delivered past the stream's end, or it is gone. It then counts as another consumer, and what comes back as first deliveries.
+So the judge takes a receipt that is not its session's first of the message as either.
 The other kinds may there be 10% outside of their bounds.
+
+The same line parts the rest of the phase.
+Only an event that ends a session, a listener or a server can make the system refuse load, keep a receipt from its answer, deliver a message again or leave a stop with nothing to delete.
+In every other phase the refusals are those of the `request_answer` lines, each receipt is answered `done`, and its delivery count is how often its session had the message.
+Each receipt and stop names the listener that its session had registered at.
 The Job's record is a second source for what the run was given: the driver's environment states the results folder, the run file's SHA-256, the harness commit, the store's class and the pod's deadline, and the record must name the same.
 Each control patch that the record names, of a build or of the harness, must have the SHA-256 of the committed `controls/` file.
 
@@ -1689,6 +1737,9 @@ What the event parts hold is a second source for the record:
 - a phase's lag of messages and webhooks, its refusals, the messages that the stream took and the sender that each names to the `request_answer` lines.
 
 The lag of any other action, and what `load.waited` counts, has no line of its own: the record alone holds it.
+
+A drive is held to what the run stored of the same moments (`judge_drives.go`): its messages to the phase's `stored_messages` and `recipient_transcripts`, its calls to the `request_answer` lines, its claims to `recipient_changes`, and each log line that it cites to the output of the program that it names.
+The audit is held to itself and to the run file (`judge_audit.go`): each step's ratio and verdicts to its two totals, `by_program`, `observers` and `unknown_clients` to `by_client`, the whole run to `audit-subjects.json`, the pending limits to the run file's, and `nojs_requests` to its schedule, its share and its advisories.
 Each registration's `ConsumerStart` and `ResumeSeq` must follow from its client's first registration and from what its session received, and its topics from `recipient_changes`.
 In a run with no event and no fault, a session follows a role's messages exactly where it claimed the role.
 The stream's id must be the one in the last step's stored `/jsz` answers.
@@ -1808,6 +1859,8 @@ A `next_delivery` row measures from the actual `killed_at` until the session has
 The rows hold every session that the event acted on.
 A session that is slow, absent or revoked reads no message at once, so none waits for it: its row holds no message and no time, and it counts in neither the aggregate nor `not_current` or `no_delivery`.
 A session whose message had not come by the boundary counts in `not_current` or `no_delivery`.
+Compare these times, `stream_reads.session` and `stream_bytes_per_delivered` only between builds that restart a relay in the same way.
+A listener since cybermonklabs/legion#14818 keeps the session's consumer, which takes 250 ms or more where messages are unconfirmed and reads fewer messages again; an older one makes the consumer again.
 An unobserved answer or frame keeps its session identity with null `observed_at` and `ms`; its known `origin_at` remains present.
 If the kill itself did not occur, `origin_at` is null too.
 These rows describe what each session read while assigned to a listener, not which process an opaque reply inbox identifies.
@@ -2056,6 +2109,27 @@ The audit run is the stepped run of `h-v-memory` again, with the same profile ve
 - `setup`: each setup hook that ran, in the order it ran ("Setup hooks"); a run with no setup hook has none.
 - `comparison`: an object that a finalizer of the run may set. `results-v1.schema.json` requires only its `schema` version, and a record with none is valid.
   At most one finalizer of a run sets it (`FinalizerResult.Comparison`): a second, which the failure names with the first, or one that is no JSON object whose `schema` is a whole number of 1 or more, fails the finalization; the record keeps the comparison of the first finalizer that set one, where it is such an object.
+
+## The harness's own tests
+
+`test_groups.bzl` splits the package's tests into Bazel targets, so `bazel test //packages/envoy/loadtest/envoyload/...` gives each heavy test a process of its own.
+Many of them start real programs and NATS servers and hold them to real times, so a machine with other heavy work can fail one though nothing is wrong.
+These six have failed so:
+
+- `TestTheRecordHoldsEachRoleSendWithItsPathCallerAndGeneration`
+
+- `TestTheEventsShowTheirEffectsOnRealListeners`
+
+- `TestAnAuthorizationReloadWaitsForNATSCompletionBeforeSampling`
+
+- `TestASessionsOwnRegistrationNeverDoublesTheScheduledOnes`
+
+- `TestAHeldMentionThatDispatchCannotSendIsNotMade`
+
+- `TestTheHeldMentionIsMadeByTheProgramsTheRunGivesTheDrive`
+
+Run a red one of these again alone, by its Bazel target.
+One that fails alone shows a fault.
 
 ## The corpus manifest
 

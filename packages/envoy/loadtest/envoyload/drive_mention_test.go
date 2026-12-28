@@ -412,16 +412,6 @@ func mentionTestProgram(m jobj, name string) jobj {
 	return nil
 }
 
-func mentionTestParent(m jobj) {
-	order := mentionTestRead(m, "order")
-	order["value"] = slices.DeleteFunc(order["value"].([]any), func(o any) bool { return o.(jobj)["step"] == "mention_waiting" })
-	for _, moment := range order["value"].([]any) {
-		if moment.(jobj)["step"] == "mention_received" {
-			moment.(jobj)["at"] = jt(4 * time.Second)
-		}
-	}
-}
-
 // drives.first-delivery takes one arrival of the mention alone: Dispatch's own send of it, by the
 // Dispatch that the drive names at the build the run gives it. The copy of the comment's own event
 // is another message, and a send of another Dispatch is no evidence of the drive's.
@@ -439,7 +429,9 @@ func TestTheHeldMentionClauseTakesOnlyTheDrivesOwnSend(t *testing.T) {
 		{"a drive on the run's listener", fails("drives.first-delivery"), program(programListener, "own", false)},
 		{"a listener at another build than the run gives the drive", fails("drives.first-delivery"), program(programListener, "build", testHarnessCommit)},
 		{"a record that names the listener's build", fails("drives.first-delivery"), func(m jobj) { mentionTestDrive(m)["build"] = testHarnessCommit }},
-		{"a build that sends the mention first", fails("drives.first-delivery"), mentionTestParent},
+		{"a build that sends the mention first", fails("drives.first-delivery"), func(m jobj) {
+			maps.Copy(m, madeDrivesAt(mentionFixRun, madeBuild{mentionFirst: true}).jobj())
+		}},
 	}, []string{"drives.first-delivery", "drives.event-exists", "drives.no-loss", "drives.not-served", "drives.refusals"})
 }
 
@@ -450,7 +442,7 @@ func TestTheParentsMentionRunDeclaresTheFailureItsBuildShows(t *testing.T) {
 	if r := judgeOK(t, sideAJudges(), "h-v-drive-events", parent, JudgeOptions{}); r.Passed {
 		t.Errorf("the parent's run passes on a record with the event first\n%s", verdictText(r))
 	}
-	mentionTestParent(parent)
+	parent = madeDrivesAt(mentionParentRun, madeBuild{mentionFirst: true}).jobj()
 	r := judgeOK(t, sideAJudges(), "h-v-drive-events", parent, JudgeOptions{})
 	if !r.Passed || !slices.Equal(r.ExpectFail, []string{"drives.first-delivery"}) || statusOf(r, "drives.first-delivery") != ClauseFail {
 		t.Fatalf("the parent's run reads %s (%s) on the record its build leaves\n%s", r.Status, r.Error, verdictText(r))

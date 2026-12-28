@@ -77,8 +77,9 @@ func (v *judgeView) claimIssues(rows eventRows) []string {
 			}
 		}
 	}
-	asked := map[RoleClaim]bool{}
+	asked, answers := map[RoleClaim]bool{}, lastAnswers{}
 	for _, c := range v.changes.Claims {
+		wrong.note(answers.late(c.SessionID+" "+c.Role, c.AskedAt, c.AnsweredAt), "calls for a role whose answer came after the next of their session was asked for, or too late for a call", c.SessionID, c.AskedAt)
 		key, call := sessionRole{c.SessionID, c.Role}, RoleClaim{Role: c.Role, SessionID: c.SessionID, AskedAt: c.AskedAt}
 		wrong.note(asked[call], "calls for a role that stand in it twice", c.SessionID, c.AskedAt)
 		asked[call] = true

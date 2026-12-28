@@ -2032,6 +2032,7 @@ func TestTheControlRecordAndItsCopiesPass(t *testing.T) {
 		t.Error("the judge reads a made copy and a registered copy of one record")
 	}
 
+	parts := maps.Clone(controlParts)
 	tenthOut := func(change auditControlChange) *EndRecord {
 		made, err := apiAuditControlRecord("api-audit-control-tenth-out", change)
 		if err != nil {
@@ -2041,6 +2042,7 @@ func TestTheControlRecordAndItsCopiesPass(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		maps.Copy(parts, made.stored)
 		return madeJSON[*EndRecord](record)
 	}
 	expect(t, "a copy that also leaves out a tenth", tenthOut(func(advs []auditControlAdvisory) []auditControlAdvisory {
@@ -2051,7 +2053,7 @@ func TestTheControlRecordAndItsCopiesPass(t *testing.T) {
 	files := control[judgeTestRunFilesKey].(fstest.MapFS)
 	files[controlFile], files[auditControlRunFile] = files[auditControlRunFile], &fstest.MapFile{Data: made(committedRunFiles.ReadFile(auditControlRunFile))}
 	control["run"].(jobj)["file"] = controlFile
-	if report := judgeOK(t, sideAJudges(), "h-v-api-audit", control, JudgeOptions{CopyOf: original, Attempt: controlParts}); !report.Passed {
+	if report := judgeOK(t, sideAJudges(), "h-v-api-audit", control, JudgeOptions{CopyOf: original, Attempt: parts}); !report.Passed {
 		t.Errorf("the tenth-out copy as its control reads %s (%s)\n%s", report.Status, report.Error, verdictText(report))
 	}
 }

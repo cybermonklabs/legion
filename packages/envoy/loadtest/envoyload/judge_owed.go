@@ -85,6 +85,115 @@ func (s owedStep) statedIssues(p jvPhase) []string {
 	return issues
 }
 
+// scheduledFamilies builds the step's schedule again where the run leaves some of its profile out:
+// what a replay's webhooks would have stored, and what a build marked before_counters may not. It is
+// nil for a profile that has no schedule, which no run can have offered.
+func (s owedStep) scheduledFamilies(seed int64, excusing bool) map[string]FamilyStores {
+	replayed := s.phase.ReplayRatePerS != nil
+	if !replayed && !excusing {
+		return nil
+	}
+	schedule, err := buildRampedSchedule(s.profile, seed, s.ramp, s.duration)
+	if err != nil {
+		return nil
+	}
+	return familyStores(s.profile.Axes, schedule, s.ramp, replayed, excusing, nil)
+}
+
+// actions builds the step's load again from its run file and seed, as the driver did. It holds the
+// fetches of each service durable, also of one that a program under test reads.
+func (s owedStep) actions(seed int64) ([]loadAction, error) {
+	schedule, err := buildRampedSchedule(s.profile, seed, s.ramp, s.duration)
+	if err != nil {
+		return nil, err
+	}
+	if s.phase.ReplayRatePerS != nil {
+		schedule = withoutProfileWebhooks(schedule)
+	}
+	return loadActions(&EventContext{}, schedule, ScheduleRunOptions{profileReads: func(int) bool { return true }}), nil
+}
+
+// planned sums each axis of the actions over the steady window, and the burst over each minute of it.
+func (s owedStep) planned(actions []loadAction) (axes map[string]float64, burst map[time.Duration]float64) {
+	axes, burst = map[string]float64{}, map[time.Duration]float64{}
+	for _, action := range actions {
+		minute := steadyMinute(s.ramp, s.ramp+s.duration, action.at)
+		if minute < 0 {
+			continue
+		}
+		for _, axis := range action.axes {
+			if axis.axis == "burst" {
+				burst[minute] += axis.n
+				axes["burst"] = max(axes["burst"], burst[minute])
+				continue
+			}
+			axes[axis.axis] += axis.n
+		}
+	}
+	return axes, burst
+}
+
+// replayedIssues holds a replay's phase to its schedule without the profile's webhooks, and the
+// webhooks, the recipients and the burst that it offered to what it sent and stored.
+func (s owedStep) replayedIssues(p jvPhase, planned map[string]float64, sent []sentRequest) []string {
+	var issues issueList
+	for axis, want := range planned {
+		if _, held := p.Load.Steady[axis]; !held && !strings.HasPrefix(axis, fetchKind("")) {
+			issues.addf("phase %s holds nothing of %s, and its schedule %g", s.name(), axis, want)
+		}
+	}
+	for _, axis := range slices.Sorted(maps.Keys(p.Load.Steady)) {
+		if c := p.Load.Steady[axis]; axis != "live_sessions" && axis != "roles_held" && c.Planned != planned[axis] {
+			issues.addf("phase %s planned %g of %s, and its schedule %g", s.name(), c.Planned, axis, planned[axis])
+		}
+	}
+	offered := offeredOf(p)
+	if offered.err != nil {
+		return issues
+	}
+	seconds := p.EndedAt.Sub(p.RampEndAt).Seconds()
+	in := func(at time.Time) bool { return !at.Before(p.RampEndAt) && at.Before(p.EndedAt) }
+	busiest, minutes, github := 0.0, map[time.Duration]float64{}, map[time.Duration]float64{}
+	rates := map[string]float64{githubBusiestMinuteComponent: 0}
+	for _, r := range sent {
+		if r.kind != actionWebhook || r.target == "" || !in(r.started) {
+			continue
+		}
+		rates[r.target] += 1 / seconds
+		minute := r.started.Sub(p.RampEndAt) / time.Minute
+		minutes[minute]++
+		busiest = max(busiest, minutes[minute])
+		if strings.HasPrefix(r.target, "github ") {
+			github[minute]++
+			rates[githubBusiestMinuteComponent] = max(rates[githubBusiestMinuteComponent], github[minute])
+		}
+	}
+	stored, service := 0.0, 0
+	for _, family := range p.Load.StoredByFamily {
+		stored += family.Stored
+	}
+	for _, consumer := range p.ServiceConsumers.Consumers {
+		service += consumer.Eligible
+	}
+	recipients := map[string]float64{"session": planned["recipients_per_message_by_kind/session"] / stored}
+	if service > 0 {
+		recipients["service_durable"] = float64(service) / stored
+	}
+	if roles := countOf(p.StoredMessages, func(m StoredMessage) bool { return !m.Control && m.RecipientKind == "role" && in(m.StoredAt) }); roles > 0 {
+		recipients["role"] = float64(roles) / stored
+	}
+	const webhooks, perMessage = "webhook_deliveries_per_s", "recipients_per_message_by_kind"
+	measured, shown := offeredComponents(offered.measures), map[string]map[string]float64{webhooks: rates, perMessage: recipients}
+	for _, d := range slices.Concat(axisDiffers(measured, shown, webhooks, 1, 1e-6, 0), axisDiffers(measured, shown, perMessage, 1, 1e-6, 0)) {
+		issues.addf("phase %s offered %s, which its deliveries, messages and consumers show", s.name(), d)
+	}
+	// Most of what a replay stores is followed by no session, so the record holds no time of it.
+	if least, most := stored/math.Ceil(s.duration.Minutes()), planned["burst"]+busiest; offered.measures.Burst < least || offered.measures.Burst > most {
+		issues.addf("phase %s offered a burst of %g, and its messages and deliveries make one of %.0f to %.0f", s.name(), offered.measures.Burst, least, most)
+	}
+	return issues
+}
+
 func (s owedStep) loadIssues(p jvPhase) []string {
 	if p.Load == nil {
 		return nil
@@ -150,9 +259,6 @@ func (s owedStep) loadIssues(p jvPhase) []string {
 		if answered := counts.Accepted + counts.ExpectedRefusals; answered > counts.Sent*(1+1e-9) {
 			issues.addf("phase %s sent %g of %s, and the system answered %g of it", s.name(), counts.Sent, axis, answered)
 		}
-		if axis != "burst" && counts.Sent > counts.Planned && !nearOwed(counts.Sent, counts.Planned) {
-			issues.addf("phase %s sent %g of %s, and planned %g", s.name(), counts.Sent, axis, counts.Planned)
-		}
 	}
 	return append(issues, s.offeredIssues(p)...)
 }
@@ -193,7 +299,7 @@ func (s owedStep) offeredIssues(p jvPhase) []string {
 			for _, d := range axisDiffers(measured, stored, axis, 1, 1e-9, 0) {
 				issues.addf("phase %s offered %s, which its stored messages show", s.name(), d)
 			}
-		case s.phase.ReplayRatePerS == nil:
+		case s.phase.ReplayRatePerS == nil || !slices.Contains([]string{"burst", "recipients_per_message_by_kind", "webhook_deliveries_per_s"}, axis):
 			for _, d := range axisDiffers(measured, owed, axis, 1, offeredTolerance, 0) {
 				issues.addf("phase %s offered %s, beyond %g%%", s.name(), d, 100*offeredTolerance)
 			}
@@ -408,6 +514,9 @@ func notServedVerdict(ctx context.Context, in *JudgeInput, v *judgeView, id stri
 			continue
 		case want.Status == ruleNotRun && (r.Status != ruleNotRun || r.Program != want.Program):
 			broken.addf("rule %s is reported %q for the program %q, not %s for %s: the run file starts none of the programs that serve its series %v", name, r.Status, r.Program, ruleNotRun, want.Program, want.Series)
+			continue
+		case want.Status == ruleNotRun && (len(r.MissingSeries) > 0 || r.Health != "" || r.LastError != "" || len(r.Transitions) > 0):
+			broken.addf("rule %s is reported %s, with the missing series %v, the health %q, the error %q and %d states", name, r.Status, r.MissingSeries, r.Health, r.LastError, len(r.Transitions))
 			continue
 		case want.Status == ruleNotRun:
 			notRun = append(notRun, fmt.Sprintf("%s (%s)", name, r.Program))

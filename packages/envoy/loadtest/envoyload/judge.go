@@ -640,7 +640,7 @@ func (r *judgeRegistry) judge(ctx context.Context, check string, rec *EndRecord,
 		problems = append(problems, reconcileWhole(wholeIssues(ctx, in, view), report.Clauses)...)
 	}
 	if exit := r.controlExit(rec.Execution.Executor); !opts.copied && exit == nil {
-		holdToPlantedFault(r.faults[committed.file], committed.file, expected, report.Clauses)
+		holdToPlantedFault(r.faults[committed.file], committed.file, committed.run.Run.Knobs, expected, report.Clauses)
 	}
 	for _, owner := range slices.Sorted(maps.Keys(judgeErrs)) {
 		problems = append(problems, fmt.Sprintf("judge of side %s: %v", cmp.Or(owner, "every"), judgeErrs[owner]))
@@ -1399,7 +1399,7 @@ type jvEvent struct {
 	InstanceID              string            `json:"instance_id"`
 	MovedSessions           int               `json:"moved_sessions"`
 	NotCurrent              int               `json:"not_current"`
-	NoDelivery              int               `json:"no_delivery"`
+	NoDelivery              *int              `json:"no_delivery"`
 	ReceiptWaits            *LatencySummary   `json:"receipt_waits"`
 	Evidence                evidenceList      `json:"evidence"`
 	TimingObservations      *ObservationParts `json:"timing_observations"`
@@ -1422,6 +1422,36 @@ type jvEvent struct {
 	MessagesWaiting         int               `json:"messages_waiting"`
 	StoredAfterKill         *LatencySummary   `json:"stored_after_kill"`
 	OwnMessages             *OwnMessages      `json:"own_messages"`
+	Params                  map[string]any    `json:"params"`
+	NotRunRoute             *string           `json:"not_run_route"`
+	LoadErrors              refusedCounts     `json:"load_errors"`
+	HandOverErrors          refusedCounts     `json:"hand_over_errors"`
+	Reloads                 []HarnessReload   `json:"harness_reloads"`
+	Share                   *float64          `json:"share"`
+	ReceiptIntervalS        *float64          `json:"receipt_interval_s"`
+	NotSlowed               *int              `json:"not_slowed"`
+	ReceivedAnyway          *int              `json:"received_anyway"`
+}
+
+// refusedCounts are the load's errors that one event explains, by action and status.
+type refusedCounts map[string]map[string]int
+
+func (c refusedCounts) add(failed LoadError) {
+	if c[failed.Action] == nil {
+		c[failed.Action] = map[string]int{}
+	}
+	c[failed.Action][failed.Status]++
+}
+
+func (c refusedCounts) sum(other refusedCounts) {
+	for action, statuses := range other {
+		if c[action] == nil {
+			c[action] = map[string]int{}
+		}
+		for status, n := range statuses {
+			c[action][status] += n
+		}
+	}
 }
 
 type jvFault struct {
@@ -1446,14 +1476,21 @@ func (r *jvFault) UnmarshalJSON(data []byte) error {
 }
 
 type jvDrive struct {
-	Phase         *string        `json:"phase"`
-	Outcome       string         `json:"outcome"`
-	Error         *string        `json:"error"`
-	Params        map[string]any `json:"params"`
-	Build         string         `json:"build"`
-	Reads         []DriveRead    `json:"reads"`
-	HandbackProxy string         `json:"handback_proxy"`
-	BytesHeld     *bool          `json:"bytes_held_in_client_send_queue"`
+	Phase         *string         `json:"phase"`
+	AtS           *float64        `json:"at_s"`
+	StartedAt     time.Time       `json:"started_at"`
+	EndedAt       *time.Time      `json:"ended_at"`
+	Outcome       string          `json:"outcome"`
+	NotRunRoute   *string         `json:"not_run_route"`
+	Error         *string         `json:"error"`
+	Evidence      []EventEvidence `json:"evidence"`
+	LoadErrors    refusedCounts   `json:"load_errors"`
+	Reloads       []HarnessReload `json:"harness_reloads"`
+	Params        map[string]any  `json:"params"`
+	Build         string          `json:"build"`
+	Reads         []DriveRead     `json:"reads"`
+	HandbackProxy string          `json:"handback_proxy"`
+	BytesHeld     *bool           `json:"bytes_held_in_client_send_queue"`
 
 	fields map[string]any
 }
@@ -1943,7 +1980,7 @@ func (v *judgeView) eventIssues() []string {
 					}
 				}
 			}
-			if owed := scheduled[name]; listed < owed || held < owed {
+			if owed := scheduled[name]; listed < owed || held != listed {
 				issues.addf("the run file schedules %s %d time(s) in phase %s: the phase's list names it %d time(s), and the record holds %d of it there", name, owed, phase.Name, listed, held)
 			}
 		}
@@ -2535,6 +2572,7 @@ func requestTimings(ctx context.Context, in *JudgeInput, phase jvPhase) phaseAns
 	}
 	partIssues := visitTimingParts(ctx, in, phase.RequestAnswers, func(kind string, writtenAt time.Time, raw json.RawMessage) {
 		var answer workloadAnswer
+		event := ""
 		switch kind {
 		case "request_answer":
 			if err := json.Unmarshal(raw, &answer); err != nil {
@@ -2544,13 +2582,14 @@ func requestTimings(ctx context.Context, in *JudgeInput, phase jvPhase) phaseAns
 		case "webhook_delivery":
 			var replay struct {
 				workloadAnswer
-				HTTPStatus *int `json:"status"`
+				HTTPStatus *int   `json:"status"`
+				Event      string `json:"event"`
 			}
 			if err := json.Unmarshal(raw, &replay); err != nil {
 				issues.addf("phase %s has an unreadable replay answer", phase.Name)
 				return
 			}
-			answer = replay.workloadAnswer
+			answer, event = replay.workloadAnswer, replay.Event
 			answer.Status = "transport_error"
 			if replay.HTTPStatus != nil {
 				answer.Status = strconv.Itoa(*replay.HTTPStatus)
@@ -2575,10 +2614,14 @@ func requestTimings(ctx context.Context, in *JudgeInput, phase jvPhase) phaseAns
 			return
 		}
 		seen[answer.RequestID] = true
+		request := sentOf(answer)
+		if event != "" {
+			request.target = strings.TrimPrefix(deref(answer.Route), "/webhook/") + " " + event
+		}
 		if answer.Control {
-			own = append(own, sentOf(answer))
+			own = append(own, request)
 		} else {
-			sent = append(sent, sentOf(answer))
+			sent = append(sent, request)
 		}
 		if answer.MS < 0 || !answerOutcomeValid(answer) {
 			issues.addf("phase %s request %d has an invalid answer time or status: %s %q on %s",
@@ -2595,9 +2638,9 @@ func requestTimings(ctx context.Context, in *JudgeInput, phase jvPhase) phaseAns
 		}
 		if ms, ok := window.sinceScheduled(answer); ok {
 			scheduled[answer.Kind] = append(scheduled[answer.Kind], ms)
-			if label == "steady" && answer.Transport == answerJetStream && answer.Status == answerPubAck {
-				acks = append(acks, answer.MS)
-			}
+		}
+		if label == "steady" && answer.ScheduledAt != nil && answer.Transport == answerJetStream && answer.Status == answerPubAck {
+			acks = append(acks, answer.MS)
 		}
 	})
 	issues = append(issues, partIssues...)
@@ -3017,7 +3060,7 @@ func sessionTimingIssues(ctx context.Context, in *JudgeInput, history []timingPh
 			issues.addf("%s has no individual sessions record for expected recipient %s", kind, id)
 		}
 	}
-	wantCount, wantMissing, summary := event.MovedSessions, event.NoDelivery, event.NextDelivery
+	wantCount, wantMissing, summary := event.MovedSessions, deref(event.NoDelivery), event.NextDelivery
 	if kind == "current_again" {
 		wantMissing, summary = event.NotCurrent, event.CurrentAgain
 		_ = json.Unmarshal(event.Sessions, &wantCount)
@@ -3204,7 +3247,7 @@ func countAtSendVerdict(ctx context.Context, in *JudgeInput, v *judgeView) Claus
 	if len(planted) == 0 && len(recs) == 0 {
 		return ClauseVerdict{ID: id, Status: ClausePass, Detail: "no count_at_send is planted"}
 	}
-	if len(recs) < len(planted) {
+	if len(recs) != len(planted) {
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: fmt.Sprintf("%d phase(s) plant count_at_send, the record holds %d fault record(s)", len(planted), len(recs))}
 	}
 	var issues issueList
@@ -3679,7 +3722,7 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 				}
 			}
 			for _, sv := range s.Servers {
-				if t.ByServer[sv.Server] != sv.Advisories {
+				if n, held := t.ByServer[sv.Server]; !held || n != sv.Advisories {
 					issues.addf("%s tallies %d advisories of server %s, whose reads bound %d", at, t.ByServer[sv.Server], sv.Server, sv.Advisories)
 				}
 			}
@@ -3704,7 +3747,7 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 			at, t := "step "+stepKey(s.Phase, s.Index), s.Tally
 			advisories += s.Advisories
 			for _, name := range slices.Sorted(maps.Keys(t.ByClient)) {
-				if used[name] == "" && !strings.HasPrefix(name, sessionConnectionName("")) {
+				if used[name] == "" && !isSessionConnection(name) {
 					issues.addf("%s tallies calls of the client %q, a name that no program and no part of the harness uses", at, name)
 				}
 			}
@@ -4115,13 +4158,16 @@ func apiAuditControlRecord(runID string, change auditControlChange) (*madeRecord
 		Connections: []AuditConnectionRecord{}, Readiness: []AuditReadinessRecord{}, QuietPoint: []AuditQuietRecord{},
 		StreamConsumerStartedAt: ptr(at(150 * time.Second)),
 		Steps:                   []AuditStepRecord{}, Drain: []AuditDrainRecord{}, Holds: []AuditHoldRecord{}, Failures: []FailureRecord{},
-		Subjects: *madeObject(auditSubjectsObject),
+	}
+	limits, err := auditPendingLimits(&made.run.Run)
+	if err != nil {
+		return nil, err
 	}
 	servers := map[string]*auditServerState{}
 	for i, name := range jobServers {
 		audit.Connections = append(audit.Connections, AuditConnectionRecord{
 			Server: name, ServerID: madeServerID(name), ConnectedAt: at(time.Minute), Subscriptions: []string{">"},
-			PendingLimits: AuditPendingLimitsRecord{Msgs: 1000000, Bytes: 1 << 30},
+			PendingLimits: limits,
 		})
 		for _, account := range clusterAccounts(made.run) {
 			listed, err := made.auditReadiness(name, account, at(70*time.Second))
@@ -4186,6 +4232,7 @@ func apiAuditControlRecord(runID string, change auditControlChange) (*madeRecord
 		}
 		delta += s.points[len(s.points)-1].APITotal - s.points[0].APITotal
 	}
+	audit.Subjects = *made.put(runID+"/"+auditSubjectsObject, workloadRaw(whole.subjects))
 	ratio := auditRatio(whole.advisories, delta)
 	audit.WholeRun = AuditWholeRun{Advisories: whole.advisories, APITotalDelta: delta, DifferenceRatio: ratio,
 		WithinTolerance: ratio != nil && *ratio <= auditWholeRunTolerance}
@@ -4200,6 +4247,7 @@ func apiAuditControlRecord(runID string, change auditControlChange) (*madeRecord
 // copies, and the archive of the stored objects that the three cite, into dir (`loadgen envoy-judge
 // -make-control-record`).
 func MakeAPIAuditControlRecords(dir string) error {
+	stored := keptParts{}
 	for _, f := range apiAuditControlFiles {
 		made, err := apiAuditControlRecord(f.runID, f.change)
 		if err != nil {
@@ -4216,13 +4264,9 @@ func MakeAPIAuditControlRecords(dir string) error {
 		if err := os.WriteFile(filepath.Join(dir, f.file), append(data, '\n'), 0o644); err != nil {
 			return err
 		}
-		if f.change == nil {
-			if err := keptParts(made.stored).write(filepath.Join(dir, strings.TrimSuffix(f.file, ".json")+keptArchive)); err != nil {
-				return err
-			}
-		}
+		maps.Copy(stored, made.stored)
 	}
-	return nil
+	return stored.write(filepath.Join(dir, strings.TrimSuffix(apiAuditControlFiles[0].file, ".json")+keptArchive))
 }
 
 func judgeReplay(ctx context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
@@ -4392,7 +4436,7 @@ var driveClauses = []struct {
 	reads     []string
 }{
 	{"drives.registration", "interest_registration", []string{"answers", "interest_record", "interest_keys_after_register", "interest_keys_after_heartbeat",
-		"claim_revisions", "second_listener", "interest_keys_after_deregister", "log"}},
+		"claim_revisions", "second_listener", "interest_keys_after_deregister", interestRowRead, "log"}},
 	{"drives.first-delivery", "held_first_delivery_mention", []string{"programs", "order", "held_delivery", "stored_mention", "log"}},
 	{"drives.role-kill", "role_holder_kill", []string{"deliveries_to_next_holder", "kept_role_message", "log"}},
 	{"drives.handback", "takeover_stalled_handback", []string{"client_send_queue", "handed_back", "durable_created", "deliveries", "naks", "severed_lines"}},
@@ -4444,6 +4488,9 @@ func judgeDriveEvents(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error
 				}
 				if d.Build == "" {
 					issues.addf("%s names no build", at)
+				}
+				if d.Build != "" && !slices.ContainsFunc(v.run.Builds, func(b BuildSpec) bool { return b.revision() == d.Build }) {
+					issues.addf("%s names build %s, which its run does not make", at, d.Build)
 				}
 				for _, b := range v.run.Builds {
 					own := b.revision()
@@ -4546,6 +4593,9 @@ func driveReadAs[T any](d jvDrive, name string) (T, error) {
 	if err == nil {
 		err = json.Unmarshal(raw, &read)
 	}
+	if err == nil && value != nil && !bytes.Equal(sortedJSON(value), sortedJSON(read)) {
+		err = errors.New("it lacks a member that its writer gives, or holds one that it does not")
+	}
 	if err != nil {
 		return read, fmt.Errorf("read %s: %w", name, err)
 	}
@@ -4559,16 +4609,7 @@ func driveLogIssues(at, drive string, d jvDrive) []string {
 		issues.addf("%s holds a read of another form: %v", at, err)
 		return issues
 	}
-	var lines []DriveLogLine
-	for _, read := range slices.Sorted(maps.Keys(recorded.Lines)) {
-		lines = append(lines, recorded.Lines[read]...)
-	}
-	for _, refused := range recorded.Refused {
-		lines = append(lines, refused.Line)
-	}
-	slices.SortStableFunc(lines, func(a, b DriveLogLine) int { return cmp.Or(strings.Compare(a.Log, b.Log), a.Line-b.Line) })
-	lines = slices.CompactFunc(lines, func(a, b DriveLogLine) bool { return a.Log == b.Log && a.Line == b.Line })
-	match, err := judgeDriveLog(drive, lines)
+	match, err := judgeDriveLog(drive, recorded.cited())
 	if err != nil {
 		issues.addf("%s's log is unread: %v", at, err)
 		return issues
@@ -4663,9 +4704,7 @@ func registrationIssues(at string, d jvDrive) []string {
 		issues.addf("%s's deregistration left interest keys behind: %v", at, unexpected)
 	}
 	if sessionLeft {
-		if _, ok := driveRead(d, "interest_record_after_deregister"); !ok {
-			issues.addf("%s's deregistration left %s behind with no read of its record", at, driveInterestSession)
-		} else if after, err := driveReadAs[InterestRowRead](d, "interest_record_after_deregister"); err != nil {
+		if after, err := driveReadAs[InterestRowRead](d, interestRowRead); err != nil {
 			issues.addf("%s holds a read of another form: %v", at, err)
 		} else if !after.Found {
 			issues.addf("%s's deregistration left %s behind, but its record read did not find it", at, driveInterestSession)

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,6 +20,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"gopkg.in/yaml.v3"
@@ -26,8 +28,102 @@ import (
 
 const (
 	shortRunsDir     = "testdata/short"
+	shortRunsSetting = "ENVOYLOAD_SHORT_RUNS"
+	mayChangeFile    = "may-change.json"
 	longListOfAPhase = 8
 )
+
+// shortRecords is the folder that holds the record of each short run as runs/<name>.tar.zst, as the
+// setting names it: a folder of this machine, or gs://<bucket>/<folder>, which is copied to one.
+// The run files and mayChangeFile, the values that may change in the records, are in shortRunsDir.
+var shortRecords = sync.OnceValues(func() (string, error) {
+	named := os.Getenv(shortRunsSetting)
+	place, stored := strings.CutPrefix(named, "gs://")
+	if !stored {
+		return named, nil
+	}
+	bucket, folder, _ := strings.Cut(strings.TrimSuffix(place, "/"), "/")
+	client := &StorageClient{Tokens: MetadataTokenSource{}}
+	ctx := context.Background()
+	listed, err := client.List(ctx, bucket, folder+"/runs/", "")
+	if err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp("", "short-runs-")
+	if err != nil {
+		return "", err
+	}
+	var archives []ObjectRef
+	for _, o := range listed.Items {
+		if strings.HasSuffix(o.Name, keptArchive) {
+			archives = append(archives, ObjectRef{Object: o.Name})
+		}
+	}
+	copies := readAtOnce(archives, func(archive ObjectRef) error {
+		data, _, err := client.GetBytes(ctx, bucket, archive.Object, 0)
+		if err != nil {
+			return err
+		}
+		file := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(archive.Object, folder+"/")))
+		return errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, data, 0o600))
+	})
+	return dir, errors.Join(copies...)
+})
+
+func recordsOf(tb testing.TB) string {
+	tb.Helper()
+	dir, err := shortRecords()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if dir == "" {
+		tb.Skipf("%s names no folder of records (README.md, \"The short runs\")", shortRunsSetting)
+	}
+	return dir
+}
+
+// everyRun is where a value may change in the record of each run that carried a load. A run file, or a
+// check, names the records of its own alone.
+const everyRun = "every run"
+
+type mayChangeValue struct {
+	In   string `json:"in"`
+	Path string `json:"path"`
+	How  string `json:"how"`
+	Why  string `json:"why"`
+}
+
+func valuesThatMayChange(tb testing.TB) []mayChangeValue {
+	tb.Helper()
+	data, err := os.ReadFile(filepath.Join(shortRunsDir, mayChangeFile))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	var values []mayChangeValue
+	reader := json.NewDecoder(bytes.NewReader(data))
+	reader.DisallowUnknownFields()
+	if err := reader.Decode(&values); err != nil {
+		tb.Fatalf("%s: %v", mayChangeFile, err)
+	}
+	for i, v := range values {
+		if v.In == "" || v.Path == "" || v.How == "" || v.Why == "" || slices.Contains(values[:i], v) {
+			tb.Fatalf("line %d of %s names no run, value, change or reason, or repeats an earlier line: %+v", i+1, mayChangeFile, v)
+		}
+	}
+	return values
+}
+
+func (r *shortRun) mayChange(check, input string, c valueChange, values []mayChangeValue, excused map[mayChangeValue]bool) bool {
+	return !slices.ContainsFunc(strings.Split(c.path, " = "), func(place string) bool {
+		i := slices.IndexFunc(values, func(v mayChangeValue) bool {
+			return v.Path == input+place && v.How == c.how && (v.In == everyRun && r.whole.LoadSections != nil || v.In == check || v.In == r.file)
+		})
+		if i >= 0 {
+			excused[values[i]] = true
+		}
+		return i < 0
+	})
+}
 
 type storedParts struct {
 	keptParts
@@ -64,11 +160,11 @@ type shortRun struct {
 	repeats []readRepeat
 }
 
-func shortRunFiles(tb testing.TB, extension string) []string {
+func shortRunFiles(tb testing.TB, dir, extension string) []string {
 	tb.Helper()
 	var files []string
 	for _, pattern := range []string{"runs/*" + extension, "runs/controls/*" + extension} {
-		found, err := fs.Glob(os.DirFS(shortRunsDir), pattern)
+		found, err := fs.Glob(os.DirFS(dir), pattern)
 		if err != nil {
 			tb.Fatal(err)
 		}
@@ -81,7 +177,7 @@ func shortRunFiles(tb testing.TB, extension string) []string {
 
 func readShortRun(tb testing.TB, file string) *shortRun {
 	tb.Helper()
-	parts, err := readKept(filepath.Join(shortRunsDir, strings.TrimSuffix(file, ".yaml")+keptArchive))
+	parts, err := readKept(filepath.Join(recordsOf(tb), strings.TrimSuffix(file, ".yaml")+keptArchive))
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -372,6 +468,8 @@ func (r *shortRun) runFileInput() (changedInput, error) {
 	}}, nil
 }
 
+func edits(of ...jsonEdit) func() []jsonEdit { return func() []jsonEdit { return of } }
+
 func (r *shortRun) partInputs() []changedInput {
 	var inputs []changedInput
 	kinds := map[string]bool{resultsObject: true, failedObject: true, keptJob: true, keptAttempts: true, keptSums: true}
@@ -392,7 +490,7 @@ func (r *shortRun) partInputs() []changedInput {
 		whole := jsonEdit{from: 0, to: len(data)}
 		last := jsonEdit{from: len(data) - 1, to: len(data), with: []byte("#")}
 		inputs = append(inputs, changedInput{name: "part " + kind, text: text,
-			changes: []valueChange{{how: howRemoved, every: true, tries: [][]jsonEdit{nil}}, {how: howEmptied, every: true, tries: [][]jsonEdit{{whole}}}, {how: howChanged, every: true, tries: [][]jsonEdit{{last}}}},
+			changes: []valueChange{{how: howRemoved, every: true, tries: []func() []jsonEdit{edits()}}, {how: howEmptied, every: true, tries: []func() []jsonEdit{edits(whole)}}, {how: howChanged, every: true, tries: []func() []jsonEdit{edits(last)}}},
 			try: func(edits []jsonEdit) (*EndRecord, JudgeOptions, error) {
 				parts, opts := maps.Clone(r.parts.keptParts), r.opts
 				if edits == nil {
@@ -401,6 +499,9 @@ func (r *shortRun) partInputs() []changedInput {
 					parts[name] = spliced(data, 0, len(data), edits)
 				}
 				opts.Attempt, opts.cache = storedParts{parts, r.parts.generations}, r.opts.cache.withoutObject(name)
+				if name == keptLines { // it stands for the outputs of every process, by their own names
+					opts.cache = newJudgeCache()
+				}
 				return r.whole, opts, nil
 			}})
 	}
@@ -418,7 +519,7 @@ func (r *shortRun) survivors(check string, in changedInput) ([]valueChange, chan
 		refused, same, survived := true, false, false
 		var noJSON error
 		for _, edits := range c.tries {
-			rec, opts, err := in.try(edits)
+			rec, opts, err := in.try(edits())
 			if errors.Is(err, errNoJSON) {
 				noJSON = fmt.Errorf("%s%s %s: %w", in.name, c.path, c.how, err)
 			}
@@ -456,7 +557,7 @@ func (r *shortRun) survivors(check string, in changedInput) ([]valueChange, chan
 func (r *shortRun) options(check string) JudgeOptions {
 	opts := r.opts
 	if m, ok := CheckClauseManifest(check); ok && m.MergeCommit {
-		opts.MergeCommit = r.whole.Harness.Commit
+		opts.MergeCommit = deref(r.whole.Builds[0].Commit)
 	}
 	return opts
 }
@@ -464,7 +565,7 @@ func (r *shortRun) options(check string) JudgeOptions {
 func shortRunsOf(t *testing.T, check string) []*shortRun {
 	t.Helper()
 	var runs []*shortRun
-	for _, file := range shortRunFiles(t, keptArchive) {
+	for _, file := range shortRunFiles(t, recordsOf(t), keptArchive) {
 		data, err := os.ReadFile(filepath.Join(shortRunsDir, filepath.FromSlash(file)))
 		if err != nil {
 			t.Fatal(err)
@@ -480,25 +581,25 @@ func shortRunsOf(t *testing.T, check string) []*shortRun {
 		}
 	}
 	if len(runs) == 0 {
-		t.Skipf("no short run of %s is committed", check)
+		t.Fatalf("%s holds no record of %s", recordsOf(t), check)
 	}
 	return runs
 }
 
 func eachValueCounts(t *testing.T, check string) {
-	excused, runs := map[mayChangeValue]bool{}, shortRunsOf(t, check)
+	excused, runs, values := map[mayChangeValue]bool{}, shortRunsOf(t, check), valuesThatMayChange(t)
 	for _, r := range runs {
-		t.Run(r.file, func(t *testing.T) { r.eachValueCounts(t, check, excused) })
+		t.Run(r.file, func(t *testing.T) { r.eachValueCounts(t, check, values, excused) })
 	}
-	for _, v := range valuesThatMayChange {
-		judged := v.in == check || v.in == everyRun && check == "h-v-job" || slices.ContainsFunc(runs, func(r *shortRun) bool { return r.file == v.in })
+	for _, v := range values {
+		judged := v.In == check || v.In == everyRun && check == "h-v-job" || slices.ContainsFunc(runs, func(r *shortRun) bool { return r.file == v.In })
 		if judged && !excused[v] {
-			t.Errorf("%s %s does not pass in %s, so its line in valuesThatMayChange can go", v.path, v.how, cmp.Or(v.in, check))
+			t.Errorf("%s %s does not pass in %s, so its line in %s can go", v.Path, v.How, v.In, mayChangeFile)
 		}
 	}
 }
 
-func (r *shortRun) eachValueCounts(t *testing.T, check string, excused map[mayChangeValue]bool) {
+func (r *shortRun) eachValueCounts(t *testing.T, check string, values []mayChangeValue, excused map[mayChangeValue]bool) {
 	t.Helper()
 	report, err := r.judge(check, r.whole, r.opts)
 	if err != nil || !report.Passed {
@@ -517,7 +618,7 @@ func (r *shortRun) eachValueCounts(t *testing.T, check string, excused map[mayCh
 		hows, said := map[string][]string{}, map[string]string{}
 		for _, c := range passed {
 			at := in.name + c.path
-			if r.mayChange(check, in.name, c, excused) {
+			if r.mayChange(check, in.name, c, values, excused) {
 				continue
 			}
 			hows[at] = append(hows[at], c.how)
@@ -554,11 +655,7 @@ func TestEachValueOfAProductionRunCounts(t *testing.T) {
 
 func TestAShortRunFailsTheCommittedRunFile(t *testing.T) {
 	t.Parallel()
-	files := shortRunFiles(t, keptArchive)
-	if len(files) == 0 {
-		t.Skip("no short run is committed")
-	}
-	for _, file := range files {
+	for _, file := range shortRunFiles(t, recordsOf(t), keptArchive) {
 		t.Run(file, func(t *testing.T) {
 			t.Parallel()
 			short, err := os.ReadFile(filepath.Join(shortRunsDir, filepath.FromSlash(file)))
@@ -586,26 +683,22 @@ func TestAShortRunFailsTheCommittedRunFile(t *testing.T) {
 
 var runsWithNoRecord = []string{"runs/controls/audit-made-record.yaml", unknownEventControl}
 
+func TestEachShortRunHasItsRecord(t *testing.T) {
+	t.Parallel()
+	if held, files := shortRunFiles(t, recordsOf(t), keptArchive), shortRunFiles(t, shortRunsDir, ".yaml"); !slices.Equal(slices.Sorted(slices.Values(held)), slices.Sorted(slices.Values(files))) {
+		t.Errorf("%s holds the records of %q, and should hold those of %q", recordsOf(t), held, files)
+	}
+}
+
 func TestEachCommittedRunFileHasAShorterRun(t *testing.T) {
 	t.Parallel()
 	committed := slices.Concat(made(fs.Glob(committedRunFiles, "runs/*.yaml")), made(fs.Glob(committedRunFiles, "runs/controls/*.yaml")))
-	files, records := shortRunFiles(t, ".yaml"), shortRunFiles(t, keptArchive)
-	for _, file := range slices.Concat(files, records) {
-		if !slices.Contains(committed, file) || slices.Contains(runsWithNoRecord, file) {
-			t.Errorf("%s has a short run, and no Job runs a committed run file of that name", file)
-		}
+	jobs := slices.DeleteFunc(committed, func(file string) bool { return slices.Contains(runsWithNoRecord, file) })
+	files := shortRunFiles(t, shortRunsDir, ".yaml")
+	if slices.Sort(jobs); !slices.Equal(slices.Sorted(slices.Values(files)), jobs) {
+		t.Fatalf("%s holds the run files %q, and Jobs run the committed files %q", shortRunsDir, files, jobs)
 	}
-	for _, file := range committed {
-		if slices.Contains(runsWithNoRecord, file) {
-			continue
-		}
-		if len(records) > 0 && !slices.Contains(records, file) {
-			t.Errorf("%s has no short record", file)
-		}
-		if !slices.Contains(files, file) {
-			t.Errorf("%s has no short run file", file)
-			continue
-		}
+	for _, file := range jobs {
 		sized := func(data []byte) *RunFile {
 			run := made(ParseRunFile(data))
 			run.Settle, run.NATS.StoreGiB, run.NATS.StoreBelowProduction = RunSettle{}, 0, false
@@ -625,5 +718,187 @@ func TestEachCommittedRunFileHasAShorterRun(t *testing.T) {
 		if !reflect.DeepEqual(short, long) {
 			t.Errorf("the short %s differs from the committed file in more than its load:\n%s\n%s", file, encodedJSON(short), encodedJSON(long))
 		}
+	}
+}
+
+// refusedRecord is a short run's record that a test may change beside its stored parts.
+type refusedRecord struct {
+	t        *testing.T
+	run      *shortRun
+	record   EndRecord
+	sections LoadSections
+	parts    keptParts
+}
+
+func (r *shortRun) toChange(t *testing.T) *refusedRecord {
+	c := &refusedRecord{t: t, run: r, record: *r.whole, sections: *r.whole.LoadSections, parts: maps.Clone(r.parts.keptParts)}
+	c.record.LoadSections, c.record.EventParts = &c.sections, slices.Clone(r.whole.EventParts)
+	return c
+}
+
+func (c *refusedRecord) edit(raw *json.RawMessage, edit func(value any)) {
+	c.t.Helper()
+	reader := json.NewDecoder(bytes.NewReader(*raw))
+	reader.UseNumber()
+	var value any
+	if err := reader.Decode(&value); err != nil {
+		c.t.Fatal(err)
+	}
+	edit(value)
+	*raw = workloadRaw(value)
+}
+
+// each edits the rows of one list of each phase.
+func (c *refusedRecord) each(list string, edit func(rows []any) []any) {
+	c.edit(&c.sections.Phases, func(phases any) {
+		for _, phase := range phases.([]any) {
+			phase.(jobj)[list] = edit(phase.(jobj)[list].([]any))
+		}
+	})
+}
+
+func (c *refusedRecord) follows(edit func(rows []any) []any) {
+	c.edit(&c.sections.Recipients, func(changes any) { changes.(jobj)["follows"] = edit(changes.(jobj)["follows"].([]any)) })
+}
+
+// refusalRow edits the load_error line of the refusal, in its stored part and in the part's sum.
+func (c *refusedRecord) refusalRow(r RegistrationTranscript, edit func(row jobj)) {
+	c.t.Helper()
+	found := 0
+	for i := range c.record.EventParts {
+		ref := &c.record.EventParts[i]
+		lines := bytes.SplitAfter(c.parts[ref.Object], []byte("\n"))
+		for n, line := range lines {
+			var row workloadEventLineText
+			var failed LoadError
+			if !bytes.Contains(line, []byte(loadErrorRow)) || json.Unmarshal(line, &row) != nil || row.Kind != loadErrorRow || json.Unmarshal(row.Value, &failed) != nil || !failed.shownBy(r) {
+				continue
+			}
+			found++
+			c.edit(&row.Value, func(value any) { edit(value.(jobj)) })
+			lines[n] = append(workloadRaw(row), '\n')
+			data := slices.Concat(lines...)
+			c.parts[ref.Object], ref.Bytes, ref.SHA256 = data, uint64(len(data)), sha256Hex(data)
+		}
+	}
+	if found != 1 {
+		c.t.Fatalf("%d stored lines show the refusal, not one", found)
+	}
+}
+
+func (c *refusedRecord) judge(check string) JudgeReport {
+	c.t.Helper()
+	opts := c.run.options(check)
+	opts.Attempt, opts.cache = storedParts{c.parts, c.run.parts.generations}, newJudgeCache()
+	report, err := c.run.judge(check, &c.record, opts)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return report
+}
+
+// shiftTimes moves each time that a row holds.
+func shiftTimes(row jobj, by time.Duration) {
+	for key, value := range row {
+		switch value := value.(type) {
+		case jobj:
+			shiftTimes(value, by)
+		case string:
+			if at, err := time.Parse(time.RFC3339Nano, value); err == nil && !at.IsZero() {
+				row[key] = at.Add(by).Format(time.RFC3339Nano)
+			}
+		}
+	}
+}
+
+// TestARefusedStartOfARealRunIsLeftOutOnlyWhereItsSessionLostNothing takes each condition away from
+// each refused start of the events run, one at a time.
+func TestARefusedStartOfARealRunIsLeftOutOnlyWhereItsSessionLostNothing(t *testing.T) {
+	t.Parallel()
+	const file, check = "runs/h-v-events.yaml", "h-v-event-faults"
+	recordsOf(t)
+	run := readShortRun(t, file)
+	if report := run.toChange(t).judge(check); !report.Passed {
+		t.Fatalf("the unchanged record reads %s: %s", report.Status, report.Error)
+	}
+	view := readJudgeView(&JudgeInput{Record: run.whole})
+	starts := 0
+	for _, p := range view.phases {
+		registrations, _, err := p.transcripts()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range registrations {
+			at := func(row any, key string) time.Time {
+				return made(time.Parse(time.RFC3339Nano, row.(jobj)[key].(string)))
+			}
+			own := slices.DeleteFunc(slices.Clone(view.changes.Follows), func(c FollowChange) bool { return c.SessionID != r.SessionID })
+			next := slices.IndexFunc(own, func(c FollowChange) bool { return c.AskedAt.After(r.SentAt) })
+			if r.Status == http.StatusOK || r.KeepAlive || next < 1 || own[next].Change != ChangeFollow || own[next-1].Change != ChangeStop {
+				continue
+			}
+			starts++
+			stop, follow := own[next-1], own[next]
+			t.Logf("session %s stopped at %s, was refused %d at %s and followed again at %s", r.SessionID, stop.AskedAt, r.Status, r.SentAt, follow.AskedAt)
+			says := fmt.Sprintf("registrations of other topics than their session follows, the first of %s at %s", r.SessionID, r.SentAt.Format(time.RFC3339Nano))
+			var ended time.Time
+			var began time.Time
+			control := func(name, says string, change func(c *refusedRecord)) {
+				t.Run(r.SessionID+" "+name, func(t *testing.T) {
+					c := run.toChange(t)
+					change(c)
+					if report := c.judge(check); report.Passed || !strings.Contains(report.Error, says) {
+						t.Errorf("the record reads passed=%v and does not say %q: %.1500s", report.Passed, says, report.Error)
+					}
+				})
+			}
+			run.toChange(t).refusalRow(r, func(row jobj) {
+				ended = at(row, "ended_at")
+				for _, event := range view.events[row["event"].(string)] {
+					began = event.StartedAt
+				}
+			})
+			control("with its event taken off", says, func(c *refusedRecord) {
+				c.refusalRow(r, func(row jobj) { row["event"] = nil })
+			})
+			back := began.Sub(ended) - time.Second
+			moved := fmt.Sprintf("registrations of other topics than their session follows, the first of %s at %s", r.SessionID, r.SentAt.Add(back).Format(time.RFC3339Nano))
+			control("moved out of its event", moved, func(c *refusedRecord) {
+				shift := func(session, key string) func(rows []any) []any {
+					return func(rows []any) []any {
+						for _, row := range rows {
+							if when := at(row, key); row.(jobj)[session] == r.SessionID && !when.Before(stop.AskedAt.Add(-time.Second)) && !when.After(follow.AskedAt) {
+								shiftTimes(row.(jobj), back)
+							}
+						}
+						return rows
+					}
+				}
+				c.refusalRow(r, func(row jobj) { shiftTimes(row, back) })
+				c.follows(shift("session_id", "asked_at"))
+				c.each("session_stops", shift("session_id", "started_at"))
+				c.each("registration_transcripts", shift("SessionID", "SentAt"))
+			})
+			control("with the later follow taken away", says, func(c *refusedRecord) {
+				c.follows(func(rows []any) []any {
+					return slices.DeleteFunc(rows, func(row any) bool {
+						return row.(jobj)["session_id"] == r.SessionID && at(row, "asked_at").Equal(follow.AskedAt)
+					})
+				})
+			})
+			control("with one undecided delivery", says, func(c *refusedRecord) {
+				c.each("undecided_deliveries", func(rows []any) []any {
+					return append(rows, LostDelivery{SessionID: r.SessionID, StreamSeq: 1, Subject: r.Topics[0], StoredAt: r.SentAt, Reason: UndecidedRecipientLeft})
+				})
+			})
+			control("with its transcript taken away", fmt.Sprintf("of session %q at", r.SessionID), func(c *refusedRecord) {
+				c.each("registration_transcripts", func(rows []any) []any {
+					return slices.DeleteFunc(rows, func(row any) bool { return row.(jobj)["SessionID"] == r.SessionID && at(row, "SentAt").Equal(r.SentAt) })
+				})
+			})
+		}
+	}
+	if starts == 0 {
+		t.Skip("no session of this record was refused at its start")
 	}
 }

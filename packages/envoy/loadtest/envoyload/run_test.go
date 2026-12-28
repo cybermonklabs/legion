@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"math"
 	"os"
@@ -1312,10 +1311,7 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 // run with no event. Its four event times are the only ones missing, since no phase names an event.
 func TestTheRunRecordHoldsEveryCountAndTimeOfR3(t *testing.T) {
 	t.Parallel()
-	kept, err := readKept(filepath.Join(shortRunsDir, "runs", "h-v-job-head"+keptArchive))
-	if errors.Is(err, fs.ErrNotExist) {
-		t.Skip("no short run is committed")
-	}
+	kept, err := readKept(filepath.Join(recordsOf(t), "runs/h-v-job-head"+keptArchive))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -340,7 +340,7 @@ const (
 
 type valueChange struct {
 	path, how string
-	tries     [][]jsonEdit
+	tries     []func() []jsonEdit // made as they are tried: one in an event's evidence writes the whole of it again
 	every     bool
 }
 
@@ -434,7 +434,7 @@ func outerEdits(text *jsonText, places []valuePlace) []jsonEdit {
 func (w *changeWalk) add(t walkedText, path, how string, every bool, tries ...jsonEdit) {
 	change := valueChange{path: path, how: how, every: every}
 	for _, try := range tries {
-		change.tries = append(change.tries, outerEdits(t.outer, []valuePlace{{t.host, try}}))
+		change.tries = append(change.tries, func() []jsonEdit { return outerEdits(t.outer, []valuePlace{{t.host, try}}) })
 	}
 	w.changes = append(w.changes, change)
 }
@@ -679,7 +679,7 @@ func (w *changeWalk) together(text *jsonText) {
 			continue
 		}
 		seen[path] = true
-		w.changes = append(w.changes, valueChange{path: path, how: howTogether, tries: [][]jsonEdit{outerEdits(text, places)}, every: true})
+		w.changes = append(w.changes, valueChange{path: path, how: howTogether, tries: []func() []jsonEdit{func() []jsonEdit { return outerEdits(text, places) }}, every: true})
 	}
 }
 
@@ -693,9 +693,13 @@ func recordChanges(text *jsonText, leave map[*jsonNode]bool) []valueChange {
 }
 
 func (c valueChange) changedText(text *jsonText) string {
-	if len(c.tries) == 0 || len(c.tries[0]) == 0 {
+	if len(c.tries) == 0 {
 		return ""
 	}
-	e := c.tries[0][0]
+	edits := c.tries[0]()
+	if len(edits) == 0 {
+		return ""
+	}
+	e := edits[0]
 	return fmt.Sprintf("%s -> %s", clipMessage(text.data[e.from:e.to]), clipMessage(e.with))
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,40 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func handbackTestReads() jobj {
-	delivery := func(id, consumer, receiver string, at time.Duration) jobj {
-		return jobj{"event_id": id, "receiver": receiver, "consumer": consumer, "stream_seq": 100, "count": 1, "at": jt(at)}
-	}
-	socket := func(moment string, exists bool, state, queued int, at time.Duration) jobj {
-		return jobj{"moment": moment, "at": jt(at), "exists": exists, "tcp_state": state, "tx_queue": queued}
-	}
-	return jobj{
-		"client_send_queue": []any{
-			socket("acknowledged", true, 1, 1800, 60*time.Second), socket("handed_back", true, 1, 2000, 61*time.Second), socket("taken_over", false, 0, 0, 66*time.Second),
-		},
-		"handed_back": jlist("e1", "e2"),
-		"durable_created": []any{
-			jobj{"consumer": "_INBOX.A", "receiver": "holder", "created_at": jt(30 * time.Second)},
-			jobj{"consumer": "_INBOX.B", "receiver": "standby", "created_at": jt(65 * time.Second)},
-		},
-		"deliveries": []any{
-			delivery("e1", "_INBOX.A", "holder", 50*time.Second), delivery("e2", "_INBOX.A", "holder", 50*time.Second),
-			delivery("e1", "_INBOX.B", "standby", 66*time.Second), delivery("e2", "_INBOX.B", "standby", 66*time.Second),
-		},
-		"naks":          []any{},
-		"severed_lines": []any{jobj{"line": 40, "level": "WARN", "msg": handbackSevered, "attrs": jobj{"name": "delivery-jobs"}}},
-	}
-}
-
-func handbackTestRecord(file string) jobj {
-	m := madeDrives(file).jobj()
-	d := driveRecord(m, handbackDrive)
-	for _, read := range d["reads"].([]any) {
-		d[read.(jobj)["name"].(string)] = read.(jobj)["value"]
-	}
-	return m
-}
-
 func handbackTestDrive(m jobj) jobj { return m["drives"].(jobj)[handbackDrive].([]any)[0].(jobj) }
 
 func setHandbackTestRead(m jobj, name string, value any) {
@@ -69,17 +36,25 @@ func setHandbackTestRead(m jobj, name string, value any) {
 	}
 }
 
-func handbackTestParent(m jobj) {
+// handbackTestStandby is what the standby was delivered of the nth message handed back.
+func handbackTestStandby(m jobj, n int) jobj {
 	deliveries := handbackTestDrive(m)["deliveries"].([]any)
-	again := jobj{"event_id": "e1", "receiver": "standby", "consumer": "_INBOX.B", "stream_seq": 100, "count": 2, "at": jt(68 * time.Second)}
-	setHandbackTestRead(m, "deliveries", append(slices.Clone(deliveries), again))
-	setHandbackTestRead(m, "naks", []any{
-		jobj{"event_id": "e1", "stream_seq": 100, "count": 1, "at": jt(67 * time.Second)},
-		jobj{"event_id": "e2", "stream_seq": 101, "count": 1, "at": jt(67 * time.Second)},
-	})
+	return deliveries[len(deliveries)-handbackWaiting+n].(jobj)
+}
+
+func handbackTestNAK(m jobj, n int, after time.Duration) jobj {
+	of := handbackTestStandby(m, n)
+	return jobj{"event_id": of["event_id"], "stream_seq": of["stream_seq"], "count": 1, "at": driveTime(m, handbackDrive, after)}
+}
+
+func handbackTestParent(m jobj) {
+	again := maps.Clone(handbackTestStandby(m, 0))
+	again["count"], again["at"] = 2, driveTime(m, handbackDrive, 12_100*time.Millisecond)
+	setHandbackTestRead(m, "naks", []any{handbackTestNAK(m, 0, 12_050*time.Millisecond), handbackTestNAK(m, 1, 12_051*time.Millisecond)})
+	setHandbackTestRead(m, "deliveries", append(slices.Clone(handbackTestDrive(m)["deliveries"].([]any)), again))
 	setHandbackTestRead(m, "severed_lines", []any{})
 	sockets := slices.Clone(handbackTestDrive(m)["client_send_queue"].([]any))
-	sockets[2] = jobj{"moment": "taken_over", "at": jt(66 * time.Second), "exists": true, "tcp_state": 4, "tx_queue": 2001}
+	sockets[2] = jobj{"moment": "taken_over", "at": driveTime(m, handbackDrive, 12_500*time.Millisecond), "exists": true, "tcp_state": 4, "tx_queue": 2001}
 	setHandbackTestRead(m, "client_send_queue", sockets)
 }
 
@@ -89,7 +64,7 @@ func handbackTestParent(m jobj) {
 // without the fix leaves, fails it.
 func TestTheHandbackClauseReadsWhatBecameOfEachMessage(t *testing.T) {
 	t.Parallel()
-	base := func() jobj { return handbackTestRecord("runs/h-v-drive-3ee43257.yaml") }
+	base := func() jobj { return madeDrives("runs/h-v-drive-3ee43257.yaml").jobj() }
 	set := func(name string, value any) func(jobj) {
 		return func(m jobj) { setHandbackTestRead(m, name, value) }
 	}
@@ -101,22 +76,28 @@ func TestTheHandbackClauseReadsWhatBecameOfEachMessage(t *testing.T) {
 	checkJudgeRows(t, sideAJudges(), "h-v-drive-events", base, JudgeOptions{}, []judgeRow{
 		{"no delivery at all", fails("drives.handback"), set("deliveries", []any{})},
 		{"a build without the fix", fails("drives.handback"), handbackTestParent},
-		{"a nak after the standby created the durable", fails("drives.handback"), set("naks", []any{
-			jobj{"event_id": "e1", "stream_seq": 100, "count": 1, "at": jt(65 * time.Second)}})},
+		{"a nak after the standby created the durable", fails("drives.handback"), func(m jobj) {
+			setHandbackTestRead(m, "naks", []any{handbackTestNAK(m, 0, 12*time.Second)})
+		}},
 		{"a message the standby was delivered twice", fails("drives.handback"), func(m jobj) {
 			deliveries := handbackTestDrive(m)["deliveries"].([]any)
-			setHandbackTestRead(m, "deliveries", append(slices.Clone(deliveries), deliveries[2]))
+			setHandbackTestRead(m, "deliveries", append(slices.Clone(deliveries), deliveries[len(deliveries)-1]))
 		}},
 		{"a second delivery whose first was not seen", fails("drives.handback"), func(m jobj) {
-			handbackTestDrive(m)["deliveries"].([]any)[3].(jobj)["count"] = 2
+			deliveries := slices.Clone(handbackTestDrive(m)["deliveries"].([]any))
+			last := maps.Clone(deliveries[len(deliveries)-1].(jobj))
+			last["count"], deliveries[len(deliveries)-1] = 2, last
+			setHandbackTestRead(m, "deliveries", deliveries)
 		}},
-		{"a message the standby was not delivered", fails("drives.handback"), drop("deliveries", func(d jobj) bool { return d["event_id"] != "e2" || d["receiver"] != "standby" })},
+		{"a message the standby was not delivered", fails("drives.handback"), drop("deliveries", func(d jobj) bool { return d["event_id"] != madeHandbackRun+"-waiting-2" || d["receiver"] != "standby" })},
 		{"a message the holder never had", fails("drives.handback"), drop("deliveries", func(d jobj) bool { return d["receiver"] != "holder" })},
 		{"no message handed back", fails("drives.handback"), set("handed_back", []any{})},
 		{"no severed connection", fails("drives.handback"), set("severed_lines", []any{})},
 		{"a durable the standby never created", fails("drives.handback"), drop("durable_created", func(c jobj) bool { return c["receiver"] == "holder" })},
 		{"no byte in the send queue before the loss", fails("drives.handback"), func(m jobj) {
-			handbackTestDrive(m)["client_send_queue"].([]any)[1].(jobj)["tx_queue"] = 0
+			sockets := madeJSON[[]any](handbackTestDrive(m)["client_send_queue"])
+			sockets[1].(jobj)["tx_queue"] = 0
+			setHandbackTestRead(m, "client_send_queue", sockets)
 		}},
 		{"no read of the socket after the loss", fails("drives.handback"), drop("client_send_queue", func(s jobj) bool { return s["moment"] != "taken_over" })},
 		{"the drive at another build than its own", fails("drives.handback"), func(m jobj) { handbackTestDrive(m)["build"] = testHarnessCommit }},
@@ -146,7 +127,7 @@ func TestTheParentsRunDeclaresTheFailureItsBuildShows(t *testing.T) {
 			t.Errorf("the schema refuses the drive's record: %v", err)
 		}
 	}
-	parent := handbackTestRecord("runs/h-v-drive-5cecedcd.yaml")
+	parent := madeDrives("runs/h-v-drive-5cecedcd.yaml").jobj()
 	valid(parent)
 	if r := judgeOK(t, sideAJudges(), "h-v-drive-events", parent, JudgeOptions{}); r.Passed {
 		t.Errorf("the parent's run passes on a record that shows no defect\n%s", verdictText(r))
@@ -158,7 +139,7 @@ func TestTheParentsRunDeclaresTheFailureItsBuildShows(t *testing.T) {
 		t.Fatalf("the parent's run reads %s (%s) on the record its build leaves\n%s", r.Status, r.Error, verdictText(r))
 	}
 	for _, v := range r.Clauses {
-		if v.ID == "drives.handback" && (!strings.Contains(v.Detail, "2 naks reached the durable after the standby created it again") || !strings.Contains(v.Detail, "delivered 1 of its messages more than once, e1 2 times")) {
+		if v.ID == "drives.handback" && (!strings.Contains(v.Detail, "2 naks reached the durable after the standby created it again") || !strings.Contains(v.Detail, "delivered 1 of its messages more than once, "+madeHandbackRun+"-waiting-1 2 times")) {
 			t.Errorf("drives.handback fails for %q, want the naks after the create and the second delivery named", v.Detail)
 		}
 	}
@@ -337,25 +318,19 @@ func TestTheHandbackDriveRunsOnRealDispatchProcesses(t *testing.T) {
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Dir: filepath.Join("..", ".."), Target: "./cmd/dispatch"})
 	for _, row := range []struct {
 		name, proxy string
-		file        string
-		status      ClauseStatus
+		passed      bool
 		details     []string
 	}{
-		{"the head", "stalling", "runs/h-v-drive-3ee43257.yaml", ClausePass, nil},
-		{"the head behind the reading proxy", "reading", "runs/controls/h-v-drive-events-reading-proxy.yaml", ClauseFail, []string{"left the client's own send queue"}},
+		{"the head", "stalling", true, nil},
+		{"the head behind the reading proxy", "reading", false, []string{"left the client's own send queue"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
 			record, reports := runHandbackDrive(ctx, t, binary, row.proxy)
-			m := handbackTestRecord(row.file)
 			data, err := json.Marshal(record)
 			if err != nil {
-				t.Fatal(err)
-			}
-			var drive jobj
-			if err := json.Unmarshal(data, &drive); err != nil {
 				t.Fatal(err)
 			}
 			var value any
@@ -365,17 +340,14 @@ func TestTheHandbackDriveRunsOnRealDispatchProcesses(t *testing.T) {
 			if err := resultsSchema(t, "#/$defs/handback_drive_record").Validate(value); err != nil {
 				t.Errorf("the schema refuses the drive's record: %v", err)
 			}
-			drive["build"], drive["phase"] = handbackTestDrive(m)["build"], handbackTestDrive(m)["phase"]
-			m["drives"] = jobj{handbackDrive: []any{drive}}
-			r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{})
-			i := slices.IndexFunc(r.Clauses, func(v ClauseVerdict) bool { return v.ID == "drives.handback" })
-			t.Logf("drives.handback: %s %s\n%s", r.Clauses[i].Status, r.Clauses[i].Detail, data)
-			if r.Clauses[i].Status != row.status || !r.Passed {
-				t.Errorf("drives.handback reads %s and the check %s, want %s and a pass of the run as its file declares it\n%s", r.Clauses[i].Status, r.Status, row.status, verdictText(r))
+			issues := strings.Join(handbackIssues(handbackDrive, madeJSON[jvDrive](json.RawMessage(data))), "; ")
+			t.Logf("drives.handback: %s\n%s", issues, data)
+			if passed := record.Outcome == "made" && issues == ""; passed != row.passed {
+				t.Errorf("drives.handback passes %t on the drive's own evidence, want %t: %s", passed, row.passed, issues)
 			}
 			for _, detail := range row.details {
-				if !strings.Contains(r.Clauses[i].Detail, detail) {
-					t.Errorf("drives.handback fails for %q, want %q named", r.Clauses[i].Detail, detail)
+				if !strings.Contains(issues, detail) {
+					t.Errorf("drives.handback fails for %q, want %q named", issues, detail)
 				}
 			}
 			if !reports && !t.Failed() {

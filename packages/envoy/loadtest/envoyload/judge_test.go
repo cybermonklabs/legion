@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,8 +42,10 @@ func jlatency(count int) jobj {
 }
 
 func sendWebhooks(phase jobj, share float64) {
-	counts := phase["load"].(jobj)["steady"].(jobj)["webhook_deliveries_per_s/github/push"].(jobj)
-	counts["sent"], counts["accepted"] = counts["planned"].(float64)*share, counts["planned"].(float64)*share
+	load := phase["load"].(jobj)
+	counts := load["steady"].(jobj)["webhook_deliveries_per_s/github/push"].(jobj)
+	planned := counts["planned"].(float64)
+	counts["sent"], counts["accepted"], load["not_started"] = planned*share, planned*share, math.Ceil(planned*(1-share))
 }
 
 func refuseWebhooks(phase jobj, why string, n int) {
@@ -122,6 +125,14 @@ func beforeCounters(m jobj) jobj {
 		}
 		row["connection_names"] = names
 	}
+	files, name := m[judgeTestRunFilesKey].(fstest.MapFS), m["run"].(jobj)["file"].(string)
+	run := made(statedRun(files, RunMeta{File: name, Effective: map[string]any{"results_folder": "made"}}, m["harness"].(jobj)["commit"].(string))).run
+	for i, step := range owedSteps(run) {
+		families := phaseOf(m, i)["load"].(jobj)["stored_by_family"].(jobj)
+		for family, planned := range step.scheduledFamilies(run.Run.Seed, true) {
+			families[family].(jobj)["profile"], families[family].(jobj)["excused"] = planned.Profile, planned.Excused
+		}
+	}
 	return m
 }
 
@@ -154,6 +165,7 @@ func judgeInputs(m jobj, opts JudgeOptions) (*EndRecord, JudgeOptions, error) {
 	if store, stored := m[judgeTestStoreKey].(judgeTestStore); stored && opts.Attempt == nil {
 		opts.Attempt = store
 	}
+	repeatDriveReads(m)
 	record, err := ReadEndRecord(judgeRecordJSON(m))
 	if store, own := opts.Attempt.(judgeTestStore); err == nil && own {
 		opts.Attempt = repeatStoredRows(record, store)
@@ -1026,8 +1038,30 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				s["servers"].([]any)[j].(jobj)["advisories"], byServer[jobServers[j]] = n, n
 			}
 			tally := s["tally"].(jobj)
-			client := slices.Sorted(maps.Keys(tally["by_client"].(jobj)))[0]
-			s["advisories"], tally["by_server"], tally["by_client"], tally["by_operation"], tally["by_account"] = sum, byServer, jobj{client: sum}, jobj{"STREAM.INFO": sum}, jobj{AccountENVOY: sum}
+			clients, programs, rest := jobj{}, tally["by_program"].(jobj), sum
+			for i, instance := range slices.Sorted(maps.Keys(programs)) {
+				for client := range programs[instance].(jobj) {
+					calls := rest / (len(programs) - i)
+					clients[client], programs[instance], rest = calls, jobj{client: calls}, rest-calls
+				}
+			}
+			s["advisories"], tally["by_server"], tally["by_client"], tally["by_operation"], tally["by_account"] = sum, byServer, clients, jobj{"STREAM.INFO": sum}, jobj{AccountENVOY: sum}
+		}
+		// compared works out again what the audit says of its totals.
+		compared := func(m jobj) {
+			for i := range audit(m)["steps"].([]any) {
+				s := madeJSON[AuditStepRecord](step(m, i))
+				s.Failures = []FailureRecord{}
+				s.checkTotals()
+				audit(m)["steps"].([]any)[i] = madeJSON[jobj](s)
+			}
+			w, failures := madeJSON[AuditWholeRun](audit(m)["whole_run"]), []FailureRecord{}
+			w.DifferenceRatio = auditRatio(w.Advisories, w.APITotalDelta)
+			if w.WithinTolerance = *w.DifferenceRatio <= auditWholeRunTolerance; !w.WithinTolerance {
+				failures = append(failures, w.failure())
+			}
+			audit(m)["whole_run"], audit(m)["failures"] = madeJSON[jobj](w), madeJSON[[]any](failures)
+			rewriteObject(m, audit(m)["subjects"].(jobj), map[string]int64{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS": w.Advisories})
 		}
 		holds := func(m jobj, i int, advisories, calls [3]int) {
 			s := step(m, i)
@@ -1099,9 +1133,15 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"a step 5.03% apart that the run marks within its tolerance", fails("audit.step-total"), func(m jobj) {
 				holds(m, 4, [3]int{950, 950, 949}, [3]int{1000, 1000, 1000})
 			}},
-			{"a step 5% apart", nil, func(m jobj) { holds(m, 4, [3]int{950, 950, 950}, [3]int{1000, 1000, 1000}) }},
+			{"a step 5% apart", nil, func(m jobj) {
+				holds(m, 4, [3]int{950, 950, 950}, [3]int{1000, 1000, 1000})
+				compared(m)
+			}},
 			{"a whole run 1.006% apart that the run marks within its tolerance", fails("audit.whole-total"), func(m jobj) { runs(m, 17819) }},
-			{"a whole run 1% apart", nil, func(m jobj) { runs(m, 17820) }},
+			{"a whole run 1% apart", nil, func(m jobj) {
+				runs(m, 17820)
+				compared(m)
+			}},
 			{"a whole run of fewer advisories than its steps", fails("audit.whole-total"), func(m jobj) { audit(m)["whole_run"].(jobj)["advisories"] = 17900 }},
 			{"a dropped advisory", fails("audit.no-drop"), func(m jobj) { audit(m)["connections"].([]any)[0].(jobj)["dropped"] = 3 }},
 			{"every advisory dropped, as the pending limit's control", fails("audit.step-volume", "audit.step-total", "audit.whole-total", "audit.no-drop"), func(m jobj) {
@@ -1109,7 +1149,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 					s := step(m, i)
 					tallies(s, []int{0, 0, 0})
 					s["failures"] = []any{jobj{"kind": auditFailVolume, "detail": "planted"}, jobj{"kind": auditFailTotal, "detail": "planted"}, jobj{"kind": auditFailDropped, "detail": "planted"}}
-					for _, by := range []string{"by_operation", "by_client", "by_program", "by_server", "by_account"} {
+					for _, by := range []string{"by_operation", "by_client", "by_program", "by_account"} {
 						s["tally"].(jobj)[by] = jobj{}
 					}
 				}
@@ -1143,10 +1183,9 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		tenth := expectingFailures(base(), "audit.step-total", "audit.whole-total")
 		for i := range 6 {
 			tallies(step(tenth, i), []int{900, 900, 900})
-			step(tenth, i)["failures"] = []any{jobj{"kind": auditFailTotal, "detail": "2700 advisories against 3000 calls of api.total, beyond 5%"}}
 		}
 		audit(tenth)["whole_run"].(jobj)["advisories"] = 16200
-		audit(tenth)["failures"] = []any{AuditWholeRun{Advisories: 16200, APITotalDelta: 18000}.failure()}
+		compared(tenth)
 		control := sideAJudges()
 		control.faults = map[string]map[string]controlFault{"runs/h-v-api-audit.yaml": controlFaults["runs/controls/audit-tenth-left-out.yaml"]}
 		if r := judgeOK(t, control, "h-v-api-audit", tenth, JudgeOptions{}); !r.Passed {
@@ -1304,9 +1343,10 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 					file["drive_coverage"] = jlist("role_lane_refused_revoked")
 					first(file["phases"])["events"] = []any{jobj{"event": "role_lane_refused_revoked", "at": "14m"}}
 				})
-				m["drives"] = jobj{"role_lane_refused_revoked": m["drives"].(jobj)["role_lane_refused_revoked"]}
-				phaseOf(m, 0)["events"] = jlist("role_lane_refused_revoked")
-				return m
+				files := m[judgeTestRunFilesKey].(fstest.MapFS)
+				c := madeFromFiles(files, "runs/h-v-drive-events.yaml")
+				c.files = files
+				return madeDrivesFrom(c, madeBuild{}).jobj()
 			}
 			checkJudgeRows(t, sideAJudges(), "h-v-drive-events", selected, JudgeOptions{}, []judgeRow{
 				{"no refused-role evidence", fails("drives.refused-role"), func(m jobj) {
@@ -1328,11 +1368,6 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		})
 		t.Run("the reading proxy still matches only its expected failure", func(t *testing.T) {
 			m := madeDrives("runs/controls/h-v-drive-events-reading-proxy.yaml").jobj()
-			d := record(m, "takeover_stalled_handback")
-			d["handback_proxy"], d["bytes_held_in_client_send_queue"] = "reading", false
-			for _, socket := range read(m, "takeover_stalled_handback", "client_send_queue")["value"].([]any) {
-				socket.(jobj)["tx_queue"] = 0
-			}
 			r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{})
 			if !r.Passed || !slices.Equal(r.ExpectFail, []string{"drives.handback"}) || statusOf(r, "drives.handback") != ClauseFail {
 				t.Fatalf("the reading proxy control reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
@@ -1343,35 +1378,28 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			}
 		})
 		t.Run("the two failed requests tell the fix's listener from its first parent's", func(t *testing.T) {
-			ran := func(file string, requests []FailedRequest) jobj {
-				m := madeDrives(file).jobj()
-				read(m, "two_failed_requests", "requests")["value"] = madeJSON[[]any](requests)
-				record(m, "two_failed_requests")["requests"] = requests
-				return m
-			}
 			for _, row := range []struct {
 				file     string
-				requests []FailedRequest
+				requests func(begun time.Time) []FailedRequest
 				passed   bool
 				clause   ClauseStatus
 			}{
-				{"runs/h-v-drive-98b60ceb.yaml", failedTestRequests(), true, ClausePass},
-				{"runs/h-v-drive-98b60ceb.yaml", parentTestRequests(), false, ClauseFail},
-				{"runs/h-v-drive-1fe4920b.yaml", parentTestRequests(), true, ClauseFail},
-				{"runs/h-v-drive-1fe4920b.yaml", failedTestRequests(), false, ClausePass},
+				{"runs/h-v-drive-98b60ceb.yaml", failedTestRequestsAt, true, ClausePass},
+				{"runs/h-v-drive-98b60ceb.yaml", parentTestRequestsAt, false, ClauseFail},
+				{"runs/h-v-drive-1fe4920b.yaml", parentTestRequestsAt, true, ClauseFail},
+				{"runs/h-v-drive-1fe4920b.yaml", failedTestRequestsAt, false, ClausePass},
 			} {
-				r := judgeOK(t, sideAJudges(), "h-v-drive-events", ran(row.file, row.requests), JudgeOptions{})
+				r := judgeOK(t, sideAJudges(), "h-v-drive-events", madeDrivesAt(row.file, madeBuild{requests: row.requests}).jobj(), JudgeOptions{})
 				if r.Passed != row.passed || statusOf(r, "drives.failed-requests") != row.clause {
 					t.Errorf("%s with a refused read that names %q reads %s (%s), want passed %t and the clause %s\n%s",
-						row.file, row.requests[1].Names, r.Status, r.Error, row.passed, row.clause, verdictText(r))
+						row.file, row.requests(judgeT0)[1].Names, r.Status, r.Error, row.passed, row.clause, verdictText(r))
 				}
 			}
 		})
 		t.Run("an empty session row left behind after deregistration passes", func(t *testing.T) {
 			m := base()
 			interest(m, "interest_keys_after_deregister")["value"] = jlist("load-drive-interest")
-			record(m, "interest_registration")["reads"] = append(record(m, "interest_registration")["reads"].([]any),
-				jobj{"name": "interest_record_after_deregister", "at": jt(time.Minute), "value": jobj{"found": true, "topics": 0}, "object": nil})
+			interest(m, interestRowRead)["value"] = jobj{"found": true, "topics": 0}
 			if r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{}); !r.Passed || statusOf(r, "drives.registration") != ClausePass {
 				t.Fatalf("an empty session row left behind reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 			}
@@ -1400,29 +1428,27 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			}},
 			{"a row left behind with one topic", fails("drives.registration"), func(m jobj) {
 				interest(m, "interest_keys_after_deregister")["value"] = jlist("load-drive-interest")
-				record(m, "interest_registration")["reads"] = append(record(m, "interest_registration")["reads"].([]any),
-					jobj{"name": "interest_record_after_deregister", "at": jt(time.Minute), "value": jobj{"found": true, "topics": 1}, "object": nil})
+				interest(m, interestRowRead)["value"] = jobj{"found": true, "topics": 1}
 			}},
 			{"a chunk key left behind alongside an empty row", fails("drives.registration"), func(m jobj) {
 				interest(m, "interest_keys_after_deregister")["value"] = jlist("=chunk.G.1", "load-drive-interest")
-				record(m, "interest_registration")["reads"] = append(record(m, "interest_registration")["reads"].([]any),
-					jobj{"name": "interest_record_after_deregister", "at": jt(time.Minute), "value": jobj{"found": true, "topics": 0}, "object": nil})
+				interest(m, interestRowRead)["value"] = jobj{"found": true, "topics": 0}
 			}},
-			{"a left session key with no record read", fails("drives.registration"), func(m jobj) {
+			{"a left session key whose record was not found", fails("drives.registration"), func(m jobj) {
 				interest(m, "interest_keys_after_deregister")["value"] = jlist("load-drive-interest")
 			}},
 			{"no stored mention", fails("drives.first-delivery"), func(m jobj) { read(m, "held_first_delivery_mention", "stored_mention")["value"] = []any{} }},
 			{"two copies of the mention", fails("drives.first-delivery"), func(m jobj) {
 				read(m, "held_first_delivery_mention", "stored_mention")["value"] = []any{jobj{"event_id": "m1"}, jobj{"event_id": "m1"}}
 			}},
-			{"the mention's copy before the event", fails("drives.first-delivery"), func(m jobj) { moment(m, "mention_received")["at"] = jt(119 * time.Second) }},
-			{"the mention stored before the event was held", fails("drives.first-delivery"), func(m jobj) { moment(m, "mention_stored")["at"] = jt(1 * time.Second) }},
+			{"the mention's copy before the event", fails("drives.first-delivery"), func(m jobj) { moment(m, "mention_received")["at"] = driveTime(m, mentionDrive, 119*time.Second) }},
+			{"the mention stored before the event was held", fails("drives.first-delivery"), func(m jobj) { moment(m, "mention_stored")["at"] = driveTime(m, mentionDrive, time.Second) }},
 			{"a mention that did not wait", fails("drives.first-delivery"), func(m jobj) {
 				order := read(m, "held_first_delivery_mention", "order")
 				order["value"] = slices.DeleteFunc(order["value"].([]any), func(o any) bool { return o.(jobj)["step"] == "mention_waiting" })
 			}},
 			{"an event held for less than a minute", fails("drives.first-delivery"), func(m jobj) {
-				moment(m, "mention_waiting")["at"], moment(m, "event_delivery_released")["at"] = jt(20*time.Second), jt(21*time.Second)
+				moment(m, "mention_waiting")["at"], moment(m, "event_delivery_released")["at"] = driveTime(m, mentionDrive, 20*time.Second), driveTime(m, mentionDrive, 21*time.Second)
 			}},
 			{"the kill's log shows no pass read", fails("drives.role-kill"), func(m jobj) {
 				read(m, "role_holder_kill", "log")["value"] = jobj{"shown": false, "missing": jlist("next holder delivery")}
@@ -1433,12 +1459,8 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"no owed message", fails("drives.role-kill"), func(m jobj) {
 				read(m, "role_holder_kill", "deliveries_to_next_holder")["value"].(jobj)["owed"] = []any{}
 			}},
-			{"a second copy of an owed message at the next holder", nil, func(m jobj) {
-				kill := read(m, "role_holder_kill", "deliveries_to_next_holder")["value"].(jobj)
-				kill["received"] = append(kill["received"].([]any), jobj{"event_id": "e1", "receiver": kill["next_holder"]})
-			}},
 			{"an owed message that went to the killed holder", fails("drives.role-kill"), func(m jobj) {
-				read(m, "role_holder_kill", "deliveries_to_next_holder")["value"].(jobj)["received"] = []any{jobj{"event_id": "e1", "receiver": "former"}}
+				read(m, "role_holder_kill", "deliveries_to_next_holder")["value"].(jobj)["received"] = []any{jobj{"event_id": "e1", "receiver": "load-drive-killed-holder-00000001"}}
 			}},
 			{"no kept copy of the message to a role that nobody held", fails("drives.role-kill"), func(m jobj) {
 				read(m, "role_holder_kill", "kept_role_message")["value"].(jobj)["stored"] = []any{}
@@ -1451,7 +1473,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				read(m, "role_holder_kill", "kept_role_message")["value"].(jobj)["received"] = []any{}
 			}},
 			{"a kept message that went to the killed holder", fails("drives.role-kill"), func(m jobj) {
-				first(read(m, "role_holder_kill", "kept_role_message")["value"].(jobj)["received"])["receiver"] = "former"
+				first(read(m, "role_holder_kill", "kept_role_message")["value"].(jobj)["received"])["receiver"] = "load-drive-killed-holder-00000001"
 			}},
 			{"a kill with no message to a role that nobody held", fails("drives.role-kill"), func(m jobj) {
 				d := record(m, "role_holder_kill")
@@ -1464,10 +1486,11 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"no delivery of the messages handed back", fails("drives.handback"), func(m jobj) { read(m, "takeover_stalled_handback", "deliveries")["value"] = []any{} }},
 			{"a revocation that ended no live subscription", fails("drives.revoked-role"), func(m jobj) { read(m, "role_lane_refused_revoked", "lane_revoked")["value"] = []any{} }},
 			{"a refusal that belongs to the revocation", fails("drives.refused-role"), func(m jobj) {
-				read(m, "role_lane_refused_revoked", "lane_refused")["value"] = []any{madeLaneLine(asyncErrorLine, laneRefusedText, 16*time.Second)}
+				refused := read(m, "role_lane_refused_revoked", "lane_refused")["value"].([]any)
+				first(refused)["line"] = first(read(m, "role_lane_refused_revoked", "rebind")["value"])["line"].(float64) - 1
 			}},
 			{"the end of the live subscription in place of a refusal", fails("drives.refused-role"), func(m jobj) {
-				read(m, "role_lane_refused_revoked", "lane_refused")["value"] = []any{madeLaneLine(asyncErrorLine, laneRevokedText, 80*time.Second)}
+				first(read(m, "role_lane_refused_revoked", "lane_refused")["value"])["attrs"].(jobj)["error"] = laneRevokedText
 			}},
 			{"one failed probe while the lane is refused", fails("drives.refused-role"), func(m jobj) {
 				probes := read(m, "role_lane_refused_revoked", "self_health_probe")
@@ -1489,10 +1512,10 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				read(m, "two_failed_requests", "requests")["value"] = []any{jobj{"subject": "s1", "status": 200}, jobj{"subject": "s2", "status": 200}}
 			}},
 			{"a refused request that names no refusal", fails("drives.failed-requests"), func(m jobj) {
-				read(m, "two_failed_requests", "requests")["value"] = madeJSON[[]any](parentTestRequests())
+				read(m, "two_failed_requests", "requests")["value"] = madeJSON[[]any](parentTestRequestsAt(madeJSON[time.Time](record(m, "two_failed_requests")["started_at"])))
 			}},
 			{"a resend made after its first was answered", fails("drives.resends"), func(m jobj) {
-				read(m, "resend_in_process", "answers")["value"].([]any)[2].(jobj)["sent_at"] = jt(4 * time.Second)
+				read(m, "resend_in_process", "answers")["value"].([]any)[2].(jobj)["sent_at"] = driveTime(m, "resend_in_process", 4*time.Second)
 			}},
 			{"a resend answered that its publish is still in process", fails("drives.resends"), func(m jobj) {
 				a := read(m, "resend_in_process", "answers")["value"].([]any)[2].(jobj)
@@ -1512,7 +1535,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				delete(read(m, "resend_in_process", "in_process")["value"].([]any)[0].(jobj), "seen_at")
 			}},
 			{"a first publish seen after its resend", fails("drives.resends"), func(m jobj) {
-				read(m, "resend_in_process", "in_process")["value"].([]any)[0].(jobj)["seen_at"] = jt(1100 * time.Millisecond)
+				read(m, "resend_in_process", "in_process")["value"].([]any)[0].(jobj)["seen_at"] = driveTime(m, "resend_in_process", 310*time.Millisecond)
 			}},
 			{"a resend the stream did not refuse", fails("drives.resends"), func(m jobj) {
 				delete(read(m, "resend_in_process", "in_process")["value"].([]any)[1].(jobj), "refused_at")
@@ -2784,7 +2807,7 @@ func TestAPlantedFaultIsKnownByTheWordsOfARealRecord(t *testing.T) {
 			"phase live-sessions (live_sessions ×2): offered registrations_per_s[] 42.57, not 21.25, beyond 20%",
 		}},
 	} {
-		if why := controlFaults[row.file][row.clause].unshown(row.issues); why != "" {
+		if why := controlFaults[row.file][row.clause].unshown(row.issues, nil); why != "" {
 			t.Errorf("%s, %s: %s", row.file, row.clause, why)
 		}
 	}

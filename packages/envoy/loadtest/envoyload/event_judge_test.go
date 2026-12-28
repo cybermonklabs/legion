@@ -240,8 +240,12 @@ var shownNowhereElse = []string{"led_meta_group", "sessions_left_out"}
 func TestTheJudgeReadsEachValueOfAnEventsRecord(t *testing.T) {
 	t.Parallel()
 	whole := once(madeEvents)
-	if verdict := eventVerdict(t, whole(), "events.timings"); verdict.Status != ClausePass {
-		t.Fatalf("the unchanged record reads %s: %s", verdict.Status, verdict.Detail)
+	judged := func(t *testing.T, m jobj) JudgeReport {
+		t.Helper()
+		return judgeOK(t, sideAJudges(), "h-v-event-faults", m, JudgeOptions{})
+	}
+	if report := judged(t, whole()); !report.Passed {
+		t.Fatalf("the unchanged record reads %s: %s", report.Status, report.Error)
 	}
 	plain := func() jobj { return madeJSON[jobj](whole()["events"]) }
 	for name, records := range plain() {
@@ -255,8 +259,8 @@ func TestTheJudgeReadsEachValueOfAnEventsRecord(t *testing.T) {
 				t.Parallel()
 				m := whole()
 				edit(first(m["events"].(jobj)[name]))
-				if verdict := eventVerdict(t, m, "events.timings"); verdict.Status == ClausePass {
-					t.Errorf("%s with another %s passes: %s", name, what, verdict.Detail)
+				if judged(t, m).Passed {
+					t.Errorf("%s with another %s passes", name, what)
 				}
 			})
 		}
@@ -271,8 +275,14 @@ func TestTheJudgeReadsEachValueOfAnEventsRecord(t *testing.T) {
 			kinds[evidence.(jobj)["kind"].(string)] = true
 		}
 		for kind := range kinds {
-			changed("evidence "+kind, func(event jobj) {
+			t.Run(name+" evidence "+kind, func(t *testing.T) {
+				t.Parallel()
+				m := whole()
+				event := first(m["events"].(jobj)[name])
 				event["evidence"] = slices.DeleteFunc(event["evidence"].([]any), func(e any) bool { return e.(jobj)["kind"] == kind })
+				if judged(t, m).Passed {
+					t.Errorf("%s without its evidence %s passes", name, kind)
+				}
 			})
 		}
 	}

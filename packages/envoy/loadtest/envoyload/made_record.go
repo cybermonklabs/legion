@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/harnessdrop"
 )
 
 const (
@@ -64,6 +65,7 @@ type madeRecord struct {
 	evaluator EvaluatorRecord
 	audit     *AuditRecord
 	away      []SessionAbsence
+	claims    []RoleClaim
 	endStop   map[string]any
 	routes    []map[string]any
 	stored    map[string][]byte
@@ -138,9 +140,18 @@ func (m *madeRecord) phase(index int, step owedStep) (PhaseRecord, error) {
 	for axis, planned := range step.plannedAxes(math.Inf(1)) {
 		load.Steady[axis] = LoadCounts{Planned: planned, Sent: planned, Accepted: planned}
 	}
+	load.Lag[actionProfileSettle] = LatencySummary{Count: 1, P50MS: new(0.5), P99MS: new(0.5), MaxMS: new(0.5)}
+	if asked := load.Steady[questionMapAxis].Sent; asked > 0 {
+		load.Lag[actionQuestionMap] = LatencySummary{Count: int(math.Ceil(asked)), P50MS: new(0.5), P99MS: new(1.0), MaxMS: new(2.0)}
+	}
 	for family, rate := range axes.StoredPerSByFamily.Value {
 		stored := rate * step.duration.Seconds()
 		load.StoredByFamily[family] = FamilyStores{Profile: stored, Stored: math.Round(stored)}
+	}
+	excusing := slices.ContainsFunc(m.run.Builds, func(b BuildSpec) bool { return b.Drive == "" && b.BeforeCounters })
+	for family, planned := range step.scheduledFamilies(m.run.Run.Seed, excusing) {
+		planned.Stored = load.StoredByFamily[family].Stored
+		load.StoredByFamily[family] = planned
 	}
 	p := PhaseRecord{
 		PhaseMeasures: PhaseMeasures{
@@ -272,17 +283,18 @@ func (m *madeRecord) address(listener string) string {
 }
 
 func (m *madeRecord) changes() RecipientChanges {
-	changes := RecipientChanges{Follows: []FollowChange{}, Claims: []RoleClaim{}, Absences: slices.Clone(nonNilSlice(m.away))}
+	changes := RecipientChanges{Follows: []FollowChange{}, Claims: slices.Clone(nonNilSlice(m.claims)), Absences: slices.Clone(nonNilSlice(m.away))}
 	follows := map[string][]string{}
 	for _, p := range m.phases {
 		for _, r := range slices.SortedStableFunc(slices.Values(p.Registrations), func(a, b RegistrationTranscript) int { return a.SentAt.Compare(b.SentAt) }) {
 			if slices.Equal(follows[r.SessionID], r.Topics) {
 				continue
 			}
+			followed := follows[r.SessionID]
 			follows[r.SessionID] = r.Topics
 			changes.Follows = append(changes.Follows, FollowChange{SessionID: r.SessionID, Change: ChangeFollow, Topics: r.Topics, AskedAt: r.SentAt, AnsweredAt: new(r.At)})
 			for _, topic := range r.Topics {
-				if role, named := strings.CutPrefix(topic, contracts.RoleTopicPrefix); named {
+				if role, named := strings.CutPrefix(topic, contracts.RoleTopicPrefix); named && !slices.Contains(followed, topic) {
 					changes.Claims = append(changes.Claims, RoleClaim{Role: role, Change: ChangeClaim, SessionID: r.SessionID, AskedAt: r.At, AnsweredAt: new(r.At)})
 				}
 			}
@@ -376,7 +388,9 @@ func madeFamilySubject(family string) string {
 func (p *PhaseRecord) countReads() {
 	sessions, clients := map[string]bool{}, map[string]bool{}
 	for _, r := range p.Registrations {
-		sessions[r.SessionID] = true
+		if strings.HasPrefix(r.SessionID, harnessdrop.SessionPrefix) {
+			sessions[r.SessionID] = true
+		}
 		if r.Status == http.StatusOK {
 			clients[r.SessionID+" "+r.ClientInstanceID] = true
 		}

@@ -310,7 +310,7 @@ func TestEveryCommittedRunHasAFeasibleSchedule(t *testing.T) {
 		t.Fatalf("found %d run files and %d control files", len(runs), len(controls))
 	}
 	files := slices.Concat(runs, controls)
-	for _, short := range shortRunFiles(t, ".yaml") {
+	for _, short := range shortRunFiles(t, shortRunsDir, ".yaml") {
 		files = append(files, filepath.Join(shortRunsDir, filepath.FromSlash(short)))
 	}
 	for _, file := range files {

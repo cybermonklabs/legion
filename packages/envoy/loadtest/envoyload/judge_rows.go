@@ -10,6 +10,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -42,14 +43,20 @@ func (in *JudgeInput) sumIssue(ctx context.Context, ref ObjectRef) string {
 	return ""
 }
 
+func (o ProcessOutput) refs() []ObjectRef {
+	var refs []ObjectRef
+	for _, s := range o.Streams {
+		for _, part := range s.Parts {
+			refs = append(refs, ObjectRef{Object: part.Object, Bytes: uint64(part.Length), SHA256: part.SHA256, ObjectGeneration: part.ObjectGeneration})
+		}
+	}
+	return refs
+}
+
 func (in *JudgeInput) outputPartIssues(ctx context.Context) []string {
 	var refs []ObjectRef
 	for _, o := range in.Record.ProcessOutput {
-		for _, s := range o.Streams {
-			for _, part := range s.Parts {
-				refs = append(refs, ObjectRef{Object: part.Object, Bytes: uint64(part.Length), SHA256: part.SHA256, ObjectGeneration: part.ObjectGeneration})
-			}
-		}
+		refs = append(refs, o.refs()...)
 	}
 	return cached(in.cache, "output parts", inputOf(refs), func() []string {
 		said := readAtOnce(refs, func(ref ObjectRef) string { return in.sumIssue(ctx, ref) })
@@ -80,7 +87,14 @@ type eventRows struct {
 	released  []roleRelease
 	// unclaimed are the sessions whose claim of a role was not made, since its kept send was refused.
 	unclaimed map[string]bool
+	// keptDone and keptFailed are when each kept claim that completed was due, and each that failed
+	// for another reason than its refused kept send, which leaves it unbegun.
+	keptDone, keptFailed []time.Time
+	// failed are the calls of the load that failed.
+	failed []LoadError
 }
+
+const keptCompletionRow = "profile_kept_completion"
 
 type roleRelease struct {
 	Role       string     `json:"role"`
@@ -112,6 +126,9 @@ func (in *JudgeInput) eventRows(ctx context.Context) eventRows {
 			all.issues = append(all.issues, part.issues...)
 			all.starts = append(all.starts, part.starts...)
 			all.released = append(all.released, part.released...)
+			all.keptDone = append(all.keptDone, part.keptDone...)
+			all.keptFailed = append(all.keptFailed, part.keptFailed...)
+			all.failed = append(all.failed, part.failed...)
 			maps.Copy(all.unclaimed, part.unclaimed)
 			if part.sampledAt.After(all.sampledAt) {
 				all.sampledAt, all.sampled = part.sampledAt, part.sampled
@@ -193,9 +210,21 @@ func (r *eventRows) read(kind string, at time.Time, value json.RawMessage) error
 		if err := json.Unmarshal(value, &failed); err != nil {
 			return err
 		}
+		r.failed = append(r.failed, failed)
 		if failed.Action == actionKeepClaim {
 			r.unclaimed[deref(failed.SessionID)] = true
+			if failed.Cause == nil || failed.Cause.Action != actionMessage {
+				r.keptFailed = append(r.keptFailed, failed.ScheduledAt)
+			}
 		}
+	case keptCompletionRow:
+		var completed struct {
+			ExchangeAt time.Time `json:"exchange_at"`
+		}
+		if err := json.Unmarshal(value, &completed); err != nil {
+			return err
+		}
+		r.keptDone = append(r.keptDone, completed.ExchangeAt)
 	case serviceReadersRow:
 		var event profileServiceEvent
 		if err := json.Unmarshal(value, &event); err != nil {
@@ -225,7 +254,90 @@ func (in *JudgeInput) eventRowIssues(ctx context.Context, v *judgeView) []string
 	if len(rows.issues) > 0 {
 		return rows.issues
 	}
-	return slices.Concat(v.startIssues(rows), v.sampledIssues(rows), v.censusIssues(rows), v.claimIssues(rows))
+	return slices.Concat(v.startIssues(rows), v.sampledIssues(rows), v.censusIssues(rows), v.claimIssues(rows), v.keptClaimIssues(rows), in.failedCallIssues(ctx, v, rows))
+}
+
+// failedCallIssues holds the refusals that a phase counts for each kind of action to the stored calls
+// that failed, and those that the schedule meant to the other refused answers of its kind.
+func (in *JudgeInput) failedCallIssues(ctx context.Context, v *judgeView, rows eventRows) []string {
+	var issues issueList
+	for _, p := range v.phases {
+		if p.Load == nil {
+			continue
+		}
+		explained, unexplained := map[string]map[string]float64{}, map[string]map[string]float64{}
+		count := func(to map[string]map[string]float64, action, status string, n float64) {
+			if to[action] == nil {
+				to[action] = map[string]float64{}
+			}
+			if to[action][status] += n; to[action][status] == 0 {
+				delete(to[action], status)
+			}
+		}
+		expected := map[string]map[string]float64{}
+		for _, s := range in.phaseAnswers(ctx, p).sent {
+			if _, err := strconv.Atoi(s.status); err == nil && p.scheduled(s) && s.refused() {
+				count(expected, s.action(), s.status, 1)
+			}
+		}
+		for _, failed := range rows.failed {
+			if failed.Action == actionKeepAlive || failed.Action == actionRowRead || failed.ScheduledAt.Before(p.StartedAt) || !failed.ScheduledAt.Before(p.EndedAt) {
+				continue
+			}
+			to := unexplained
+			if failed.Event != nil {
+				to = explained
+			}
+			count(to, failed.Action, failed.Status, 1)
+			if expected[failed.Action][failed.Status] > 0 {
+				count(expected, failed.Action, failed.Status, -1)
+			}
+		}
+		registrations, _, _ := p.transcripts()
+		var stops []StopTranscript
+		_ = json.Unmarshal(p.Stops, &stops)
+		for _, failed := range rows.failed {
+			if _, err := strconv.Atoi(failed.Status); err != nil || failed.Action != actionRegistration && failed.Action != actionChurn || failed.ScheduledAt.Before(p.StartedAt) || !failed.ScheduledAt.Before(p.EndedAt) {
+				continue
+			}
+			if !slices.ContainsFunc(registrations, failed.shownBy) && !slices.ContainsFunc(stops, failed.shownByStop) {
+				issues.addf("phase %s stored the refusal %s of session %q at %s, and no transcript shows it", p.Name, failed.Status, deref(failed.SessionID), failed.StartedAt.Format(time.RFC3339Nano))
+			}
+		}
+		actions := map[string]bool{}
+		for _, by := range []map[string]map[string]float64{explained, unexplained, expected} {
+			for action := range by {
+				actions[action] = true
+			}
+		}
+		for action := range p.Load.RefusedActions {
+			actions[action] = true
+		}
+		for _, action := range slices.Sorted(maps.Keys(actions)) {
+			held := p.Load.RefusedActions[action]
+			if !maps.Equal(held.Explained, explained[action]) || !maps.Equal(held.Unexplained, unexplained[action]) || !maps.Equal(held.Expected, expected[action]) {
+				issues.addf("phase %s counts %s refused of the kind %s, and its stored calls show %v explained, %v not, and %v that its schedule meant", p.Name, workloadRaw(held), action, explained[action], unexplained[action], expected[action])
+			}
+		}
+	}
+	return issues
+}
+
+// keptClaimIssues holds the claims of kept roles that a phase began to the stored end of each. A
+// claim whose kept send was refused never began.
+func (v *judgeView) keptClaimIssues(rows eventRows) []string {
+	var issues issueList
+	for _, p := range v.phases {
+		if p.Load == nil {
+			continue
+		}
+		due := func(at time.Time) bool { return !at.Before(p.StartedAt) && at.Before(p.EndedAt) }
+		done, failed := countOf(rows.keptDone, due), countOf(rows.keptFailed, due)
+		if began := p.Load.Lag[actionKeepClaim].Count; began != done+failed {
+			issues.addf("phase %s began %d claims of a kept role, and its event parts show %d that completed and %d that failed", p.Name, began, done, failed)
+		}
+	}
+	return issues
 }
 
 func (v *judgeView) startIssues(rows eventRows) []string {

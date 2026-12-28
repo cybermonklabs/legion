@@ -270,7 +270,7 @@ func restartDeliveryIssues(event jvEvent, frames []FrameTranscript) []string {
 			missing++
 		}
 	}
-	if event.NextDelivery == nil || !sameLatency(latencySummary(took), *event.NextDelivery) || missing != event.NoDelivery {
+	if event.NextDelivery == nil || !sameLatency(latencySummary(took), *event.NextDelivery) || event.NoDelivery == nil || missing != *event.NoDelivery {
 		issues.addf("times other deliveries of the messages stored during its move than its sessions' frames show")
 	}
 	return issues

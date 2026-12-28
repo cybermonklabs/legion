@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"net/http"
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -48,6 +50,10 @@ func (s sentRequest) action() string {
 	if s.kind == actionWebhook {
 		return actionWebhook
 	}
+	role, named := strings.CutPrefix(s.target, contracts.RoleTopicPrefix+scheduleRolePrefix)
+	if number, err := strconv.Atoi(role); named && err == nil && number >= firstConnectedRole {
+		return actionRoleSend
+	}
 	return actionMessage
 }
 
@@ -57,8 +63,142 @@ func (p jvPhase) scheduled(s sentRequest) bool {
 	return s.scheduled != nil && (p.ReplayRatePerS == nil || s.kind != actionWebhook)
 }
 
-func (p jvPhase) sentIssues(sent []sentRequest, copies map[uint64]StoredMessage) []string {
-	return slices.Concat(p.lagIssues(sent), p.registrationIssues(), p.refusalIssues(sent), p.publishedIssues(sent), p.addressedIssues(sent, copies), p.tcpIssues())
+func (p jvPhase) sentIssues(answers phaseAnswers, copies map[uint64]StoredMessage) []string {
+	sent := answers.sent
+	return slices.Concat(p.lagIssues(sent), p.registrationIssues(), p.refusalIssues(sent), p.publishedIssues(sent), p.addressedIssues(slices.Concat(sent, answers.own), copies), p.tcpIssues())
+}
+
+// crossedIssues holds what a phase sent of each axis to what it planned. Only an action that started
+// past an end of the steady window sets the two apart, and a row that names one counts only where the
+// schedule, the lag of its kind and the stored requests bear it out.
+func (in *JudgeInput) crossedIssues(p jvPhase, step owedStep, seed int64, sent []sentRequest) []string {
+	var issues issueList
+	minute := func(at time.Time) time.Duration {
+		return steadyMinute(step.ramp, step.ramp+step.duration, at.Sub(p.StartedAt))
+	}
+	came := map[string]float64{}
+	var crossed crossedLoad
+	if len(p.Load.Crossed) > 0 {
+		sent = slices.Clone(sent)
+		crossed = cached(in.cache, "crossed actions", inputOf(p.Name, step.profile.Version, step.profile.Axes, seed, step.ramp, step.duration, step.phase.ReplayRatePerS, p.StartedAt, p.Load, p.Events, p.Fault), func() crossedLoad {
+			return p.crossedLoad(step, seed)
+		})
+		issues = slices.Clone(crossed.issues)
+	}
+	if step.phase.ReplayRatePerS != nil {
+		planned := cached(in.cache, "replayed schedule", inputOf(step.profile.Version, step.profile.Axes, seed, step.ramp, step.duration), func() map[string]float64 {
+			actions, err := step.actions(seed)
+			if err != nil {
+				return nil
+			}
+			axes, _ := step.planned(actions)
+			return axes
+		})
+		issues = append(issues, step.replayedIssues(p, planned, sent)...)
+	}
+	for _, c := range p.Load.Crossed {
+		says := fmt.Sprintf("phase %s says that the %s due at %s started at %s", p.Name, c.Action, c.DueAt.Format(time.RFC3339Nano), c.StartedAt.Format(time.RFC3339Nano))
+		due, started := minute(c.DueAt), minute(c.StartedAt)
+		latest, late := p.Load.Lag[c.Action].MaxMS, float64(c.StartedAt.Sub(c.DueAt))/float64(time.Millisecond)
+		if due == started || late <= 0 {
+			issues.addf("%s, which is no later minute of its window", says)
+		}
+		if latest == nil || late > *latest+1e-6 {
+			issues.addf("%s, later than the latest of its kind, %s", says, workloadRaw(latest))
+		}
+		if slices.Contains([]string{actionMessage, actionRoleSend, actionWebhook}, c.Action) {
+			i := slices.IndexFunc(sent, func(s sentRequest) bool {
+				return p.scheduled(s) && s.action() == c.Action && s.scheduled.Equal(c.DueAt) && !s.started.Before(c.StartedAt) && minute(s.started) == started
+			})
+			if i < 0 {
+				issues.addf("%s, and no stored request shows it", says)
+			} else {
+				sent = slices.Delete(sent, i, i+1)
+			}
+		}
+		for axis, n := range c.Axes {
+			if due < 0 {
+				came[axis] += n
+			} else if started < 0 {
+				came[axis] -= n
+			}
+		}
+	}
+	for _, axis := range slices.Sorted(maps.Keys(p.Load.Steady)) {
+		c := p.Load.Steady[axis]
+		if axis == "live_sessions" || axis == "roles_held" {
+			continue
+		}
+		want := c.Planned + came[axis]
+		if axis == "burst" && len(p.Load.Crossed) > 0 {
+			want = crossed.burst
+		}
+		// An event keeps some of the load from being sent, a route that no build serves all of its own, and
+		// a step that falls behind what it never began, for which it is no load point.
+		short := !p.undisturbed() || p.Fault != nil || p.Load.NotServed[axis] > 0 || p.Load.NotStarted > 0
+		if c.Sent > want || c.Sent < want && !short {
+			issues.addf("phase %s sent %g of %s, and planned %g, which the actions that it names past the end of their minute make %g", p.Name, c.Sent, axis, c.Planned, want)
+		}
+	}
+	return issues
+}
+
+const actionProfileSettle = "profile_settle"
+
+type crossedLoad struct {
+	issues issueList
+	burst  float64
+}
+
+// crossedLoad finds each row of an action that the step's schedule does not hold as the row says, and
+// holds how many of its kind started to the schedule: a row could else stand for one that never did.
+// The burst it gives is that of the busiest minute once each row has moved its action.
+func (p jvPhase) crossedLoad(step owedStep, seed int64) crossedLoad {
+	var load crossedLoad
+	actions, err := step.actions(seed)
+	if err != nil {
+		load.issues.addf("phase %s names actions of a schedule that cannot be built: %v", p.Name, err)
+		return load
+	}
+	row := func(kind string, due time.Duration, axes map[string]float64) string {
+		return string(inputOf(kind, due, axes))
+	}
+	minute := func(at time.Time) time.Duration {
+		return steadyMinute(step.ramp, step.ramp+step.duration, at.Sub(p.StartedAt))
+	}
+	named, counts, scheduled := map[time.Duration]bool{}, map[string]int{}, map[string]int{}
+	for _, c := range p.Load.Crossed {
+		named[c.DueAt.Sub(p.StartedAt)] = true
+	}
+	for _, action := range actions {
+		counts[action.kind]++
+		if named[action.at] {
+			axes := map[string]float64{}
+			for _, axis := range action.axes {
+				axes[axis.axis] += axis.n
+			}
+			scheduled[row(action.kind, action.at, axes)]++
+		}
+	}
+	_, minutes := step.planned(actions)
+	for _, c := range p.Load.Crossed {
+		key := row(c.Action, c.DueAt.Sub(p.StartedAt), c.Axes)
+		if scheduled[key]--; scheduled[key] < 0 {
+			load.issues.addf("phase %s names the %s due at %s with the axes %s, and its schedule holds no such action", p.Name, c.Action, c.DueAt.Format(time.RFC3339Nano), workloadRaw(c.Axes))
+		}
+		if lag := p.Load.Lag[c.Action].Count; lag != counts[c.Action] && p.undisturbed() && p.Fault == nil {
+			load.issues.addf("phase %s started %d actions of the kind %s, and its schedule holds %d", p.Name, lag, c.Action, counts[c.Action])
+		}
+		if n := c.Axes["burst"]; n > 0 {
+			minutes[minute(c.DueAt)] -= n
+			minutes[minute(c.StartedAt)] += n
+		}
+	}
+	delete(minutes, -1)
+	for _, n := range minutes {
+		load.burst = max(load.burst, n)
+	}
+	return load
 }
 
 func (p jvPhase) lagIssues(sent []sentRequest) []string {
@@ -66,7 +206,7 @@ func (p jvPhase) lagIssues(sent []sentRequest) []string {
 	if p.Load == nil {
 		return issues
 	}
-	began := map[string][]float64{actionMessage: nil, actionWebhook: nil}
+	began := map[string][]float64{actionMessage: nil, actionRoleSend: nil, actionWebhook: nil}
 	for _, s := range sent {
 		if p.scheduled(s) {
 			began[s.action()] = append(began[s.action()], float64(s.started.Sub(*s.scheduled))/float64(time.Millisecond))
@@ -85,10 +225,42 @@ func (p jvPhase) lagIssues(sent []sentRequest) []string {
 		if !lag.sampled() || *lag.P50MS <= 0 || *lag.P99MS < *lag.P50MS || *lag.MaxMS < *lag.P99MS {
 			issues.addf("phase %s holds the lag %s of the kind %s, which no actions can have", p.Name, workloadRaw(lag), action)
 		}
-		steady, held := p.Load.Steady[action]
+		axis := action
+		switch action {
+		case actionQuestionMap:
+			axis = questionMapAxis
+		case actionChurn:
+			axis = "session_starts_and_ends_per_min"
+		}
+		steady, held := p.Load.Steady[axis]
 		if whole := steady.Planned * float64(p.EndedAt.Sub(p.StartedAt)) / float64(p.EndedAt.Sub(p.RampEndAt)); held && (float64(lag.Count) < steady.Sent || float64(lag.Count) > whole*(1+loadShortfall)+1) {
 			issues.addf("phase %s holds the lag of %d actions of the kind %s, and sent %g of them in its measured window alone, of %g planned", p.Name, lag.Count, action, steady.Sent, steady.Planned)
 		}
+	}
+	if asked := p.Load.Steady[questionMapAxis].Sent; asked > 0 && p.Load.Lag[actionQuestionMap].Count == 0 {
+		issues.addf("phase %s sent %g question maps in its measured window, and holds the lag of none", p.Name, asked)
+	}
+	if n := p.Load.Lag[actionProfileSettle].Count; n != 1 {
+		issues.addf("phase %s waited %d times for its load to settle, not once", p.Name, n)
+	}
+	return issues
+}
+
+// offeredRegistrationIssues holds the registrations that the phase offered, and their topics, to
+// those that its schedule sent. A session's start and a claim of a kept role each offer one more.
+func (p jvPhase) offeredRegistrationIssues() []string {
+	var issues issueList
+	offered := offeredOf(p)
+	if p.Load == nil || offered.err != nil || !p.undisturbed() {
+		return issues
+	}
+	seconds := p.EndedAt.Sub(p.RampEndAt).Seconds()
+	sent, topics := p.Load.Steady["registrations_per_s"].Sent, p.Load.Steady["topics_per_session"].Sent
+	if got := offered.measures.RegistrationsPerS * seconds; relDiff(got, sent) > loadShortfall {
+		issues.addf("phase %s offered %g registrations, and its schedule sent %g", p.Name, got, sent)
+	}
+	if got := offered.measures.TopicsPerSession; sent > 0 && relDiff(got, topics/sent) > loadShortfall {
+		issues.addf("phase %s offered %g topics in a registration, and its schedule sent %g", p.Name, got, topics/sent)
 	}
 	return issues
 }
@@ -110,7 +282,7 @@ func (p jvPhase) registrationIssues() []string {
 	for _, action := range []string{actionRegistration, actionChurn, actionKeepClaim} {
 		actions += p.Load.Lag[action].Count
 	}
-	if sent < actions || p.undisturbed() && sent != actions {
+	if sent < actions || p.undisturbed() && !p.registersMore() && sent != actions {
 		issues.addf("phase %s holds %d registrations that its schedule sent, and began %d actions that send one", p.Name, sent, actions)
 	}
 	return issues
@@ -131,7 +303,7 @@ func (p jvPhase) refusalIssues(sent []sentRequest) []string {
 	if p.Load == nil {
 		return issues
 	}
-	actions, roles, steadyRoles := map[string]map[string]float64{actionMessage: {}, actionWebhook: {}}, map[string]float64{}, 0.0
+	actions, roles, steadyRoles := map[string]map[string]float64{actionMessage: {}, actionRoleSend: {}, actionWebhook: {}}, map[string]float64{}, 0.0
 	for _, s := range sent {
 		if !p.scheduled(s) || !s.refused() {
 			continue
@@ -152,13 +324,28 @@ func (p jvPhase) refusalIssues(sent []sentRequest) []string {
 	if held := p.Load.Refused[roleSendsAxis].byStatus(); p.undisturbed() && !maps.Equal(held, roles) {
 		issues.addf("phase %s says that the system refused %v of its role sends, and its stored answers show %v", p.Name, held, roles)
 	}
+	expected := map[string]float64{}
+	for _, refusals := range p.Load.RefusedActions {
+		for status, n := range refusals.Expected {
+			expected[status] += n
+		}
+	}
+	if held := p.Load.Refused[roleSendsAxis]; !maps.Equal(held.Expected, expected) && len(held.Expected)+len(expected) > 0 {
+		issues.addf("phase %s meant %v of its role sends to be refused, and %v of its actions", p.Name, held.Expected, expected)
+	}
 	for axis, refusals := range p.Load.Refused {
 		if len(refusals.byStatus()) == 0 || axis != roleSendsAxis && len(refusals.Expected) > 0 {
 			issues.addf("phase %s holds the refusals %s of %s, and the schedule means only role sends to be refused", p.Name, workloadRaw(refusals), axis)
 		}
 	}
+	unmeant := p.Load.Refused[roleSendsAxis]
+	unmeant.Expected = nil
+	least := steadyRoles
+	for _, n := range unmeant.byStatus() {
+		least -= n
+	}
 	for axis, counts := range p.Load.Steady {
-		if want := steadyRoles; axis == roleSendsAxis && p.undisturbed() && counts.ExpectedRefusals != want || axis == roleSendsAxis && counts.ExpectedRefusals > want || axis != roleSendsAxis && counts.ExpectedRefusals != 0 {
+		if want := steadyRoles; axis == roleSendsAxis && counts.ExpectedRefusals < least || axis == roleSendsAxis && p.undisturbed() && counts.ExpectedRefusals != want || axis == roleSendsAxis && counts.ExpectedRefusals > want || axis != roleSendsAxis && counts.ExpectedRefusals != 0 {
 			issues.addf("phase %s meant %g of %s to be refused in its measured window, and its stored answers show %g refused role sends", p.Name, counts.ExpectedRefusals, axis, want)
 		}
 	}
@@ -190,8 +377,11 @@ func (p jvPhase) publishedIssues(sent []sentRequest) []string {
 
 func (p jvPhase) addressedIssues(sent []sentRequest, copies map[uint64]StoredMessage) []string {
 	var issues issueList
-	to := map[string][]sentRequest{}
+	to, published := map[string][]sentRequest{}, map[sentFrom]bool{}
 	for _, s := range sent {
+		if s.kind == "publish" {
+			published[sentFrom{s.target, s.source}] = true
+		}
 		if s.kind == "send_direct" || s.kind == "send_role" {
 			to[s.kind+" "+s.target] = append(to[s.kind+" "+s.target], s)
 		}
@@ -199,21 +389,31 @@ func (p jvPhase) addressedIssues(sent []sentRequest, copies map[uint64]StoredMes
 	for _, all := range to {
 		slices.SortFunc(all, func(a, b sentRequest) int { return a.started.Compare(b.started) })
 	}
-	wrong := sessionFaults{}
+	wrong, held := sessionFaults{}, map[roleMessage][]StoredMessage{}
 	var last StoredMessage
 	for _, m := range p.StoredMessages {
 		wrong.note((m.StoredAt.Before(last.StoredAt) || m.StreamSeq <= last.StreamSeq) && p.Fault == nil, "messages out of the order in which the stream stored them", m.Subject, m.StoredAt)
 		last = m
 		session, direct := agentSubjectSession(m.Subject)
 		origin, copied := copies[m.StreamSeq]
-		wrong.note(m.Role != "" && !m.keptAs(origin, copied, p.undisturbed()) || m.Role == "" && !m.KeepUntil.IsZero(), "messages kept until another time than their role's window gives", m.Subject, m.StoredAt)
+		first, again := origin, copied
+		if key := (roleMessage{m.Role, m.EventID}); m.Role != "" && !copied {
+			// A frame that no listener can read has no id, and only its time names its copy.
+			i := slices.IndexFunc(held[key], func(earlier StoredMessage) bool { return m.EventID != "" || m.keptAs(earlier, true) })
+			if again = i >= 0; again {
+				first = held[key][i]
+			}
+			held[key] = append(held[key], m)
+		}
+		wrong.note(m.Role != "" && !m.keptAs(first, again) || m.Role == "" && !m.KeepUntil.IsZero(), "messages kept until another time than their role's window gives", m.Subject, m.StoredAt)
 		wrong.note(copied && (m.Role != origin.Role || m.EventID != origin.EventID || m.SenderSession != origin.SenderSession), "forwards of another message than their kept copy", m.Subject, m.StoredAt)
-		if !p.undisturbed() || m.Control || copied {
+		if !p.undisturbed() || m.Control || copied || m.Family == "envoy_takeover" {
 			continue
 		}
 		key := "send_role " + contracts.RoleTopicPrefix + m.Role
 		if m.Role == "" {
 			if key = "send_direct " + session; !direct {
+				wrong.note(m.SenderSession != "" && !published[sentFrom{m.Subject, m.SenderSession}], "messages from a sender that no stored request names", m.Subject, m.StoredAt)
 				continue
 			}
 		}
@@ -229,13 +429,18 @@ func (p jvPhase) addressedIssues(sent []sentRequest, copies map[uint64]StoredMes
 	return issues
 }
 
-func (m StoredMessage) keptAs(origin StoredMessage, copied, undisturbed bool) bool {
-	// A copy carries when it was first kept in whole milliseconds.
-	if copied {
-		return m.KeepUntil.Sub(origin.KeepUntil).Abs() <= time.Millisecond
+type (
+	sentFrom    struct{ subject, session string }
+	roleMessage struct{ role, event string }
+)
+
+// keptAs holds a copy to the time that its message was first kept until, which the copy carries in
+// whole milliseconds, and a first storing to the window that starts there.
+func (m StoredMessage) keptAs(first StoredMessage, again bool) bool {
+	if again {
+		return m.KeepUntil.Sub(first.KeepUntil).Abs() <= time.Millisecond
 	}
-	whole := m.StoredAt.Add(roleholder.KeptRoleWindow)
-	return m.KeepUntil.Equal(whole) || !undisturbed && m.KeepUntil.After(m.StoredAt) && m.KeepUntil.Before(whole)
+	return m.KeepUntil.Equal(m.StoredAt.Add(roleholder.KeptRoleWindow))
 }
 
 func (v *judgeView) forwardIssues() (map[uint64]StoredMessage, []string) {
@@ -305,7 +510,7 @@ type clientStart struct {
 }
 
 func (v *judgeView) quiet() bool {
-	return !slices.ContainsFunc(v.phases, func(p jvPhase) bool { return !p.undisturbed() })
+	return !slices.ContainsFunc(v.phases, func(p jvPhase) bool { return !p.undisturbed() || p.registersMore() })
 }
 
 func (v *judgeView) positionIssues(answers []phaseAnswers) []string {
@@ -337,6 +542,7 @@ func (v *judgeView) positionIssues(answers []phaseAnswers) []string {
 	order := newStoredOrder(placed)
 	quiet := v.quiet()
 	wrong, clients, starts := sessionFaults{}, map[sessionClient]*clientStart{}, map[string]uint64{}
+	v.noteListeners(registrations, frames, wrong)
 	for _, r := range registrations {
 		if r.Status != http.StatusOK {
 			continue
@@ -373,17 +579,114 @@ func (v *judgeView) positionIssues(answers []phaseAnswers) []string {
 	return issues
 }
 
-func (v *judgeView) noteTopics(registered map[askedFollow]RegistrationTranscript, wrong sessionFaults) {
+// noteListeners holds the listener of each receipt and stop to the one that its session had
+// registered at. Beside an event that ends a listener, one of an earlier listener can still come.
+func (v *judgeView) noteListeners(registrations []RegistrationTranscript, frames []FrameTranscript, wrong sessionFaults) {
+	registered := map[string][]RegistrationTranscript{}
+	for _, r := range registrations {
+		if r.Status == http.StatusOK {
+			registered[r.SessionID] = append(registered[r.SessionID], r)
+		}
+	}
+	note := func(what, session, listener string, at time.Time) {
+		all := registered[session]
+		by := all[:sort.Search(len(all), func(i int) bool { return all[i].SentAt.After(at) })]
+		if len(by) > 0 && !slices.ContainsFunc(v.phases, func(p jvPhase) bool { return !p.undisturbed() }) {
+			by = by[len(by)-1:]
+		}
+		wrong.note(!slices.ContainsFunc(by, func(r RegistrationTranscript) bool { return r.ListenerInstance == listener }), what, session, at)
+	}
+	for _, f := range frames {
+		note("receipts from a listener that their session was not registered at", f.SessionID, f.ListenerInstance, f.ReceivedAt)
+	}
+	for _, p := range v.phases {
+		var stops []StopTranscript
+		if json.Unmarshal(p.Stops, &stops) != nil {
+			continue
+		}
+		for _, s := range stops {
+			note("stops at a listener that their session was not registered at", s.SessionID, s.ListenerInstance, s.StartedAt)
+		}
+	}
+}
+
+// changeWithin is longer than any call that changes what a session follows or holds: each call of the
+// load has ten seconds, and a stop makes a few.
+const changeWithin = time.Minute
+
+// lastAnswers finds an answer to a change that came too late to be of its call: after the next change
+// of the same session or role was asked for, or past any call's limit.
+type lastAnswers map[string]time.Time
+
+func (l lastAnswers) late(key string, asked time.Time, answered *time.Time) bool {
+	before := l[key]
+	l[key] = later(before, deref(answered))
+	return asked.Before(before) || answered != nil && answered.Sub(asked) > changeWithin
+}
+
+// explained says that an event of the run, a drive or a planted fault names the refusal and ran while
+// the call did.
+func (v *judgeView) explained(failed LoadError) bool {
+	during := func(from time.Time, until *time.Time) bool {
+		return until != nil && !failed.EndedAt.Before(from) && !failed.StartedAt.After(*until)
+	}
+	name := deref(failed.Event)
+	return slices.ContainsFunc(v.events[name], func(e jvEvent) bool { return during(e.StartedAt, e.EndedAt) }) ||
+		slices.ContainsFunc(v.drives[name], func(d jvDrive) bool { return during(d.StartedAt, d.EndedAt) }) ||
+		slices.ContainsFunc(v.faults[name], func(f jvFault) bool { return during(f.StartedAt, f.EndedAt) })
+}
+
+// refusedOnce says that a refused registration changed nothing that its session follows, so that it
+// is not held to that (README, "The load and the events"). left are the session's later changes.
+func (v *judgeView) refusedOnce(r RegistrationTranscript, left []FollowChange, failed []LoadError) bool {
+	next := slices.IndexFunc(left, func(c FollowChange) bool { return c.Change == ChangeFollow })
+	if r.Status == http.StatusOK || next < 0 || left[next].AnsweredAt == nil || !slices.Equal(r.Topics, left[next].Topics) {
+		return false
+	}
+	if !slices.ContainsFunc(failed, func(f LoadError) bool { return f.shownBy(r) && v.explained(f) }) {
+		return false
+	}
+	phase := -1
+	for i, p := range v.phases {
+		if !p.PreparedAt.After(r.SentAt) {
+			phase = i
+		}
+	}
+	return phase >= 0 && !slices.ContainsFunc(slices.Concat(v.phases[phase].LostDeliveries, v.phases[phase].UndecidedDeliveries), func(d LostDelivery) bool {
+		return d.SessionID == r.SessionID || d.OwedTo == r.SessionID
+	})
+}
+
+func (e LoadError) shownBy(r RegistrationTranscript) bool {
+	return !r.KeepAlive && deref(e.SessionID) == r.SessionID && e.Status == strconv.Itoa(r.Status) && !e.StartedAt.After(r.SentAt) && !e.EndedAt.Before(r.At)
+}
+
+func (e LoadError) shownByStop(s StopTranscript) bool {
+	refused := func(a StopAnswer) bool {
+		return e.Status == strconv.Itoa(a.Status) && !e.EndedAt.Before(a.AnsweredAt)
+	}
+	return deref(e.SessionID) == s.SessionID && !e.StartedAt.After(s.StartedAt) &&
+		(refused(s.Delete) || slices.ContainsFunc(s.RoleHandBacks, func(back RoleHandBack) bool { return refused(back.StopAnswer) }))
+}
+
+func (v *judgeView) noteTopics(registered map[askedFollow]RegistrationTranscript, failed []LoadError, wrong sessionFaults) {
 	changes := map[string][]FollowChange{}
 	for _, c := range v.changes.Follows {
 		changes[c.SessionID] = append(changes[c.SessionID], c)
 	}
-	handedBack := map[sessionRole]time.Time{}
+	claims := map[sessionRole][]RoleClaim{}
 	for _, c := range v.changes.Claims {
 		key := sessionRole{c.SessionID, contracts.RoleTopicPrefix + c.Role}
-		if first, known := handedBack[key]; c.Change == ChangeHandBack && (!known || c.AskedAt.Before(first)) {
-			handedBack[key] = c.AskedAt
+		claims[key] = append(claims[key], c)
+	}
+	handedBack := func(key sessionRole, at time.Time) bool {
+		back := false
+		for _, c := range claims[key] {
+			if !c.AskedAt.After(at) {
+				back = c.Change == ChangeHandBack
+			}
 		}
+		return back
 	}
 	registrations := map[string][]RegistrationTranscript{}
 	for _, r := range registered {
@@ -393,11 +696,11 @@ func (v *judgeView) noteTopics(registered map[askedFollow]RegistrationTranscript
 		slices.SortFunc(all, func(a, b RegistrationTranscript) int { return a.SentAt.Compare(b.SentAt) })
 		var followed []string
 		sure, left := true, changes[session]
-		// A role that its session handed back stays in what it follows and leaves its registrations.
+		// A role that its session handed back stays in what it follows, and leaves its registrations
+		// until the session claims it again.
 		leaves := func(topics []string, at time.Time) bool {
 			return slices.ContainsFunc(followed, func(topic string) bool {
-				back, handed := handedBack[sessionRole{session, topic}]
-				return !slices.Contains(topics, topic) && (!handed || back.After(at))
+				return !slices.Contains(topics, topic) && !handedBack(sessionRole{session, topic}, at)
 			})
 		}
 		advance := func(until time.Time) {
@@ -417,12 +720,17 @@ func (v *judgeView) noteTopics(registered map[askedFollow]RegistrationTranscript
 		}
 		for _, r := range all {
 			advance(r.SentAt)
+			if v.refusedOnce(r, left, failed) {
+				continue
+			}
 			wrong.note(sure && (leaves(r.Topics, r.At) || slices.ContainsFunc(r.Topics, func(topic string) bool { return !slices.Contains(followed, topic) })),
 				"registrations of other topics than their session follows", session, r.SentAt)
 		}
 		advance(v.rec.Attempt.EndedAt)
 	}
+	answers := lastAnswers{}
 	for _, c := range v.changes.Follows {
+		wrong.note(answers.late(c.SessionID, c.AskedAt, c.AnsweredAt), "changes of what a session follows whose answer came after the next was asked for, or too late for a call", c.SessionID, c.AskedAt)
 		wrong.note(c.AskedAt.Before(v.rec.Attempt.StartedAt) || c.AskedAt.After(v.rec.Attempt.EndedAt) || c.AnsweredAt != nil && (c.AnsweredAt.Before(c.AskedAt) || c.AnsweredAt.After(v.rec.Attempt.EndedAt)),
 			"changes of what a session follows at no time of the attempt", c.SessionID, c.AskedAt)
 	}
