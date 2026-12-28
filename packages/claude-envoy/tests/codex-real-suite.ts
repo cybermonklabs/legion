@@ -4,12 +4,14 @@ import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type { Server } from "bun"
+import { caseHookTimeout } from "../../../bazel/bun/case-hook"
 import { askSideQuestion } from "../src/codex/codex-cli"
 import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
 import {
@@ -54,6 +56,7 @@ const binary = (): string => {
 
 const WAIT_MS = 60_000
 const MCP_STARTUP_SEC = WAIT_MS / 2000
+const listedLimit = caseHookTimeout({ "//packages/claude-envoy:bun_test_alone": 150_000 })
 const endOf = (child: Pick<Bun.Subprocess, "exitCode" | "signalCode">) =>
   child.exitCode ?? child.signalCode
 const ENVOY_OFF = "Envoy is off for this session"
@@ -936,6 +939,7 @@ function codexTests(group: "exec" | "terminal"): void {
     terminalTest?.(
       "real references: Codex idle queue and end-turn sweep require actual transcript user takes before the later SessionStart list",
       async () => {
+        if (listedLimit !== undefined) useRowGuard(listedLimit)
         const began = performance.now()
         const setup = await realSetUp()
         const { child, from, transcript } = await terminalSession(setup, [
@@ -1345,6 +1349,7 @@ function codexTests(group: "exec" | "terminal"): void {
     execTest?.(
       "real references: Codex real take survives 74h in fresh and cached old-cut hook lists, then production cleanup after 32 untouched days removes only its reference",
       async () => {
+        if (listedLimit !== undefined) useRowGuard(listedLimit)
         const setup = await realSetUp()
         const held = Promise.withResolvers<Record<string, unknown>[]>()
         cleanup.push(async () => {

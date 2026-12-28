@@ -2,3 +2,5 @@
 ["packages/claude-envoy/tests/answers-claude.test.ts","resume: `claude -p --resume <id>` carries the list as it reads at the resume"]	180
 ["packages/claude-envoy/tests/answers-claude.test.ts","startup: the first Messages request of `claude -p` carries the list"]	120
 ["packages/claude-envoy/tests/answers-claude.test.ts","subagent: the subagent's first Messages request carries the list, read for the parent's session"]	120
+["packages/claude-envoy/tests/codex-real-terminal.test.ts","the Codex plugin on the real Codex binary","over NATS","real references: Codex idle queue and end-turn sweep require actual transcript user takes before the later SessionStart list"]	150
+["packages/claude-envoy/tests/codex-real.test.ts","the Codex plugin on the real Codex binary","over NATS","real references: Codex real take survives 74h in fresh and cached old-cut hook lists, then production cleanup after 32 untouched days removes only its reference"]	150
