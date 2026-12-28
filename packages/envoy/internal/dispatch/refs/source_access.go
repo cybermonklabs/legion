@@ -149,6 +149,9 @@ func itemBlockSourceReadable(kind ItemKind) sourceAccessRule {
 }
 
 func itemAccess(kind ItemKind, alias string, viewer func() string) string {
+	if viewer == nil {
+		return ""
+	}
 	if kind == ItemMessage {
 		return ` and ` + access.MessageClause(alias, viewer())
 	}
