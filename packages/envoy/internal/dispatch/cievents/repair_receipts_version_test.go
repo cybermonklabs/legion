@@ -280,6 +280,70 @@ func TestTheLossRepairReadsAVersionedStatusFromTheRESTListFirst(t *testing.T) {
 	}
 }
 
+// A receipt whose copy the copy stream still retains past the loss range costs no GitHub read: the
+// copy intake applies that copy, and only a copy proved gone leaves the receipt to the repair. The
+// listener read the copy tail at 5 and receipted delivery late-6 at sequence 6, another listener's
+// copy took 6, the loss range was captured through 6, then an unrelated delivery's copy was stored
+// at 7 and late-6's copy at 8. While copy 8 is retained the repair reads nothing and claims nothing;
+// once copy 8 is gone, the retained copy 7 of another delivery does not hold the receipt back, and
+// the repair reads its status once.
+// Mutants: no retained-copy check (the repair reads ci/late while copy 8 is retained; fails); the
+// check matching any retained copy of the object's kind (copy 7 holds the receipt back; fails).
+func TestARetainedCopyPastTheLossRangeCostsNoGitHubRead(t *testing.T) {
+	t.Parallel()
+	rig := newVersionRig(t)
+	ctx := t.Context()
+	created := stamp(60)
+	rig.graphQLAt = func(context string) string { return statusContextAt(context, "failure", created) }
+	rig.restList = func(string) string {
+		body, err := json.Marshal([]map[string]any{restStatus(701, "ci/late", "failure", created)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	rig.receipt("late-6", "ci/late", 6, created, 701, true)
+	storeCopy := func(delivery string, want uint64) {
+		t.Helper()
+		data, err := json.Marshal(contracts.Envelope{Source: "github", SourceEventID: delivery, Payload: "{}",
+			Topic: contracts.GithubCICopySubject("octo-org", "octo-repo", "status", "failure"), DedupeKey: contracts.GithubCICopyDedupeKey(delivery)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ack, err := rig.js.Publish(cievidence.CopiesSubjectPrefix+"octo-org.octo-repo.status.failure", data); err != nil || ack.Sequence != want {
+			t.Fatalf("store the copy of %s at %d: %v, %v", delivery, want, ack, err)
+		}
+	}
+	storeCopy("unrelated-7", 7)
+	storeCopy("late-6", 8)
+	debt := rig.debt("late-6").receiptDebt
+
+	if err := rig.step.readExpiredReceipt(ctx, debt, false); err != nil {
+		t.Fatalf("read the receipt of late-6 while its copy is retained: %v", err)
+	}
+	rig.finish()
+	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 0 || rest != 0 {
+		t.Fatalf("the repair sent %d GraphQL and %d REST reads for late-6 while the stream retains its copy 8; want none", graphQL, rest)
+	}
+	if r := rig.row("late-6"); r.claimed != 0 || r.attempts != 0 {
+		t.Fatalf("the receipt of late-6 was claimed (%+v) while the stream retains its copy 8; want it left to the copy intake", r)
+	}
+
+	if err := rig.js.DeleteMsg(cievidence.CopiesStream, 8); err != nil {
+		t.Fatalf("purge copy 8: %v", err)
+	}
+	if err := rig.step.readExpiredReceipt(ctx, debt, false); err != nil {
+		t.Fatalf("read the receipt of late-6 once its copy is gone: %v", err)
+	}
+	rig.finish()
+	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 0 || rest != 1 {
+		t.Fatalf("once copy 8 is gone the repair sent %d GraphQL and %d REST reads for late-6; want one REST read, whatever copy 7 of another delivery holds", graphQL, rest)
+	}
+	if r := rig.row("late-6"); r.answered < r.raw {
+		t.Fatalf("the receipt of late-6 stays unanswered (%+v) after the read of its lost copy's status", r)
+	}
+}
+
 // A repair claim covers the receipts of the status version it reads, not every receipt of the
 // context: an answer can settle a receipt only up to the status it shows, so a claim of an older
 // status's receipt that also covered a newer one would keep the newer one out of every later scan.
