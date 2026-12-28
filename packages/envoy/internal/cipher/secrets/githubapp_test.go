@@ -574,6 +574,151 @@ func TestEachNonRateRefusalOfTheBrokerWritesARecordOfItsKind(t *testing.T) {
 	}
 }
 
+// TestAGitHubRefusalOfNoRateIsNoRateLimitOfTheMint: GitHub answers a mint's token request 403
+// "Resource not accessible by integration", a refusal of no rate, with X-RateLimit-Remaining 0 and
+// its reset a second away, or with a Retry-After of a second. The mint reads that answer by the
+// refusal rule that writes its line (githubrate.ReadBody, as githubrate.LogRefusal reads it): it
+// counts the attempt refused in broker_mint_attempts_total, not rate_limited, makes no second
+// attempt, fails the mint as refused, and writes one github_quota_non_rate_refusal line of kind
+// permission and no github_quota_refusal line. The controls keep their rate limit: a primary 403
+// (X-RateLimit-Remaining 0, "API rate limit exceeded") and a secondary 403 (Retry-After, "You have
+// exceeded a secondary rate limit") are counted rate_limited and retried after their wait, and a
+// 429 that names nothing is counted rate_limited, since a 429 is always a refusal. A 422 with
+// X-RateLimit-Remaining 0, an answer the refusal rule does not read, keeps the mint's own reading:
+// it is counted rate_limited, retried after its wait, and writes no refusal line. Google's answers
+// keep Google's rule (X-RateLimit-Remaining 0 is a rate limit there, a Retry-After alone is none),
+// and the Kubernetes API's keep its own (a 429 alone). The named revert:
+// secrets-mint-classifier-reads-headers-first.
+func TestAGitHubRefusalOfNoRateIsNoRateLimitOfTheMint(t *testing.T) {
+	key, err := testAppKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := githubAppValue(t, "1", key)
+	answer := func(status int, header http.Header, body string) reply {
+		header = header.Clone()
+		header.Set("X-Ratelimit-Resource", "core")
+		header.Set("X-Github-Request-Id", "F00D:1:2:3")
+		return reply{status: status, header: header, body: body}
+	}
+	const permission = `{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest/apps/apps#create-an-installation-access-token-for-an-app","status":"403"}`
+	noneLeft := func(now time.Time) http.Header {
+		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(time.Second).Unix(), 10)}}
+	}
+	waitASecond := http.Header{"Retry-After": {"1"}}
+	for _, tc := range []struct {
+		name    string
+		replies func(now time.Time) []reply
+		// samples are the broker_mint_attempts_total samples the mint serves, each after the
+		// series' type and app labels; the installations listing's ok is attempt 1's.
+		samples []string
+		tokens  int
+		class   string
+		rate    []string
+		nonRate []string
+	}{
+		{"a permission 403 with none remaining", func(now time.Time) []reply {
+			refused := answer(http.StatusForbidden, noneLeft(now), permission)
+			return []reply{installed, refused, refused, refused}
+		}, []string{`outcome="refused",attempt="1"} 1`, `outcome="rate_limited",attempt="1"} 0`, `outcome="ok",attempt="1"} 1`}, 1, "refused", nil, []string{"permission"}},
+		{"a permission 403 naming a wait", func(time.Time) []reply {
+			refused := answer(http.StatusForbidden, waitASecond, permission)
+			return []reply{installed, refused, refused, refused}
+		}, []string{`outcome="refused",attempt="1"} 1`, `outcome="rate_limited",attempt="1"} 0`, `outcome="ok",attempt="1"} 1`}, 1, "refused", nil, []string{"permission"}},
+		{"a primary 403, then a token", func(now time.Time) []reply {
+			return []reply{installed, answer(http.StatusForbidden, noneLeft(now), `{"message":"API rate limit exceeded for installation ID 7."}`), tokenMinted}
+		}, []string{`outcome="rate_limited",attempt="1"} 1`, `outcome="ok",attempt="2"} 1`}, 2, "", []string{"primary"}, nil},
+		{"a secondary 403, then a token", func(time.Time) []reply {
+			return []reply{installed, answer(http.StatusForbidden, waitASecond,
+				`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`), tokenMinted}
+		}, []string{`outcome="rate_limited",attempt="1"} 1`, `outcome="ok",attempt="2"} 1`}, 2, "", []string{"secondary"}, nil},
+		{"a 429 that names nothing", func(time.Time) []reply {
+			return []reply{installed, answer(http.StatusTooManyRequests, http.Header{}, `{"message":"no"}`)}
+		}, []string{`outcome="rate_limited",attempt="1"} 1`}, 1, "upstream", []string{"unclassified"}, nil},
+		{"a 422 with none remaining, then a token", func(now time.Time) []reply {
+			return []reply{installed, answer(http.StatusUnprocessableEntity, noneLeft(now), `{"message":"Validation Failed"}`), tokenMinted}
+		}, []string{`outcome="rate_limited",attempt="1"} 1`, `outcome="ok",attempt="2"} 1`}, 2, "", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs logtest.Buffer
+			logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
+			retry, clock, registry := testRetry(atTheTop)
+			up := newScripted(t, tc.replies(clock.Now())...)
+			minted, err := secrets.GitHubApp{Base: up.server.URL, HTTP: up.server.Client(), Retry: retry}.
+				Mint(t.Context(), secrets.MintRequest{Type: "github-app", Value: value, GitHub: readScope("acme")})
+			samples := attemptSamples(registry)
+			for _, labels := range tc.samples {
+				if want := `broker_mint_attempts_total{type="github-app",app="1",` + labels; !strings.Contains(samples, want+"\n") {
+					t.Errorf("the attempts counter holds\n%s\nwant the sample %s", samples, want)
+				}
+			}
+			if tokens := len(up.tokenRequests()); tokens != tc.tokens {
+				t.Errorf("the mint made %d token requests; want %d", tokens, tc.tokens)
+			}
+			if got := secrets.MintErrorClass(err); tc.class == "" && (err != nil || !strings.Contains(minted.Value, "token-7")) ||
+				tc.class != "" && (got != tc.class || secrets.MintAttempts(err) != 1) {
+				t.Errorf("Mint = %q, %v (class %s, %d attempts); want class %q at one attempt, or acme's token for none", minted.Value, err, got, secrets.MintAttempts(err), tc.class)
+			}
+			var rate, nonRate []string
+			for _, line := range logtest.JSONLines(t, logs.String()) {
+				switch line["msg"] {
+				case githubrate.QuotaRefusalMsg:
+					rate = append(rate, fmt.Sprint(line["class"]))
+				case githubrate.QuotaNonRateRefusalMsg:
+					nonRate = append(nonRate, fmt.Sprint(line["kind"]))
+				case githubrate.QuotaInspectionGapMsg:
+					t.Errorf("the broker wrote %v; want no inspection gap for a body it read whole", line)
+				}
+			}
+			if !slices.Equal(rate, tc.rate) || !slices.Equal(nonRate, tc.nonRate) {
+				t.Errorf("the broker wrote rate refusal lines of class %v and non-rate refusal lines of kind %v; want %v and %v", rate, nonRate, tc.rate, tc.nonRate)
+			}
+		})
+	}
+
+	t.Run("Google's answers keep Google's rule", func(t *testing.T) {
+		for _, row := range []struct {
+			name           string
+			header         http.Header
+			outcome, class string
+		}{
+			{"a 403 with none remaining", http.Header{"X-Ratelimit-Remaining": {"0"}}, "rate_limited", "upstream"},
+			{"a 403 naming a wait", waitASecond, "refused", "refused"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				retry, _, registry := testRetry(atTheTop)
+				up := newScripted(t, reply{status: http.StatusForbidden, header: row.header, body: `{"error":"access_denied"}`})
+				_, err := secrets.GoogleLogin{TokenURL: up.server.URL, HTTP: up.server.Client(), Retry: retry}.
+					Mint(t.Context(), secrets.MintRequest{Type: "google-login", Value: googleLoginValue()})
+				sample := `broker_mint_attempts_total{type="google-login",outcome="` + row.outcome + `",attempt="1"} 1`
+				if samples := attemptSamples(registry); !strings.Contains(samples, sample+"\n") {
+					t.Errorf("the attempts counter holds\n%s\nwant the sample %s", samples, sample)
+				}
+				if len(up.requests()) != 1 || secrets.MintErrorClass(err) != row.class || secrets.MintAttempts(err) != 1 {
+					t.Errorf("Mint = %v (class %s) after %d requests; want class %s at one attempt", err, secrets.MintErrorClass(err), len(up.requests()), row.class)
+				}
+			})
+		}
+	})
+
+	t.Run("the Kubernetes API's answers keep its rule", func(t *testing.T) {
+		body := []byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","message":"API rate limit exceeded","code":403}`)
+		for _, row := range []struct {
+			name    string
+			status  int
+			header  http.Header
+			limited bool
+		}{
+			{"a 403 with none remaining and a wait", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "Retry-After": {"1"}}, false},
+			{"a 429", http.StatusTooManyRequests, nil, true},
+		} {
+			if got := secrets.MintRateLimitedForTest("Kubernetes", row.status, row.header, body); got != row.limited {
+				t.Errorf("the mint reads the Kubernetes API's %s as a rate limit: %t; want %t", row.name, got, row.limited)
+			}
+		}
+	})
+}
+
 // TestTheBrokersRefusalLineNamesTheMomentGitHubsAnswerArrived: GitHub's refusal of a call the
 // broker makes arrives a second before an hour ends, and its body ends after it. The call's
 // github_quota_refusal line names the moment the answer's headers arrived, as Dispatch's counter
