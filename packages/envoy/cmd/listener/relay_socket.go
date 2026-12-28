@@ -658,9 +658,19 @@ func (socket *relaySocket) refuse(sid *int64, code string) {
 }
 
 func (socket *relaySocket) endNATS(step string, err error) {
-	socket.sockets.logger.Warn("listener: the relay socket could not reach NATS; it is closed",
+	socket.sockets.logger.Warn(relaySocketNATSEnd(err),
 		slog.String("session_id", socket.session), slog.String("step", step), slog.String("error", bus.Reconnecting(err).Error()))
 	socket.end(websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable)
+}
+
+func relaySocketNATSEnd(err error) string {
+	switch {
+	case errors.Is(err, nats.ErrConnectionDraining), errors.Is(err, nats.ErrConnectionClosed):
+		return "listener: the relay socket found the listener's NATS client draining or closed; it is closed"
+	case errors.Is(err, nats.ErrMaxPayload):
+		return "listener: the relay socket could not publish a payload larger than NATS allows; it is closed"
+	}
+	return "listener: the relay socket could not reach NATS; it is closed"
 }
 
 func (socket *relaySocket) end(code int, reason string) {
@@ -782,7 +792,7 @@ func (socket *relaySocket) verdict() (int, string) {
 			slog.String("session_id", socket.session), slog.String("reason", relaySocketReasonDeadlinePassed))
 		return websocket.CloseTryAgainLater, relaySocketReasonDeadlinePassed
 	default:
-		socket.sockets.logger.Warn("listener: the relay socket could not ask the broker about its token; it is closed",
+		socket.sockets.logger.Warn(relaySocketBrokerEnd(err),
 			slog.String("session_id", socket.session), slog.String("reason", brokerTokenReason(err)))
 		return websocket.CloseTryAgainLater, relaySocketReasonBrokerUnavailable
 	}
@@ -793,6 +803,16 @@ func (socket *relaySocket) verdict() (int, string) {
 
 func relaySocketCheckContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), relaySocketCheckWait)
+}
+
+func relaySocketBrokerEnd(err error) string {
+	if _, unread := errors.AsType[*ciphertoken.AccountTokenError](err); unread {
+		return "listener: the relay socket could not read the listener's account token, so it could not ask the broker about its token; it is closed"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "listener: the relay socket's wait for the broker's answer about its token ran out; it is closed"
+	}
+	return "listener: the relay socket could not ask the broker about its token; it is closed"
 }
 
 func sameRelayCaller(answer, admitted ciphertoken.Caller) bool {

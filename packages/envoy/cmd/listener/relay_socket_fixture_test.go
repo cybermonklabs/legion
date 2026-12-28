@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -88,6 +89,7 @@ type relaySocketRigConfig struct {
 	movedAfterAdmission       time.Duration
 	newExpiryTimer            func(time.Duration) clock.Timer
 	connectOptions            []bus.ConnectOption
+	account                   ciphertoken.Account
 }
 
 func withSocketNATSLatency(rtt time.Duration) relaySocketRigOption {
@@ -206,7 +208,7 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	})
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL: broker.Server.URL,
-		Account:   listenerBrokerAccount("listener-account-token"),
+		Account:   cmp.Or[ciphertoken.Account](config.account, listenerBrokerAccount("listener-account-token")),
 		Origins:   []string{listenerBrokerOrigin},
 		Replay:    &spentProofsInMemory{},
 		Address:   listenerSourceAddress,
