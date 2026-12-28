@@ -379,6 +379,8 @@ The three share one module, which pins their dependency versions, and one image;
   The answer to an edge listener is a verdict with no content, at an address that no other listener reads.
   The question, and each read and write of the stored privacy answer, goes out with a reply address of its own and takes only the message that has that address for its subject.
   nats.go's shared inbox gives whatever the server delivers there to the one request that waits, so a host user could answer a listener's read with a message that it stored.
+  No user of a session or a host can see an address of the stored answer either: the server answers a direct get with the message that the asker stored, on whatever address the request names, and checks no publish right for it.
+  An answer that the stream's leader lists and cannot read is an error and never an absent one, since a listener takes an answer that was never stored for "nothing is private".
 
 - A head's CI records and the read requests are listed from the stream's leader (`bus.KeyValue.StoredKeys`), and no end marker of a new watch is taken for the end of such a list.
   A watch made while a write replaces a message can deliver its end marker before that key, with no error.

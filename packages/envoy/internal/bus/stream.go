@@ -647,8 +647,8 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // leaves the lane out, and RetentionDurable, whose filter has it, is never read.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
-// UnseenSessionSubject takes Dispatch's queued copy of a message to a session that the message's
-// writer may not see. On the session's own subject the copy would reach the session or wake it. No
+// UnseenSessionSubject is the kept lane's subject for a copy of a message to a session that the
+// message's writer may not see. On the session's own subject the copy would reach the session or wake it. No
 // reader of the kept lane takes this subject, since it names no role's lane, cursor or expiry
 // notice, and the stream still answers a second copy under one message id as a duplicate.
 const UnseenSessionSubject = KeptTopicPrefix + "unseen"

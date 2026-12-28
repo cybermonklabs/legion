@@ -115,13 +115,7 @@ func (s *DispatchSessionAccess) Request(ctx context.Context, request DispatchSes
 	if err != nil {
 		return DispatchSessionAccessAnswer{}, err
 	}
-	message, err := RequestOnConnectionWithoutWait(ctx, s.client, func(ctx context.Context) (*nats.Msg, error) {
-		conn := s.client.Connection()
-		if conn == nil {
-			return nil, errors.New("session access: no NATS connection")
-		}
-		return askOnOwnReply(ctx, conn, s.replies, &nats.Msg{Subject: s.subject, Data: data})
-	})
+	message, err := askOnOwnReply(ctx, s.client, s.replies, &nats.Msg{Subject: s.subject, Data: data})
 	if err != nil {
 		return DispatchSessionAccessAnswer{}, err
 	}
@@ -186,7 +180,8 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 		}
 		respond(msg, request.AtEdge, answer)
 	}
-	// begin serves a request in a slot of its pool, and answers false where the pool has none free.
+	// begin serves a request in a slot of its pool, or drops it once the service has stopped. It answers false where the
+	// pool has no slot free.
 	begin := func(msg *nats.Msg, request DispatchSessionAccessRequest) bool {
 		mu.Lock()
 		defer mu.Unlock()

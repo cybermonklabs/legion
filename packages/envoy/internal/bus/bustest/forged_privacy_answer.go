@@ -43,5 +43,6 @@ func RequireNoForgedPrivacyAnswer(t testing.TB, listener *bus.Client, host *nats
 			t.Fatalf("a listener read %q of kind %d at revision %d while the bucket holds restricted at %d", entry.Value, entry.Kind, entry.Revision, revision)
 		}
 	}
+	forger.RequireAccepted(t)
 	return taken
 }

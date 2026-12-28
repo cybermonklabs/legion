@@ -117,6 +117,10 @@ func ConsumerRepairs() []string {
 // connects as, publish session-access requests and subscribe to their replies: Edge on the subject
 // and the address of its own machine, each other one on those that every listener in the cluster
 // shares. Host and session grants reach neither.
+//
+// They read the stored privacy answer on addresses under bus.PrivacyAnswerReplyPrefix, and Dispatch writes it on them.
+// Host, which reads it too, holds no subscription there: it shares its user with a host's sessions, and who sees such an
+// address can answer on it. Host and Edge read it on their own inboxes.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
@@ -127,7 +131,7 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Publish = append(grant.Publish, bus.DispatchSessionAccessSubject)
-	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">")
+	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">")
 	return built(grant)
 }
 
@@ -642,7 +646,7 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, DispatchControlReads()...)
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", DispatchReplyPrefix(machineID)+".>"),
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", DispatchReplyPrefix(machineID)+".>"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
 }

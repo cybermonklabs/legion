@@ -223,15 +223,19 @@ func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any)
 	if err != nil {
 		return leaderStreamInfo{}, err
 	}
+	return readLeaderStreamInfo(what, Stream, reply.Data)
+}
+
+func readLeaderStreamInfo(what, stream string, answer []byte) (leaderStreamInfo, error) {
 	var info leaderStreamInfo
-	if err := json.Unmarshal(reply.Data, &info); err != nil {
-		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
+	if err := json.Unmarshal(answer, &info); err != nil {
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, stream, err)
 	}
 	if info.Error != nil {
-		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, info.Error)
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, stream, info.Error)
 	}
 	if err := answeredByLeader(info.Cluster); err != nil {
-		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, stream, err)
 	}
 	return info, nil
 }
@@ -448,15 +452,16 @@ func (c *Client) ReadKeptRoleCursorAt(ctx context.Context, role, subject string)
 	return read, nil
 }
 
+type fullStoredMessage struct {
+	Subject  string    `json:"subject"`
+	Sequence uint64    `json:"seq"`
+	Header   []byte    `json:"hdrs"`
+	Data     []byte    `json:"data"`
+	Time     time.Time `json:"time"`
+}
+
 func (c *Client) storedMessage(ctx context.Context, request any, again time.Duration) (StoredMessage, error) {
-	type fullMessage struct {
-		Subject  string    `json:"subject"`
-		Sequence uint64    `json:"seq"`
-		Header   []byte    `json:"hdrs"`
-		Data     []byte    `json:"data"`
-		Time     time.Time `json:"time"`
-	}
-	message, err := requestStoredMessage[fullMessage](ctx, c, request, again)
+	message, err := requestStoredMessage[fullStoredMessage](ctx, c, request, again)
 	if err != nil {
 		return StoredMessage{}, err
 	}
@@ -490,18 +495,22 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any, ag
 	if err != nil {
 		return nil, err
 	}
+	return readStoredMessage[T](Stream, reply.Data)
+}
+
+func readStoredMessage[T any](stream string, answer []byte) (*T, error) {
 	var response struct {
 		Message *T             `json:"message"`
 		Error   *nats.APIError `json:"error"`
 	}
-	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return nil, fmt.Errorf("bus: read the stored-message answer from %s: %w", Stream, err)
+	if err := json.Unmarshal(answer, &response); err != nil {
+		return nil, fmt.Errorf("bus: read the stored-message answer from %s: %w", stream, err)
 	}
 	if response.Error != nil {
 		return nil, response.Error
 	}
 	if response.Message == nil {
-		return nil, fmt.Errorf("bus: the stored-message answer from %s holds no message", Stream)
+		return nil, fmt.Errorf("bus: the stored-message answer from %s holds no message", stream)
 	}
 	return response.Message, nil
 }

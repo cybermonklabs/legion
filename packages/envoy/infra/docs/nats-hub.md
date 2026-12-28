@@ -1076,8 +1076,9 @@ its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds the [session-access service](nats-permissions.md#dispatch-session-access-service)
 adds the leader read of `envoy_privacy_answer` to every set built on the listener grant, the
 request and its replies to `ListenerPermissions`, `ListenerHostPermissions`,
-`WebhookListenerHostPermissions` and `EdgePermissions`, and both ends and the bucket's key write to
-`DispatchPermissions`, while `SessionPermissions` and `DaemonPermissions` gain nothing; it changes
+`WebhookListenerHostPermissions` and `EdgePermissions`, both ends and the bucket's key write to
+`DispatchPermissions`, and the addresses of the server's answers about that bucket to each of these
+but `EdgePermissions`, while `SessionPermissions` and `DaemonPermissions` gain nothing; it changes
 the rendered users of every hub with a `listener`, a `machineId`, a `listenerMachineId` or a
 `dispatchMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
 and a hub with none of them keeps its VM. A clustered hub reloads its users instead

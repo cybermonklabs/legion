@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -320,4 +321,49 @@ func TestSessionAccessReplyAddressesShareNothingPastTheirPrefix(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAStoppedSessionAccessServiceTakesNoRequestAfterAReconnect: control: let stop end the subscription and leave it
+// registered with its client.
+func TestAStoppedSessionAccessServiceTakesNoRequestAfterAReconnect(t *testing.T) {
+	t.Parallel()
+	stopped := keptClient(t)
+	restored := make(chan struct{}, 1)
+	stopped.AddReconnectHook(func(context.Context, *nats.Conn) error {
+		select {
+		case restored <- struct{}{}:
+		default:
+		}
+		return nil
+	})
+	handle := func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		return bus.DispatchSessionAccessAnswer{Allowed: true}, nil
+	}
+	stop, err := bus.ServeDispatchSessionAccess(t.Context(), stopped, handle)
+	require.NoError(t, err)
+	stop()
+	require.NoError(t, stopped.Connection().ForceReconnect())
+	testwait.Receive(t, "the stopped service's client to have restored its subscriptions", restored)
+	require.NoError(t, stopped.Connection().Flush())
+
+	asker := connectTo(t, stopped)
+	access := bus.NewDispatchSessionAccess(asker)
+	_, err = access.Request(testwait.Context(t), bus.DispatchSessionAccessRequest{Session: "asking"})
+	require.ErrorIs(t, err, nats.ErrNoResponders, "with the one service stopped")
+
+	again, err := bus.ServeDispatchSessionAccess(t.Context(), stopped, handle)
+	require.NoError(t, err, "the client takes a new service")
+	t.Cleanup(again)
+	require.NoError(t, stopped.Connection().Flush())
+	answer, err := access.Request(testwait.Context(t), bus.DispatchSessionAccessRequest{Session: "asking"})
+	require.NoError(t, err)
+	require.True(t, answer.Allowed)
+}
+
+func connectTo(t *testing.T, client *bus.Client) *bus.Client {
+	t.Helper()
+	other, err := bus.Connect([]string{client.Connection().ConnectedUrl()})
+	require.NoError(t, err)
+	t.Cleanup(other.Close)
+	return other
 }

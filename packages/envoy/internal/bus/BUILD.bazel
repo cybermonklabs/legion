@@ -254,6 +254,7 @@ go_test(
         "own_reply_handshake_test.go",
         "own_reply_test.go",
         "owner_lookup_test.go",
+        "privacy_answer_leader_test.go",
         "privacy_answer_test.go",
         "prompt_redial_test.go",
         "proxy_test.go",

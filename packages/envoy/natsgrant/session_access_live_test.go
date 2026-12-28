@@ -362,6 +362,9 @@ func TestSessionAccessSubjectsAreHeldByTheirOwnListenersAlone(t *testing.T) {
 			require.Equal(t, row.holder, holds(grant.Subscribe, row.answers), "%s subscribes %s", name, row.answers)
 			require.Equal(t, dispatch, holds(grant.Publish, row.answers), "%s publishes %s", name, row.answers)
 		}
+		const privacyAnswer = "_INBOX_envoy._privacy_answer.answer"
+		require.Equal(t, inCluster, holds(grant.Subscribe, privacyAnswer), "%s subscribes %s", name, privacyAnswer)
+		require.False(t, holds(grant.Publish, privacyAnswer), "%s publishes %s", name, privacyAnswer)
 		require.NotContains(t, grant.Subscribe, natsgrant.ReplyRoot+".>", "%s holds every reply under the root", name)
 	}
 }

@@ -427,20 +427,25 @@ An answer to an edge listener, whose server stands at a public address, holds th
 NATS checks the connection and the subjects, and not the credential that a request names, so Dispatch trusts a listener in the cluster to name the one that the session registered with.
 
 `envoy_privacy_answer` has one key, `answer`, which says whether anything in Dispatch is private, so that a listener need not ask while nothing is.
+Dispatch and each listener in the cluster ask the server about it with a reply address under `_INBOX_envoy._privacy_answer.` (`bus.PrivacyAnswerReplyPrefix`), which ends in 128 random bits too.
+Whoever sees such an address can answer on it before the server's own answer arrives, even without a right to publish there: the server answers a direct get with what the asker stored, on whatever address the request names.
+So no user of a session or a host subscribes or publishes there.
+A host's listener reads the answer on its ordinary inbox, so a session of its host, which shares its user, can mislead that listener and no other.
+An edge listener reads it on its own inbox.
 
 The grants separate those operations:
 
-- `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions` publish `dispatch.session-access.v1` and subscribe `_INBOX_envoy._session_access.>`.
+- `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions` publish `dispatch.session-access.v1` and subscribe `_INBOX_envoy._session_access.>` and `_INBOX_envoy._privacy_answer.>`.
   They cannot publish a reply.
 
 - `EdgePermissions` publishes `dispatch.session-access.edge.<machine id>.v1` and subscribes `_INBOX_envoy._session_access_edge.<machine id>.>`, so it can ask neither as a listener in the cluster nor as another edge machine, and reads no answer meant for either.
 
-- `DispatchPermissions` publishes `dispatch.session-access.v1`, `_INBOX_envoy._session_access.>` and `_INBOX_envoy._session_access_edge.*.>`, and subscribes `dispatch.session-access.> dispatch-session-access` and `_INBOX_envoy._session_access.>`.
+- `DispatchPermissions` publishes `dispatch.session-access.v1`, `_INBOX_envoy._session_access.>` and `_INBOX_envoy._session_access_edge.*.>`, and subscribes `dispatch.session-access.> dispatch-session-access`, `_INBOX_envoy._session_access.>` and `_INBOX_envoy._privacy_answer.>`.
   The listener beside it asks under the same user.
   Of all grants it alone publishes `$KV.envoy_privacy_answer.answer`.
 
 - `HostPermissions` holds neither the request nor its reply.
-  It reads the bucket, as every listener's grant does, and publishes no key of it.
+  It reads the bucket, as every listener's grant does, publishes no key of it, and holds nothing under `_INBOX_envoy._privacy_answer.`.
 
 - `SessionPermissions` holds nothing of the service or the bucket.
   Its `_INBOX.>` does not match `_INBOX_envoy._session_access.>`, whose first subject token differs.
@@ -458,7 +463,7 @@ While the hub's clients share one account, the server itself can change the stor
 The split into accounts closes the direct get, since the import by a wildcard keeps such a copy out of the bucket (`TestAListenersReplyAddressWritesNoPrivacyAnswer`).
 So no server may rely on the answer before that split.
 
-No grant subscribes `_INBOX_envoy.>` as a whole, which would hold both reply forms.
+No grant subscribes `_INBOX_envoy.>` as a whole, which would hold every reply form.
 The [session-access grant tests](../../natsgrant/session_access_live_test.go) exercise each allowed and refused request and reply, and a broken-in edge user, which asks as itself alone and reads no answer but its own.
 [Stored privacy answer](../../deploy/README.md#stored-privacy-answer) says when to roll the grants out.
 
@@ -822,6 +827,7 @@ It also serves the [session-access service](#dispatch-session-access-service): i
 `_INBOX_envoy._session_access.>` and `_INBOX_envoy._session_access_edge.*.>`, and subscribes `dispatch.session-access.> dispatch-session-access`.
 The co-located listener's requests need the `dispatch.session-access.v1` publication and
 `_INBOX_envoy._session_access.>` subscription as well.
+Both take the server's answers about the stored privacy answer under `_INBOX_envoy._privacy_answer.>`.
 Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's lane,
 `notifications.github.>`, the CI lane, `notifications.ci.>`, and both stream barriers from the base
 entries' deny; the protected families deny the barriers where the grant leaves Envoy.

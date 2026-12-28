@@ -109,13 +109,21 @@ func (kv KeyValue) ReadFromLeader(ctx context.Context, key string) (LeaderEntry,
 		return LeaderEntry{Kind: LeaderAbsent}, nil
 	case err != nil:
 		return LeaderEntry{}, err
-	case newest.Operation() != nats.KeyValuePut:
-		return LeaderEntry{Kind: LeaderMarker, Revision: newest.Revision(), Header: leaderHeader(newest)}, nil
-	case isServerWritten(newest):
-		return LeaderEntry{Kind: LeaderServerWritten, Revision: newest.Revision(), Header: leaderHeader(newest)}, nil
-	default:
-		return LeaderEntry{Kind: LeaderPut, Revision: newest.Revision(), Value: newest.Value(), Header: leaderHeader(newest)}, nil
 	}
+	return leaderEntryOf(newest.Operation(), leaderHeader(newest), newest.Revision(), newest.Value()), nil
+}
+
+func leaderEntryOf(operation nats.KeyValueOp, header nats.Header, revision uint64, value []byte) LeaderEntry {
+	entry := LeaderEntry{Kind: LeaderPut, Revision: revision, Header: header}
+	switch {
+	case operation != nats.KeyValuePut:
+		entry.Kind = LeaderMarker
+	case serverWroteHeaders(header):
+		entry.Kind = LeaderServerWritten
+	default:
+		entry.Value = value
+	}
+	return entry
 }
 
 func (kv KeyValue) GetFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
