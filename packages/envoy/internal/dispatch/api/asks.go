@@ -233,6 +233,12 @@ func (s *server) openAsk(
 		askedOf = &canonical
 	}
 
+	if owner.IssueKey != nil {
+		if err := s.refuseMissingIssueOnPool(r.Context(), *owner.IssueKey); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
+		}
+	}
 	var waitingOnPerson string
 	var advice *writeAdvice
 	written, err := s.askUses().Open(r.Context(), asking.NewAsk{
