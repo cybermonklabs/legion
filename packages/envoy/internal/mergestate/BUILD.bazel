@@ -80,10 +80,16 @@ with_tools_test(
     args = [
         "--",
         "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
+        "-c",
+        # The main model's quint leg, then the read interest's writers and clocks: the round-D design
+        # (stall-notice-envoy-interest, and stall-notice-envoy-interest-stop for a listener that
+        # stops) and the design at #14785's 986bf66a it replaces (stall-notice-envoy-interest-before
+        # and its grace boundary, stall-notice-envoy-interest-before-grace). One target holds them so
+        # that the size ratchet takes no new exception: on 16 cores they took 58, 34, 37, 18 and 3 s.
+        # Each leg writes its report to its own directory of the undeclared outputs.
+        "set -euo pipefail; out=$$TEST_UNDECLARED_OUTPUTS_DIR; n=0; for id in stall-notice-envoy/quint stall-notice-envoy-interest stall-notice-envoy-interest-stop stall-notice-envoy-interest-before stall-notice-envoy-interest-before-grace; do n=$$((n + 1)); mkdir -p \"$$out/leg$$n\"; TEST_UNDECLARED_OUTPUTS_DIR=\"$$out/leg$$n\" bash tests/models/matrix-leg.sh run \"$$1\" \"$$id\"; done",
+        "_",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "stall-notice-envoy/quint",
     ],
     data = [
         "//tests/models:model_reads",
@@ -104,50 +110,6 @@ with_tools_test(
         "source_tree",
     ],
 )
-
-# The read interest's writers and clocks: the round-D design (stall-notice-envoy-interest, and
-# stall-notice-envoy-interest-stop for a listener that stops) and the design at #14785's 986bf66a
-# it replaces (stall-notice-envoy-interest-before and its grace boundary,
-# stall-notice-envoy-interest-before-grace).
-# keep
-[
-    with_tools_test(
-        name = "formal_model_" + model.replace("-", "_"),
-        size = "medium",
-        args = [
-            "--",
-            "bash",
-            "tests/models/matrix-leg.sh",
-            "run",
-            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-            model,
-        ],
-        data = [
-            "//tests/models:model_reads",
-            "//tools/models/cmd/models",
-        ],
-        deadline = 300,
-        env = {"MODELS_JOB_LIMIT": "6"},
-        tags = [
-            "block-network",
-            "cpu:16",
-            "resources:memory:20000",
-        ],
-        test = "//bazel/sh:checkout.sh",
-        tools = [
-            "go",
-            "jq",
-            "model_tools",
-            "source_tree",
-        ],
-    )
-    for model in [
-        "stall-notice-envoy-interest",
-        "stall-notice-envoy-interest-before",
-        "stall-notice-envoy-interest-before-grace",
-        "stall-notice-envoy-interest-stop",
-    ]
-]
 
 _GO_REPLAY = model_go_case_cap(
     "formal_model_stall_notice_envoy_go_tests",
