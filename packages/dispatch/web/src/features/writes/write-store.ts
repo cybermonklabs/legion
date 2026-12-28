@@ -574,11 +574,13 @@ export class Writes {
     const { file } = entry;
     const { login } = entry.write;
     if (file !== undefined && login !== undefined) {
-      this.#keepFile(entry, key, login, file, () => {
+      const out = pressWriteOut(pressed);
+      const kept = this.#keepFile(entry, key, login, file, () => {
         this.#kept.forget(old);
         void this.#files.delete(old);
         this.#retryUnder(entry, key, false, pressed);
       });
+      void kept.then(out);
       return;
     }
     this.#kept.forget(old);
@@ -603,7 +605,13 @@ export class Writes {
     this.#join(entry, "sending");
   }
 
-  #keepFile(entry: Entry, key: string, login: string, file: File, landed: () => void): void {
+  #keepFile(
+    entry: Entry,
+    key: string,
+    login: string,
+    file: File,
+    landed: () => void
+  ): Promise<void> {
     const answered = (kept: boolean) => {
       if (entry.keeping !== keeping) return;
       entry.keeping = undefined;
@@ -615,6 +623,7 @@ export class Writes {
       settled: this.#files.put(key, login, file).then(answered, () => answered(false)),
     };
     entry.keeping = keeping;
+    return keeping.settled;
   }
 
   discard(id: number): boolean {

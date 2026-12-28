@@ -747,6 +747,63 @@ function SaveFromDialog({
   );
 }
 
+function HeldSave({
+  attempt,
+  failed,
+}: {
+  attempt: () => Promise<unknown>;
+  failed: boolean;
+}): ReactNode {
+  const save = useKeyedWrite({
+    inline: true,
+    label: () => "Save",
+    method: "PATCH",
+    write: () => attempt(),
+  });
+  if (failed) return <Failed key="failed" />;
+  return (
+    <main
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && event.target instanceof HTMLElement) event.target.blur();
+      }}
+    >
+      <button {...heldPress(save.isPending, () => save.mutate())} type="button">
+        Save
+      </button>
+    </main>
+  );
+}
+
+test.each([
+  ["a reader who stays on a pressed control is handed on to", false, "Retry"],
+  ["a reader who left a pressed control with Escape is not moved to", true, "the page"],
+] as const)("%s an error that takes the page's place while its write is out", async (_who, leaves, lands) => {
+  jest.useFakeTimers();
+  const answer = Promise.withResolvers<unknown>();
+  const ui = (failed: boolean) => <HeldSave attempt={() => answer.promise} failed={failed} />;
+  const view = drawn(ui(false));
+  try {
+    const user = userOnFakeClock();
+    act(() => screen.getByRole("button", { name: "Save" }).focus());
+    await user.keyboard("{Enter}");
+    expect(pressLive(pressOfWrite())).toBe(true);
+    if (leaves) {
+      await user.keyboard("{Escape}");
+      expect(document.body).toHaveFocus();
+    }
+    await tick(100, 100);
+    view.rerender(ui(true));
+    const focused = document.activeElement;
+    expect(focused === document.body ? "the page" : focused?.textContent).toBe(lands);
+  } finally {
+    await act(async () => answer.resolve({ id: "saved" }));
+    disarm();
+    endPressOnLeaving();
+    view.unmount();
+    realClock();
+  }
+});
+
 test.each(["at its press", "once its save lands"] as const)(
   "a save from a dialog that closes %s hands the focus to an error that takes the page's place after it",
   async (closes) => {
@@ -1054,6 +1111,7 @@ function Unarmed({
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === "2") save.mutate("key");
+      if (event.key === "Escape") (document.activeElement as HTMLElement | null)?.blur();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -1177,6 +1235,27 @@ const UNARMED_WRITES: Record<
       await answer();
       await tick(500);
       focusOn("Actions");
+    },
+  },
+  "after the reader left the control with Escape while the write was out": {
+    from: "Actions",
+    key: "2",
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      await user.keyboard("{Escape}");
+      await tick(50, 50);
+      await answer();
+    },
+  },
+  "after the reader left the control with Escape once the write had landed": {
+    from: "Actions",
+    key: "2",
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      await answer();
+      await tick(500);
+      await user.keyboard("{Escape}");
+      await tick(50, 50);
     },
   },
   "after the reader pressed beside every control": {

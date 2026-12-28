@@ -2,6 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useState } from "react";
 
 import type { DecisionEntry } from "../../api/types";
+import { pressForLaterWrite } from "../../components/focus-place";
 import type { KeptSurfaceWrite, KeyedWriteResult } from "../writes/useKeyedWrite";
 import { type ChangeInput, readChangeAnchor } from "./change-anchor";
 
@@ -35,14 +36,19 @@ export function useChangeSend({
         ? undefined
         : (body: string, sent?: () => void, { dropped, refused, replacing }: ChangeSend = {}) => {
             setReading(true);
-            void readChangeAnchor(queryClient, decision, documentId, quote).then((anchor) => {
-              setReading(false);
-              if (replacing !== undefined && !replacing.discard()) {
-                dropped?.();
-                return;
-              }
-              send.mutate({ anchor, body }, { onError: () => refused?.(body), onSuccess: sent });
-            });
+            const press = pressForLaterWrite();
+            void readChangeAnchor(queryClient, decision, documentId, quote)
+              .then((anchor) => {
+                setReading(false);
+                if (replacing !== undefined && !replacing.discard()) {
+                  dropped?.();
+                  return;
+                }
+                press.write(() =>
+                  send.mutate({ anchor, body }, { onError: () => refused?.(body), onSuccess: sent })
+                );
+              })
+              .finally(press.end);
           },
   };
 }

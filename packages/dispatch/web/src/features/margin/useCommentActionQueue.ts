@@ -8,6 +8,7 @@ import {
   type WriteMethod,
 } from "../../api/client";
 import type { ReadHold } from "../../api/query-client";
+import { pressForLaterWrite, type WaitingWrite } from "../../components/focus-place";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -75,7 +76,9 @@ export function useCommentActionQueue<TContext = undefined>({
 }: CommentActionQueueOptions<TContext>) {
   const actionGuard = useSubmitGuard();
   const inFlight = useRef<CommentActionInput | undefined>(undefined);
-  const queued = useRef(new Map<string, CommentAction>());
+  const queued = useRef(
+    new Map<string, { readonly kind: CommentAction; readonly press: WaitingWrite }>()
+  );
   const [queuedIds, setQueuedIds] = useState<ReadonlySet<string>>(() => new Set());
   const syncQueuedIds = () => setQueuedIds(new Set(queued.current.keys()));
   const action = useKeyedWrite<unknown, CommentActionInput, TContext>({
@@ -91,6 +94,7 @@ export function useCommentActionQueue<TContext = undefined>({
       if (error !== null) {
         actionGuard.release();
         inFlight.current = undefined;
+        for (const { press } of queued.current.values()) press.end();
         queued.current.clear();
         syncQueuedIds();
         return;
@@ -101,10 +105,11 @@ export function useCommentActionQueue<TContext = undefined>({
       inFlight.current = undefined;
       const next = queued.current.entries().next();
       if (next.done) return;
-      const [id, kind] = next.value;
+      const [id, { kind, press }] = next.value;
       queued.current.delete(id);
       syncQueuedIds();
-      start({ id, kind });
+      press.write(() => start({ id, kind }));
+      press.end();
     },
   });
   function start(input: CommentActionInput, press = () => action.mutate(input)): boolean {
@@ -133,7 +138,9 @@ export function useCommentActionQueue<TContext = undefined>({
       if (start(input)) return;
       const current = inFlight.current;
       if (current !== undefined && current.id === input.id && current.kind === input.kind) return;
-      queued.current.set(input.id, input.kind);
+      const press = pressForLaterWrite();
+      queued.current.get(input.id)?.press.end();
+      queued.current.set(input.id, { kind: input.kind, press });
       syncQueuedIds();
     },
     pendingActionIds,

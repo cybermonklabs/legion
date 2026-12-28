@@ -4,6 +4,7 @@ import { useCallback, useState } from "react";
 import { ApiError, issuePatchRequest } from "../../api/client";
 import { boardMoveMutationKey } from "../../api/queries";
 import type { Issue, IssueSummary, StatusChangeAnswer, UpdateIssueInput } from "../../api/types";
+import { pressForLaterWrite, writtenByThePage } from "../../components/focus-place";
 import {
   cardClosesOverOpenChild,
   isParentStatusConflict,
@@ -145,16 +146,18 @@ export function useBoardMoves(
       answer: StatusChangeAnswer | null,
       listener?: MoveListener
     ) => {
-      await place(
-        key,
-        (issues) => {
-          const moved = plan(withStatusChange(issues, key, answer));
-          if (moved === undefined) return undefined;
-          const { status: _status, ...input } = moved.input;
-          return { ...moved, input };
-        },
-        placedMove,
-        listener
+      await writtenByThePage(() =>
+        place(
+          key,
+          (issues) => {
+            const moved = plan(withStatusChange(issues, key, answer));
+            if (moved === undefined) return undefined;
+            const { status: _status, ...input } = moved.input;
+            return { ...moved, input };
+          },
+          placedMove,
+          listener
+        )
       );
     },
     [place, placedMove]
@@ -199,7 +202,16 @@ export function useBoardMoves(
       const status = moved.input.status ?? undefined;
       const card = previous.find((issue) => issue.key === key);
       if (status !== undefined && card !== undefined && cardClosesOverOpenChild(card, status)) {
-        await inScope(() => checked(key, status, plan, listener));
+        const press = pressForLaterWrite();
+        try {
+          await inScope(() => {
+            const done = press.write(() => checked(key, status, plan, listener));
+            press.end();
+            return done;
+          });
+        } finally {
+          press.end();
+        }
         return;
       }
       const { refusal, refresh } = await place(key, () => moved, patchMove, listener);

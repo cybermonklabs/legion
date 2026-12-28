@@ -18,6 +18,7 @@ import type {
   StatusChangeEntry,
   StatusChangeInput,
 } from "../../../api/types";
+import { pressForLaterWrite } from "../../../components/focus-place";
 import { newSendKey } from "../../../lib/send-key";
 import { statusText } from "../../project/board-model";
 import { SendStoppedError, stoppedWriteNote } from "../../writes/keyed-write";
@@ -258,16 +259,22 @@ export function useParentStatusMove(): ParentStatusMove {
   const move = useCallback(
     async (next: StatusMove): Promise<StatusMoveEnd> => {
       const pick = { key: next.key, status: next.status };
+      const press = pressForLaterWrite();
       const unshow = () => setPending((shown) => (shown === pick ? undefined : shown));
       if (checking.current !== undefined) {
         setPending(pick);
         while (checking.current !== undefined) await checking.current;
         unshow();
       }
-      if (busy.current) return { kind: "busy" };
+      if (busy.current) {
+        press.end();
+        return { kind: "busy" };
+      }
       setRefusal(undefined);
       if (!next.refusable) {
-        await next.patch();
+        const patched = press.write(next.patch);
+        press.end();
+        await patched;
         return { kind: "patched" };
       }
       busy.current = true;
@@ -281,6 +288,7 @@ export function useParentStatusMove(): ParentStatusMove {
       try {
         await dryRunStatusChange(client, next.key, { status: next.status });
       } catch (error) {
+        press.end();
         if (isParentStatusConflict(error)) {
           const asked = open(pick, error);
           release();
@@ -294,7 +302,8 @@ export function useParentStatusMove(): ParentStatusMove {
       }
       busy.current = false;
       unshow();
-      const patched = next.patch();
+      const patched = press.write(next.patch);
+      press.end();
       release();
       await patched;
       return { kind: "patched" };

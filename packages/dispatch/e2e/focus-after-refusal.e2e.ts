@@ -4,6 +4,7 @@
  * before reads the page itself, and after an ordinary one the live event does
  */
 import { createComment, createIssue, createPriority, createProject, mintAgentToken } from "./api";
+import { listTrigger } from "./filters";
 import { expectFocus } from "./held-press";
 import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";
@@ -24,8 +25,13 @@ const READS = [
 async function refuseReadsAfterWrite(
   page: Page,
   path: string | RegExp,
-  { reads, savedBefore = false }: { reads?: string; savedBefore?: boolean } = {}
+  {
+    held,
+    reads,
+    savedBefore = false,
+  }: { held?: Promise<void>; reads?: string; savedBefore?: boolean } = {}
 ) {
+  let asked = 0;
   let written = 0;
   let refused = 0;
   await page.route(
@@ -41,6 +47,8 @@ async function refuseReadsAfterWrite(
         });
       }
       if (route.request().postDataJSON()?.dry_run === true) return route.fallback();
+      asked += 1;
+      await held;
       const response = await route.fetch();
       expect(response.ok(), `Dispatch answered the write with ${response.status()}`).toBe(true);
       written += 1;
@@ -52,7 +60,7 @@ async function refuseReadsAfterWrite(
         : route.fulfill({ response });
     }
   );
-  return { refused: () => refused, written: () => written };
+  return { asked: () => asked, refused: () => refused, written: () => written };
 }
 
 interface Box {
@@ -270,6 +278,37 @@ for (const [what, { child, oldPage, press }] of Object.entries(SAVES)) {
     expect(reads.written(), "one write is sent").toBe(1);
     expect(reads.refused(), "Dispatch refuses the read after it").toBeGreaterThan(0);
     await expectFocus(back, { message: "focus goes to Back to inbox, not BODY", timeout: 1000 });
+  });
+}
+
+for (const which of ["new", "old"] as const) {
+  // SLOW(>=2s): Open the issue page, then wait for the real write and the refused read.
+  test(`a reader who leaves a control of the ${which} issue page with Escape, while the save of a priority key is out, gets no focus when Dispatch refuses the read after it`, async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({ project: "CORE", spec: "The plan.", title: TITLE });
+    if (which === "new") await withIssuePage(page.context(), "alice");
+    const left = Promise.withResolvers<void>();
+    const reads = await refuseReadsAfterWrite(page, `/api/v1/issues/${key}`, {
+      held: left.promise,
+    });
+    await page.goto(`/issues/${key}`);
+    const priority = listTrigger(page, `Priority of ${key}`);
+    await priority.focus();
+    await page.keyboard.press("1");
+    await expect.poll(reads.asked, { message: "the key starts one save" }).toBe(1);
+    await expect(priority).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(priority, "Escape leaves the control").not.toBeFocused();
+    left.resolve();
+    await expect(page.getByRole("link", { exact: true, name: "Back to inbox" })).toBeVisible();
+    expect(reads.written(), "one write is sent").toBe(1);
+    const onBody = await page.evaluate(async () => {
+      for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+      return document.activeElement === document.body;
+    });
+    expect(onBody, "the error takes no focus from a reader who has left").toBe(true);
   });
 }
 

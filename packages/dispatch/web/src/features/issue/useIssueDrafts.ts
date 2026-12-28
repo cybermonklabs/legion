@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
 import type { Issue } from "../../api/types";
+import { pressForLaterWrite, type WaitingWrite } from "../../components/focus-place";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 
 export type IssueUpdateInput = Partial<Pick<Issue, "parent" | "route" | "status" | "title">>;
@@ -165,6 +166,11 @@ export function useIssueDrafts(issue: Issue, updateIssue: IssueUpdateMutation): 
   const [, drawAgain] = useReducer((count: number) => count + 1, 0);
   const [titleError, setTitleError] = useState<string | null>(null);
   const updateIssueGuard = useSubmitGuard();
+  const waits = useRef<Partial<Record<Field, WaitingWrite>>>({});
+  const waitWith = useCallback((field: Field, wait?: WaitingWrite) => {
+    waits.current[field]?.end();
+    waits.current[field] = wait;
+  }, []);
 
   const apply = useCallback((field: Field, event: FieldEvent) => {
     const state = states.current[field];
@@ -179,8 +185,9 @@ export function useIssueDrafts(issue: Issue, updateIssue: IssueUpdateMutation): 
       return;
     }
     states.current[field] = next;
+    if (next.queued === null && event.type !== "sent") waitWith(field);
     drawAgain();
-  }, []);
+  }, [waitWith]);
 
   function drainPendingSubmits(): void {
     for (const field of fields) {
@@ -188,7 +195,11 @@ export function useIssueDrafts(issue: Issue, updateIssue: IssueUpdateMutation): 
       if (value === null) continue;
       updateIssueGuard.guard(() => {
         apply(field, { type: "sent", value });
-        updateIssue.mutate(fieldRules[field].wire(value));
+        const send = () => updateIssue.mutate(fieldRules[field].wire(value));
+        const wait = waits.current[field];
+        if (wait === undefined) send();
+        else wait.write(send);
+        waitWith(field);
       });
       return;
     }
@@ -197,6 +208,7 @@ export function useIssueDrafts(issue: Issue, updateIssue: IssueUpdateMutation): 
   function submit(field: Field): RequestOutcome {
     const closed = issue.closed_at !== null;
     const outcome = requestOutcome(fieldRules[field], states.current[field], closed);
+    if (outcome === "queued") waitWith(field, pressForLaterWrite());
     apply(field, { type: "request", closed });
     if (outcome === "queued") drainPendingSubmits();
     return outcome;

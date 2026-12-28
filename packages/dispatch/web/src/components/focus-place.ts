@@ -992,6 +992,18 @@ function endsWithPress(element: Element): boolean {
   return element.closest("[data-focus-ends-with-press]") !== null;
 }
 
+function stillStands(control: Element): boolean {
+  return control.isConnected && !control.matches(":disabled") && rendered(control);
+}
+
+function ifActLeaves(leave: () => void): void {
+  const from = document.activeElement;
+  if (from === null || from === document.body) return;
+  window.setTimeout(() => {
+    if (focusLost() && stillStands(from)) leave();
+  });
+}
+
 function keepFocusOfWrite(from: Element | null): FocusOfWrite | null {
   if (from !== null && endsWithPress(from)) return null;
   const watching = new AbortController();
@@ -1004,6 +1016,7 @@ function keepFocusOfWrite(from: Element | null): FocusOfWrite | null {
   let made = false;
   let over = false;
   let settled = false;
+  let starting = true;
   const lost = () => element !== null && !element.isConnected;
   const removals = new MutationObserver(() => {
     if (settled && lost()) drop();
@@ -1058,6 +1071,7 @@ function keepFocusOfWrite(from: Element | null): FocusOfWrite | null {
   );
   const act = () => {
     acting = true;
+    ifActLeaves(drop);
     window.setTimeout(() => {
       acting = false;
     });
@@ -1068,13 +1082,16 @@ function keepFocusOfWrite(from: Element | null): FocusOfWrite | null {
     "focusin",
     ({ target }) => {
       if (target === element || !(target instanceof Element)) return;
-      if (settled || acting || endsWithPress(target)) drop();
+      const leaves =
+        acting || (!starting && writes.size > 0 && element !== null && stillStands(element));
+      if (settled || leaves || endsWithPress(target)) drop();
       else element = target;
     },
     options
   );
   removals.observe(document.body, { childList: true, subtree: true });
   window.setTimeout(() => {
+    starting = false;
     if (element === null || (writes.size === 0 && ends === null)) drop();
   });
   focusesOfWrites.add(kept);
@@ -1231,7 +1248,10 @@ export function pressOfWrite(): WritePress {
   return handle;
 }
 
+let givenPress: WritePress | undefined;
+
 export function pressOrFocusOfWrite(): WritePress {
+  if (givenPress !== undefined) return givenPress;
   if (armed !== null) return pressOfWrite();
   if (byThePage) return null;
   const focus = keepFocusOfWrite(focusLost() ? null : document.activeElement);
@@ -1248,6 +1268,27 @@ export function writtenByThePage<T>(write: () => T): T {
   } finally {
     byThePage = outer;
   }
+}
+
+export interface WaitingWrite {
+  readonly end: () => void;
+  readonly write: <T>(start: () => T) => T;
+}
+
+export function pressForLaterWrite(): WaitingWrite {
+  const press = pressOrFocusOfWrite();
+  return {
+    end: pressWriteOut(press),
+    write: (start) => {
+      const outer = givenPress;
+      givenPress = press;
+      try {
+        return start();
+      } finally {
+        givenPress = outer;
+      }
+    },
+  };
 }
 
 export function holdHandOff(press?: WritePress): () => void {
@@ -1598,6 +1639,7 @@ function armPress(
   };
   const onKey = (event: KeyboardEvent) => {
     pointed = null;
+    ifActLeaves(end);
     if (!isPress(event) || LONE_MODIFIERS[event.key] === true) return;
     const { key, target } = event;
     if (key === "Tab") {

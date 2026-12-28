@@ -26,7 +26,7 @@ import {
   ARM_ON_PRESS,
   armAcceptedPress,
   focusLost,
-  holdHandOff,
+  pressForLaterWrite,
   pressOfWrite,
   useFocusPlace,
   type WritePress,
@@ -274,9 +274,14 @@ export function useDraftUploadWithCounter<Draft = void>({
     uploadSource?: UploadSource
   ): Promise<void> => {
     add(files.length, draft);
-    for (const file of files) {
-      const base = await captureUploadBase(owner, file);
-      upload.mutate({ base, draft, file, owner, uploadSource });
+    const press = pressForLaterWrite();
+    try {
+      for (const file of files) {
+        const base = await captureUploadBase(owner, file);
+        press.write(() => upload.mutate({ base, draft, file, owner, uploadSource }));
+      }
+    } finally {
+      press.end();
     }
   };
   const take = (
@@ -457,11 +462,14 @@ export function useArtifactUpload(
       : upload.stopped((variables) => variables.file === pendingFile);
   const send = async (file: File, base: UploadBase | Promise<UploadBase>): Promise<void> => {
     const said = summary.trim();
-    const release = holdHandOff();
+    const press = pressForLaterWrite();
     try {
-      upload.mutate({ base: await base, file, name, summary: said === "" ? undefined : said });
+      const from = await base;
+      press.write(() =>
+        upload.mutate({ base: from, file, name, summary: said === "" ? undefined : said })
+      );
     } finally {
-      release();
+      press.end();
     }
   };
   const receive = (file: File | undefined) => {

@@ -16,6 +16,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import type { ReactNode } from "react";
+import { disarm } from "../../__tests__/armed-press";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { holdNotifications } from "../../__tests__/commits";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
@@ -31,6 +33,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
+import { endPressOnLeaving, takeFocusOfReplaced } from "../../components/focus-place";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { inlineWarningText } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
@@ -2113,7 +2116,7 @@ async function mintLostWith(
     return confirmAnswers.shift() ?? false;
   };
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  const { unmount } = render(
+  const { rerender, unmount } = render(
     <QueryClientProvider client={queryClient}>
       {}
       <main>
@@ -2138,6 +2141,7 @@ async function mintLostWith(
   return {
     asked,
     createAgentToken,
+    fail: () => rerender(<FailedPage />),
     listAgentTokens,
     queryClient,
     restore: () => {
@@ -2153,6 +2157,63 @@ async function mintLostWith(
     user,
   };
 }
+
+function FailedPage(): ReactNode {
+  return (
+    <button
+      ref={(control) => {
+        if (control !== null) takeFocusOfReplaced(control);
+      }}
+      type="button"
+    >
+      Try the page again
+    </button>
+  );
+}
+
+test.each([
+  ["hands the focus of a reader who stays to an error that takes the page's place", false, "Try the page again"],
+  ["moves no reader who had gone on before the revoke began", true, "the page"],
+] as const)("a lost token's replacement, after the read of the projects, %s", async (_reader, goesOn, lands) => {
+  const lost = { ...madeAt("lost", "reviewer", 60_000), projects: ["CORE"] };
+  const gate = Promise.withResolvers<void>();
+  let held = false;
+  let waiting = 0;
+  answerRequests(
+    http.get("/api/v1/projects", async () => {
+      if (held) {
+        waiting += 1;
+        await gate.promise;
+      }
+      return Response.json([coreProject]);
+    })
+  );
+  const user = userEvent.setup();
+  const page = await mintLostWith(user, [lost, token], [true]);
+  try {
+    const replace = await screen.findByRole("button", { name: "Revoke it and mint another" });
+    await waitFor(() => expect(replace).not.toHaveAttribute("aria-disabled"));
+    act(() => replace.focus());
+    held = true;
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(waiting).toBe(1));
+    await afterFrameAndTasks();
+    expect(page.revokeAgentToken).not.toHaveBeenCalled();
+    if (goesOn) act(() => screen.getByRole("button", { name: "New token" }).focus());
+    await afterFrameAndTasks();
+    gate.resolve();
+    await screen.findByText("dsp_replacement");
+    await afterFrameAndTasks();
+    page.fail();
+    const focused = document.activeElement;
+    expect(focused === document.body ? "the page" : focused?.textContent).toBe(lands);
+  } finally {
+    gate.resolve();
+    disarm();
+    endPressOnLeaving();
+    page.restore();
+  }
+});
 
 function confirmFor(made: AgentToken): string {
   return `Revoke “${made.name}”, created ${new Date(made.created_at).toLocaleString()}? Agents using it stop working at once, and a new token “${made.name}” is minted in its place.`;

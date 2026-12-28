@@ -6,6 +6,7 @@ import { readFailed, usePageRead } from "../../api/page-error";
 import { meQuery, projectsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
+import { pressForLaterWrite } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { useRelativeTimeTick } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
@@ -275,31 +276,31 @@ export function AgentTokensSection(): ReactNode {
       return;
     }
     const names = token.projects ?? [];
-    if (names.length > 0) {
-      const projectsRead = queryClient.getQueryState(projectsQuery().queryKey);
-      if (projectsRead !== undefined && readOut(projectsRead)) return;
-      try {
+    const press = pressForLaterWrite();
+    try {
+      if (names.length > 0) {
+        const projectsRead = queryClient.getQueryState(projectsQuery().queryKey);
+        if (projectsRead !== undefined && readOut(projectsRead)) return;
         const current = await queryClient.fetchQuery({ ...projectsQuery(), staleTime: 0 });
         if (!names.every((name) => current.some(({ key }) => key === name))) return;
-      } catch {
-        return;
       }
-    }
-    if (activeRecovery.current !== unanswered || signedInLogin(queryClient) !== login) return;
-    setReplacement({ candidates, lost });
-    try {
-      await revokeToken.mutateAsync(token.id);
+      if (activeRecovery.current !== unanswered || signedInLogin(queryClient) !== login) return;
+      setReplacement({ candidates, lost });
+      await press.write(() => revokeToken.mutateAsync(token.id));
       if (!mounted.current || signedInLogin(queryClient) !== login) return;
-      await createToken.mutateAsync({
-        before: listedIds(),
-        expiresAt: token.expires_at,
-        name: token.name,
-        projects: names,
-        scopes: heldScopes(token.scopes),
-      });
+      await press.write(() =>
+        createToken.mutateAsync({
+          before: listedIds(),
+          expiresAt: token.expires_at,
+          name: token.name,
+          projects: names,
+          scopes: heldScopes(token.scopes),
+        })
+      );
     } catch {
       // The hooks show their own refusals.
     } finally {
+      press.end();
       setReplacement(null);
     }
   };
