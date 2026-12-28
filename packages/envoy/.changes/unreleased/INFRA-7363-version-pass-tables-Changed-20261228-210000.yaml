@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Each write of a document version now marks its document in the new table `artifact_version_pass_owed`, one row a document, for the version pass of a later release; nothing in this release starts that pass, so every version is still stored whole.
+  The read role `dispatch_reader` reads every column of the pass's two tables, `artifact_version_pass_owed` and `artifact_version_pass_sweep`.
+  The test hook `PUT /api/v1/artifacts/_test/version-pass` runs the pass in its process until no document is owed and the sweep has finished, and answers its totals.
+  A 409 `DOC_NEWER_CONTENT` that refuses a stored version by the newer schema version it declares names the element this build cannot read, as the refusal of an undeclared version does, and then the two schema versions; a version that holds no such element is refused naming the two schema versions alone.
+  `envoy-dispatch stored-order` reads stored versions and respelled versions in pages of 128 within one transaction, and the version pass's hourly row count (`versions.CountLeft`) reads only owed documents once the sweep has finished.
+time: 2026-12-28T21:00:00Z
+custom:
+  Issue: INFRA-7363
