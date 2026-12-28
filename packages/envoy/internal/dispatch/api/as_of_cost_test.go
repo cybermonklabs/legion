@@ -163,40 +163,57 @@ func TestAPastReadCallsTheEventFunctionsAsOftenForManyItemsAsForFew(t *testing.T
 		}
 	}
 	const cut = "as_of=2026-12-20T00:00:00Z"
+	const issuesList = "/api/v1/issues?" + cut
 	reads := []struct{ target, item string }{
 		{"/api/v1/inbox?" + cut, "Question %d of own"},
 		{"/api/v2/me/inbox?" + cut, "Question %d of own"},
-		{"/api/v1/issues?" + cut, "Issue %d"},
+		{issuesList, "Issue %d"},
 	}
-	calls := func(target, item string) map[string]int {
+	work := func(target, item string) (calls, listRows map[string]int, eventsByID int) {
 		t.Helper()
 		statements.take()
 		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), item) {
 			t.Fatalf("GET %s: status=%d, want %q in the answer: %s", target, response.Code, item, response.Body.String())
 		}
-		calls := map[string]int{}
+		calls, listRows = map[string]int{}, map[string]int{}
 		for _, statement := range statements.take() {
 			for _, node := range explaintest.Nodes(t, explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, statement.SQL, requestSettings, statement.Args...)) {
 				if strings.HasSuffix(node.FunctionName, "_event_keys") {
 					calls[node.FunctionName] += int(node.Loops)
 				}
+				if node.Index == "events_pkey" {
+					eventsByID += int(node.Loops * node.Rows)
+				}
+				if node.CTE != "" {
+					listRows[node.CTE] += int(node.Loops * (node.Rows + node.RowsRemovedByFilter))
+				}
 			}
 		}
-		return calls
+		return calls, listRows, eventsByID
 	}
 	const few, many = 4, 40
 	write(1, few)
-	forFew := map[string]map[string]int{}
+	callsForFew, listRowsForFew := map[string]map[string]int{}, map[string]map[string]int{}
 	for _, read := range reads {
-		forFew[read.target] = calls(read.target, fmt.Sprintf(read.item, few))
+		callsForFew[read.target], listRowsForFew[read.target], _ = work(read.target, fmt.Sprintf(read.item, few))
 	}
 	write(few+1, many)
 	for _, read := range reads {
-		forMany := calls(read.target, fmt.Sprintf(read.item, many))
-		if len(forMany) == 0 || !maps.Equal(forMany, forFew[read.target]) {
+		calls, listRows, eventsByID := work(read.target, fmt.Sprintf(read.item, many))
+		if asks := 2 * many; read.target == issuesList && eventsByID != asks {
+			t.Errorf("GET %s reads %d events by their id for %d asks of one event each, want each event once", read.target, eventsByID, asks)
+		}
+		if len(calls) == 0 || !maps.Equal(calls, callsForFew[read.target]) {
 			t.Errorf("GET %s calls the event functions %v times for %d issues with two asks each and %v times for %d, want the same calls",
-				read.target, forMany, many, forFew[read.target], few)
+				read.target, calls, many, callsForFew[read.target], few)
+		}
+		for list, rows := range listRows {
+			forFew := listRowsForFew[read.target][list]
+			if most := 2 * many / few * max(forFew, many); rows > most {
+				t.Errorf("GET %s reads %d rows of its list %s for %d issues with two asks each and %d for %d, want at most %d: it reads the list again for each item",
+					read.target, rows, list, many, forFew, few, most)
+			}
 		}
 	}
 }

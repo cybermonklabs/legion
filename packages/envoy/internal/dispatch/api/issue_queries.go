@@ -166,18 +166,18 @@ func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pin
 	if readAdvances {
 		terms = reads.advancesTerms + `, ` + terms
 	}
-	items := ``
+	openAsks := issueOpenAsksJoin
 	if source == listingAtCut {
-		items = asof.ListAsks(`array(select k.id::text from public.asks k where k.issue_key = any(array(select key from subjects)))`)
+		openAsks = issueOpenAsksJoinAtCut
 	}
 	return `with recursive ` + reads.filterTerms + `, ` + priorityTerms + `, ` + filteredTerms + `, subjects as (
 		select key from ` + rows + `
 	), ` + reads.walk + terms + `
 	select ` + columns + `
 	from ` + from + `
-	` + issueSummaryJoins(readAdvances, values, listingProgressJoin(source, paged), issueMovedJoin) + `
+	` + issueSummaryJoins(readAdvances, values, openAsks, listingProgressJoin(source, paged), issueMovedJoin) + `
 	order by ` + order + `
-` + items
+`
 }
 
 type issueListingSource int
@@ -665,8 +665,9 @@ const issueSummaryPrimaryArtifactJoin = `left join (
 		where a.is_primary
 	) spec on spec.issue_key = i.key`
 
-func issueSummaryJoins(readAdvances bool, values listingValues, progress, moved string) string {
+func issueSummaryJoins(readAdvances bool, values listingValues, openAsks, progress, moved string) string {
 	joins := issueSubjectsJoins + `
+	` + openAsks + `
 	` + progress + `
 	`
 	if readAdvances {
@@ -683,11 +684,28 @@ const issueSubjectsJoins = `left join (
 		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
 		group by l.issue_key
 	) blockers on blockers.issue_key = i.key
-	` + issueSummaryPrimaryArtifactJoin + `
-	left join (
+	` + issueSummaryPrimaryArtifactJoin
+
+const issueOpenAsksJoin = `left join (
 		select a.issue_key, count(*) as total
 		from asks a
 		where a.state = 'open' and a.issue_key in (select key from subjects)
+		group by a.issue_key
+	) open_asks on open_asks.issue_key = i.key`
+
+var issueOpenAsksJoinAtCut = `left join (
+		select a.issue_key, count(*) as total
+		from (
+			select newest.id::uuid as id
+			from (
+				select distinct on (e.payload->>'id') e.payload->>'id' as id, e.payload->>'state' as state
+				from ` + asof.AskEventsAtCut(`array(select k.id::text from public.asks k where k.issue_key = any(array(select key from subjects)))`, asof.CutArgument) + `
+				order by e.payload->>'id', e.id desc
+			) newest
+			where coalesce(newest.state, 'open') = 'open'
+			offset 0
+		) open_ask
+		join public.asks a on a.id = open_ask.id
 		group by a.issue_key
 	) open_asks on open_asks.issue_key = i.key`
 
