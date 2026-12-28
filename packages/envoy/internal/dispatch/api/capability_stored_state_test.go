@@ -282,10 +282,12 @@ func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
 		}
 		return string(text)
 	}
-	// PostgreSQL's lower() makes three bytes of each of these letters of two.
+	// PostgreSQL's lower() makes three bytes of each of these letters of two. With many more of them
+	// it compresses the value, and the index holds it.
 	growing := func(length int) string {
-		text := []rune(noise(length - 1000))
-		for range 500 {
+		const letters = 350
+		text := []rune(noise(length - 2*letters))
+		for range letters {
 			text = slices.Insert(text, random.IntN(len(text)+1), []rune("ȺȾ")[random.IntN(2)])
 		}
 		return string(text)
