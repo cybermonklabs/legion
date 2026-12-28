@@ -1,5 +1,8 @@
-/** LINUX-3995's rule for an experiment ID (its spec, "The experiment ID"). */
-const experimentIdRule = /^[a-z][a-z0-9-]{1,29}$/;
+/**
+ * LINUX-3995's rule for an experiment ID (its spec, "The experiment ID"). The label parser and the
+ * answer schemas both use this one value, so they cannot disagree on an ID.
+ */
+export const experimentIdRule = /^[a-z][a-z0-9-]{1,29}$/;
 const labelPrefix = "experiment:";
 
 /**

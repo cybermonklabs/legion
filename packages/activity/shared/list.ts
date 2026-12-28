@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /** The page a list route reads: at most `limit` rows, after the first `offset`. */
-export type ListPage = { limit: number; offset: number };
+type ListPage = { limit: number; offset: number };
 
 /** A list answer (INFRA-2946 R1.4): one page of rows, the count of every row, and the page read. */
 export function listSchema<T extends z.ZodType>(item: T) {

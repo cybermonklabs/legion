@@ -1,14 +1,7 @@
 import { z } from "zod";
-import type { RouteOperation, V2Route } from "./http";
-import {
-  problemContentType,
-  problemSchema,
-  problemStatus,
-  reasonPhrases,
-  v2RouteCodes,
-} from "./problem";
+import type { PreparedV2Route, RouteOperation } from "./http";
+import { problemContentType, problemSchema, problemStatus, reasonPhrases } from "./problem";
 import { pathParameters } from "./route-match";
-import { compileQuery, queryCodes } from "./v2-query";
 
 /** Where each server serves its `/api/v2` document (API design, "The experiment routes"). */
 export const v2DocumentPath = "/api/v2/openapi";
@@ -20,9 +13,8 @@ const problemReference = { $ref: "#/components/schemas/Problem" };
  * its 200 schema, and each code it answers at its status (`x-refusal-codes`, as Dispatch's v2
  * document lists them), so the document says what the server answers (INFRA-2946 R6).
  */
-export function v2Operation(route: V2Route): RouteOperation {
+export function v2Operation({ route, query, codes }: PreparedV2Route): RouteOperation {
   const method = route.method ?? "GET";
-  const codes = v2RouteCodes([...(route.problems ?? []), ...queryCodes(route.query)]);
   const statuses = [...new Set(codes.map((code) => problemStatus[code]))].sort();
   return {
     method,
@@ -37,7 +29,7 @@ export function v2Operation(route: V2Route): RouteOperation {
           required: true,
           schema: { type: "string" },
         })),
-        ...compileQuery(route.query, route.path).parameters,
+        ...query.parameters,
       ],
       responses: {
         200: {
@@ -73,6 +65,14 @@ export function v2Operation(route: V2Route): RouteOperation {
   };
 }
 
+/** The members of the document `v2Document` writes, for the route that serves it. */
+export const v2DocumentSchema = z.looseObject({
+  openapi: z.literal("3.1.0"),
+  info: z.looseObject({ title: z.string().min(1), version: z.string().min(1) }),
+  paths: z.record(z.string(), z.record(z.string(), z.unknown())),
+  components: z.looseObject({}),
+});
+
 /** The `/api/v2` document, generated from the v2 route rows only. */
 export function v2Document(operations: readonly RouteOperation[]) {
   const paths: Record<string, Record<string, unknown>> = {};
@@ -81,7 +81,7 @@ export function v2Document(operations: readonly RouteOperation[]) {
     paths[path] = { ...paths[path], [method.toLowerCase()]: operation };
   }
   return {
-    openapi: "3.1.0",
+    openapi: "3.1.0" as const,
     info: {
       title: "Legion Activity API v2",
       version: "2",

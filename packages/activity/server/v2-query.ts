@@ -1,7 +1,7 @@
 import { type ProblemCode, ProblemError } from "./problem";
 
 /** An OpenAPI query parameter of a `/api/v2` route. */
-export type QueryParameter = {
+type QueryParameter = {
   name: string;
   in: "query";
   required: boolean;
@@ -23,16 +23,12 @@ export interface QueryField<T> {
   /** The codes its refusals carry beyond `INVALID_QUERY`, which every v2 route answers. */
   codes?(): readonly ProblemCode[];
 }
+
 /** A route's query: each field under the name its decoded value takes. */
 export type QueryDeclaration = Readonly<Record<string, QueryField<unknown>>>;
 export type DecodedQuery<Q extends QueryDeclaration> = {
   readonly [K in keyof Q]: Q[K] extends QueryField<infer T> ? T : never;
 };
-
-/** The codes a route's query can refuse with beyond the ones every v2 route answers. */
-export function queryCodes(query: QueryDeclaration): ProblemCode[] {
-  return Object.values(query).flatMap((field) => field.codes?.() ?? []);
-}
 
 const invalid = (detail: string) => new ProblemError("INVALID_QUERY", detail);
 
@@ -133,37 +129,38 @@ function integer(
   key: string,
   code: ProblemCode,
   least: number,
-  most?: number
+  most: number
 ) {
   const values = given.getAll(key);
   if (values.length === 0) return undefined;
   const [raw = ""] = values;
   const value = values.length === 1 && integerText.test(raw) ? Number(raw) : Number.NaN;
-  if (!Number.isSafeInteger(value) || value < least || (most !== undefined && value > most))
-    throw new ProblemError(
-      code,
-      most === undefined
-        ? `${key} must be one integer of ${least} or more`
-        : `${key} must be one integer from ${least} to ${most}`
-    );
+  if (!Number.isSafeInteger(value) || value < least || value > most)
+    throw new ProblemError(code, `${key} must be one integer from ${least} to ${most}`);
   return value;
 }
 
+// Dispatch reads `offset` as a 64-bit integer; this server reads it as a JavaScript number, whose
+// integers are exact only up to this bound, so the document publishes it as the maximum.
+const mostOffset = Number.MAX_SAFE_INTEGER;
+
 /**
  * The page of a list (INFRA-2946 R1.4) under `limit` and `offset`: `limit` from 1 to `most`,
- * `fallback` when absent, and `offset` 0 or more, 0 when absent. Out of range, each answers
+ * `fallback` when absent, and `offset` from 0, 0 when absent. Out of range, each answers
  * Dispatch's own code for it, `INVALID_LIMIT` or `INVALID_OFFSET`.
  */
 export function listPage({ fallback = 50, most = 200 } = {}): QueryField<{
   limit: number;
   offset: number;
 }> {
+  if (![fallback, most].every(Number.isSafeInteger) || fallback < 1 || fallback > most)
+    throw new Error(`A list page needs whole bounds 1 <= ${fallback} <= ${most}.`);
   return {
     keys: () => ["limit", "offset"],
     codes: () => ["INVALID_LIMIT", "INVALID_OFFSET"],
     decode: (_, given) => ({
       limit: integer(given, "limit", "INVALID_LIMIT", 1, most) ?? fallback,
-      offset: integer(given, "offset", "INVALID_OFFSET", 0) ?? 0,
+      offset: integer(given, "offset", "INVALID_OFFSET", 0, mostOffset) ?? 0,
     }),
     parameters: () => [
       {
@@ -178,20 +175,23 @@ export function listPage({ fallback = 50, most = 200 } = {}): QueryField<{
         in: "query",
         required: false,
         description: "How many items of the list come before the page; 0 when absent.",
-        schema: { type: "integer", minimum: 0, default: 0 },
+        schema: { type: "integer", minimum: 0, maximum: mostOffset, default: 0 },
       },
     ],
   };
 }
 
-/** Members of `members`, each given as one value of the key; the key may repeat. */
+/**
+ * Members of `members`: the key may repeat, and one value may hold several members split by
+ * commas, as Dispatch's decoder reads `include`.
+ */
 export function enumList<const M extends string>(members: readonly M[]): QueryField<readonly M[]> {
   const isMember = (value: string): value is M => (members as readonly string[]).includes(value);
   return {
     keys: (name) => [name],
     decode(name, given) {
       const chosen: M[] = [];
-      for (const value of given.getAll(name)) {
+      for (const value of given.getAll(name).flatMap((given) => given.split(","))) {
         if (!isMember(value))
           throw invalid(
             `${name} takes ${members.join(", ")}; ${JSON.stringify(value)} is none of them`
@@ -205,7 +205,7 @@ export function enumList<const M extends string>(members: readonly M[]): QueryFi
         name,
         in: "query",
         required: false,
-        description: `Any of ${members.join(", ")}; give the key once for each.`,
+        description: `Any of ${members.join(", ")}; give the key once for each, or the members split by commas.`,
         schema: { type: "array", items: { type: "string", enum: [...members] } },
         style: "form",
         explode: true,
@@ -240,14 +240,21 @@ export function text({
   };
 }
 
-/** A route's query declaration, checked once: the keys it reads, its decoder and its parameters. */
+/** A route's query declaration, checked once: its parameters, its codes and its decoder. */
 export type CompiledQuery<Q extends QueryDeclaration> = {
-  /** Every key the route reads, sorted. */
-  declared: readonly string[];
   parameters: readonly QueryParameter[];
-  /** Refuses a key the route does not read (INFRA-2946 R4), then decodes each field in order. */
-  decode(given: URLSearchParams): DecodedQuery<Q>;
+  /** The codes the query's fields refuse with, beyond those every v2 route answers. */
+  codes: readonly ProblemCode[];
+  /**
+   * Decodes the query string of a request (`URL.search`): refuses a query that Dispatch's decoder
+   * cannot read, then a key the route does not read (INFRA-2946 R4), then decodes each field.
+   */
+  decode(search: string): DecodedQuery<Q>;
 };
+
+// Dispatch reads a query with Go's url.ParseQuery, which refuses a `;` separator and a `%` that
+// starts no escape. URLSearchParams reads both, so they are refused here first, with Dispatch's code.
+const unreadableQuery = /;|%(?![0-9A-Fa-f]{2})/;
 
 export function compileQuery<Q extends QueryDeclaration>(
   declaration: Q,
@@ -261,9 +268,14 @@ export function compileQuery<Q extends QueryDeclaration>(
     }
   const declared = [...keys].sort();
   return {
-    declared,
     parameters: Object.entries(declaration).flatMap(([name, field]) => field.parameters(name)),
-    decode(given) {
+    codes: [...new Set(Object.values(declaration).flatMap((field) => field.codes?.() ?? []))],
+    decode(search) {
+      if (unreadableQuery.test(search))
+        throw invalid(
+          "the query cannot be read: separate its pairs with &, and write each % as %25"
+        );
+      const given = new URLSearchParams(search);
       for (const key of [...new Set(given.keys())].sort())
         if (!keys.has(key))
           throw new ProblemError(

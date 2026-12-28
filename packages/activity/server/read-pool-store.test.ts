@@ -258,3 +258,35 @@ processRow(
     }
   }
 );
+
+processRow(
+  "a v2 read still queued when the pool stops answers STOPPING with a time to try again",
+  async () => {
+    const directory = temp();
+    // With two reads of the read model at once, the store lane has one worker of eight reads.
+    const { pool } = await recordedPool(2, { directory });
+    const started = () => readdirSync(directory).filter((name) => name.startsWith("store-"));
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    let closed: Promise<void> | undefined;
+    try {
+      const handle = createHandler(pool, { deadlineMs: 20_000 });
+      const held = Array.from({ length: 8 }, (_, id) =>
+        handle(new Request(`http://localhost/api/fixture/store?id=${id}&ms=10000`, { headers }))
+      );
+      await until("the store lane to be full", () => started().length === 8);
+      const queued = handle(new Request("http://localhost/api/v2/fixture/stored/a", { headers }));
+      closed = pool.close();
+      const refused = await queued;
+      expect([
+        refused.status,
+        refused.headers.get("Content-Type"),
+        refused.headers.get("Retry-After"),
+      ]).toEqual([503, "application/problem+json", "1"]);
+      expect(await refused.json()).toMatchObject({ code: "STOPPING" });
+      await Promise.all(held);
+    } finally {
+      errors.mockRestore();
+      await (closed ?? pool.close());
+    }
+  }
+);

@@ -61,7 +61,7 @@ To use real data in a browser, run the built service behind the authenticated ed
 ## Read with an agent
 
 Get `/api` from the authenticated preview for the [agent guide](server/agent-guide.md).
-Get `/api/openapi.json` for the routes and schemas in that build.
+Get `/api/openapi.json` for the routes and schemas in that build, and `/api/v2/openapi` for its routes under `/api/v2`.
 A root and any `related` keys select the named issues and their descendants.
 Do not combine roots with a project, `scope=all`, or experiments.
 

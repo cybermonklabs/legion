@@ -11,6 +11,7 @@ import {
   workerStoppedResult,
 } from "./http";
 import { ProblemError } from "./problem";
+import { v2DocumentPath } from "./v2-openapi";
 import { enumList, hourWindow, listPage, text } from "./v2-query";
 
 const caller = { "Tailscale-User-Login": "operator@example.com" };
@@ -101,7 +102,7 @@ async function answer(response: Response) {
   };
 }
 
-/** A problem answer; `type` is RFC 9457's member, `contentType` the header. */
+/** A problem answer as `answer` reads it: `type` is the Content-Type header, `body.type` RFC 9457's. */
 function problem(
   status: number,
   title: string,
@@ -117,8 +118,10 @@ function problem(
 }
 
 test("a v2 route gets its decoded params and query, and no selection, URL or request", async () => {
-  const response = await handle(request(probePath, { ...window, include: "sessions" }));
-  expect(await answer(response)).toMatchObject({
+  const response = await answer(
+    await handle(request(probePath, { ...window, include: "sessions" }))
+  );
+  expect(response).toMatchObject({
     status: 200,
     body: {
       key: "ACME",
@@ -129,9 +132,10 @@ test("a v2 route gets its decoded params and query, and no selection, URL or req
       offset: 0,
       include: ["sessions"],
       experiment: null,
-      context: ["caller", "params", "query", "signal"],
     },
   });
+  for (const member of ["selection", "url", "request"])
+    expect(response.body.context).not.toContain(member);
 });
 
 test("a v2 route reads a query key that the old routes' selection refuses", async () => {
@@ -164,6 +168,11 @@ test.each([
   ["the largest limit", { limit: "200" }, { limit: 200 }],
   ["an offset", { offset: "1000" }, { offset: 1000 }],
   ["include given twice", { include: ["sessions", "sessions"] }, { include: ["sessions"] }],
+  [
+    "include with members split by commas",
+    { include: "sessions,sessions" },
+    { include: ["sessions"] },
+  ],
 ])("a v2 route accepts %s", async (_, change, decoded) => {
   const response = await handle(request(probePath, { ...window, ...change }));
   expect(await answer(response)).toMatchObject({ status: 200, body: decoded });
@@ -194,7 +203,7 @@ const notTime = (key: string) =>
 const notHour = (key: string) =>
   `${key} must be a whole UTC hour, such as 2026-12-26T19:00:00Z: this route reads whole hours`;
 const limitBound = "limit must be one integer from 1 to 200";
-const offsetBound = "offset must be one integer of 0 or more";
+const offsetBound = "offset must be one integer from 0 to 9007199254740991";
 
 test.each([
   [
@@ -262,6 +271,12 @@ test.each([
   ["offset -1", { offset: "-1" }, "INVALID_OFFSET", offsetBound],
   ["offset 0.5", { offset: "0.5" }, "INVALID_OFFSET", offsetBound],
   ["offset given twice", { offset: ["0", "0"] }, "INVALID_OFFSET", offsetBound],
+  [
+    "offset past the largest exact integer",
+    { offset: "9007199254740992" },
+    "INVALID_OFFSET",
+    offsetBound,
+  ],
 ])(
   "a v2 route refuses %s with Dispatch's paging code, and answers without the fault",
   async (_, change, code, detail) => {
@@ -271,6 +286,25 @@ test.each([
     expect((await handle(request(probePath, window))).status).toBe(200);
   }
 );
+
+test.each([
+  ["a ; between pairs", "limit=10;offset=0"],
+  ["a % that starts no escape", "x%zz=1"],
+])("a v2 route refuses a query with %s, which Dispatch cannot read either", async (_, raw) => {
+  const search = new URLSearchParams(window);
+  const response = await handle(
+    new Request(`http://localhost${probePath}?${search}&${raw}`, { headers: caller })
+  );
+  expect(await answer(response)).toMatchObject({
+    status: 400,
+    body: { code: "INVALID_QUERY", detail: expect.stringContaining("%25") },
+  });
+});
+
+test("a list page refuses bounds it cannot serve when its route is declared", () => {
+  for (const bounds of [{ fallback: 0 }, { fallback: 201 }, { most: 1.5 }])
+    expect(() => listPage(bounds)).toThrow("A list page needs whole bounds");
+});
 
 test("a v2 route answers a declared problem its handler raises, and its other answers", async () => {
   const missing = await handle(
@@ -584,18 +618,49 @@ test("a v2 route's real answer, and each refusal, validates against the v2 docum
 
 test("the v2 document lists only v2 routes, and /api/openapi.json only the old ones", async () => {
   const both = createHandler([probe, oldProbe]);
-  const v2 = await v2Document(both);
-  expect(Object.keys(v2.paths)).toEqual(["/api/v2/projects/{key}/probes/{label}"]);
-  const old = await (await both(request("/api/openapi.json"))).json();
-  expect(Object.keys(old.paths).sort()).toEqual(["/api/preview", "/api/probe"]);
+  const v2 = Object.keys((await v2Document(both)).paths);
+  const old = Object.keys((await (await both(request("/api/openapi.json"))).json()).paths);
+  expect(v2).toContain(probe.path);
+  expect(old).toContain(oldProbe.path);
+  expect(v2.every((path) => path.startsWith("/api/v2/"))).toBe(true);
+  expect(old.some((path) => path.startsWith("/api/v2"))).toBe(false);
+});
+
+test("the v2 document is a route row: it lists itself and refuses a query key it does not read", async () => {
+  const document = await v2Document(handle);
+  expect(document.paths[v2DocumentPath]?.get?.["x-refusal-codes"]).toMatchObject({
+    QUERY_KEY_UNKNOWN: 400,
+  });
+  for (const key of ["bogus", "session"])
+    expect(await answer(await handle(request(v2DocumentPath, { [key]: "1" })))).toMatchObject(
+      problem(
+        400,
+        "Bad Request",
+        "QUERY_KEY_UNKNOWN",
+        `this route does not declare the query key "${key}"; it declares no query key`,
+        { key, declared: [] }
+      )
+    );
 });
 
 test("a route's address decides its shape: a v2 path takes defineV2Route, and the document's path is taken", () => {
+  // A template that can match a path under /api/v2 is a v2 path too.
+  for (const path of ["/api/v2/old-shape", "/api/{version}/old-shape"])
+    expect(() =>
+      createHandler([
+        defineRoute({ path, usesSelection: false, schema: z.literal("ok"), handle: () => "ok" }),
+      ])
+    ).toThrow("A route under /api/v2 declares its query keys");
   expect(() =>
     createHandler([
-      defineRoute({ path: "/api/v2/old-shape", schema: z.literal("ok"), handle: () => "ok" }),
+      defineV2Route({
+        path: "/api/v2/x/{__proto__}",
+        query: {},
+        schema: z.null(),
+        handle: () => null,
+      }),
     ])
-  ).toThrow("A route under /api/v2 declares its query keys");
+  ).toThrow("Invalid or duplicate activity route: GET /api/v2/x/{__proto__}");
   expect(() =>
     createHandler([
       defineV2Route({

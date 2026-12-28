@@ -3,7 +3,7 @@
 Use the same preview URL as the browser. On the preview, the private network edge signs you in and sets your identity, so do not send an identity header there. When you call a build that is not behind the edge, such as a local or port-forwarded build, send `Tailscale-User-Login: <your login>` with every request.
 
 1. Read `GET /api/preview` to confirm your identity and the build revision.
-2. Read `GET /api/openapi.json` for the paths, inputs and response fields of this build.
+2. Read `GET /api/openapi.json` for the paths, inputs and response fields of this build. The routes under `/api/v2` are in `GET /api/v2/openapi` instead.
 3. Use the steps below to select the work and check the evidence for your briefing.
 
 Authenticated Activity responses carry `Activity-Revision`, so read `/api/openapi.json` again when the revision changes.

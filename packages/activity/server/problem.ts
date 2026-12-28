@@ -34,7 +34,7 @@ const problemCodes = Object.keys(problemStatus) as [ProblemCode, ...ProblemCode[
  * caller check, the deadline and the caller's cancel, the warm-up, the read pool's stopped worker
  * and its stop, and the server's own fault.
  */
-export const everyV2Code = [
+const everyV2Code = [
   "INVALID_QUERY",
   "QUERY_KEY_UNKNOWN",
   "UNAUTHORIZED",
@@ -63,8 +63,8 @@ export const reasonPhrases: Record<(typeof problemStatus)[ProblemCode], string> 
 };
 
 /** The members a refusal adds for its route: the refused query key and the keys the route reads. */
-export type ProblemMembers = { key?: string; declared?: readonly string[] };
-export type ProblemOptions = { members?: ProblemMembers; retryAfterSeconds?: number };
+type ProblemMembers = { key?: string; declared?: readonly string[] };
+type ProblemOptions = { members?: ProblemMembers; retryAfterSeconds?: number };
 
 /** The body that `problemResult` writes, for the v2 document. */
 export const problemSchema = z.strictObject({

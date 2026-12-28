@@ -136,6 +136,12 @@ export async function serviceEntry(): Promise<ServiceEntry> {
   return { path: import.meta.path, surfaces: [...(await loadSurfaceModules()), eager, probe] };
 }
 
+// The store reader prefers the deployment's TRANSCRIPT_STORE_URL to the prototype's own variable,
+// so a service started with this pod's environment would read the real store, not a test's fake one.
+const { TRANSCRIPT_STORE_URL: _, TRANSCRIPT_STORE_TOKEN_FILE: __, ...withoutStore } = process.env;
+/** This process's environment for a service process that a test starts with a store of its own. */
+export const childEnvironment: NodeJS.ProcessEnv = withoutStore;
+
 /** Service settings with a built web app and a database in `directory`. */
 export async function serviceSettings(directory: string, store: URL) {
   const web = join(directory, "web");

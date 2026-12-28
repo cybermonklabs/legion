@@ -420,6 +420,24 @@ test("a literal path wins over a template that also matches it, whichever is dec
   }
 });
 
+test("among templates, a literal segment wins at the first segment where two differ, whatever else is declared", async () => {
+  const template = (path: string, method: "GET" | "POST" = "GET") =>
+    defineRoute({ path, method, usesSelection: false, schema: z.string(), handle: () => path });
+  const [late, early] = ["/api/x/{a}/{b}/c", "/api/x/{a}/c/{b}"];
+  // Shorter templates, and one of another method, sit between the two that match the path.
+  const others = [
+    template("/api/x/{a}"),
+    template("/api/x/{a}/c"),
+    template("/api/x/{a}/{b}/{c}", "POST"),
+  ];
+  for (const routes of [
+    [template(late), ...others, template(early)],
+    [template(early), ...others, template(late)],
+    [...others, template(late), template(early)],
+  ])
+    expect(await (await get(createHandler(routes), "/api/x/v/c/c")).json()).toBe(early);
+});
+
 test("createHandler refuses two routes with one method and one template, whatever their parameters are named", () => {
   const route = (path: string, method: "GET" | "POST" = "GET") =>
     defineRoute({ path, method, usesSelection: false, schema: z.null(), handle: () => null });

@@ -4,7 +4,13 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait";
 import { openReadModel } from "./model";
 import { processRow } from "./process-row";
-import { childProcesses, serviceEntry, serviceSettings, startService } from "./service.fixture";
+import {
+  childEnvironment,
+  childProcesses,
+  serviceEntry,
+  serviceSettings,
+  startService,
+} from "./service.fixture";
 import { residentBytes } from "./surface-child";
 import type { MainRouteDependencies, SurfaceChild, SurfaceModule } from "./surface-modules";
 
@@ -142,7 +148,7 @@ processRow(
     const entry = await serviceEntry();
     const service = Bun.spawn({
       cmd: [process.execPath, entry.path],
-      env: { ...process.env, ...(await serviceSettings(temp(), store.url)) },
+      env: { ...childEnvironment, ...(await serviceSettings(temp(), store.url)) },
       stdout: "pipe",
       stderr: "ignore",
     });

@@ -16,13 +16,12 @@ import {
   v2RouteCodes,
 } from "./problem";
 import { routeTable } from "./route-match";
-import { v2Document, v2DocumentPath, v2Operation } from "./v2-openapi";
+import { v2Document, v2DocumentPath, v2DocumentSchema, v2Operation } from "./v2-openapi";
 import {
   type CompiledQuery,
   compileQuery,
   type DecodedQuery,
   type QueryDeclaration,
-  queryCodes,
 } from "./v2-query";
 
 export const callerHeader = "Tailscale-User-Login";
@@ -340,10 +339,6 @@ const genericFailures = {
   },
 };
 
-function routeOperation(route: Route): RouteOperation {
-  return isV2Route(route) ? v2Operation(route) : legacyOperation(route);
-}
-
 function legacyOperation(route: LegacyRoute): RouteOperation {
   return {
     method: route.method ?? "GET",
@@ -411,10 +406,16 @@ function openApi(operations: readonly RouteOperation[]) {
   };
 }
 
-/** A route row as the runner keeps it: a v2 route with its compiled query. */
-type PreparedRoute =
-  | { route: LegacyRoute }
-  | { route: V2Route; query: CompiledQuery<QueryDeclaration> };
+/**
+ * A v2 route as its runner keeps it: the decoder of its query and every code it answers, prepared
+ * once, so that the runner and the v2 document read the same ones.
+ */
+export type PreparedV2Route = {
+  route: V2Route;
+  query: CompiledQuery<QueryDeclaration>;
+  codes: readonly ProblemCode[];
+};
+type PreparedRoute = { route: LegacyRoute } | PreparedV2Route;
 
 const invalidResponseText = "The service returned data in an invalid format.";
 const internalText = "The service could not complete the request.";
@@ -462,7 +463,7 @@ function legacyRefusal(route: LegacyRoute, cause: unknown): RouteResult {
  * document lists every code the route answers. A shared layer's `HttpError` takes the v2 code of
  * its condition.
  */
-function v2Refusal(route: V2Route, cause: unknown): RouteResult {
+function v2Refusal({ route, codes }: PreparedV2Route, cause: unknown): RouteResult {
   const refusal =
     cause instanceof ProblemError
       ? { code: cause.code, message: cause.message, options: cause.options }
@@ -476,10 +477,7 @@ function v2Refusal(route: V2Route, cause: unknown): RouteResult {
                 : { retryAfterSeconds: cause.retryAfterSeconds },
           }
         : undefined;
-  if (
-    refusal?.code !== undefined &&
-    v2RouteCodes([...(route.problems ?? []), ...queryCodes(route.query)]).includes(refusal.code)
-  )
+  if (refusal?.code !== undefined && codes.includes(refusal.code))
     return problemResult(refusal.code, refusal.message, refusal.options);
   console.error(
     "Activity request failed",
@@ -494,20 +492,25 @@ function v2Refusal(route: V2Route, cause: unknown): RouteResult {
 }
 
 export function routeRunner(routes: readonly Route[]): RouteRunner {
+  const prepared = routes.map((route): PreparedRoute => {
+    // A template whose segment after /api is a parameter also matches paths under /api/v2, where
+    // only a v2 route may answer.
+    const reachesV2 = isV2Path(route.path) || /^\/api\/\{/.test(route.path);
+    if (isV2Route(route) ? !isV2Path(route.path) : reachesV2)
+      throw new Error(
+        `A route under /api/v2 declares its query keys (defineV2Route), and no other route does: ${route.path}`
+      );
+    if (!isV2Route(route)) return { route };
+    const query = compileQuery(route.query, route.path);
+    return { route, query, codes: v2RouteCodes([...(route.problems ?? []), ...query.codes]) };
+  });
   const find = routeTable(
-    routes.map((route) => {
-      if (isV2Path(route.path) !== isV2Route(route))
-        throw new Error(
-          `A route under /api/v2 declares its query keys (defineV2Route), and no other route does: ${route.path}`
-        );
-      const prepared: PreparedRoute = isV2Route(route)
-        ? { route, query: compileQuery(route.query, route.path) }
-        : { route };
-      return { method: route.method ?? "GET", path: route.path, value: prepared };
-    })
+    prepared.map((row) => ({ method: row.route.method ?? "GET", path: row.route.path, value: row }))
   );
   return {
-    operations: routes.map(routeOperation),
+    operations: prepared.map((row) =>
+      "query" in row ? v2Operation(row) : legacyOperation(row.route)
+    ),
     async run(request, caller, signal) {
       const url = new URL(request.url);
       const found = find(request.method, url.pathname);
@@ -528,7 +531,7 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
                 signal,
                 caller,
                 params,
-                query: prepared.query.decode(url.searchParams),
+                query: prepared.query.decode(url.search),
               })
             : prepared.route.handle({
                 request,
@@ -557,7 +560,7 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
       } catch (cause) {
         if (signal.aborted) return abortedResult(signal);
         return "query" in prepared
-          ? v2Refusal(prepared.route, cause)
+          ? v2Refusal(prepared, cause)
           : legacyRefusal(prepared.route, cause);
       } finally {
         signal.removeEventListener("abort", abort);
@@ -588,23 +591,35 @@ export function createHandler(
       handle: ({ caller }) => ({ revision, caller }),
     }),
   ]);
+  // The v2 document is a route row like the others, so it refuses a query key it does not read
+  // and lists itself with its codes (INFRA-2946 R4, R6).
+  const index = routeRunner([
+    defineV2Route({
+      path: v2DocumentPath,
+      summary: "Read the OpenAPI document of the /api/v2 routes.",
+      query: {},
+      schema: v2DocumentSchema,
+      handle: () => documentV2,
+    }),
+  ]);
   const surfaces: readonly RouteRunner[] =
     "run" in routes
       ? [routes]
       : routes.every((route): route is RouteRunner => "run" in route)
         ? routes
         : [routeRunner(routes as readonly Route[])];
+  const runners = [preview, index, ...surfaces];
   const find = routeTable(
-    [preview, ...surfaces].flatMap((runner) =>
+    runners.flatMap((runner) =>
       runner.operations.map(({ method, path }) => {
-        if (!path.startsWith("/api/") || path === "/api/openapi.json" || path === v2DocumentPath) {
+        if (!path.startsWith("/api/") || path === "/api/openapi.json") {
           throw new Error(`Invalid or duplicate activity route: ${method} ${path}`);
         }
         return { method, path, value: runner };
       })
     )
   );
-  const operations = [preview, ...surfaces].flatMap((runner) => runner.operations);
+  const operations = runners.flatMap((runner) => runner.operations);
   const document = openApi(operations);
   const documentV2 = v2Document(operations);
   const deadlineMs = options.deadlineMs ?? 4_000;
@@ -642,9 +657,6 @@ export function createHandler(
     }
     if (request.method === "GET" && path === "/api/openapi.json") {
       return Response.json(document, { headers: jsonHeaders });
-    }
-    if (request.method === "GET" && path === v2DocumentPath) {
-      return Response.json(documentV2, { headers: jsonHeaders });
     }
     const runner = find(request.method, path)?.value;
     if (!runner) {

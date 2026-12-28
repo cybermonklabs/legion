@@ -16,7 +16,9 @@ function segmentsOf(method: string, path: string): Segment[] {
         throw new Error(`Invalid or duplicate activity route: ${method} ${path}`);
       return { literal: segment };
     }
-    if (names.has(name)) throw new Error(`Invalid or duplicate activity route: ${method} ${path}`);
+    // The values are written into a plain object, where a name such as `__proto__` is no member.
+    if (names.has(name) || name in Object.prototype)
+      throw new Error(`Invalid or duplicate activity route: ${method} ${path}`);
     names.add(name);
     return { parameter: name };
   });
@@ -26,7 +28,7 @@ function segmentsOf(method: string, path: string): Segment[] {
  * The address of a route row: two rows at one address serve the same requests, since a parameter's
  * name does not change which segments it takes.
  */
-export function routeAddress(method: string, path: string): string {
+function routeAddress(method: string, path: string): string {
   const shape = segmentsOf(method, path).map((segment) =>
     "literal" in segment ? segment.literal : "{}"
   );
@@ -40,13 +42,19 @@ export function pathParameters(method: string, path: string): string[] {
   );
 }
 
-// At the first segment where two templates differ, a literal is more specific than a parameter.
-// Two templates of different lengths never match one path, so their order does not matter.
+// Templates of another method or length never match the same path, but they are ordered by those
+// first all the same: the sort needs one total order, and a comparison that called them equal
+// would let a short template between two long ones change which of the two is tried first.
+// Within one method and length, a literal is more specific than a parameter at the first segment
+// where two templates differ.
 function bySpecificity<T>(left: Template<T>, right: Template<T>): number {
+  if (left.method !== right.method) return left.method < right.method ? -1 : 1;
+  if (left.segments.length !== right.segments.length)
+    return left.segments.length - right.segments.length;
   for (const [index, segment] of left.segments.entries()) {
     const other = right.segments[index];
-    if (other === undefined) return 0;
-    if ("literal" in segment !== "literal" in other) return "literal" in segment ? -1 : 1;
+    if (other !== undefined && "literal" in segment !== "literal" in other)
+      return "literal" in segment ? -1 : 1;
   }
   return 0;
 }

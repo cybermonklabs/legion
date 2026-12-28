@@ -212,6 +212,11 @@ A session's inspector starts reading the first transcript page when it opens, an
    Keep the SQL and its row decoder in the surface.
    Pass a `queryId` as the sixth argument when the store's query log must identify the query.
    A retried try sends the ID with `-retry<n>` added, so the log tells the tries apart.
+   A route under `/api/v2` follows Dispatch's v2 rules (INFRA-2946) and is declared with `defineV2Route`, never `defineRoute`.
+   It declares each query key in `query`, with the decoders in `server/v2-query.ts`; the service refuses any other key with 400 `QUERY_KEY_UNKNOWN`.
+   Its handler gets the decoded `query` and the path's `{name}` segments as `params`, and no selection, URL or request.
+   It lists in `problems` each code its handler may refuse with, as a `ProblemError`; a refusal under any other code answers 500 `INTERNAL`.
+   Every refusal under `/api/v2` is an RFC 9457 problem (`server/problem.ts`), and `GET /api/v2/openapi` documents each v2 route with its codes.
 
 2. Export a default `SurfaceDescriptor` from `web/src/surfaces/<name>/index.tsx`.
    The browser build discovers these entries with a Vite glob.

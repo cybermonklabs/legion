@@ -275,8 +275,12 @@ export async function startReadPool({
   async function close() {
     closing = true;
     for (const timer of respawns) clearTimeout(timer);
+    // Another replica, or this one started again, can answer the same read.
     for (const job of queue.splice(0)) {
-      job.finish(errorResult(503, "stopping", "The activity service is stopping."));
+      job.finish({
+        ...errorResult(503, "stopping", "The activity service is stopping."),
+        headers: { "Retry-After": "1" },
+      });
     }
     const exits = [...readers].map(({ process }) => {
       process.kill("SIGKILL");
