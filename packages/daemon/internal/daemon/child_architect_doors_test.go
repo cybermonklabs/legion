@@ -95,7 +95,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	sup.deps.RootTask = answers.rootTask
 	sup.OnDurableState(answers.claimDurableState)
 	published := &outboxPublisher{}
-	client := &outboxDispatch{issue: dispatch.Issue{Key: doorChild, Status: "todo"}, statusApplied: true}
+	client := &outboxDispatch{issue: dispatch.Issue{Key: doorChild, Status: "todo"}, statusApplied: true, shown: map[string]*dispatch.Issue{}}
 	return &childArchitectRig{
 		t: t, ctx: ctx, pool: pool, records: records, handlers: handlers, sup: sup, rt: rt, published: published, dispatch: client,
 		runner: &outbox{
@@ -126,7 +126,23 @@ func (r *childArchitectRig) member(key, parent string, at phase.Phase, status, r
 
 func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	applyFact(r.t, r.pool, "test", id, reportedByDispatch(fact), r.handlers...)
+	fact = reportedByDispatch(fact)
+	if issue, isIssue := fact.(intake.DispatchIssue); isIssue && issue.Key != r.dispatch.issue.Key {
+		r.dispatch.shown[issue.Key] = shownByDispatch(issue)
+	}
+	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
+}
+
+func shownByDispatch(issue intake.DispatchIssue) *dispatch.Issue {
+	row := &dispatch.Issue{Key: issue.Key, Title: issue.Title, Status: issue.Status, Rank: issue.Rank, ResolvedRepo: issue.ResolvedRepo,
+		HandedOver: issue.HandedOver, Eligible: issue.Eligible, LastSeq: issue.Seq}
+	if issue.Parent != "" {
+		row.Parent = &issue.Parent
+	}
+	if issue.HandedOver {
+		row.Labels = []string{dispatch.LegionLabel}
+	}
+	return row
 }
 
 func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {

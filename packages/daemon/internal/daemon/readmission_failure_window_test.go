@@ -40,6 +40,7 @@ type todoMoveRig struct {
 	engine    *workflow.Engine
 	admission *admit.Admission
 	runner    *outbox
+	dispatch  *outboxDispatch
 	root      record.Issue
 	seq       int64
 }
@@ -61,11 +62,12 @@ func newTodoMoveRig(t *testing.T, root record.Issue, members ...record.Issue) *t
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+	client := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "in_progress"}, statusApplied: true}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key),
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "in_progress"}}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		dispatch: client, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return &todoMoveRig{t: t, ctx: ctx, pool: pool, records: records, sup: sup, rt: rt, engine: engine, admission: admission,
-		runner: runner, root: root, seq: root.LastDispatchSeq}
+		runner: runner, dispatch: client, root: root, seq: root.LastDispatchSeq}
 }
 
 func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.Token, *supervise.Machine) {
@@ -105,6 +107,8 @@ func (r *todoMoveRig) readmitRoot() {
 	r.moved(r.root.Key, "", "backlog")
 	r.moved(r.root.Key, "", "todo")
 	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
+	r.dispatch.issue = dispatch.Issue{Key: r.root.Key, Status: "todo", Labels: []string{dispatch.LegionLabel}, HandedOver: true, Eligible: new(true)}
+	landAdmissionWrites(r.t, r.pool, r.records, r.runner, r.root.Key)
 }
 
 func (r *todoMoveRig) onTheStore() *todoMoveRig {

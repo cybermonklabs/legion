@@ -254,7 +254,7 @@ func TestARenamedAwayRowStillFindsItsMerge(t *testing.T) {
 func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	t.Parallel()
 	github := newNextBranchGitHub(t, map[string]string{"main": nextBaseHead, claim.IssueBranch(mnwRoot): nextMergedHead}, nil)
-	r := newMNWRig(t, &outboxDispatch{issue: dispatch.Issue{Key: mnwRoot, Status: "todo", HandedOver: true, Labels: []string{dispatch.LegionLabel}}},
+	r := newMNWRig(t, &outboxDispatch{issue: dispatch.Issue{Key: mnwRoot, Status: "todo", HandedOver: true, Labels: []string{dispatch.LegionLabel}, Eligible: new(true)}},
 		github.url)
 	trees, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
 	if err != nil {

@@ -300,6 +300,7 @@ func (r *newsPathRig) held(match func(pathRow) bool) []pathRow {
 
 func (r *newsPathRig) run(match func(pathRow) bool) []pathRow {
 	r.t.Helper()
+	r.landAdmissionWrites()
 	rows := r.held(match)
 	for _, row := range rows {
 		if err := r.runner.runRow(r.ctx, record.OutboxRow{ID: row.id, Kind: row.kind, Issue: row.issue}); err != nil {
@@ -307,6 +308,15 @@ func (r *newsPathRig) run(match func(pathRow) bool) []pathRow {
 		}
 	}
 	return rows
+}
+
+func (r *newsPathRig) landAdmissionWrites() {
+	r.t.Helper()
+	shown := r.runner.dispatch
+	r.runner.dispatch = &outboxDispatch{statusApplied: true, issue: dispatch.Issue{Key: r.root, Project: "LEGION", Status: "todo",
+		Labels: []string{dispatch.LegionLabel}, HandedOver: true, Eligible: new(true)}}
+	defer func() { r.runner.dispatch = shown }()
+	landAdmissionWrites(r.t, r.pool, r.records, r.runner, r.root)
 }
 
 func (r *newsPathRig) still(row pathRow) (bool, int) {
