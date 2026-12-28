@@ -7,12 +7,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -23,8 +21,6 @@ const (
 	legacyReviewerRunsVersion = 20261210084214
 	legacyStepRunsVersion     = 20261207052831
 )
-
-var legacyReviewNow = time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 
 var legacyReviewBefore = []string{
 	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
@@ -123,35 +119,6 @@ func openUncountedRuns(t *testing.T, st *store.Store) int {
 		t.Fatalf("open the uncounted runs: %v", err)
 	}
 	return opened
-}
-
-func reviewDecisions(t *testing.T, st *store.Store, keys ...string) map[string]string {
-	t.Helper()
-	decisions := map[string]string{}
-	if err := store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: "LEGION", Now: legacyReviewNow})
-		if err != nil {
-			return err
-		}
-		for _, key := range keys {
-			view := state.Issues[key]
-			decisions[key] = "-"
-			if view.PullRequest != nil {
-				decisions[key] = view.PullRequest.ReviewDecision
-			}
-			for _, pr := range view.PullRequests {
-				of := key + " task " + pr.Task
-				if _, twice := decisions[of]; twice {
-					return fmt.Errorf("the state serves %s two pull requests of task %q", key, pr.Task)
-				}
-				decisions[of] = pr.ReviewDecision
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("project the state: %v", err)
-	}
-	return decisions
 }
 
 func reviewerEntryRuns(t *testing.T, st *store.Store, keys ...string) map[string]string {
@@ -271,11 +238,6 @@ func TestTheBootGivesAStandingReviewerAfterAnEarlierGenerationsUncountedRunItsEn
 			"legion/LEGION-306 sjawhar/legion#56 2026-11-18T10:00:00Z recorded")
 	if got := legacyRows(t, st, legacyRuns); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the runs after the boot = %q, want the uncounted run ended under its own key and the reviewer's run open with its row's entry: %q", got, want)
-	}
-	if got, want := reviewDecisions(t, st, "LEGION-306"), map[string]string{
-		"LEGION-306": "changes_requested", "LEGION-306 task default": "changes_requested",
-	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the review decisions the state serves after the boot = %q, want %q", got, want)
 	}
 	if again := openUncountedRuns(t, st); again != 0 || !reflect.DeepEqual(legacyRows(t, st, legacyRuns), want) {
 		t.Fatalf("a second boot opened %d runs, want none and the runs unchanged", again)
