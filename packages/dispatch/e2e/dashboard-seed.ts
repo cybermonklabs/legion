@@ -468,6 +468,38 @@ async function awaitApproval(
   }
 }
 
+async function writeDashboardThreads(key: string) {
+  const comment = await createComment(key, { body: "Does the count drop as soon as I act?" });
+  await createComment(
+    key,
+    { body: "It drops when the write lands, with no reload.", reply_to: comment.id },
+    asPlanner
+  );
+  const message = await createMessage(
+    key,
+    { body: "The tiles read the results and the coverage." },
+    asPlanner
+  );
+  await createMessage(key, { body: "And the children?", in_reply_to: message.id });
+  await createMessage(
+    key,
+    { body: "The children from the issue read.", in_reply_to: message.id },
+    asPlanner
+  );
+  return { comment: comment.id, message: message.id };
+}
+
+export async function seedDashboardThreadIssue() {
+  await createProject({ key: DASHBOARD_PROJECT, name: "Acme" });
+  const { key } = await createIssue({
+    project: DASHBOARD_PROJECT,
+    title: "Dashboard links to unread threads",
+  });
+  const threads = await writeDashboardThreads(key);
+  await awaitUnread(key, [threads.comment, threads.message]);
+  return { key, threads };
+}
+
 export async function seedDashboard(
   holds: MainHolds,
   legion: LegionStateSeed = SEEDED_LEGION
@@ -631,23 +663,7 @@ export async function seedDashboard(
   );
   await awaitApproval(key, verificationArtifactId, "stale", READER);
 
-  const comment = await createComment(key, { body: "Does the count drop as soon as I act?" });
-  await createComment(
-    key,
-    { body: "It drops when the write lands, with no reload.", reply_to: comment.id },
-    asPlanner
-  );
-  const message = await createMessage(
-    key,
-    { body: "The tiles read the results and the coverage." },
-    asPlanner
-  );
-  await createMessage(key, { body: "And the children?", in_reply_to: message.id });
-  await createMessage(
-    key,
-    { body: "The children from the issue read.", in_reply_to: message.id },
-    asPlanner
-  );
+  const threads = await writeDashboardThreads(key);
   const daemon = await createMessage(
     key,
     { body: "Planning started." },
@@ -655,7 +671,7 @@ export async function seedDashboard(
   );
   await createMessage(key, { body: "Thank you.", in_reply_to: daemon.id });
   await createMessage(key, { body: "The plan is on its way.", in_reply_to: daemon.id }, asPlanner);
-  await awaitUnread(key, [comment.id, message.id, daemon.id]);
+  await awaitUnread(key, [threads.comment, threads.message, daemon.id]);
 
   return {
     asks: {
@@ -687,8 +703,8 @@ export async function seedDashboard(
     },
     holds,
     items: [
-      { id: message.id, kind: "thread" },
-      { id: comment.id, kind: "thread" },
+      { id: threads.message, kind: "thread" },
+      { id: threads.comment, kind: "thread" },
       { id: verificationArtifactId, kind: "stale" },
       { id: approval.id, kind: "approval" },
       { id: second, kind: "decision" },
@@ -712,7 +728,7 @@ export async function seedDashboard(
       ...legion.roles.map(({ role }) => role),
     ],
     specArtifactId,
-    threads: { comment: comment.id, daemon: daemon.id, message: message.id },
+    threads: { ...threads, daemon: daemon.id },
     tiles: {
       children: { ids: done, whole: children.length },
       met: { ids: MET, whole: Object.keys(REQUIREMENTS).length },

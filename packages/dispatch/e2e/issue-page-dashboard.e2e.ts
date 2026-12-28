@@ -46,6 +46,7 @@ import {
   type RoundIds,
   SEEDED_LEGION,
   seedDashboard,
+  seedDashboardThreadIssue,
   seedPhaseIssue,
   type WaitingItem,
   writeRounds,
@@ -543,9 +544,9 @@ test("the header counts Dashboard's items on every view and drops one per act", 
   });
 });
 
-// SLOW(>=2s): the whole Dashboard seed, then two loads of Dashboard, each followed by a thread's
+// SLOW(>=2s): two loads of Dashboard, each followed by opening an unread thread.
 test("a thread item's link opens the thread", async ({ browser }) => {
-  await phase(browser, seeded, async (page, seed) => {
+  await phase(browser, seedDashboardThreadIssue, async (page, seed) => {
     for (const id of [seed.threads.message, seed.threads.comment]) {
       const thread = {
         address: buildIssuePath({ key: seed.key, kind: "threads", record: id }),
