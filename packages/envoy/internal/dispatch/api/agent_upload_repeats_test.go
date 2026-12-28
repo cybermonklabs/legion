@@ -553,7 +553,7 @@ func TestAgentUploadRejectsInvalidKeyWithoutReadingBody(t *testing.T) {
 		testcleanup.Add(t, server.Close)
 		header := request(t, invalidKey, http.NoBody).Header
 		header.Set("Expect", "100-continue")
-		pending := sendPartOfBody(t, server.Listener.Addr().String(), target, header, body.Len(), nil)
+		pending := sendPartOfBody(t, server.Listener.Addr().String(), http.MethodPost, target, header, body.Len(), nil)
 		response, received := pending.answer()
 		if response.StatusCode == http.StatusContinue {
 			t.Fatal("the invalid-key upload requested its body with a provisional 100 Continue")

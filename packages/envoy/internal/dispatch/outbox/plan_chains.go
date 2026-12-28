@@ -135,6 +135,12 @@ func planChains(events []*batchEvent) []*chain {
 			if event.delivered.has(dest.subject) {
 				continue
 			}
+			if dest.suppressed {
+				if event.due {
+					event.sends = append(event.sends, &chainSend{event: event, dest: dest, state: skipped})
+				}
+				continue
+			}
 			if dest.heldAsARow {
 				// A comment_fallback_copies row owns this copy now: nothing of this event is
 				// owed to that key, so it sends nothing here and holds nothing back
