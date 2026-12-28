@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
@@ -35,6 +36,7 @@ type Composition struct {
 
 	deps  api.Deps
 	built []Built
+	sets  []*routing.Set
 }
 
 // MountAPI composes the module list and mounts what it composed on mux: package api's table, whose
@@ -66,7 +68,7 @@ func (c Composition) Mount(mux api.RouteMux, lifetime context.Context) api.Backg
 		reads[route.Key()] = route.Policy().Read
 	}
 	deps.Reads = func(name string) api.Read { return reads[name] }
-	deps.JoinOpenAPI = func(rendered []byte) ([]byte, error) { return joinOperations(2, rendered, deps.Routes) }
+	deps.JoinOpenAPI = func(rendered []byte) ([]byte, error) { return c.joinOperations(2, rendered, deps.Routes) }
 	background := api.Register(mux, lifetime, deps)
 	if set := deps.ProcessRoles; set == 0 || set.Has(roles.API) {
 		var operations []routing.Binding
@@ -89,10 +91,16 @@ func (c Composition) Mount(mux api.RouteMux, lifetime context.Context) api.Backg
 // serve. Its faults are each reason the server could not serve them: a route two modules declare, a
 // route a line serves that is another module's, a route with no handler, a frozen row whose handler
 // key no module binds, a handler key that two modules bind or that no frozen row names, a route whose
-// policy leaves its read class or its write scope undecided, and a /api/v1 declaration whose
-// approve or delegation policy names a /api/v2 route that no module serves.
+// policy leaves its read class or its write scope undecided, a /api/v1 declaration whose approve or
+// delegation policy names a /api/v2 route that no module serves, and an operation that a set of
+// humadoc.Sets declares and no module binds.
 func Build(modules []Module, deps api.Deps) Composition {
-	composition := Composition{deps: deps}
+	return BuildSets(modules, humadoc.Sets(), deps)
+}
+
+// BuildSets is Build over sets in place of humadoc.Sets, for a test that serves a module of its own.
+func BuildSets(modules []Module, sets []*routing.Set, deps api.Deps) Composition {
+	composition := Composition{deps: deps, sets: sets}
 	for _, module := range modules {
 		composition.built = append(composition.built, module.Build(deps))
 	}
@@ -152,6 +160,7 @@ func Build(modules []Module, deps api.Deps) Composition {
 			}
 		}
 	}
+	faults = append(faults, unboundFaults(sets, composition.built)...)
 	for _, key := range slices.Sorted(maps.Keys(boundBy)) {
 		if !named[key] {
 			faults = append(faults, fmt.Sprintf("%s binds the handler key %s, which no frozen row names", boundBy[key], key))

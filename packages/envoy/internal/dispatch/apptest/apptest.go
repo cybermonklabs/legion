@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -36,12 +37,19 @@ type Option func(*settings)
 
 type settings struct {
 	modules     []app.Module
+	sets        []*routing.Set
 	noTestHooks bool
 }
 
 // WithModule adds module to New's copy of the module list.
 func WithModule(module app.Module) Option {
 	return func(set *settings) { set.modules = append(set.modules, module) }
+}
+
+// WithSet adds set, the operations that a module of WithModule declares, to New's copy of the list of
+// sets, so that the served document states them and an unbound one is refused.
+func WithSet(set *routing.Set) Option {
+	return func(chosen *settings) { chosen.sets = append(chosen.sets, set) }
 }
 
 // WithoutTestHooks composes the server a deployment serves, with no test hook.
@@ -54,13 +62,13 @@ func WithoutTestHooks() Option {
 // recording mux and waits for the API's background work once the test's lifetime has ended.
 func New(t testing.TB, options ...Option) Server {
 	t.Helper()
-	set := settings{modules: app.Modules()}
+	set := settings{modules: app.Modules(), sets: humadoc.Sets()}
 	for _, option := range options {
 		option(&set)
 	}
 	var composition app.Composition
 	mount := func(mux api.RouteMux, lifetime context.Context, deps api.Deps) api.Background {
-		composition = app.Build(set.modules, deps)
+		composition = app.BuildSets(set.modules, set.sets, deps)
 		if len(composition.Faults) > 0 {
 			t.Fatalf("the composition refused the module list: %s", strings.Join(composition.Faults, "; "))
 		}

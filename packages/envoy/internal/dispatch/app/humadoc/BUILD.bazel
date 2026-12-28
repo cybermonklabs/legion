@@ -6,6 +6,7 @@ go_library(
         "humadoc.go",
         "join.go",
         "places.go",
+        "sets.go",
     ],
     embedsrcs = ["huma-output-places.txt"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app/humadoc",

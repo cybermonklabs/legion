@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -22,8 +23,8 @@ func TestTheServedDocumentHoldsTheOperationsTheServerRegistered(t *testing.T) {
 		options []apptest.Option
 		hook    bool
 	}{
-		{"with the flag", []apptest.Option{apptest.WithModule(scratchModule())}, true},
-		{"without the flag", []apptest.Option{apptest.WithModule(scratchModule()), apptest.WithoutTestHooks()}, false},
+		{"with the flag", []apptest.Option{apptest.WithModule(scratchModule()), apptest.WithSet(scratchops.Operations)}, true},
+		{"without the flag", []apptest.Option{apptest.WithModule(scratchModule()), apptest.WithSet(scratchops.Operations), apptest.WithoutTestHooks()}, false},
 	} {
 		server := apptest.New(t, serving.options...)
 		get := func(target, person string) *httptest.ResponseRecorder {

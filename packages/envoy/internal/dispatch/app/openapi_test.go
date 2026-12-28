@@ -9,6 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
+	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -46,7 +48,7 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	composition := app.Build(append(app.Modules(), scratchModule()), api.Deps{TestHooksEnabled: true})
+	composition := app.BuildSets(append(app.Modules(), scratchModule()), append(humadoc.Sets(), scratchops.Operations), api.Deps{TestHooksEnabled: true})
 	joined, err := composition.RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)

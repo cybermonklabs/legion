@@ -7,6 +7,7 @@ go_library(
         "huma.go",
         "modules.go",
         "openapi.go",
+        "sets.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -32,6 +33,7 @@ go_test(
         "openapi_served_test.go",
         "openapi_test.go",
         "refusal_headers_test.go",
+        "sets_test.go",
     ],
     data = [
         "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",  # keep
@@ -40,7 +42,9 @@ go_test(
         ":app",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/app/humadoc",
         "//packages/envoy/internal/dispatch/app/scratch/scratchhandlers",
+        "//packages/envoy/internal/dispatch/app/scratch/scratchops",
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/platform/routing",

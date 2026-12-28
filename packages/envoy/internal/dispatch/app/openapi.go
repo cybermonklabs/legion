@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -25,7 +26,7 @@ func (c Composition) RenderOpenAPI() ([]api.OpenAPIFile, error) {
 		return nil, err
 	}
 	for index, file := range files {
-		if files[index].Bytes, err = joinOperations(file.Version, file.Bytes, routesOf(c.Routes)); err != nil {
+		if files[index].Bytes, err = c.joinOperations(file.Version, file.Bytes, routesOf(c.Routes)); err != nil {
 			return nil, err
 		}
 	}
@@ -33,9 +34,12 @@ func (c Composition) RenderOpenAPI() ([]api.OpenAPIFile, error) {
 }
 
 // joinOperations is rendered, version's document of package api's rows, with the operations of
-// composed in it.
-func joinOperations(version int, rendered []byte, composed []api.Route) ([]byte, error) {
-	stamped := api.StampedOperations(version, composed)
+// composed that the sets of c declare in it.
+func (c Composition) joinOperations(version int, rendered []byte, composed []api.Route) ([]byte, error) {
+	declared := declaredBy(c.sets)
+	stamped := slices.DeleteFunc(api.StampedOperations(version, composed), func(operation api.StampedOperation) bool {
+		return !declared[declarationOf(operation.Facts)]
+	})
 	if len(stamped) == 0 {
 		return rendered, nil
 	}
