@@ -2,18 +2,26 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -39,21 +47,28 @@ func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *te
 		t.Fatalf("daemon boot recorded %d join migrations, want both pending migrations applied by boot", migrated)
 	}
 
+	client := typedPlanDispatchClient(t, r.cfg)
 	tested, implemented := r.walks[0], r.walks[1]
 	for _, issue := range []*inFlightIssue{implemented, tested} {
 		r.on(issue.key)
 		if issue.stands == phase.Implementing {
-			r.implement()
+			implementer := r.claims[r.tokenOf(issue.key, claim.RoleImplementer)]
+			if implementer == nil {
+				t.Fatalf("the boot resumed no stored implementer of %s", issue.key)
+			}
+			r.reportTask(client, implementer, report.Facts{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
+			r.noTaskClaimReplaced(issue.key)
 		}
 		if err := r.testerBeforeReviewer(); err != nil {
 			t.Fatalf("stored serial walk: %v", err)
 		}
-		r.test()
-		r.review("APPROVED", phase.Accepting)
-		r.accept()
-		r.retro()
-		r.merge()
-		r.waitPhaseOf(issue.key, phase.Done)
+		r.reportTask(client, r.taskWorker(claim.RoleTester), report.Facts{Summary: "every criterion holds", Verdict: "pass", Commit: stepRecordsHead}, phase.Reviewing)
+		r.noTaskClaimReplaced(issue.key)
+		reviewer := r.taskWorker(claim.RoleReviewer)
+		reviewer.take()
+		if err := r.reviewerAfterTester(); err != nil {
+			t.Fatalf("stored serial walk: %v", err)
+		}
 	}
 
 	keys := []string{tested.key, implemented.key}
@@ -62,8 +77,82 @@ func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *te
 		t.Fatal(err)
 	}
 	if joined != 0 {
-		t.Fatalf("%d steps of the serial runs read as joined at done, want none", joined)
+		t.Fatalf("%d steps of the serial runs read as joined while their reviewers work, want none", joined)
 	}
+}
+
+// reportTask takes the task launch's prompt on c and finishes it through the run report the task workflow
+// accepts (spec R20: the stored run's agent finishes under its original attempt).
+func (r *oldDefaultStepsRig) reportTask(client *dispatch.HTTPClient, c *stepClaimant, facts report.Facts, next phase.Phase) {
+	t := r.t
+	t.Helper()
+	prompt := c.take()
+	_, body, ok := strings.Cut(prompt.Message, "\n\nTask report identity: ")
+	if !ok {
+		t.Fatalf("%s was prompted %q, want a task launch brief that names its report identity", c.token, prompt.Message)
+	}
+	var identity reportTaskIdentity
+	if err := json.Unmarshal([]byte(body), &identity); err != nil || identity.Run == "" || identity.Launch == 0 || identity.BindingID == "" {
+		t.Fatalf("%s's task prompt names the report identity %+v (%v), want a run, a launch and a binding", c.token, identity, err)
+	}
+	receipt, err := client.SubmitRunReport(t.Context(), c.issue, identity.Run, report.Submission{
+		Launch: identity.Launch, BindingID: identity.BindingID, Session: c.session, Facts: facts,
+	})
+	if err != nil || !receipt.ForLaunch(c.issue, identity.Run, identity.Launch, c.session) || receipt.Commit != facts.Commit {
+		t.Fatalf("the %s's report of %s = %+v, %v; want the receipt of run %s, launch %d, session %s at %s",
+			c.role, c.issue, receipt, err, identity.Run, identity.Launch, c.session, facts.Commit)
+	}
+	c.endTurn()
+	r.waitPhaseOf(c.issue, next)
+}
+
+// taskWorker is the stored claimant of role on the current issue, or the claim the task workflow launched for it.
+func (r *oldDefaultStepsRig) taskWorker(role claim.Role) *stepClaimant {
+	t := r.t
+	t.Helper()
+	if c, ok := r.claims[r.tokenOf(r.key, role)]; ok {
+		return c
+	}
+	var token string
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "a claim of the "+string(role)+" of "+r.key, func() bool {
+		return r.st.Pool().QueryRow(context.Background(), `select token from claims where issue = $1 and role = $2
+			order by generation desc limit 1`, r.key, string(role)).Scan(&token) == nil
+	})
+	if c, ok := r.claims[claim.Token(token)]; ok {
+		return c
+	}
+	return r.launched(claim.Token(token), r.key, role, false)
+}
+
+// noTaskClaimReplaced fails when the task workflow gave a stored step a claim of its own in place of the
+// stored agent (spec R20, R69).
+func (r *oldDefaultStepsRig) noTaskClaimReplaced(issue string) {
+	r.t.Helper()
+	var replaced []string
+	if err := r.st.Pool().QueryRow(context.Background(), `select coalesce(array_agg(token order by token), '{}') from claims
+		where issue = $1 and role in ('implementer', 'tester') and token like '%-task-%'`, issue).Scan(&replaced); err != nil {
+		r.t.Fatalf("read the task claims of %s: %v", issue, err)
+	}
+	if len(replaced) != 0 {
+		r.t.Fatalf("the task workflow gave %s's stored steps the claims %v, want the stored implementer and tester to keep their runs", issue, replaced)
+	}
+}
+
+func (r *stepRecordsRig) reviewerAfterTester() error {
+	r.t.Helper()
+	var reviewerStarts int64
+	var tester string
+	if err := r.st.Pool().QueryRow(context.Background(), `select coalesce(max(starts) filter (where place = 4), 0),
+		coalesce(max(starts || ' ' || run) filter (where place = 3), '')
+		from retained_runs where issue = $1 and task = 'default' and kind = 'step' and place in (3, 4)`,
+		r.key).Scan(&reviewerStarts, &tester); err != nil {
+		return fmt.Errorf("read the starts of %s's tester and reviewer: %w", r.key, err)
+	}
+	if reviewerStarts == 0 || strings.HasSuffix(tester, " "+string(record.RunOpen)) {
+		return fmt.Errorf("%s's reviewer took its task while the tester's step reads %q with %d starts at place 4; want the tester's run closed and a start at place 4",
+			r.key, tester, reviewerStarts)
+	}
+	return nil
 }
 
 func (r *stepRecordsRig) testerBeforeReviewer() error {
@@ -166,6 +255,10 @@ func (r *inFlightRig) seedOldDefaultSteps(issue *inFlightIssue) {
 		($1, 1, 'default', 5, 'acceptance', 'review', 'owner', '')`, key)
 	r.exec(`update phases set step_task = 'default', step_place = case role when 'implementer' then 2 else 3 end where issue = $1`, key)
 	r.exec(`update claims set plugin_contract = $2 where issue = $1`, key, api.OwnerPlanContract)
+	// The release before launched each stored agent on the rig's role profile, so the boot's relaunch on that
+	// profile keeps the agent's run (spec R20) instead of splitting it at a profile switch.
+	r.exec(`insert into claim_launches (claim, generation, role_profile) select token, 1, $2 from claims where issue = $1`,
+		key, runtime.RebuiltRoleProfile)
 	r.exec(`insert into run_retros (issue, generation, tree, started_at, retro_beside_merge)
 		values ($1, 1, $1, now() - interval '4 hours', true)`, key)
 }
