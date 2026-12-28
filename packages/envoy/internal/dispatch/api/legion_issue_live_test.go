@@ -703,6 +703,26 @@ func sentTo(conn *fakeLiveConn) string {
 // Two credentials of one person see the same until the person is granted a private project that the token
 // does not list, so one view for both would give the token what the browser may read since. The board
 // names the blockers that the daemon reports to every reader, so its rows look at the priority's source.
+func TestAReaderWhoJoinsAHiddenIssuesViewDuringItsReadIsNotRefusedUnchecked(t *testing.T) {
+	t.Parallel()
+	const person = "full@example.com"
+	world := newHeldLegionIssue(t)
+	makeProjectPrivateTo(t, world.rig.database, world.rig.deps.Events, "HIDE", "alice")
+	pause := pauseNotes(world.rig.hub)
+	begun := pause.at(noteIs("recompute begin"))
+	first := world.open(t, person, world.blocker)
+	begun.wait(t, "recompute begin")
+	joined := world.open(t, person, world.blocker)
+	begun.proceed()
+	first.refusal(t, legionIssueSub, "NOT_FOUND")
+
+	seedMember(t, world.rig.database, world.rig.deps, person, "full", "HIDE")
+	passLegionDue(t, world.rig)
+	if body := joined.snapshot(t, legionIssueSub).Body; !strings.Contains(string(body), `"planning"`) {
+		t.Errorf("the page that joined during the refused read is answered %s, want the issue it may see since", body)
+	}
+}
+
 func TestALiveLegionViewIsReadForOneCredentialAlone(t *testing.T) {
 	t.Parallel()
 	const person = "full@example.com"

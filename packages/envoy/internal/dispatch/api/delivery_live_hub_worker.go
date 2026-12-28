@@ -174,12 +174,14 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		h.markDirtyLocked(g, view, now, deliveryMarkRetry)
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
+		checked := checkedSubs(checks)
 		for sub := range view.subs {
-			if !sub.told {
-				sub.conn.Send(liveRefusal(sub.id, code, message))
-				sub.told = true
-				sent++
+			if h.joinedUncheckedLocked(g, sub, checked, now) || sub.told {
+				continue
 			}
+			sub.conn.Send(liveRefusal(sub.id, code, message))
+			sub.told = true
+			sent++
 		}
 	case err != nil:
 		if g.ctx.Err() == nil {
@@ -495,21 +497,30 @@ func (h *deliveryHub) sendLocked(g *hubGeneration, view *deliveryView) int {
 }
 
 func (h *deliveryHub) sendCheckedLocked(g *hubGeneration, view *deliveryView, checks []legionSubCheck, now time.Time) int {
-	checked := make(map[*deliverySub]bool, len(checks))
-	for _, check := range checks {
-		checked[check.sub] = true
-	}
+	checked := checkedSubs(checks)
 	sent := 0
 	for sub := range view.subs {
-		if !checked[sub] {
-			h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
-			continue
-		}
-		if h.answerLocked(g, sub) {
+		if !h.joinedUncheckedLocked(g, sub, checked, now) && h.answerLocked(g, sub) {
 			sent++
 		}
 	}
 	return sent
+}
+
+func checkedSubs(checks []legionSubCheck) map[*deliverySub]bool {
+	checked := make(map[*deliverySub]bool, len(checks))
+	for _, check := range checks {
+		checked[check.sub] = true
+	}
+	return checked
+}
+
+func (h *deliveryHub) joinedUncheckedLocked(g *hubGeneration, sub *deliverySub, checked map[*deliverySub]bool, now time.Time) bool {
+	if sub.view.spec.classes().reads != viewReadsLegion || checked[sub] {
+		return false
+	}
+	h.markDirtyLocked(g, sub.view, now, deliveryCauseSubscribe)
+	return true
 }
 
 func (h *deliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {

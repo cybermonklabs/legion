@@ -40,3 +40,26 @@ func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T)
 		})
 	}
 }
+
+// The socket keeps what its caller saw until the notice of a change arrives, and no notice arrives here.
+func TestASubscriptionToALegionIssueReadsItsCallersProjectsAgain(t *testing.T) {
+	t.Parallel()
+	rig := newLiveSocketRig(t, testServerOptions{}, nil)
+	seedHubSettings(t, rig.database)
+	seedLegionProjects(t, rig.handler, "HIDE")
+	nameLegionDaemon(t, rig.handler, "HIDE", "http://legion-hide.internal:13370")
+	hidden := seedLegionIssue(t, rig.database, "HIDE", 1, "Hidden soon", "a", nil, "")
+	seedMember(t, rig.database, rig.served.deps, "full@example.com", "full", "")
+	follow := `{"type":"subscribe","sub":"i","view":{"kind":"legion_issue","issue":"` + hidden + `"}}`
+	alice := rig.dialBuild(t, "dev", asUser("alice"))
+	alice.sendText(t, []byte(follow))
+	alice.snapshot(t, "i")
+	member := rig.dialBuild(t, "dev", asUser("full@example.com"))
+	member.sendText(t, []byte(`{"type":"subscribe","sub":"p","view":{"kind":"pipeline"}}`))
+	member.snapshot(t, "p")
+
+	makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, "HIDE", "alice")
+	member.sendText(t, []byte(`{"type":"unsubscribe","sub":"p"}`))
+	member.sendText(t, []byte(follow))
+	member.refusal(t, "i", "NOT_FOUND")
+}
