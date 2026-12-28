@@ -8,7 +8,6 @@ import (
 )
 
 const (
-	LeaseNamespace   = leaseNamespace
 	TakeLease        = takeLease
 	FreeLease        = freeLease
 	LeaseCallTimeout = leaseCallTimeout
@@ -29,3 +28,8 @@ func RunLeasedUnderGate(ctx context.Context, name string, interval time.Duration
 }
 
 func (l WokenLoop) Run(ctx context.Context, exclusive ExclusiveFunc) { l.run(ctx, exclusive) }
+
+func (f Fence) WithIdleBound(idle time.Duration) Fence {
+	f.idle = idle
+	return f
+}
