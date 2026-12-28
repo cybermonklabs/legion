@@ -4,6 +4,7 @@ go_library(
     name = "sidebyside",
     srcs = [
         "names.go",
+        "search.go",
         "sidebyside.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/sidebyside",

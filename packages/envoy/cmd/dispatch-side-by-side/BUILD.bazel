@@ -15,7 +15,6 @@ go_library(
         "routes.go",
         "rows.go",
         "run.go",
-        "search.go",
         "world.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-side-by-side",

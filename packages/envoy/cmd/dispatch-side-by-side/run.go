@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -36,12 +35,11 @@ type sideServers struct {
 	// carried on the recorder to the number this side gave the row in its place, once a replay wrote
 	// the row or a line named it.
 	serials map[string]map[string]string
-	// searchMoved is whether a row of search_items was written since orderSearchItems.
-	searchMoved bool
+	search  sidebyside.SearchOrder
 }
 
 func newSide(which side) *sideServers {
-	return &sideServers{which: which, ids: map[string]string{}, serials: map[string]map[string]string{}, searchMoved: true}
+	return &sideServers{which: which, ids: map[string]string{}, serials: map[string]map[string]string{}}
 }
 
 // runner sends each request of a world to one side and then the other, and compares what each
@@ -194,7 +192,9 @@ func (r *runner) serve(ctx context.Context, which side, request sidebyside.Reque
 		}
 	}
 	done.end = time.Now()
-	s.searchMoved = s.searchMoved || slices.ContainsFunc(done.changes, func(written change) bool { return written.Table == searchItems })
+	for _, written := range done.changes {
+		s.search.Wrote(written.Table)
+	}
 	if request.Setup > 0 || !request.Sent() {
 		if done.private, err = r.privateTables(ctx, which, done.changes); err != nil {
 			return done, err
@@ -210,10 +210,8 @@ func (r *runner) serve(ctx context.Context, which side, request sidebyside.Reque
 // ask sends a request to one side and learns from its answer the ids that side made, but for a list in
 // the order of random ids, where the recorder's row at a place is not the side's.
 func (r *runner) ask(ctx context.Context, s *sideServers, request sidebyside.Request, done *served) error {
-	if searchReads.MatchString(request.Target) {
-		if err := s.orderSearchItems(ctx); err != nil {
-			return err
-		}
+	if err := s.search.Before(ctx, s.pool, request.Target); err != nil {
+		return err
 	}
 	sent := s.rewrite(request)
 	proof, err := r.prove(sent)

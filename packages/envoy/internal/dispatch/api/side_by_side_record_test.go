@@ -226,6 +226,7 @@ type sideBySideRecording struct {
 	settle   func(t *testing.T)
 	logged   sidebyside.ChangeCursor
 	namer    sidebyside.Namer
+	search   sidebyside.SearchOrder
 	t        *testing.T
 	mount    string
 	step     string
@@ -326,11 +327,12 @@ func (rec *sideBySideRecording) end(t *testing.T) {
 // rows a drive's Setup wrote through the store, which the served worlds would otherwise lack. The
 // rows of the tables each server's own process writes on its own clock are not replayed.
 func (rec *sideBySideRecording) replayOutside(t *testing.T) {
-	rows, err := rec.logged.Next(t.Context(), rec.database)
+	rows, err := rec.logged.Next(context.WithoutCancel(t.Context()), rec.database)
 	if err != nil {
 		t.Errorf("read the recorder's change log: %v", err)
 		return
 	}
+	rec.wrote(rows)
 	rows = slices.DeleteFunc(rows, func(row sidebyside.Change) bool {
 		_, own := sidebyside.ProcessTables[row.Table]
 		return own
@@ -342,8 +344,14 @@ func (rec *sideBySideRecording) replayOutside(t *testing.T) {
 	rec.namer.Wrote(slices.DeleteFunc(rows, func(row sidebyside.Change) bool { return row.Depth == 1 }))
 }
 
+func (rec *sideBySideRecording) wrote(rows []sidebyside.Change) {
+	for _, row := range rows {
+		rec.search.Wrote(row.Table)
+	}
+}
+
 // noteState records what a drive's Setup sets in its server's memory or in a fake, after the rows it
-// wrote before it.
+// wrote before it. A step can set one back in a cleanup, once its own context has ended.
 func (rec *sideBySideRecording) noteState(state sidebyside.State) {
 	if rec.t == nil {
 		return
@@ -402,6 +410,9 @@ func (rec *sideBySideRecording) handler(next http.Handler, server string) http.H
 		}
 		request.Header = header
 		request.Names = rec.namer.Names(request)
+		if err := rec.search.Before(t.Context(), rec.database, request.Target); err != nil {
+			t.Errorf("ready the recorder's search: %v", err)
+		}
 		if upgrade {
 			next.ServeHTTP(w, r)
 		} else {
@@ -414,6 +425,7 @@ func (rec *sideBySideRecording) handler(next http.Handler, server string) http.H
 				t.Errorf("read the recorder's change log: %v", err)
 			}
 			rec.namer.Wrote(rows)
+			rec.wrote(rows)
 			request.Writes = request.Writes || slices.ContainsFunc(rows, func(row sidebyside.Change) bool {
 				_, own := sidebyside.ProcessTables[row.Table]
 				return !own
@@ -671,9 +683,9 @@ func TestTheRecorderMarksAReadThatWroteARow(t *testing.T) {
 	}
 }
 
-// A drive writes a row through the store, gives the fake secrets broker an answer, and reads the id
-// of a row a request wrote: the recorder writes the row, then the answer, then the request with the
-// row whose id it names.
+// A drive writes a row through the store, gives the fake secrets broker an answer, reads the id of a
+// row a request wrote, and sets the answer back in its cleanup: the recorder writes the row, then the
+// answer, then the request with the row whose id it names, then the answer set back.
 func TestTheRecorderWritesWhatASetupSetAndReadInItsPlace(t *testing.T) {
 	t.Parallel()
 	secrets := newTourSecretsBroker(t)
@@ -696,9 +708,10 @@ func TestTheRecorderWritesWhatASetupSetAndReadInItsPlace(t *testing.T) {
 			}
 			secrets.answer(http.MethodGet, "/v1/pending", http.StatusOK, map[string]any{"pending": []string{}})
 			send(http.MethodGet, "/marks/"+made, nil)
+			testcleanup.Add(t, func() { secrets.answer(http.MethodGet, "/v1/pending", http.StatusNotFound, nil) })
 		})
-	if len(lines) != 4 || len(lines[1].Replay) != 1 || lines[2].State == nil || lines[2].State.Secret == nil || !lines[3].Sent() {
-		t.Fatalf("the recorder wrote %+v, want a request, a replay, a state and a request", lines)
+	if len(lines) != 5 || len(lines[1].Replay) != 1 || lines[2].State == nil || lines[2].State.Secret == nil || !lines[3].Sent() || lines[4].State == nil {
+		t.Fatalf("the recorder wrote %+v, want a request, a replay, a state, a request, and the state the step's cleanup set back", lines)
 	}
 	if set := *lines[2].State.Secret; set.Path != "/v1/pending" || set.Status != http.StatusOK || set.Body != `{"pending":[]}` {
 		t.Errorf("the state sets %+v, want the broker's answer to GET /v1/pending", set)
@@ -731,5 +744,27 @@ func TestTheRecorderHoldsATokensUseOnceARequestWroteIt(t *testing.T) {
 	}
 	if err := json.Unmarshal(lines[1].Replay[0].New, &held); err != nil || time.Until(held.Used) < pastTheRun/2 {
 		t.Errorf("the replay holds the last use at %v (%v), want it past the run", held.Used, err)
+	}
+}
+
+// The recorder puts its search_items in the order they were written before a search, as the run does
+// on each side, so a recorded search names the items a side's own does.
+func TestTheRecorderSearchesItsItemsInTheOrderTheyWereWritten(t *testing.T) {
+	t.Parallel()
+	var first string
+	recordStep(t, `insert into search_items (kind, id, written_at, node_kind, node_id, name, text, search)
+		select 'issue', 'A-' || n, '2026-12-27T10:00:00Z'::timestamptz + n * interval '1 second', 'issue', 'A-' || n, 'A toured issue', 'A toured issue', ''
+		from generate_series(9, 1, -1) n`,
+		func(database *store.Store) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				if err := database.Pool.QueryRow(r.Context(), `select id from search_items order by ctid limit 1`).Scan(&first); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+				}
+			}
+		}, func(_ *testing.T, _ *sideBySideRecording, send func(string, string, io.Reader)) {
+			send(http.MethodGet, "/api/v2/search-results?q=toured+issue", nil)
+		})
+	if first != "A-1" {
+		t.Errorf("the first item in the table is %s once the recorder searched, want A-1, the first written", first)
 	}
 }
