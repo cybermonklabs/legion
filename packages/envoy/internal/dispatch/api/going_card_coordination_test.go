@@ -58,6 +58,7 @@ func (trace *shortCardLeaseTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn
 func traceShortCardLease(t *testing.T, rig goingRig, trace *shortCardLeaseTrace) {
 	t.Helper()
 	rig.server.deps.Store = &store.Store{Pool: storetest.Traced(t, rig.database.Pool, trace, nil)}
+	rig.server.deps.System = rig.server.deps.Store
 }
 
 func requireShortCardLeaseFree(t *testing.T, rig goingRig) {
