@@ -186,7 +186,7 @@ func (row refusalRow) served(t *testing.T, reply roleReply) *servedRow {
 		r.target = "ses_controller"
 	}
 	r.service.holds(r.role, r.target, 0)
-	runner.notices = r.service
+	runner.notices = epochKeeper{Roles: r.service, pool: runner.pool, log: quietLogger()}
 	return r
 }
 

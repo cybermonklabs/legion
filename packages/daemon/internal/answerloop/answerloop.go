@@ -34,7 +34,7 @@ type Store interface {
 	OpenQuestions(ctx context.Context, project string) ([]store.AnswerQuestion, error)
 	UpdateQuestion(ctx context.Context, q store.AnswerQuestion, from ...store.QuestionState) error
 	NoteForwardRefusal(ctx context.Context, id string) error
-	DeliverForward(ctx context.Context, q store.AnswerQuestion, notice workerevent.Event, epoch uint64, from ...store.QuestionState) (*supervise.SupersededError, error)
+	DeliverForward(ctx context.Context, q store.AnswerQuestion, notice workerevent.Event, epoch uint64, leftOut func(*supervise.SupersededError), from ...store.QuestionState) error
 	AnswerToolCalls(ctx context.Context, question string) ([]store.AnswerToolCall, error)
 	FinishAnswerToolCall(ctx context.Context, question string, seq int, result string, exit *int, at time.Time) error
 	AnswerSpend(ctx context.Context, project string, at time.Time) (float64, error)

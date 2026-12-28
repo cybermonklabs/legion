@@ -3,6 +3,7 @@ package answerloop
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
@@ -199,6 +201,9 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newForwardRig(t, inWords(notify.RoleAnswer{Outcome: "unavailable"}))
+			logs := &testlog.Buffer{}
+			r.cfg.Log = slog.New(slog.NewTextHandler(logs, nil))
+			r.restart()
 			epoch := func(sql string, args ...any) (epoch int64) {
 				t.Helper()
 				if err := r.st.Pool().QueryRow(t.Context(), sql, args...).Scan(&epoch); err != nil {
@@ -217,6 +222,9 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 			}
 			if told := r.told(); !slices.Equal(told, tc.told) {
 				t.Fatalf("the worker lane says that %v have the question, want %v", told, tc.told)
+			}
+			if lines := strings.Count(logs.String(), supersededForwardLine); lines != map[bool]int{true: 1}[tc.told == nil] {
+				t.Fatalf("the log says %d times that the record is left out, want it once and only for the earlier holder", lines)
 			}
 			if got := epoch(`select epoch from role_epochs where role = $1`, string(testerToken)); got != int64(tc.seen) {
 				t.Fatalf("the highest epoch of the role is %d, want %d", got, tc.seen)

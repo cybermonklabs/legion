@@ -175,15 +175,14 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if m.mergeRules {
 		message = supervise.MergingTask(message, row.Issue, r.commentReviews())
 	}
-	asked, err := r.launchHolds(ctx, m, launch)
-	if err != nil {
+	if err := r.launchHolds(ctx, m, launch); err != nil {
 		return err
 	}
 	meantFor := launch.Generation
 	if first := row.FirstPublish; first != nil && first.Launch != 0 {
 		meantFor = first.Launch
 	}
-	taken, published := r.sendAttempt(ctx, row, notify.RoleTopicPrefix+string(m.token), message, message, false, []claim.Role{m.role}, meantFor, asked)
+	taken, published := r.sendAttempt(ctx, row, notify.RoleTopicPrefix+string(m.token), message, message, false, []claim.Role{m.role}, meantFor)
 	if outcome, over := unreadEnd(taken, published); over {
 		r.log.Info("outbox message to a role finished with no session told", append(m.attributes, "outcome", outcome)...)
 		if m.end != nil {
@@ -217,16 +216,16 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
 }
 
-func (r *outbox) launchHolds(ctx context.Context, m heldMessage, launch supervise.ClaimView) (epoch uint64, err error) {
+func (r *outbox) launchHolds(ctx context.Context, m heldMessage, launch supervise.ClaimView) error {
 	holder, err := r.notices.RoleHolder(ctx, string(m.token))
 	if err != nil {
-		return 0, fmt.Errorf("read the holder of its %s's role before %s goes out: %w", m.role, m.what, err)
+		return fmt.Errorf("read the holder of its %s's role before %s goes out: %w", m.role, m.what, err)
 	}
 	if holder.Session != "" && !launch.HoldsSession(holder.Session) {
-		return 0, wait.Errorf("%s waits for session %s of its %s's launch %d to hold the role (%s): a publish now would be handed to that session",
+		return wait.Errorf("%s waits for session %s of its %s's launch %d to hold the role (%s): a publish now would be handed to that session",
 			m.what, launch.Session, m.role, launch.Generation, holderNamed(holder))
 	}
-	return holder.Epoch, nil
+	return nil
 }
 
 func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) error {

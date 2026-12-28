@@ -1,11 +1,15 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -21,6 +25,26 @@ func (a *alertRig) wantUndecided(when string, roles int, oldest, answer string, 
 			a.t.Fatalf("%s the alert has %s %v, want %v: %v", when, name, line[name], value, line)
 		}
 	}
+}
+
+type lineForgottenLate struct {
+	open  []fleetalert.Line
+	tried int
+}
+
+func (l *lineForgottenLate) OpenLines(context.Context) ([]fleetalert.Line, error) {
+	return slices.Clone(l.open), nil
+}
+
+func (l *lineForgottenLate) PutLine(context.Context, fleetalert.Line) error { return nil }
+
+func (l *lineForgottenLate) DeleteLine(_ context.Context, line fleetalert.Line) error {
+	l.tried++
+	if l.tried == 1 {
+		return errors.New("the store does not answer")
+	}
+	l.open = slices.DeleteFunc(l.open, func(open fleetalert.Line) bool { return open == line })
+	return nil
 }
 
 func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
@@ -149,6 +173,24 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 			t.Fatalf("UNKNOWN: %d sends, then %d while the release holds, and the row waits: %t; want one, none and the row waiting", sends, again, r.waits(t))
 		}
 		a.wantOpened("while the release holds the message", 0)
+	})
+
+	t.Run("an alert whose line the store does not forget at once, on the listener's side", func(t *testing.T) {
+		t.Parallel()
+		lines := &lineForgottenLate{open: []fleetalert.Line{{Word: fleetalert.SendUndecided.Word}}}
+		alerts := fleetalert.New(quietLogger(), "LEGION")
+		if err := alerts.Load(t.Context(), lines); err != nil {
+			t.Fatal(err)
+		}
+		runner := &outbox{pool: isolatedOutboxPool(t), records: record.NewStore(), dispatchProject: "LEGION", notices: newListenerStandIn(t, 0, "").publisher,
+			sendAlerts: alerts, log: quietLogger(), now: time.Now}
+		for range 2 {
+			runner.watchSendFaults(t.Context())
+			alerts.Wait()
+		}
+		if lines.tried != 2 || len(lines.open) != 0 {
+			t.Fatalf("after two sweeps the store was asked %d times to forget the line and holds %v, want it forgotten at the second", lines.tried, lines.open)
+		}
 	})
 
 	t.Run("a start that sends to the listener", func(t *testing.T) {

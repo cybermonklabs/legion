@@ -3,14 +3,54 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+type epochKeeper struct {
+	notify.Roles
+	pool *store.Pool
+	log  *slog.Logger
+}
+
+func (k epochKeeper) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (notify.Published, error) {
+	published, err := k.Roles.Publish(ctx, topic, message, payload, dedupeKey)
+	k.keep(ctx, strings.TrimPrefix(topic, notify.RoleTopicPrefix), published.Epoch)
+	return published, err
+}
+
+func (k epochKeeper) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (notify.Published, error) {
+	published, err := k.Roles.PublishKept(ctx, topic, message, payload, dedupeKey)
+	k.keep(ctx, strings.TrimPrefix(topic, notify.RoleTopicPrefix), published.Epoch)
+	return published, err
+}
+
+func (k epochKeeper) RoleHolder(ctx context.Context, role string) (notify.Holder, error) {
+	holder, err := k.Roles.RoleHolder(ctx, role)
+	k.keep(ctx, role, holder.Epoch)
+	return holder, err
+}
+
+const epochNotKeptLine = "role epochs: the epoch of an answer is not kept, so until a later answer names it an answer about an earlier holder of the role can pass"
+
+func (k epochKeeper) keep(ctx context.Context, role string, epoch uint64) {
+	if epoch == 0 {
+		return
+	}
+	keeping, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
+	defer cancel()
+	if err := store.KeepRoleEpoch(keeping, k.pool, role, epoch); err != nil {
+		k.log.Warn(epochNotKeptLine, "role", role, "epoch", epoch, "error", err)
+	}
+}
 
 const (
 	supersededRecordLine = "outbox: superseded: the answer to the send names an earlier holder of the role than one the daemon has seen, so whom the message reached is not recorded"
@@ -24,15 +64,8 @@ func (r *outbox) logSuperseded(ctx context.Context, row record.OutboxRow, line s
 	})
 }
 
-func earlierHolder(ctx context.Context, tx pgx.Tx, role string, asked, answered uint64) (*supervise.SupersededError, error) {
-	if _, err := belowTheHighest(ctx, tx, role, asked); err != nil {
-		return nil, err
-	}
-	return belowTheHighest(ctx, tx, role, answered)
-}
-
-func belowTheHighest(ctx context.Context, tx pgx.Tx, role string, epoch uint64) (*supervise.SupersededError, error) {
-	err := store.RaiseRoleEpoch(ctx, tx, role, epoch)
+func earlierHolder(ctx context.Context, tx pgx.Tx, role string, published notify.Published) (*supervise.SupersededError, error) {
+	err := store.RaiseRoleEpoch(ctx, tx, role, published.Epoch)
 	var superseded *supervise.SupersededError
 	if errors.As(err, &superseded) {
 		return superseded, nil

@@ -47,7 +47,7 @@ func (r *outbox) ownerStepTold(ctx context.Context, row record.OutboxRow, step r
 		return nil
 	}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-		superseded, err := earlierHolder(ctx, tx, string(owner), 0, taken.Epoch)
+		superseded, err := earlierHolder(ctx, tx, string(owner), taken)
 		if err != nil {
 			return err
 		}

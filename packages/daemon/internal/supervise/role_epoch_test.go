@@ -239,6 +239,24 @@ func TestARefusedClearClearsNothing(t *testing.T) {
 		}
 	})
 
+	t.Run("a release of the names while the clear waits, once a newer holder was seen", func(t *testing.T) {
+		r := newClearRig(t, 7)
+		r.age()
+		r.store.fail("PutClaim", dialFailure(t))
+		if err := r.gone(); err == nil {
+			t.Fatal("UNKNOWN: the launch's write landed, so no clear waits")
+		}
+		r.store.fail("PutClaim", nil)
+		r.store.seenEpoch(string(r.token), 8)
+		_, err := r.m.ReleaseNames(r.ctx)
+		var refused *RefusedError
+		if !errors.As(err, &refused) || refused.Request != "release-names" || !errors.Is(err, ErrForgetWaitsForRole) {
+			t.Fatalf("the release = %v, want the refusal of a release-names that waits for the role", err)
+		}
+		r.wantSuperseded(7, 8)
+		r.wantKept("after the refused release")
+	})
+
 	t.Run("a task that is retired while the clear waits leaves no number on the claim", func(t *testing.T) {
 		r := newClearRig(t, 7)
 		r.must(RequestDeliver{Claim: r.token, Task: "read the board"})

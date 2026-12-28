@@ -88,7 +88,7 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	}
 	if m.leaving != nil {
 		if err := m.persist(ctx); err != nil {
-			return ReleasedNames{}, err
+			return ReleasedNames{}, m.clearRefused("release-names", err)
 		}
 	}
 	reading, cancel := m.bounded(ctx)

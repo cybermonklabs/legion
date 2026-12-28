@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
@@ -127,14 +128,13 @@ func (s *Store) UpdateQuestion(ctx context.Context, q AnswerQuestion, from ...Qu
 }
 
 // DeliverForward finishes q's forward and puts notice, whom it reached, on the worker lane. epoch is the one in the
-// answer that names the session. Where the daemon has seen a higher one for the role, notice is left out and the
-// refusal is returned.
-func (s *Store) DeliverForward(ctx context.Context, q AnswerQuestion, notice workerevent.Event, epoch uint64, from ...QuestionState) (*supervise.SupersededError, error) {
-	var superseded *supervise.SupersededError
-	err := s.updateQuestion(ctx, q, func(ctx context.Context, tx pgx.Tx) error {
-		superseded = nil
+// answer that names the session. Where the daemon has seen a higher one for the role, notice is left out, and leftOut
+// hears of it once the rest is committed.
+func (s *Store) DeliverForward(ctx context.Context, q AnswerQuestion, notice workerevent.Event, epoch uint64, leftOut func(*supervise.SupersededError), from ...QuestionState) error {
+	return s.updateQuestion(ctx, q, func(ctx context.Context, tx pgx.Tx) error {
 		err := RaiseRoleEpoch(ctx, tx, string(q.Token), epoch)
-		if errors.As(err, &superseded) {
+		if superseded := (*supervise.SupersededError)(nil); errors.As(err, &superseded) {
+			pg.OnCommit(ctx, func() { leftOut(superseded) })
 			return nil
 		}
 		if queue := s.workerEvents.Load(); err == nil && queue != nil && claim.IsIssueKey(notice.Issue) {
@@ -142,7 +142,6 @@ func (s *Store) DeliverForward(ctx context.Context, q AnswerQuestion, notice wor
 		}
 		return err
 	}, from...)
-	return superseded, err
 }
 
 func (s *Store) updateQuestion(ctx context.Context, q AnswerQuestion, told func(context.Context, pgx.Tx) error, from ...QuestionState) error {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type credentials struct {
@@ -202,6 +203,14 @@ func listenerUnanswered(err error) bool {
 	var refused *notify.RoleLookupRefused
 	var unreadable *notify.UnreadableRoleLookup
 	return !errors.As(err, &refused) && !errors.As(err, &unreadable) && tradeTransient(err)
+}
+
+func (p plan) roles(envoyURL string, pool *store.Pool, log *slog.Logger) notify.Roles {
+	side := p.roleSide
+	if side == nil {
+		side = p.listener.publisher(envoyURL)
+	}
+	return epochKeeper{Roles: side, pool: pool, log: log}
 }
 
 func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {

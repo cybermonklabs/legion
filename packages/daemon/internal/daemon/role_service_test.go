@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -343,19 +341,6 @@ func raiseUntilTheWriteWaits(t *testing.T, r *servedRow, epoch uint64) (ended fu
 func TestAFormerHolderChangesNothing(t *testing.T) {
 	t.Parallel()
 	notice := rowNamed(t, "an architect's notice")
-	type told struct {
-		events []workerevent.Event
-		logs   *syncBuffer
-	}
-	watched := func(r *servedRow) *told {
-		seen := &told{logs: &syncBuffer{}}
-		r.runner.log = slog.New(slog.NewJSONHandler(seen.logs, nil))
-		r.runner.queueWorkerEvent = func(_ context.Context, _ pgx.Tx, event workerevent.Event) error {
-			seen.events = append(seen.events, event)
-			return nil
-		}
-		return seen
-	}
 	for _, tc := range []struct {
 		name          string
 		seen, answers uint64
@@ -594,17 +579,8 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 
 	t.Run("a running controller whose fresh session is refused starts again at its keeper's next pass", func(t *testing.T) {
 		t.Parallel()
-		pool := isolatedOutboxPool(t)
-		st := openClaimsStore(t, pool)
-		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-		onTheClaimsStore(sup, st, false)
-		token, taker := claim.ControllerToken("legion"), mustClaimToken(t, "LEGION-1", claim.RoleTester)
-		held := supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController, State: supervise.StateIdle, Generation: 1,
-			Session: "ses-controller", SessionFile: controllerSessionFile,
-			Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "31999:999999", Tmux: &runtime.TmuxLocator{Window: "@99", Pane: "%99"}}}
-		if holders, err := st.HoldSessions(t.Context(), "legion", taker, supervise.RecordedHolds(held.Session, held.SessionFile)); err != nil || holders[0] != taker {
-			t.Fatalf("UNKNOWN: hold the controller's session for another claim: %v %v", holders, err)
-		}
+		pool, sup, rt, held := runningControllerHeldElsewhere(t)
+		token := held.Token
 		asked := 0
 		sup.deps.RoleHolder = func(context.Context, string) (notify.Holder, error) {
 			asked++
@@ -614,10 +590,7 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 			}
 			return notify.Holder{Session: "ses_other", State: notify.StateLive, Epoch: uint64(min(4+asked, 6)), Side: notify.RoleService}, nil
 		}
-		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-		if _, _, err := createPinnedForTest(t, sup, t.Context(), held); err != nil {
-			t.Fatalf("create the controller's claim: %v", err)
-		}
+		startHeldController(t, sup, held)
 		k := newControllerKeeper(t.Context(), sup, "legion", time.Minute, 90*time.Minute, quietLogger())
 		m, _ := sup.Machine(token)
 		if err := m.Handle(t.Context(), supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator}); !errors.Is(err, supervise.ErrForgetWaitsForRole) {
@@ -631,6 +604,21 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 		if c := controllerOf(t, sup); c.Session != "" || c.Abandoned.Session != held.Session || len(rt.CallsOf("Spawn")) != 1 || len(rt.CallsOf("Resume")) != 0 {
 			t.Fatalf("after the keeper's pass the controller is %s on %q with %d spawns and %d resumes, want one fresh agent and %s left behind",
 				c.State, c.Session, len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")), held.Session)
+		}
+	})
+
+	t.Run("a fresh session whose second question is answered with a lower epoch than its first", aFreshSessionAnsweredLowerTheSecondTime)
+	t.Run("a record that is written again after a question named a higher epoch", anOwedRecordAfterAHigherEpoch)
+	t.Run("an epoch that the store does not keep", anEpochThatIsNotKept)
+	t.Run("the outbox and the claims that the daemon's start builds", theStartKeepsEachEpoch)
+	t.Run("an answer without an epoch asks nothing of the store", func(t *testing.T) {
+		t.Parallel()
+		k := epochKeeper{Roles: newRoleService(t, serviceDelivers("ses_live", 0)), log: quietLogger()}
+		if _, err := k.Publish(t.Context(), notify.RoleTopicPrefix+"legion-legion-controller", "words", "words", "key"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := k.RoleHolder(t.Context(), "legion-legion-controller"); err != nil {
+			t.Fatal(err)
 		}
 	})
 }

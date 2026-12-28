@@ -186,3 +186,37 @@ func TestAnEpochCommittedBeforeTheEffectsCommitRefusesIt(t *testing.T) {
 		t.Fatalf("the effect at epoch 6 = %v, want it superseded by 7", err)
 	}
 }
+
+func TestAnEpochIsKeptOnlyWhereItIsHigher(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	const role = "legion-legion-legion-209-architect"
+	written := func() (version string, epoch int64) {
+		t.Helper()
+		if err := st.Pool().QueryRow(t.Context(), `select xmin::text, epoch from role_epochs where role = $1`, role).Scan(&version, &epoch); err != nil {
+			t.Fatal(err)
+		}
+		return version, epoch
+	}
+	if err := KeepRoleEpoch(t.Context(), st.Pool(), role, 6); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := written()
+	for _, epoch := range []uint64{6, 5} {
+		if err := KeepRoleEpoch(t.Context(), st.Pool(), role, epoch); err != nil {
+			t.Fatal(err)
+		}
+		if version, kept := written(); version != first || kept != 6 {
+			t.Fatalf("epoch %d after 6 left %d in a row that was written again: %t; want 6 in the same row", epoch, kept, version != first)
+		}
+	}
+	if err := KeepRoleEpoch(t.Context(), st.Pool(), role, 7); err != nil {
+		t.Fatal(err)
+	}
+	if _, kept := written(); kept != 7 {
+		t.Fatalf("epoch 7 after 6 left %d, want 7", kept)
+	}
+	if err := KeepRoleEpoch(t.Context(), st.Pool(), role, 1<<63); err == nil {
+		t.Fatal("an epoch that fits no bigint was kept")
+	}
+}

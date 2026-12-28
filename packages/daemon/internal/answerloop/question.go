@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/websearch"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
@@ -816,12 +817,11 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 	next.ForwardDelivered, next.UpdatedAt = true, l.cfg.Now().UTC()
 	notice := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(q.Role), Session: taken.Holder,
 		Notice: payload.Kind, Reason: "question forwarded", TextSHA256: workerevent.TextDigest(payload.Text)}
-	superseded, err := l.cfg.Store.DeliverForward(ctx, next, notice, taken.Epoch, store.QuestionForwarded)
-	if err != nil {
-		return err
-	}
-	if superseded != nil {
+	leftOut := func(superseded *supervise.SupersededError) {
 		l.cfg.Log.Warn(supersededForwardLine, "question", q.ID, "role", superseded.Role, "epoch", superseded.Epoch, "highestEpoch", superseded.Highest)
+	}
+	if err := l.cfg.Store.DeliverForward(ctx, next, notice, taken.Epoch, leftOut, store.QuestionForwarded); err != nil {
+		return err
 	}
 	l.logState(next, Reason(next.PassReason))
 	return nil
