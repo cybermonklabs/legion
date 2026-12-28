@@ -90,9 +90,7 @@ type v2IssueFilterSet struct {
 	Key          bool
 	ChangedAfter bool
 	ProjectScan  bool
-	// HidesRows marks the text of a reader who may not see every issue: an issue under a parent
-	// that reader cannot see keeps the priority it inherits.
-	HidesRows bool
+	HidesRows    bool
 }
 
 func (f v2IssueFilterSet) hasFilter() bool {
