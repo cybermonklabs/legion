@@ -678,9 +678,10 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = ["//packages/envoy-client:dispatch_cli_bundle"],
     deadline = 60,
-    env = _API_ENV | {
-        "DISPATCH_CLI_BUNDLE": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
-    },
+    env = dict(
+        _API_ENV,
+        DISPATCH_TEST_CLI = "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+    ),
     shared = True,
     tags = _API_PART_TAGS,
     tools = [

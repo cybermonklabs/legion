@@ -866,9 +866,9 @@ func dispatchCLIEntry(t *testing.T) string {
 	if runfiles == "" {
 		return testcheckout.In(t, filepath.Join("..", "..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
 	}
-	bundle := os.Getenv("DISPATCH_CLI_BUNDLE")
+	bundle := os.Getenv("DISPATCH_TEST_CLI")
 	if bundle == "" {
-		t.Fatal("DISPATCH_CLI_BUNDLE is unset; under Bazel the target declares the built dispatch command and names it there")
+		t.Fatal("DISPATCH_TEST_CLI is unset; under Bazel the target declares the built dispatch command and names it there")
 	}
 	return filepath.Join(runfiles, filepath.FromSlash(bundle), "dispatch.js")
 }
