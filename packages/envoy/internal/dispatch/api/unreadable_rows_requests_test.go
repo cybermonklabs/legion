@@ -8,9 +8,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const unreadableRowSession = "session-fedcba9876543210"
+
+const unreadableRowRecipient = "s1"
 
 const unreadableRowRestricted = "restricted-member@example.com"
 
@@ -85,12 +88,12 @@ func (write unreadableRowWrite) missingAnswer(caller unreadableRowCaller) (statu
 		refusal := delegationRefusal("this route is not a session read or a permitted text answer operation")
 		return http.StatusForbidden, write.codeName(refusal.code), refusal.message
 	case caller.delegated:
-		refusal := outsideScopeRefusal(caller.names, true)
+		refusal := delegationRefusal("this write does not resolve within the delegated project")
 		return http.StatusForbidden, write.codeName(refusal.code), refusal.message
 	case caller.names != "" && write.personScope:
 		return http.StatusForbidden, write.codeName(apicode.OAuthScopeRequired), ""
 	case caller.names != "":
-		refusal := outsideScopeRefusal(caller.names, false)
+		refusal := outsideProjectScopeError(caller.names)
 		return http.StatusForbidden, write.codeName(refusal.code), refusal.message
 	case caller.approveOnly && !write.approveOnly:
 		return http.StatusForbidden, write.codeName(apicode.ApproveOnlyToken), ""
@@ -124,4 +127,31 @@ func unreadableRowRefusal(response *httptest.ResponseRecorder) (code, message st
 	}
 	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
 	return refusal.Code, refusal.Error
+}
+
+func unreadableStateBearer(token string) func(*testing.T, string, string, any) *http.Request {
+	return func(t *testing.T, method, path string, body any) *http.Request {
+		return brokerRequest(t, method, path, body, "Bearer "+token, "")
+	}
+}
+
+func unreadableStatePresenting(caller *brokerCaller, token string) func(*testing.T, string, string, any) *http.Request {
+	return func(t *testing.T, method, path string, body any) *http.Request {
+		return caller.presenting(t, method, path, token, body)
+	}
+}
+
+func unreadableStateAtABrowser(login string) func(*testing.T, string, string, any) *http.Request {
+	return func(t *testing.T, method, path string, body any) *http.Request {
+		return withPerson(brokerRequest(t, method, path, body, "", ""), login)
+	}
+}
+
+func liveSessionListener(t *testing.T) *httptest.Server {
+	t.Helper()
+	live := true
+	sent := []map[string]any{}
+	listener := sessionListener(t, &live, &sent)
+	testcleanup.Add(t, listener.Close)
+	return listener
 }

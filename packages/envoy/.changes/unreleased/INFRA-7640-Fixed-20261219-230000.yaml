@@ -38,6 +38,12 @@ body: |-
   row of a public project whose access list does not name the restricted member that the credential
   acts for.
 
+  When such a write is repeated under its `Idempotency-Key`, Dispatch now checks that the caller's
+  credential may still read the row before it replays the first answer. A caller that may not read
+  the row gets the route's answer for an id that no row has. A refusal that Dispatch gave before it
+  checked whether the caller may read the row can still be replayed, because it tells nothing about
+  the row.
+
   An approve-only token reads only what the token itself may read. An approval request in a private
   project therefore answers it as an id that no row has, even when its person reads the project.
 time: 2026-12-19T23:00:00Z

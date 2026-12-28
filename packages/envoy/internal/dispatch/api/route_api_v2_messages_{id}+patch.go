@@ -18,17 +18,14 @@ var routePatchMessagesId = declareRow(func(s *server) routeRow {
 			"text. A message of a closed issue is edited too. A message " +
 			"of a conversation with no issue is 409 NOT_AN_ISSUE_MESSAGE, and a deleted message 409 POST_DELETED. " +
 			"Answers the message and appends message.edited. 400 INVALID_MESSAGE for an empty body, 400 CAP_EXCEEDED " +
-			"past a bound. 404 MESSAGE_NOT_FOUND for an id no message has and, before every rule above, for a message " +
-			"the caller may not read: one of a project it does not read, or a message of a conversation with no issue " +
-			"that the conversation's rule does not let it read.",
+			"past a bound, 404 MESSAGE_NOT_FOUND.",
 		Handler:  s.editMessageV2,
 		Resource: "messages", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: editMessageInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.Message{}},
-		Scope: scopeProject, ProjectOf: projectPathMessage,
-		IDs:      v2MessageIDs(),
-		HidesRow: missingMessageV2,
-		Reread:   (*server).rereadMessage,
+		Scope: scopeProject, ProjectOf: projectPathMessage, HidesRow: missingMessageV2,
+		IDs:    v2MessageIDs(),
+		Reread: (*server).rereadMessage,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageMissingRefusal, notAuthorRefusal, correctionOfDirectRefusal, messageInvalidRefusal,
 			valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal,

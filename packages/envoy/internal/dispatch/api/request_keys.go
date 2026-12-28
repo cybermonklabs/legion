@@ -333,8 +333,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 		stopRenewing()
 		running.Store(false)
-		answeredBeforeReadCheck := route.readsRow != nil && !readChecked.Load()
-		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load(), answeredBeforeReadCheck)
+		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load(), route.readsRow != nil && !readChecked.Load())
 		settled = true
 		answer.deliver()
 	}
@@ -796,22 +795,23 @@ func takeFilePickerUpload(headers http.Header) filePickerUpload {
 }
 
 type heldRequestKey struct {
-	digest                  string
-	method                  string
-	path                    string
-	attempt                 int
-	status                  *int
-	headers                 http.Header
-	linkValues              map[string][]string
-	filePickerUpload        filePickerUpload
-	recipients              *model.WriteRecipients
-	response                []byte
-	kept                    bool
-	recovery                json.RawMessage
-	finished                bool
-	committed               bool
-	lapsed                  bool
-	expired                 bool
+	digest           string
+	method           string
+	path             string
+	attempt          int
+	status           *int
+	headers          http.Header
+	linkValues       map[string][]string
+	filePickerUpload filePickerUpload
+	recipients       *model.WriteRecipients
+	response         []byte
+	kept             bool
+	recovery         json.RawMessage
+	finished         bool
+	committed        bool
+	lapsed           bool
+	expired          bool
+
 	answeredBeforeReadCheck bool
 }
 
@@ -924,8 +924,8 @@ func (s *server) claimRequestKey(
 		claim = requestKeyClaim{login: login, key: key}
 		recovery = nil
 		err := pool.QueryRow(ctx, `
-			insert into request_keys (login, idempotency_key, request_digest, method, path, answered_before_read_check)
-			values ($1, $2, $3, $4, $5, false)
+			insert into request_keys (login, idempotency_key, request_digest, method, path)
+			values ($1, $2, $3, $4, $5)
 			on conflict do nothing
 			returning attempt
 		`, login, key, digest, r.Method, r.URL.Path).Scan(&claim.attempt)
@@ -992,8 +992,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 		       response is not null, `+recoveryPointRead+`, coalesce((recovery->>'`+pointFinished+`')::boolean, false),
 		       committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
-		       created_at < now() - make_interval(secs => $4),
-		       answered_before_read_check
+		       created_at < now() - make_interval(secs => $4), answered_before_read_check
 		from request_keys where login = $1 and idempotency_key = $2
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
 		&held.digest, &held.method, &held.path, &held.attempt, &held.status, &held.headers,
@@ -1040,25 +1039,15 @@ func (s *server) answerHeldKey(
 			return true
 		}
 	}
-	switch {
-	case state == keyReused:
-		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
-			"%s %q was already used for %s %s with different content; this request was not run: a changed request needs a new key",
-			contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
-		return true
-	case state == keyInFlight:
-		s.writeKeyInFlight(w, r, route, key, held.recovery)
-		return true
-	case state == keyAnswered && held.answeredBeforeReadCheck:
-		s.replayAnswer(w, r, route, held)
-		return true
-	case state == keyExpired, state == keyAbandoned:
-		return false
-	}
-	if route.readsRow != nil && !route.readsRow(w, r) {
+	tellsOfRow := state == keyRecovered || state == keyCommitted || state == keyAnswered && !held.answeredBeforeReadCheck
+	if tellsOfRow && route.readsRow != nil && !route.readsRow(w, r) {
 		return true
 	}
 	switch state {
+	case keyReused:
+		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
+			"%s %q was already used for %s %s with different content; this request was not run: a changed request needs a new key",
+			contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
 	case keyRecovered:
 		stored := held.storedSuccess()
 		if stored != nil && !route.resumes {
@@ -1075,8 +1064,12 @@ func (s *server) answerHeldKey(
 		route.replay(w, r, held, stored)
 	case keyAnswered:
 		s.replayAnswer(w, r, route, held)
+	case keyInFlight:
+		s.writeKeyInFlight(w, r, route, key, held.recovery)
 	case keyCommitted:
 		s.writeKeyCommitted(w, r, route, key, held)
+	default:
+		return false
 	}
 	return true
 }

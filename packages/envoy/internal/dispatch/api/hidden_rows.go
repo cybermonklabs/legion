@@ -5,10 +5,13 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+func missingRowV1(string) error { return pgx.ErrNoRows }
 
 func (s *server) requireCallerReads(w http.ResponseWriter, r *http.Request, missing error, of projectPath) bool {
 	caller, _, ok := s.admittedCaller(w, r)
@@ -30,7 +33,14 @@ func (s *server) requireCallerReads(w http.ResponseWriter, r *http.Request, miss
 	return true
 }
 
-func (s *server) requireUUIDV2(w http.ResponseWriter, r *http.Request, id string, missing error) bool {
+func (s *server) requireAskReads(w http.ResponseWriter, r *http.Request) bool {
+	return s.requireCallerReads(w, r, pgx.ErrNoRows, projectPathAsk)
+}
+
+func (s *server) requireReadV2(w http.ResponseWriter, r *http.Request, id string, missing error, of projectPath) bool {
+	if !s.requireCallerReads(w, r, missing, of) {
+		return false
+	}
 	if _, err := uuid.Parse(id); err != nil {
 		s.writeHandlerError(w, r, missing)
 		return false
@@ -39,15 +49,11 @@ func (s *server) requireUUIDV2(w http.ResponseWriter, r *http.Request, id string
 }
 
 func (s *server) callerReadsRow(r *http.Request, caller model.Actor, of projectPath) (bool, error) {
-	pool, err := s.readyPool()
-	if err != nil {
-		return false, err
-	}
 	viewer, err := s.requestViewer(requestWithViewer(r, caller).Context())
 	if err != nil {
 		return false, err
 	}
-	found, sees, err := readCallerRow(r.Context(), pool, of, r, viewer)
+	found, sees, err := readCallerRow(r.Context(), s.deps.Store.Pool, of, r, viewer)
 	return found && sees, err
 }
 

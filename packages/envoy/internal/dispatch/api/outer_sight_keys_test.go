@@ -20,7 +20,7 @@ var outerSightKeyTable = regexp.MustCompile(`(?i)\brequest_key(s|_steps)\b`)
 type outerSightKeySent struct {
 	key        string
 	answer     *httptest.ResponseRecorder
-	statements []capabilityStatement
+	statements []requestTraceStatement
 }
 
 type outerSightKeyPair struct {
@@ -33,7 +33,7 @@ type outerSightKeyPair struct {
 func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
-	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: matrixMessagesListener(t, nil).URL, oidc: issuer.verifier(t), tracer: capabilityTracer{}})
+	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: liveSessionListener(t).URL, oidc: issuer.verifier(t), tracer: requestTracer{}})
 	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
 	seeds := &unreadableRowSeeds{t: t, rig: rig}
 	private := seeds.place(privateTestProject)
@@ -132,7 +132,7 @@ func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 				if got := answer.Header().Get(contracts.IdempotencyKeyHeader); got != sent.key {
 					t.Errorf("%s: %d, Idempotency-Key %q, want the key it sent: the request did not reach the keyed layer", what, answer.Code, got)
 				}
-				if !slices.ContainsFunc(statements, func(statement capabilityStatement) bool { return outerSightKeyTable.MatchString(statement.sql) }) {
+				if !slices.ContainsFunc(statements, func(statement requestTraceStatement) bool { return outerSightKeyTable.MatchString(statement.sql) }) {
 					t.Errorf("%s: the tracer saw none of its %d statements on request_keys, want the keyed layer's: the probe does not see the keyed layer", what, len(statements))
 				}
 			}
@@ -215,13 +215,13 @@ func outerSightKeepsKeys(write unreadableRowWrite) bool {
 	return !write.v1() || write.method == http.MethodPost || write.method == http.MethodPatch
 }
 
-func outerSightKeySend(t *testing.T, sender *unreadableRowSender, caller unreadableRowCaller, write unreadableRowWrite, id, ifMatch, key string) (*httptest.ResponseRecorder, []capabilityStatement) {
+func outerSightKeySend(t *testing.T, sender *unreadableRowSender, caller unreadableRowCaller, write unreadableRowWrite, id, ifMatch, key string) (*httptest.ResponseRecorder, []requestTraceStatement) {
 	t.Helper()
-	trace := &capabilityTrace{}
+	trace := &requestTrace{}
 	traced := caller
 	traced.request = func(t *testing.T, method, path string, body any) *http.Request {
 		request := caller.request(t, method, path, body)
-		return request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace))
+		return request.WithContext(context.WithValue(request.Context(), requestTraceKey{}, trace))
 	}
 	header := unreadableRowKeyed(key)
 	if ifMatch != "" {

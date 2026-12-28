@@ -454,9 +454,10 @@ func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string)
 	return s.requireHeldV2(w, r, id, "ask", askHeldRead, askNotFoundV2(id))
 }
 
+func missingAskV2(id string) error { return askNotFoundV2(id) }
+
 func (s *server) requireReadAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	missing := askNotFoundV2(id)
-	return s.requireCallerReads(w, r, missing, projectPathAsk) && s.requireUUIDV2(w, r, id, missing)
+	return s.requireReadV2(w, r, id, missingAskV2(id), projectPathAsk)
 }
 
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
@@ -839,10 +840,7 @@ func declineChangesNothing(ask model.Ask, body declineAskStateInput, actor model
 	if ask.State != "resolved" || resolution == nil || resolution.Kind != model.AskResolutionDeclined {
 		return false
 	}
-	note := ""
-	if body.Reason != nil {
-		note = strings.TrimSpace(pmdoc.LineFeeds(*body.Reason))
-	}
+	note := declineNote(body.Reason)
 	stored := pmdoc.LineFeeds(resolution.Reason)
 	sent, current := body, body
 	sent.Reason, current.Reason = &note, &stored

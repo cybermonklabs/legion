@@ -558,7 +558,7 @@ func TestCapabilityResultCIReadFailureKeepsItsMappedRefusal(t *testing.T) {
 	}
 	rig.check.served.deps.Store = storetest.Reopened(t, rig.check.database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["lock_timeout"] = "200ms"
-		config.ConnConfig.Tracer = capabilityTracer{}
+		config.ConnConfig.Tracer = requestTracer{}
 	})
 	holder, err := rig.check.database.Pool.Begin(t.Context())
 	if err != nil {
@@ -569,9 +569,9 @@ func TestCapabilityResultCIReadFailureKeepsItsMappedRefusal(t *testing.T) {
 		t.Fatalf("hold the CI record against reads: %v", err)
 	}
 
-	trace := &capabilityTrace{}
+	trace := &requestTrace{}
 	request := rig.class.request(t, http.MethodPost, capabilityChecksPath, capabilityRequest(rig.class, "dispatch_result", targets, policy))
-	response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace)))
+	response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), requestTraceKey{}, trace)))
 	requireTaken(t, "check a result whose CI record read fails", response, http.StatusOK)
 	answer := decodeBody[capabilityAnswerForTest](t, response)
 	step := oneStep(t, "the failed CI record read", answer)

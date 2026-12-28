@@ -65,7 +65,7 @@ func (s *server) retractCheckResultAs(
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	if !s.requireCallerReads(w, r, retractedResultMissing(), projectPathResult) {
+	if !s.requireCallerReads(w, r, missingResultV1(resultID), projectPathResult) {
 		return model.CheckResultRetraction{}, false
 	}
 	tx, err := s.begin(r.Context())
@@ -212,7 +212,7 @@ func readRetractedResult(ctx context.Context, q queryer, id string) (retractedRe
 	`, id).Scan(&result.IssueKey, &result.CheckIssueKey, &result.CheckBlockID,
 		&result.CommitSHA, &result.Session)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return retractedResult{}, retractedResultMissing()
+		return retractedResult{}, missingResultV1(id)
 	}
 	if err != nil {
 		return retractedResult{}, fmt.Errorf("read result %s: %w", id, err)
@@ -220,7 +220,7 @@ func readRetractedResult(ctx context.Context, q queryer, id string) (retractedRe
 	return result, nil
 }
 
-func retractedResultMissing() error {
+func missingResultV1(string) error {
 	return errorf(apicode.ResultNotFound, "result not found")
 }
 

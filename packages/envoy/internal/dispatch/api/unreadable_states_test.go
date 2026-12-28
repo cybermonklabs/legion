@@ -228,24 +228,6 @@ type unreadableStateCaller struct {
 	request                   func(t *testing.T, method, path string, body any) *http.Request
 }
 
-func unreadableStateBearer(token string) func(*testing.T, string, string, any) *http.Request {
-	return func(t *testing.T, method, path string, body any) *http.Request {
-		return brokerRequest(t, method, path, body, "Bearer "+token, "")
-	}
-}
-
-func unreadableStatePresenting(caller *brokerCaller, token string) func(*testing.T, string, string, any) *http.Request {
-	return func(t *testing.T, method, path string, body any) *http.Request {
-		return caller.presenting(t, method, path, token, body)
-	}
-}
-
-func unreadableStateAtABrowser(login string) func(*testing.T, string, string, any) *http.Request {
-	return func(t *testing.T, method, path string, body any) *http.Request {
-		return withPerson(brokerRequest(t, method, path, body, "", ""), login)
-	}
-}
-
 var unreadableStateActing = map[string]any{"kind": "session", "id": capabilityActingSession}
 
 func unreadableStateCallers(t *testing.T, rig *brokerTokenRig) []unreadableStateCaller {

@@ -234,12 +234,16 @@ func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id str
 	return s.requireHeldV2(w, r, id, "comment", commentHeldRead, missingCommentV2(id))
 }
 
-func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "message", messageHeldRead, missingMessageV2(id))
-}
-
 func missingCommentV2(id string) error {
 	return errorf(apicode.CommentNotFound, "no comment has the id %s", id)
+}
+
+func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireReadV2(w, r, id, missingCommentV2(id), projectPathComment)
+}
+
+func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireHeldV2(w, r, id, "message", messageHeldRead, missingMessageV2(id))
 }
 
 func missingMessageV2(id string) error {
@@ -247,13 +251,7 @@ func missingMessageV2(id string) error {
 }
 
 func (s *server) requireReadMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	missing := missingMessageV2(id)
-	return s.requireCallerReads(w, r, missing, projectPathMessage) && s.requireUUIDV2(w, r, id, missing)
-}
-
-func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	missing := missingCommentV2(id)
-	return s.requireCallerReads(w, r, missing, projectPathComment) && s.requireUUIDV2(w, r, id, missing)
+	return s.requireReadV2(w, r, id, missingMessageV2(id), projectPathMessage)
 }
 
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {

@@ -440,7 +440,7 @@ func (s *unreadableRowSeeds) sharedHidden(private unreadableRowPlace) ([]unreada
 const unreadableRowOwnerAuthor = `{"kind":"user","id":"` + brokerTestPerson + `"}`
 
 func (s *unreadableRowSeeds) directMessage(t *testing.T, _ unreadableRowPlace) (string, string) {
-	sent := s.rig.asPerson(t, http.MethodPost, "/api/v1/agents/"+matrixRecipient+"/messages", map[string]any{"body": "A direct message to the session.", "delivery": "btw"})
+	sent := s.rig.asPerson(t, http.MethodPost, "/api/v1/agents/"+unreadableRowRecipient+"/messages", map[string]any{"body": "A direct message to the session.", "delivery": "btw"})
 	requireTaken(t, "the owner's direct message", sent, http.StatusCreated)
 	return decodeBody[struct {
 		ID string `json:"id"`
@@ -450,7 +450,7 @@ func (s *unreadableRowSeeds) directMessage(t *testing.T, _ unreadableRowPlace) (
 func (s *unreadableRowSeeds) partylessMessage(t *testing.T, _ unreadableRowPlace) (string, string) {
 	id := uuid.NewString()
 	seedExec(t, s.rig.database, "a direct message with no node", `insert into messages (id, issue_key, author, body, target) values ($1::uuid, $2, $3::jsonb, $4, $5)`,
-		id, nil, unreadableRowOwnerAuthor, "A direct message an older build wrote.", "session:"+matrixRecipient)
+		id, nil, unreadableRowOwnerAuthor, "A direct message an older build wrote.", "session:"+unreadableRowRecipient)
 	return id, ""
 }
 

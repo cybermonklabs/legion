@@ -584,10 +584,6 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	return ask, true
 }
 
-func (s *server) requireAskReads(w http.ResponseWriter, r *http.Request) bool {
-	return s.requireCallerReads(w, r, pgx.ErrNoRows, projectPathAsk)
-}
-
 func rewordInputRefusal(input editAskInput) error {
 	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
 		return inputErrorf("question", apicode.InvalidAsk, "ask edit requires at least one field")

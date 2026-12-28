@@ -119,7 +119,7 @@ func deployCapabilityCaller(t *testing.T, rig capabilityRig) credentialClass {
 
 func TestADeploysTokenGetsAdviceWithoutExecutingItsWrite(t *testing.T) {
 	t.Parallel()
-	rig := newCapabilityRig(t, testServerOptions{tracer: capabilityTracer{}})
+	rig := newCapabilityRig(t, testServerOptions{tracer: requestTracer{}})
 	caller := deployCapabilityCaller(t, rig)
 	browser := rig.class(t, "browser")
 	documentResponse := rig.check.serve(browser.request(t, http.MethodPost, "/api/v1/projects/"+privateTestProject+"/artifacts",
@@ -506,8 +506,8 @@ func (*statementRecorder) SendBatch(context.Context, *pgx.Batch) pgx.BatchResult
 	return errorBatch{err: pgx.ErrNoRows}
 }
 
-func checkBegins(statements []capabilityStatement) int {
-	return slices.IndexFunc(statements, func(statement capabilityStatement) bool {
+func checkBegins(statements []requestTraceStatement) int {
+	return slices.IndexFunc(statements, func(statement requestTraceStatement) bool {
 		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(statement.sql)), "begin")
 	})
 }
@@ -651,7 +651,7 @@ func capabilityStatementHasNoWrites(sql string) bool {
 
 func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 	t.Parallel()
-	rig := newCapabilityRig(t, testServerOptions{tracer: capabilityTracer{}})
+	rig := newCapabilityRig(t, testServerOptions{tracer: requestTracer{}})
 	for _, class := range append(slices.Clone(rig.classes), deployCapabilityCaller(t, rig)) {
 		t.Run(class.name, func(t *testing.T) {
 			targets, policy := titleUpdate(capabilityTitled, "Renamed by the "+class.name+" check")
@@ -799,7 +799,7 @@ func TestEveryReadOfANoOpCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 			}
 			issuer := newServiceTokenIssuer(t)
 			options.store = storetest.OpenFilled(t, capabilityMatrixFixture(t))
-			options.tracer, options.oidc = capabilityTracer{}, issuer.verifier(t)
+			options.tracer, options.oidc = requestTracer{}, issuer.verifier(t)
 			twin := newCapabilityServingRig(t, options, false, serveDelegationForTest)
 			seedMember(t, twin.database, twin.deps, unlistedPerson, "full", "")
 			seedMember(t, twin.database, twin.deps, unreadableRowRestricted, string(model.MemberRestricted), "")
@@ -872,19 +872,19 @@ func TestEveryReadOfANoOpCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 
 func TestThePatchStillLocksTheControllerBindingItRechecks(t *testing.T) {
 	t.Parallel()
-	rig := newCapabilityRig(t, testServerOptions{tracer: capabilityTracer{}})
+	rig := newCapabilityRig(t, testServerOptions{tracer: requestTracer{}})
 	controller := newBrokerCaller(t)
 	answer := liveNamedToken(controller.jkt)
 	answer.Session = capabilityControllerSession
 	rig.check.broker.Says("controller", answer)
-	trace := &capabilityTrace{}
+	trace := &requestTrace{}
 	request := controller.presenting(t, http.MethodPatch, "/api/v2/issues/"+capabilityControlled, "controller", map[string]any{"priority": 0})
 	request.Header.Set("Idempotency-Key", `"a-controllers-p0-patch"`)
-	response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace)))
+	response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), requestTraceKey{}, trace)))
 	if response.Code != http.StatusOK {
 		t.Fatalf("the controller's P0 PATCH answered %d %s, want 200", response.Code, response.Body)
 	}
-	if !slices.ContainsFunc(trace.read(), func(statement capabilityStatement) bool {
+	if !slices.ContainsFunc(trace.read(), func(statement requestTraceStatement) bool {
 		sql := strings.ToLower(statement.sql)
 		return statement.before == 'T' && statement.after == 'T' && strings.Contains(sql, "from project_controllers") && strings.Contains(sql, "for share")
 	}) {
@@ -1146,10 +1146,10 @@ func TestACommandBindingOfARouteIsOneStepOfItsRoute(t *testing.T) {
 	t.Parallel()
 	update := cliInputRow()
 	update.Versions = onlyV2
-	update.CLI[0].Fixed = []cliFixed{{cliInput{partBody, "kind"}, "note"}}
-	update.CLI[0].Bind = []cliBind{
-		{cliInput: cliInput{partPath, "id"}, Flag: "--comment"},
-		{cliInput: cliInput{partBody, "body"}, Item: true},
+	update.CLI[0].Fixed = []CLIFixed{{CLIInput{PartBody, "kind"}, "note"}}
+	update.CLI[0].Bind = []CLIBind{
+		{CLIInput: CLIInput{PartPath, "id"}, Flag: "--comment"},
+		{CLIInput: CLIInput{PartBody, "body"}, Item: true},
 	}
 	update.Body = requestBody{Kind: bodyJSON, Type: struct {
 		Body string `json:"body"`
@@ -1161,16 +1161,16 @@ func TestACommandBindingOfARouteIsOneStepOfItsRoute(t *testing.T) {
 			Body: requestBody{Kind: bodyJSON, Type: struct {
 				Body string `json:"body"`
 			}{}}, CLI: []cliBinding{{
-				Path: "note add", Bind: []cliBind{{cliInput: cliInput{partPath, "key"}, Flag: "--issue"}, {cliInput: cliInput{partBody, "body"}, Item: true}},
-				Variant:  &cliVariant{TargetFlag: "--issue", Flags: []string{"--issue"}, Output: "issue notes"},
+				Path: "note add", Bind: []CLIBind{{CLIInput: CLIInput{PartPath, "key"}, Flag: "--issue"}, {CLIInput: CLIInput{PartBody, "body"}, Item: true}},
+				Variant:  &CLIVariant{TargetFlag: "--issue", Flags: []string{"--issue"}, Output: "issue notes"},
 				Examples: []string{"note add --issue ACME-1 hello", "note add --issue ACME-2 again"},
 			}}},
 		{Method: http.MethodPost, Pattern: "/artifacts/{id}/notes", Versions: onlyV2, Shape: routeShape{Status: http.StatusNoContent},
 			Body: requestBody{Kind: bodyJSON, Type: struct {
 				Body string `json:"body"`
 			}{}}, CLI: []cliBinding{{
-				Path: "note add", Bind: []cliBind{{cliInput: cliInput{partPath, "id"}, Flag: "--artifact"}, {cliInput: cliInput{partBody, "body"}, Item: true}},
-				Variant:  &cliVariant{TargetFlag: "--artifact", Flags: []string{"--artifact"}, Output: "artifact notes"},
+				Path: "note add", Bind: []CLIBind{{CLIInput: CLIInput{PartPath, "id"}, Flag: "--artifact"}, {CLIInput: CLIInput{PartBody, "body"}, Item: true}},
+				Variant:  &CLIVariant{TargetFlag: "--artifact", Flags: []string{"--artifact"}, Output: "artifact notes"},
 				Examples: []string{"note add --artifact a1 hello", "note add --artifact a2 again"},
 			}}},
 	} {

@@ -229,7 +229,7 @@ func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 func newHiddenPairRig(t *testing.T, fixture storetest.Filled, className string) (capabilityRig, credentialClass) {
 	t.Helper()
 	options := matrixRecordsServers(t, nil)
-	options.envoyURL = matrixMessagesListener(t, nil).URL
+	options.envoyURL = liveSessionListener(t).URL
 	issuer := newServiceTokenIssuer(t)
 	options.oidc = issuer.verifier(t)
 	check, call := capabilityTwins(t, fixture, options)
@@ -677,7 +677,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 					argument: "in_reply_to",
 					pair:     messagePair,
 					valueOf:  asString,
-					base:     map[string]any{"session": matrixRecipient, "delivery": "btw", "body": "A reply."},
+					base:     map[string]any{"session": unreadableRowRecipient, "delivery": "btw", "body": "A reply."},
 					refused:  map[string]any{"body": "   "},
 				},
 			},

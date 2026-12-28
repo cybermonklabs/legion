@@ -104,6 +104,7 @@ var Unmodelled = map[string]map[string]string{
 		"Delegation":            "the one text answer operation a delegated token may call on it, and on its successor",
 		"DelegationState":       "the one state of a successor with several that a delegated token may send",
 		"DelegationRead":        "that a delegated token may call this computation, which stores nothing",
+		"HidesRow":              "that its write answers a row its caller may not read as an id no row holds, which the project gate, the approve-only gate and the kept keys ask",
 		"GoingExempt":           "why the going catalogue leaves its write out",
 	},
 	"routeRow": {
@@ -119,6 +120,7 @@ var Unmodelled = map[string]map[string]string{
 		"Refusals":                "the refusals it answers",
 		"List":                    "a list's limit bounds",
 		"Authorities":             "the scopes one value of a request needs beside those of its caller rule",
+		"HidesRow":                "that its write answers a row its caller may not read as an id no row holds, which the project gate, the approve-only gate and the kept keys ask",
 		"CreatesCredential":       "that a box sign-in with approve cannot call it",
 		"CreatesCredentialStates": "the states of it a box sign-in with approve cannot call",
 		"DelegationRead":          "that a delegated token may call this computation, which stores nothing, at each version that mounts the row",

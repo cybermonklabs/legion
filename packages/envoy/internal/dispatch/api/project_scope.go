@@ -83,43 +83,32 @@ func projectPathOf(pattern string) projectPath {
 			break
 		}
 	}
-	if !strings.HasPrefix(pattern, "/") {
-		return projectPathNone
-	}
-	if pattern == "/agents/{session_id}/artifacts" {
+	switch {
+	case addresses(pattern, "/issues/{key}"):
+		return projectPathIssue
+	case addresses(pattern, "/projects/{key}"):
+		return projectPathProject
+	case addresses(pattern, "/artifacts/{id}"):
+		return projectPathArtifact
+	case addresses(pattern, "/asks/{id}"):
+		return projectPathAsk
+	case addresses(pattern, "/comments/{id}"):
+		return projectPathComment
+	case addresses(pattern, "/messages/{id}"):
+		return projectPathMessage
+	case addresses(pattern, "/results/{id}"):
+		return projectPathResult
+	case pattern == "/agents/{session_id}/artifacts":
 		return projectPathSession
 	}
-	collection, rest, _ := strings.Cut(strings.TrimPrefix(pattern, "/"), "/")
-	wildcard, _, _ := strings.Cut(rest, "/")
-	of := pathObjectOf(collection, wildcard)
-	if of == projectPathSession {
-		return projectPathNone
-	}
-	return of
+	return projectPathNone
 }
 
 func pathObjectOf(collection, wildcard string) projectPath {
-	switch {
-	case collection == "issues" && wildcard == "{key}":
-		return projectPathIssue
-	case collection == "projects" && wildcard == "{key}":
-		return projectPathProject
-	case collection == "agents" && wildcard == "{session_id}":
+	if collection == "agents" && wildcard == "{session_id}" {
 		return projectPathSession
-	case wildcard != "{id}":
-		return projectPathNone
-	case collection == "artifacts":
-		return projectPathArtifact
-	case collection == "asks":
-		return projectPathAsk
-	case collection == "comments":
-		return projectPathComment
-	case collection == "messages":
-		return projectPathMessage
-	case collection == "results":
-		return projectPathResult
 	}
-	return projectPathNone
+	return projectPathOf("/" + collection + "/" + wildcard)
 }
 
 func (s *server) secondProjectResolverFor(route apiRoute) projectResolver {
@@ -381,37 +370,21 @@ func (s *server) projectScopeRefusal(
 	if belongsTo == "" || hidesPathTarget(ctx, path) || !access.CredentialCovers(credential, belongsTo, private) {
 		return outsideScopeRefusal(callerProject, delegatedWrite)
 	}
-	if private && readsDocumentByID(*route, documentRowOf(*route)) && !viewerReads(reads, belongsTo) {
+	if (route.HidesRow != nil || private && readsDocumentByID(*route, documentRowOf(*route))) && !viewerReads(reads, belongsTo) {
 		return outsideScopeRefusal(callerProject, delegatedWrite)
 	}
-	checkProject := ""
 	if second := s.secondProjectResolverFor(*route); second != nil {
-		var checkPrivate bool
-		checkProject, checkPrivate, err = second(ctx, q, path)
+		checkProject, checkPrivate, err := second(ctx, q, path)
 		if err != nil {
 			return err
 		}
-		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) {
-			return outsideScopeRefusal(callerProject, delegatedWrite)
-		}
-	}
-	if route.HidesRow != nil {
-		if route.ProjectOf == projectPathResult {
-			found, sees, err := readSightRow(ctx, q, route.ProjectOf, path, reads)
-			if err != nil {
-				return err
-			}
-			if !found || !sees {
-				return outsideScopeRefusal(callerProject, delegatedWrite)
-			}
-		} else if !viewerReads(reads, belongsTo) {
+		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
+			route.HidesRow != nil && !viewerReads(reads, checkProject) {
 			return outsideScopeRefusal(callerProject, delegatedWrite)
 		}
 	}
 	return nil
 }
-
-func missingRowV1(string) error { return pgx.ErrNoRows }
 
 // name and an invented one would say something about what exists. withinProjectScope answers it
 // (refuseRetractionOfUncoveredCheck), and planStatusChangeUnderLocks answers it for a named issue

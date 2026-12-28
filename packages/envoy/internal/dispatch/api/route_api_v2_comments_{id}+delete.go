@@ -25,9 +25,7 @@ var routeDeleteCommentsId = declareRow(func(s *server) routeRow {
 			"while the delete is being written is 409 DELETE_CONTENDED with Retry-After: 1 and nothing written: send " +
 			"the delete again under a new Idempotency-Key, since the key keeps this 409. A comment of a closed issue " +
 			"is deleted too; a second delete is 409 POST_DELETED. " +
-			"Answers the comment as the delete leaves it and appends comment.deleted. 404 COMMENT_NOT_FOUND for an id " +
-			"no comment has and, before every rule above, for a comment the caller may not read: one of a project it " +
-			"does not read, or of an agent's conversation that the conversation's rule does not let it read.",
+			"Answers the comment as the delete leaves it and appends comment.deleted. 404 COMMENT_NOT_FOUND.",
 		Handler:  s.deleteCommentV2,
 		Resource: "comments", Kind: kindItem, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
@@ -35,10 +33,9 @@ var routeDeleteCommentsId = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: model.Comment{},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
 		},
-		Scope: scopeProject, ProjectOf: projectPathComment,
-		IDs:      v2CommentIDs(),
-		HidesRow: missingCommentV2,
-		Reread:   (*server).rereadDeletedComment,
+		Scope: scopeProject, ProjectOf: projectPathComment, HidesRow: missingCommentV2,
+		IDs:    v2CommentIDs(),
+		Reread: (*server).rereadDeletedComment,
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, postDeletedRefusal, deleteRacedSendRefusal,
 			editLostRefusal,

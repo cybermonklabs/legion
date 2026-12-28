@@ -230,19 +230,10 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 		if route.Version != apiV2 && !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 			return
 		}
-		missing := error(pgx.ErrNoRows)
-		if route.Version == apiV2 {
-			missing = askNotFoundV2(id)
-		}
-		if !s.requireCallerReads(w, r, missing, projectPathAsk) {
+		if !s.requireCallerReads(w, r, route.HidesRow(id), route.ProjectOf) {
 			return
 		}
-		pool, err := s.readyPool()
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		kind, err := askKind(r.Context(), pool, id)
+		kind, err := askKind(r.Context(), s.deps.Store.Pool, id)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows) && route.Version == apiV2:
 			err = askNotFoundV2(id)

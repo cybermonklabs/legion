@@ -345,13 +345,7 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !askCloserActsAsPerson(actor, actsAsPerson(r)) {
-		if err := resolutionInputRefusal(resolutionInput(input.Kind, input.Reason)); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	if !s.requireAskReads(w, r) {
+	if askCloserActsAsPerson(actor, actsAsPerson(r)) && !s.requireAskReads(w, r) {
 		return
 	}
 	if actor, ok = s.askCloser(w, r, actor, input.Actor, func() (model.Actor, error) {

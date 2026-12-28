@@ -210,15 +210,15 @@ func TestAReplyIsJudgedOnItsNamedOwner(t *testing.T) {
 			t.Run(row.class.name, func(t *testing.T) {
 				var answers, reads []string
 				for _, replyTo := range replies {
-					trace := &capabilityTrace{}
+					trace := &requestTrace{}
 					request := row.class.request(t, http.MethodPost, capabilityChecksPath, capabilityRequest(row.class, "dispatch_comment", nil, map[string]any{"reply_to": replyTo}))
-					response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace)))
+					response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), requestTraceKey{}, trace)))
 					if response.Code != http.StatusOK {
 						t.Fatalf("the check of a reply naming only %s answered %d %s, want 200", replyTo, response.Code, response.Body)
 					}
 					requireNoStandIn(t, response)
 					requireReplyOnEachRoute(t, "a reply naming only "+replyTo, decodeBody[capabilityAnswerForTest](t, response), row.want)
-					lookedUp := slices.ContainsFunc(trace.read(), func(statement capabilityStatement) bool {
+					lookedUp := slices.ContainsFunc(trace.read(), func(statement requestTraceStatement) bool {
 						return strings.Contains(strings.ToLower(statement.sql), "from comments")
 					})
 					if lookedUp != row.looksItUp {

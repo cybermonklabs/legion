@@ -230,12 +230,12 @@ type routeRow struct {
 	Scope                   writeScope
 	WritesContent           bool
 	ProjectOf               projectPath
+	HidesRow                func(id string) error
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
 	SessionPath             string
 	IDs                     *idRoute
-	HidesRow                func(id string) error
 	Read                    readEntry
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	CallerIntrospection bool

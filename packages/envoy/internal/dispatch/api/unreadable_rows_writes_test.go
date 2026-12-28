@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,7 +27,7 @@ type unreadableRowCallers struct {
 
 func newUnreadableRowSeeds(t *testing.T, issuer *serviceTokenIssuer) (*privateProjectRig, *unreadableRowSeeds) {
 	t.Helper()
-	rig := &privateProjectRig{brokerTokenRig: newBrokerTokenRigOn(t, testServerOptions{envoyURL: matrixMessagesListener(t, nil).URL, oidc: issuer.verifier(t)}, serveDelegationForTest),
+	rig := &privateProjectRig{brokerTokenRig: newBrokerTokenRigOn(t, testServerOptions{envoyURL: liveSessionListener(t).URL, oidc: issuer.verifier(t)}, serveDelegationForTest),
 		caller: newBrokerCaller(t)}
 	for _, project := range []string{brokerTestProject, privateTestProject, unreadableRowRestrictedProject} {
 		requireTaken(t, "create project "+project, rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
@@ -107,33 +108,26 @@ func newUnreadableRowCallers(t *testing.T, rig *privateProjectRig, issuer *servi
 	return by
 }
 
-func unreadableRowTests() []func(*testing.T) {
-	return []func(*testing.T){
-		TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds1,
-		TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds2,
-	}
-}
+const unreadableRowLanes = 2
 
 func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds1(t *testing.T) {
 	t.Parallel()
-	requireUnreadableRowsAnswerAsMissing(t)
+	requireUnreadableRowsAnswerAsMissing(t, 0)
 }
 
 func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds2(t *testing.T) {
 	t.Parallel()
-	requireUnreadableRowsAnswerAsMissing(t)
+	requireUnreadableRowsAnswerAsMissing(t, 1)
 }
 
-func requireUnreadableRowsAnswerAsMissing(t *testing.T) {
+func requireUnreadableRowsAnswerAsMissing(t *testing.T, lane int) {
 	t.Helper()
-	tests := unreadableRowTests()
-	lane := laneOf(t, tests)
 	issuer := newServiceTokenIssuer(t)
 	rig, seeds := newUnreadableRowSeeds(t, issuer)
 	private, public := seeds.place(privateTestProject), seeds.place(brokerTestProject)
 	var writes []unreadableRowWrite
 	for index, write := range seeds.routeWrites() {
-		if index%len(tests) == lane {
+		if index%unreadableRowLanes == lane {
 			writes = append(writes, write)
 		}
 	}
@@ -196,6 +190,35 @@ func requireUnreadableRowsAnswerAsMissing(t *testing.T) {
 	}
 }
 
+func TestAHiddenRowNamedInAnotherSpellingAnswersAsAnIDNoRowHolds(t *testing.T) {
+	t.Parallel()
+	issuer := newServiceTokenIssuer(t)
+	rig, seeds := newUnreadableRowSeeds(t, issuer)
+	private := seeds.place(privateTestProject)
+	writes := seeds.routeWrites()
+	rows := seeds.seed(writes, private)
+	rig.makePrivate(t)
+	by := newUnreadableRowCallers(t, rig, issuer)
+	sender := &unreadableRowSender{rig: rig, missing: uuid.NewString()}
+	for index, write := range writes {
+		t.Run(write.route, func(t *testing.T) {
+			row := rows[index]
+			for _, spelling := range documentIDSpellings {
+				absentID, hiddenID := spelling.spell(sender.missing), spelling.spell(row.id)
+				asHidden := strings.NewReplacer(absentID, hiddenID, sender.missing, row.id)
+				for _, caller := range []unreadableRowCaller{by.browser, by.personalToken, by.namingPrivate} {
+					absent := sender.send(t, caller, write, write.body, absentID, row.ifMatch)
+					hidden := sender.send(t, caller, write, write.body, hiddenID, row.ifMatch)
+					if absent.Code < http.StatusBadRequest || hidden.Code != absent.Code || hidden.Body.String() != asHidden.Replace(absent.Body.String()) {
+						t.Errorf("%s, by %s: the row %s the caller may not read answers %d %s, and an id no row holds %d %s, want one refusal",
+							caller.name, spelling.name, hiddenID, hidden.Code, strings.TrimSpace(hidden.Body.String()), absent.Code, strings.TrimSpace(absent.Body.String()))
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -222,7 +245,7 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 	by := newUnreadableRowCallers(t, rig, issuer)
 	browser, personalToken, namingPrivate, owner := by.browser, by.personalToken, by.namingPrivate, by.owner
 	sharedAgent, approveOnly := by.sharedAgent, by.approveOnly
-	controlCallers := []unreadableRowCaller{rig.unreadableRowSession(matrixRecipient), rig.unreadableRowSession(unreadableRowConversation),
+	controlCallers := []unreadableRowCaller{rig.unreadableRowSession(unreadableRowRecipient), rig.unreadableRowSession(unreadableRowConversation),
 		rig.unreadableRowSession(unreadableRowConversation)}
 	sender := &unreadableRowSender{rig: rig, missing: uuid.NewString()}
 
@@ -410,9 +433,108 @@ func (rig *privateProjectRig) unreadableRowSession(session string) unreadableRow
 	return unreadableRowCaller{name: token, request: unreadableStatePresenting(rig.caller, token)}
 }
 
+func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *testing.T) {
+	t.Parallel()
+	issuer := newServiceTokenIssuer(t)
+	rig, seeds := newUnreadableRowSeeds(t, issuer)
+	private := seeds.place(privateTestProject)
+	writes := seeds.routeWrites()
+	blankEdit := seeds.as("PATCH /api/v2/messages/{id}", "with a blank body", seeds.message("A note the blank edit names."))
+	blankEdit.body = map[string]any{"body": " "}
+	writes = append(writes, blankEdit,
+		seeds.as("PUT /api/v2/comments/{id}/state open", "of a comment that is open already", seeds.comment("A remark that is open already.")),
+		seeds.as("PUT /api/v2/comments/{id}/state accepted", "of a suggestion accepted already", seeds.acceptedSuggestion("echo")))
+	rows := seeds.seed(writes, private)
+	rig.makePrivate(t)
+	by := newUnreadableRowCallers(t, rig, issuer)
+
+	chains := http.NewServeMux()
+	unsent := map[string]bool{}
+	for _, route := range rig.served.routes() {
+		if route.HidesRow == nil {
+			continue
+		}
+		route.Sight = sightFiltered
+		if rig.served.heldByTheHiddenTargetCheck(route) {
+			ids := *route.IDs
+			ids.Kind = ""
+			route.IDs = &ids
+		}
+		name := route.Method + " " + route.Pattern
+		if rig.served.heldByTheHiddenTargetCheck(route) {
+			t.Fatalf("the hidden-target check still holds %s", name)
+		}
+		chains.Handle(name, rig.served.routeHandler(route))
+		unsent[name] = true
+	}
+	sender := &unreadableRowSender{rig: rig, chains: chains, missing: uuid.NewString()}
+	for index, write := range writes {
+		delete(unsent, write.method+" "+write.path)
+		t.Run(write.route, func(t *testing.T) {
+			for _, caller := range []unreadableRowCaller{by.browser, by.personalToken} {
+				sender.pair(t, caller, write, "a request that no gate before the handler holds", write.body, rows[index])
+			}
+		})
+	}
+	if len(unsent) != 0 {
+		t.Errorf("no write of this test names the routes %v, which hide rows", slices.Sorted(maps.Keys(unsent)))
+	}
+}
+
+func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *testing.T) {
+	t.Parallel()
+	rig, seeds := newUnreadableRowSeeds(t, newServiceTokenIssuer(t))
+	place := seeds.place(brokerTestProject)
+	sent := seeds.routeWrites()
+	sent = append(sent, seeds.as("PUT /api/v2/comments/{id}/state open", "of a comment that is open already", seeds.comment("A remark opened again under a key.")))
+	writes := map[string][]unreadableRowWrite{}
+	for _, write := range sent {
+		name := write.method + " " + write.path
+		writes[name] = append(writes[name], write)
+	}
+	owner := unreadableRowCaller{name: "the owner at a browser", request: unreadableStateAtABrowser(brokerTestPerson)}
+	sender := &unreadableRowSender{rig: rig}
+	guarded := 0
+	for _, route := range rig.served.routes() {
+		if route.HidesRow == nil || !keyedMethod(route) {
+			continue
+		}
+		guarded++
+		name := route.Method + " " + route.Pattern
+		t.Run(name, func(t *testing.T) {
+			if len(writes[name]) == 0 {
+				t.Fatal("no write of routeWrites names this route")
+			}
+			for _, write := range writes[name] {
+				id, ifMatch := write.seed(t, place)
+				key := uuid.NewString()
+				header := unreadableRowKeyed(key)
+				if ifMatch != "" {
+					header.Set("If-Match", ifMatch)
+				}
+				answer := sender.sendWith(t, owner, write, write.body, id, header)
+				if answer.Code < http.StatusOK || answer.Code >= http.StatusMultipleChoices {
+					t.Errorf("%s: %d %s, want a success", write.route, answer.Code, strings.TrimSpace(answer.Body.String()))
+					continue
+				}
+				var before bool
+				if err := rig.database.Pool.QueryRow(t.Context(), `select answered_before_read_check from request_keys where idempotency_key = $1 and status = $2`,
+					key, answer.Code).Scan(&before); err != nil {
+					t.Errorf("%s: read its kept answer: %v", write.route, err)
+				} else if before {
+					t.Errorf("%s: its success is kept as made before the read check, so a repeat replays it to a caller who may no longer read the row", write.route)
+				}
+			}
+		})
+	}
+	if guarded == 0 {
+		t.Fatal("the route table holds no keyed route that hides rows")
+	}
+}
+
 func TestV2ReadChecksKeepUUIDAdmissionBeforeHandlerRules(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: matrixMessagesListener(t, nil).URL})
+	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: liveSessionListener(t).URL})
 	seeds := &unreadableRowSeeds{t: t, rig: rig}
 	place := seeds.place(brokerTestProject)
 	comment, etag := seeds.commentBody("A comment whose UUID spelling is checked.")(t, place)
@@ -478,12 +600,23 @@ func TestV2ReadChecksKeepUUIDAdmissionBeforeHandlerRules(t *testing.T) {
 					}
 				}
 			}
+			for _, malformed := range []struct {
+				id     string
+				status int
+				code   string
+			}{{"not-a-uuid", http.StatusNotFound, test.missing}, {"%ff", http.StatusBadRequest, "INVALID_UTF8"}} {
+				answer := sender.send(t, reader, write, test.body, malformed.id, test.ifMatch)
+				if code, _ := unreadableRowRefusal(answer); answer.Code != malformed.status || code != malformed.code {
+					t.Errorf("the id %s: %d %s, want %d %s", malformed.id, answer.Code, answer.Body.String(), malformed.status, malformed.code)
+				}
+			}
 		})
 	}
 }
 
 type unreadableRowSender struct {
 	rig     *privateProjectRig
+	chains  http.Handler
 	missing string
 }
 
@@ -504,7 +637,12 @@ func (s *unreadableRowSender) sendWith(t *testing.T, caller unreadableRowCaller,
 	for name, values := range header {
 		request.Header[name] = values
 	}
-	return s.rig.serve(request)
+	if s.chains == nil {
+		return s.rig.serve(request)
+	}
+	response := httptest.NewRecorder()
+	s.chains.ServeHTTP(response, request)
+	return response
 }
 
 func (s *unreadableRowSender) send(t *testing.T, caller unreadableRowCaller, write unreadableRowWrite, body map[string]any, id, ifMatch string) *httptest.ResponseRecorder {

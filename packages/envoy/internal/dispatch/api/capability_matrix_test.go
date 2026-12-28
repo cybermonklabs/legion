@@ -380,7 +380,7 @@ func newCapabilityMatrixRig(t *testing.T, family capabilityMatrixFamily, name st
 	if family.options != nil {
 		options = family.options(t)
 	}
-	options.tracer = capabilityTracer{}
+	options.tracer = requestTracer{}
 	issuer := newServiceTokenIssuer(t)
 	options.oidc = issuer.verifier(t)
 	check, call := capabilityTwins(t, capabilityMatrixFixture(t, family.name), options)

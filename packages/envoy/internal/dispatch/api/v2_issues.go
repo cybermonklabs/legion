@@ -1167,14 +1167,13 @@ func missingResultV2(id string) error {
 	return errorf(apicode.ResultNotFound, "no check result has the id %s", id)
 }
 
-func (s *server) requireReadResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	missing := missingResultV2(id)
-	return s.requireCallerReads(w, r, missing, projectPathResult) && s.requireUUIDV2(w, r, id, missing)
+func (s *server) requireResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireReadV2(w, r, id, missingResultV2(id), projectPathResult)
 }
 
 func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requireReadResultV2(w, r, id) {
+	if !s.requireResultV2(w, r, id) {
 		return
 	}
 	body := v2Body[retractResultStateInput](r)

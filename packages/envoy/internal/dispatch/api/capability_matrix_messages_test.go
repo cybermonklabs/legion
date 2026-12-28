@@ -54,14 +54,12 @@ func matrixMessageID(number int) string {
 	return chosenID("e55a6e00", number)
 }
 
-const matrixRecipient = "s1"
-
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	name:    "messages",
 	private: matrixMessagesPrivate,
 	public:  matrixMessages,
 	options: func(t *testing.T) testServerOptions {
-		return testServerOptions{envoyURL: matrixMessagesListener(t, nil).URL}
+		return testServerOptions{envoyURL: liveSessionListener(t).URL}
 	},
 	fill:  fillCapabilityMatrixMessages,
 	cases: capabilityMatrixMessagesCases,
@@ -110,9 +108,7 @@ func matrixMessagesListener(t *testing.T, calls *atomic.Int64) *httptest.Server 
 	sent := []map[string]any{}
 	serve := sessionListenerHandler(t, &live, &sent)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls != nil {
-			calls.Add(1)
-		}
+		calls.Add(1)
 		serve(w, r)
 	}))
 	testcleanup.Add(t, listener.Close)
@@ -141,7 +137,7 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 	acting := model.Actor{Kind: "session", ID: capabilityActingSession}
 	posted := matrixMessagedKey(matrixMessagedIssue)
 	private := matrixMessagesPrivate + "-1"
-	recipient := "session:" + matrixRecipient
+	recipient := "session:" + unreadableRowRecipient
 	ownSession := "session:" + brokerTestSession
 	for number, message := range []struct {
 		issue, target *string
@@ -360,26 +356,26 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		restricted: new(wantDenied("PROJECT_SCOPE"))},
 
 	{tool: "dispatch_send_to_agent", state: "send", traced: true,
-		targets: map[string]string{"session": matrixRecipient}, policy: map[string]any{"delivery": "btw"}, withheld: matrixPostBody,
+		targets: map[string]string{"session": unreadableRowRecipient}, policy: map[string]any{"delivery": "btw"}, withheld: matrixPostBody,
 		want: matrixMessagesWant(matrixPersonRouteGate, wantAllowed(), nil)},
 	{tool: "dispatch_send_to_agent", state: "reply-in-its-conversation",
-		targets: map[string]string{"session": matrixRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixDirectMessage)},
+		targets: map[string]string{"session": unreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixDirectMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate,
 			matrixWant{verdict: "at-call", reason: "TARGET_NOT_READABLE", status: http.StatusCreated}, nil)},
 	{tool: "dispatch_send_to_agent", state: "reply-outside-its-conversation",
-		targets: map[string]string{"session": matrixRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixRootMessage)},
+		targets: map[string]string{"session": unreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixRootMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, wantDenied("MESSAGE_INPUT"), nil)},
 	{tool: "dispatch_send_to_agent", state: "reply-to-an-id-as-a-urn",
-		targets: map[string]string{"session": matrixRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": "urn:uuid:" + matrixMessageID(matrixStatedDirectMessage)},
+		targets: map[string]string{"session": unreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": "urn:uuid:" + matrixMessageID(matrixStatedDirectMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, wantDenied("MESSAGE_INPUT"), nil)},
 	{tool: "dispatch_send_to_agent", state: "reply-in-a-readable-conversation",
-		targets: map[string]string{"session": matrixRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixStatedDirectMessage)},
+		targets: map[string]string{"session": unreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixStatedDirectMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, wantAllowed(), nil)},
 	{tool: "dispatch_send_to_agent", state: "reply-to-a-missing-message",
-		targets: map[string]string{"session": matrixRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": capabilityMissingID},
+		targets: map[string]string{"session": unreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": capabilityMissingID},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, wantDenied("MESSAGE_INPUT"), nil)},
 	{tool: "dispatch_send_to_agent", state: "body-holding-an-ask-block",
-		targets: map[string]string{"session": matrixRecipient}, policy: map[string]any{"delivery": "btw", "body": theDecisionBlock},
+		targets: map[string]string{"session": unreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "body": theDecisionBlock},
 		want: matrixMessagesWant(matrixPersonRouteGate, wantDenied("DECISION_BLOCK_IN_BODY"), nil)},
 
 	{tool: "dispatch_edit_message", state: "own-session-message", traced: true,

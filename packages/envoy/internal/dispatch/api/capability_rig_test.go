@@ -381,7 +381,7 @@ func (rig capabilityRig) tracedAsk(t *testing.T, class credentialClass, command 
 	return decodeBody[capabilityAnswerForTest](t, response)
 }
 
-func (rig capabilityRig) tracedSend(t *testing.T, class credentialClass, body map[string]any) (*httptest.ResponseRecorder, []capabilityStatement) {
+func (rig capabilityRig) tracedSend(t *testing.T, class credentialClass, body map[string]any) (*httptest.ResponseRecorder, []requestTraceStatement) {
 	t.Helper()
 	recorded, ok := capabilityWires.Load(rig.check)
 	if !ok {
@@ -394,14 +394,14 @@ func (rig capabilityRig) tracedSend(t *testing.T, class credentialClass, body ma
 	caller := capabilityRequestCaller(t, rig.check, wire.database, request)
 	awaitQuietDatabase(t, wire.database, false)
 	firstTrip, firstStatement := wire.sent.RoundTripCount(), len(wire.sent.Statements())
-	trace := &capabilityTrace{}
-	response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace)))
+	trace := &requestTrace{}
+	response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), requestTraceKey{}, trace)))
 	awaitQuietDatabase(t, wire.database, false)
 	if blind := wire.sent.Blind(); len(blind) != 0 {
 		t.Fatalf("the capability recorder could not read the complete wire: %v", blind)
 	}
 	status := trace.read()
-	var statements []capabilityStatement
+	var statements []requestTraceStatement
 	completed, matched := 0, 0
 	connections := map[int]*pgx.Conn{}
 	statusConnections := map[*pgx.Conn]int{}
@@ -414,7 +414,7 @@ func (rig capabilityRig) tracedSend(t *testing.T, class credentialClass, body ma
 			if sent.SQL == storetest.PoolPing || sent.ConnectionFirst && sent.SQL == store.RecordDefaultStatementTimeoutQuery {
 				continue
 			}
-			statement := capabilityStatement{sql: sent.SQL, connection: trip.Connection, failed: sent.Failed, code: sent.Code}
+			statement := requestTraceStatement{sql: sent.SQL, connection: trip.Connection, failed: sent.Failed, code: sent.Code}
 			if matched < len(status) && normalizedStatement(status[matched].sql) == normalizedStatement(sent.SQL) {
 				observed := status[matched]
 				statement.before, statement.after = observed.before, observed.after
@@ -440,7 +440,7 @@ func (rig capabilityRig) tracedSend(t *testing.T, class credentialClass, body ma
 		t.Errorf("the check's wire stream accounts for %d of %d status observations: %+v", matched, len(status), status)
 	}
 	requireCapabilityReadOnlyTransaction(t, statements)
-	if caller.cookie && !slices.ContainsFunc(statements[:checkBegins(statements)], func(statement capabilityStatement) bool {
+	if caller.cookie && !slices.ContainsFunc(statements[:checkBegins(statements)], func(statement requestTraceStatement) bool {
 		return normalizedStatement(statement.sql) == callerSessionStatement && statement.callerResolution
 	}) {
 		t.Errorf("the browser's check recorded no caller session-generation lookup before its transaction: %+v", statements)
@@ -645,7 +645,7 @@ func prepareCapabilityCloseTrace(t *testing.T, rig capabilityMatrixRig, row unse
 	}
 }
 
-func requireCapabilityReadOnlyTransaction(t *testing.T, statements []capabilityStatement) {
+func requireCapabilityReadOnlyTransaction(t *testing.T, statements []requestTraceStatement) {
 	t.Helper()
 	begun := checkBegins(statements)
 	if begun < 0 {
@@ -712,136 +712,4 @@ func requireCapabilityReadOnlyTransaction(t *testing.T, statements []capabilityS
 	if !ended {
 		t.Errorf("the check ended no transaction: %+v", statements)
 	}
-}
-
-type capabilityTraceKey struct{}
-
-type capabilityStatementKey struct{}
-
-type capabilityStatement struct {
-	sql              string
-	before, after    byte
-	conn             *pgx.Conn
-	connection       int
-	failed           bool
-	code             string
-	traced           bool
-	callerResolution bool
-}
-
-type capabilityTrace struct {
-	mu         sync.Mutex
-	statements []capabilityStatement
-	prepared   map[capabilityPrepared]string
-}
-
-type capabilityPrepared struct {
-	conn *pgx.Conn
-	name string
-}
-
-type capabilityPrepareKey struct{}
-
-func (capabilityTracer) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
-	return context.WithValue(ctx, capabilityPrepareKey{}, data)
-}
-
-func (capabilityTracer) TracePrepareEnd(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareEndData) {
-	trace, traced := ctx.Value(capabilityTraceKey{}).(*capabilityTrace)
-	if !traced || data.Err != nil {
-		return
-	}
-	prepared := ctx.Value(capabilityPrepareKey{}).(pgx.TracePrepareStartData)
-	trace.mu.Lock()
-	defer trace.mu.Unlock()
-	if trace.prepared == nil {
-		trace.prepared = map[capabilityPrepared]string{}
-	}
-	trace.prepared[capabilityPrepared{conn: conn, name: prepared.Name}] = prepared.SQL
-}
-
-func (trace *capabilityTrace) read() []capabilityStatement {
-	trace.mu.Lock()
-	defer trace.mu.Unlock()
-	return slices.Clone(trace.statements)
-}
-
-type capabilityTracer struct{}
-
-func (capabilityTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if _, traced := ctx.Value(capabilityTraceKey{}).(*capabilityTrace); !traced {
-		return ctx
-	}
-	return context.WithValue(ctx, capabilityStatementKey{}, capabilityStatement{sql: data.SQL, before: conn.PgConn().TxStatus()})
-}
-
-func (capabilityTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
-	statement, _ := ctx.Value(capabilityStatementKey{}).(capabilityStatement)
-	recordCapabilityStatement(ctx, conn, statement)
-}
-
-type capabilityBatchKey struct{}
-
-type capabilityBatch struct {
-	before byte
-	last   int
-}
-
-func (capabilityTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	if _, traced := ctx.Value(capabilityTraceKey{}).(*capabilityTrace); !traced {
-		return ctx
-	}
-	return context.WithValue(ctx, capabilityBatchKey{}, &capabilityBatch{before: conn.PgConn().TxStatus(), last: -1})
-}
-
-func (capabilityTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
-	batch, traced := ctx.Value(capabilityBatchKey{}).(*capabilityBatch)
-	if !traced {
-		return
-	}
-	batch.last = recordCapabilityStatement(ctx, conn, capabilityStatement{sql: data.SQL, before: batch.before})
-	batch.before = conn.PgConn().TxStatus()
-}
-
-func (capabilityTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
-	trace, traced := ctx.Value(capabilityTraceKey{}).(*capabilityTrace)
-	if !traced {
-		return
-	}
-	batch := ctx.Value(capabilityBatchKey{}).(*capabilityBatch)
-	// pgx receives ReadyForQuery after the last batch query callback.
-	if batch.last >= 0 {
-		trace.mu.Lock()
-		defer trace.mu.Unlock()
-		trace.statements[batch.last].after = conn.PgConn().TxStatus()
-	}
-}
-
-func (capabilityTracer) TraceCopyFromStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
-	if _, traced := ctx.Value(capabilityTraceKey{}).(*capabilityTrace); !traced {
-		return ctx
-	}
-	statement := capabilityStatement{sql: "insert into " + data.TableName.Sanitize() + " (copy from)", before: conn.PgConn().TxStatus()}
-	return context.WithValue(ctx, capabilityStatementKey{}, statement)
-}
-
-func (capabilityTracer) TraceCopyFromEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceCopyFromEndData) {
-	statement, _ := ctx.Value(capabilityStatementKey{}).(capabilityStatement)
-	recordCapabilityStatement(ctx, conn, statement)
-}
-
-func recordCapabilityStatement(ctx context.Context, conn *pgx.Conn, statement capabilityStatement) int {
-	trace, traced := ctx.Value(capabilityTraceKey{}).(*capabilityTrace)
-	if !traced {
-		return -1
-	}
-	statement.after = conn.PgConn().TxStatus()
-	statement.conn = conn
-	trace.mu.Lock()
-	defer trace.mu.Unlock()
-	if sql, prepared := trace.prepared[capabilityPrepared{conn: conn, name: statement.sql}]; prepared {
-		statement.sql = sql
-	}
-	trace.statements = append(trace.statements, statement)
-	return len(trace.statements) - 1
 }
