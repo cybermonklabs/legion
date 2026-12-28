@@ -171,11 +171,11 @@ func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, mo
 		}
 		return ctx, lazy.viewer, nil
 	}
-	read, err := lazy.resolve(ctx, q)
+	read, err := access.Resolve(asof.WithoutCut(ctx), q, lazy.caller)
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
-	fresh := &lazyViewer{caller: lazy.caller, viewer: read, shared: lazy.shared, latest: lazy.latest}
+	fresh := &lazyViewer{caller: lazy.caller, viewer: read, latest: lazy.latest}
 	if transaction && boundary == nil {
 		if err := store.SetViewer(ctx, tx, storeViewerOf(fresh.viewer)); err != nil {
 			return ctx, model.Viewer{}, err
@@ -191,7 +191,6 @@ type lazyViewer struct {
 	snapshot bool
 	caller   model.Actor
 	held     bool
-	shared   *sharedAccess
 	once     sync.Once
 	read     atomic.Bool
 	viewer   model.Viewer
@@ -302,38 +301,6 @@ func withRequestViewer(ctx context.Context, caller model.Actor) context.Context 
 		return withReadViewer(ctx, &lazyViewer{caller: caller, err: errViewerCallerMismatch})
 	}
 	return context.WithValue(ctx, requestViewerKey{}, &lazyViewer{caller: caller, latest: new(atomic.Pointer[model.Viewer])})
-}
-
-// sharedAccess is the access that readers of one answer have in common. A read for the answer is made as one of them.
-type sharedAccess struct {
-	model.Viewer
-	short atomic.Bool
-}
-
-// isShort says that the reader had lost some of the shared access when the answer was read.
-func (a *sharedAccess) isShort() bool { return a != nil && a.short.Load() }
-
-var errSharedReaderChanged = errors.New("api: the reader of a shared answer is no longer the one that it is shared with")
-
-// resolve reads the caller's present access, less what the shared access does not hold.
-func (v *lazyViewer) resolve(ctx context.Context, q store.Queryer) (model.Viewer, error) {
-	read, err := access.Resolve(asof.WithoutCut(ctx), q, v.caller)
-	if err != nil || v.shared == nil {
-		return read, err
-	}
-	shared := v.shared.Viewer
-	if read.Person != shared.Person || read.Session != shared.Session || read.HeldTo != shared.HeldTo {
-		return model.Viewer{}, errSharedReaderChanged
-	}
-	read.Sees = slices.DeleteFunc(slices.Clone(read.Sees), func(project string) bool { return !slices.Contains(shared.Sees, project) })
-	if len(read.Sees) < len(shared.Sees) || shared.Open && !read.Open || read.Restricted && !shared.Restricted {
-		v.shared.short.Store(true)
-	}
-	read.EveryProject = read.EveryProject && shared.EveryProject
-	read.Open = read.Open && shared.Open
-	read.Restricted = read.Restricted || shared.Restricted
-	read.AnyPrivate = read.AnyPrivate || shared.AnyPrivate
-	return read, nil
 }
 
 func withHeldViewer(ctx context.Context, viewer model.Viewer) context.Context {
@@ -486,7 +453,7 @@ func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 		work := store.TransactionViewerWorkContext(ctx)
 		started := time.Now()
 		var err error
-		read, err = lazy.resolve(work, tx)
+		read, err = access.Resolve(asof.WithoutCut(work), tx, lazy.caller)
 		accesslog.TimingOf(ctx).AddAccessCheck(time.Since(started))
 		if err != nil {
 			return ctx, nil, err
@@ -508,7 +475,7 @@ func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 			}
 		}
 	}
-	fresh := &lazyViewer{caller: lazy.caller, viewer: read, shared: lazy.shared, held: lazy.held, snapshot: true, latest: lazy.latest}
+	fresh := &lazyViewer{caller: lazy.caller, viewer: read, held: lazy.held, snapshot: true, latest: lazy.latest}
 	fresh.recordLatest()
 	prepared, err := fresh.forStore()
 	return withReadViewer(ctx, fresh), prepared, err

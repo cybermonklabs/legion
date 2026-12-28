@@ -155,6 +155,7 @@ type legionBoardPopulation struct {
 	times        legionBoardReadTimes
 	everyProject bool
 	p0Holders    *int
+	readFor      model.Viewer
 }
 
 type legionBoardReadTimes struct {
@@ -309,6 +310,7 @@ func (p *legionBoardPopulation) readRecorded(ctx context.Context, pool *store.Po
 	if err != nil {
 		return err
 	}
+	p.readFor = viewer
 	if !viewerReads(viewer, p.project) {
 		return errProjectNotFound()
 	}

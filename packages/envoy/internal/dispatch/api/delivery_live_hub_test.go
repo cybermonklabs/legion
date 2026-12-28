@@ -649,6 +649,13 @@ func seedHubSettings(t *testing.T, database *store.Store) {
 	}
 }
 
+// openHubRepository lets OPEN name the hub's repository. A hidden project's pull requests name it too, so a reader
+// outside that project reads its rows only while a project that they see opens it.
+func openHubRepository(t *testing.T, database *store.Store) {
+	t.Helper()
+	seedExec(t, database, "let OPEN open the repository", `update projects set default_repo = 'acme/widgets' where key = 'OPEN'`)
+}
+
 func hubPR(n int, merged time.Time) delivery.DeliveryPullRequest {
 	opened := merged.Add(-2 * time.Hour)
 	return delivery.DeliveryPullRequest{
@@ -2822,7 +2829,9 @@ func TestAnUnfetchablePullRequestSendsAFreshnessFrame(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
 	seedHubSettings(t, rig.database)
-	upsertPR(t, rig.database, hubPR(1, rig.clock.Now().Add(-3*time.Hour)))
+	unread := hubPR(1, rig.clock.Now().Add(-3*time.Hour))
+	unread.Partial = true
+	upsertPR(t, rig.database, unread)
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "p", presetView(deliveryLiveTimeline, 7, "")))
 	snapshot := conn.snapshot(t, "p")

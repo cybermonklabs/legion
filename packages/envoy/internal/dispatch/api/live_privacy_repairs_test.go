@@ -105,6 +105,7 @@ func TestLiveDeliveryFreshnessCountsOnlyVisibleUnfetchablePRsAndRedactsMeta(t *t
 	hidden := createPlainIssue(t, rig.handler, "VAULT")
 	hideSocketProject(t, rig)
 	seedHubSettings(t, database)
+	openHubRepository(t, database)
 
 	publicPR := hubPR(1, clock.Now().Add(-3*time.Hour))
 	publicPR.IssueKey = &public
@@ -529,6 +530,7 @@ func TestLiveDeliveryLogHeadUsesReadersVisibleChangesAcrossDeliveryAndLegionView
 		hidden := createPlainIssue(t, rig.handler, "VAULT")
 		hideSocketProject(t, rig)
 		seedHubSettings(t, database)
+		openHubRepository(t, database)
 		nameLegionDaemon(t, rig.handler, "OPEN", "http://legion-open.internal:13370")
 		seedLegionRead(t, database, "OPEN", t0.Add(-time.Minute), "")
 		seedLegionObservation(t, database, "OPEN", public, legion.FieldPhase, `"admitted"`, t0.Add(-time.Hour))

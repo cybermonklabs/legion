@@ -30,6 +30,12 @@ import (
 
 const accessChangeBound = 10 * time.Second
 
+// noListenerToOutlast skips the wait of a first restriction for the open answers that listeners hold: no listener runs
+// here, and that wait alone takes more than half of a case's time limit.
+type noListenerToOutlast struct{ clock.Clock }
+
+func (noListenerToOutlast) Sleep(context.Context, time.Duration) error { return nil }
+
 // TestTheRolesOfAServerFollowAnAccessChangeTogether has one process of each role on one database. A document socket in
 // the rooms process ends within the bound of each change made elsewhere: the first restriction of the deployment, a
 // removal through the api process, and a removal that no notice tells of. The api process alone answers a listener.
@@ -104,7 +110,7 @@ func TestTheRolesOfAServerFollowAnAccessChangeTogether(t *testing.T) {
 	}
 	testcleanup.Add(t, client.Close)
 	testwait.Eventually(t, "the privacy-answer connection to connect", client.Connected)
-	another := &privacyanswer.Guard{Client: client, Clock: clock.Real()}
+	another := &privacyanswer.Guard{Client: client, Clock: noListenerToOutlast{clock.Real()}}
 	if err := another.Check(t.Context(), pair.database); err != nil || !another.HeldOpen() {
 		t.Fatalf("the check with nothing restricted: held open=%t, %v", another.HeldOpen(), err)
 	}

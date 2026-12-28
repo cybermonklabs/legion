@@ -287,11 +287,13 @@ type CIRows struct {
 	Checks, Deploys RunsWithJobs
 }
 
+const prChecksEvent = "pull_request"
+
 func ReadCIRows(ctx context.Context, q store.Queryer, deployRepo string, from, to time.Time, deployJobNames []string) (CIRows, error) {
 	var rows CIRows
 	err := readAll(ctx, q,
 		func(ctx context.Context) (err error) {
-			rows.Checks, err = listRunsWithEveryJobStartedIn(ctx, q, deployRepo, DeliveryRunKindPRChecks, "", "pull_request", from, to)
+			rows.Checks, err = listRunsWithEveryJobStartedIn(ctx, q, deployRepo, DeliveryRunKindPRChecks, "", prChecksEvent, from, to)
 			return err
 		},
 		func(ctx context.Context) (err error) {
@@ -680,7 +682,7 @@ func ReadCIDays(ctx context.Context, pool *store.Pool, deployRepo string, days [
 	var checksRefused, pushesRefused []*RefusedWindow
 	err = poolguard.ReadSideBySide(ctx,
 		func(ctx context.Context) (err error) {
-			checks, checksRefused, err = listRunsStartedOnDays(ctx, pool, deployRepo, DeliveryRunKindPRChecks, "", "pull_request", from, to)
+			checks, checksRefused, err = listRunsStartedOnDays(ctx, pool, deployRepo, DeliveryRunKindPRChecks, "", prChecksEvent, from, to)
 			return err
 		},
 		func(ctx context.Context) (err error) {

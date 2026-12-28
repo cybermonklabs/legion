@@ -241,7 +241,6 @@ type deliveryView struct {
 	body                  *deliveryLiveEncoded
 	bodyEpoch             <-chan struct{}
 	inputs                deliveryInputs
-	short                 bool
 	seq                   int64
 	wireSeq               int64
 	readingSeq            int64

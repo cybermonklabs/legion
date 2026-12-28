@@ -39,9 +39,9 @@ func socketViewerKey(viewer model.Viewer) string {
 	return string(encoded)
 }
 
-// missedAccessChange reports whether a page on a view that people share may see less than the one the view was just read
-// for, though no notice has told it. It then ends the access epoch as that notice would, so each page is given a view of
-// its own before it is sent anything more. While nothing is restricted it sends no statement.
+// missedAccessChange reports whether a page on a view that people share may see less than the one it was just read for,
+// though no notice has told it. It then ends the access epoch as that notice would, so each page is given a view of its
+// own before it is sent anything more. While nothing is restricted it sends no statement.
 func (h *deliveryHub) missedAccessChange(ctx context.Context, view *deliveryView, spec deliveryLiveSpec) (bool, error) {
 	if h.server.nothingRestricted() {
 		return false, nil
@@ -136,8 +136,7 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration, kept map[*deliveryS
 		sub.caller, sub.readerEpoch = reader, epoch
 		if spec.key == sub.view.spec.key {
 			switch {
-			// What cut the body short may have been given back since, which no change of the view's rows says.
-			case relisted || sub.view.short:
+			case relisted:
 				h.markDirtyLocked(g, sub.view, h.clock.Now(), deliveryCauseSubscribe)
 			case sub.needsSnapshot || sub.view.staleEpoch():
 				h.answerOwedLocked(g, sub)
@@ -171,7 +170,8 @@ func (h *deliveryHub) proveBodies(g *hubGeneration) {
 		return
 	}
 	g.proveAt = time.Time{}
-	unproven, sessions, pulls := map[*deliveryView]<-chan struct{}{}, map[string]string{}, map[string]string{}
+	unproven := map[*deliveryView]<-chan struct{}{}
+	sessions, pulls, repositories := map[string]string{}, map[string]string{}, map[string]string{}
 	for _, view := range g.views {
 		if view.body == nil || view.dirty || !view.staleEpoch() {
 			continue
@@ -180,6 +180,7 @@ func (h *deliveryHub) proveBodies(g *hubGeneration) {
 			unproven[view] = reader.readerEpoch
 			maps.Copy(sessions, view.inputs.sessions)
 			maps.Copy(pulls, view.inputs.pulls)
+			maps.Copy(repositories, view.inputs.repositories)
 		}
 	}
 	h.mu.Unlock()
@@ -187,7 +188,9 @@ func (h *deliveryHub) proveBodies(g *hubGeneration) {
 		return
 	}
 	check, cancel := h.server.socketReadContext(g.readContext())
-	inputs, err := readDeliveryInputs(check, h.server.deps.Store.Pool, slices.Collect(maps.Keys(sessions)), slices.Collect(maps.Keys(pulls)))
+	inputs, err := readDeliveryInputs(check, h.server.deps.Store.Pool, deliveryInputNames{
+		sessions: slices.Collect(maps.Keys(sessions)), pulls: slices.Collect(maps.Keys(pulls)), readers: slices.Collect(maps.Keys(repositories)),
+	})
 	cancel()
 	h.mu.Lock()
 	defer h.mu.Unlock()

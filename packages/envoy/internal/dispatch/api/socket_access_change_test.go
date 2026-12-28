@@ -288,9 +288,9 @@ func sharedViewAcrossAPrivateTurn(t *testing.T, kind string, noticeLost bool) {
 	}
 }
 
-// TestASharedViewIsReadWithTheAccessInItsKey: a browser and a token that lists no project share each view until their
-// person is let into a private project. The grant tells nobody, so for a while the hub makes the shared view for either of
-// them, as likely for the browser, which may see the project already, as for the token, which never may.
+// TestASharedViewIsReadWithTheAccessInItsKey: a browser and a token that lists no project have one view open while their
+// person is let into a private project, and nobody tells the server. The browser may see the project from then on, and the
+// token never may. Control: take access.CallerKey out of liveReaderKey, so that the two share the view.
 func TestASharedViewIsReadWithTheAccessInItsKey(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{deliveryLiveTimeline, legionBoardView, legionIssueView, hiddenLegionIssue} {
@@ -318,11 +318,14 @@ type silentAccessRig struct {
 	things  []string
 }
 
-func newSilentAccessRig(t *testing.T, kind string) *silentAccessRig {
+func newSilentAccessRig(t *testing.T, kind string, tracers ...pgx.QueryTracer) *silentAccessRig {
 	t.Helper()
 	r := &silentAccessRig{started: noonToday(), person: "bob@example.com"}
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice", r.person)
+	for _, tracer := range tracers {
+		database = tracePublicSocketStore(t, database, tracer)
+	}
 	notices := newNoticeHub(database)
 	r.fake = clocktest.New(r.started)
 	r.liveSocketRig = newLiveSocketRig(t, testServerOptions{
@@ -403,6 +406,71 @@ func TestAViewCutShortShowsAgainWhatItsReaderGetsBack(t *testing.T) {
 	}
 }
 
+// pagesReadAgain runs change once, at the next read of person's access that no snapshot makes.
+type pagesReadAgain struct {
+	person string
+	change atomic.Pointer[func()]
+}
+
+func (p *pagesReadAgain) TraceQueryStart(ctx context.Context, conn *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if query.SQL != access.VisibleProjectsSQL || conn.PgConn().TxStatus() != 'I' {
+		return ctx
+	}
+	if person, ok := query.Args[0].(*string); !ok || person == nil || *person != p.person {
+		return ctx
+	}
+	if change := p.change.Swap(nil); change != nil {
+		(*change)()
+	}
+	return ctx
+}
+
+func (*pagesReadAgain) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestALegionViewIsNotSentWithTheAccessOfItsSnapshotAlone: a person's access changes before a view is read and changes
+// back before the hub reads what its pages see, and nobody tells the server. The key of the view and the pages agree, and
+// the snapshot differs. Control: have readLegionBoardView report the access that the view was subscribed with.
+func TestALegionViewIsNotSentWithTheAccessOfItsSnapshotAlone(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{legionBoardView, legionIssueView, hiddenLegionIssue} {
+		for name, sees := range map[string]bool{"let in for a moment": false, "taken out for a moment": true} {
+			t.Run(kind+", "+name, func(t *testing.T) {
+				t.Parallel()
+				again := &pagesReadAgain{person: "bob@example.com"}
+				rig := newSilentAccessRig(t, kind, again)
+				shown, before, after := shownThings{open: 1}, rig.letIn, rig.takeOut
+				if sees {
+					shown.vault, before, after = 1, rig.takeOut, rig.letIn
+					rig.letIn(t)
+					rig.view.refused = false
+				}
+				if kind == hiddenLegionIssue {
+					shown.open = 0
+				}
+				page := rig.view.openAs(t, rig.liveSocketRig, "the browser", asUser(rig.person))
+				page.outside = !sees
+				rig.hub.settleConnected(t)
+				rig.showThings(t)
+				page.reach(t, shown)
+				page.requireStays(t)
+
+				before(t)
+				again.change.Store(new(func() { after(t) }))
+				rig.hub.makeAgain(t, rig.view.view.Kind)
+				rig.hub.settlePastQuiet(t)
+				if again.change.Load() != nil {
+					t.Fatal("control: the hub did not read again what the page's reader sees")
+				}
+				page.requireStays(t)
+				later := rig.view.openAs(t, rig.liveSocketRig, "a later page", asUser(rig.person))
+				if got := rig.view.shown(t, later); got != shown {
+					t.Errorf("a later page shows %+v, want %+v", got, shown)
+				}
+			})
+		}
+	}
+}
+
 func sharedViewAcrossAGrant(t *testing.T, kind string, order []string, noticeLost bool) {
 	t.Helper()
 	r := newSilentAccessRig(t, kind)
@@ -428,26 +496,22 @@ func sharedViewAcrossAGrant(t *testing.T, kind string, order []string, noticeLos
 		page.reach(t, held)
 		page.requireStays(t)
 	}
-	requireViewSubscribers(t, hub, view, "before the grant", 2)
+	requireViewSubscribers(t, hub, view, "before the grant", 1, 1)
 
-	epoch := rig.served.socketAccess.Epoch()
+	browser.outside = false
 	r.letIn(t)
 	for range 20 {
 		hub.makeAgain(t, view.view.Kind)
 		token.requireStays(t)
-		browser.requireStays(t)
 	}
 	later := view.openAs(t, rig, "the later token", credentials["later token"])
 	later.outside = true
 	if shown, names := view.shown(t, later), hiddenTextOf(t, later.body); shown != held || len(names) != 0 {
-		t.Fatalf("a token that joins the shared view gets %+v and the names %v, want %+v and none", shown, names, held)
+		t.Fatalf("a token that opens the view after the grant gets %+v and the names %v, want %+v and none", shown, names, held)
 	}
-	requireViewSubscribers(t, hub, view, "before the server hears of the grant", 3)
-	if epochEnded(epoch) {
-		t.Fatal("the server heard of the grant before its notice")
-	}
+	requireViewSubscribers(t, hub, view, "before the server hears of the grant", 1, 2)
 
-	browser.outside = false
+	epoch := rig.served.socketAccess.Epoch()
 	if noticeLost {
 		passAccessRefreshAt(t, r.fake, r.started.Add(socketAccessRefreshInterval))
 	} else {
@@ -519,8 +583,7 @@ func newSharedView(t *testing.T, kind string, rig *liveSocketRig, hub *hubRig, w
 	t.Helper()
 	database, opened := rig.database, hub.clock.Now()
 	seedHubSettings(t, database)
-	// VAULT's pull requests name the repository too, so an outsider reads it only while OPEN opens it.
-	seedExec(t, database, "let OPEN open the repository", `update projects set default_repo = 'acme/widgets' where key = 'OPEN'`)
+	openHubRepository(t, database)
 	nameLegionDaemon(t, rig.handler, "OPEN", "http://legion-open.internal:13370")
 	seedLegionRead(t, database, "OPEN", opened.Add(-time.Hour), "")
 	seedLegionObservation(t, database, "OPEN", watched, legion.FieldPhase, `"implementing"`, opened.Add(-time.Hour))

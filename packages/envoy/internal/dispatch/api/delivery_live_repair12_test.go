@@ -29,8 +29,7 @@ func TestDeliveryLiveViewsHideHiddenSessionGroupsAndHiddenPRCheckRuns(t *testing
 	vaultIssue := createPlainIssue(t, rig.handler, "VAULT")
 	hideSocketProject(t, rig)
 	seedHubSettings(t, database)
-	// VAULT's pull requests name the repository too, so bob reads it only while a project that he sees opens it.
-	seedExec(t, database, "let OPEN open the repository", `update projects set default_repo = 'acme/widgets' where key = 'OPEN'`)
+	openHubRepository(t, database)
 
 	for _, use := range []store.SessionUse{
 		{Session: "open-crew-session", Person: alice, Project: "OPEN", Broker: true},

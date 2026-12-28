@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"maps"
 	"net/url"
 	"time"
 
@@ -36,12 +35,19 @@ type pipelinePopulation struct {
 }
 
 func (s *server) readPipelinePopulation(ctx context.Context, settings delivery.DeliverySettings, at time.Time) (pipelinePopulation, error) {
-	readCtx, tx, _, err := s.beginItemRead(ctx)
+	readCtx, tx, viewer, err := s.beginItemRead(ctx)
 	if err != nil {
 		return pipelinePopulation{}, err
 	}
 	defer tx.Rollback(readCtx)
-	return s.readPipelinePopulationOn(readCtx, tx, settings, at)
+	pop, err := s.readPipelinePopulationOn(readCtx, tx, settings, at)
+	if err == nil {
+		from := measures.WindowStart(at)
+		to := from.AddDate(0, 0, measures.ShownDayCount)
+		pop.leadTimes.inputs, err = readKeptDeliveryInputs(readCtx, tx, viewer, deliveryInputNames{from: &from, to: &to, checkedIn: &settings.DeployRepo})
+	}
+	pop.leadTimes.readFor = &viewer
+	return pop, err
 }
 
 func (s *server) readPipelinePopulationOn(ctx context.Context, q store.Queryer, settings delivery.DeliverySettings, at time.Time) (pipelinePopulation, error) {
@@ -67,22 +73,6 @@ func (s *server) readPipelinePopulationOn(ctx context.Context, q store.Queryer, 
 	viewer, err := s.requestViewer(ctx)
 	if err != nil {
 		return pipelinePopulation{}, err
-	}
-	if keepsDeliveryInputs(ctx) {
-		var pulls []string
-		for _, run := range pop.checks.Runs {
-			if run.PRNumber != nil {
-				pulls = append(pulls, deliveryInputPull(settings.DeployRepo, *run.PRNumber))
-			}
-		}
-		inputs, err := readDeliveryInputs(ctx, q, nil, pulls)
-		if err != nil {
-			return pipelinePopulation{}, err
-		}
-		if pop.leadTimes.inputs.pulls == nil {
-			pop.leadTimes.inputs.pulls = map[string]string{}
-		}
-		maps.Copy(pop.leadTimes.inputs.pulls, inputs.pulls)
 	}
 	pop.checks, err = s.projectDeliveryCheckRunsOn(ctx, q, viewer, settings.DeployRepo, pop.checks)
 	if err != nil {

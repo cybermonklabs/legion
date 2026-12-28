@@ -49,6 +49,7 @@ func TestLimitedMemberIsRefusedDeliveryLiveViewsAndGetsNoFreshnessFrame(t *testi
 	const replay = `{"v":1,"kind":"replay","text":"allowed"}`
 	database := storetest.Open(t)
 	seedPeople(t, database, alice, bob)
+	storetest.CompleteSessionHistory(t, database)
 	clock := clocktest.New(noonToday())
 	source := agentstream.NewMemory()
 	rig := newLiveSocketRig(t, testServerOptions{
@@ -200,6 +201,7 @@ func TestQueuedFreshnessFrameIsDroppedWhenReaderBecomesLimited(t *testing.T) {
 	const secretError = "GitHub answered 502"
 	database := storetest.Open(t)
 	seedPeople(t, database, alice, bob)
+	storetest.CompleteSessionHistory(t, database)
 	notices := newNoticeHub(database)
 	clock := clocktest.New(noonToday())
 	source := agentstream.NewMemory()

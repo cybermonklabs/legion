@@ -619,13 +619,16 @@ The three share one module, which pins their dependency versions, and one image;
   Jobs are matched and grouped by the raw values, and a viewer's own selection uses the projected text that they are shown.
   Encoded answers and expiry results belong to the cache keyed by viewer; a freshness frame is projected where it is written.
   The frame writer refuses an access epoch that has ended, and the path of an all-public deployment adds no read for projection.
-  Readers with equal access share a view, which is read with the present access of one of them, less what the shared access does not hold.
-  So what that reader has lost counts at once, and what it has gained comes to it alone, once the server has heard of the change and given it another view.
+  Readers who see every row share a view, and any other view belongs to one credential, since two credentials of one person can see the same now and differ after the next grant.
+  Each view is read with the present access of one of its readers, and a body that was read with other access than the view's key goes to nobody.
+  The next refresh of its reader, which comes with the notice of the change or with the timed one, gives that reader another view or has this one read again.
+  While nothing is restricted nobody can see less than another, so the hub reads a shared view with the access that it holds and sends no statement for it.
   Each change of access costs a view at most one recompute, beside the one that it falls in: the hub reads its readers again before it takes another view, and answers a frame that a socket refused from the body that it has already made for the present access.
-  A refresh of access at which nothing changed costs no recompute: the hub keeps with each body the inputs that it was made from, read before the body, and one read for every view must find them the same before a body serves the present access.
-  So an input whose change a view can miss belongs in that read (`deliveryInputsSQL`), as it stood before the projection left anything out.
+  A refresh of access at which nothing changed costs no recompute: the hub keeps with each body the inputs that it was made from, read in the snapshot of its rows, and one read for every view must find them the same before a body serves the present access.
+  So an input whose change a view can miss belongs in that read (`deliveryInputsSQL`), as it stands before anything is left out.
+  The row policies leave a hidden pull request out of the body's own reads, so this read selects the pull requests of the view's window itself.
   Nothing logs the project of a session or the issue of a check run's pull request, and the log gives an old pull request that still counts as unfetchable a time outside the view's window.
-  The protection keys on the rows of pull requests, runs and jobs log nothing either; they stay out of that read only while no policy reads them.
+  The protection keys of a pull request log nothing either, and neither does a repository that closes to a reader or opens to them.
   That read looks past row security, so a body made again that says the same keeps its bytes: no frame and no time in it tells a reader of a change that is hidden from them.
   A reader whose access cannot be read waits for its retry, and no other reader waits for it.
 

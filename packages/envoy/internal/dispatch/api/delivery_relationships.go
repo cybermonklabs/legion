@@ -2,8 +2,9 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
-	"strconv"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -14,21 +15,25 @@ import (
 
 // deliveryInputs is what decides, beside its reader's own rights, what a scoped body may name, where a view can miss the
 // change: nothing logs it, or the log gives it a time outside the view's window. The log leaves out the protection keys of
-// a pull request, so they are here for each one that the body's rows were read with.
+// a pull request, so they are here for each one of the view's window, as are the repositories closed to the reader.
 type deliveryInputs struct {
-	projects    string
-	members     string
-	unfetchable string
-	sessions    map[string]string
-	pulls       map[string]string
+	projects     string
+	members      string
+	unfetchable  string
+	sessions     map[string]string
+	pulls        map[string]string
+	repositories map[string]string
 }
 
 const ownerComparesDeliveryInputs store.OwnerRule = "compare what decides who may see a kept delivery view's rows, and answer none of it"
 
 // A group is left out for one hidden member, so each member counts, also of a group that the body does not show. The
 // columns are those that decide who sees a session or its title: the others, such as the projects that the session has
-// used, change with its ordinary work.
-const deliveryInputsSQL = `
+// used, change with its ordinary work. The policies take a row that its reader may not see out of the body's own reads,
+// so the pull requests are read from the window here, in the snapshot of those reads.
+var deliveryInputsSQL = `
+	with named_pulls as (` + delivery.WindowPullRequestsSQL("$4::timestamptz", "$5::timestamptz", "$6::text") + `
+	)
 	select coalesce((select string_agg(key, ' ' order by key) from projects), ''),
 		coalesce((select string_agg(group_id::text || ' ' || session_id, ' ' order by group_id, session_id) from delivery_session_group_members), ''),
 		coalesce((select string_agg(concat_ws(' ', repo || '#' || number, issue_key, target_project_keys::text, target_owner_required, words_unread), ' ' order by repo, number)
@@ -36,7 +41,8 @@ const deliveryInputsSQL = `
 		coalesce((
 			select jsonb_object_agg(named.id, jsonb_build_array(
 				held.project_key, held.person, held.owner, held.parties, titled.project_key, titled.owner, titled.parties)::text)
-			from (select unnest($1::text[]) as id union select session_id from delivery_session_group_members) named
+			from (select unnest($1::text[]) as id union select session_id from delivery_session_group_members
+				union select unnest(named_pulls.sessions) from named_pulls) named
 			left join agent_sessions held on held.id = named.id
 			left join session_titles titled on titled.session_id = named.id), '{}'),
 		coalesce((
@@ -50,25 +56,56 @@ const deliveryInputsSQL = `
 				(select concat_ws(' ', row.target_project_keys::text, row.target_owner_required, row.words_unread)
 					from delivery_pull_requests row
 					where row.number = split_part(pull.id, '#', 2)::int and lower(row.repo) = split_part(pull.id, '#', 1))))
-			from unnest($2::text[]) as pull(id)), '{}')`
+			from (select unnest($2::text[]) as id
+				union select lower(repo) || '#' || number from named_pulls
+				union select lower(checked.repo) || '#' || checked.number from (` + delivery.CheckedPullRequestsSQL("$7::text", "$4::timestamptz", "$5::timestamptz") + `) checked
+			) pull), '{}'),
+		coalesce((
+			select jsonb_object_agg(reader.sees, jsonb_build_array(` + sortedNamesSQL(store.ClosedRepositoriesSQL(readerProjectsSQL, "true")) + `,
+				` + sortedNamesSQL(store.HiddenNamedRepositoriesSQL(readerProjectsSQL, "true")) + `)::text)
+			from unnest($3::text[]) as reader(sees)), '{}')`
 
-// readDeliveryInputs names a pull request in pulls as deliveryInputPull does.
-func readDeliveryInputs(ctx context.Context, q store.Queryer, sessions, pulls []string) (deliveryInputs, error) {
+const readerProjectsSQL = "array(select jsonb_array_elements_text(reader.sees::jsonb))"
+
+func sortedNamesSQL(names string) string {
+	return "(select string_agg(given.name, ' ' order by given.name) from unnest(" + names + ") as given(name))"
+}
+
+// deliveryInputNames says whose inputs to read. from and to give the window of a body that is read now, waitingIn the
+// repository whose waiting pull requests it shows, and checkedIn the one whose check runs it shows.
+type deliveryInputNames struct {
+	sessions, pulls, readers []string
+	from, to                 *time.Time
+	waitingIn, checkedIn     *string
+}
+
+func readDeliveryInputs(ctx context.Context, q store.Queryer, named deliveryInputNames) (deliveryInputs, error) {
 	var inputs deliveryInputs
 	err := store.AsOwnerIn(ctx, q, ownerComparesDeliveryInputs, func(q store.Queryer) error {
-		return q.QueryRow(ctx, deliveryInputsSQL, sessions, pulls).
-			Scan(&inputs.projects, &inputs.members, &inputs.unfetchable, &inputs.sessions, &inputs.pulls)
+		return q.QueryRow(ctx, deliveryInputsSQL, named.sessions, named.pulls, named.readers, named.from, named.to, named.waitingIn, named.checkedIn).
+			Scan(&inputs.projects, &inputs.members, &inputs.unfetchable, &inputs.sessions, &inputs.pulls, &inputs.repositories)
 	})
 	return inputs, err
 }
 
-func deliveryInputPull(repo string, number int) string {
-	return refs.RepoKey(repo) + "#" + strconv.Itoa(number)
+// readKeptDeliveryInputs reads the inputs of the body that ctx reads for, and none where the body leaves out nothing that
+// its reader may not see or is not kept.
+func readKeptDeliveryInputs(ctx context.Context, q store.Queryer, viewer model.Viewer, named deliveryInputNames) (deliveryInputs, error) {
+	if _, socket := model.SocketReader(ctx); !socket || !viewerHidesRows(ctx) {
+		return deliveryInputs{}, nil
+	}
+	sees, err := json.Marshal(append([]string{}, viewer.Sees...))
+	if err != nil {
+		return deliveryInputs{}, err
+	}
+	named.readers = []string{string(sees)}
+	return readDeliveryInputs(ctx, q, named)
 }
 
 func (kept deliveryInputs) sameIn(now deliveryInputs) bool {
 	return kept.projects == now.projects && kept.members == now.members && kept.unfetchable == now.unfetchable &&
-		sameKeysIn(kept.sessions, now.sessions) && sameKeysIn(kept.pulls, now.pulls)
+		sameKeysIn(kept.sessions, now.sessions) && sameKeysIn(kept.pulls, now.pulls) &&
+		sameKeysIn(kept.repositories, now.repositories)
 }
 
 func sameKeysIn(kept, now map[string]string) bool {
@@ -78,22 +115,6 @@ func sameKeysIn(kept, now map[string]string) bool {
 		}
 	}
 	return true
-}
-
-// keepsDeliveryInputs reports whether the body that ctx reads for is kept and leaves out what its reader may not see.
-func keepsDeliveryInputs(ctx context.Context) bool {
-	_, socket := model.SocketReader(ctx)
-	return socket && viewerHidesRows(ctx)
-}
-
-func (p deliveryPopulation) namedInRows() (sessions, pulls []string) {
-	for _, rows := range [][]delivery.DeliveryPullRequest{p.prs, p.waiting} {
-		for _, row := range rows {
-			sessions = append(sessions, row.Sessions...)
-			pulls = append(pulls, deliveryInputPull(row.Repo, row.Number))
-		}
-	}
-	return sessions, pulls
 }
 
 func (s *server) projectDeliveryRowsOn(ctx context.Context, q store.Queryer, pop *deliveryPopulation, earlier *[]delivery.DeliveryPullRequest) error {

@@ -499,14 +499,31 @@ func ListPullRequestsWaitingAt(ctx context.Context, q store.Queryer, deployRepo 
 	return waiting, rows.Err()
 }
 
-var pullRequestsWaitingAt = `from delivery_pull_requests pr
+func pullRequestsWaitingAt(repo, at string) string {
+	return `from delivery_pull_requests pr
 		` + pullRequestShipJoin("pr") + `
-		where lower(pr.repo) = lower($1) and pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)`
+		where lower(pr.repo) = lower(` + repo + `) and pr.merged_at < ` + at + ` and (ship.ship_at is null or ship.ship_at >= ` + at + `)`
+}
+
+// WindowPullRequestsSQL selects repo, number and sessions of the pull requests that a view over the window reads: each one
+// merged in it, and each one of the repository waitingIn that waits at its start.
+func WindowPullRequestsSQL(from, to, waitingIn string) string {
+	return `select pr.repo, pr.number, pr.sessions from delivery_pull_requests pr where pr.merged_at >= ` + from + ` and pr.merged_at < ` + to + `
+		union all
+		select pr.repo, pr.number, pr.sessions ` + pullRequestsWaitingAt(waitingIn, from)
+}
+
+// CheckedPullRequestsSQL selects repo and number of the pull requests whose check runs ReadCIRows reads.
+func CheckedPullRequestsSQL(repo, from, to string) string {
+	return `select run.repo, run.pr_number as number from delivery_runs run
+		where run.repo = ` + repo + ` and run.kind = '` + string(DeliveryRunKindPRChecks) + `' and run.event = '` + prChecksEvent + `'
+			and run.started_at >= ` + from + ` and run.started_at < ` + to + ` and run.pr_number is not null`
+}
 
 var pullRequestsWaitingAtQuery = `
 		select ` + PullRequestColumns + `, ` + pullRequestShipColumns + `
-		` + pullRequestsWaitingAt + `
-			and (` + pullRequestItemAdmissionPredicate("pr.repo", "pr.number", "select pr.repo, pr.number "+pullRequestsWaitingAt) + `)
+		` + pullRequestsWaitingAt("$1", "$2") + `
+			and (` + pullRequestItemAdmissionPredicate("pr.repo", "pr.number", "select pr.repo, pr.number "+pullRequestsWaitingAt("$1", "$2")) + `)
 		order by pr.merged_at, (pr.repo || '#' || pr.number) collate "C"
 		limit $3`
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -186,6 +187,7 @@ type deliveryPopulation struct {
 	components    map[string]delivery.DeliveryComponentView
 	unfetchable   int
 	inputs        deliveryInputs
+	readFor       *model.Viewer
 }
 
 func (p deliveryPopulation) labeled() bool {
@@ -214,12 +216,21 @@ func (s *server) readDeliveryPopulation(ctx context.Context, settings delivery.D
 }
 
 func (s *server) readDeliveryRows(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting, withMeasures bool) (deliveryPopulation, error) {
-	readCtx, tx, _, err := s.beginItemRead(ctx)
+	readCtx, tx, viewer, err := s.beginItemRead(ctx)
 	if err != nil {
 		return deliveryPopulation{}, err
 	}
 	defer tx.Rollback(readCtx)
-	return s.readDeliveryRowsOn(readCtx, tx, settings, from, to, query, withWaiting, withMeasures)
+	pop, err := s.readDeliveryRowsOn(readCtx, tx, settings, from, to, query, withWaiting, withMeasures)
+	if err == nil {
+		named := deliveryInputNames{from: &from, to: &to}
+		if withWaiting {
+			named.waitingIn = &settings.DeployRepo
+		}
+		pop.inputs, err = readKeptDeliveryInputs(readCtx, tx, viewer, named)
+	}
+	pop.readFor = &viewer
+	return pop, err
 }
 
 func (s *server) readDeliveryRowsOn(ctx context.Context, pool store.Queryer, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting, withMeasures bool) (deliveryPopulation, error) {
@@ -260,13 +271,6 @@ func (s *server) readDeliveryRowsOn(ctx context.Context, pool store.Queryer, set
 	}
 	for _, read := range independent {
 		if err := read(ctx); err != nil {
-			return deliveryPopulation{}, err
-		}
-	}
-	if keepsDeliveryInputs(ctx) {
-		sessions, pulls := pop.namedInRows()
-		var err error
-		if pop.inputs, err = readDeliveryInputs(ctx, pool, sessions, pulls); err != nil {
 			return deliveryPopulation{}, err
 		}
 	}

@@ -471,11 +471,8 @@ func TestLegionWaitsCheckDocumentAndAskForEveryReadSurface(t *testing.T) {
 		})
 	}
 
-	if _, err := legionWaitSeen(context.Background(), database.Pool, &legionIssueWaitingOn{ArtifactID: hiddenDocument.ID}); err == nil {
-		t.Fatal("document wait filter accepted a context with no viewer")
-	}
-	if _, err := askSeen(context.Background(), database.Pool, "00000000-0000-4000-8000-000000000001"); err == nil {
-		t.Fatal("ask wait filter accepted a context with no viewer")
+	if sees, _ := legionWaitSeen(context.Background(), database.Pool, &legionIssueWaitingOn{ArtifactID: hiddenDocument.ID}); sees {
+		t.Fatal("the wait filter showed a hidden document to a context with no viewer")
 	}
 	viewer := model.Viewer{Open: true}
 	ctx := withHeldViewer(t.Context(), viewer)

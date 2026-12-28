@@ -154,7 +154,6 @@ type deliveryViewRead struct {
 	from, at          time.Time
 	body              deliveryLiveEncoded
 	inputs            deliveryInputs
-	short             bool
 	expiry            time.Time
 	issues, ancestors map[string]struct{}
 	sessions          map[string]string
@@ -202,11 +201,14 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	sent := 0
 	switch {
 	case g.views[spec.key] != view:
+	case missed:
+		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
+	case err == nil && spec.isScopedDelivery() && read.viewer != nil && !spec.answers(*spec.reader, *read.viewer):
+		// The next refresh of the reader moves it to another view, or finds no body here and asks for one.
+		view.body, view.bodyEpoch, view.expiry = nil, nil, time.Time{}
 	case (err == nil || refused) && read.viewer != nil && !spec.answers(*spec.reader, *read.viewer):
 		// The reader of this read may not stay on the view. The next one is made for a reader who does (runDue).
 		h.markDirtyLocked(g, view, now, deliveryMarkRetry)
-	case missed:
-		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
 		checked := checkedSubs(checks)
@@ -243,7 +245,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		}
 		view.settings, view.pop, view.pipe, view.readFrom = read.settings, read.pop, read.pipe, read.from
 		view.body, view.bodyEpoch, view.seq, view.wireSeq, view.changedAt = body, spec.readerEpoch, read.seq, read.wireSeq, read.changedAt
-		view.inputs, view.short = read.inputs, read.short
+		view.inputs = read.inputs
 		view.from, view.at, view.expiry = read.from, read.at, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
 		view.unfetchable, view.hasUnfetchable = read.unfetchable, classes.reads == viewReadsDelivery
@@ -328,23 +330,26 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 			return read, err
 		}
 	}
-	ctx, shared := h.asReaderOf(ctx, spec)
-	now := h.clock.Now()
-	started = time.Now()
-	body, err := classes.read(h, ctx, spec, now, &read)
-	read.short = shared.isShort()
-	read.times.read += time.Since(started) - read.times.compute
-	if err != nil {
+	for {
+		readCtx, kept := h.asReaderOf(ctx, spec)
+		now := h.clock.Now()
+		started = time.Now()
+		body, err := classes.read(h, readCtx, spec, now, &read)
+		read.times.read += time.Since(started) - read.times.compute
+		if err == nil {
+			body, err = h.server.projectLiveDeliveryAnswer(readCtx, body)
+		}
+		if kept && !h.server.nothingRestricted() {
+			continue
+		}
+		if err != nil {
+			return read, err
+		}
+		started = time.Now()
+		read.body, read.times.revision, err = encodeDeliveryBody(spec.kind, body)
+		read.times.encode = time.Since(started) - read.times.revision
 		return read, err
 	}
-	body, err = h.server.projectLiveDeliveryAnswer(ctx, body)
-	if err != nil {
-		return read, err
-	}
-	started = time.Now()
-	read.body, read.times.revision, err = encodeDeliveryBody(spec.kind, body)
-	read.times.encode = time.Since(started) - read.times.revision
-	return read, err
 }
 
 func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
@@ -357,6 +362,7 @@ func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 	if err != nil {
 		return nil, err
 	}
+	read.viewer = &board.readFor
 	computing := time.Now()
 	read.issues = board.issueKeys()
 	body := legionBoardCompute(board, now)
@@ -396,7 +402,7 @@ func (h *deliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpe
 	if read.pipe, err = h.server.readPipelinePopulation(ctx, read.settings, read.at); err != nil {
 		return nil, err
 	}
-	read.inputs = read.pipe.leadTimes.inputs
+	read.inputs, read.viewer = read.pipe.leadTimes.inputs, read.pipe.leadTimes.readFor
 	computing := time.Now()
 	body := deliveryPipelineCompute(read.settings, read.pipe, read.at, now)
 	if spec.at == nil {
@@ -423,7 +429,7 @@ func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	if read.pop, err = h.server.readDeliveryPopulation(ctx, read.settings, from, to, spec.query, spec.kind == deliveryLiveTimeline); err != nil {
 		return nil, err
 	}
-	read.inputs = read.pop.inputs
+	read.inputs, read.viewer = read.pop.inputs, read.pop.readFor
 	read.issues = map[string]struct{}{}
 	read.sessions = map[string]string{}
 	labeled := read.pop.labeled()
@@ -463,20 +469,26 @@ func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	return body, nil
 }
 
-// asReaderOf reads a scoped view with its reader's present access, less what the view's key does not hold. The reader
-// shares the view with other credentials: what it has lost counts at once, and what it has gained before the hub hears of
-// it must not come into a body that they get too.
-func (h *deliveryHub) asReaderOf(ctx context.Context, spec deliveryLiveSpec) (context.Context, *sharedAccess) {
+// asReaderOf answers the context that a view is read in, and whether it reads with the access that its reader was
+// subscribed with. That holds while nothing is restricted, where every reader sees every row and a read of each one's
+// access would say no more. Otherwise each snapshot reads the reader's access again.
+func (h *deliveryHub) asReaderOf(ctx context.Context, spec deliveryLiveSpec) (context.Context, bool) {
 	if spec.reader == nil || spec.reader.Viewer == nil {
-		return ctx, nil
+		return ctx, false
 	}
-	ctx = socketReaderContext(ctx, *spec.reader)
-	var shared *sharedAccess
-	if spec.isScoped() {
-		shared = &sharedAccess{Viewer: *spec.reader.Viewer}
-		ctx = withReadViewer(ctx, &lazyViewer{caller: *spec.reader, viewer: shared.Viewer, shared: shared})
+	reader := *spec.reader
+	kept := false
+	if spec.shared() {
+		var viewer model.Viewer
+		if viewer, kept = h.server.keptViewer(reader); kept {
+			reader.Viewer = &viewer
+		}
 	}
-	return h.server.requestContext(ctx), shared
+	ctx = socketReaderContext(ctx, reader)
+	if kept {
+		ctx = withReadViewer(ctx, &lazyViewer{caller: reader, viewer: *reader.Viewer, held: true})
+	}
+	return h.server.requestContext(ctx), kept
 }
 
 func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
@@ -488,10 +500,7 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: deliveryCauseExpiry})
 
 	now := h.clock.Now()
-	ctx := g.readContext()
-	if spec.reader != nil && spec.reader.Viewer != nil {
-		ctx = h.server.requestContext(socketReaderContext(ctx, *spec.reader))
-	}
+	ctx, _ := h.asReaderOf(g.readContext(), spec)
 	if spec.classes().reads == viewReadsDelivery {
 		ctx = deliveryViewContext(ctx)
 	}

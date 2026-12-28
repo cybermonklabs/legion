@@ -96,7 +96,10 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 	f := newAnswersFixture(t)
 	seedMember(t, f.database, f.deps, "alice", "full", "")
 	read := tokenReads(f, mintPersonalToken(t, f.handler, "alice", "answers-reader", nil).Token)
-	appendProjectlessEvent(t, f)
+	awaitBackgroundWrites(t, f.served)
+	// The cursor names the newest event, and a reader who may no longer see that one reads the whole list again.
+	createInteractionIssue(t, f.handler, "OPEN", "Read by every member", "The issue's spec.")
+	awaitBackgroundWrites(t, f.served)
 	cursor := answersCursor(t, answersSession, read)
 	const words = "Review the transfer with me."
 	message := f.write(t, http.MethodPost, "/api/v1/agents/"+answersSession+"/messages",

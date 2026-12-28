@@ -188,8 +188,7 @@ func newDeliveryEpochRig(t *testing.T, tracer pgx.QueryTracer, listen func(net.L
 	hideSocketProject(t, served)
 	seedMember(t, database, rig.served.deps, epochBob, "full", "VAULT")
 	seedHubSettings(t, database)
-	// VAULT's pull requests name the repository too, so bob reads it only while a project that he sees opens it.
-	seedExec(t, database, "let OPEN open the repository", `update projects set default_repo = 'acme/widgets' where key = 'OPEN'`)
+	openHubRepository(t, database)
 	rig.merge(t, 1, rig.open)
 	rig.merge(t, 2, rig.vault)
 	rig.subscribe(t, "alice", "near")
@@ -864,13 +863,12 @@ type deliveryInputReads struct {
 	between  atomic.Pointer[betweenReads]
 }
 
-// betweenReads leaves out, with ofHeads, a read of the inputs that asks for no pull request.
+// betweenReads acts once, between the first two reads of one body that are of different kinds.
 type betweenReads struct {
-	other   string
-	ofHeads bool
-	act     func()
-	mu      sync.Mutex
-	first   string
+	other string
+	act   func()
+	mu    sync.Mutex
+	first string
 }
 
 func (b *betweenReads) begins(sql string, args []any) {
@@ -883,8 +881,6 @@ func (b *betweenReads) begins(sql string, args []any) {
 			return
 		}
 		read = "other"
-	} else if heads, _ := args[1].([]string); b.ofHeads && len(heads) == 0 {
-		return
 	}
 	b.mu.Lock()
 	act := b.act
@@ -997,6 +993,13 @@ func (rig *deliveryEpochRig) attribute(t *testing.T, number int, state, issue st
 	readHeadWords(t, rig.database, number)
 }
 
+// fillKeys writes the keys that protect a pull request as a key fill does, which logs nothing.
+func (rig *deliveryEpochRig) fillKeys(t *testing.T, number int, keys string) {
+	t.Helper()
+	seedExec(t, rig.database, "a key fill's own write", `alter table delivery_pull_requests disable trigger user`)
+	seedExec(t, rig.database, "the keys", `update delivery_pull_requests set target_project_keys = $2 where number = $1`, number, keys)
+}
+
 func TestATimedRefreshAtWhichNothingChangedMakesNoDeliveryBodyAgain(t *testing.T) {
 	t.Parallel()
 	reads := &deliveryInputReads{}
@@ -1069,6 +1072,17 @@ func TestADeliveryBodyFollowsEachOfItsInputsAtTheTimedRefresh(t *testing.T) {
 	hideMerged := func(t *testing.T, rig *deliveryEpochRig) {
 		rig.attribute(t, 3, "merged", rig.vault)
 		rig.hub.settlePastQuiet(t)
+	}
+	showMerged := func(t *testing.T, rig *deliveryEpochRig) {
+		rig.attribute(t, 3, "merged", rig.open)
+		rig.hub.settlePastQuiet(t)
+	}
+	mergeHidden := func(t *testing.T, rig *deliveryEpochRig) {
+		rig.mergeUnattributed(t, 3, rig.noon.Add(-3*time.Hour))
+		rig.attribute(t, 3, "merged", rig.vault)
+	}
+	closeHubRepository := func(t *testing.T, rig *deliveryEpochRig) {
+		seedExec(t, rig.database, "no visible project that opens the repository", `update projects set default_repo = null where key = 'OPEN'`)
 	}
 	for _, tc := range []struct {
 		name, person, sub, text string
@@ -1167,12 +1181,50 @@ func TestADeliveryBodyFollowsEachOfItsInputsAtTheTimedRefresh(t *testing.T) {
 			change: hideMerged,
 		},
 		{
+			name: "a pull request of a timeline, left out until it leaves the hidden issue", person: "carol", text: "feat: change 3", recomputes: 4,
+			before: mergeHidden, change: showMerged,
+		},
+		{
+			name: "a pull request of a view of measures, left out until it leaves the hidden issue", person: "carol", sub: "measures", text: `"max_minutes":300`, recomputes: 4,
+			before: mergeHidden, change: showMerged,
+		},
+		{
+			name: "a pull request of a pipeline, left out until it leaves the hidden issue", person: "carol", sub: "pipeline", text: `"max_minutes":300`, recomputes: 4,
+			before: mergeHidden, change: showMerged,
+		},
+		{
+			name: "a pull request that its own keys hide until they change, though nothing logs them", person: "carol", text: "feat: change 3", recomputes: 4,
+			before: func(t *testing.T, rig *deliveryEpochRig) {
+				rig.mergeUnattributed(t, 3, rig.noon.Add(-3*time.Hour))
+				rig.fillKeys(t, 3, "{VAULT}")
+			},
+			change: func(t *testing.T, rig *deliveryEpochRig) { rig.fillKeys(t, 3, "{OPEN}") },
+		},
+		{
+			name: "a waiting pull request that its own keys hide until they change", person: "carol", text: `"waiting":[{`, recomputes: 4,
+			before: func(t *testing.T, rig *deliveryEpochRig) {
+				rig.mergeUnattributed(t, 3, rig.noon.Add(-4*24*time.Hour))
+				rig.fillKeys(t, 3, "{VAULT}")
+			},
+			change: func(t *testing.T, rig *deliveryEpochRig) { rig.fillKeys(t, 3, "{OPEN}") },
+		},
+		{
+			name: "a repository that closes to the reader, though nothing logs it", person: "carol", text: "feat: change 3", shown: true, recomputes: 1,
+			before: func(t *testing.T, rig *deliveryEpochRig) { rig.mergeUnattributed(t, 3, rig.noon.Add(-3*time.Hour)) },
+			change: closeHubRepository,
+		},
+		{
+			name: "a repository closed to the reader until a project they see names it", person: "carol", text: "feat: change 3", recomputes: 1,
+			before: func(t *testing.T, rig *deliveryEpochRig) {
+				rig.mergeUnattributed(t, 3, rig.noon.Add(-3*time.Hour))
+				closeHubRepository(t, rig)
+			},
+			change: func(t *testing.T, rig *deliveryEpochRig) { openHubRepository(t, rig.database) },
+		},
+		{
 			name: "a pull request whose own keys hide it, though nothing logs them", person: "carol", text: "feat: change 3", shown: true, recomputes: 4,
 			before: func(t *testing.T, rig *deliveryEpochRig) { rig.mergeUnattributed(t, 3, rig.noon.Add(-3*time.Hour)) },
-			change: func(t *testing.T, rig *deliveryEpochRig) {
-				seedExec(t, rig.database, "a key fill's own write", `alter table delivery_pull_requests disable trigger user`)
-				seedExec(t, rig.database, "the first keys", `update delivery_pull_requests set target_project_keys = '{VAULT}' where number = 3`)
-			},
+			change: func(t *testing.T, rig *deliveryEpochRig) { rig.fillKeys(t, 3, "{VAULT}") },
 		},
 		{
 			name: "an unfetchable pull request from before the window that gets a hidden issue", person: "carol", sub: "pipeline", frames: "freshness",
@@ -1224,13 +1276,12 @@ func TestAChangeBetweenTheReadsOfOneDeliveryBodyIsFoundAtTheTimedRefresh(t *test
 	}
 	for _, tc := range []struct {
 		name, sub, other, text string
-		ofHeads                bool
 		before, act            func(*testing.T, *deliveryEpochRig)
 	}{
 		{name: "the sessions that the reader sees", other: "public.dispatch_agent_standings(", text: nightSession, before: seenSession, act: hideSession},
 		{name: "the groups that the reader sees", other: "from delivery_session_groups g", text: nightCrew, before: seenSession, act: hideSession},
 		{
-			name: "the pull requests of the check runs", sub: "pipeline", other: "public.pull_request_item_current_claims(", text: nightCheck, ofHeads: true,
+			name: "the pull requests of the check runs", sub: "pipeline", other: "public.pull_request_item_current_claims(", text: nightCheck,
 			before: func(t *testing.T, rig *deliveryEpochRig) { rig.failNightCheck(t, 9) },
 			act:    func(t *testing.T, rig *deliveryEpochRig) { rig.attribute(t, 9, "open", rig.vault) },
 		},
@@ -1254,7 +1305,7 @@ func TestAChangeBetweenTheReadsOfOneDeliveryBodyIsFoundAtTheTimedRefresh(t *test
 			}
 
 			var acted atomic.Bool
-			between := &betweenReads{other: tc.other, ofHeads: tc.ofHeads, act: func() {
+			between := &betweenReads{other: tc.other, act: func() {
 				tc.act(t, rig)
 				acted.Store(true)
 			}}
@@ -1359,8 +1410,7 @@ func TestADeliveryViewHidesTheTitleOfAHiddenIssue(t *testing.T) {
 	patchHubIssue(t, rig.handler, hidden, map[string]any{"title": hiddenTitle})
 	seedMember(t, database, rig.served.deps, carol, "full", "VAULT")
 	makeMessageProjectPrivate(t, rig.served.deps)
-	// VAULT's pull request names the repository, which closes it to bob unless a project he sees opens it.
-	seedExec(t, database, "let OPEN open the repository", `update projects set default_repo = 'acme/widgets' where key = 'OPEN'`)
+	openHubRepository(t, database)
 	seedHubSettings(t, database)
 	now := time.Now().UTC()
 	for n, issue := range []string{public, hidden} {
@@ -1468,8 +1518,7 @@ func sharedViewPastASilentChange(t *testing.T, noon time.Time, item namedLiveVie
 	hub := rig.hubOnClock(clock)
 	pause := pauseNotes(hub.hub)
 	open, vault := createPlainIssue(t, rig.handler, "OPEN"), createPlainIssue(t, rig.handler, "VAULT")
-	// VAULT's pull request names the repository, which closes it to Bob unless a project that he sees opens it.
-	seedExec(t, database, "let OPEN open the repository", `update projects set default_repo = 'acme/widgets' where key = 'OPEN'`)
+	openHubRepository(t, database)
 	seedHubSettings(t, database)
 	merge := func(number int, issue string) {
 		t.Helper()
@@ -1541,6 +1590,11 @@ func sharedViewPastASilentChange(t *testing.T, noon time.Time, item namedLiveVie
 	}
 	shown(alice)
 	shown(bob)
+	// The timed refresh ends every page's access as a notice does, so the last one that is due has to be over.
+	refreshed := noon.Add(clock.Now().Sub(noon).Truncate(socketAccessRefreshInterval))
+	awaitArmedAt(t, clock, "the timed refresh after the last one", refreshed.Add(socketAccessRefreshInterval))
+	// The relay ends the epoch at the first event that it reads beside a private project, so it is told of one already.
+	hub.relay.restricted.Store(true)
 	epoch := rig.served.socketAccess.Epoch()
 	makeMessageProjectPrivate(t, rig.served.deps)
 	merge(1, vault)

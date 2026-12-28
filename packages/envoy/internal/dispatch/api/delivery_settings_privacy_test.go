@@ -261,10 +261,15 @@ func assertDeliveryPrivacyFreshness(t *testing.T, value any, want string, settin
 		t.Fatalf("freshness = %#v, want the complete freshness object", value)
 	}
 	assertDeliveryPrivacyKeys(t, freshness, "last_event_at", "last_reconcile_at", "last_error", "unfetchable_count")
-	if freshness["last_event_at"] != settings.LastEventAt.Format(time.RFC3339Nano) ||
-		freshness["last_reconcile_at"] != settings.LastReconcileAt.Format(time.RFC3339Nano) || freshness["unfetchable_count"] != float64(0) {
-		t.Errorf("freshness changed beyond last_error: %#v", freshness)
+	var lastEvent any
+	if want != scopedDeliveryFreshnessError {
+		lastEvent = settings.LastEventAt.Format(time.RFC3339Nano)
 	}
+	if freshness["last_event_at"] != lastEvent ||
+		freshness["last_reconcile_at"] != settings.LastReconcileAt.Format(time.RFC3339Nano) || freshness["unfetchable_count"] != float64(0) {
+		t.Errorf("freshness changed beyond last_event_at and last_error: %#v", freshness)
+	}
+	freshness["last_event_at"] = "<reader-specific time>"
 	assertDeliveryPrivacyError(t, freshness, want)
 }
 
