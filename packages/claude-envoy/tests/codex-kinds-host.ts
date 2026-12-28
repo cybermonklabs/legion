@@ -9,6 +9,7 @@ type CodexKindsEvent = object
 
 interface CodexKindsStream {
   event(event: CodexKindsEvent): void
+  childEvent?(thread: string, path: string, event: CodexKindsEvent): void
   stop(): void
 }
 
@@ -20,7 +21,9 @@ interface CodexKindsStreamOptions {
 
 type StartStream = (options: CodexKindsStreamOptions) => CodexKindsStream
 
-type Reader = (deliveries: CodexDeliveries) => (raw: string) => readonly CodexKindsEvent[]
+type Reader = (
+  deliveries: CodexDeliveries,
+) => (raw: string, start?: number) => readonly CodexKindsEvent[]
 
 interface CodexKindsProducer {
   readonly root: string
@@ -112,10 +115,6 @@ function readerOf(
 }
 
 async function checkoutAt(root: string): Promise<CodexKindsHost> {
-  if (process.env["UPDATE_CODEX_FRAMES"] === "1")
-    throw new Error(
-      `${BASELINE_ROOT} runs another checkout's host, whose frames UPDATE_CODEX_FRAMES=1 would write over this checkout's fixture: set one of them`,
-    )
   if (!isAbsolute(root))
     throw new Error(
       `${BASELINE_ROOT} is ${JSON.stringify(root)}, not the absolute path of a checkout`,

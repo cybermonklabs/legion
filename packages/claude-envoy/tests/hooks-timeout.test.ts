@@ -108,8 +108,26 @@ test("Codex hooks run in the checkout with their own bundles and deadlines, with
     ],
     SessionEnd: [{ timeout: 3, bundle: "codex-hook", args: ["session-end"], ...isolated }],
     PostToolUse: [{ timeout: 10, bundle: "codex-tool-hook", args: [], ...isolated }],
+    UserPromptSubmit: [{ timeout: 10, bundle: "codex-tool-hook", args: [], ...isolated }],
     Stop: [
       { timeout: 20, bundle: "session-hook", args: ["stop-open-asks", "--host", "codex"], ...isolated },
     ],
   })
+})
+
+test("each Codex hook runs its own bundle, with the timeout its work needs", () => {
+  const commands = Object.values(codexHooks.hooks).flatMap((matchers) =>
+    matchers.flatMap((matcher) => matcher.hooks.map((hook) => [hook.command, hook.timeout])),
+  )
+  const bundle = (name: string) =>
+    `bun --no-env-file --config=/dev/null "\${PLUGIN_ROOT}/dist/${name}.js"`
+  expect(commands).toEqual([
+    [`${bundle("codex-hook")} session-start`, 20],
+    [`${bundle("session-hook")} dispatch-first --host codex`, 20],
+    [`${bundle("session-hook")} answers --host codex`, 20],
+    [`${bundle("codex-hook")} session-end`, 3],
+    [bundle("codex-tool-hook"), 10],
+    [bundle("codex-tool-hook"), 10],
+    [`${bundle("session-hook")} stop-open-asks --host codex`, 20],
+  ])
 })

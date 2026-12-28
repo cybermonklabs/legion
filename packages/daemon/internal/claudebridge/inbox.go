@@ -111,14 +111,56 @@ func init() {
 type owed struct {
 	id     string
 	answer <-chan InboxAnswer
-	watch  *turnWatch
+	watch  *inboxWatch
+	open   event
 }
 
-type turnWatch struct {
+type inboxWatch struct {
 	id       string
-	updates  chan string
+	updates  chan any
 	dropped  chan struct{}
 	peerGone chan struct{}
+}
+
+func newInboxWatch(id string, queue int) *inboxWatch {
+	return &inboxWatch{id: id, updates: make(chan any, queue), dropped: make(chan struct{}), peerGone: make(chan struct{})}
+}
+
+type watchSet map[*inboxWatch]struct{}
+
+func (s *watchSet) add(w *inboxWatch) {
+	if *s == nil {
+		*s = watchSet{}
+	}
+	(*s)[w] = struct{}{}
+}
+
+func (s watchSet) offer(w *inboxWatch, line any) bool {
+	select {
+	case w.updates <- line:
+		return true
+	default:
+		delete(s, w)
+		close(w.dropped)
+		return false
+	}
+}
+
+func (b *bridge) closeWatch(w *inboxWatch) {
+	if _, open := b.turnWatches[w]; open {
+		delete(b.turnWatches, w)
+		b.log.Printf("turn watch %s closed", w.id)
+	}
+	if _, open := b.inputs.open[w]; open {
+		delete(b.inputs.open, w)
+		b.log.Printf("input watch %s closed", w.id)
+	}
+}
+
+type turnState struct {
+	ID      string `json:"id"`
+	Running bool   `json:"running"`
+	Turn    string `json:"turn,omitempty"`
 }
 
 func (d delivery) respond(err error) {
@@ -175,7 +217,8 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			}
 			answer := make(chan InboxAnswer, 1)
 			var request event
-			var watch *turnWatch
+			var watch *inboxWatch
+			var open event
 			var refusal string
 			switch err := json.Unmarshal(line, &d); {
 			case err != nil:
@@ -184,10 +227,14 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				refusal = malformedDelivery
 			case d.Kind == "":
 				request = event{delivery: &delivery{id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, carried: d.Carried, answer: answer}}
-			case d.Kind == "turns" && d.ID == "":
-				refusal = "an inbox turns line has no id"
+			case (d.Kind == "turns" || d.Kind == "inputs") && d.ID == "":
+				refusal = "an inbox " + d.Kind + " line has no id"
 			case d.Kind == "turns":
-				watch = &turnWatch{id: d.ID, updates: make(chan string, inboxPending), dropped: make(chan struct{}), peerGone: make(chan struct{})}
+				watch = newInboxWatch(d.ID, inboxPending)
+				open = event{turnWatch: watch}
+			case d.Kind == "inputs":
+				watch = newInboxWatch(d.ID, inputWatchQueue)
+				open = event{inputWatch: watch}
 			case d.Kind == "stop" && d.ID == "":
 				refusal = "an inbox stop line has no id"
 			case d.Kind == "stop" && d.Turn == "":
@@ -199,7 +246,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			}
 			next := owed{id: d.ID, answer: answer}
 			if watch != nil {
-				next = owed{id: d.ID, watch: watch}
+				next = owed{id: d.ID, watch: watch, open: open}
 			}
 			select {
 			case pending <- next:
@@ -226,7 +273,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 	encoder := json.NewEncoder(conn)
 	for o := range pending {
 		if o.watch != nil {
-			serveTurns(conn, encoder, o.watch, hand, stop)
+			serveWatch(conn, encoder, o.watch, o.open, hand, stop)
 			return
 		}
 		var answer InboxAnswer
@@ -246,8 +293,8 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 	}
 }
 
-func serveTurns(conn net.Conn, encoder *json.Encoder, w *turnWatch, hand func(event) bool, stop <-chan struct{}) {
-	if !hand(event{watch: w}) {
+func serveWatch(conn net.Conn, encoder *json.Encoder, w *inboxWatch, open event, hand func(event) bool, stop <-chan struct{}) {
+	if !hand(open) {
 		return
 	}
 	defer hand(event{unwatch: w})
@@ -264,13 +311,8 @@ func serveTurns(conn net.Conn, encoder *json.Encoder, w *turnWatch, hand func(ev
 	}()
 	for {
 		select {
-		case turn := <-w.updates:
-			state := struct {
-				ID      string `json:"id"`
-				Running bool   `json:"running"`
-				Turn    string `json:"turn,omitempty"`
-			}{ID: w.id, Running: turn != "", Turn: turn}
-			if err := encoder.Encode(state); err != nil {
+		case line := <-w.updates:
+			if err := encoder.Encode(line); err != nil {
 				return
 			}
 		case <-w.peerGone:

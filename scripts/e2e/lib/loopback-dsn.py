@@ -2,7 +2,9 @@
 """loopback-dsn.py: print what libpq reads from a PostgreSQL DSN, or refuse the DSN.
 
 usage:
-  loopback-dsn.py NAME WHAT [--dbname DATABASE] [--reject-sslpassword]
+  loopback-dsn.py NAME WHAT [--reject-sslpassword]
+  loopback-dsn.py NAME WHAT --dbname DATABASE [--reject-sslpassword]
+  loopback-dsn.py NAME WHAT --url DATABASE [--reject-sslpassword]
 
 NAME is the environment variable that holds the DSN. WHAT is what the run does on that server,
 in a few words, and a refusal that is about the host ends with it. The DSN is read from the
@@ -38,6 +40,14 @@ a line break in a string the caller writes into a file, and a byte that is no UT
 surrogate (U+DCFF for the byte 0xFF) that no file can carry back to psql. A refusal of the rebuilt
 string names DATABASE and every keyword libpq does not read back as the DSN sets it.
 
+`--url DATABASE` prints the same connection as a `postgres://` URL, for a client that takes no
+keyword/value string: Bun's SQL client, to which Oh My Pi hands the contents of its
+OMP_SESSION_SQL_DSN_FILE. It refuses what `--dbname` refuses, a keyword such a URL does not carry
+(it carries host, port, user, password, dbname and sslmode), and a port that is no number. Every
+other value is percent-encoded; a password with no user name is written after an empty user name
+and its colon, before the `@`, which libpq and Bun's SQL client both read as no user name. libpq
+reads the URL back before the helper prints it, as it reads back the `--dbname` string.
+
 libpq's own parser reads the DSN (PQconninfoParse, through ctypes), because a shell pattern and
 libpq disagree about which text is the host:
 
@@ -68,11 +78,14 @@ import ctypes
 import ctypes.util
 import os
 import sys
+import urllib.parse
 
 USAGE = __doc__.split("\n\n", 2)[1]
 
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+URL_KEYWORDS = ("dbname", "host", "password", "port", "sslmode", "user")
 
 
 class Refusal(Exception):
@@ -131,7 +144,7 @@ def parsed(library, dsn):
     DSN itself says. A value is decoded with errors="surrogateescape", which round-trips every
     byte, so the host this helper prints is the host libpq reads whatever bytes the DSN holds.
     A byte that is no UTF-8 text becomes a surrogate, U+DCFF for the byte 0xFF, which does not
-    print: the --dbname mode refuses it with every other character it cannot write back, and
+    print: both rewrite modes refuse it with every other character they cannot write back, and
     host mode refuses it in the host, the hostaddr or the service alone.
     """
     message = ctypes.c_char_p()
@@ -235,26 +248,57 @@ def host_and_keywords(dsn, what, *, reject_sslpassword=False):
     return host, read
 
 
-def rewritten(dsn, what, database):
-    """Return the connection string that names database on the host dsn names, or raise the
-    Refusal it earns. libpq reads the string back: the check is libpq's answer, not the rebuild.
+def postgres_url(host, want):
+    """Return the postgres:// URL of the keywords want holds, on host, every value
+    percent-encoded, or raise the Refusal for a keyword such a URL does not carry or a port that
+    is no number. A password with no user name goes after an empty user name and its colon,
+    which libpq and Bun's SQL client both read as no user name."""
+    others = sorted(set(want) - set(URL_KEYWORDS))
+    if others:
+        raise Refusal(
+            f"sets {', '.join(others)}, which a postgres:// URL of the run's database does not"
+            " carry"
+        )
+    port = want.get("port", "0")
+    if not (port.isascii() and port.isdigit()):
+        raise Refusal("gives a port that is no number, which a postgres:// URL does not carry")
+
+    def encoded(value):
+        return urllib.parse.quote(value, safe="")
+
+    userinfo = ""
+    if "user" in want or "password" in want:
+        secret = f":{encoded(want['password'])}" if "password" in want else ""
+        userinfo = f"{encoded(want.get('user', ''))}{secret}@"
+    authority = f"[{host}]" if ":" in host else host
+    if "port" in want:
+        authority += f":{port}"
+    query = f"?sslmode={encoded(want['sslmode'])}" if "sslmode" in want else ""
+    return f"postgres://{userinfo}{authority}/{encoded(want['dbname'])}{query}"
+
+
+def rewritten(dsn, what, database, url=False, *, reject_sslpassword=False):
+    """Return the connection string, or with url the postgres:// URL, that names database on the
+    host dsn names, or raise the Refusal it earns. libpq reads what it returns back: the check is
+    libpq's answer, not the rebuild.
     """
-    _, read = host_and_keywords(dsn, what)
+    kind, short = ("URL", "URL") if url else ("connection string", "string")
+    host, read = host_and_keywords(dsn, what, reject_sslpassword=reject_sslpassword)
     for keyword in sorted(read):
         if unprintable_character(read[keyword]) is not None:
             raise Refusal(
                 f"gives {keyword} a character that does not print: it reaches the"
-                " rewritten connection string, where a caller writes that string into a file,"
+                f" rewritten {kind}, where a caller writes that {short} into a file,"
                 " and this refusal prints no value that holds one"
             )
     want = dict(read, dbname=database)
-    string = connection_string(want)
+    string = postgres_url(host, want) if url else connection_string(want)
     got = parsed(libpq(), string.encode("utf-8", "surrogateescape"))
     lost = sorted(keyword for keyword in want if got.get(keyword) != want[keyword])
     if lost:
         raise Refusal(
             f"cannot be rewritten to name the database {shown(database)}:"
-            f" the rewritten connection string loses what the DSN sets for {', '.join(lost)}"
+            f" the rewritten {kind} loses what the DSN sets for {', '.join(lost)}"
         )
     return string
 
@@ -267,8 +311,8 @@ def main(argv):
     reject_sslpassword = "--reject-sslpassword" in argv[2:]
     if reject_sslpassword:
         rest = argv[:2] + [value for value in argv[2:] if value != "--reject-sslpassword"]
-    if len(rest) == 4 and rest[2] == "--dbname" and rest[3] != "":
-        mode, database, rest = "dbname", rest[3], rest[:2]
+    if len(rest) == 4 and rest[2] in ("--dbname", "--url") and rest[3] != "":
+        mode, database, rest = rest[2][2:], rest[3], rest[:2]
     if len(rest) != 2 or "--reject-sslpassword" in rest:
         print(USAGE, file=sys.stderr)
         return 2
@@ -278,12 +322,14 @@ def main(argv):
         print(f"{name} is not set", file=sys.stderr)
         return 1
     try:
-        if mode == "dbname":
-            if reject_sslpassword:
-                host_and_keywords(dsn, what, reject_sslpassword=True)
-            print(rewritten(dsn, what, database))
-        else:
+        if mode == "host":
             print(host_and_keywords(dsn, what, reject_sslpassword=reject_sslpassword)[0])
+        else:
+            print(
+                rewritten(
+                    dsn, what, database, url=mode == "url", reject_sslpassword=reject_sslpassword
+                )
+            )
     except Refusal as refusal:
         print(f"{name} {refusal}", file=sys.stderr)
         return 1

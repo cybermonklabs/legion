@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The agent live view draws a message Dispatch stores, a reply the session sent through it or a
+  message from someone other than the reader, as a delivered message's card with its author as
+  the sender line, and a subagent call's requested tasks as rows with no state of their own until
+  a child of the call is known. A person's `!command` shows its `$` line and an exit badge, each
+  call's header names its title or its tool's name, an edit's diff is coloured by its file's
+  language with the changed words marked, and each capped list (images, choices, questions,
+  tasks, subagents) says how many it left out. A `/clear` takes the old to-do list and subagents
+  out of the activity pane and the pills, and a picture's `[image]` placeholder no longer shows
+  beside the picture. When a session's plugin changes under an open page, the new process's
+  replay takes the place of the rows the earlier one sent, so no line shows twice. A call keeps
+  the status its publisher sent after its turn ends; only an older publisher's call, which sends
+  none, reads incomplete once its turn ended.
+time: 2026-12-19T01:00:00Z
+custom:
+    Issue: LINUX-2501

@@ -19,23 +19,26 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
-import { codexRow } from "../src/codex/codex-agent-stream"
-import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
 import {
   type CodexInboxItem,
+  codexInboxDirectory,
   inboxContext,
   inboxDeliveries,
   putInbox,
+  recordFollowing,
   recordQueued,
+  startContext,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { codexRow } from "../src/codex/codex-rows"
+import { fitArgument, spilledEnding } from "../src/codex/codex-spill"
 import {
   type CodexTranscriptEvent,
   findTranscript,
-  followTranscript,
   latestTurnCwd,
   transcriptReader,
 } from "../src/codex/codex-transcript"
+import { followTranscript } from "../src/transcript-follower"
 
 const FIXTURE = join(import.meta.dir, "fixtures", "codex", "rollout-0.154.0.jsonl")
 
@@ -53,11 +56,33 @@ function transcriptEvents(raw: string): CodexTranscriptEvent[] {
   return transcriptReader()(raw)
 }
 
+const SESSION = "session-1"
+
+function rolloutEvents(
+  read: (raw: string, start?: number) => CodexTranscriptEvent[],
+  lines: readonly string[],
+): CodexTranscriptEvent[] {
+  let start = 0
+  return lines.flatMap((line) => {
+    const events = read(line, start)
+    start += Buffer.byteLength(line) + 1
+    return events
+  })
+}
+
+const QUEUED_SENDER_NOT_RECORDED =
+  "sender not recorded: a person, another session, Dispatch or a notice"
+const HOOK_SENDERS_NOT_RECORDED =
+  "senders not recorded: a hook, a person, another session, Dispatch or a notice"
+const DEVELOPER_SENDERS_NOT_RECORDED =
+  "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
+
 describe("transcriptReader", () => {
-  test("reads a real Codex transcript into turns, paths, settings, context, messages and one tool call", () => {
+  test("reads a real Codex transcript into turns, paths, settings, context, messages and one tool call with its record", () => {
     const events = eventsOf(FIXTURE)
     expect(events.map((event) => event.kind)).toEqual([
       "paths",
+      "history",
       "turn-started",
       "event",
       "event",
@@ -75,6 +100,7 @@ describe("transcriptReader", () => {
       "settings",
       "user",
       "tool-call",
+      "tool-item",
       "event",
       "tool-result",
       "assistant",
@@ -94,6 +120,21 @@ describe("transcriptReader", () => {
       id: "fc_20",
       kind: "tool-call",
       name: "exec_command",
+    })
+    expect(events.find((event) => event.kind === "tool-item")).toEqual({
+      at: Date.parse("2026-11-13T23:59:18.724Z"),
+      id: "call_20",
+      item: {
+        command: "echo step",
+        cwd: "/work",
+        endedAt: 1_794_614_358_724,
+        exitCode: 0,
+        output: "step\n",
+        startedAt: 1_794_614_358_724,
+        status: "completed",
+        type: "command",
+      },
+      kind: "tool-item",
     })
     const result = events.find((event) => event.kind === "tool-result")
     expect(result).toMatchObject({ callId: "call_20", kind: "tool-result" })
@@ -133,8 +174,104 @@ describe("transcriptReader", () => {
       type: "event_msg",
     })
     expect(transcriptEvents(line)).toEqual([
-      { at: Date.parse("2026-11-14T00:00:00.000Z"), kind: "turn-ended", turnId: "t1" },
+      {
+        aborted: true,
+        at: Date.parse("2026-11-14T00:00:00.000Z"),
+        kind: "turn-ended",
+        turnId: "t1",
+      },
     ])
+  })
+
+  const MODEL_ERROR = "Selected model is at capacity. Please try a different model."
+  const turnEnd = (payload: object): string =>
+    JSON.stringify({
+      ordinal: 7,
+      payload: { turn_id: "t1", ...payload },
+      timestamp: "2026-11-14T00:00:00.000Z",
+      type: "event_msg",
+    })
+  const endedAt = Date.parse("2026-11-14T00:00:00.000Z")
+
+  test("a turn that completed with an error shows Codex's event with the error's words, then ends the turn", () => {
+    const line = turnEnd({
+      error: { codex_error_info: "server_overloaded", message: MODEL_ERROR },
+      last_agent_message: null,
+      type: "task_complete",
+    })
+    expect(transcriptEvents(line)).toEqual([
+      { at: endedAt, content: MODEL_ERROR, id: "codex-line-7", kind: "event", origin: "Codex" },
+      { at: endedAt, failed: true, kind: "turn-ended", turnId: "t1" },
+    ])
+  })
+
+  const stops = [
+    ["replaced", undefined, "replaced", true],
+    ["review_ended", { message: MODEL_ERROR }, MODEL_ERROR, true],
+    ["budget_limited", undefined, "Goal budget reached - the turn was stopped.", false],
+    ["budget_limited", { message: MODEL_ERROR }, MODEL_ERROR, false],
+    ["interrupted", { message: MODEL_ERROR }, undefined, false],
+  ] as const
+  test.each(stops)(
+    "a turn Codex stopped as %s with error %p shows Codex's event with %p before its end, which reads as failed: %p",
+    (reason, error, words, failed) => {
+      const line = turnEnd({ reason, type: "turn_aborted", ...(error && { error }) })
+      const end: Extract<CodexTranscriptEvent, { kind: "turn-ended" }> = {
+        aborted: true,
+        at: endedAt,
+        kind: "turn-ended",
+        turnId: "t1",
+        ...(failed && { failed: true }),
+      }
+      expect(transcriptEvents(line)).toEqual(
+        words === undefined
+          ? [end]
+          : [
+              { at: endedAt, content: words, id: "codex-line-7", kind: "event", origin: "Codex" },
+              end,
+            ],
+      )
+    },
+  )
+
+  test("a subagent's notice names the subagent its JSON body names, and words that only look like one name none", () => {
+    for (const [file, id, agentPath] of [
+      [
+        "rollout-0.171.0-interrupt.jsonl",
+        "msg_01a29085-c8d1-7840-9e12-b09eda012d3a",
+        "01a29061-1b0b-7261-9ec5-bbe9416a28b4",
+      ],
+      ["rollout-kinds.jsonl", '"id":"subagent"', "explorer"],
+    ] as const) {
+      const notice = readFileSync(join(import.meta.dir, "fixtures", "codex", file), "utf8")
+        .split("\n")
+        .filter((line) => line.includes(id))
+        .flatMap((line) => transcriptEvents(line))
+      expect(notice).toEqual([
+        expect.objectContaining({ agentPath, kind: "event", origin: "Codex agent message" }),
+      ])
+    }
+    for (const text of [
+      "<subagent_notification>\nthe agent explorer finished\n</subagent_notification>",
+      '<subagent_notification>\n{"status":"completed"}\n</subagent_notification>',
+    ]) {
+      const line = JSON.stringify({
+        payload: {
+          content: [{ text, type: "input_text" }],
+          id: "typed",
+          internal_chat_message_metadata_passthrough: {
+            content_item_kinds: ["multi_agent.subagent_notification"],
+          },
+          role: "user",
+          type: "message",
+        },
+        timestamp: "2026-11-14T00:00:00.000Z",
+        type: "response_item",
+      })
+      expect(transcriptEvents(line)).toEqual([
+        expect.not.objectContaining({ agentPath: expect.anything() }),
+      ])
+    }
   })
 
   test("a line that is not JSON, or a kind it does not use, yields nothing", () => {
@@ -148,7 +285,9 @@ describe("transcriptReader", () => {
       payload: { reason: "interrupted", turn_id: "t1", type: "turn_aborted" },
       type: "event_msg",
     })
-    expect(transcriptEvents(line)).toEqual([{ at: 0, kind: "turn-ended", turnId: "t1" }])
+    expect(transcriptEvents(line)).toEqual([
+      { aborted: true, at: 0, kind: "turn-ended", turnId: "t1" },
+    ])
   })
 
   const contextLine = (
@@ -260,16 +399,14 @@ describe("transcriptReader", () => {
       timestamp: "2026-11-14T00:00:00.000Z",
       type: "event_msg",
     })
-    const inbox = join(directory, "long-cut")
-    recordQueued(
-      inbox,
-      words,
-      { content: "the whole message", dispatchMessageId: "long-send" },
-      QUEUED_AT,
-    )
-    const read = transcriptReader(inboxDeliveries(inbox))
+    const state = join(directory, "long-cut")
+    recordQueued(codexInboxDirectory(state, SESSION), queueClientId(QUEUED_AT + 40), words, {
+      content: "the whole message",
+      dispatchMessageId: "long-send",
+    })
+    const read = transcriptReader(inboxDeliveries(state, SESSION))
     const started = performance.now()
-    const events = read(line)
+    const events = read(line, 0)
     const took = performance.now() - started
 
     expect(events).toEqual([
@@ -401,15 +538,17 @@ describe("transcriptReader", () => {
   // If this test fails because it is brittle, delete it.
   test("a person's message of 1,320,005 characters a hook delivered, holding 20,000 card and item lines, is one row read within 1,000 ms", async () => {
     expect(longWords).toHaveLength(1_320_005)
-    const inbox = join(directory, "long-hook")
+    const state = join(directory, "long-hook")
     const line = contextLine(
       "developer",
-      await hookContext(inbox, [{ content: longWords, dispatchMessageId: "m1" }]),
+      await hookContext(codexInboxDirectory(state, SESSION), [
+        { content: longWords, dispatchMessageId: "m1" },
+      ]),
       ["hooks.additional_context"],
     )
-    const read = transcriptReader(inboxDeliveries(inbox))
+    const read = transcriptReader(inboxDeliveries(state, SESSION))
     const started = performance.now()
-    const events = read(line)
+    const events = read(line, 0)
     const took = performance.now() - started
 
     expect(events).toEqual([
@@ -423,21 +562,29 @@ describe("transcriptReader", () => {
     const context = inboxContext([{ content: longWords, dispatchMessageId: "m1" }])
     expect(context).toHaveLength(1_320_142)
     const line = contextLine("developer", context, ["hooks.additional_context"])
-    const read = transcriptReader(inboxDeliveries(join(directory, "no-deliveries")))
+    const read = transcriptReader(inboxDeliveries(join(directory, "no-deliveries"), SESSION))
     const started = performance.now()
-    const events = read(line)
+    const events = read(line, 0)
     const took = performance.now() - started
 
     expect(events).toEqual([
-      { at, content: context, id: "long", kind: "event", origin: "Codex hook" },
+      { at, content: context, id: "long", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
     ])
     expect(took).toBeLessThan(1_000)
   })
 })
 
+function rolloutOf(directory: string): string {
+  return join(directory, "rollout.jsonl")
+}
+
 async function hookContext(directory: string, items: readonly CodexInboxItem[]): Promise<string> {
   for (const item of items) await putInbox(directory, item)
-  return inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
+  return inboxContext(
+    (await takeInbox(directory, "hook", undefined, false, rolloutOf(directory))).map(
+      ({ item }) => item,
+    ),
+  )
 }
 
 const QUEUED_AT = 1_794_614_400_000
@@ -464,7 +611,7 @@ function userMessageLine(id: string, words: string, clientId?: string): string {
 }
 
 describe("the sender of a row this plugin delivered", () => {
-  const inboxes = temporaryDirectories("codex-transcript-inbox")
+  const states = temporaryDirectories("codex-transcript-state")
   const at = Date.parse("2026-11-14T00:00:00.000Z")
   const hookLine = (words: string): string =>
     JSON.stringify({
@@ -482,44 +629,303 @@ describe("the sender of a row this plugin delivered", () => {
     })
 
   test("a person's message that holds a typed Dispatch item line is one row, with all of its words and the tag the inbox delivered it under", async () => {
-    const inbox = inboxes()
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
     const words =
       "My own question.\n\nA person wrote to you from Dispatch (message 0000-typed-by-me):\nThis line is mine too."
     const context = await hookContext(inbox, [{ content: words, dispatchMessageId: "real-id-1" }])
 
-    expect(transcriptReader(inboxDeliveries(inbox))(hookLine(context))).toEqual([
+    expect(transcriptReader(inboxDeliveries(state, SESSION))(hookLine(context), 0)).toEqual([
       { at, dispatchMessageId: "real-id-1", id: "hook:0", kind: "user", text: words },
     ])
-    expect(transcriptReader(inboxDeliveries(inboxes()))(hookLine(context))).toEqual([
-      { at, content: context, id: "hook", kind: "event", origin: "Codex hook" },
+    expect(transcriptReader(inboxDeliveries(states(), SESSION))(hookLine(context), 0)).toEqual([
+      { at, content: context, id: "hook", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
     ])
   })
 
-  test("a Send codex queue was handed keeps its Dispatch tag live and after a restart, and the same words typed at the terminal stay untagged", () => {
-    const inbox = inboxes()
-    recordQueued(
-      inbox,
-      "Ship it.",
-      { content: "Ship it.", dispatchMessageId: "send-1", eventId: "event-1" },
-      QUEUED_AT,
+  test("a hook context with no record of its own is named from the surviving taken files that make it, and under the label once they are gone", async () => {
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
+    const send = { content: "Mid-turn words", dispatchMessageId: "send-hook" }
+    const card = { content: "envoy:\n  from: peer\n  message: hello", eventId: "card-hook" }
+    const context = await hookContext(inbox, [send, card])
+    rmSync(join(inbox, "contexts"), { recursive: true })
+    const read = (): CodexTranscriptEvent[] =>
+      transcriptReader(inboxDeliveries(state, SESSION))(hookLine(context), 0)
+
+    expect(read()).toMatchObject([
+      { dispatchMessageId: "send-hook", id: "hook:0", kind: "user", text: "Mid-turn words" },
+      { card: true, content: "hello", id: "hook:1", kind: "event" },
+    ])
+    rmSync(join(inbox, "taken"), { recursive: true })
+    expect(read()).toEqual([
+      { at, content: context, id: "hook", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
+    ])
+  })
+
+  test("the plugin's SessionStart contexts, and the later line that carries the rest of one, show as its hook's", async () => {
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
+    const short = "This Codex session reaches Dispatch through the `dispatch` tool."
+    expect(await startContext(inbox, short, rolloutOf(inbox))).toBe(short)
+    const long = Array.from({ length: 2_000 }, (_, index) => `- ask ${index}`).join("\n")
+    const start = await startContext(inbox, long, rolloutOf(inbox))
+    const [rest] = await takeInbox(inbox, "server")
+    if (rest === undefined) throw new Error("no later line holds the rest")
+    const restId = queueClientId(QUEUED_AT + 40)
+    recordQueued(inbox, restId, rest.item.content, rest.item)
+
+    expect(
+      rolloutEvents(transcriptReader(inboxDeliveries(state, SESSION)), [
+        hookLine(short),
+        hookLine(start),
+        userMessageLine("rest", rest.item.content, restId),
+      ]),
+    ).toEqual([
+      { at, content: short, id: "hook", kind: "event", origin: "Codex hook" },
+      { at, content: start, id: "hook", kind: "event", origin: "Codex hook" },
+      { at, content: rest.item.content, id: "rest", kind: "event", origin: "Codex hook" },
+    ])
+  })
+
+  test("a context of the same words as one this plugin's hook recorded, written before the record, shows under the label", async () => {
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
+    const rollout = join(states(), "rollout.jsonl")
+    const short = "This Codex session reaches Dispatch through the `dispatch` tool."
+    const card = { content: "envoy:\n  from: peer\n  message: hello", eventId: "card-hook" }
+    const older = [hookLine(short), hookLine(inboxContext([card]))].join("\n")
+    writeFileSync(rollout, `${older}\n`)
+    const after = Buffer.byteLength(older) + 1
+    expect(await startContext(inbox, short, rollout)).toBe(short)
+    await putInbox(inbox, card)
+    const context = inboxContext(
+      (await takeInbox(inbox, "hook", undefined, false, rollout)).map(({ item }) => item),
     )
+    rmSync(join(inbox, "taken"), { recursive: true })
+    const read = transcriptReader(inboxDeliveries(state, SESSION))
+
+    expect(read(hookLine(short), 0)).toEqual([
+      { at, content: short, id: "hook", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
+    ])
+    expect(read(hookLine(context), Buffer.byteLength(hookLine(short)) + 1)).toEqual([
+      { at, content: context, id: "hook", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
+    ])
+    expect(read(hookLine(short), after)).toEqual([
+      { at, content: short, id: "hook", kind: "event", origin: "Codex hook" },
+    ])
+    expect(read(hookLine(context), after + Buffer.byteLength(hookLine(short)) + 1)).toMatchObject([
+      { card: true, content: "hello", id: "hook:0", kind: "event" },
+    ])
+    const later = after + 2 * (Buffer.byteLength(hookLine(short)) + 1)
+    expect(read(hookLine(short), later)).toEqual([
+      { at, content: short, id: "hook", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
+    ])
+    expect(read(hookLine(short), after)).toEqual([
+      { at, content: short, id: "hook", kind: "event", origin: "Codex hook" },
+    ])
+  })
+
+  test("a context whose hook was handed no rollout keeps no record, and shows under the label", async () => {
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
+    const short = "This Codex session reaches Dispatch through the `dispatch` tool."
+    expect(await startContext(inbox, short)).toBe(short)
+    await putInbox(inbox, { content: "Mid-turn words", eventId: "ev" })
+    const context = inboxContext((await takeInbox(inbox, "hook")).map(({ item }) => item))
+    rmSync(join(inbox, "taken"), { recursive: true })
+    const read = transcriptReader(inboxDeliveries(state, SESSION))
+
+    expect(read(hookLine(short), 0)).toEqual([
+      { at, content: short, id: "hook", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
+    ])
+    expect(read(hookLine(context), 100)).toEqual([
+      { at, content: context, id: "hook", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
+    ])
+  })
+
+  test("a developer item of a rollout with no kinds is named by a record of the plugin's, else shows under the label", async () => {
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
+    const context = await hookContext(inbox, [{ content: "Mid-turn words", eventId: "ev" }])
+    const kindless = (words: string): string =>
+      JSON.stringify({
+        payload: {
+          content: [{ text: words, type: "input_text" }],
+          id: "kindless",
+          role: "developer",
+          type: "message",
+        },
+        timestamp: "2026-11-14T00:00:00.000Z",
+        type: "response_item",
+      })
+
+    expect(
+      rolloutEvents(transcriptReader(inboxDeliveries(state, SESSION)), [
+        kindless(context),
+        kindless("Use the installed plugins."),
+      ]),
+    ).toEqual([
+      {
+        at,
+        card: true,
+        content: "Mid-turn words",
+        id: "kindless:0",
+        kind: "event",
+        origin: "Envoy message",
+      },
+      {
+        at,
+        content: "Use the installed plugins.",
+        id: "kindless",
+        kind: "event",
+        origin: DEVELOPER_SENDERS_NOT_RECORDED,
+      },
+    ])
+  })
+
+  test("a Send the plugin queued keeps its Dispatch tag live and after a restart, by its line's very client id, and the same words typed at the terminal stay untagged", () => {
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
+    const queued = queueClientId(QUEUED_AT + 40)
+    recordQueued(inbox, queued, "Ship it.", {
+      content: "Ship it.",
+      dispatchMessageId: "send-1",
+      eventId: "event-1",
+    })
     const lines = [
-      userMessageLine("queued", "Ship it.", queueClientId(QUEUED_AT + 40)),
+      userMessageLine("queued", "Ship it.", queued),
       userMessageLine("typed", "Ship it.", "8b73ada1-99dd-4315-9f41-a8da79cae2a5"),
     ]
-    const rows = (read: (raw: string) => CodexTranscriptEvent[]): unknown[] =>
-      lines
-        .flatMap((line) => read(line))
-        .map((event) => [
-          event.kind === "user" ? event.id : event.kind,
-          event.kind === "user" ? event.dispatchMessageId : undefined,
-        ])
-    const live = rows(transcriptReader(inboxDeliveries(inbox)))
+    const rows = (read: (raw: string, start?: number) => CodexTranscriptEvent[]): unknown[] =>
+      rolloutEvents(read, lines).map((event) => [
+        event.kind === "user" ? event.id : event.kind,
+        event.kind === "user" ? event.dispatchMessageId : undefined,
+      ])
+    const live = rows(transcriptReader(inboxDeliveries(state, SESSION)))
     expect(live).toEqual([
       ["queued", "send-1"],
       ["typed", undefined],
     ])
-    expect(rows(transcriptReader(inboxDeliveries(inbox)))).toEqual(live)
+    expect(rows(transcriptReader(inboxDeliveries(state, SESSION)))).toEqual(live)
+  })
+
+  test("a later line under the client id of a Send the plugin queued, in the Send's very words, shows under the label, live, when read again and after a restart", () => {
+    const state = states()
+    const send = queueClientId(QUEUED_AT + 40)
+    recordQueued(codexInboxDirectory(state, SESSION), send, "Ship it.", {
+      content: "Ship it.",
+      dispatchMessageId: "send-1",
+    })
+    const lines = [
+      userMessageLine("send", "Ship it.", send),
+      userMessageLine("copy", "Ship it.", send),
+    ]
+    const rows: CodexTranscriptEvent[] = [
+      {
+        at,
+        attachments: [],
+        dispatchMessageId: "send-1",
+        id: "send",
+        kind: "user",
+        text: "Ship it.",
+        texts: ["Ship it."],
+      },
+      { at, content: "Ship it.", id: "copy", kind: "event", origin: QUEUED_SENDER_NOT_RECORDED },
+    ]
+    const read = transcriptReader(inboxDeliveries(state, SESSION))
+
+    expect(rolloutEvents(read, lines)).toEqual(rows)
+    expect(rolloutEvents(read, lines)).toEqual(rows)
+    expect(rolloutEvents(transcriptReader(inboxDeliveries(state, SESSION)), lines)).toEqual(rows)
+  })
+
+  test("a hand-run codex queue of a recorded Send's words, just before and just after it, is the person's while the plugin follows the session, and under the label otherwise", () => {
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
+    const send = queueClientId(QUEUED_AT + 40)
+    recordQueued(inbox, send, "Ship it.", { content: "Ship it.", dispatchMessageId: "send-1" })
+    const lines = [
+      userMessageLine("before", "Ship it.", queueClientId(QUEUED_AT + 20)),
+      userMessageLine("send", "Ship it.", send),
+      userMessageLine("after", "Ship it.", queueClientId(QUEUED_AT + 60)),
+    ]
+    const rows = (following: boolean): unknown[] =>
+      rolloutEvents(transcriptReader(inboxDeliveries(state, SESSION, () => following)), lines).map(
+        (event) =>
+          event.kind === "user"
+            ? [event.id, event.dispatchMessageId]
+            : event.kind === "event"
+              ? [event.id, event.origin]
+              : [],
+      )
+    const end = recordFollowing(inbox, "this process", QUEUED_AT)
+    expect(rows(true)).toEqual([
+      ["before", undefined],
+      ["send", "send-1"],
+      ["after", undefined],
+    ])
+    end()
+    expect(rows(false)).toEqual(rows(true))
+    const laterState = states()
+    const later = codexInboxDirectory(laterState, SESSION)
+    recordQueued(later, send, "Ship it.", { content: "Ship it.", dispatchMessageId: "send-1" })
+    recordFollowing(later, "a process that has stopped", QUEUED_AT + 1_000)
+    expect(
+      rolloutEvents(transcriptReader(inboxDeliveries(laterState, SESSION)), lines).map((event) =>
+        event.kind === "user"
+          ? [event.id, event.dispatchMessageId]
+          : event.kind === "event"
+            ? [event.id, event.origin]
+            : [],
+      ),
+    ).toEqual([
+      ["before", QUEUED_SENDER_NOT_RECORDED],
+      ["send", "send-1"],
+      ["after", QUEUED_SENDER_NOT_RECORDED],
+    ])
+  })
+
+  test("main's record of a queued Send names the Send by its position, and not the earlier hand-run line of the same words", () => {
+    const state = join(directory, "main-records")
+    mkdirSync(join(state, "turns", "thread-1.queued"), { recursive: true })
+    const handRun = userMessageLine("hand-run", "Words W", queueClientId(QUEUED_AT + 10))
+    const turnEnded = JSON.stringify({
+      payload: { turn_id: "turn-1", type: "task_complete" },
+      timestamp: "2026-11-14T00:00:00.000Z",
+      type: "event_msg",
+    })
+    const send = userMessageLine("send", "Words W", queueClientId(QUEUED_AT + 5_000))
+    const rollout = [handRun, turnEnded, send]
+    const starts = rollout.map((_, index) =>
+      rollout.slice(0, index).reduce((bytes, line) => bytes + Buffer.byteLength(line) + 1, 0),
+    )
+    const afterByte = starts[2] ?? 0
+    writeFileSync(
+      join(state, "turns", "thread-1.queued", "record.json"),
+      JSON.stringify({
+        afterByte,
+        argument: "Words W",
+        order: 0,
+        take: { messageId: "send-w", sessionId: "thread-1" },
+      }),
+    )
+    const read = transcriptReader(inboxDeliveries(state, "thread-1"))
+    const events = rollout.flatMap((line, index) => read(line, starts[index]))
+
+    expect(events.filter((event) => event.kind === "user" || event.kind === "event")).toEqual([
+      { at, content: "Words W", id: "hand-run", kind: "event", origin: QUEUED_SENDER_NOT_RECORDED },
+      {
+        at,
+        attachments: [],
+        dispatchMessageId: "send-w",
+        id: "send",
+        kind: "user",
+        take: { messageId: "send-w", sessionId: "thread-1" },
+        text: "Words W",
+        texts: ["Words W"],
+      },
+    ])
   })
 
   const sendCard =
@@ -533,11 +939,12 @@ describe("the sender of a row this plugin delivered", () => {
   }
 
   test("a Send codex queue was handed as a card is its tagged row, in its words, under its author, with its take", () => {
-    const inbox = inboxes()
-    recordQueued(inbox, sendCard, sendAsCard, QUEUED_AT)
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
+    recordQueued(inbox, queueClientId(QUEUED_AT + 40), sendCard, sendAsCard)
     const line = userMessageLine("queued", sendCard, queueClientId(QUEUED_AT + 40))
 
-    expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([
+    expect(transcriptReader(inboxDeliveries(state, SESSION))(line, 0)).toEqual([
       {
         at,
         attachments: [],
@@ -553,10 +960,11 @@ describe("the sender of a row this plugin delivered", () => {
   })
 
   test("a Send the hook delivered as a card is its tagged row, in its words, under its author", async () => {
-    const inbox = inboxes()
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
     const context = await hookContext(inbox, [sendAsCard])
 
-    expect(transcriptReader(inboxDeliveries(inbox))(hookLine(context))).toEqual([
+    expect(transcriptReader(inboxDeliveries(state, SESSION))(hookLine(context), 0)).toEqual([
       {
         at,
         card: { notes: [], sender: "alice" },
@@ -587,10 +995,11 @@ describe("the sender of a row this plugin delivered", () => {
   ] as const)(
     "a card of %s the hook delivered is its tagged row",
     async (_, content, card) => {
-      const inbox = inboxes()
+      const state = states()
+      const inbox = codexInboxDirectory(state, SESSION)
       const context = await hookContext(inbox, [{ ...sendAsCard, content }])
 
-      expect(transcriptReader(inboxDeliveries(inbox))(hookLine(context))).toEqual([
+      expect(transcriptReader(inboxDeliveries(state, SESSION))(hookLine(context), 0)).toEqual([
         { at, card, dispatchMessageId: "send-1", id: "hook:0", kind: "user", text: "Ship it." },
       ])
     },
@@ -723,11 +1132,12 @@ describe("the sender of a row this plugin delivered", () => {
   ] as const)(
     "%s codex queue was handed carries its take on its row",
     (_label, item, row) => {
-      const inbox = inboxes()
-      recordQueued(inbox, item.content, item, QUEUED_AT)
+      const state = states()
+      const inbox = codexInboxDirectory(state, SESSION)
+      recordQueued(inbox, queueClientId(QUEUED_AT + 40), item.content, item)
       const line = userMessageLine("queued", item.content, queueClientId(QUEUED_AT + 40))
 
-      expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([row])
+      expect(transcriptReader(inboxDeliveries(state, SESSION))(line, 0)).toEqual([row])
     },
     150_000,
   )
@@ -736,19 +1146,20 @@ describe("the sender of a row this plugin delivered", () => {
     const body = `${"word ".repeat(20_000)}end`
     const longCard = `envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: alice\n    payload:\n      body: ${body}\n  body_note: edited 2026-09-30T01:00:00Z`
     const queue = () => {
-      const inbox = inboxes()
+      const state = states()
+      const inbox = codexInboxDirectory(state, SESSION)
       const argument = fitArgument(longCard, join(inbox, "long-messages"))
       const item: CodexInboxItem = { ...sendAsCard, content: longCard }
-      recordQueued(inbox, argument, item, QUEUED_AT)
-      return { argument, inbox }
+      recordQueued(inbox, queueClientId(QUEUED_AT + 40), argument, item)
+      return { argument, inbox, state }
     }
 
     test("is its tagged row in the stored body, read whole from the spill file", () => {
-      const { argument, inbox } = queue()
+      const { argument, state } = queue()
       expect(argument.length).toBeLessThan(longCard.length)
       const line = userMessageLine("queued", argument, queueClientId(QUEUED_AT + 40))
 
-      expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([
+      expect(transcriptReader(inboxDeliveries(state, SESSION))(line, 0)).toEqual([
         {
           at,
           attachments: [],
@@ -764,11 +1175,11 @@ describe("the sender of a row this plugin delivered", () => {
     })
 
     test("whose spill file is gone is the start Codex got and the spill line, its path hidden", () => {
-      const { argument, inbox } = queue()
+      const { argument, inbox, state } = queue()
       rmSync(join(inbox, "long-messages"), { recursive: true })
       const line = userMessageLine("queued", argument, queueClientId(QUEUED_AT + 40))
 
-      const [row] = transcriptReader(inboxDeliveries(inbox))(line)
+      const [row] = transcriptReader(inboxDeliveries(state, SESSION))(line, 0)
       expect(row?.kind).toBe("user")
       const text = row?.kind === "user" ? row.text : ""
       expect(text.startsWith("word word")).toBe(true)
@@ -782,17 +1193,48 @@ describe("the sender of a row this plugin delivered", () => {
   const sessionMeta = (source: string): string =>
     JSON.stringify({ payload: { cwd: "/w", source }, type: "session_meta" })
   test.each([
-    ["of no recorded sender in an interactive session", "cli", undefined, unrecorded],
-    ["a person's, typed at the terminal", "cli", "8b73ada1-99dd-4315-9f41-a8da79cae2a5", undefined],
-    ["a person's, handed to codex queue", "vscode", queueClientId(QUEUED_AT), undefined],
-    ["of no recorded sender in a session codex exec started", "exec", undefined, unrecorded],
-    ["of no recorded sender where no session_meta was read", undefined, undefined, unrecorded],
+    ["of no recorded sender in an interactive session", "cli", undefined, false, unrecorded],
+    [
+      "a person's, typed at the terminal",
+      "cli",
+      "8b73ada1-99dd-4315-9f41-a8da79cae2a5",
+      false,
+      undefined,
+    ],
+    [
+      "a person's, queued by hand while the plugin follows the session",
+      "vscode",
+      queueClientId(QUEUED_AT),
+      true,
+      undefined,
+    ],
+    [
+      "of no recorded sender, queued while no record of following covers it",
+      "vscode",
+      queueClientId(QUEUED_AT),
+      false,
+      QUEUED_SENDER_NOT_RECORDED,
+    ],
+    ["of no recorded sender in a session codex exec started", "exec", undefined, false, unrecorded],
+    [
+      "of no recorded sender where no session_meta was read",
+      undefined,
+      undefined,
+      false,
+      unrecorded,
+    ],
   ] as const)(
     "a whole realtime delegation block is %s",
-    (_label, source, clientId, origin) => {
-      const read = transcriptReader(inboxDeliveries(inboxes()))
-      if (source !== undefined) read(sessionMeta(source))
-      const events = read(userMessageLine("delegation", delegation, clientId))
+    (_label, source, clientId, followed, origin) => {
+      const state = states()
+      if (followed) {
+        recordFollowing(codexInboxDirectory(state, SESSION), "this process", QUEUED_AT - 1_000)
+      }
+      const read = transcriptReader(inboxDeliveries(state, SESSION, () => followed))
+      const events = rolloutEvents(read, [
+        ...(source === undefined ? [] : [sessionMeta(source)]),
+        userMessageLine("delegation", delegation, clientId),
+      ]).filter((event) => event.kind === "user" || event.kind === "event")
       expect(events).toEqual([
         origin === undefined
           ? {
@@ -825,8 +1267,7 @@ describe("the sender of a row this plugin delivered", () => {
         kind: "event",
         origin: unrecorded,
       })
-      const read = transcriptReader(inboxDeliveries(inboxes()))
-      const events = [
+      const events = rolloutEvents(transcriptReader(inboxDeliveries(states(), SESSION)), [
         ...(source === undefined ? [] : [sessionMeta(source)]),
         eventLine({ turn_id: "turn-1", type: "task_started" }),
         userMessageLine("first", delegation),
@@ -839,9 +1280,14 @@ describe("the sender of a row this plugin delivered", () => {
         }),
         eventLine({ turn_id: "turn-2", type: "task_started" }),
         userMessageLine("next-turn", delegation),
-      ].flatMap((line) => read(line))
+      ])
       expect(events).toEqual([
-        ...(source === undefined ? [] : [{ kind: "paths" as const, values: ["/w"] }]),
+        ...(source === undefined
+          ? []
+          : [
+              { kind: "paths" as const, values: ["/w"] },
+              { kind: "history" as const, paginated: false },
+            ]),
         { at, kind: "turn-started", turnId: "turn-1" },
         unrecordedRow("first"),
         {
@@ -869,11 +1315,12 @@ describe("the sender of a row this plugin delivered", () => {
   ])(
     "a no-id message that is not one whole delegation block stays the person's: %s",
     (words) => {
-      const read = transcriptReader(inboxDeliveries(inboxes()))
-      read(sessionMeta("exec"))
-      expect(read(userMessageLine("prompt", words))).toEqual([
-        { at, attachments: [], id: "prompt", kind: "user", text: words, texts: [words] },
-      ])
+      const read = transcriptReader(inboxDeliveries(states(), SESSION))
+      expect(
+        rolloutEvents(read, [sessionMeta("exec"), userMessageLine("prompt", words)]).filter(
+          (event) => event.kind === "user" || event.kind === "event",
+        ),
+      ).toEqual([{ at, attachments: [], id: "prompt", kind: "user", text: words, texts: [words] }])
     },
     150_000,
   )
@@ -907,12 +1354,20 @@ describe("the sender of a row this plugin delivered", () => {
   ] as const)(
     "a whole realtime delegation block codex queue was handed as %s keeps that sender",
     (_label, item, row) => {
-      const inbox = inboxes()
-      recordQueued(inbox, delegation, item, QUEUED_AT)
-      const read = transcriptReader(inboxDeliveries(inbox))
-      read(sessionMeta("exec"))
+      const state = states()
+      recordQueued(
+        codexInboxDirectory(state, SESSION),
+        queueClientId(QUEUED_AT + 40),
+        delegation,
+        item,
+      )
+      const read = transcriptReader(inboxDeliveries(state, SESSION))
       const line = userMessageLine("queued", delegation, queueClientId(QUEUED_AT + 40))
-      expect(read(line)).toEqual([row])
+      expect(
+        rolloutEvents(read, [sessionMeta("exec"), line]).filter(
+          (event) => event.kind === "user" || event.kind === "event",
+        ),
+      ).toEqual([row])
     },
     150_000,
   )

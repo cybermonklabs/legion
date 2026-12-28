@@ -577,11 +577,20 @@ const ATTRIBUTE_NAME_SYMBOLS = new Set(Array.from("_.:-", (symbol) => symbol.cha
 
 const UNQUOTED_VALUE_ENDS = new Set(Array.from(" \t\n\r\"'=<>`", (symbol) => symbol.charCodeAt(0)));
 
-interface HTMLReader {
+export interface HTMLReader {
   readonly text: string;
   readonly quoted: readonly QuotedLine[];
   readonly searchedFrom: number[];
   readonly found: number[];
+}
+
+export function paragraphHTMLReader(text: string): HTMLReader {
+  return {
+    found: HTML_CLOSERS.map(() => -1),
+    quoted: [],
+    searchedFrom: HTML_CLOSERS.map(() => -1),
+    text,
+  };
 }
 
 function isASCIILetter(character: number): boolean {
@@ -592,7 +601,7 @@ function isASCIIAlphanumeric(character: number): boolean {
   return isASCIILetter(character) || (character >= DIGIT_ZERO && character <= DIGIT_NINE);
 }
 
-function constructEnd(html: HTMLReader, at: number, to: number): number {
+export function constructEnd(html: HTMLReader, at: number, to: number): number {
   const { text } = html;
   const autolink = autolinkEnd(text, at, to);
   if (autolink >= 0) {
@@ -770,7 +779,7 @@ function isQuoteMarker(html: HTMLReader, offset: number): boolean {
   return index >= 0 && offset < html.quoted[index].text;
 }
 
-function autolinkEnd(text: string, at: number, to: number): number {
+export function autolinkEnd(text: string, at: number, to: number): number {
   let end = at + 1;
   while (end < to) {
     const character = text.charCodeAt(end);

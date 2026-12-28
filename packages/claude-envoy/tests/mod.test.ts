@@ -66,7 +66,7 @@ import {
   type UserTurnRouterOptions,
 } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState } from "../src/user-turn-state"
-import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
+import { AUTHOR, ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
 
 const commandStateRoot = temporaryDirectory("claude-mod-commands-")
@@ -1958,7 +1958,7 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
       `u:${idleRow}`,
       idle.messageId,
       [
-        { text: "Envoy message from alice:", type: "text" },
+        { text: `Envoy message from ${AUTHOR}:`, type: "text" },
         { text: idle.body, type: "text" },
       ],
     ],
@@ -1966,7 +1966,7 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
       `u:${turnRow}`,
       running.messageId,
       [
-        { text: "Envoy message from alice:", type: "text" },
+        { text: `Envoy message from ${AUTHOR}:`, type: "text" },
         { text: running.body, type: "text" },
       ],
     ],

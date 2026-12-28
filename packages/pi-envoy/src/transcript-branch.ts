@@ -1,5 +1,6 @@
 import { grownFold } from "@legion/pi-shared/grown-fold";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { discardedEntryId } from "./retried-replies";
 import {
   DISPATCH_FIRST_ENTRY,
   fields,
@@ -96,6 +97,7 @@ function transcriptContinues(
     if (id === null) return false;
     const entry = fields(manager.getEntry?.(id));
     if (entry?.type === "reset_boundary") return false;
+    if (previous !== null && discardedEntryId(entry) === previous) return true;
     const parent = entry?.parentId;
     if (typeof parent !== "string" && parent !== null) return false;
     id = parent;
@@ -107,6 +109,7 @@ function branchContinues(branch: readonly unknown[], previous: string | null): b
   for (let index = branch.length - 1; index >= 0; index -= 1) {
     const entry = fields(branch[index]);
     if (entry?.id === previous) return true;
+    if (previous !== null && discardedEntryId(entry) === previous) return true;
     if (entry?.type === "reset_boundary") return false;
   }
   return previous === null;

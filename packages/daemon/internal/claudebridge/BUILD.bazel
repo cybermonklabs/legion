@@ -9,6 +9,7 @@ go_library(
         "fionread_darwin.go",
         "fionread_linux.go",
         "inbox.go",
+        "inputs.go",
         "output.go",
         "pdeathsig_linux.go",
         "pdeathsig_other.go",

@@ -14,6 +14,7 @@ import {
   text,
   waitFor,
   idle as waitIdle,
+  watchPaneInputs,
 } from "./live-conversation-runtime";
 import {
   claudeEnvoyBody,
@@ -31,6 +32,7 @@ import {
   scopedSeen,
   user,
 } from "./live-conversation-scenarios";
+import { type TerminalInputs, terminalSenderOrigin } from "./live-conversation-terminal-cases";
 
 function pastedBlocks(tag: string): { kind: string; body: string }[] {
   return [
@@ -75,39 +77,73 @@ export function paneSendRow(
   row: TranscriptRow,
   body: string,
   after: number,
-  card: string | undefined
+  card: { uuid: string; event: string; line: string | undefined } | undefined,
+  line: string | undefined
 ): boolean {
   return (
     row.type === "user" &&
     row.isMeta !== true &&
     row.line > after &&
-    text(row.uuid) !== card &&
+    text(row.uuid) !== card?.uuid &&
+    (card === undefined ||
+      !holdsCard(row, card.event) ||
+      (card.line !== undefined && line !== undefined && line !== card.line)) &&
     exactUserText(row, body)
+  );
+}
+
+export function paneCardRow(
+  row: TranscriptRow,
+  event: string,
+  pasteAt: number,
+  card: string | undefined,
+  line: string | undefined
+): boolean {
+  return (
+    row.type === "user" &&
+    row.isMeta !== true &&
+    holdsCard(row, event) &&
+    (row.line <= pasteAt || (card !== undefined && line === card))
   );
 }
 
 export type PaneDelivery = {
   deliveryId: string;
-  bridgeDeliveries: number;
+  lines: string[];
+  bridgeDeliveries: number | "unknown";
+  unmappedCard?: string;
   accepts?: [attempt: number, status: number][];
   transcriptRows: number;
 };
 
 export function paneDelivery(
   deliveryId: string,
+  lines: readonly string[],
   bridge: readonly string[],
   dispatch: string | undefined,
-  carriers: number
+  carriers: number,
+  unmappedCard?: string
 ): PaneDelivery {
-  const forms = ["starts a turn", "waits for the next step"].map(
-    (form) => `[claude-bridge] Envoy delivery ${deliveryId} ${form}`
+  const logged = lines.flatMap((line) =>
+    ["starts a turn", "waits for the next step"].map(
+      (form) => `[claude-bridge] Envoy delivery ${line} ${form}`
+    )
   );
   const bridgeDeliveries = bridge.reduce(
     (sum, log) =>
-      sum + log.split("\n").filter((line) => forms.some((form) => line.includes(form))).length,
+      sum + log.split("\n").filter((line) => logged.some((form) => line.includes(form))).length,
     0
   );
-  if (dispatch === undefined) return { deliveryId, bridgeDeliveries, transcriptRows: carriers };
+  const named = {
+    deliveryId,
+    lines: [...lines],
+    bridgeDeliveries:
+      lines.length < carriers || unmappedCard !== undefined
+        ? ("unknown" as const)
+        : bridgeDeliveries,
+    ...(unmappedCard !== undefined && { unmappedCard }),
+  };
+  if (dispatch === undefined) return { ...named, transcriptRows: carriers };
   const path = ` path=/api/v1/messages/${encodeURIComponent(deliveryId)}/deliveries/`;
   const accepts = dispatch.split("\n").flatMap((line): [number, number][] => {
     const at = line.indexOf(path);
@@ -116,7 +152,31 @@ export function paneDelivery(
     const status = /\bstatus=(\d+)\b/.exec(line)?.[1];
     return attempt === undefined || status === undefined ? [] : [[Number(attempt), Number(status)]];
   });
-  return { deliveryId, bridgeDeliveries, accepts, transcriptRows: carriers };
+  return { ...named, accepts, transcriptRows: carriers };
+}
+
+function bridgeCountProblem(delivery: PaneDelivery): string | undefined {
+  if (delivery.accepts === undefined || delivery.bridgeDeliveries !== "unknown") return undefined;
+  if (delivery.unmappedCard !== undefined) {
+    return `the bridge's deliveries of the Send ${delivery.deliveryId} are unknown: the inputs watch mapped the card's own row ${delivery.unmappedCard} to no inbox line of the plugin's, so no row of the card's words tells the person's paste from the bridge's redelivery of the card`;
+  }
+  return `the bridge's deliveries of the Send ${delivery.deliveryId} are unknown: ${delivery.transcriptRows} transcript rows carry it, and the inputs watch mapped ${delivery.lines.length} of them to an inbox line of the plugin's`;
+}
+
+export function countedReports(
+  reports: Report[],
+  recorded: ReadonlyMap<string, PaneDelivery>,
+  evidence: Record<string, unknown>
+): Report[] {
+  for (const report of reports) {
+    const delivery = recorded.get(report.operation);
+    report.evidence = { ...evidence, delivery };
+    const unknown = delivery === undefined ? undefined : bridgeCountProblem(delivery);
+    if (unknown === undefined) continue;
+    report.failures.push(unknown);
+    delete report.verdict;
+  }
+  return reports;
 }
 
 export function busyPaneFailure(
@@ -125,7 +185,7 @@ export function busyPaneFailure(
 ): string {
   const again = deliveries.filter(
     ({ delivery }) =>
-      delivery.bridgeDeliveries > 1 ||
+      (delivery.bridgeDeliveries !== "unknown" && delivery.bridgeDeliveries > 1) ||
       delivery.transcriptRows > 1 ||
       (delivery.accepts?.length ?? 0) > 1
   );
@@ -136,7 +196,11 @@ export function busyPaneFailure(
   return `the Claude Code pane stayed busy after the bridge's deliveries (${answer}): ${named.join("; ")}`;
 }
 
-async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Promise<Report[]> {
+async function claudeOrigin(
+  view: ConversationPage,
+  rig: Rig,
+  tag: string
+): Promise<{ reports: Report[]; cardText: string }> {
   const { signal } = view;
   const runtime = rig.cc;
   const phase = "Claude Code senders from the delivery";
@@ -152,6 +216,11 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
   const journal = new Journal(runtime.transcript);
   await waitIdle(runtime, signal);
   await view.open(runtime.id);
+  const watches: { lines: ReadonlyMap<string, string>; close: () => void }[] = [];
+  const watchOperation = "watch the Claude Code bridge's inputs";
+  await attempt(watchOperation, async () => {
+    watches.push(await watchPaneInputs(rig.ccInbox, signal));
+  });
   const floor = (await journal.read()).length;
   const scope = (rows: TranscriptRow[]) =>
     only("cc", rows, runtime.id).filter((row) => row.line > floor);
@@ -180,16 +249,21 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
     deliveryId: () => string;
     send: boolean;
     carriers: (rows: TranscriptRow[]) => TranscriptRow[];
+    unmappedCard?: () => string | undefined;
   }[] = [];
+  const lineOf = (row: TranscriptRow) => {
+    for (const { lines } of watches) {
+      const line = lines.get(text(row.uuid));
+      if (line !== undefined) return line;
+    }
+    return undefined;
+  };
+  const cardLine = () => (cardRow === undefined ? undefined : lineOf(cardRow));
+  const unmappedCard = () =>
+    cardRow !== undefined && cardLine() === undefined ? text(cardRow.uuid) : undefined;
   let pasteAt = Number.POSITIVE_INFINITY;
   const cardCarriers = (rows: TranscriptRow[]) =>
-    rows.filter(
-      (row) =>
-        row.type === "user" &&
-        row.isMeta !== true &&
-        row.line <= pasteAt &&
-        holdsCard(row, cardEvent)
-    );
+    rows.filter((row) => paneCardRow(row, cardEvent, pasteAt, cardLine(), lineOf(row)));
   deliveries.push({
     kind: "pane Envoy card",
     operation: cardOperation,
@@ -212,8 +286,8 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
     },
   ];
   const messages = [
-    { kind: "pasted Envoy card of the card just taken", body: () => cardText },
-    ...pastedBlocks(tag).map(({ kind, body }) => ({ kind, body: () => body })),
+    { kind: "pasted Envoy card of the card just taken", body: () => cardText, card: true },
+    ...pastedBlocks(tag).map(({ kind, body }) => ({ kind, body: () => body, card: false })),
   ];
   const sent = new Map<string, StoredSend>();
   for (const message of messages) {
@@ -221,7 +295,15 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
     const after = (await journal.read()).length;
     if (pasteAt === Number.POSITIVE_INFINITY) pasteAt = after;
     const ofSend = (row: TranscriptRow, body: string) =>
-      paneSendRow(row, body, after, cardRow === undefined ? undefined : text(cardRow.uuid));
+      paneSendRow(
+        row,
+        body,
+        after,
+        cardRow === undefined
+          ? undefined
+          : { uuid: text(cardRow.uuid), event: cardEvent, line: cardLine() },
+        lineOf(row)
+      );
     await attempt(operation, async () => {
       const body = message.body();
       if (body === "") throw new Error("No card text to paste");
@@ -239,6 +321,7 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
         deliveryId: () => stored.id,
         send: true,
         carriers,
+        ...(message.card && { unmappedCard }),
       });
     }
     cases.push({
@@ -260,22 +343,25 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
       journal.read(),
     ]);
     const scoped = scope(rows);
-    return deliveries.flatMap(({ kind, operation, deliveryId, send, carriers }) =>
-      deliveryId() === ""
-        ? []
-        : [
-            {
-              kind,
-              operation,
-              delivery: paneDelivery(
-                deliveryId(),
-                bridge,
-                send ? dispatch : undefined,
-                carriers(scoped).length
-              ),
-            },
-          ]
-    );
+    return deliveries.flatMap(({ kind, operation, deliveryId, send, carriers, unmappedCard }) => {
+      if (deliveryId() === "") return [];
+      const carried = carriers(scoped);
+      const lines = carried.flatMap((row) => lineOf(row) ?? []);
+      return [
+        {
+          kind,
+          operation,
+          delivery: paneDelivery(
+            deliveryId(),
+            lines,
+            bridge,
+            send ? dispatch : undefined,
+            carried.length,
+            unmappedCard?.()
+          ),
+        },
+      ];
+    });
   };
   const reports = await checkPhase({
     baseline: false,
@@ -291,6 +377,9 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
   await attempt(restartOperation, async () => {
     await restartSession(rig, "cc", signal);
     await waitIdle(runtime, signal);
+  });
+  await attempt(watchOperation, async () => {
+    watches.push(await watchPaneInputs(rig.ccInbox, signal));
   });
   await view.open(runtime.id);
   reports.push(
@@ -370,24 +459,31 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
   const recorded = new Map(
     (await counted()).map(({ operation, delivery }) => [operation, delivery] as const)
   );
-  for (const report of reports)
-    report.evidence = {
-      listenerEventId: cardEvent,
-      paneCardText: cardText,
-      transcript: runtime.transcript,
-      delivery: recorded.get(report.operation),
-    };
-  return [...reports, ...unreportedFailures(failures, reports, phase)];
+  for (const watch of watches) watch.close();
+  countedReports(reports, recorded, {
+    listenerEventId: cardEvent,
+    paneCardText: cardText,
+    transcript: runtime.transcript,
+  });
+  return { reports: [...reports, ...unreportedFailures(failures, reports, phase)], cardText };
 }
 
 export async function senderOriginScenario(
   view: ConversationPage,
   rig: Rig,
   baseline: boolean,
-  options: NativeSenderOptions
+  options: NativeSenderOptions,
+  terminals: TerminalInputs
 ): Promise<Report[]> {
   const tag = randomUUID().slice(0, 8);
   const reports = await nativeSenderOrigin(view, rig, baseline, tag, pastedBlocks(tag), options);
-  if (!baseline) reports.push(...(await claudeOrigin(view, rig, tag)));
+  if (baseline) return reports;
+  const pane = await claudeOrigin(view, rig, tag);
+  reports.push(...pane.reports);
+  const [delegation, command] = pastedBlocks(`${tag}-TERMINAL`);
+  const pasted = [{ kind: "pasted Envoy card", body: pane.cardText }];
+  if (delegation !== undefined) pasted.push(delegation);
+  if (command !== undefined) pasted.push(command);
+  reports.push(...(await terminalSenderOrigin(view, pasted, terminals)));
   return reports;
 }

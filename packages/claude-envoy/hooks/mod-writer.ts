@@ -4,11 +4,14 @@ import type {
   SessionAppendArgs,
   SessionAppendResult,
 } from "claude-code"
+import { claudeMidTurnMessage } from "../src/claude-rows"
 import {
   HOST_STOPPED,
   MOD_NOTED_ROW_CLAUDE_VERSION,
   MOD_PLUGIN_NAME,
+  MOD_PLUGIN_PROMPT_FRAME,
   MOD_TURN_PROMPT_CLAUDE_VERSION,
+  type ModAppendOrigin,
   type ModCallArguments,
   type ModCallResults,
   type ModContentBlock,
@@ -62,10 +65,12 @@ interface TurnPrompt {
 export interface RowStamp {
   readonly wrote: "message" | "pointer"
   readonly dispatchMessageId?: string
+  readonly person?: true
 }
 
 interface AwaitedRow {
-  readonly text: string
+  readonly row: string
+  readonly midTurn: boolean
   readonly stamp: RowStamp
 }
 
@@ -82,8 +87,11 @@ function recordedWrite(value: unknown): RecordedWrite | undefined {
 }
 
 function messageStamp(message: ModUnreadMessage): RowStamp {
-  const id = message.kind === "person" ? message.messageId : message.dispatchMessageId
-  return { wrote: "message", ...(id === undefined ? {} : { dispatchMessageId: id }) }
+  if (message.kind === "person") {
+    return { wrote: "message", dispatchMessageId: message.messageId, person: true }
+  }
+  const { dispatchMessageId } = message
+  return { wrote: "message", ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }) }
 }
 
 export interface MessageWriterOptions {
@@ -108,7 +116,10 @@ export interface MessageWriter {
   readonly turnEnded: (turnId: string, reason: ModTurnReason) => Promise<ModWithdrawal | undefined>
   readonly pointAtTurnEnd: (turnId: string) => void
   readonly stepRequested: () => void
-  readonly claimRow: (content: readonly ModContentBlock[]) => RowStamp | undefined
+  readonly claimRow: (
+    content: readonly ModContentBlock[],
+    origin: ModAppendOrigin,
+  ) => RowStamp | undefined
   readonly turn: () => string | undefined
   readonly idle: () => boolean
   readonly unread: () => string[]
@@ -153,8 +164,17 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     } catch {}
   }
 
-  const awaitRow = (text: string, stamp: RowStamp): { readonly drop: () => void } => {
-    const waiting: AwaitedRow = { text, stamp }
+  const awaitRow = (
+    text: string,
+    asUser: boolean,
+    stamp: RowStamp,
+    midTurn = false,
+  ): { readonly drop: () => void } => {
+    const waiting: AwaitedRow = {
+      row: asUser ? text : `${MOD_PLUGIN_PROMPT_FRAME}${text}`,
+      midTurn,
+      stamp,
+    }
     awaitedRows.push(waiting)
     const drop = (): void => {
       const at = awaitedRows.indexOf(waiting)
@@ -163,11 +183,24 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return { drop }
   }
 
-  const claimRow = (content: readonly ModContentBlock[]): RowStamp | undefined => {
+  const claimRow = (
+    content: readonly ModContentBlock[],
+    origin: ModAppendOrigin,
+  ): RowStamp | undefined => {
+    if (origin.kind !== "plugin" || origin.name !== MOD_PLUGIN_NAME) return undefined
     const text = content
       .map((block) => (typeof block["text"] === "string" ? block["text"] : ""))
       .join("\n")
-    const at = awaitedRows.findIndex((waiting) => text.includes(waiting.text))
+    const message = claudeMidTurnMessage(text)
+    const at = awaitedRows.findIndex((waiting) => {
+      if (waiting.row === text) return true
+      if (!waiting.midTurn) return false
+      if (message === waiting.row.trim()) return true
+      return (
+        text ===
+        `<system-reminder>\nThe user sent a new message while you were working:\n${waiting.row}\n</system-reminder>`
+      )
+    })
     const waiting = awaitedRows[at]
     if (waiting === undefined) return undefined
     awaitedRows.splice(at, 1)
@@ -215,7 +248,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     stamp: RowStamp,
   ): Promise<{ readonly drop?: string }> => {
     prompting = true
-    const row = awaitRow(text, stamp)
+    const row = awaitRow(text, asUser, stamp)
     let answer: PromptSubmitResult
     try {
       answer = await engine.submit({ text, ...(asUser ? { asUser: true as const } : {}) })
@@ -347,7 +380,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     message: PersonMessage,
     eventId: string | undefined,
   ): void => {
-    const row = awaitRow(message.text, messageStamp(message))
+    const row = awaitRow(message.text, true, messageStamp(message), true)
     const prompt: TurnPrompt = {
       message,
       answered: Promise.resolve(),

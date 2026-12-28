@@ -520,7 +520,6 @@ export function useRenderedMarkdown(
   const blockPaint = useRef<
     | {
         readonly element: HTMLElement;
-        readonly fromMarkdown: boolean;
         readonly large: boolean;
         readonly outlets: PaintOutlets;
       }
@@ -740,7 +739,6 @@ export function useRenderedMarkdown(
       const large = paintsAcrossTasks(parsed);
       const inSlices = (previous === undefined || first) && (large || previous?.large === true);
       let reconciling = false;
-      const fromMarkdown = tree === undefined;
       const slices = (function* (): Generator<SliceYield> {
         if ((replacesPending || inSlices) && keepsTheirPlace.current) {
           releaseTheirPlace = keepTheReadersPlace(element);
@@ -769,11 +767,10 @@ export function useRenderedMarkdown(
           previous?.outlets,
           outlets,
           openFence ? lastMermaidCodeBlock(draft) : undefined,
-          inSlices ? ATTACH_BATCH : Infinity,
-          fromMarkdown && previous?.fromMarkdown === true
+          inSlices ? ATTACH_BATCH : Infinity
         );
         const { outlets: liveOutlets, paint: bound } = bindPaint(prepared, outlets, kept);
-        blockPaint.current = { element, fromMarkdown, large, outlets: liveOutlets };
+        blockPaint.current = { element, large, outlets: liveOutlets };
         painted.current = markdown;
         paintedTree.current = tree;
         reconciling = false;

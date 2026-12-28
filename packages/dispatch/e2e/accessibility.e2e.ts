@@ -3,6 +3,7 @@
 import AxeBuilder from "@axe-core/playwright";
 
 import { type AccessibilityExclusion, accessibilityExclusions } from "./accessibility-exclusions";
+import { AXE_TAGS } from "./axe-tags";
 import { expectSeedKept, guardBlockSeed, seedOncePerBlock } from "./block-seed";
 import {
   listedRequests,
@@ -15,8 +16,6 @@ import {
 import { seedReviewRoutes } from "./review-seed";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
-
-const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 
 const SCHEMES = ["light", "dark"] as const;
 

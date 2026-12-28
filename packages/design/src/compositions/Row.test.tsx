@@ -164,6 +164,66 @@ test.each([
   expect(button.querySelector('[aria-hidden="true"] [role="img"]')).not.toBeNull();
 });
 
+test("general Row's fold names the content it opens only while it is open", () => {
+  const draw = (expanded: boolean) => (
+    <Row
+      fold={{ controls: "opened-words", expanded, label: "Unfold", onToggle: () => {} }}
+      title="Words"
+    />
+  );
+  const { container, rerender } = render(draw(false));
+  const fold = within(part(container, "mark")).getByRole("button", { name: "Unfold" });
+  expect(fold.hasAttribute("aria-controls")).toBe(false);
+  rerender(draw(true));
+  expect(fold.getAttribute("aria-controls")).toBe("opened-words");
+});
+
+test("a press on a general Row's words folds it, unless it lands on a control or ends a selection", () => {
+  const toggle = mock(() => {});
+  render(
+    <Row
+      fold={{ expanded: false, label: "Unfold", onToggle: toggle }}
+      title="Words"
+      words={<button type="button">Copy</button>}
+    />
+  );
+  fireEvent.click(screen.getByText("Words"));
+  expect(toggle).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+  expect(toggle).toHaveBeenCalledTimes(1);
+  window.getSelection()?.selectAllChildren(screen.getByText("Words"));
+  fireEvent.click(screen.getByText("Words"));
+  expect(toggle).toHaveBeenCalledTimes(1);
+  window.getSelection()?.removeAllRanges();
+});
+
+test("general Row's title link hands a press to onNavigate", () => {
+  const navigate = mock(() => {});
+  render(<Row href="#child" onNavigate={navigate} title="Child" />);
+  fireEvent.click(screen.getByRole("link", { name: "Child" }));
+  expect(navigate).toHaveBeenCalledTimes(1);
+});
+
+test("general Row draws its third column only for a status or an attribution", () => {
+  const { container, rerender } = render(<Row title="Words" />);
+  expect(container.querySelector('[data-row-part="status"]')).toBeNull();
+  expect(container.querySelector('[data-row-part="attribution"]')).toBeNull();
+  rerender(<Row status="idle" title="Words" />);
+  expect(part(container, "status").textContent).toBe("");
+  rerender(<Row time={{ relative: "2 d", full: "9 December 2026, 10:00 UTC" }} title="Words" />);
+  expect(part(container, "attribution").querySelector("time")).not.toBeNull();
+});
+
+test("general Row's words stand on the title's line, after the title", () => {
+  const { container } = render(
+    <Row href="#task" title="Count the files" words={<span>task running</span>} />
+  );
+  const line = part(container, "words");
+  expect(line.textContent).toBe("Count the files task running");
+  expect(part(line, "title").textContent).toBe("Count the files");
+  expect(within(line).getByRole("link", { name: "Count the files" })).toBeDefined();
+});
+
 // If this test fails because it is brittle, delete it.
 test("general Row keeps the 28 px indent and caps the depth at six", () => {
   expect(ROW_MAX_DEPTH).toBe(6);

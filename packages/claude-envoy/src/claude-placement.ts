@@ -5,13 +5,19 @@ import {
   conversationPlace,
   type PositionedAgentStreamEvent,
 } from "@legion/pi-shared/agent-stream"
+import { rememberBounded, rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
 import type { ModEvent } from "../hooks/mod-protocol"
 import type { ClaudeRowIdentity, StreamInput } from "./agent-stream-claude"
-import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { ClaudeTranscriptRead } from "./claude-transcript"
-import { type TimelineChain, timelineStep } from "./claude-transcript-events"
+import { type KeptPlace, type TimelineChain, timelineStep } from "./claude-transcript-events"
 
 export const AGENT_STREAM_SEEN_ROWS_MAX = 512
+
+export const AGENT_STREAM_HELD_ROW_MS = 750
+
+export const AGENT_STREAM_HELD_ROWS_MAX = 512
+
+type Place = AgentStreamPosition & { readonly slot?: true }
 
 export interface StepAnchor {
   readonly key: string
@@ -31,19 +37,28 @@ export type ProjectedRow = [
 export interface ClaudePlacementOptions {
   readonly publisher: Pick<AgentStreamPublisher, "backfill" | "record" | "reposition">
   readonly framesSubject: () => string
+  readonly heldRowMs: number
   readonly noteRow: (identity: ClaudeRowIdentity) => void
-  readonly recordedPlace: (uuid: string) => number | undefined
+  readonly recordedPlace: (uuid: string) => KeptPlace | undefined
 }
 
 export class ClaudePlacement {
   readonly #options: ClaudePlacementOptions
-  readonly #positions = new Map<string, AgentStreamPosition>()
+  readonly #positions = new Map<string, Place>()
   readonly #awaitingPosition = new Map<string, (string | StepAnchor)[]>()
   readonly #anchoredRows = new Set<string>()
   readonly #unplacedNotes = new Map<string, ClaudeRowIdentity>()
-  readonly #held = new Map<string, { readonly reportedAt: number; readonly rows: ProjectedRow[] }>()
-  readonly #slots = new Map<string, number>()
+  readonly #held = new Map<
+    string,
+    {
+      readonly reportedAt: number
+      readonly rows: ProjectedRow[]
+      readonly bound: ReturnType<typeof setTimeout>
+    }
+  >()
+  readonly #slots = new Map<string, Place>()
   readonly #unplacedSteps = new Map<string, StepAnchor>()
+  readonly #arrivals = new Map<string, number>()
   readonly #transcriptRows = new Set<string>()
   readonly #followerEvents = new Set<string>()
   #timeline: TimelineChain = { lastSlot: undefined, placed: undefined }
@@ -69,7 +84,11 @@ export class ClaudePlacement {
       const slot = this.#slots.get(uuid)
       if (slot !== undefined && !this.#positions.has(uuid)) {
         this.#slots.delete(uuid)
-        rememberBoundedEntry(this.#positions, uuid, { at: slot }, AGENT_STREAM_SEEN_ROWS_MAX)
+        rememberBoundedEntry(this.#positions, uuid, slot, AGENT_STREAM_SEEN_ROWS_MAX)
+      }
+      if (!this.#positions.has(uuid) && !this.#arrivals.has(uuid)) {
+        this.#newest = conversationPlace(this.#newest, source.at)
+        rememberBoundedEntry(this.#arrivals, uuid, this.#newest, AGENT_STREAM_SEEN_ROWS_MAX)
       }
       return uuid
     }
@@ -105,6 +124,10 @@ export class ClaudePlacement {
     return reportedAt
   }
 
+  get placedThrough(): number | undefined {
+    return this.#timeline.placed
+  }
+
   place(
     uuid: string,
     time: number | undefined,
@@ -115,6 +138,7 @@ export class ClaudePlacement {
     if (reportedAt !== undefined) this.#releaseReportedBefore(reportedAt)
     const kept = this.#positions.get(uuid)
     if (kept !== undefined) return kept
+    this.#arrivals.delete(uuid)
     const recorded = this.#options.recordedPlace(uuid)
     const own = takesPlace || this.#anchoredRows.has(uuid)
     const step = this.#awaitingPosition
@@ -124,16 +148,16 @@ export class ClaudePlacement {
     this.#timeline = next.chain
     const at = next.place
     if (!next.slot) this.#took(at, step)
+    const position: Place = next.slot ? { at, slot: true } : { at }
     if (recorded === undefined && !own) {
-      rememberBoundedEntry(this.#slots, uuid, at, AGENT_STREAM_SEEN_ROWS_MAX)
+      rememberBoundedEntry(this.#slots, uuid, position, AGENT_STREAM_SEEN_ROWS_MAX)
       return undefined
     }
-    const position = { at }
     rememberBoundedEntry(this.#positions, uuid, position, AGENT_STREAM_SEEN_ROWS_MAX)
     const note = this.#unplacedNotes.get(uuid)
     if (note !== undefined) {
       this.#unplacedNotes.delete(uuid)
-      this.#options.noteRow({ ...note, place: at })
+      this.#options.noteRow(placedIdentity(note, position))
     }
     const waiting = this.#awaitingPosition.get(uuid)
     if (waiting !== undefined) {
@@ -152,7 +176,7 @@ export class ClaudePlacement {
     }
     const position = this.#positions.get(row.uuid)
     if (position !== undefined) {
-      this.#options.noteRow({ ...row, place: position.at })
+      this.#options.noteRow(placedIdentity(row, position))
       return
     }
     rememberBoundedEntry(this.#unplacedNotes, row.uuid, row, AGENT_STREAM_SEEN_ROWS_MAX)
@@ -169,8 +193,12 @@ export class ClaudePlacement {
       waiting.rows.push(row)
       return undefined
     }
-    this.#held.set(anchor, { reportedAt: this.reported(anchor), rows: [row] })
-    if (this.#held.size > AGENT_STREAM_SEEN_ROWS_MAX) {
+    this.#held.set(anchor, {
+      bound: setTimeout(() => this.#releaseUnplaced(anchor), this.#options.heldRowMs),
+      reportedAt: this.reported(anchor),
+      rows: [row],
+    })
+    if (this.#held.size > AGENT_STREAM_HELD_ROWS_MAX) {
       const [oldest] = this.#held.keys()
       if (oldest !== undefined) this.#releaseUnplaced(oldest)
     }
@@ -211,10 +239,12 @@ export class ClaudePlacement {
     this.#awaitingPosition.clear()
     this.#anchoredRows.clear()
     this.#unplacedNotes.clear()
+    for (const { bound } of this.#held.values()) clearTimeout(bound)
     this.#held.clear()
     this.#reportOrder.clear()
     this.#slots.clear()
     this.#unplacedSteps.clear()
+    this.#arrivals.clear()
     this.#transcriptRows.clear()
     this.#followerEvents.clear()
     this.#timeline = { lastSlot: undefined, placed: undefined }
@@ -225,19 +255,37 @@ export class ClaudePlacement {
   }
 
   #took(at: number, step: StepAnchor | undefined): void {
-    this.#newest = Math.max(this.#newest ?? at, at)
     let taken = at
-    for (const waiting of this.#unplacedSteps.values()) {
-      if (waiting === step || waiting.position.at < taken) continue
-      if (waiting.position.at > taken) break
+    let waiting = this.#waitingAt(taken, step)
+    while (waiting !== undefined) {
+      const next = this.#waitingAt(taken + 1, step)
       taken += 1
-      waiting.position = { at: taken }
-      this.#options.publisher.reposition(
-        this.#options.framesSubject(),
-        waiting.key,
-        waiting.position,
-      )
+      if (typeof waiting === "string") {
+        this.#arrivals.set(waiting, taken)
+      } else {
+        waiting.position = { at: taken }
+        this.#options.publisher.reposition(
+          this.#options.framesSubject(),
+          waiting.key,
+          waiting.position,
+        )
+      }
+      waiting = next
     }
+    this.#newest = Math.max(this.#newest ?? taken, taken)
+  }
+
+  #waitingAt(at: number, step: StepAnchor | undefined): StepAnchor | string | undefined {
+    for (const waiting of this.#unplacedSteps.values()) {
+      if (waiting === step || waiting.position.at < at) continue
+      if (waiting.position.at === at) return waiting
+      break
+    }
+    for (const [uuid, arrival] of this.#arrivals) {
+      if (arrival < at) continue
+      return arrival === at ? uuid : undefined
+    }
+    return undefined
   }
 
   #send(row: ProjectedRow, position?: AgentStreamPosition): boolean {
@@ -248,8 +296,10 @@ export class ClaudePlacement {
 
   #takeHeld(uuid: string): readonly ProjectedRow[] | undefined {
     const waiting = this.#held.get(uuid)
+    if (waiting === undefined) return undefined
+    clearTimeout(waiting.bound)
     this.#held.delete(uuid)
-    return waiting?.rows
+    return waiting.rows
   }
 
   #matchPosition(uuid: string, target: string | StepAnchor): void {
@@ -284,10 +334,19 @@ export class ClaudePlacement {
   }
 
   #releaseUnplaced(uuid: string): void {
-    for (const row of this.#takeHeld(uuid) ?? []) {
-      if (!this.#send(row)) continue
+    const rows = this.#takeHeld(uuid)
+    if (rows === undefined) return
+    const at = this.#arrivals.get(uuid)
+    this.#arrivals.delete(uuid)
+    const arrival = at === undefined ? undefined : { at }
+    for (const row of rows) {
+      if (!this.#send(row, arrival)) continue
       const key = agentStreamKey(row[1])
       if (key !== null) this.#matchPosition(uuid, key)
     }
   }
+}
+
+function placedIdentity(identity: ClaudeRowIdentity, place: Place): ClaudeRowIdentity {
+  return { ...identity, place: place.at, ...(place.slot === true && { slot: true as const }) }
 }

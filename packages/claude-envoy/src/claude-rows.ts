@@ -22,6 +22,31 @@ export function claudeRowText(value: unknown): string {
   return pieces.join("\n")
 }
 
+export function claudeRenderedText(value: unknown): string | undefined {
+  if (!Array.isArray(value)) return undefined
+  let content = ""
+  for (const block of value as readonly unknown[]) {
+    const body =
+      typeof block === "object" && block !== null
+        ? (block as Record<string, unknown>)["content"]
+        : undefined
+    if (typeof body === "string" && body !== "") {
+      content = content === "" ? body : `${content}\n${body}`
+    } else if (Array.isArray(body) && body.length > 0) {
+      for (const rawPart of body as readonly unknown[]) {
+        const part =
+          typeof rawPart === "object" && rawPart !== null
+            ? (rawPart as Record<string, unknown>)
+            : undefined
+        const text = part?.["text"]
+        if (part?.["type"] !== "text" || typeof text !== "string" || text === "") return undefined
+        content = content === "" ? text : `${content}\n${text}`
+      }
+    } else return undefined
+  }
+  return content === "" ? undefined : content
+}
+
 function taggedValue(text: string, tag: string): string | undefined {
   const open = `<${tag}>`
   const from = text.indexOf(open)
