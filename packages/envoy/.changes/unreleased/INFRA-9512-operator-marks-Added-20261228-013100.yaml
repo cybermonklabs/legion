@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  `envoy-infra fanout marks end` ends the mark of a suspended session, and
+  `envoy-infra fanout marks end` ends the marks of one or more suspended sessions, and
   `envoy-infra fanout marks complete --owner-is-gone` closes the wait for an owner that never comes
   back after a loss of the store. They replace `envoy-infra fanout marks check-read`, which goes with
   the old marks code.

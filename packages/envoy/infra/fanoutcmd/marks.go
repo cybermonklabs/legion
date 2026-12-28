@@ -26,11 +26,11 @@ const marksConnectUsage = `  --servers is the hub's NATS URLs, comma-separated.
   Exit codes: 0 the store holds what the command is for; 1 a refusal or a failure; 2 usage.
 `
 
-const marksEndUsage = `usage: envoy-infra fanout marks end --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner> <session>
-  ends the mark of a suspended session, whose owner does not end it: the session loses the roles
-    that the mark kept, and its owner starts its agent if it still runs. It prints the mark that it
-    read, writes the end on the condition that the mark is still that one, reads it back and prints
-    what the store holds.
+const marksEndUsage = `usage: envoy-infra fanout marks end --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner> <session>...
+  ends the mark of each session named, whose owner does not end it: the session loses the roles that
+    the mark kept, and its owner starts its agent if it still runs. For each it prints the mark that
+    it read, writes the end on the condition that the mark is still that one, reads it back and
+    prints what the store holds. It goes on after one that fails, and exits 1 then.
 ` + marksConnectUsage
 
 const marksCompleteUsage = `usage: envoy-infra fanout marks complete --owner-is-gone --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner>
@@ -58,7 +58,7 @@ func (c marksCall) fail(err error) int {
 }
 
 func marksEnd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return marksCommand(ctx, "envoy-infra fanout marks end", marksEndUsage, []string{"owner", "session"}, args, stdout, stderr, endMark)
+	return marksCommand(ctx, "envoy-infra fanout marks end", marksEndUsage, []string{"owner", "session..."}, args, stdout, stderr, endMarks)
 }
 
 func marksComplete(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -93,7 +93,7 @@ func marksCommand(ctx context.Context, program, usageText string, words, args []
 		return usage("exactly one of --token-file and --seed-file is required")
 	case isComplete && !gone:
 		return usage("--owner-is-gone is required: an owner that runs writes its own complete key")
-	case flags.NArg() != len(words):
+	case flags.NArg() < len(words), isComplete && flags.NArg() > len(words):
 		return usage("after its flags it takes <" + strings.Join(words, "> <") + ">")
 	}
 	call := marksCall{program: program, words: flags.Args(), stdout: stdout, stderr: stderr}
@@ -129,8 +129,15 @@ func connectMarks(servers, tokenFile, seedFile, inboxPrefix string) (*nats.Conn,
 	return nats.Connect(servers, append(options, nats.UserInfo(natscred.ServiceUser, token))...)
 }
 
-func endMark(ctx context.Context, call marksCall) int {
-	owner, session := call.words[0], call.words[1]
+func endMarks(ctx context.Context, call marksCall) int {
+	code := 0
+	for _, session := range call.words[1:] {
+		code = max(code, endMark(ctx, call, call.words[0], session))
+	}
+	return code
+}
+
+func endMark(ctx context.Context, call marksCall, owner, session string) int {
 	reading, err := call.store.Read(ctx, owner, session)
 	if err != nil {
 		return call.fail(err)
@@ -142,9 +149,9 @@ func endMark(ctx context.Context, call marksCall) int {
 		fmt.Fprintln(call.stdout, "nothing to end")
 		return 0
 	case standing == marks.Absent:
-		return call.fail(errors.New("the session has no mark under this owner"))
+		return call.fail(fmt.Errorf("%s has no mark under this owner", session))
 	case reading.Mark.Data == nil:
-		return call.fail(fmt.Errorf("the session has no mark in this store, and complete.%s does not name it: the owner writes its marks again when it starts, and marks complete is for an owner that is gone", owner))
+		return call.fail(fmt.Errorf("%s has no mark in this store, and complete.%s does not name it: the owner writes its marks again when it starts, and marks complete is for an owner that is gone", session, owner))
 	}
 	if _, err := call.store.End(ctx, reading, native.MarkEndOperator, time.Now()); err != nil {
 		return call.fail(err)

@@ -6,19 +6,20 @@ An owner, the runtime that runs agents, keeps a mark on the session of each agen
 While a mark stands, the session keeps its roles and its list of topics, and no other session can take a role from it.
 Two commands do for an owner what it does not do itself.
 
-## End one mark
+## End marks
 
 ```sh
-envoy-infra fanout marks end --servers <urls> --token-file <path> <owner> <session>
+envoy-infra fanout marks end --servers <urls> --token-file <path> <owner> <session>...
 ```
 
-Use it for a session whose mark stands although its agent will not run again.
-The session then loses the roles that the mark kept.
-If its owner still runs and still holds the agent as suspended, it starts the agent in its next pass.
+Use it for sessions whose marks stand although their agents will not run again, and before a session moves back while fan-out is down.
+It needs neither fan-out nor the read service.
+Each session then loses the roles that its mark kept.
+If the owner still runs and still holds an agent as suspended, it starts the agent in its next pass.
 
-The command prints the mark that it read and writes the end on the condition that the mark is still that one.
+For each session the command prints the mark that it read and writes the end on the condition that the mark is still that one.
 Then it reads the mark back and prints what the store holds.
-Where the mark has changed in between, it writes nothing and exits 1: run it again.
+Where a mark has changed in between, it writes nothing for that session, goes on with the next, and exits 1 at the end: run it again.
 
 ## Close the wait for an owner that is gone
 

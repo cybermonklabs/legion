@@ -94,6 +94,24 @@ func TestMarksEndEndsTheMarkThatItShows(t *testing.T) {
 	require.Contains(t, stdout, "nothing to end")
 }
 
+func TestMarksEndEndsEachMarkAlsoAfterOneThatFails(t *testing.T) {
+	h := startHub(t)
+	h.mark(t, "alpha", "ses_a", "11111111111111111111111111111111")
+	h.mark(t, "alpha", "ses_c", "22222222222222222222222222222222")
+	h.mark(t, "alpha", "ses_d", "33333333333333333333333333333333")
+
+	code, stdout, stderr := h.run(t, "end", "alpha", "ses_a", "ses_b", "ses_c")
+	require.Equal(t, 1, code)
+	require.Contains(t, stderr, "ses_b")
+	for _, session := range []string{"ses_a", "ses_c"} {
+		require.Contains(t, stdout, "the store holds: mark.alpha."+session+", ended at ")
+		standing, _ := h.standing(t, "alpha", session)
+		require.Equal(t, marks.Ended, standing)
+	}
+	standing, _ := h.standing(t, "alpha", "ses_d")
+	require.Equal(t, marks.Stands, standing, "a session that the call does not name")
+}
+
 func TestMarksEndRefusesASessionWithoutAMark(t *testing.T) {
 	h := startHub(t)
 	code, _, stderr := h.run(t, "end", "alpha", "ses_a")
@@ -104,7 +122,7 @@ func TestMarksEndRefusesASessionWithoutAMark(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	code, _, stderr = h.run(t, "end", "alpha", "ses_a")
 	require.Equal(t, 1, code)
-	require.Contains(t, stderr, "the session has no mark under this owner")
+	require.Contains(t, stderr, "ses_a has no mark under this owner")
 }
 
 func TestMarksCompleteFreesTheSessionsOfAnOwnerThatIsGone(t *testing.T) {
