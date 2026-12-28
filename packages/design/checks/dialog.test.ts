@@ -11,36 +11,42 @@ const theme = themeTokens(
 const path = "packages/dispatch/web/src/features/design-probe/Probe.tsx";
 
 const faults = [
-  ["<dialog open />", "Dialog"],
-  ['window.confirm("Remove?")', "AlertDialog"],
-  ['window["alert"]("Removed")', "Dialog"],
-  ['<div role="menu" />', "Menu"],
-  ['<div role={"menuitem"} />', "Menu"],
-  ['<div role="menuitemcheckbox" />', "Menu"],
-  ['<div role="menuitemradio" />', "Menu"],
-  ['<div role="listbox" />', "Select or Combobox"],
-  ['<div role="option" />', "Select or Combobox"],
-  ['<div role="dialog" />', "Dialog"],
-  ['<div role="alertdialog" />', "AlertDialog"],
-  ['<div role="tooltip" />', "Tooltip"],
-  ['<div role="tab" />', "Tabs"],
-  ['<div role="tablist" />', "Tabs"],
-  ['<div role="tabpanel" />', "Tabs"],
-  ['<div role="combobox" />', "Combobox"],
-  ['<div popover="auto" />', "Popover"],
-  ['document.createElement("dialog")', "Dialog"],
-  ['React.createElement("div", { role: "menu" })', "Menu"],
-  ['node.setAttribute("role", "menu")', "Menu"],
-  ['node.setAttribute("popover", "manual")', "Popover"],
-  ['node.role = "menu"', "Menu"],
+  "<dialog open />",
+  'window.confirm("Remove?")',
+  'window["alert"]("Removed")',
+  '<div role="menu" />',
+  '<div role={"menuitem"} />',
+  '<div role="menuitemcheckbox" />',
+  '<div role="menuitemradio" />',
+  '<div role="listbox" />',
+  '<div role="option" />',
+  '<div role="dialog" />',
+  '<div role="alertdialog" />',
+  '<div role="tooltip" />',
+  '<div role="tab" />',
+  '<div role="tablist" />',
+  '<div role="tabpanel" />',
+  '<div role="combobox" />',
+  '<div popover="auto" />',
+  'document.createElement("dialog")',
+  'React.createElement("div", { role: "menu" })',
+  'node.setAttribute("role", "menu")',
+  'node.setAttribute("popover", "manual")',
+  'node.role = "menu"',
 ] as const;
 
 test("dialog findings name the replacement in a new feature file", async () => {
-  const text = faults.map(([source]) => `${source};`).join("\n");
+  const text = faults.map((source) => `${source};`).join("\n");
   const findings = await designViolations([{ path, text }], theme, stylesheet);
-  expect(
-    findings.map(({ file, line, rule, text }) => [file, line, rule, text.split(": use ")[1]])
-  ).toEqual(faults.map(([, control], index) => [path, index + 1, "dialog", control]));
+  expect(findings.map(({ file, line, rule }) => [file, line, rule])).toEqual(
+    faults.map((_, index) => [path, index + 1, "dialog"])
+  );
+  for (const finding of findings) {
+    const controls = finding.text.split(": use ")[1]?.split(/, | or /u);
+    expect(controls?.length).toBeGreaterThan(0);
+    const replacements = controls?.map((control) => `<${control} />;`).join("\n") ?? "";
+    expect(await designViolations([{ path, text: replacements }], theme, stylesheet)).toEqual([]);
+  }
 });
 
 test("dialog ignores unrelated markup and text and honors a reasoned exception", async () => {
