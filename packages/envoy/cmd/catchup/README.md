@@ -117,7 +117,7 @@ Whether a replica itself reaches the store shows in the newest of its `written` 
 
 Two [alert rules](../../alerts/README.md) read these series.
 `envoy_catchup_away` fires when no replica has seen an own record of the last 90 seconds, or none serves its series while the Deployment is meant to run.
-`envoy_catchup_heartbeats_refused` fires when more than 5 percent of at least 20 heartbeats in 5 minutes were not written, or their answer was refused.
+`envoy_catchup_heartbeats_refused` fires when more than 5 percent of at least 20 heartbeats in 5 minutes were refused or not written, or the server refused their answer.
 
 All logs are JSON on standard error.
 The program writes `catch-up started` and `catch-up stopped`.

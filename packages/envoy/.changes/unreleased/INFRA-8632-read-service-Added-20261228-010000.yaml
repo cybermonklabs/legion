@@ -6,7 +6,7 @@ body: |-
   beside the presences, from which `presence.ReadServiceRecord` tells a missing session from a missing
   service. `cmd/catchup/README.md` holds its three settings, its metrics and its lifecycle. The alert
   `envoy_catchup_away` fires when no replica has written that record for 90 seconds, and
-  `envoy_catchup_heartbeats_refused` when more than 5 percent of the heartbeats do not get through.
+  `envoy_catchup_heartbeats_refused` when more than 5 percent of the heartbeats are refused or do not get through.
   `natsgrant.CatchupAnswer` and `natsgrant.CatchupStore` are the grants of its two logins. No
   deployment runs the service yet.
   `presence.End` removes one process's presence, and `presence.LastServiceRecord` and

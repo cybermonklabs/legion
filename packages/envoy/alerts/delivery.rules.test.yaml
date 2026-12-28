@@ -858,7 +858,7 @@ tests:
       - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0+1x40'
     promql_expr_test:
-      - expr: '(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19)'
+      - expr: '(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent|bad_request|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19)'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
@@ -890,7 +890,7 @@ tests:
       - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0+1x40'
     promql_expr_test:
-      - expr: '(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19)'
+      - expr: '(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent|bad_request|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19)'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
@@ -903,14 +903,14 @@ tests:
           - exp_labels: {}
             exp_annotations:
               owner: catchup
-              summary: More than 5 percent of the heartbeats of 5 minutes were not written, or their answer did not reach the session.
+              summary: More than 5 percent of the heartbeats of 5 minutes were refused or not written, or their answer did not reach the session.
       - eval_time: 10m
         alertname: envoy_catchup_heartbeats_refused
         exp_alerts:
           - exp_labels: {}
             exp_annotations:
               owner: catchup
-              summary: More than 5 percent of the heartbeats of 5 minutes were not written, or their answer did not reach the session.
+              summary: More than 5 percent of the heartbeats of 5 minutes were refused or not written, or their answer did not reach the session.
 
   # Half of the heartbeats fail, but there are too few of them to say anything.
   - name: 'envoy_catchup_heartbeats_refused: 19 heartbeats'
@@ -952,7 +952,7 @@ tests:
         exp_samples:
           - labels: '{}'
             value: 20
-      - expr: '(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19)'
+      - expr: '(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent|bad_request|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19)'
         eval_time: 5m
         exp_samples:
           - labels: '{}'
@@ -974,14 +974,14 @@ tests:
           - exp_labels: {}
             exp_annotations:
               owner: catchup
-              summary: More than 5 percent of the heartbeats of 5 minutes were not written, or their answer did not reach the session.
+              summary: More than 5 percent of the heartbeats of 5 minutes were refused or not written, or their answer did not reach the session.
       - eval_time: 20m
         alertname: envoy_catchup_heartbeats_refused
         exp_alerts:
           - exp_labels: {}
             exp_annotations:
               owner: catchup
-              summary: More than 5 percent of the heartbeats of 5 minutes were not written, or their answer did not reach the session.
+              summary: More than 5 percent of the heartbeats of 5 minutes were refused or not written, or their answer did not reach the session.
 
   - name: 'envoy_catchup_heartbeats_refused: no heartbeat'
     interval: 30s
@@ -999,24 +999,42 @@ tests:
       - {eval_time: 5m, alertname: envoy_catchup_heartbeats_refused, exp_alerts: []}
       - {eval_time: 20m, alertname: envoy_catchup_heartbeats_refused, exp_alerts: []}
 
-  # They count among all heartbeats and not among the refused ones.
-  - name: 'envoy_catchup_heartbeats_refused: requests that the caller got wrong'
+  # 6 percent together and 3 percent each, so the rule has to count both.
+  - name: 'envoy_catchup_heartbeats_refused: heartbeats that the service does not understand'
     interval: 30s
     input_series:
       - series: 'envoy_catchup_heartbeats_total{outcome="stands",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
-        values: '0+20x40'
+        values: '0+94x40'
       - series: 'envoy_catchup_heartbeats_total{outcome="bad_request",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
-        values: '0+20x40'
+        values: '0+3x40'
       - series: 'envoy_catchup_heartbeats_total{outcome="no_request_id",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
-        values: '0+20x40'
+        values: '0+3x40'
       - series: 'envoy_catchup_heartbeats_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0x40'
       - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0x40'
+    promql_expr_test:
+      - expr: '(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent|bad_request|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0.06
     alert_rule_test:
-      - {eval_time: 30s, alertname: envoy_catchup_heartbeats_refused, exp_alerts: []}
-      - {eval_time: 5m, alertname: envoy_catchup_heartbeats_refused, exp_alerts: []}
-      - {eval_time: 20m, alertname: envoy_catchup_heartbeats_refused, exp_alerts: []}
+      - {eval_time: 0s, alertname: envoy_catchup_heartbeats_refused, exp_alerts: []}
+      - eval_time: 30s
+        alertname: envoy_catchup_heartbeats_refused
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the heartbeats of 5 minutes were refused or not written, or their answer did not reach the session.
+      - eval_time: 10m
+        alertname: envoy_catchup_heartbeats_refused
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the heartbeats of 5 minutes were refused or not written, or their answer did not reach the session.
 
   # Its counters begin at 0 again at 5m, with 1 of 25 heartbeats refused before and after.
   - name: 'envoy_catchup_heartbeats_refused: a replica that starts again'
@@ -1089,7 +1107,7 @@ tests:
       - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
         values: '0x40'
     promql_expr_test:
-      - expr: '(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19)'
+      - expr: '(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent|bad_request|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19)'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
@@ -1102,11 +1120,11 @@ tests:
           - exp_labels: {}
             exp_annotations:
               owner: catchup
-              summary: More than 5 percent of the heartbeats of 5 minutes were not written, or their answer did not reach the session.
+              summary: More than 5 percent of the heartbeats of 5 minutes were refused or not written, or their answer did not reach the session.
       - eval_time: 10m
         alertname: envoy_catchup_heartbeats_refused
         exp_alerts:
           - exp_labels: {}
             exp_annotations:
               owner: catchup
-              summary: More than 5 percent of the heartbeats of 5 minutes were not written, or their answer did not reach the session.
+              summary: More than 5 percent of the heartbeats of 5 minutes were refused or not written, or their answer did not reach the session.

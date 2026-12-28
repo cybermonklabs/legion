@@ -147,6 +147,7 @@ An answer says that the presence `stands` as it was sent or is `ended`, or it ca
 A session counts a heartbeat without an answer as lost after `HEARTBEAT_ANSWER_WAIT_MS`.
 `HEARTBEAT_PAUSE_MAX_MS` bounds each pause before its next try, also the one that an answer names: a session takes a `retry_after_ms` above it as `HEARTBEAT_PAUSE_MAX_MS`.
 `bad_request` means that the request itself is wrong: the session does not repeat it, and its next regular heartbeat goes all the same.
+A new field of `presence`, or a new `protocol` number, goes to every reader first, the read service among them, and only then into a library: a service that does not know it answers `bad_request`.
 A decoder keeps a code that this release does not know, since a service deployed later can answer one, and the session treats it as `bad_request`; an encoder refuses it.
 Go's `DecodeHeartbeatRequest` gives the request's id beside a refusal, since the service names it in the answer.
 

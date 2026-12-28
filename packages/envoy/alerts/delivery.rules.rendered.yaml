@@ -33,8 +33,8 @@ groups:
           owner: catchup
           summary: The read service has not written its own record for 90 seconds, so a missing presence of a session of the native path says nothing.
       - alert: envoy_catchup_heartbeats_refused
-        expr: (sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19) > 0.05
+        expr: (sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent|bad_request|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19) > 0.05
         for: 0s
         annotations:
           owner: catchup
-          summary: More than 5 percent of the heartbeats of 5 minutes were not written, or their answer did not reach the session.
+          summary: More than 5 percent of the heartbeats of 5 minutes were refused or not written, or their answer did not reach the session.
