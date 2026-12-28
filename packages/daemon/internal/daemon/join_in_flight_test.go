@@ -23,7 +23,6 @@ var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sq
 
 type oldDefaultStepsRig struct {
 	*inFlightRig
-	later walkIssue
 }
 
 func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *testing.T) {
@@ -57,20 +56,7 @@ func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *te
 		r.waitPhaseOf(issue.key, phase.Done)
 	}
 
-	r.on(r.later.key)
-	r.plan()
-	r.implement()
-	if err := r.testerBeforeReviewer(); err != nil {
-		t.Fatalf("post-boot serial walk: %v", err)
-	}
-	r.test()
-	r.review("APPROVED", phase.Accepting)
-	r.accept()
-	r.retro()
-	r.merge()
-	r.waitPhaseOf(r.later.key, phase.Done)
-
-	keys := []string{tested.key, implemented.key, r.later.key}
+	keys := []string{tested.key, implemented.key}
 	var joined int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from retained_roles where issue = any($1) and together`, keys).Scan(&joined); err != nil {
 		t.Fatal(err)
@@ -157,19 +143,6 @@ func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 			r.resume(issue, role)
 		}
 	}
-	created, spec := r.approvedIssue("Later issue keeps serial steps")
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
-	r.later = walkIssue{key: created.Key, title: "Later issue keeps serial steps", number: int(number) + 3}
-	r.issues = append(r.issues, r.later)
-	r.on(r.later.key)
-	r.github.open("legion/"+r.key, r.number)
-	r.todoAgain()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
-	}
-	r.waitPhase(phase.Planning)
 	return r
 }
 

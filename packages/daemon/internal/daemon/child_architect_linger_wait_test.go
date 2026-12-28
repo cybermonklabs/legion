@@ -218,12 +218,14 @@ func startTheRequestedChange(rig *childArchitectRig) {
 	}
 }
 
+// reopenTheRoot sets the root back to todo. The child stays admitted in the root's tree: the task workflow, not
+// admission, starts its first phase (R69, spec.md:479).
 func reopenTheRoot(rig *childArchitectRig) {
 	rig.t.Helper()
 	rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", HandedOver: true,
 		Title: "root", Rank: "U"})
-	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase != phase.Planning || got.Tree != doorRoot {
-		rig.t.Fatalf("the child after the root's reopen = %s in the tree of %s, want planning in the tree of %s", got.Phase, got.Tree, doorRoot)
+	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase != phase.Admitted || got.Tree != doorRoot {
+		rig.t.Fatalf("the child after the root's reopen = %s in the tree of %s, want admitted in the tree of %s", got.Phase, got.Tree, doorRoot)
 	}
 }
 

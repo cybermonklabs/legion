@@ -73,6 +73,23 @@ func (r *newsPathRig) wantUntold(when, issue string) {
 	}
 }
 
+// wantNextRunAdmitted checks the premise of a re-entered child's next run once its tree's gate opened: admission
+// moved it in progress and queued the start of its own architect (admit.go, LineFirstPhase). Its phase stays
+// admitted and no positional holder runs: the task workflow, not admission, starts its work (R69, spec.md:479).
+func (r *newsPathRig) wantNextRunAdmitted(key string) {
+	r.t.Helper()
+	issue := readIssue(r.t, r.pool, key)
+	var starts int
+	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
+		and payload->>'role' = 'architect'`, key).Scan(&starts); err != nil {
+		r.t.Fatalf("count the architect starts of %s: %v", key, err)
+	}
+	if issue.Status != "in_progress" || starts != 1 {
+		r.t.Fatalf("%s stands %s with %d queued starts of its architect after the gate opened, want it admitted in progress with one: the case's own premise",
+			key, issue.Status, starts)
+	}
+}
+
 func TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt(t *testing.T) {
 	t.Parallel()
 	r, reviewer, _, token := generationRig(t)
@@ -93,10 +110,7 @@ func TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt(t *tes
 	r.wantUntold("after the old run's turn ended", pathChild)
 
 	r.dispatchEvent(intake.DispatchArtifactApproved, 6)
-	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
-		t.Fatalf("%s still stands at admitted after the gate opened, want its first phase started: the case's own premise", pathChild)
-	}
-	r.wantTold("after the next run's first phase started", pathChild, record.AudienceHolder, 6, false)
+	r.wantNextRunAdmitted(pathChild)
 }
 
 func TestAPromptSentBeforeAChildsReentryConfirmsNothingForItsNextRun(t *testing.T) {
@@ -119,10 +133,7 @@ func TestAPromptSentBeforeAChildsReentryConfirmsNothingForItsNextRun(t *testing.
 	r.wantUntold("after the old run's turn ended", pathChild)
 
 	r.dispatchEvent(intake.DispatchArtifactApproved, 6)
-	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
-		t.Fatalf("%s still stands at admitted after the gate opened, want its first phase started: the case's own premise", pathChild)
-	}
-	r.wantTold("after the next run's first phase started", pathChild, record.AudienceHolder, 6, false)
+	r.wantNextRunAdmitted(pathChild)
 }
 
 func (r *newsPathRig) storedOpening(issue string) (bool, int) {
@@ -157,9 +168,7 @@ func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber
 	r.wantTold("after the reviewer's turn confirmed the task", pathChild, record.AudienceHolder, 4, false)
 
 	r.reenter(pathChild)
-	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
-		t.Fatalf("%s still stands at admitted after its re-entry under an open gate, want its first phase started: the case's own premise", pathChild)
-	}
+	r.wantNextRunAdmitted(pathChild)
 	r.wantTold("after the next run's first phase started", pathChild, record.AudienceHolder, 4, false)
 	r.approve(5)
 	if owed, held := r.storedOpening(pathChild); !owed || held != number {
