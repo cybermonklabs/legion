@@ -570,7 +570,8 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 			if sent.status != http.StatusOK || sent.Recipient != first || sent.Kept {
 				t.Fatalf("the first send marked with %s: status %d, body %s; want 200 stored for %s", role, sent.status, sent.raw, first)
 			}
-			crashAwaitEvents(t, standIn, []string{sent.EventID}, nil, first+", from its own subject")
+			frames := crashAwaitEvents(t, standIn, []string{sent.EventID}, nil, first+", from its own subject")
+			awaitAcked(t, rig.consumers, first, requireForwardedWithEpoch(t, rig, frames, first, sent.EventID, before).seq)
 			if after := claim(row.session, row.process); after.HolderEpoch() <= before.HolderEpoch() {
 				t.Fatalf("UNKNOWN: the role changed hands from epoch %d to %d, want a later one", before.HolderEpoch(), after.HolderEpoch())
 			}
