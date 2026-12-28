@@ -528,8 +528,8 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // Timeout for the migration's statements), the lock it wanted and the sessions holding it, as the
 // watch last saw them. Where l is a run's (ForRun), the watch also cancels, from the attempt's cut
 // on (budgetCut: once the attempt would take the run past its retry budget) and while it can
-// read, a wait for ACCESS EXCLUSIVE or of a backend that holds it, and Exec reports that as a
-// *LockTimeoutError whose RunDeadline is true. The holders' diagnoses
+// read, a wait for ACCESS EXCLUSIVE or of a backend that holds it on a relation that readers can
+// see, and Exec reports that as a *LockTimeoutError whose RunDeadline is true. The holders' diagnoses
 // are not read yet: the error holds them pending, and DiagnoseLockTimeout reads them once tx has
 // rolled back (watchExec says why). Any other error comes back prefixed with the migration's file
 // name, the refusal of a Timeout that Postgres cannot take among them: the first Pin returns it
