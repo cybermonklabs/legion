@@ -365,14 +365,13 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 	}
 }
 
-func knownOverGrant(t *testing.T, first, longest time.Duration, clientNow func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
+func knownOverGrant(t *testing.T, first, longest, refused time.Duration, clientNow func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
-	// A bus client reports a refusal immediately and selects the no-grant backoff.
 	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
 		bus.WithEnvironment(testnats.SeedOnly(seed)),
-		bus.WithCopiedBucketNoGrantBackoff(first),
+		bus.WithCopiedBucketNoGrantBackoff(refused),
 		bus.WithReconnectErrClock(clientNow),
 	)...)
 	conn := bustest.Fixture(client.Conn)
@@ -390,6 +389,9 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, clientNow func()
 	cacheReady(t, "the known-session store's first servable read", known)
 	if !known.Opened() {
 		t.Fatal("the store does not report its bucket open before the grant is taken away")
+	}
+	if known.retryFirst != first {
+		t.Fatalf("a store given a first retry wait of %s has %s", first, known.retryFirst)
 	}
 	return known, conn, grant, logs.String
 }
@@ -414,7 +416,7 @@ func awaitKnown(t *testing.T, what string, holds func() bool) {
 // If this test fails because it is brittle, delete it.
 func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 	t.Parallel()
-	known, conn, grant, logged := knownOverGrant(t, 200*time.Millisecond, time.Second, time.Now)
+	known, conn, grant, logged := knownOverGrant(t, 200*time.Millisecond, time.Second, 400*time.Millisecond, time.Now)
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -453,8 +455,9 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	t.Parallel()
+	const refused = 7 * time.Second
 	fake := clocktest.New(time.Now())
-	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, fake.Now, WithKnownSessionTimers(fake))
+	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 11*time.Second, refused, fake.Now, WithKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -464,7 +467,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
-	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
+	fake.AwaitArmedAt(t, "the retry after a refused move, at the grant's backoff", fake.Now().Add(refused))
 
 	grant.Grant(t, knownBucketGrant()...)
 	if err := known.Rewatch(testwait.Context(t), conn); err != nil {
@@ -474,7 +477,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	if moved == before {
 		t.Fatal("the move that succeeded left the watcher on the handle it had")
 	}
-	fake.Advance(5 * time.Second)
+	fake.Advance(refused)
 	awaitKnown(t, "the retry to end after a move that succeeded", func() bool {
 		return !repairRunning(known)
 	})
@@ -486,10 +489,13 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	}
 }
 
+// A refused move arms the retry at the grant's backoff and not at the store's own first wait.
+// The two have different lengths here, so the armed time tells which of them it was.
 func TestAStopEndsTheStoresRetry(t *testing.T) {
 	t.Parallel()
+	const refused = 400 * time.Millisecond
 	fake := clocktest.New(time.Now())
-	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second, fake.Now, WithKnownSessionTimers(fake))
+	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second, refused, fake.Now, WithKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -502,7 +508,7 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
-	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
+	fake.AwaitArmedAt(t, "the retry after a refused move, at the grant's backoff", fake.Now().Add(refused))
 
 	known.StopWatch()
 	awaitKnown(t, "the retry to end at the stop", func() bool {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -180,7 +181,7 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 func (s *server) dropHiddenCollaborators(
 	ctx context.Context, viewer model.Viewer, sessions map[string]*collaboratorTally, held collaboratorRoleHolders,
 ) error {
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return nil
 	}
 	ids := make([]string, 0, len(sessions)+len(held))
@@ -391,7 +392,7 @@ func (s *server) collaboratorAgents(
 }
 
 func (s *server) collaboratorTitles(ctx context.Context, q store.Queryer, viewer model.Viewer, ids []string) (map[string]string, error) {
-	if viewerSeesEveryRow(viewer) || len(ids) == 0 {
+	if access.SeesEveryRow(viewer) || len(ids) == 0 {
 		return delivery.ResolveSessionTitles(ctx, q, ids)
 	}
 	return s.visibleSessionTitlesOn(ctx, q, ids)

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -590,19 +588,21 @@ func searchIssueAddedFilters(window searchWindow) string {
 const searchIssueAboveItsDocument = 1e-9
 
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
-	source := searchCandidateKeyed(projects, kinds, p, "null::tid[]", "array(select id from fused_lists)", searchTotalCap+1)
+	source := searchCandidateKeyed(projects, kinds, p, "null::tid[]", "array(select id from fused_lists where kind <> 'comment')", searchTotalCap+1)
 	count := searchParam(p.count) + `::bigint`
 	if missing.Has(searchBM25CountIndex) {
 		count = `(select count(*) from fused_lists f
-    where f.kind = 'comment' or exists (select from fused_items s where s.kind = f.kind and s.id = f.id and ` + searchBM25Matches(p) + `))`
+    where f.kind = 'comment' or exists (select from fused_items s where s.kind = f.kind and s.id = f.id and s.matches))`
 	}
 	must := searchParam(p.must)
-	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
 	unmatched := `(select count(*) from fused_lists f
     where f.kind <> 'comment'
-      and not exists (select from fused_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
+      and not exists (select from fused_items s where s.kind = f.kind and s.id = f.id and s.matches and s.meets))`
+	// The list holds what each word vector answers, not the vector: a join that compares the vectors reads each of them
+	// from its stored pages again for each hit.
 	return `fused_items as materialized (
-  select s.kind, s.id, s.search from ` + source + ` s
+  select s.kind, s.id, ` + searchBM25Matches(p) + ` as matches, ` + must + ` = '' or s.search @@ ` + must + `::tsquery as meets
+    from ` + source + ` s
 ),
 counted as (select ` + count + ` as matched),
 totals as (
@@ -705,14 +705,14 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 	must := searchParam(p.must)
 	source := searchCandidateKeyed(projects, kinds, p, "null::tid[]", "array(select id from kinds where list = 'meaning')", searchTotalCap+1)
 	return searchBM25Top(p) + searchKindsCTE(arms.String(), exclude, p.seen) + `meaning_items as materialized (
-  select s.kind, s.id, s.search from ` + source + ` s where ` + must + ` <> ''
+  select s.kind, s.id, s.search @@ ` + must + `::tsquery as meets from ` + source + ` s where ` + must + ` <> ''
 ),
 ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds k
    where k.list <> 'meaning' or ` + must + ` = ''
       or exists (select from meaning_items s
-                  where s.kind = k.kind and s.id = k.id and s.search @@ ` + must + `::tsquery)
+                  where s.kind = k.kind and s.id = k.id and s.meets)
 ),
 ` + searchOwnWindowLegs(kinds, p.seen, "issue_author") + searchBM25FusedPage(projects, window, kinds, p, missing)
 }
@@ -1060,12 +1060,7 @@ func searchBroadenedSnippetQuery(ranked string) string {
 	return strings.Join(words, " OR ")
 }
 
-var searchItemsNotFilledRefusal = apicode.Refusal{Condition: apicode.SearchItemsUnfilled, Code: apicode.SearchItemsNotFilled}
-
 func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchRead, error) {
-	if err := s.searchItemsReady(ctx); err != nil {
-		return store.SearchRead{}, err
-	}
 	read, err := s.searchRead(ctx)
 	if err != nil {
 		return store.SearchRead{}, err
@@ -1086,29 +1081,6 @@ func (s *server) searchRead(ctx context.Context) (store.SearchRead, error) {
 	}
 	return read, nil
 }
-
-func (s *server) searchItemsReady(ctx context.Context) error {
-	if s.searchItemsFilled.Load() {
-		return nil
-	}
-	done, err := s.deps.System.SearchItemsFillDone(ctx)
-	if errors.Is(err, store.ErrSearchItemsFillGone) {
-		slog.ErrorContext(ctx, searchItemsFillGoneLine, "error", err)
-		return errorf(apicode.SearchItemsNotFilled,
-			"search is not ready: the search table's fill has no record of its progress, so whether the table holds every item is unknown")
-	}
-	if err != nil {
-		return err
-	}
-	if !done {
-		return errorf(apicode.SearchItemsNotFilled,
-			"search is not ready: the search table is still filling with the items written before it existed; try again in a few minutes")
-	}
-	s.searchItemsFilled.Store(true)
-	return nil
-}
-
-const searchItemsFillGoneLine = "dispatch: search refused: the search items fill has no record, so search cannot tell whether search_items holds every item"
 
 func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	if s.deps.SearchItemsWorkerRuns {

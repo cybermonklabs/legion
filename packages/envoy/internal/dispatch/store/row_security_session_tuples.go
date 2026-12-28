@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const sessionTupleMarksDDL = `-- 20261227043000_session_tuple_marks.up.sql — marks for sessions named by more than 200 graph tuples, and updated session row-security functions.
+const sessionTupleMarksDDL = `-- 20261227043000_session_tuple_marks.up.sql — marks for sessions named by more than 200 graph tuples.
 set local lock_timeout = '500ms';
 create table public.session_tuple_marks (
   session_id text primary key,
@@ -22,10 +22,11 @@ create table public.session_tuple_marks (
 revoke all on public.session_tuple_marks from public, dispatch_app;
 alter table public.session_tuple_marks enable row level security;
 create policy dispatch_row_security on public.session_tuple_marks to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.session_tuple_marks using (not (select public.dispatch_request_role()));
+create policy dispatch_other_roles on public.session_tuple_marks using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 `
 
-func sessionTupleStampers(classes RowSecurityList) []string {
+// sessionGuardedTables are the tables whose stamp guards a row that names a session which has no row of its own.
+func sessionGuardedTables(classes RowSecurityList) []string {
 	var names []string
 	for name, table := range classes {
 		if table.installed() && slices.ContainsFunc(table.Targets, func(edge RowSecurityParent) bool {
@@ -38,12 +39,16 @@ func sessionTupleStampers(classes RowSecurityList) []string {
 	return names
 }
 
-// RowSecuritySessionTuplesSQL creates server-only marks and reinstalls every installed function whose session rule changed.
-// It supports content alone and a composed registry with graph tuples installed.
+// RowSecuritySessionTuplesSQL creates server-only marks. Where graph tuples are installed, it also reinstalls the functions
+// that pass a session's keys on, since those read the marks, and the stamps of sessionGuardedTables, since the graph and
+// live stages render them by beforeSessionTuples, which leaves the guard out.
 func RowSecuritySessionTuplesSQL(classes RowSecurityList) (string, error) {
 	var sql strings.Builder
 	sql.WriteString(sessionTupleMarksDDL)
-	for _, name := range sessionTupleStampers(classes) {
+	if !classes["graph_tuples"].installed() {
+		return sql.String(), nil
+	}
+	for _, name := range sessionGuardedTables(classes) {
 		stamp, err := classes.stampSQL(name)
 		if err != nil {
 			return "", err
@@ -88,14 +93,15 @@ func beforeSessionTuples(classes RowSecurityList) RowSecurityList {
 }
 
 func rowSecuritySessionTuplesDownSQL(files fs.FS) (string, error) {
-	names := sessionTupleStampers(RowSecurityClasses)
-	functions := make([]string, 0, len(names)+2)
-	for _, name := range names {
-		functions = append(functions, name+"_row_security_stamp")
-	}
-	for _, name := range []string{"agent_sessions", "graph_nodes"} {
-		if RowSecurityClasses[name].passesKeys() {
-			functions = append(functions, name+"_row_security_propagate")
+	var functions []string
+	if RowSecurityClasses["graph_tuples"].installed() {
+		for _, name := range sessionGuardedTables(RowSecurityClasses) {
+			functions = append(functions, name+"_row_security_stamp")
+		}
+		for _, name := range []string{"agent_sessions", "graph_nodes"} {
+			if RowSecurityClasses[name].passesKeys() {
+				functions = append(functions, name+"_row_security_propagate")
+			}
 		}
 	}
 	entries, err := fs.ReadDir(files, "migrations")

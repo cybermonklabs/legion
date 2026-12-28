@@ -37,7 +37,7 @@ var goingItemTextQuery = `with wanted as (
     from unnest($1::text[], $2::text[], $3::text[]) as w(kind, id, block)
 )
 select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.text) - 150), $4::int),
-       null::text, null::text, null::int, null::jsonb, null::text,
+       null::text, null::text, null::int, null::text[], null::jsonb, null::text,
        v.project_key, v.owner, v.parties, '{}'::text[], false, '{}'::text[], v.id::text
   from wanted w
   join lateral (select ` + versions.TextOf("a") + ` as markdown, a.id, a.project_key, a.owner, a.parties
@@ -46,25 +46,28 @@ select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.tex
  where w.kind = 'document' and t.text <> '' and strpos(v.markdown, t.text) > 0
 union all
 select 'issue', i.key, null, i.status, i.assignee,
-       (select count(*)::int from issues c where c.parent_key = i.key and c.status <> 'done'),
-       i.claimed_by,
+       children.open, children.elsewhere, i.claimed_by,
        (select string_agg('#' || p.number || coalesce(' (' || p.state || ')', ''), ', ' order by p.number desc)
                  filter (where p.place <= 10)
                || case when count(*) > 10 then ', and ' || (count(*) - 10) || ' more' else '' end
           from (select q.number, q.state, row_number() over (order by q.number desc) as place
                   from (select distinct candidate.number, candidate.state
                           from (` + goingIssuePullRequests + `) candidate
-                         where $7::boolean or exists (
-                           select from unnest($5::text[], $6::int[]) admitted(repo, number)
+                         where $8::boolean or exists (
+                           select from unnest($6::text[], $7::int[]) admitted(repo, number)
                             where lower(admitted.repo) = lower(candidate.repo) and admitted.number = candidate.number)) q) p),
-       i.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], i.key
+       i.project_key, null::text, null::text[], children.projects, false, '{}'::text[], i.key
   from wanted w
   join issues i on i.key = w.id
+  cross join lateral (
+    select count(*)::int as open, array_agg(c.key) filter (where c.project_key <> i.project_key) as elsewhere,
+           coalesce(array_agg(distinct c.project_key) filter (where c.project_key <> i.project_key), '{}') as projects
+      from issues c where c.parent_key = i.key and c.status <> 'done' and ` + access.ProjectClause("c.project_key", "$5") + `
+  ) children
  where w.kind = 'issue'`
 
-func goingItemTextProtected(ctx context.Context, pool store.Queryer, hits []going.Hit, runes int, admittedRepos []string, admittedNumbers []int, everyPull bool) (map[string]going.Body, goingCopyProtection, error) {
-	texts := map[string]going.Body{}
-	var protection goingCopyProtection
+func goingItemTextProtected(ctx context.Context, q store.Queryer, viewer model.Viewer, hits []going.Hit, runes int, admittedRepos []string, admittedNumbers []int, everyPull bool) (texts map[string]going.Body, counted []string, protection goingCopyProtection, err error) {
+	texts = map[string]going.Body{}
 	var kinds, ids, blocks []string
 	for _, hit := range hits {
 		if strings.TrimSpace(hit.Snippet) != "" {
@@ -75,23 +78,32 @@ func goingItemTextProtected(ctx context.Context, pool store.Queryer, hits []goin
 		}
 	}
 	if len(ids) == 0 {
-		return texts, protection, nil
+		return texts, nil, protection, nil
 	}
-	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes, admittedRepos, admittedNumbers, everyPull)
+	rows, err := q.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes, access.VisibilityArgument(viewer), admittedRepos, admittedNumbers, everyPull)
 	if err != nil {
-		return nil, goingCopyProtection{}, err
+		return nil, nil, goingCopyProtection{}, err
 	}
 	defer rows.Close()
+	type issueText struct {
+		key, status, assignee, pulls string
+		open                         int
+		claimed                      *model.Actor
+	}
+	var issues []issueText
+	var claimants []model.Actor
 	for rows.Next() {
 		var kind, id string
 		var passage, status, assignee, pulls *string
 		var openChildren *int32
 		var claimed *model.Actor
+		var elsewhere []string
 		var source displaymodel.SearchProtection
-		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &claimed, &pulls,
+		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &elsewhere, &claimed, &pulls,
 			&source.Project, &source.Owner, &source.Parties, &source.TargetProjectKeys, &source.TargetOwnerRequired, &source.TargetParties, &source.ID); err != nil {
-			return nil, goingCopyProtection{}, err
+			return nil, nil, goingCopyProtection{}, err
 		}
+		counted = append(counted, elsewhere...)
 		table := "issues"
 		if kind == "document" {
 			table = "artifact_versions"
@@ -100,34 +112,45 @@ func goingItemTextProtected(ctx context.Context, pool store.Queryer, hits []goin
 		key := going.Hit{Kind: kind, ID: id}.Key()
 		switch {
 		case kind == "issue":
-			open := 0
+			issue := issueText{key: key, status: deref(status), assignee: deref(assignee), pulls: deref(pulls), claimed: claimed}
 			if openChildren != nil {
-				open = int(*openChildren)
+				issue.open = int(*openChildren)
 			}
-			body := texts[key]
-			switch {
-			case claimed == nil:
-			case hidesDispatchActor(*claimed, "", referenceSeen(ctx)):
-				claimed = nil
-			default:
-				hidesDispatchActor(*claimed, "", protection.addProject)
+			if claimed != nil {
+				claimants = append(claimants, *claimed)
 			}
-			body.Fields = issueFields(deref(status), deref(assignee), open, claimed, deref(pulls))
-			texts[key] = body
+			issues = append(issues, issue)
 		case passage != nil && strings.TrimSpace(*passage) != "":
 			texts[key] = going.Body{Passage: *passage}
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, goingCopyProtection{}, err
+		return nil, nil, goingCopyProtection{}, err
 	}
-	return texts, protection, nil
+	rows.Close()
+	hides, err := hiddenActorsOf(ctx, q, claimants...)
+	if err != nil {
+		return nil, nil, goingCopyProtection{}, err
+	}
+	for _, issue := range issues {
+		switch {
+		case issue.claimed == nil:
+		case hides(*issue.claimed):
+			issue.claimed = nil
+		default:
+			protection.addAgent(workflowActor(*issue.claimed))
+		}
+		body := texts[issue.key]
+		body.Fields = issueFields(issue.status, issue.assignee, issue.open, issue.claimed, issue.pulls)
+		texts[issue.key] = body
+	}
+	return texts, counted, protection, nil
 }
 
-func (s *server) goingItemBodies(ctx context.Context, hits []going.Hit, runes int) (map[string]going.Body, goingCopyProtection, error) {
+func (s *server) goingItemBodies(ctx context.Context, hits []going.Hit, runes int) (map[string]going.Body, []string, goingCopyProtection, error) {
 	ctx, tx, viewer, err := s.beginItemRead(ctx)
 	if err != nil {
-		return nil, goingCopyProtection{}, err
+		return nil, nil, goingCopyProtection{}, err
 	}
 	defer tx.Rollback(ctx)
 	var keys []string
@@ -142,16 +165,16 @@ func (s *server) goingItemBodies(ctx context.Context, hits []going.Hit, runes in
 			from issues i cross join lateral (`+goingIssuePullRequests+`) candidate
 			where i.key = any($1::text[])`, keys)
 		if err != nil {
-			return nil, goingCopyProtection{}, err
+			return nil, nil, goingCopyProtection{}, err
 		}
 		pulls, err = pgx.CollectRows(rows, pgx.RowToStructByPos[delivery.PullRequestKey])
 		if err != nil {
-			return nil, goingCopyProtection{}, err
+			return nil, nil, goingCopyProtection{}, err
 		}
 	}
 	uses, err := s.readPullRequestItemUses(ctx, tx, viewer, pulls)
 	if err != nil {
-		return nil, goingCopyProtection{}, err
+		return nil, nil, goingCopyProtection{}, err
 	}
 	repositories, numbers := []string{}, []int{}
 	var targets []string
@@ -162,12 +185,12 @@ func (s *server) goingItemBodies(ctx context.Context, hits []going.Hit, runes in
 		repositories, numbers = append(repositories, pull.Repo), append(numbers, pull.Number)
 		targets = append(targets, uses[i].TargetProjectKeys...)
 	}
-	texts, protection, err := goingItemTextProtected(ctx, tx, hits, runes, repositories, numbers, false)
+	texts, counted, protection, err := goingItemTextProtected(ctx, tx, viewer, hits, runes, repositories, numbers, false)
 	if err != nil {
-		return nil, goingCopyProtection{}, err
+		return nil, nil, goingCopyProtection{}, err
 	}
 	protection.projects = append(protection.projects, targets...)
-	return texts, protection, nil
+	return texts, counted, protection, nil
 }
 
 func issueFields(status, assignee string, openChildren int, claimed *model.Actor, pulls string) string {

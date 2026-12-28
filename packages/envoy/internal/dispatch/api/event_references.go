@@ -9,13 +9,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *server) eventReferenceReader(ctx context.Context, viewer model.Viewer, count int, eventAt func(int) model.Event) (func(string, string) bool, error) {
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return func(string, string) bool { return true }, nil
 	}
 	asks, artifacts, refKeys := []uuid.UUID{}, []uuid.UUID{}, []string{}

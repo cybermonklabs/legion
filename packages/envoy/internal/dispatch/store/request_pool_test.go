@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -33,6 +32,7 @@ func openRequestProbe(t *testing.T) (*Store, *Pool) {
 	} {
 		execFixture(t, ctx, system, "seed request probe", statement)
 	}
+	turnRowSecurityOnForTest(t, system)
 	request, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -116,12 +116,6 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		var id int
 		if err := request.QueryRow(limited, `delete from rls_probe where id = 5 returning id`).Scan(&id); err != nil || id != 5 {
 			t.Fatalf("delete returning=%d: %v", id, err)
-		}
-	})
-	t.Run("as of keeps request role", func(t *testing.T) {
-		var role string
-		if err := request.QueryRow(asof.WithCut(limited, asof.CutAt(time.Now())), `select current_user::text`).Scan(&role); err != nil || role != RequestRole {
-			t.Fatalf("role=%q: %v", role, err)
 		}
 	})
 	t.Run("missing viewer fails before acquire", func(t *testing.T) {
@@ -233,7 +227,7 @@ func TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold(t *testing.T) {
 			if _, err := tx.Exec(ctx, `set local role `+role); err != nil {
 				t.Fatal(err)
 			}
-			if err := checkRequestRole(ctx, tx); err == nil || !strings.Contains(err.Error(), row.want) {
+			if err := checkRequestRole(ctx, tx, RequestRole); err == nil || !strings.Contains(err.Error(), row.want) {
 				t.Fatalf("startup check: %v, want %s", err, row.want)
 			}
 		})
@@ -396,7 +390,7 @@ func TestRequestViewerObserverReadsActualDatabaseState(t *testing.T) {
 		t.Fatalf("observations=%d, want 3", len(observed))
 	}
 	for i, state := range observed {
-		if state.Role != RequestRole || !slices.Equal(state.Viewer.Sees, []string{"PUB"}) ||
+		if state.Role != OpenRole || !slices.Equal(state.Viewer.Sees, []string{"PUB"}) ||
 			state.Viewer.Person != "observer@example.com" || state.Viewer.Session != "observer-session" ||
 			state.Viewer.HeldTo != "PUB" || !state.Viewer.Open {
 			t.Fatalf("observation %d=%+v", i, state)

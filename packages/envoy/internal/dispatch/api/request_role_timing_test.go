@@ -380,7 +380,7 @@ func requestRoleCheckRole(t *testing.T, arm *requestRoleArm, viewer store.Viewer
 		wantSees = "*," + wantSees
 	}
 	if role != want || person != requestRolePerson || !open || sees != wantSees ||
-		session != viewer.Session || held != viewer.HeldTo || (arm.name == "owner" && role == store.RequestRole) {
+		session != viewer.Session || held != viewer.HeldTo || (arm.name == "owner" && store.IsRequestRole(role)) {
 		t.Fatalf("%s ran as role=%q person=%q open=%v sees=%q session=%q held=%q, want role=%q viewer=%+v",
 			arm.name, role, person, open, sees, session, held, want, viewer)
 	}

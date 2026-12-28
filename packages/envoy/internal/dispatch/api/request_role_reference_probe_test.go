@@ -135,7 +135,7 @@ func requestRoleReferenceProbe(t *testing.T) (*store.Store, requestRoleReference
 			(select rolsuper from pg_roles where rolname = current_user)`).Scan(&role, &isRequest, &owns, &bypass, &superuser); err != nil {
 			t.Fatal(err)
 		}
-		if index == 0 && (!owns || isRequest || role == store.RequestRole) ||
+		if index == 0 && (!owns || isRequest || store.IsRequestRole(role)) ||
 			index == 1 && (role != store.RequestRole || !isRequest || owns || bypass || superuser) {
 			t.Fatalf("%s role=%s request=%v owner=%v bypass=%v superuser=%v", reader.name, role, isRequest, owns, bypass, superuser)
 		}

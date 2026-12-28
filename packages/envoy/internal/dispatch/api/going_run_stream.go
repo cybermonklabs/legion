@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -233,7 +234,7 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, chip.Project) {
+		if access.SeesEveryRow(viewer) || slices.Contains(viewer.Sees, chip.Project) {
 			run.InteractionProject = chip.Project
 		}
 	}

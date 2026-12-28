@@ -82,11 +82,13 @@ func requireBatchRules(ctx context.Context, batch *pgx.Batch) error {
 
 const (
 	switchToOwnerSQL = `select set_config('role', 'none', true)`
-	switchBackSQL    = `select ` + requestRoleSQL
+	switchBackSQL    = `select ` + keptRoleSQL
 )
 
-// AsOwner runs a declared operation on the same transaction and restores RequestRole before returning.
+// AsOwner runs a declared operation on the same transaction and gives back the role that the transaction got at its start.
 // Failed restoration rolls back the transaction; nested owner operations and system transactions do not switch roles.
+// It refuses an fn that leaves a savepoint of tx.Begin open: a later rollback to it would bring the owner's role back. It
+// does not see a savepoint that fn sets in SQL.
 func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) error) error {
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
@@ -108,17 +110,40 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 	}()
 	failed := fn(tx)
 	role.asOwner = false
+	if role.endSavepoints(ctx) {
+		rollbackBounded(ctx, tx)
+		return errors.Join(failed, fmt.Errorf("the operation of the rule %q left a savepoint open", rule))
+	}
 	if _, err := tx.Exec(ctx, switchBackSQL); err != nil {
 		rollbackBounded(ctx, tx)
-		return errors.Join(failed, fmt.Errorf("give the transaction back to %s after the rule %q: %w", RequestRole, rule, err))
+		return errors.Join(failed, fmt.Errorf("give the transaction its role back after the rule %q: %w", rule, err))
 	}
 	return failed
 }
 
-type txRole struct{ asOwner bool }
+type txRole struct {
+	asOwner bool
+	// savepoints are the outermost ones begun during the owner operation. PostgreSQL ends the inner ones with them.
+	savepoints []pgx.Tx
+}
+
+// endSavepoints reports whether one of the owner operation's savepoints was still open, and rolls each of those back.
+func (r *txRole) endSavepoints(ctx context.Context) bool {
+	open := false
+	for _, savepoint := range r.savepoints {
+		if err := savepoint.Rollback(ctx); !errors.Is(err, pgx.ErrTxClosed) {
+			open = true
+		}
+	}
+	r.savepoints = nil
+	return open
+}
+
 type requestTx struct {
 	pgx.Tx
-	role          *txRole
+	role *txRole
+	// ofOwner marks a savepoint begun during an owner operation.
+	ofOwner       bool
 	viewerContext context.Context
 	viewer        *PreparedViewer
 }
@@ -156,24 +181,38 @@ func (t *requestTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &requestTx{Tx: savepoint, role: t.role, viewerContext: t.viewerContext, viewer: t.viewer}, nil
+	ofOwner := t.role != nil && t.role.asOwner
+	if ofOwner && !t.ofOwner {
+		t.role.savepoints = append(t.role.savepoints, savepoint)
+	}
+	return &requestTx{Tx: savepoint, role: t.role, ofOwner: ofOwner, viewerContext: t.viewerContext, viewer: t.viewer}, nil
 }
 
-func requestTxOf(tx pgx.Tx) *requestTx {
+// WrappedTx is a transaction that a Decorator wrapped. The store looks through it for the reader and the
+// role of a request's transaction. A caller sends its statements through the wrapper, never past it.
+type WrappedTx interface {
+	pgx.Tx
+	Unwrapped() pgx.Tx
+}
+
+func unwrapped(tx pgx.Tx) pgx.Tx {
 	for {
 		switch wrapped := tx.(type) {
-		case *cutTx:
-			tx = wrapped.Tx
+		case WrappedTx:
+			tx = wrapped.Unwrapped()
 		case *trackedTx:
 			tx = wrapped.Tx
 		case boundedTx:
 			tx = wrapped.Tx
-		case *requestTx:
-			return wrapped
 		default:
-			return nil
+			return tx
 		}
 	}
+}
+
+func requestTxOf(tx pgx.Tx) *requestTx {
+	request, _ := unwrapped(tx).(*requestTx)
+	return request
 }
 
 // RunsAsOwner reports whether tx is inside AsOwner, where no row policy narrows what it reads.
@@ -182,8 +221,7 @@ func RunsAsOwner(tx pgx.Tx) bool {
 	return request != nil && request.role != nil && request.role.asOwner
 }
 
-// TransactionContext returns the context returned by this transaction's viewer source.
-// It unwraps store transaction wrappers and returns nil when no source ran.
+// TransactionContext returns the context returned by this transaction's viewer source, and nil when no source ran.
 func TransactionContext(tx pgx.Tx) context.Context {
 	request := requestTxOf(tx)
 	if request == nil {
@@ -284,7 +322,7 @@ func (o ownerReads) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 	if err != nil {
 		return nil, finish(err)
 	}
-	return &viewedRows{Rows: rows, end: finish, release: func() {}}, nil
+	return &viewedRows{Rows: rows, end: finish}, nil
 }
 func (o ownerReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	rows, err := o.Query(ctx, sql, args...)
@@ -300,13 +338,13 @@ func (o ownerStatements) Query(ctx context.Context, sql string, args ...any) (pg
 	if err := o.pool.guard(ctx); err != nil {
 		return nil, err
 	}
-	return o.pool.query(ctx, true, sql, args)
+	return o.pool.query(context.WithValue(ctx, ownerStatementKey{}, true), sql, args)
 }
 func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := o.pool.guard(ctx); err != nil {
 		return errRow{err: err}
 	}
-	return o.pool.queryRow(ctx, true, sql, args)
+	return o.pool.conn.QueryRow(context.WithValue(ctx, ownerStatementKey{}, true), sql, args...)
 }
 
 type ownerSwitches struct{ to, back int }
@@ -335,7 +373,7 @@ func queueAsOwner(b *WriteBatch, queue func(*WriteBatch)) {
 		return
 	}
 	switches.back = b.batch.Len()
-	b.Queue("give the transaction back to "+RequestRole, switchBackSQL)
+	b.Queue("give the transaction its role back", switchBackSQL)
 	b.switches = append(b.switches, switches)
 }
 

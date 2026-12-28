@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A listener that writes a session's interest record in chunks no longer spends seconds working out
-  the record's covering topics: `store.CoveringTopics` checks each topic only against the topics
-  that could cover it, in place of every pair, with the same result. A record of 4,000 topics
-  under one wildcard took about 5 s and now takes about 8 ms.
-time: 2026-12-23T21:20:00Z
-custom:
-  Issue: INFRA-9351

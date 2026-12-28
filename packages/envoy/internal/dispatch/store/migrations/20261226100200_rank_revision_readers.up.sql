@@ -25,10 +25,12 @@ $$;
 revoke all on function public.dispatch_read_project_rank_revision(text) from public, dispatch_row_limited;
 grant execute on function public.dispatch_read_project_rank_revision(text) to dispatch_app;
 
--- A list reads the scalars of all its subjects in one call, which reads the viewer's projects once.
+-- A list reads the scalars of all its subjects in one call, which reads the viewer's projects once. PostgreSQL's
+-- generic plan expects ten subjects whatever their number, so each call is planned for its own.
 create function public.dispatch_read_issue_rank_revisions(subjects text[]) returns table (issue_key text, revision bigint)
 language sql stable strict parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
+set plan_cache_mode = force_custom_plan
 as $$
   select i.key, coalesce(r.revision, 0)
   from public.issues i

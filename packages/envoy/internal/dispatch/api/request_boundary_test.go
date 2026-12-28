@@ -24,9 +24,10 @@ import (
 type snapshotBoundaryValue struct{}
 
 type delayedSnapshotGrants struct {
-	entered chan struct{}
-	release chan struct{}
-	spent   atomic.Int64
+	entered  chan struct{}
+	release  chan struct{}
+	spent    atomic.Int64
+	installs atomic.Int64
 }
 
 func (h *delayedSnapshotGrants) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -48,6 +49,13 @@ func (h *delayedSnapshotGrants) TraceBatchStart(ctx context.Context, conn *pgx.C
 	for _, query := range data.Batch.QueuedQueries {
 		if isViewerResolve(query.SQL) {
 			return h.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: query.SQL})
+		}
+		if ctx.Value(snapshotBoundaryValue{}) == "boundary" && strings.HasPrefix(query.SQL, "select set_config('dispatch.viewer_sees', $1") {
+			opened := time.Now()
+			delay := time.NewTimer(20 * time.Millisecond)
+			<-delay.C
+			h.spent.Add(int64(time.Since(opened)))
+			h.installs.Add(1)
 		}
 	}
 	return ctx
@@ -140,8 +148,11 @@ func TestConcurrentSnapshotBoundariesKeepTheirContextsAndAccessTiming(t *testing
 	line := oneAccessLogLine(t, logged, 0)
 	text, found := horizontest.Field(line, "access_check_ns")
 	measured, err := strconv.ParseInt(text, 10, 64)
+	if installs := hook.installs.Load(); installs != 2 {
+		t.Fatalf("the two snapshots set the caller's rights %d times in a statement of their own, want 2", installs)
+	}
 	if !found || err != nil || measured < hook.spent.Load() {
-		t.Fatalf("access-check timing omitted concurrent grant delays (%s): %s", time.Duration(hook.spent.Load()), line)
+		t.Fatalf("access-check timing omitted a delay of a snapshot's grant read or of setting its rights (%s): %s", time.Duration(hook.spent.Load()), line)
 	}
 	takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
 	ctx := poolguard.ForConcurrentWorker(parent)

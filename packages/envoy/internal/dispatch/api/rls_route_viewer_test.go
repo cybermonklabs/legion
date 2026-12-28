@@ -104,7 +104,8 @@ func (routeViewerTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatc
 func TestEveryRouteResolvesItsViewer(t *testing.T) {
 	t.Parallel()
 	const caller = "alice"
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{tracer: routeViewerTracer{}})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: routeViewerTracer{}})
+	storetest.TurnRowSecurityOn(t, database)
 	resolutions := func(handler http.Handler, request *http.Request) (*httptest.ResponseRecorder, int, []int) {
 		census := &routeViewerCensus{}
 		ctx := context.WithValue(request.Context(), routeViewerCensusKey{}, census)

@@ -175,15 +175,14 @@ func TestGraphIssueParentRequiresItsOwnVisibility(t *testing.T) {
 		}
 	}
 	request := storetest.Request(t, database)
-	who := model.Actor{Kind: "user", ID: "alice"}
 	for _, open := range []bool{true, false} {
 		for _, seesParent := range []bool{false, true} {
 			projects := []string{"PCHILD"}
 			if seesParent {
 				projects = append(projects, "PHIDDEN")
 			}
-			read := store.WithViewer(ctx, store.Viewer{Person: "alice", Open: open, Sees: projects})
-			node, found, err := Node(read, request.Pool, who, "issue", "PCHILD-1", false)
+			viewer := store.Viewer{Person: "alice", Open: open, Sees: projects}
+			node, found, err := Node(store.WithViewer(ctx, viewer), request.Pool, actorOf(viewer), "issue", "PCHILD-1", false)
 			if err != nil || !found || node.ID != "PCHILD-1" {
 				t.Fatalf("read visible child: open=%t seesParent=%t node=%+v found=%t error=%v", open, seesParent, node, found, err)
 			}
@@ -259,7 +258,7 @@ func TestWholeDocumentReferencesRequireVisibleCitingAskParts(t *testing.T) {
 		set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_project', '', true)`); err != nil {
 		t.Fatal(err)
 	}
-	edges, err := readEdgeRows(ctx, tx, hiddenAsk.Author, Query{
+	edges, err := readEdgeRows(ctx, tx, actorOf(store.Viewer{Person: "alice", Open: true, Sees: []string{"CORE"}}), Query{
 		Direction: "in", Kind: "artifact", ID: ref, Kinds: []string{"mentions"}, WholeDocuments: true,
 	})
 	if err != nil {

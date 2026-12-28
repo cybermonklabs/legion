@@ -96,6 +96,10 @@ var eventKeyFamilies = []eventKeyFamily{
 		"message.answered", eventByPerson, `'{}'::jsonb`,
 		"k.key, '-infinity', 'infinity'", []string{"topic", "since", "through"},
 		"t.published_destinations @>", "(t.published_destinations || '{}'::text[]) @>", "published_destinations @>"},
+	{"dispatch_person_words_form_event_keys", "text[], timestamptz, timestamptz", "events_person_words_destinations",
+		"comment.created", eventByPerson, `'{}'::jsonb`,
+		"KEYS, '-infinity', 'infinity'", []string{"forms", "since", "through"},
+		"t.published_destinations &&", "(t.published_destinations || '{}'::text[]) &&", "published_destinations &&"},
 }
 
 func eventKeyFamilyOf(t *testing.T, function string) eventKeyFamily {
@@ -236,7 +240,7 @@ func TestOnlyARequestAndTheOwnerRunTheEventKeyFunctions(t *testing.T) {
 		if err := database.Pool.QueryRow(t.Context(), `select p.prosecdef, p.provolatile = 's', p.proparallel = 's', p.proconfig,
 			has_function_privilege('public'::name, p.oid, 'EXECUTE'), has_function_privilege($2::name, p.oid, 'EXECUTE'),
 			has_function_privilege($3::name, p.oid, 'EXECUTE'), pg_get_function_result(p.oid),
-			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner)
+			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner order by 1)
 			from pg_catalog.pg_proc p where p.oid = ($1::text)::regprocedure`, family.named(), LimitedReaderRole, RequestRole).
 			Scan(&definer, &stable, &parallel, &settings, &public, &limited, &request, &result, &grantees); err != nil {
 			t.Fatalf("%s: %v", family.function, err)
@@ -248,8 +252,8 @@ func TestOnlyARequestAndTheOwnerRunTheEventKeyFunctions(t *testing.T) {
 		if !slices.Equal(settings, pinned) {
 			t.Errorf("%s runs with %v, want %v", family.function, settings, pinned)
 		}
-		if !definer || !stable || !parallel || public || limited || !request || !slices.Equal(grantees, []string{RequestRole}) {
-			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, false, false, true and the request role alone",
+		if !definer || !stable || !parallel || public || limited || !request || !slices.Equal(grantees, []string{RequestRole, OpenRole}) {
+			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, false, false, true and the two request roles alone",
 				family.function, definer, stable, parallel, public, limited, request, grantees)
 		}
 		if want := "TABLE(id bigint)"; result != want {
@@ -524,6 +528,7 @@ func TestTheFunctionsWithATimeBoundFindNothingAfterIt(t *testing.T) {
 		{"dispatch_issue_blocker_event_keys", "k.key, '2026-12-01T10:00:00Z'"},
 		{"dispatch_session_failed_delivery_event_keys", "k.key, '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z'"},
 		{"dispatch_person_words_event_keys", "k.key, '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z'"},
+		{"dispatch_person_words_form_event_keys", "KEYS, '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z'"},
 	} {
 		family := eventKeyFamilyOf(t, bounded.function)
 		family.call = bounded.call

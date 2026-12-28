@@ -158,7 +158,7 @@ func TestGoingEvidenceRawRequestAndReadLoginCannotReadDeniedIdentities(t *testin
 	}
 	if err := served.recordGoingSources(store.WithSystemWork(t.Context()), question.ID,
 		[]going.Hit{{Kind: "issue", ID: issue.Key}, {Kind: "comment", ID: comment.ID}, {Kind: "message", ID: message.ID}},
-		nil); err != nil {
+		nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	seedExec(t, database, "retained post arms", `insert into going_request_posts (request_id, comment_id, message_id)

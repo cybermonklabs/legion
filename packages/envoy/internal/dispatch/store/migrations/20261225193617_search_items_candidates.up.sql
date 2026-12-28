@@ -1,8 +1,9 @@
 -- Keeps global search machinery owner-only while indexed scans expose only protected candidates.
 -- Every mode is a fixed query shape; the index is selected from a closed list, never caller SQL.
+-- user_threads_login(text) stays untouched to preserve main's keptCountManifest; its login normalization is written out here.
 create function public.dispatch_search_items_statement(mode text, index_name text, by_items boolean, by_ids boolean)
 returns text
-language plpgsql immutable
+language plpgsql immutable parallel safe
 set search_path = pg_catalog, public, pg_temp
 as $$
 declare
@@ -24,8 +25,8 @@ declare
       else false end
     and coalesce((select n.visibility <> 'author' or coalesce(
       case
-        when coalesce(n.made_by->>'owner', '') <> '' then jsonb_build_object('kind', 'person', 'id', public.user_threads_login(n.made_by->>'owner'))
-        when n.made_by->>'kind' = 'user' and coalesce(n.made_by->>'id', '') <> '' then jsonb_build_object('kind', 'person', 'id', public.user_threads_login(n.made_by->>'id'))
+        when coalesce(n.made_by->>'owner', '') <> '' then jsonb_build_object('kind', 'person', 'id', lower(btrim(n.made_by->>'owner', E' \t\n\x0b\f\r')))
+        when n.made_by->>'kind' = 'user' and coalesce(n.made_by->>'id', '') <> '' then jsonb_build_object('kind', 'person', 'id', lower(btrim(n.made_by->>'id', E' \t\n\x0b\f\r')))
         when coalesce(n.made_by->>'id', '') <> '' and (n.made_by->>'kind' <> 'session' or n.made_by->>'proven' = 'true') then jsonb_build_object('kind', n.made_by->>'kind', 'id', n.made_by->>'id')
         when coalesce(n.made_by->>'service', '') <> '' then jsonb_build_object('kind', 'service', 'id', n.made_by->>'service')
       end = $11->'author', false)
@@ -120,16 +121,39 @@ $$;
 revoke all on function public.dispatch_search_items(text, text, tsquery, text[], text[], text, text, timestamptz, timestamptz, text, integer, tid[], text[], jsonb) from public;
 grant execute on function public.dispatch_search_items(text, text, tsquery, text[], text[], text, text, timestamptz, timestamptz, text, integer, tid[], text[], jsonb) to dispatch_app;
 
+-- The rule is written out here, since PostgreSQL keeps the plan of a statement that stands in the function, and plans a
+-- statement that the function builds again at each call. A search calls this once for each kind.
 create function public.dispatch_search_items_terms(items tid[], fingerprint text, credential jsonb)
 returns table (kind text, id text, lexemes text[], counts integer[], length integer, stamp text)
-language sql stable security definer
+language plpgsql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
+set plan_cache_mode = force_generic_plan
 as $$
+begin
+  return query
   select t.kind, t.id, t.lexemes, t.counts, t.length, t.stamp
-    from public.dispatch_search_items('keyed', '', ''::tsquery, '{}', '{}', '', '', null, null, '',
-      cardinality(items), items, null, credential) s
+    from public.search_items s
     join public.search_items_bm25_terms t on t.kind = s.kind and t.id = s.id
-   where t.stamp = fingerprint
+   where s.ctid = any(items) and t.stamp = fingerprint
+     and (("s"."subject_project" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "s"."subject_project" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("s"."subject_project" is null and (((select public.dispatch_viewer_open())) or ("s"."owner" is not null and "s"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ((("s"."target_project_keys" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or ((select coalesce(jsonb_object_agg(k, 1), '{}') from unnest(((select public.dispatch_viewer_projects()))::text[]) k) ?& "s"."target_project_keys" and array_position("s"."target_project_keys", null) is null)) or ("s"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "s"."target_owner_required" or ((select public.dispatch_viewer_open())) or "s"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("s"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))
+     and case s.kind
+       when 'issue' then exists (select from public.issues i where i.key = s.id offset 0)
+       when 'document' then exists (select from public.artifacts a join public.document_search d on d.artifact_id = a.id
+         where a.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end and a.kind = 'doc'
+           and not exists (select from public.artifact_deletions gone where gone.artifact_id = a.id and gone.deleted_at is not null) offset 0)
+       when 'comment' then exists (select from public.comments c where c.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end and c.deleted_at is null offset 0)
+       when 'ask' then exists (select from public.asks k where k.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end offset 0)
+       when 'message' then exists (select from public.messages m where m.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end and m.deleted_at is null offset 0)
+       else false end
+     and coalesce((select n.visibility <> 'author' or coalesce(
+       case
+         when coalesce(n.made_by->>'owner', '') <> '' then jsonb_build_object('kind', 'person', 'id', lower(btrim(n.made_by->>'owner', E' \t\n\x0b\f\r')))
+         when n.made_by->>'kind' = 'user' and coalesce(n.made_by->>'id', '') <> '' then jsonb_build_object('kind', 'person', 'id', lower(btrim(n.made_by->>'id', E' \t\n\x0b\f\r')))
+         when coalesce(n.made_by->>'id', '') <> '' and (n.made_by->>'kind' <> 'session' or n.made_by->>'proven' = 'true') then jsonb_build_object('kind', n.made_by->>'kind', 'id', n.made_by->>'id')
+         when coalesce(n.made_by->>'service', '') <> '' then jsonb_build_object('kind', 'service', 'id', n.made_by->>'service')
+       end = credential->'author', false)
+       from public.graph_nodes n where n.kind = s.node_kind and n.id = s.node_id), true);
+end
 $$;
 revoke all on function public.dispatch_search_items_terms(tid[], text, jsonb) from public;
 grant execute on function public.dispatch_search_items_terms(tid[], text, jsonb) to dispatch_app;
@@ -164,15 +188,6 @@ $$;
 revoke all on function public.dispatch_search_condition_words(tsquery, integer, interval, jsonb) from public;
 grant execute on function public.dispatch_search_condition_words(tsquery, integer, interval, jsonb) to dispatch_app;
 
-create function public.dispatch_embedding_project_keys_filled() returns boolean
-language sql stable security definer
-set search_path = pg_catalog, public, pg_temp
-as $$
-  select done from public.embeddings_project_key_backfill
-$$;
-revoke all on function public.dispatch_embedding_project_keys_filled() from public;
-grant execute on function public.dispatch_embedding_project_keys_filled() to dispatch_app;
-
 -- pg_stats hides a row-secured table's statistics from the request role, so the path choice reads
 -- the labelled share of the viewer's own named projects here.
 create function public.dispatch_search_project_share(projects text[]) returns float8
@@ -183,7 +198,7 @@ as $$
     from pg_stats s
    cross join lateral unnest(s.most_common_vals::text::text[], s.most_common_freqs) as m(project, frequency)
    where s.schemaname = 'public' and s.tablename = 'search_items' and s.attname = 'project_key'
-     and m.project = any(projects) and m.project = any((select public.dispatch_viewer_projects())::text[])
+     and m.project = any(projects) and m.project in (select unnest((select public.dispatch_viewer_projects())))
 $$;
 revoke all on function public.dispatch_search_project_share(text[]) from public;
 grant execute on function public.dispatch_search_project_share(text[]) to dispatch_app;

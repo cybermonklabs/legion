@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -21,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -65,32 +65,28 @@ func hiddenApprovalReferenceRequesters(ctx context.Context, q queryer, ids []str
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `
-		select a.id::text, a.author, coalesce(i.project_key, ar.project_key, '')
+		select a.id::text, a.author
 		from asks a
-		left join issues i on i.key = a.issue_key
-		left join artifacts ar on ar.id = a.artifact_id
 		where a.id = `+canonicalIDs("$1")+` and a.kind = 'approval'
 	`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read approval reference attribution: %w", err)
 	}
-	defer rows.Close()
-	var hidden map[string]model.Actor
-	sees := referenceSeen(ctx)
-	for rows.Next() {
-		var id, source string
-		var author model.Actor
-		if err := rows.Scan(&id, &author, &source); err != nil {
-			return nil, err
-		}
-		if hidesDispatchActor(author, source, sees) {
-			if hidden == nil {
-				hidden = make(map[string]model.Actor)
-			}
-			hidden[id] = author
-		}
+	requesters := make(map[string]model.Actor)
+	var id string
+	var author model.Actor
+	if _, err := pgx.ForEachRow(rows, []any{&id, &author}, func() error {
+		requesters[id], author = author, model.Actor{}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read approval reference attribution: %w", err)
 	}
-	return hidden, rows.Err()
+	hides, err := hiddenActorsOf(ctx, q, slices.Collect(maps.Values(requesters))...)
+	if err != nil {
+		return nil, err
+	}
+	maps.DeleteFunc(requesters, func(_ string, requester model.Actor) bool { return !hides(requester) })
+	return requesters, nil
 }
 
 func projectApprovalReferenceNodes(ctx context.Context, q queryer, nodes []*model.GraphNode) error {
@@ -177,20 +173,11 @@ func (s *server) readReferences(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human, nodeOnly bool,
 ) (graphReferencesRead, bool) {
 	r = requestWithViewer(r, caller)
-	if _, err := s.requestViewer(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return graphReferencesRead{}, false
-	}
-	hidden, err := s.hiddenDocumentRefs(r.Context(), []text.Ref{ref})
+	who, err := s.graphReader(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return graphReferencesRead{}, false
 	}
-	if hidden != nil {
-		s.writeHandlerError(w, r, missingReferencedDocument(query, ref))
-		return graphReferencesRead{}, false
-	}
-	who := caller
 	if query.Direction == "in" {
 		resolved, ok := s.wholeReference(w, r, ref, who, human)
 		if !ok {
@@ -215,7 +202,8 @@ func (s *server) readReferences(
 			if ref.Item != "" {
 				s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s %s", ref.Item, ref.ID))
 			} else {
-				s.writeHandlerError(w, r, missingReferencedDocument(query, ref))
+				address, _ := documentAddressOf(ref)
+				s.writeHandlerError(w, r, errorf(apicode.NotFound, "no document at %s", address))
 			}
 			return graphReferencesRead{}, false
 		}
@@ -241,24 +229,19 @@ func (s *server) readReferences(
 			return answer, true
 		}
 	} else {
-		if query.Direction == "out" && ref.Kind == "artifact" {
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), `select id::text from artifacts where ref_key = $1`, query.ID).Scan(&query.ID); err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					s.writeHandlerError(w, r, errorf(apicode.NotFound, "no document at %s", query.ID))
-					return graphReferencesRead{}, false
-				}
-				s.writeHandlerError(w, r, err)
-				return graphReferencesRead{}, false
-			}
-		}
 		var found bool
-		if query.Direction == "in" && ref.Kind == "artifact" {
-			if node, found, err = s.movedDocumentNode(r.Context(), who, query.ID); err != nil {
+		if query.Direction == "out" && ref.Kind == "artifact" {
+			address := query.ID
+			if node, found, err = documentAtAddress(r.Context(), s.deps.Store.Pool, who, address); err != nil {
 				s.writeHandlerError(w, r, err)
 				return graphReferencesRead{}, false
 			}
-		}
-		if !found {
+			if !found || !nodeSeenBy(r.Context(), node) {
+				s.writeHandlerError(w, r, errorf(apicode.NotFound, "no document at %s", address))
+				return graphReferencesRead{}, false
+			}
+			query.ID = node.ID
+		} else {
 			nodeCtx := r.Context()
 			if query.Direction == "in" {
 				nodeCtx = refs.WithResultNodes(nodeCtx)
@@ -278,10 +261,16 @@ func (s *server) readReferences(
 				s.writeHandlerError(w, r, err)
 				return graphReferencesRead{}, false
 			}
-		}
-		if !found || !nodeSeenBy(r.Context(), node) {
-			s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
-			return graphReferencesRead{}, false
+			if !found || !nodeSeenBy(r.Context(), node) {
+				s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
+				return graphReferencesRead{}, false
+			}
+			if query.Direction == "in" && ref.Kind == "artifact" {
+				if node, err = s.movedDocumentNode(r.Context(), who, query.ID, node); err != nil {
+					s.writeHandlerError(w, r, err)
+					return graphReferencesRead{}, false
+				}
+			}
 		}
 	}
 	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
@@ -392,14 +381,6 @@ func projectStatusReference(node *model.GraphNode, sees func(string) bool) bool 
 		}
 	}
 	return true
-}
-
-func missingReferencedDocument(query refs.Query, ref text.Ref) error {
-	address, _ := documentAddressOf(ref)
-	if ref.Kind == "artifact" && query.Direction == "in" {
-		return errorf(apicode.NotFound, "no %s at %s", query.Kind, address)
-	}
-	return errorf(apicode.NotFound, "no document at %s", address)
 }
 
 const graphNodeText = -1
@@ -970,13 +951,17 @@ func (s *server) movedBlockNode(ctx context.Context, who model.Actor, address st
 	return node, nil
 }
 
-func (s *server) movedDocumentNode(ctx context.Context, who model.Actor, refKey string) (model.GraphNode, bool, error) {
+func (s *server) movedDocumentNode(ctx context.Context, who model.Actor, refKey string, document model.GraphNode) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	reached, moved, err := graphstore.MovedTo(ctx, pool, refKey)
 	if err != nil || !moved {
-		return model.GraphNode{}, false, err
+		return document, err
 	}
-	return refs.Node(ctx, pool, who, graphstore.KindLens, reached.Lens, true)
+	lens, found, err := refs.Node(ctx, pool, who, graphstore.KindLens, reached.Lens, true)
+	if err != nil || !found || !nodeSeenBy(ctx, lens) {
+		return document, err
+	}
+	return lens, nil
 }
 
 func documentAtAddress(ctx context.Context, q store.Queryer, who model.Actor, refKey string) (model.GraphNode, bool, error) {
@@ -1203,12 +1188,6 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
 			return err
 		}
-		if viewerHidesRows(ctx) {
-			list.edges, err = s.visibleApprovalFollowerEdges(ctx, tx, query, list.edges)
-			if err != nil {
-				return err
-			}
-		}
 		if query.Direction == "in" {
 			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
 				return err
@@ -1329,7 +1308,12 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, who, artifact.RefKey, s.deps.Origins)
+	reader, err := s.graphReader(r.Context(), who)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, reader, artifact.RefKey, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1337,12 +1321,6 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 	answer := artifactReferencesRead{
 		Outgoing:     seenOutgoing(r.Context(), outgoing),
 		ReferencedBy: displaymodel.ReferencedByWithTrees(seenReferencedBy(r.Context(), referencedBy)),
-	}
-	for i := range answer.Outgoing {
-		if artifact := answer.Outgoing[i].Artifact; artifact != nil {
-			projected := visibleArtifactAttribution(r.Context(), *artifact)
-			answer.Outgoing[i].Artifact = &projected
-		}
 	}
 	registerBacklinkExcerpts(answer.ReferencedBy, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, answer)
@@ -1457,49 +1435,6 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	return artifacts, nil
 }
 
-func (s *server) visibleApprovalFollowerEdges(ctx context.Context, q queryer, query refs.Query, edges []refs.Edge) ([]refs.Edge, error) {
-	if !slices.ContainsFunc(edges, func(edge refs.Edge) bool { return edge.Kind == "followed_by" }) {
-		return edges, nil
-	}
-	type membership struct{ ask, session string }
-	hidden := make(map[membership]bool)
-	ids := make(map[string]bool)
-	for _, edge := range edges {
-		if edge.Kind != "followed_by" {
-			continue
-		}
-		id := query.ID
-		if query.Direction == "in" {
-			id = edge.Node.ID
-		}
-		ids[id] = true
-	}
-	for id := range ids {
-		ask, err := s.loadAsk(ctx, q, id)
-		if err != nil {
-			return nil, err
-		}
-		if ask.Kind != "approval" {
-			continue
-		}
-		followers, err := asks.Followers(ctx, q, id)
-		if err != nil {
-			return nil, err
-		}
-		for _, follower := range followers {
-			if hiddenApprovalFollower(follower, approvalAskSource(ask), referenceSeen(ctx)) {
-				hidden[membership{id, follower.SessionID}] = true
-			}
-		}
-	}
-	return slices.DeleteFunc(edges, func(edge refs.Edge) bool {
-		if edge.Kind != "followed_by" {
-			return false
-		}
-		key := membership{query.ID, edge.Node.ID}
-		if query.Direction == "in" {
-			key = membership{edge.Node.ID, query.ID}
-		}
-		return hidden[key]
-	}), nil
+func nodeSeenBy(ctx context.Context, node model.GraphNode) bool {
+	return projectSeen(ctx)(node.Project)
 }

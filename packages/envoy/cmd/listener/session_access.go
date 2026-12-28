@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type reportedReceivingKey struct{}
@@ -242,7 +243,7 @@ func (cfg listenerDeliveryHandlerConfig) recipientAllows(ctx context.Context, se
 	}
 }
 
-func (cfg listenerDeliveryHandlerConfig) keptRecipientAllows(ctx context.Context, sessionID string, item contracts.Envelope) (bool, error) {
+func (cfg listenerDeliveryHandlerConfig) keptRecipientAllows(ctx context.Context, sessionID string, item contracts.Envelope, origin string) (bool, error) {
 	if allowed, err := cfg.recipientAllows(ctx, sessionID, item); err != nil || !allowed {
 		return false, err
 	}
@@ -254,7 +255,11 @@ func (cfg listenerDeliveryHandlerConfig) keptRecipientAllows(ctx context.Context
 		return false, err
 	}
 	relays := &sessionRelays{sessions: cfg.sessions, private: cfg.private}
-	verdict := relays.privateWithholds(sessionID, bus.SessionMessage{Subject: contracts.LegacyAgentSubject(sessionID), Data: data})
+	verdict := relays.privateWithholds(sessionID, bus.SessionMessage{
+		Subject: contracts.LegacyAgentSubject(sessionID),
+		Header:  nats.Header{native.HeaderOriginSubject: {origin}},
+		Data:    data,
+	})
 	return verdict.action == framePass, nil
 }
 
@@ -267,7 +272,7 @@ func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string
 		if m.cfg.privacy.current() == bus.PrivacyAnswerOpen {
 			return framePasses()
 		}
-		source, _, sourceErr := exactFrameField(msg.Data, "source")
+		source, _, sourceErr := roleframe.Field(msg.Data, "source")
 		if sourceErr != nil || source == "dispatch" || strings.HasPrefix(msg.Subject, bus.DispatchTopicPrefix) {
 			return frameGivesBack()
 		}

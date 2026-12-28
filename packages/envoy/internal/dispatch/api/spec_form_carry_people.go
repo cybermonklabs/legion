@@ -30,14 +30,14 @@ func deferredCarryViewer(ctx context.Context, tx pgx.Tx, document model.AskAppro
 		}
 	}
 	if len(logins) == 0 {
-		return ctx, nil
+		return asServer(ctx), nil
 	}
 	var limited, sees []string
 	if err := tx.QueryRow(ctx, carryContributorsSQL, logins).Scan(&limited, &sees); err != nil {
 		return ctx, fmt.Errorf("read the carried version's limited authors and their projects: %w", err)
 	}
 	if len(limited) == 0 {
-		return ctx, nil
+		return asServer(ctx), nil
 	}
 	viewer := model.Viewer{Restricted: true, Sees: sees}
 	if len(limited) == 1 {

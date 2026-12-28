@@ -8,26 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func genericRequestPolicies(predicate string) []RowSecurityPolicy {
-	return []RowSecurityPolicy{
-		{
-			Name:       RowSecurityPolicyName,
-			Command:    "ALL",
-			Permissive: true,
-			Roles:      []string{"dispatch_app"},
-			Using:      predicate,
-			WithCheck:  predicate,
-		},
-		{
-			Name:       "dispatch_other_roles",
-			Command:    "ALL",
-			Permissive: true,
-			Roles:      []string{"public"},
-			Using:      "not (select public.dispatch_request_role())",
-		},
-	}
-}
-
 func rowSecurityPoliciesSQL(relation pgx.Identifier, policies []RowSecurityPolicy) (string, error) {
 	if len(relation) < 1 || len(relation) > 2 {
 		return "", fmt.Errorf("row security: supply a table identifier with an optional schema")

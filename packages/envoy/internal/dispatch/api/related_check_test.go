@@ -244,8 +244,6 @@ func onHeldClock(srv *server) *server {
 	return srv
 }
 
-const binaryDeadlineMargin = 30 * time.Second
-
 type heldQueryEmbedder struct {
 	*fakeEmbedder
 	called chan context.Context
@@ -278,31 +276,6 @@ func TestRelatedCheckMeaningListsASameMeaningItemWithNoSharedWord(t *testing.T) 
 	}
 	if !slices.Contains(relatedOwnerKeys(suggestions.Related), key) {
 		t.Fatalf("related = %+v, want %s, which means the same and shares no word", suggestions.Related, key)
-	}
-}
-
-func TestRelatedCheckMeaningListsTheSameItemOnceProjectLabelsAreFilled(t *testing.T) {
-	t.Parallel()
-	const title, spec = "Nightly backups overrun their window", "The backup job runs past six in the morning."
-	const text = "Archive snapshots finish late"
-	embedder := &fakeEmbedder{vectors: map[string][]float32{
-		issueEmbeddingText(title, spec): angledVector(0.9, 2),
-		text:                            queryVector(),
-	}}
-	handler, database, srv := meaningServer(t, embedder)
-	createSuggestionProject(t, handler, "FILLED")
-	key := createSearchIssue(t, handler, "FILLED", title, spec)
-	processAllPending(t, database, embedder)
-	srv = onHeldClock(srv)
-	for _, filled := range []bool{false, true} {
-		recordEmbeddingProjectKeyFill(t, database, filled)
-		suggestions := awaitRelatedCheck(t, srv, relatedInput{project: "FILLED", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
-		if suggestions.Outcome != relatedFound || suggestions.Search != relatedMeaningAndKeywords || suggestions.SearchNote != "" {
-			t.Fatalf("labels filled=%t: suggestions = %+v, want found by meaning and keywords", filled, suggestions)
-		}
-		if owners := relatedOwnerKeys(suggestions.Related); !slices.Equal(owners, []string{key}) {
-			t.Fatalf("labels filled=%t: related owners = %v, want %s alone", filled, owners, key)
-		}
 	}
 }
 

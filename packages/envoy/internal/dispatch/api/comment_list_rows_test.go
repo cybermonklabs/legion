@@ -49,7 +49,7 @@ func commentListBody(t *testing.T, response *httptest.ResponseRecorder, what str
 
 func wholeCommentList(t *testing.T, served *server, who model.Actor, owner owner, filter string, trees bool) []byte {
 	t.Helper()
-	ctx := store.WithSystemWork(context.Background())
+	ctx := asServer(store.WithSystemWork(context.Background()))
 	comments, err := served.loadOwnerComments(ctx, served.deps.System.Pool, everyReader, who, owner, filter)
 	if err != nil {
 		t.Fatalf("read the list whole: %v", err)
@@ -57,7 +57,7 @@ func wholeCommentList(t *testing.T, served *server, who model.Actor, owner owner
 	reader := served.readDisplayTrees(ctx, trees)
 	reads := shapedComments(comments, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(ctx, reads)
+	encoded, err := served.encodeListAnswer(ctx, reads)
 	if err != nil {
 		t.Fatalf("encode the list whole: %v", err)
 	}
@@ -92,7 +92,15 @@ func commentListKeyFor(t *testing.T, served *server, issue, login string) commen
 	if _, err := served.requestViewer(ctx); err != nil {
 		t.Fatalf("resolve the comment list reader %s: %v", login, err)
 	}
-	return commentListKey{owner: issue, trees: true, sight: listAnswerSight(ctx), reader: commentListReader(ctx)}
+	reader, err := served.commentListReader(ctx)
+	if err != nil {
+		t.Fatalf("read whose comment list %s reads: %v", login, err)
+	}
+	basis, err := served.readCommentListBasis(ctx, issueOwner(issue))
+	if err != nil {
+		t.Fatalf("read what the comment list of %s depends on: %v", issue, err)
+	}
+	return commentListKey{owner: issue, trees: true, sight: basis.sight, reader: reader}
 }
 
 func commentListSight(t *testing.T, served *server, login string) string {

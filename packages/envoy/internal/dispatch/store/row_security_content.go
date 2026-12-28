@@ -15,6 +15,15 @@ var searchRecordKeyColumns = []RowSecurityColumn{
 
 var contentMigrationRegistry RowSecurityList
 
+// ownerlessEventTypes are the types of the events that may stand without an issue, a document or a project of their own.
+// Each is about no project, or an edge of the events entry finds what it is about. An event of any other type that stands
+// alone can name a hidden item, so it takes the marker for every project.
+var ownerlessEventTypes = []string{
+	"access_group.changed", "github_repository.invalidated", "message.accepted", "message.answered", "message.created",
+	"message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded", "priority.updated",
+	"references.published", "step.recorded", "user_agent_state.updated",
+}
+
 var contentRelations = []string{
 	"agent_sessions", "answer_agreements", "architecture_snapshots", "architecture_sources",
 	"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts",
@@ -41,11 +50,11 @@ var contentRelations = []string{
 	"search_text_versions", "search_text_versions_spec", "session_owners", "session_titles", "spec_check_results",
 	"spec_check_run_reads", "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state",
 	"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "word_questions", "write_suggestions",
-	"block_grammar_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending", "document_search_backfill",
-	"embeddings_project_key_backfill", "going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
-	"podview_metric_cache", "podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
-	"search_coverage_filled", "search_items", "search_items_bm25_terms", "search_items_bm25_terms_fill", "search_items_fill",
-	"search_items_queue", "session_titles_backfill", "server_process_excerpts_owed_by_document",
+	"block_grammar_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending",
+	"going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
+	"dpop_proofs", "podview_metric_cache", "podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
+	"search_items", "search_items_bm25_terms", "search_items_bm25_terms_fill",
+	"search_items_queue", "server_process_excerpts_owed_by_document",
 	"user_threads", "push_waits", "push_deliveries", "push_subscriptions", "request_keys", "request_key_steps",
 	"projects", "project_access", "project_access_changes", "project_controllers", "project_privacy_acks",
 	"project_privacy_preparations", "project_rank_orders", "project_role_holder_marks",
@@ -53,7 +62,7 @@ var contentRelations = []string{
 	"design_gate_changes", "design_gate_publications", "design_gates", "core_outage_effects", "core_outage_items",
 	"user_issue_state",
 	"issue_sessions", "spec_sources", "near_copy_checks", "related_checks",
-	"issue_sessions_fill", "session_moves", "text_tree_rebuild", "text_trees", "text_trees_legacy",
+	"session_moves", "text_tree_rebuild", "text_trees", "text_trees_legacy",
 	"word_records_cursor", "writing_check_events",
 	"session_projects", "session_reached_projects", "route_roster_session_projects",
 }
@@ -98,13 +107,15 @@ func init() {
 		RowSecurityClasses[name] = table
 	}
 	threads := RowSecurityClasses["user_threads"]
-	threads.Class, threads.Key, threads.Owner = RowSecurityOwned, "subject_project", "'person:' || t.login"
+	threads.Class, threads.Key, threads.Owner = RowSecurityLink, "subject_project", "'person:' || t.login"
 	threads.Parents = from{
 		rowOf("asks", "t.kind = 'ask' and p.id = t.thread_id"),
 		rowOf("comments", "t.kind = 'comment' and p.id = t.thread_id"),
 		rowOf("messages", "t.kind = 'message' and p.id = t.thread_id"),
 		rowOf("projects", "p.key = t.project_key"),
 	}
+	threads.Unfound = "its project places it where its item is gone"
+	threads.Targets, threads.EachTarget = secondProjectsOf(from{rowOf("messages", "t.kind = 'message' and p.id = t.thread_id")}), true
 	RowSecurityClasses["user_threads"] = threads
 	for name, columns := range map[string][]string{
 		"messages":           {"in_reply_to", "replies_to_quote", "replies_to_block"},
@@ -131,6 +142,7 @@ func init() {
 	RowSecurityClasses["going_run_events"] = runEvents
 	replay := RowSecurityClasses["request_keys"]
 	replay.Source, replay.Key, replay.EachTarget, replay.Owner = true, "subject_project", true, deploymentOwned
+	replay.Unfound = "once anything is private, the server repeats a kept answer only after it finds the item that the answer names"
 	for _, name := range []string{"going_request_sources", "going_events"} {
 		table := RowSecurityClasses[name]
 		if name == "going_request_sources" {
@@ -199,15 +211,21 @@ func init() {
 	event.Parents = append(copiedRowsOf(from{comment, message}), event.Parents...)
 	ask := rowOf("asks", "t.type like 'ask.%' and p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')")
 	event.Parents = append(copiedRowsOf(from{ask}), event.Parents...)
+	undelivered := requiredRowOf("events", "p.id = case when t.type = 'role.undelivered' and t.payload ->> 'event_id' ~ '^[0-9]{1,18}$' then (t.payload ->> 'event_id')::bigint end", "t.type = 'role.undelivered'")
 	event.Targets = append(event.Targets, rowOf("agent_sessions", "t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id')"))
 	event.Targets = append(event.Targets, copiedRowsOf(from{
+		rowOf("issues", "t.type in ('result.recorded', 'result.retracted') and p.key = t.payload ->> 'issue'"),
 		secondProjectOf(message),
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
 		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
+		undelivered,
+		secondProjectOf(undelivered),
 	})...)
+	event.EveryProjectWhen = "t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "])"
+	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	contentMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
-	documentRevisionSources(RowSecurityClasses, true)
+	documentRevisionSources(RowSecurityClasses)
 	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
 		table := RowSecurityClasses[name]
 		table.ParentGuard = true
@@ -331,19 +349,30 @@ func visibleToWriter(column string) string {
 
 const fullMemberOfEveryProject = `((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project()))`
 
-func goingEvidenceReadPolicy(name string) (RowSecurityPolicy, bool) {
+// goingEvidenceConditions are what a row of a run's evidence needs beside its keys, since it copies words of other rows:
+// a request reads it once its targets are known, or as a full member of every project, and a read-only login reads it
+// only to dump the database. A post needs its run as well, which the reader sees by the rule of going_requests. The
+// deployment's scripts find the tables that a read-only login reads in part by the literal
+// 'dispatch_row_limited' in a policy, so that name stays in this text and out of a function.
+func goingEvidenceConditions(name string) (complete, limited string, found bool) {
 	switch name {
 	case "going_request_sources", "going_request_posts", "going_events":
 	default:
-		return RowSecurityPolicy{}, false
+		return "", "", false
 	}
-	predicate := `("target_project_keys" is not null and array_position("target_project_keys", null) is null
+	complete = `("target_project_keys" is not null and array_position("target_project_keys", null) is null
 		and "target_owner_required" is not null and "target_parties" is not null) or ` + fullMemberOfEveryProject
-	if name == "going_events" {
-		predicate = `"name" <> 'item' or (` + predicate + `)`
+	limited = `(select coalesce(pg_has_role(current_user, to_regrole('dispatch_dump_reader')::oid, 'USAGE'), false)
+		or (not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
+			and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false)))`
+	switch name {
+	case "going_events":
+		complete = `"name" <> 'item' or (` + complete + `)`
+		limited = `"name" <> 'item' or ` + limited
+	case "going_request_posts":
+		complete = `(` + complete + `) and exists (select from public.going_requests r where r.id = "request_id")`
 	}
-	return RowSecurityPolicy{Name: "dispatch_going_evidence_read", Command: "SELECT",
-		Roles: []string{RequestRole}, Using: predicate}, true
+	return complete, limited, true
 }
 
 func goingEvidenceSourcePresent(classes RowSecurityList, name string, read *stampSourceCache) string {
@@ -363,15 +392,4 @@ func goingEvidenceSourcePresent(classes RowSecurityList, name string, read *stam
 		present = "t.name <> 'item' or " + present
 	}
 	return present
-}
-
-func goingEvidenceReaderPolicy(name string) RowSecurityPolicy {
-	using := `(select coalesce(pg_has_role(current_user, to_regrole('dispatch_dump_reader')::oid, 'USAGE'), false)
-		or (not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
-			and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false)))`
-	if name == "going_events" {
-		using = `"name" <> 'item' or ` + using
-	}
-	return RowSecurityPolicy{Name: "dispatch_going_evidence_reader", Command: "SELECT",
-		Roles: []string{"public"}, Using: using}
 }

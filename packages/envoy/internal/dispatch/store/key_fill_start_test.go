@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -77,8 +79,10 @@ type runningKeyFill struct {
 func startKeyFill(t *testing.T, ctx context.Context, database *Store, classes RowSecurityList, tables ...string) *runningKeyFill {
 	t.Helper()
 	one, pid := singleConnection(t, database)
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	one.locking.Clock = fake
 	fillCtx, stop := context.WithCancel(ctx)
-	run := &runningKeyFill{pid: pid, clock: FakeClockForTest(one), done: make(chan error, 1), stop: stop}
+	run := &runningKeyFill{pid: pid, clock: fake, done: make(chan error, 1), stop: stop}
 	fills := make([]keyFill, len(tables))
 	for index, table := range tables {
 		fills[index] = keyFill{table: table}
@@ -103,7 +107,7 @@ func (run *runningKeyFill) waits(t *testing.T) bool {
 		}
 		var polls bool
 		run.clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			polls = slices.ContainsFunc(armed, now.Add(cursorFillXidPoll).Equal)
+			polls = slices.ContainsFunc(armed, now.Add(keyFillXidPoll).Equal)
 			return now, false
 		})
 		return polls, polls
@@ -261,26 +265,63 @@ func TestAKeyFillThatFindsItsMarkWaitsAgain(t *testing.T) {
 	}
 }
 
+// TestAKeyFillWaitsForNoTransactionOfAnotherDatabase: the control is a prepared transaction of the fill's own database.
 func TestAKeyFillWaitsForNoTransactionOfAnotherDatabase(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	database, classes := openFillStartStore(t, true)
-	neighbour, _ := beginRowSecurityTransaction(t, ctx, openTestStore(t), pgx.TxOptions{})
-	var older string
-	if err := neighbour.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&older); err != nil {
-		t.Fatal(err)
-	}
-	run := startKeyFill(t, ctx, database, classes, fillStartChild)
-	if run.waits(t) {
-		t.Fatal("the fill waits while a transaction of another database is the only one that is open")
-	}
-	run.finish(t)
-	var open bool
-	if err := database.Pool.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot()) <= $1::text::xid8`, older).Scan(&open); err != nil || !open {
-		t.Errorf("the other database's transaction was open until the fill ended: %t (%v), want true", open, err)
-	}
-	if record := readKeyFill(t, database, fillStartChild); !record.done {
-		t.Errorf("the fill reads %+v, want done", record)
+	for _, row := range []struct {
+		name          string
+		prepared, own bool
+	}{
+		{name: "an open one"},
+		{name: "a prepared one", prepared: true},
+		{name: "control: a prepared one of its own database", prepared: true, own: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			database, classes := openFillStartStore(t, true)
+			neighbour := database
+			if !row.own {
+				neighbour = openTestStore(t)
+			}
+			holder, pid := beginRowSecurityTransaction(t, ctx, neighbour, pgx.TxOptions{})
+			var older string
+			if err := holder.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&older); err != nil {
+				t.Fatal(err)
+			}
+			end := func() {}
+			if row.prepared {
+				var allowed int
+				if err := neighbour.Pool.QueryRow(ctx, `select current_setting('max_prepared_transactions')::integer`).Scan(&allowed); err != nil {
+					t.Fatal(err)
+				}
+				if allowed == 0 {
+					t.Skip("Postgres has prepared transactions disabled")
+				}
+				name := fmt.Sprintf("key_fill_neighbour_%d", pid)
+				if _, err := holder.Exec(ctx, `prepare transaction '`+name+`'`); err != nil {
+					t.Fatal(err)
+				}
+				end = sync.OnceFunc(func() {
+					execFixture(t, context.Background(), neighbour, "end the prepared transaction", `rollback prepared '`+name+`'`)
+				})
+				t.Cleanup(end)
+			}
+			run := startKeyFill(t, ctx, database, classes, fillStartChild)
+			if waits := run.waits(t); waits != row.own {
+				t.Fatalf("the fill waits for the only transaction that is open: %t, want %t", waits, row.own)
+			}
+			if row.own {
+				end()
+			}
+			run.finish(t)
+			var open bool
+			if err := database.Pool.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot()) <= $1::text::xid8`, older).Scan(&open); err != nil || !row.own && !open {
+				t.Errorf("the other database's transaction was open until the fill ended: %t (%v), want true", open, err)
+			}
+			if record := readKeyFill(t, database, fillStartChild); !record.done {
+				t.Errorf("the fill reads %+v, want done", record)
+			}
+		})
 	}
 }
 

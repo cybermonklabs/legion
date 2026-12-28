@@ -211,6 +211,7 @@ var stampStates = map[string][]string{
 		`issue_key = null, author = '{"kind":"user","id":"carol"}'`,
 		`in_reply_to = '` + movedMessage + `', replies_to_quote = null, replies_to_block = null`,
 		`issue_key = 'KEYCASE-2', undelivered_role = 'stamp-role', undelivered_event_ids = '{900000002}' then copied_project_keys = '{ALPHA}'`,
+		`author = '{"kind":"system","id":"dispatch-reviewer"}', body = (select id || ' again, so that' from asks where id <> '` + movedAsk + `' limit 1)`,
 	},
 	"comments":                {`issue_key = null`},
 	"comment_list_marks":      {`issue_key = null`},
@@ -234,6 +235,7 @@ var stampStates = map[string][]string{
 	"embedding_window_states": {`owner_key = 'comment/` + movedComment + `#b1'`},
 	"embeddings":              {`id = 'comment/` + movedComment + `#b1'`},
 	"search_items":            {`id = '` + movedComment + `'`},
+	"search_text_versions":    {`kind = 'comment', id = '` + movedComment + `', project_key = ''`},
 	"word_questions": {
 		`event_id = 900000001`,
 		`source = 'event', project = null`,
@@ -287,6 +289,7 @@ var stampValues = map[string][]string{
 		"SEEDB", "KEYCASE-2", "moved-session", "dave", "moved-key", "session", "issue", "comment", "comment_block", "message", "project", "event", "item",
 		"comments", "messages", "comment.created", "person:dave", "session:moved-session", "quoted", "credential",
 		movedArtifact, movedComment, movedMessage, "define:" + movedDefinition, "comment/" + movedComment + "#b1",
+		movedAsk + " again, so that",
 	},
 	"jsonb": {
 		`{"kind":"user","id":"dave","project":"SEEDB"}`, `[{"kind":"user","id":"dave","project":"SEEDB"}]`, `{"kind":"user","id":"dave"}`,
@@ -320,11 +323,8 @@ var stampUnmoved = map[string]string{
 	"going_run_events.name":                 copiedOnce,
 	"going_runs.continues":                  copiedOnce,
 	"going_runs.issues":                     copiedOnce,
+	"messages.body":                         copiedOnce,
 	"request_key_steps.entry":               copiedOnce,
-	"search_term_queue.artifact_id":         copiedOnce,
-	"search_term_queue.issue_key":           copiedOnce,
-	"search_term_queue.item_id":             copiedOnce,
-	"search_term_queue.kind":                copiedOnce,
 }
 
 type stampColumn struct {

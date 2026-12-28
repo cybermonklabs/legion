@@ -28,6 +28,10 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"update events set payload = '{}' where type = 'x';":                                                                        {"events"},
 		"delete from refs where kind is null;":                                                                                      {"refs"},
 		"insert into user_agent_read (login) select login from users;":                                                              {"user_agent_read"},
+		"lock table only public.events, only \"public\".\"artifacts\", issues in share row exclusive mode nowait;":                  {"artifacts", "events", "issues"},
+		"lock table public.events, public.artifacts, issues in share row exclusive mode nowait;":                                    {"artifacts", "events", "issues"},
+		"create policy viewer on public.asks to app using (true);":                                                                  {"asks"},
+		"alter policy \"viewer\" on \"asks\" using (false); DROP POLICY IF EXISTS viewer ON messages;":                              {"asks", "messages"},
 		"lock table asks in access exclusive mode;":                                                                                 {"asks"},
 		"-- alter table commented_out add column x integer;\ncreate table fresh (id integer);":                                      nil,
 		"do $$ begin delete from artifacts where id is null; end $$;":                                                               {"artifacts"},
@@ -59,7 +63,7 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 	}
 }
 
-func TestFirstLockNamesRestrictsOnlyToEnablingRowLevelSecurity(t *testing.T) {
+func TestFirstLockNamesRestrictsOnlyToRowSecurity(t *testing.T) {
 	t.Parallel()
 	const enable = `alter table only parent enable row level security;`
 	const recursive = `alter table parent add column note text;`
@@ -82,6 +86,8 @@ func TestFirstLockNamesRestrictsOnlyToEnablingRowLevelSecurity(t *testing.T) {
 		{`alter table only parent attach partition child for values in (1);`, "parent", false},
 		{`alter table only (parent) detach partition child;`, "parent", false},
 		{`alter table only parent validate constraint fk;`, "parent", false},
+		{enable + `create policy viewer on parent using (true);`, "parent", true},
+		{recursive + `drop policy viewer on parent;`, "parent", false},
 		{enable + recursive, "parent", false},
 		{recursive + enable, "parent", false},
 		{`update parent set id = 1; delete from dml_only; insert into dml_only values (1);` + enable, "parent", true},

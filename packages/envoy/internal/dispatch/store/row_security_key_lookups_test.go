@@ -368,13 +368,13 @@ func TestOnlyARequestAndTheOwnerRunTheKeyLookupFunctions(t *testing.T) {
 			coalesce(p.proconfig = array['search_path=pg_catalog, public, pg_temp'], false),
 			has_function_privilege('public'::name, p.oid, 'EXECUTE'), has_function_privilege($2::name, p.oid, 'EXECUTE'),
 			has_function_privilege($3::name, p.oid, 'EXECUTE'), pg_get_function_result(p.oid),
-			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner)
+			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner order by 1)
 			from pg_catalog.pg_proc p where p.oid = ($1::text)::regprocedure`, "public."+lookup.function+"("+lookup.arguments+")", LimitedReaderRole, RequestRole).
 			Scan(&definer, &stable, &parallel, &pinned, &public, &limited, &request, &result, &grantees); err != nil {
 			t.Fatalf("%s: %v", lookup.function, err)
 		}
-		if !definer || !stable || !parallel || !pinned || public || limited || !request || !slices.Equal(grantees, []string{RequestRole}) {
-			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, pinned %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, true, false, false, true and the request role alone",
+		if !definer || !stable || !parallel || !pinned || public || limited || !request || !slices.Equal(grantees, []string{RequestRole, OpenRole}) {
+			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, pinned %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, true, false, false, true and the two request roles alone",
 				lookup.function, definer, stable, parallel, pinned, public, limited, request, grantees)
 		}
 		if result != lookup.result {

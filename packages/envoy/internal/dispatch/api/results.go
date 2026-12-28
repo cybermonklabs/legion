@@ -338,7 +338,7 @@ func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, ch
 }
 
 func freshResultViewer(ctx context.Context, q queryer) (context.Context, error) {
-	if _, held := viewerFrom(ctx); !held {
+	if _, resolved := resolvedViewer(ctx, true); !resolved {
 		return ctx, nil
 	}
 	readCtx, _, err := snapshotViewerOf(ctx, q)
@@ -758,9 +758,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		}
 		reader.headCI = headCI
 	}
-	if atCut {
-		checksAtTheCut(ctx, checks)
-	} else {
+	if !atCut {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
 				return issueCheckResults{}, reader, err
@@ -777,8 +775,14 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	}
 	for index := range checks {
 		check := &checks[index]
-		if view.standing {
+		ciAtCut := atCut && validCICheck(*check, hasOrdinaryResult(check.Results))
+		if view.standing && atCut {
+			keepResultsThatMayStand(check)
+		} else if view.standing {
 			keepStandingResults(check)
+		}
+		if atCut {
+			checkAtTheCut(ctx, check, index, ciAtCut)
 		}
 		if view.noComparisons {
 			check.ComparedWith = check.ComparedWith[:0]

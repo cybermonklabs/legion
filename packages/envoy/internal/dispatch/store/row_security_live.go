@@ -161,15 +161,14 @@ func RowSecurityLiveMigrations() ([]RowSecurityMigration, error) {
 		if policy == "" {
 			continue
 		}
+		policies, err := rowSecurityPolicies(liveMigrationRegistry, name)
+		if err != nil {
+			return nil, err
+		}
 		relation := pgx.Identifier{"public", name}.Sanitize()
 		var sql strings.Builder
-		fmt.Fprintf(&sql, "drop policy if exists %s on %s;\ndrop policy if exists dispatch_other_roles on %s;\n", RowSecurityPolicyName, relation, relation)
-		if evidence, found := goingEvidenceReadPolicy(name); found {
-			fmt.Fprintf(&sql, "drop policy if exists %s on %s;\n", evidence.Name, relation)
-			fmt.Fprintf(&sql, "drop policy if exists %s on %s;\n", goingEvidenceReaderPolicy(name).Name, relation)
-		}
-		if marks, found := ownAgentMarkReadPolicy(name); found {
-			fmt.Fprintf(&sql, "drop policy if exists %s on %s;\n", marks.Name, relation)
+		for _, installed := range policies {
+			fmt.Fprintf(&sql, "drop policy if exists %s on %s;\n", installed.Name, relation)
 		}
 		sql.WriteString(policy)
 		statements.Policies[name] = sql.String()

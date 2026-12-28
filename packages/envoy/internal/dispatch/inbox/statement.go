@@ -300,13 +300,21 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 			mine = `
 		  and ` + inboxsql.AskedOfPersonExpression + ` = ` + login
 		}
+		items := ``
+		if atCut {
+			ids := inboxsql.ProjectAsks(`''`)
+			if sh.askIDs {
+				ids = b.bind(func(r Request) any { return r.AskIDs }) + `::uuid[]::text[]`
+			}
+			items = asof.ListAsks(ids) + asof.ListComments(inboxsql.AskThreadComments(inboxsql.OpenAsks))
+		}
 		ctes += `,
 	open_asks as materialized (
 		select a.id, a.issue_key, a.artifact_id,
 		       ` + askType + ` as type, coalesce(lr.created_at, a.created_at) as at,
 		       ` + inboxsql.AskedOfPersonExpression + ` as person, ` + inboxsql.WaitingOnExpression + ` as turn,
 		       ` + snoozeColumn + ` as snoozed_until
-		from asks a` + inboxsql.AskedOfPersonJoins + inboxsql.LastReplyJoin + snoozeJoin + `
+		from asks a` + items + inboxsql.AskedOfPersonJoins + inboxsql.LastReplyJoin + snoozeJoin + `
 		where ` + listed + mine + inAskIDs() + `
 	),
 	waiting_asks as materialized (
@@ -580,7 +588,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 		`array(select row(b.*) from ask_named b)`,
 		`array(select row(b.*) from comment_named b)`,
 		`array(select row(e.*) from ask_edits e)`,
-		`array(select row(f.*) from (` + bindFragment(inboxsql.AskFollowers, pageAsks) + `) f)`,
+		`array(select row(f.*) from (` + bindFragment(inboxsql.AskFollowers(ctx), pageAsks) + `) f)`,
 		`array(select row(reach.*) from (` + bindFragment(inboxsql.AskReaches, pageAsks) + `) reach)`,
 	}
 	if atCut {

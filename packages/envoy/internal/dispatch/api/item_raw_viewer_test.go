@@ -44,9 +44,9 @@ func TestItemRawViewerKeepsAWriteHoldOutOfItsCandidateStatement(t *testing.T) {
 			defer seedExec(t, rig.database, "restore the reader after the independent request", `update people set member_kind='full' where email=$1`, snapshotReader)
 			refused := errors.New("candidate refused")
 			err = served.withRawItemViewer(ctx, tx, func(readCtx context.Context) error {
-				viewer, found := viewerFrom(readCtx)
-				if !found || !slices.Equal(viewer.Sees, []string{brokerTestProject}) || viewer.EveryProject || viewer.Restricted || viewer.Session != "every-project-session" || viewer.HeldTo != privateTestProject {
-					t.Errorf("candidate context changed the once-resolved caller or grants: %+v, found=%t", viewer, found)
+				viewer := viewerFrom(readCtx)
+				if !slices.Equal(viewer.Sees, []string{brokerTestProject}) || viewer.EveryProject || viewer.Restricted || viewer.Session != "every-project-session" || viewer.HeldTo != privateTestProject {
+					t.Errorf("candidate context changed the once-resolved caller or grants: %+v", viewer)
 				}
 				assertSnapshotSettings(t, readCtx, tx, brokerTestProject, snapshotReader, "every-project-session", privateTestProject, true)
 				var hidden bool
@@ -65,8 +65,8 @@ func TestItemRawViewerKeepsAWriteHoldOutOfItsCandidateStatement(t *testing.T) {
 				t.Fatalf("candidate callback returned %v, want callback failure=%t", err, callbackFails)
 			}
 			assertSnapshotSettings(t, ctx, tx, heldSees, snapshotReader, "every-project-session", privateTestProject, true)
-			if viewer, found := viewerFrom(ctx); !found || !slices.Equal(viewer.Sees, []string{brokerTestProject, privateTestProject}) {
-				t.Errorf("candidate discarded the later write's authorized hold: %+v, found=%t", viewer, found)
+			if viewer := viewerFrom(ctx); !slices.Equal(viewer.Sees, []string{brokerTestProject, privateTestProject}) {
+				t.Errorf("candidate discarded the later write's authorized hold: %+v", viewer)
 			}
 			var written int
 			if err := tx.QueryRow(ctx, `with changed as (update messages set body='Authorized held write.' where id=$1::uuid returning 1) select count(*) from changed`, ownProjectMessage).Scan(&written); err != nil || written != 1 {
@@ -91,9 +91,9 @@ func TestItemRawViewerUsesTheTransactionsSnapshotWithoutTheRequestHold(t *testin
 	seedExec(t, rig.database, "a project granted only after the ordinary viewer was resolved", `insert into projects(key,name,default_assignee,owner) values('RAWLATER','Later raw grant',$1,$1)`, brokerTestPerson)
 	tx := beginEveryProjectSnapshot(t, ctx, pool)
 	err = served.withRawItemViewer(ctx, tx, func(readCtx context.Context) error {
-		viewer, found := viewerFrom(readCtx)
-		if !found || !slices.Equal(viewer.Sees, []string{brokerTestProject, "RAWLATER"}) || viewer.EveryProject || viewer.Person != snapshotReader || viewer.Session != "every-project-session" {
-			t.Errorf("snapshot candidate used stale grants or the write hold: %+v, found=%t", viewer, found)
+		viewer := viewerFrom(readCtx)
+		if !slices.Equal(viewer.Sees, []string{brokerTestProject, "RAWLATER"}) || viewer.EveryProject || viewer.Person != snapshotReader || viewer.Session != "every-project-session" {
+			t.Errorf("snapshot candidate used stale grants or the write hold: %+v", viewer)
 		}
 		assertSnapshotSettings(t, readCtx, tx, brokerTestProject+",RAWLATER", snapshotReader, "every-project-session", privateTestProject, true)
 		return nil
@@ -171,9 +171,9 @@ func TestItemRawViewerKeepsAnUninstalledHoldOutOfAReadOnlyTransaction(t *testing
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	assertSnapshotSettings(t, ctx, tx, brokerTestProject, snapshotReader, "every-project-session", privateTestProject, true)
 	if err := served.withRawItemViewer(ctx, tx, func(readCtx context.Context) error {
-		viewer, found := viewerFrom(readCtx)
-		if !found || !slices.Equal(viewer.Sees, []string{brokerTestProject}) {
-			t.Errorf("read-only candidate used the cached write hold: %+v, found=%t", viewer, found)
+		viewer := viewerFrom(readCtx)
+		if !slices.Equal(viewer.Sees, []string{brokerTestProject}) {
+			t.Errorf("read-only candidate used the cached write hold: %+v", viewer)
 		}
 		assertSnapshotSettings(t, readCtx, tx, brokerTestProject, snapshotReader, "every-project-session", privateTestProject, true)
 		return nil

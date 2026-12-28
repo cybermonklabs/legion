@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -241,7 +242,7 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 			if err != nil {
 				return err
 			}
-			if viewerSeesEveryRow(viewer) {
+			if access.SeesEveryRow(viewer) {
 				return nil
 			}
 			hidden, err := s.programHoldsHiddenDeployOn(ctx, tx, viewer, repo, input.Program)
@@ -292,7 +293,7 @@ func (s *server) programHoldsHiddenDeploy(ctx context.Context, repo, program str
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return false, nil
 	}
 	return s.programHoldsHiddenDeployOn(ctx, tx, viewer, repo, program)

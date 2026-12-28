@@ -165,20 +165,24 @@ func TestLegacyCommentEventQuotesRequireEveryProjectVisibility(t *testing.T) {
 		t.Fatalf("raw request-role read lost the visible legacy event: %v", err)
 	}
 	assertQuote(requestPayload, true)
-	authoritative := served.eventSeesUnknownReplySource(ctx, viewer)
-	if authoritative() {
-		t.Fatal("authoritative completeness ignored the hidden project")
-	}
 	projected := legacy
 	projected.Payload = json.RawMessage(bytes.Clone(requestPayload))
-	changed, err := projectEventRelationships(&projected, eventReader{viewer: viewer, seesUnknownReplySource: authoritative})
+	reader, err := served.newEventReader(ctx, viewer, 1, func(int) model.Event { return projected })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reader.seesUnknownReplySource() {
+		t.Fatal("authoritative completeness ignored the hidden project")
+	}
+	changed, err := projectEventRelationships(&projected, reader)
 	if err != nil || !changed {
 		t.Fatalf("authoritative legacy projection changed=%t: %v", changed, err)
 	}
 	assertQuote(projected.Payload.(json.RawMessage), false)
 	control := legacy
 	control.Payload = json.RawMessage(bytes.Clone(requestPayload))
-	changed, err = projectEventRelationships(&control, eventReader{viewer: viewer, seesUnknownReplySource: func() bool { return filteredComplete }})
+	reader.seesUnknownReplySource = func() bool { return filteredComplete }
+	changed, err = projectEventRelationships(&control, reader)
 	if err != nil || changed {
 		t.Fatalf("filtered-global-fact removal control changed=%t: %v", changed, err)
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -25,7 +26,8 @@ type requestPart struct {
 // OpenRequestPool opens a pool whose connections run as RequestRole and whose SQL requires a viewer.
 // It refuses effective ownership and privileges that can bypass row security. Closing system closes the request pool.
 func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, asRequestRole, system.sizes.Request)
+	request, _ := system.SharedParts()
+	return openRequestPool(ctx, system, asRequestRole, int32(request))
 }
 
 // OpenRequestStore copies system with a request pool in place of its owner-authorized pool.
@@ -39,12 +41,17 @@ func OpenRequestStore(ctx context.Context, system *Store) (*Store, error) {
 
 // OpenRequestPoolForTest bounds the request pool by the test's own system pool ceiling.
 func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, asRequestRole, min(system.sizes.Request, system.pool.Config().MaxConns))
+	return openRequestPool(ctx, system, asRequestRole, requestSizeForTest(system))
 }
 
 // OpenRequestPoolAsOwnerForTest carries viewer settings without changing to RequestRole.
 func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, asOwnerForTest, min(system.sizes.Request, system.pool.Config().MaxConns))
+	return openRequestPool(ctx, system, asOwnerForTest, requestSizeForTest(system))
+}
+
+func requestSizeForTest(system *Pool) int32 {
+	request, _ := system.SharedParts()
+	return min(int32(request), system.pool.Config().MaxConns)
 }
 
 func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size int32) (*Pool, error) {
@@ -56,8 +63,9 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	config.MinConns = min(config.MinConns, size)
 	config.MinIdleConns = min(config.MinIdleConns, size)
 	notesItemClaimMarks(config.ConnConfig)
+	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "standard_conforming_strings", "on")
 	if form == asRequestRole {
-		config.ConnConfig.RuntimeParams["role"] = RequestRole
+		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "role", RequestRole)
 		previousAfterConnect := config.AfterConnect
 		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 			if previousAfterConnect != nil {
@@ -74,9 +82,11 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 		return nil, fmt.Errorf("store: open the request pool: %w", err)
 	}
 	if form == asRequestRole {
-		if err := checkRequestRole(ctx, opened); err != nil {
-			opened.Close()
-			return nil, err
+		for _, role := range requestRoles {
+			if err := checkRoleOfRequests(ctx, opened, role); err != nil {
+				opened.Close()
+				return nil, err
+			}
 		}
 	}
 	itemClaims, err := itemClaimMarksInstalled(ctx, system)
@@ -84,7 +94,10 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 		opened.Close()
 		return nil, err
 	}
-	request := &Pool{pool: opened, sizes: system.sizes, request: &requestPart{system: system, form: form, itemClaims: itemClaims, observe: observeRequestStatement}}
+	request := (&Pool{
+		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
+		request: &requestPart{system: system, form: form, itemClaims: itemClaims, observe: observeRequestStatement},
+	}).under(system.decorators)
 	if err := system.adopt(request); err != nil {
 		opened.Close()
 		return nil, err
@@ -92,9 +105,20 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	return request, nil
 }
 
-func checkRequestRole(ctx context.Context, q Queryer) error {
+// checkRoleOfRequests takes role as a request's transaction does, so a login that may not take it fails here and not at
+// each request.
+func checkRoleOfRequests(ctx context.Context, pool *pgxpool.Pool, role string) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select set_config('role', $1, true)`, role); err != nil {
+			return fmt.Errorf("store: take the role %s, which a request can get: %w", role, err)
+		}
+		return checkRequestRole(ctx, tx, role)
+	})
+}
+
+func checkRequestRole(ctx context.Context, q Queryer, want string) error {
 	var role string
-	var superuser, bypasses, createsRoles, replicates, createsObjects, administersRoles, serverFiles, unfiltered, ownsFunctions bool
+	var superuser, bypasses, createsRoles, replicates, createsObjects, administersRoles, serverFiles, unfiltered, ownsFunctions, inheritsOpen bool
 	var owned, inherited int
 	if err := q.QueryRow(ctx, `select r.rolname::text, r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolreplication,
 		(select count(*) from pg_catalog.pg_class c where c.relowner = r.oid and c.relnamespace = 'public'::regnamespace),
@@ -103,14 +127,15 @@ func checkRequestRole(ctx context.Context, q Queryer) error {
 		exists (select from pg_catalog.pg_roles other where other.oid <> r.oid and pg_catalog.pg_has_role(r.oid, other.oid, 'MEMBER WITH ADMIN OPTION')),
 		exists (select from pg_catalog.pg_roles other where other.rolname in ('pg_read_server_files', 'pg_write_server_files', 'pg_execute_server_program') and pg_catalog.pg_has_role(r.oid, other.oid, 'USAGE')),
 		exists (select from pg_catalog.pg_class c where c.relnamespace = 'public'::regnamespace and c.relrowsecurity and (pg_catalog.has_table_privilege(r.oid, c.oid, 'TRUNCATE, TRIGGER') or pg_catalog.has_any_column_privilege(r.oid, c.oid, 'REFERENCES'))),
-		exists (select from pg_catalog.pg_proc p where p.pronamespace = 'public'::regnamespace and pg_catalog.pg_has_role(r.oid, p.proowner, 'USAGE'))
+		exists (select from pg_catalog.pg_proc p where p.pronamespace = 'public'::regnamespace and pg_catalog.pg_has_role(r.oid, p.proowner, 'USAGE')),
+		exists (select from pg_catalog.pg_roles other where other.rolname = '`+OpenRole+`' and other.oid <> r.oid and pg_catalog.pg_has_role(r.oid, other.oid, 'USAGE'))
 		from pg_catalog.pg_roles r where r.rolname = current_user`).Scan(&role, &superuser, &bypasses, &createsRoles, &replicates,
-		&owned, &inherited, &createsObjects, &administersRoles, &serverFiles, &unfiltered, &ownsFunctions); err != nil {
+		&owned, &inherited, &createsObjects, &administersRoles, &serverFiles, &unfiltered, &ownsFunctions, &inheritsOpen); err != nil {
 		return fmt.Errorf("store: read the role that requests run as: %w", err)
 	}
 	var faults []string
-	if role != RequestRole {
-		faults = append(faults, "is not "+RequestRole)
+	if role != want {
+		faults = append(faults, "is not "+want)
 	}
 	if superuser {
 		faults = append(faults, "is a superuser")
@@ -145,6 +170,9 @@ func checkRequestRole(ctx context.Context, q Queryer) error {
 	if ownsFunctions {
 		faults = append(faults, "owns or inherits ownership of functions in schema public")
 	}
+	if inheritsOpen {
+		faults = append(faults, "inherits from "+OpenRole+", whose policy shows every row")
+	}
 	if len(faults) == 0 {
 		return nil
 	}
@@ -171,7 +199,17 @@ func (p *Pool) refuseOnRequest(what string) error {
 	return fmt.Errorf("%s: %w", what, ErrRequestPoolRefuses)
 }
 
-func (p *Pool) route(ctx context.Context, owner bool) (*Pool, *viewerSettings, error) {
+type ownerStatementKey struct{}
+
+func (p *Pool) routeStatement(ctx context.Context, sql string) (*Pool, *viewerSettings, error) {
+	target, settings, err := p.route(ctx)
+	if err == nil && settings != nil {
+		err = requireStatementRules(ctx, sql)
+	}
+	return target, settings, err
+}
+
+func (p *Pool) route(ctx context.Context) (*Pool, *viewerSettings, error) {
 	if p.request == nil {
 		return p, nil, nil
 	}
@@ -185,16 +223,19 @@ func (p *Pool) route(ctx context.Context, owner bool) (*Pool, *viewerSettings, e
 	if carried.viewer == nil {
 		return nil, nil, ErrNoViewer
 	}
+	form := p.request.form
+	if ctx.Value(ownerStatementKey{}) != nil {
+		ctx = context.WithValue(ctx, ownerStatementKey{}, nil)
+		if form == asRequestRole {
+			form = asOwner
+		}
+	}
 	viewer, err := carried.viewer(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	if viewer == nil {
 		return nil, nil, ErrNoViewer
-	}
-	form := p.request.form
-	if owner && form == asRequestRole {
-		form = asOwner
 	}
 	return p, &viewerSettings{PreparedViewer: viewer, form: form}, nil
 }
@@ -324,7 +365,16 @@ type txStatement struct {
 func (s txStatement) Query() (pgx.Rows, error)         { return s.tx.Query(s.ctx, s.sql, s.args...) }
 func (s txStatement) Exec() (pgconn.CommandTag, error) { return s.tx.Exec(s.ctx, s.sql, s.args...) }
 
-const statementCommitTimeout = 5 * time.Second
+const (
+	statementCommitTimeout = 5 * time.Second
+	rollbackTimeout        = time.Second
+)
+
+func rollbackBounded(ctx context.Context, tx pgx.Tx) {
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	defer cancel()
+	_ = tx.Rollback(rollback)
+}
 
 func endStatement(ctx context.Context, tx pgx.Tx, failed error) error {
 	if failed != nil {
@@ -337,7 +387,9 @@ func endStatement(ctx context.Context, tx pgx.Tx, failed error) error {
 }
 
 func (p *Pool) queryViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) (pgx.Rows, error) {
-	statement, end, err := p.startViewed(ctx, settings, sql, args)
+	// The pool counts the caller's rows as holding a connection until their Close returns. The settling of item marks runs
+	// inside that Close and takes a connection of its own, after the statement has given its connection back.
+	statement, end, err := p.startViewed(poolguard.ForConcurrentWorker(ctx), settings, sql, args)
 	if err != nil {
 		return nil, err
 	}
@@ -346,15 +398,14 @@ func (p *Pool) queryViewed(ctx context.Context, settings *viewerSettings, sql st
 		_ = end(err)
 		return nil, err
 	}
-	return &viewedRows{Rows: rows, end: end, release: poolguard.Hold(ctx)}, nil
+	return &viewedRows{Rows: rows, end: end}, nil
 }
 
 type viewedRows struct {
 	pgx.Rows
-	end     viewedStatementEnd
-	release func()
-	ended   bool
-	err     error
+	end   viewedStatementEnd
+	ended bool
+	err   error
 }
 
 func (r *viewedRows) finish() {
@@ -363,7 +414,6 @@ func (r *viewedRows) finish() {
 	}
 	r.ended = true
 	r.Rows.Close()
-	r.release()
 	r.err = r.end(r.Rows.Err())
 }
 func (r *viewedRows) Close() { r.finish() }

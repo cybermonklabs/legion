@@ -17,8 +17,8 @@ func heldByName(relation, login string) string {
 }
 
 // protectPartition gives a partition the policies that its root has now, whichever migrations have run. The root's
-// own hold for no login that reads the partition by its name, as pg_dump does. The request role keeps a right on the
-// partition only where the root gives it one. While the root has no row security this changes nothing.
+// own hold for no login that reads the partition by its name, as pg_dump does. RequestRole and OpenRole each keep a right
+// on the partition only where the root gives them one. While the root has no row security this changes nothing.
 //
 // A policy of the root must not name a column of its row inside a subquery: PostgreSQL gives such a column back with
 // the root's name before it, which the same policy on a partition cannot have.
@@ -44,6 +44,9 @@ func protectPartition(ctx context.Context, tx pgx.Tx, root, partition string) er
 			union all
 			select 4, '', format('revoke all on public.%I from `+RequestRole+`', $1::text) from root
 			where to_regrole('`+RequestRole+`') is not null and not `+heldByName("root", RequestRole)+`
+			union all
+			select 4, '', format('revoke all on public.%I from `+OpenRole+`', $1::text) from root
+			where to_regrole('`+OpenRole+`') is not null and not `+heldByName("root", OpenRole)+`
 			union all
 			select 5, '', format('grant select on public.%I to `+readDumpRole+`', $1::text) from root where `+heldByName("root", readDumpRole)+`
 		)
