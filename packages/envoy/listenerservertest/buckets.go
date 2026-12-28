@@ -29,8 +29,9 @@ const (
 // Buckets writes the session and role buckets and a role's drain cursor on a NATS server whose
 // stream the test provisioned, and reads what the stream stored, for the test of a reader that
 // runs with no listener, such as Dispatch's outbox. Register and Claim write through the
-// listener's own registries, dated by the clock the test gives; RegisteredAt and DrainFirstKept
-// write their records directly, in the form the listener stores.
+// listener's own registries: a registration is dated by the clock the test gives, a claim by the
+// role registry's own. RegisteredAt and DrainFirstKept write their records directly, in the form
+// the listener stores.
 type Buckets struct {
 	conn     *natsgo.Conn
 	client   *bus.Client
