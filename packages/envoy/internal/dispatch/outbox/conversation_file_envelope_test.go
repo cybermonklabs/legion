@@ -2,12 +2,20 @@ package outbox
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -57,7 +65,9 @@ func TestAnEventOnAConversationsFileIsPublishedOnNoSubjectOfTheFile(t *testing.T
 // ends: the outbox keeps the role's copy to its bound, records role.undelivered on the file and
 // on no issue, posts no message, and logs at Info that the event is of a document on no issue.
 // The record is then published like any event of the file. Before the owner lock read a file
-// with no project, the ask's opening event failed to be written.
+// with no project, the ask's opening event failed to be written. The copy the asker gets is, but for
+// its ids and times, packages/contracts/fixtures/dispatch-events/conversation-file-answer.json, which
+// the listener's tests read as the envelope Dispatch writes.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnAnswerOnAConversationsFileNamingARoleNoSessionHoldsEndsInItsRecordAlone(t *testing.T) {
@@ -96,7 +106,10 @@ func TestAnAnswerOnAConversationsFileNamingARoleNoSessionHoldsEndsInItsRecordAlo
 	event := answeredEvent(t, rig.database, askID)
 
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	asked := subscribe(t, rig.conn, contracts.AgentTopicPrefix+">")
+	askedOnForm := subscribe(t, rig.conn, "notifications.dispatch.agent.>")
 	outbox.scan(ctx, unfenced{})
+	holdAskersCopy(t, asker.ID, asked, askedOnForm)
 	if lane := keptLane(t, rig.client, role); len(lane) != 1 || envelopeOf(t, lane[0]).SourceEventID != fmt.Sprint(event) {
 		t.Fatalf("role %s's kept lane holds %d copies, want the answer's one", role, len(lane))
 	}
@@ -145,4 +158,106 @@ func TestAnAnswerOnAConversationsFileNamingARoleNoSessionHoldsEndsInItsRecordAlo
 	if !published {
 		t.Fatalf("role.undelivered record %d on the conversation's file is unpublished after a scan", record)
 	}
+}
+
+var (
+	askersCopyFixture = filepath.Join(recordFixtures, "conversation-file-answer.json")
+	uuidShape         = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	timeShape         = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$`)
+)
+
+// holdAskersCopy takes the copy of the answer that reaches asker's own subject, in either form, and
+// holds it, its ids and times replaced (askersCopyShape), to askersCopyFixture, or writes the
+// fixture under -update.
+func holdAskersCopy(t *testing.T, asker string, agent, form <-chan *natsgo.Msg) {
+	t.Helper()
+	var held *natsgo.Msg
+	deadline := time.After(10 * time.Second)
+	for held == nil {
+		var message *natsgo.Msg
+		select {
+		case message = <-agent:
+		case message = <-form:
+		case <-deadline:
+			t.Fatalf("no copy of the answer reached a subject of %s", asker)
+		}
+		if strings.HasSuffix(message.Subject, "."+asker) {
+			held = message
+		}
+	}
+	shaped := askersCopyShape(t, held.Data)
+	if *updateRecordFixtures {
+		payload, err := json.Marshal(shaped["payload"])
+		if err != nil {
+			t.Fatalf("encode the asker's copy's event: %v", err)
+		}
+		shaped["payload"] = string(payload)
+		written, err := json.MarshalIndent(shaped, "", "  ")
+		if err != nil {
+			t.Fatalf("encode the asker's copy: %v", err)
+		}
+		if err := os.WriteFile(askersCopyFixture, append(written, '\n'), 0o644); err != nil {
+			t.Fatalf("write %s: %v", askersCopyFixture, err)
+		}
+		return
+	}
+	committed, err := os.ReadFile(askersCopyFixture)
+	if err != nil {
+		t.Fatalf("read %s: %v", askersCopyFixture, err)
+	}
+	if want := askersCopyShape(t, committed); !reflect.DeepEqual(shaped, want) {
+		t.Fatalf("the asker's copy on %s differs from %s but for its ids and times; rewrite it with -update:\ngot  %v\nwant %v",
+			held.Subject, askersCopyFixture, shaped, want)
+	}
+}
+
+// askersCopyShape is the envelope data with its event decoded, each id the outbox or the database
+// chose replaced in order of first appearance, and each time replaced by one time.
+func askersCopyShape(t *testing.T, data []byte) map[string]any {
+	t.Helper()
+	var envelope map[string]any
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		t.Fatalf("decode the asker's copy: %v", err)
+	}
+	if payload, encoded := envelope["payload"].(string); encoded {
+		var event any
+		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+			t.Fatalf("decode the asker's copy's event: %v", err)
+		}
+		envelope["payload"] = event
+	}
+	ids := map[string]string{}
+	var shape func(key string, value any) any
+	shape = func(key string, value any) any {
+		switch typed := value.(type) {
+		case map[string]any:
+			for _, name := range slices.Sorted(maps.Keys(typed)) {
+				typed[name] = shape(name, typed[name])
+			}
+			return typed
+		case []any:
+			for index := range typed {
+				typed[index] = shape(key, typed[index])
+			}
+			return typed
+		case string:
+			switch {
+			case key == "event_id" || key == "source_event_id" || key == "dedupe_key" || key == "trace_id":
+				return key
+			case uuidShape.MatchString(typed):
+				if _, seen := ids[typed]; !seen {
+					ids[typed] = fmt.Sprintf("00000000-0000-4000-8000-%012d", len(ids)+1)
+				}
+				return ids[typed]
+			case timeShape.MatchString(typed):
+				return "2026-12-28T00:00:00Z"
+			}
+		case float64:
+			if key == "id" || key == "opened_event_id" || key == "issued_at" {
+				return float64(1)
+			}
+		}
+		return value
+	}
+	return shape("", envelope).(map[string]any)
 }
