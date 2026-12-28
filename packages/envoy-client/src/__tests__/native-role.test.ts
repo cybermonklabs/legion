@@ -665,6 +665,12 @@ describe("the host's word while a call is open", () => {
     expect(rig.answer("read", { result: "no_lease" }).since()).toEqual(["claim soft"]);
   });
 
+  test("A1: a refused page that comes after the host's hand-back still makes it a release", () => {
+    const rig = new Rig().holds(1).word("m1", "not-now").wait(5 * SECOND);
+    rig.on({ kind: "push", epoch: 7n }).on({ kind: "let-go", mode: "hand_back" }).since();
+    expect(rig.answer("catchup", { result: "not_allowed" }).since()).toEqual(["release 7"]);
+  });
+
   test("rule 8: the 5 seconds end though the host has asked for the role meanwhile", () => {
     const rig = new Rig()
       .holds(1)
@@ -695,14 +701,15 @@ describe("the host's word while a call is open", () => {
       },
     ],
   ] as const) {
-    test(`rule 8: they also end where the read names ${what} and the new claim has no answer`, () => {
+    test(`rule 8: the loss is told once within them where the read names ${what} and the new claim has no answer`, () => {
       const rig = new Rig()
         .holds(1)
         .word("m1", "handled")
         .answer("receipt", { result: "superseded" });
       rig.on({ kind: "want" }).wait(4 * SECOND);
-      rig.answer("read", read).since();
-      expect(rig.wait(SECOND).since()).toEqual(["told lost"]);
+      const answered = rig.answer("read", read).since();
+      const words = [...answered, ...rig.wait(SECOND).since()];
+      expect(words.filter((word) => word.startsWith("told"))).toEqual(["told lost"]);
       expect(rig.answer("claim", { ...HELD, holder_epoch: 9n }).since()[0]).toBe("told held");
     });
   }

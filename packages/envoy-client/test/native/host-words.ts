@@ -138,6 +138,19 @@ function spinning(asked: readonly Asked[], steps: readonly number[]): string[] {
   return [...found];
 }
 
+/** The refusals whose answer reached the library: no cut of the connection lay between. */
+function refusalsHeard(
+  asked: readonly Asked[],
+  cuts: readonly number[]
+): { sentAt: number; heardAt: number; under: string }[] {
+  return asked.flatMap(({ at, said, saidAt, context }) => {
+    if (saidAt === undefined || !said?.includes('"not_allowed"')) return [];
+    const [sentAt, heardAt] = [at - HOP_MS, saidAt + HOP_MS];
+    const isCut = cuts.some((cut) => cut >= sentAt && cut <= heardAt);
+    return isCut ? [] : [{ sentAt, heardAt, under: context }];
+  });
+}
+
 /** Plays one, and says each way in which the library broke the host's word. */
 export async function playWords(play: Play): Promise<string[]> {
   const bench = new Bench();
@@ -161,6 +174,7 @@ export async function playWords(play: Play): Promise<string[]> {
   bench.hears();
   let saidBefore = 0;
   const steps: number[] = [];
+  const cuts: number[] = [];
   for (const step of play.steps) {
     steps.push(bench.clock.now());
     if (isWord(step)) {
@@ -174,12 +188,15 @@ export async function playWords(play: Play): Promise<string[]> {
     } else if (step === "release") void program.mail.release(REVIEWER, "release");
     else if (step === "back") void program.mail.release(REVIEWER, "hand_back");
     else if (step === "break") {
+      cuts.push(bench.clock.now());
       program.break();
       await bench.run(0.5);
       steps.push(bench.clock.now());
       program.comeBack();
-    } else if (step === "new connection") program.loseConnection();
-    else if (step === "other rights") {
+    } else if (step === "new connection") {
+      cuts.push(bench.clock.now());
+      program.loseConnection();
+    } else if (step === "other rights") {
       sees = sees === SEEING[0] ? SEEING[1] : SEEING[0];
       change(sees);
     } else change(rights.at(-1)?.is === BLIND ? sees : BLIND);
@@ -199,7 +216,7 @@ export async function playWords(play: Play): Promise<string[]> {
   let asksAgain = false;
   const lets = words.filter(({ is }) => is === "release" || is === "back");
   const tries = new Map<string, { went: number; goesAs: Word }>();
-  let refusedAt: number | undefined;
+  const refusals = refusalsHeard(bench.service.asked, cuts);
   for (const { at, verb, text, context, said } of bench.service.asked.slice(from)) {
     const went = at - HOP_MS;
     const under = standing(rights, went).map((each) => tokenAnswerContextId(each, SESSION));
@@ -208,13 +225,17 @@ export async function playWords(play: Play): Promise<string[]> {
     const isGivenUp = asked.length > 0 && asked.every((is) => is === "release" || is === "back");
     if (verb === "release") {
       const goesAs = text.includes(" hand_back") ? "back" : "release";
-      const since = refusedAt;
-      const isRefused =
-        since !== undefined && !rights.some((right) => right.at >= since && right.at <= went);
-      if (isRefused && goesAs === "back" && went > (since ?? 0) + 2 * HOP_MS) {
+      const refused = refusals.filter(
+        ({ sentAt, heardAt, under }) =>
+          heardAt <= went &&
+          under === context &&
+          !rights.some((right) => right.at > sentAt && right.at <= went)
+      );
+      if (goesAs === "back" && refused.some(({ heardAt }) => heardAt < went)) {
         broken.push("a role that the rights refuse goes by back");
       }
-      if (isGivenUp && !asked.includes(goesAs) && !(isRefused && goesAs === "release")) {
+      const isByRefusal = goesAs === "release" && refused.length > 0;
+      if (isGivenUp && !asked.includes(goesAs) && !isByRefusal) {
         broken.push(`the role goes by ${goesAs}, not by the last word`);
       }
       const epoch = text.split(" ").at(-1) ?? "";
@@ -223,14 +244,12 @@ export async function playWords(play: Play): Promise<string[]> {
         const since = lets.filter((word) => word.at >= tried.went);
         const isOlder = !since.some((word) => word.at > tried.went && word.at < went);
         const modes = [...standing(since, went), ...(isOlder ? [tried.goesAs] : [])];
-        if (!modes.includes(goesAs)) broken.push(`the release goes again by ${goesAs}`);
+        if (!modes.includes(goesAs) && !isByRefusal)
+          broken.push(`the release goes again by ${goesAs}`);
       }
       tries.set(epoch, { went, goesAs });
     }
-    if (said?.includes('"not_allowed"')) {
-      tries.clear();
-      refusedAt = at;
-    }
+    if (said?.includes('"not_allowed"')) tries.clear();
     if (verb !== "claim") continue;
     if (said?.includes('"result":"held"')) tries.clear();
     asksAgain ||= went >= lastWord.at;

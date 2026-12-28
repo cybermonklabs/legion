@@ -36,7 +36,6 @@ import {
   again,
   claimAgain,
   claimAnswered,
-  claims,
   claimsOnceConnected,
   connected,
   type Definite,
@@ -47,6 +46,7 @@ import {
   type Lease,
   type LeaseCall,
   type LeaseChange,
+  mayClaim,
   newLease,
   nextCall,
   notAllowed,
@@ -345,6 +345,7 @@ class Step {
     }
     const isOfEpoch = lastRead?.call === call && lastRead.epoch === lease.epoch && !lease.stale;
     if (isOfEpoch && answer.result === "superseded") this.#epochEnded("superseded");
+    if (isOfEpoch && answer.result === "not_allowed") this.#changeLease(notAllowed(lease));
   }
 
   #leaseAnswered(wait: Wait, answer: RoleAnswer): void {
@@ -475,7 +476,7 @@ class Step {
 
   #keepUnreleased(): void {
     const { lease, leaseWait, releaseTries } = this.#role;
-    if (!claims(lease)) return;
+    if (!mayClaim(lease)) return;
     const epoch = lease.stray ?? (lease.leaving === undefined ? undefined : lease.epoch);
     if (epoch === undefined) return;
     if (releaseTries?.epoch === epoch && releaseTries.unanswered > 0) return;

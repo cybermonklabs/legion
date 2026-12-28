@@ -195,6 +195,136 @@
     {
       "name": "K8: and one after a release of a role that was never held",
       "events": ["want after another session", "request lost", "release", "want"]
+    },
+    {
+      "name": "rule 11: the looks end for a role that was handed back",
+      "events": ["want", "request arrives", "answer arrives", "hand back"]
+    },
+    {
+      "name": "K8: a hold that is found after a refusal ends the naming",
+      "events": [
+        "want after another session",
+        "request arrives",
+        "answer lost",
+        "rights go",
+        "request arrives",
+        "answer arrives",
+        "request arrives",
+        "answer arrives",
+        "request arrives",
+        "answer arrives",
+        "rights come",
+        "want"
+      ]
+    },
+    {
+      "name": "K2: a role that is pending anew after a release starts with 5 seconds",
+      "events": [
+        "earlier process holds",
+        "want",
+        "request arrives",
+        "answer arrives",
+        "time",
+        "request arrives",
+        "answer arrives",
+        "time",
+        "request arrives",
+        "answer arrives",
+        "release",
+        "want",
+        "request arrives",
+        "answer arrives"
+      ]
+    },
+    {
+      "name": "K20: the rights come back while a read is open",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "other takes",
+        "rights go",
+        "page",
+        "rights come"
+      ]
+    },
+    {
+      "name": "K20: the rights come back while a refused claim by force without an epoch is open",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "connection",
+        "take blind",
+        "other takes",
+        "rights go",
+        "page",
+        "rights come"
+      ]
+    },
+    {
+      "name": "K20: the rights come back while that claim is open for a role that another session has",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "other takes",
+        "page",
+        "rights go",
+        "request arrives",
+        "answer arrives",
+        "take blind",
+        "rights come"
+      ]
+    },
+    {
+      "name": "section 2: a holder is told after a loss that named none",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "connection",
+        "request lost",
+        "time",
+        "other takes",
+        "page",
+        "want",
+        "time",
+        "request arrives",
+        "answer arrives"
+      ]
+    },
+    {
+      "name": "rule 8: the host hears who has the role, also where it has asked again",
+      "events": ["want", "request arrives", "answer arrives", "other takes", "page", "want"]
+    },
+    {
+      "name": "rule 8: a late grant does not bring back an epoch that has ended",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "connection",
+        "request arrives",
+        "other takes",
+        "page",
+        "answer arrives"
+      ]
+    },
+    {
+      "name": "rule 8: the read in place of a lost claim by force is answered after the epoch has ended",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "take blind",
+        "request lost",
+        "time",
+        "request arrives",
+        "other takes",
+        "page",
+        "answer arrives"
+      ]
     }
   ]
 }

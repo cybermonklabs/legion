@@ -92,8 +92,9 @@ export interface Asked {
   readonly text: string;
   /** The context that its subject names, which stands for the rights it went out under. */
   readonly context: string;
-  /** The answer that went out, if one did. */
+  /** The answer that went out, if one did, and when. */
   said?: string;
+  saidAt?: number;
 }
 
 export class StandInRoleService {
@@ -249,6 +250,7 @@ export class StandInRoleService {
     const send = this.#answersAt(message, named);
     const respond = (answer: string) => {
       asked.said = answer;
+      asked.saidAt = this.#clock.now();
       send(answer);
     };
     const serve = () => {
