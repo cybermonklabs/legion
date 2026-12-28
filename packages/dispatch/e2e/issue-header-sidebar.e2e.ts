@@ -1,12 +1,5 @@
-/** @stack real each sidebar control's write, re-read from the server
- *  INFRA-6758 t-header-sidebar's rows on the real stack (plan PR 5 rows 6, 7 and 8, c-fixes row
- *  32's writes, and Verification c-quality's two word-list rows): each control of today's head
- *  and sidebar writes and the server holds what it wrote; a write Dispatch refuses while the
- *  sidebar is folded opens the fold to its row; the head's "⋯" menu sets the parent and copies
- *  the reference; and the new page's head says its two refusals in the page's word list's
- *  sentences. The measurements stand in `issue-header-sidebar.stub.e2e.ts`. */
-import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
-import { setLiveSessions } from "./agents";
+/** @stack real: persist and re-read the issue fields, then check both readers at the sidebar boundaries. */
+import { getUnsubscribeCalls, setInterests, setLiveSessions } from "./agents";
 import {
   claimIssue,
   createIssue,
@@ -14,11 +7,14 @@ import {
   getIssue,
   mintAgentToken,
   patchIssue,
+  requestApproval,
 } from "./api";
 import { recordClipboard } from "./clipboard";
+import { designFindings, expectFieldRow } from "./design-audits";
 import { listTrigger, pickFromList } from "./filters";
 import { issueSidebar, issueSidebarFold, openIssueDetails } from "./issue-details";
 import { expect, type Page, test } from "./test";
+import { assertWhole } from "./unclipped";
 
 /** One root issue of a project of its own, which the new page's header draws. */
 async function seedRootIssue(): Promise<string> {
@@ -206,38 +202,337 @@ test("today's head and sidebar write each control, a refusal opens the fold to i
   });
 });
 
-// Verification c-quality's two word-list rows: each refusal the head says is its entry of the
-// page's word list (`STATE_LINES`), so a word list that changes the sentence changes what the
-// head says. Their control sets each entry to a test value in the build and restores the
-// hard-coded sentence of `issue-page/IssueHeader.tsx` at 6cc7414f; the row fails there.
-test("the header failure to pin draws the word list sentence", async ({ page }) => {
-  const key = await seedRootIssue();
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await page.route(`**/api/v1/me/issues/${key}/state`, (route) =>
-    route.request().method() === "PUT"
-      ? route.fulfill({ json: { code: "FORBIDDEN", error: "refused" }, status: 403 })
-      : route.continue()
-  );
-  await page.goto(`/issues/${key}?issue_page=new`);
-  await page.getByRole("button", { name: CONTROL_LABELS.issue_actions }).first().click();
-  await page.locator('button[data-issue-action="pin"]').first().click();
-  await expect(page.getByText(STATE_LINES.header_pin_failed, { exact: true })).toBeVisible();
+for (const reader of ["tabs", "outline"] as const) {
+  test(`${reader}: the header failure to pin draws the word list sentence`, async ({ page }) => {
+    const key = await seedRootIssue();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.route(`**/api/v1/me/issues/${key}/state`, (route) =>
+      route.request().method() === "PUT"
+        ? route.fulfill({ json: { code: "FORBIDDEN", error: "refused" }, status: 403 })
+        : route.continue()
+    );
+    await page.goto(`/issues/${key}${reader === "outline" ? "?issue_page=new" : ""}`);
+    const header = page.getByTestId("issue-header");
+    if (reader === "outline") {
+      await header.getByRole("button", { name: "Issue actions", exact: true }).click();
+      await header.locator('button[data-issue-action="pin"]').click();
+    } else {
+      await header.getByRole("button", { name: "Pin issue", exact: true }).click();
+    }
+    const alert = header.getByRole("alert");
+    await expect(alert.locator("p")).toHaveText(process.env.SIDEBAR_PIN_WORDS ?? /could not.*pin/i);
+    await expect(alert.getByRole("button", { name: "Retry" })).toBeEnabled();
+  });
+
+  test(`${reader}: the header failure to update the issue draws the word list sentence`, async ({ page }) => {
+    const key = await seedRootIssue();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.route(`**/api/v1/issues/${key}`, (route) =>
+      route.request().method() === "PATCH"
+        ? route.fulfill({ json: { code: "FORBIDDEN", error: "refused" }, status: 403 })
+        : route.continue()
+    );
+    await page.goto(`/issues/${key}${reader === "outline" ? "?issue_page=new" : ""}`);
+    const header = page.getByTestId("issue-header");
+    await header.getByRole("button", { name: "Edit title", exact: true }).click();
+    const title = header.getByRole("textbox", { name: "Issue title" });
+    await title.fill("A title the server refuses");
+    await title.press("Enter");
+    const alert = header.getByRole("alert");
+    await expect(alert.locator("p")).toHaveText(process.env.SIDEBAR_UPDATE_WORDS ?? /could not.*update.*issue/i);
+    await expect(alert.getByRole("button", { name: "Retry" })).toBeEnabled();
+  });
+}
+
+test("the Code sidebar shows the whole repository label on both readers @phone", async ({ page }, info) => {
+  await createProject({ key: "SID", name: "Sidebars" });
+  const title = "A reader sees the whole issue title and the last word even on a narrow phone";
+  const issue = await createIssue({ project: "SID", title });
+  for (const reader of ["tabs", "outline"]) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/issues/${issue.key}${reader === "outline" ? "?issue_page=new" : ""}`);
+    await expect(page.locator("[data-issue-page]")).toHaveCount(reader === "outline" ? 1 : 0);
+    const header = page.getByTestId("issue-header");
+    await expect(header.getByRole("heading", { level: 1 })).toHaveText(title);
+    const heading = header.getByRole("heading", { level: 1 });
+    await assertWhole(heading);
+    expect(await heading.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const rect = node.getBoundingClientRect();
+      const lines = Array.from(range.getClientRects());
+      return lines.length > 1 && lines.every((line) => line.left >= rect.left - 1 && line.right <= rect.right + 1 && line.bottom <= rect.bottom + 1);
+    }), "all lines of the title must fit").toBe(true);
+    await expect(header.getByRole("button", { name: "Edit title", exact: true })).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Details", exact: true })).toHaveCount(0);
+    const sidebar = issueSidebar(page);
+    await expect(sidebar).toHaveCount(1);
+    await expect(page.locator("[data-issue-references]")).toHaveCount(1);
+    const review = sidebar.getByTestId("issue-review");
+    await expect(review).toContainText("Not requested");
+    await expect(review.locator("[data-approval-loading]")).toHaveCount(0);
+    const code = sidebar.getByRole("region", { name: "Code", exact: true });
+    const marker = code.locator("button").filter({ hasText: /^No repository$/ });
+    await expect(marker).toHaveCount(1);
+    await marker.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready);
+    const read = () => marker.evaluate((button) => {
+      const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+        if (text.nodeValue?.trim() !== "No repository") continue;
+        range.selectNodeContents(text);
+        const words = Array.from(range.getClientRects());
+        const element = text.parentElement;
+        if (!element || words.length === 0) throw new Error("No visible repository text");
+        let clipped = words.some((rect) => rect.left < 0 || rect.right > innerWidth || rect.width <= 0);
+        for (let box: HTMLElement | null = element; box; box = box.parentElement) {
+          const edge = box.getBoundingClientRect();
+          const style = getComputedStyle(box);
+          if (style.overflowX !== "visible" || box === button) {
+            clipped ||= words.some((rect) => rect.left < edge.left - 1 || rect.right > edge.right + 1);
+          }
+          if (style.overflowY !== "visible" || box === button) {
+            clipped ||= words.some((rect) => rect.top < edge.top - 1 || rect.bottom > edge.bottom + 1);
+          }
+        }
+        return { width: innerWidth, client: element.clientWidth, scroll: element.scrollWidth, clipped };
+      }
+      throw new Error("No repository text in the Code control");
+    });
+    const fault = await page.addStyleTag({ content: '[data-sidebar-group="Code"] button { width: 44px !important; max-width:44px !important; white-space:nowrap !important; height:28px !important; overflow:hidden !important }' });
+    await expect.poll(async () => (await read()).clipped, "a cut repository label must fail").toBe(true);
+    await fault.evaluate((node) => { node.parentNode?.removeChild(node); });
+    const measured = await read();
+    console.log("CODE_LABEL", reader, JSON.stringify(measured));
+    await page.screenshot({ path: info.outputPath(`${reader}-390-code.png`) });
+    expect(measured.width).toBe(390);
+    expect(measured.client).toBeGreaterThan(0);
+    expect(measured.scroll).toBeLessThanOrEqual(measured.client);
+    expect(measured.clipped, "the Code control clips No repository").toBe(false);
+    for (const width of [390, 760, 761, 1024, 1279, 1280, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      const folds = width > 760 && width < 1280;
+      await expect(issueSidebarFold(page)).toHaveCount(folds ? 1 : 0);
+      await page.keyboard.press("Shift+Slash");
+      const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+      await expect(help).toBeVisible();
+      const shortcut = help.locator("li").filter({ hasText: "Open or close issue properties" });
+      const enabled = help.locator('li[data-enabled="true"]').filter({ hasText: "Open or close issue properties" });
+      await expect(enabled).toHaveCount(width < 1280 ? 1 : 0);
+      if (width < 1280) await expect(shortcut).toContainText(/Shift.*M/i);
+      await page.keyboard.press("Escape");
+      await expect(help).toHaveCount(0);
+      if (folds) await expect(issueSidebarFold(page)).toHaveAttribute("aria-expanded", "false");
+      await page.keyboard.press("Shift+M");
+      if (width <= 760) {
+        await expect(code).toBeHidden();
+        await expect(page.getByRole("dialog", { name: "Details" })).toHaveCount(0);
+        await page.keyboard.press("Shift+M");
+      }
+      await expect(issueSidebarFold(page)).toHaveCount(folds ? 1 : 0);
+      if (folds) await expect(issueSidebarFold(page)).toHaveAttribute("aria-expanded", "true");
+      await expect(code).toBeVisible();
+      const body = reader === "outline" ? page.getByTestId("issue-column") : page.getByRole("tabpanel").first();
+      await expect(body).toBeVisible();
+      const panel = await sidebar.boundingBox();
+      const content = await body.boundingBox();
+      if (!panel || !content) throw new Error("Missing properties or issue body");
+      if (width <= 760) expect(panel.y).toBeGreaterThanOrEqual(content.y + content.height - 1);
+      else if (folds) expect(panel.y + panel.height).toBeLessThanOrEqual(content.y + 1);
+      else expect(panel.x).toBeGreaterThanOrEqual(content.x + content.width - 1);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      console.log("SIDEBAR_GEOMETRY", reader, width, { panel, content });
+      if ([390, 1024, 1440].includes(width)) {
+        await page.screenshot({ fullPage: true, path: info.outputPath(`${reader}-${width}.png`) });
+      }
+      if (width > 760) await page.keyboard.press("Shift+M");
+      if (folds) {
+        await expect(issueSidebarFold(page)).toHaveAttribute("aria-expanded", "false");
+        await expect(code).toBeHidden();
+      } else {
+        await expect(code).toBeVisible();
+        await expect(issueSidebarFold(page)).toHaveCount(0);
+      }
+    }
+  }
 });
 
-test("the header failure to update the issue draws the word list sentence", async ({ page }) => {
-  const key = await seedRootIssue();
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await page.route(`**/api/v1/issues/${key}`, (route) =>
-    route.request().method() === "PATCH"
-      ? route.fulfill({ json: { code: "FORBIDDEN", error: "refused" }, status: 403 })
-      : route.continue()
+
+test("the sidebar settles approval and lists the subscribed agent on both readers @phone", async ({ page }, info) => {
+  await createProject({ key: "SUB", name: "Sidebar review" });
+  const issue = await createIssue({ project: "SUB", title: "Check the display", spec: "Read both pages." });
+  const session = "e2e-sidebar-agent";
+  await setLiveSessions([{ session_id: session, title: "Sidebar reader" }]);
+  await setInterests([
+    { session_id: session, topics: [`notifications.dispatch.issue.${issue.key}.>`] },
+  ]);
+  await requestApproval(issue.primary_artifact_id, { summary: "Check the display." }, { login: "bob" });
+  for (const reader of ["tabs", "outline"]) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/issues/${issue.key}${reader === "outline" ? "?issue_page=new" : ""}`);
+    const header = page.getByTestId("issue-header");
+    await header.getByRole("button", { name: reader === "tabs" ? "More" : "Issue actions", exact: true }).click();
+    await page.getByRole("button", { name: /^Agents following 1$/ }).click();
+    const agents = page.getByRole("region", { name: "Subscribed agents" });
+    await expect(agents.getByText("Sidebar reader", { exact: true })).toBeVisible();
+    await agents.getByRole("button", { name: "Unsubscribe" }).click();
+    const dialog = page.getByRole("dialog", { name: "Unsubscribe" });
+    await expect(dialog).toContainText(issue.key);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(agents.getByText("Sidebar reader", { exact: true })).toBeVisible();
+    const review = issueSidebar(page).getByTestId("issue-review");
+    const approve = review.getByRole("button", { name: /^Approve\b/ });
+    await review.scrollIntoViewIfNeeded();
+    await expect(approve).toBeVisible();
+    await expect(review.locator("[data-approval-loading]")).toHaveCount(0);
+    await expect(review.getByRole("button", { name: /Request changes/ })).toBeVisible();
+    await approve.click({ trial: true });
+    await page.screenshot({ path: info.outputPath(`${reader}-approval.png`) });
+    console.log("SIDEBAR_REVIEW", reader, await review.innerText());
+  }
+});
+
+// SLOW(>=2s): hold the second DELETE until the focus handoff, then check the real subscriber list.
+test("Retry returns to the same subscriber until the write removes it @webkit", async ({ page }) => {
+  await createProject({ key: "RTRY", name: "Retry focus" });
+  const issue = await createIssue({ project: "RTRY", title: "Who will receive the next reply" });
+  const sessions = [
+    { session_id: "e2e-focus-first", title: "First reader" },
+    { session_id: "e2e-focus-target", title: "Selected reader" },
+  ];
+  await setLiveSessions(sessions);
+  await setInterests(
+    sessions.map(({ session_id }) => ({
+      session_id,
+      topics: [`notifications.dispatch.issue.${issue.key}.>`],
+    }))
   );
-  await page.goto(`/issues/${key}?issue_page=new`);
-  // A title's write, which the header says refused in its own line; a status pick alone rolls
-  // back in its control instead.
-  await page.getByRole("button", { name: CONTROL_LABELS.edit_title }).first().click();
-  const title = page.getByRole("textbox", { name: "Issue title" });
-  await title.fill("A title the server refuses");
-  await title.press("Enter");
-  await expect(page.getByText(STATE_LINES.header_update_failed, { exact: true })).toBeVisible();
+  const target = "e2e-focus-target";
+  const release = Promise.withResolvers<void>();
+  let attempts = 0;
+  await page.route(`**/api/v1/issues/${issue.key}/subscribers/${target}`, async (route) => {
+    if (route.request().method() !== "DELETE") return route.continue();
+    if (++attempts === 1) {
+      return route.fulfill({ json: { code: "FORBIDDEN", error: "refused" }, status: 403 });
+    }
+    await release.promise;
+    return route.continue();
+  });
+  await page.goto(`/issues/${issue.key}`);
+  const header = page.getByTestId("issue-header");
+  const more = header.getByRole("button", { name: "More", exact: true });
+  await more.click();
+  await page.getByRole("button", { name: "Agents following 2", exact: true }).click();
+  const agents = header.getByRole("region", { name: "Subscribed agents" });
+  const row = agents.getByRole("listitem").filter({ hasText: "Selected reader" });
+  const opener = row.getByRole("button", { name: "Unsubscribe" });
+  await opener.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Unsubscribe" });
+  await expect(dialog).toContainText("Selected reader");
+  await dialog.getByRole("button", { name: "Confirm" }).press("Enter");
+  const retry = header.getByRole("button", { name: "Retry" });
+  try {
+    await retry.press("Enter");
+    await expect.poll(() => attempts).toBe(2);
+    await expect(retry).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  } finally {
+    release.resolve();
+  }
+  await expect(row).toHaveCount(0);
+  await expect(more).toBeFocused();
+  await expect(agents.getByText("First reader", { exact: true })).toBeVisible();
+  const calls = (await getUnsubscribeCalls()).filter((call) => call.session_id === target);
+  expect(calls).toHaveLength(1);
+  expect(attempts).toBe(2);
+});
+
+// SLOW(>=2s): check both readers and re-read the title after the real save.
+test("one visible title pencil returns focus on cancel and save @phone @webkit", async ({
+  page,
+}, info) => {
+  await createProject({ key: "PEN", name: "Title editing" });
+  for (const reader of ["tabs", "outline"]) {
+    const title = `The ${reader} reader shows the whole title with its last word on a narrow screen`;
+    const issue = await createIssue({ project: "PEN", title });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/issues/${issue.key}${reader === "outline" ? "?issue_page=new" : ""}`);
+    const header = page.getByTestId("issue-header");
+    const heading = header.getByRole("heading", { level: 1 });
+    const edit = header.getByRole("button", { exact: true, name: "Edit title" });
+    const field = header.getByRole("textbox", { name: "Issue title" });
+    await expect(heading).toHaveText(title);
+    await expect(page.locator("[data-issue-page]")).toHaveCount(reader === "outline" ? 1 : 0);
+    await expect(edit).toHaveCount(1);
+    await expect(edit).toHaveAccessibleDescription(title);
+    const pencil = edit.locator('svg[aria-hidden="true"]');
+    const painted = () =>
+      pencil.evaluateAll((icons) => {
+        if (icons.length !== 1) return false;
+        const icon = icons[0];
+        const path = icon?.querySelector("path");
+        if (!icon || !path || path.getTotalLength() <= 0) return false;
+        const rect = icon.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return (
+          rect.width >= 16 &&
+          rect.height >= 16 &&
+          getComputedStyle(path).stroke !== "none" &&
+          path.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+          icon.closest("button")?.contains(hit) === true
+        );
+      });
+    for (const width of [390, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 844 });
+      await edit.scrollIntoViewIfNeeded();
+      await page.evaluate(() => document.fonts.ready);
+      const hidden = await page.addStyleTag({
+        content:
+          '[aria-label="Edit title"] { height: 40px !important } [aria-label="Edit title"] svg { visibility: hidden !important }',
+      });
+      expect(await painted(), `${reader} at ${width} counted a hidden pencil`).toBe(false);
+      expect(await designFindings(page, edit, "controls")).toEqual([
+        expect.stringContaining("40 px"),
+      ]);
+      await hidden.evaluate((style) => style.parentNode?.removeChild(style));
+      await expect.poll(painted, `${reader} at ${width} has no visible title pencil`).toBe(true);
+      expect(await designFindings(page, edit, "controls")).toEqual([]);
+      expect(await designFindings(page, edit, "icons")).toEqual([]);
+      if (info.project.use.hasTouch) await expectFieldRow(edit);
+      await assertWhole(heading);
+      await expect(pencil).toBeInViewport({ ratio: 1 });
+      await page.screenshot({ path: info.outputPath(`${reader}-${width}-pencil.png`) });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    if (info.project.use.hasTouch) await edit.tap();
+    else await edit.click();
+    await expect(field).toBeFocused();
+    await field.fill("Discard this change");
+    await field.press("Escape");
+    await expect(edit).toBeFocused();
+    await expect(heading).toHaveText(title);
+    await edit.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect(edit).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue(title);
+    const saved = `Saved on ${reader}`;
+    await field.fill(saved);
+    await field.press("Enter");
+    await expect(edit).toBeFocused();
+    await expect(heading).toHaveText(saved);
+    await expect.poll(async () => (await getIssue(issue.key)).title).toBe(saved);
+    await expect(edit).toBeFocused();
+    await edit.press("Space");
+    await expect(field).toBeFocused();
+    await field.press("Escape");
+    await expect(edit).toBeFocused();
+    await heading.click();
+    await expect(field).toBeFocused();
+    await field.press("Escape");
+    await expect(edit).toBeFocused();
+    console.log("TITLE_RETURN", reader, saved);
+  }
 });

@@ -1,14 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  type KeyboardEvent,
-  type ReactNode,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
@@ -24,14 +16,9 @@ import {
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, IssueDetails, UserIssueState, UserState } from "../../api/types";
-import {
-  ChevronDownIcon,
-  CloseIssueIcon,
-  dsGhostControl,
-  dsGhostTrigger,
-  dsHeight,
-} from "../../components/design-controls";
+import { ChevronIcon } from "../../components/DisclosureToggle";
 import { focusOnMount } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PriorityEditor } from "../../components/list/priority";
@@ -44,8 +31,8 @@ import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   bgTransparent,
   borderStrongHover,
-  dsOrangeText,
   focusBorder,
+  pageWaitingChip,
   textPrimaryOnSurface,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
@@ -59,9 +46,10 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { WAITING_IN_VIEW } from "../dashboard/waiting-in-view";
 import { placeInView } from "../doc/readers-place";
+import { useFocusKeeper } from "../issue-page/focus-keeper";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
+import { STATE_LINES } from "../issue-page/page-words";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { useCachedAgentText } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
@@ -72,7 +60,14 @@ import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { HeaderPullRequest } from "./HeaderPullRequest";
 import { HeaderTree } from "./HeaderTree";
 import { IssueHeaderMenu } from "./IssueHeaderMenu";
-import { CODE_GROUP_ID, SidebarRefusals, sidebarRowSelector, useRowRefusals } from "./IssueSidebar";
+import { issueControlHeight, issueControlLook } from "./issue-control-look";
+import {
+  CODE_GROUP_ID,
+  SidebarRefusals,
+  sidebarRowSelector,
+  useRowRefusals,
+  useSidebarMount,
+} from "./IssueSidebar";
 import { IssueStatusNotes } from "./parent-status/IssueStatusNotes";
 import { useIssueStatusMove } from "./parent-status/useIssueStatusMove";
 import { stateForIssue } from "./pins";
@@ -84,13 +79,11 @@ import {
 import { SubscribedAgents } from "./SubscribedAgents";
 import { IssueSidebarGroups } from "./sidebar/IssueSidebarGroups";
 import { PARENT_ERROR_ID } from "./sidebar/WhereItSitsGroup";
+import { TitleEditButton } from "./TitleEditButton";
 import { useSidebarBlockedBy } from "./useIssueBlockedBy";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
 import { useWhoseTurn } from "./useWhoseTurn";
-
-/** Edit title: an invisible control laid over the heading's first letters that shows on focus. */
-const EDIT_TITLE_CONTROL = `ds-control absolute! top-0 left-0 h-7 w-7 cursor-text rounded-md border opacity-0 outline-none focus-visible:opacity-100 focus-visible:ring-2 max-md:h-9 max-md:w-9 ${borderTransparent} ${focusVisibleRing}`;
 
 const titleRefusals = new Set(["CAP_EXCEEDED", "ISSUE_CLOSED"]);
 
@@ -166,6 +159,8 @@ export function IssueHeader({
 }): ReactNode {
   const queryClient = useQueryClient();
   const [editingTitle, setEditingTitle] = useState(false);
+  const returningTitleFocus = useRef(false);
+  const sidebarMount = useSidebarMount(sidebar);
   // Whether the route's and the parent's editors in the sidebar are open: the header holds
   // them, so the "⋯" menu's Set the parent opens one of them in a sidebar the header does not
   // own. The Advances picker saves its draft as it closes, which a press outside it does, so it
@@ -217,6 +212,24 @@ export function IssueHeader({
   const [subscribersOpen, setSubscribersOpen] = useState(false);
   const followersList = useRef<HTMLDivElement>(null);
   const moreButton = useRef<HTMLButtonElement>(null);
+  const header = useRef<HTMLElement>(null);
+  useFocusKeeper(header, [
+    ({ lost, root }) => {
+      const name = lost.getAttribute("aria-label");
+      if (name === "Reopen issue") {
+        return root.querySelector<HTMLElement>("[data-header-tree] button[aria-label^='Copy issue key ']");
+      }
+      if (name === "Close issue") return moreButton.current;
+      const session = lost.closest<HTMLElement>("[data-unsubscribe-retry]")?.dataset.unsubscribeRetry;
+      if (session !== undefined) {
+        return followersList.current?.querySelector<HTMLButtonElement>(
+          `[data-details-property="subscriber:${CSS.escape(session)}"] button:not(:disabled)`
+        ) ?? moreButton.current;
+      }
+      if (lost.closest('[data-details-property^="subscriber:"]')) return moreButton.current;
+      return undefined;
+    },
+  ]);
   useEffect(() => {
     if (!subscribersOpen) return;
     const close = (event: globalThis.KeyboardEvent) => {
@@ -259,9 +272,8 @@ export function IssueHeader({
     inline: true,
     label: (sessionId) =>
       `${agentText.sessionText(sessionId, subscriberList.find((row) => row.session_id === sessionId)?.title)} unsubscribed from ${issue.key}`,
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["subscribers", issue.key] });
-    },
+    reread: () =>
+      readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", issue.key] })),
   });
   const releaseClaim = useKeyedWrite({
     // A release made again after one that landed needs no `removedEvenIfGone`: Dispatch answers a
@@ -273,6 +285,14 @@ export function IssueHeader({
     onSuccess: (next) => {
       if (next !== null) mergeIssue(queryClient, next);
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      if (next === null) {
+        return readWithinBound(
+          queryClient.invalidateQueries(
+            { queryKey: ["issue", issue.key] },
+            { cancelRefetch: false }
+          )
+        );
+      }
     },
   });
   // Every status write of the header - the Status pick, Close, Reopen and the palette's rows - goes
@@ -299,16 +319,21 @@ export function IssueHeader({
       drafts.onIssueSettled(error);
     },
     onSuccess: (next, input) => {
+      let reread: Promise<void> | undefined;
       if (next === null) {
         if (input.route !== undefined) {
           setRouteUnread({ route: input.route ?? "", seq: issue.last_seq });
         }
-        void queryClient.invalidateQueries({ queryKey: ["issue", issue.key] });
+        reread = queryClient.invalidateQueries(
+          { queryKey: ["issue", issue.key] },
+          { cancelRefetch: false }
+        );
       } else {
         mergeIssue(queryClient, next);
       }
       drafts.onIssueSuccess(next ?? issue, input);
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      if (reread !== undefined && input.status !== undefined) return readWithinBound(reread);
     },
   });
   const labelsMutation = useKeyedWrite({
@@ -367,6 +392,7 @@ export function IssueHeader({
   const statusSaving =
     checkingStatus !== undefined ||
     (updateIssue.isPending && updateIssue.variables?.status !== undefined);
+  const statusSavingId = useId();
   const routeSaving = updateIssue.isPending && updateIssue.variables?.route !== undefined;
   // A route saved with no answer stands for the issue until the issue is read again: until then
   // the issue's own route, and the reach Dispatch judged for it, are the route before the save.
@@ -385,8 +411,7 @@ export function IssueHeader({
   // Either way it is held (`aria-disabled`), never disabled: it keeps the focus the reader's pick
   // handed back to it, and a press of it opens nothing.
   const statusHeld = isClosed || statusBusy;
-  // A cold issue tab counts the open asks already read, without fetching Dashboard's items.
-  const { agentsTurn, waitingOnYou } = useWhoseTurn(issue, !deferBackgroundReads);
+  const { agentsTurn, waitingOnYou } = useWhoseTurn(issue);
   const whoseTurn =
     waitingOnYou === null
       ? "See what waits on you"
@@ -435,10 +460,9 @@ export function IssueHeader({
       }));
     },
   });
-  const saveTitleOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter") {
-      event.currentTarget.blur();
-    }
+  const saveTitle = () => {
+    drafts.requestTitleSubmit();
+    setEditingTitle(false);
   };
   // A refused parent save (PARENT_INPUT, ISSUE_CLOSED) renders the server's reason inline,
   // like a route validation error, instead of the generic update failure line. One the reader
@@ -491,13 +515,6 @@ export function IssueHeader({
         ) : null}
       </>
     );
-  // The sidebar (the design's Part 2, 11.2): every property Details held, in the groups both
-  // issue pages draw (`IssueSidebarGroups`). The page places it (`IssuePage`): in the margin's
-  // column above Comments and Pinned on a desktop, beside the body while that margin is
-  // collapsed, under the header folded to one line from 761 to 1279 px, after the body on a
-  // phone. It is drawn from here because its editors - the route, the parent - share this
-  // header's one write of the issue. Today's page keeps Referenced by in About; the new page
-  // has the foot of its own page for it (the design's 11.4).
   const sidebarContent = (
     <SidebarRefusals.Provider value={sidebarRefusals.report}>
       <IssueSidebarGroups
@@ -534,7 +551,7 @@ export function IssueHeader({
     // given back here and on each box between, so no box of the header draws past its own
     // (Part 5, 21.2): the rule stands in the page's own inset, as it does on the new page,
     // where the header's inset holds it.
-    <header className="-mx-1 mb-4 min-w-0 px-1" data-issue-header="" data-testid="issue-header">
+    <header className="-mx-1 mb-4 min-w-0 px-1" data-issue-header="" data-testid="issue-header" ref={header}>
       {isClosed ? (
         // The closed line stands on the card's neutral surface, never on a yellow fill: yellow
         // says an issue in progress or in review and nothing else (the design's Part 5, 21.2
@@ -546,7 +563,7 @@ export function IssueHeader({
           <span>This issue is closed.</span>
           <button
             aria-label="Reopen issue"
-            className={dsGhostControl}
+            className={issueControlLook}
             // Held, not disabled, while a write of the header's fields or the rule's question is
             // out (`statusBusy`): the pressed Reopen keeps the keyboard focus, and a second press
             // sends nothing.
@@ -564,8 +581,9 @@ export function IssueHeader({
         <HeaderTree issue={issue} />
         <span className="ml-auto flex shrink-0 items-center gap-2" data-testid="issue-actions">
           <PinButton
-            design
-            disabled={updateState.isPending}
+            busy={updateState.isPending ? "Saving pin status…" : undefined}
+            className="ds-control min-h-7! min-w-7! pointer-coarse:min-h-9! pointer-coarse:min-w-9!"
+            quiet
             label={state.pinned ? "Unpin issue" : "Pin issue"}
             onClick={() => pinGuard.guard(() => updateState.mutate(!state.pinned))}
             pinned={state.pinned}
@@ -577,14 +595,14 @@ export function IssueHeader({
             // design's Part 5, 21.2 rule 9). `ds-control` keeps its 44 px press square.
             <button
               aria-label="Close issue"
-              className={`ds-control flex h-7 shrink-0 items-center justify-center rounded-md px-2 text-sm font-medium max-md:h-9 max-md:w-9 ${textSecondaryHoverToPrimary} ${secondaryButtonDisabledText}`}
+              className={`ds-control flex h-7 shrink-0 items-center justify-center rounded-md px-2 text-sm font-medium max-md:w-9 pointer-coarse:h-9 ${textSecondaryHoverToPrimary} ${secondaryButtonDisabledText}`}
               // Held, not disabled, while a write of the header's fields or the rule's question
               // is out (`statusBusy`): the pressed Close keeps the keyboard focus, and a second
               // press sends nothing.
               {...heldPress(statusBusy, () => requestStatus("done"))}
               type="button"
             >
-              <CloseIssueIcon className="md:hidden" />
+              <span aria-hidden="true" className="md:hidden">✓</span>
               <span className="max-md:sr-only">
                 {pendingStatus === "done" ? "Closing…" : "Close issue"}
               </span>
@@ -632,10 +650,7 @@ export function IssueHeader({
               className={`-mx-1 min-w-0 flex-1 rounded-md border px-1 text-xl leading-7 font-semibold outline-none ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
               disabled={isClosed}
               maxLength={ISSUE_TITLE_MAX}
-              onBlur={() => {
-                drafts.requestTitleSubmit();
-                setEditingTitle(false);
-              }}
+              onBlur={saveTitle}
               onChange={(event) => drafts.writeTitle(event.target.value)}
               onKeyDown={(event) => {
                 // A key that ends an input method's composition - the Enter that takes the word
@@ -646,17 +661,22 @@ export function IssueHeader({
                 if (event.key === "Escape") {
                   event.preventDefault();
                   event.stopPropagation();
+                  returningTitleFocus.current = true;
                   drafts.discardTitle();
                   setEditingTitle(false);
                   return;
                 }
-                saveTitleOnEnter(event);
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  returningTitleFocus.current = true;
+                  saveTitle();
+                }
               }}
               ref={focusOnMount}
               value={drafts.title}
             />
           ) : (
-            <div className="relative -mx-1 min-w-0 flex-1">
+            <div className="-mx-1 flex min-w-0 flex-1 items-start">
               {/* The heading holds the title and is no control: a press on it opens the editor
                   (the design's 11.1 row 2), and it takes no Tab stop and answers no key of its
                   own. Edit title below is the control the keyboard and a voice reader reach,
@@ -668,7 +688,7 @@ export function IssueHeader({
                   stop and the keys for this press; a key handler here would make the heading a
                   second control. */}
               <h1
-                className={`break-words rounded-md px-1 text-xl leading-7 font-semibold ${textPrimaryOnSurface} ${
+                className={`min-w-0 flex-1 rounded-md px-1 text-xl font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface} ${
                   isClosed
                     ? ""
                     : "cursor-text hover:outline hover:outline-1 hover:outline-line-strong"
@@ -680,24 +700,14 @@ export function IssueHeader({
                 {drafts.title}
               </h1>
               {isClosed ? null : (
-                // Edit title, the control the keys and a voice reader name, at the design
-                // language's one control height (Part 3, 15.1) at the start of the heading's
-                // own box: a press on the title itself lands on the heading, which opens the
-                // same editor, so the control takes no room of its own and hides none of the
-                // title. It holds no words: its name is its label and the heading's words are
-                // its description, so a screen reader reads "Edit title, button" and then the
-                // title (WCAG 2.5.3, Label in Name). It opens the editor when the reader
-                // activates it - a click, Enter or Space - and never as it takes the focus: an
-                // editor that opens on focus changes the page on focus (WCAG 2.2, 3.2.1 On
-                // Focus). `!` wins over the shared control's own `position: relative`, which
-                // every design control takes under a coarse pointer so that its 44 px press
-                // square can hang off it (`styles.css`).
-                <button
-                  aria-describedby={titleId}
-                  aria-label="Edit title"
-                  className={EDIT_TITLE_CONTROL}
+                <TitleEditButton
+                  heading={titleId}
                   onClick={() => setEditingTitle(true)}
-                  type="button"
+                  ref={(node) => {
+                    if (node === null || !returningTitleFocus.current) return;
+                    node.focus();
+                    returningTitleFocus.current = false;
+                  }}
                 />
               )}
             </div>
@@ -738,7 +748,8 @@ export function IssueHeader({
               optionLabel={statusText}
               options={selectableStatuses}
               searchLabel="Search statuses"
-              triggerClassName={dsGhostTrigger}
+              triggerClassName={issueControlLook}
+              triggerDescribedBy={statusSaving ? statusSavingId : undefined}
               value={shownStatus}
             >
               {/* One inline row: the shared trigger draws the words it is given inside a box
@@ -746,7 +757,7 @@ export function IssueHeader({
                   and the chevron onto lines of their own. */}
               <span className="inline-flex items-center gap-1">
                 <StatusGlyph status={shownStatus} />
-                {isClosed ? null : <ChevronDownIcon />}
+                {isClosed ? null : <ChevronIcon expanded={statusOpen} />}
               </span>
             </MultiSelect>
           </span>
@@ -754,23 +765,16 @@ export function IssueHeader({
               as the status beside it is: held, with no chevron, as the card's head holds it (the
               triage's item 71) and the new page's header draws it (`variant="header"`). */}
           <PriorityEditor
-            chevron={!isClosed}
             disabled={isClosed || updateIssue.isPending}
             issueKey={issue.key}
             variant="design"
             write={priorityWrite}
           />
           {narrow ? null : pullRequestNode}
-          {/* Whose turn it is: what waits on the reader in the one orange, as a dot and words
-              with no fill, and what waits on agents in the quiet grey (the design's Part 5,
-              21.2 rule 7, and 22.4 row 9). What waits on the reader is a link to the Dashboard,
-              which opens with its list of what waits in view, and N is that list's count
-              (`useWaitingItems`; plan PR 5 row 12, the design's Part 2, 11.1 row 6). */}
           {whoseTurn === null ? null : waitingOnYou === null || waitingOnYou > 0 ? (
             <Link
-              className={`ds-control inline-flex ${dsHeight} shrink-0 items-center gap-2 rounded-md text-xs font-semibold outline-none hover:underline focus-visible:ring-2 ${waitingOnYou === null ? textMutedOnSurface : dsOrangeText} ${focusVisibleRing}`}
+              className={`ds-control inline-flex ${issueControlHeight} shrink-0 items-center gap-2 rounded-md px-2 text-xs font-semibold outline-none hover:underline focus-visible:ring-2 ${waitingOnYou === null ? textMutedOnSurface : pageWaitingChip} ${focusVisibleRing}`}
               data-testid="issue-whose-turn"
-              state={WAITING_IN_VIEW}
               to={buildIssuePath({ key: issue.key, kind: "dashboard" })}
             >
               {waitingOnYou === null ? null : (
@@ -799,14 +803,21 @@ export function IssueHeader({
             empty item, which the column's gap would stand beside. */}
         {narrow ? pullRequestNode : null}
       </div>
-      {sidebar === null ? null : createPortal(sidebarContent, sidebar)}
+      {createPortal(sidebarContent, sidebarMount)}
+      {sidebarFolded && sidebarRefusals.rows.length > 0 ? (
+        <div className={`mt-2 space-y-1 text-sm ${dangerText}`} data-testid="issue-sidebar-refusals">
+          {sidebarRefusals.rows.map(([label, message]) => (
+            <p key={label} role="alert">{label}: {message}</p>
+          ))}
+        </div>
+      ) : null}
       {drafts.titleError === null ? null : (
         <p className={`mt-1 text-sm ${dangerText}`} id="issue-title-help">
           {drafts.titleError}
         </p>
       )}
       {statusSaving ? (
-        <span className={`mt-1 block text-xs ${textMutedOnSurface}`} role="status">
+        <span className={`mt-1 block text-xs ${textMutedOnSurface}`} id={statusSavingId} role="status">
           {pendingStatus === "done"
             ? "Closing…"
             : pendingStatus === "backlog" && isClosed
@@ -825,21 +836,23 @@ export function IssueHeader({
       {updateState.isError ? (
         <QueryError
           message={
-            stoppedNote(updateState, "the pin status", "saved") ?? "Could not save pin status."
+            stoppedNote(updateState, "the pin status", "saved") ?? STATE_LINES.header_pin_failed
           }
           onRetry={() => pinGuard.retryLast(updateState)}
           retrying={updateState.isPending}
         />
       ) : null}
       {unsubscribe.isError ? (
-        <QueryError
-          message={
-            stoppedNote(unsubscribe, "this agent's unsubscribe", "made") ??
-            "Could not unsubscribe this agent."
-          }
-          onRetry={unsubscribe.retry}
-          retrying={unsubscribe.isPending}
-        />
+        <div data-unsubscribe-retry={unsubscribe.variables}>
+          <QueryError
+            message={
+              stoppedNote(unsubscribe, "this agent's unsubscribe", "made") ??
+              "Could not unsubscribe this agent."
+            }
+            onRetry={unsubscribe.retry}
+            retrying={unsubscribe.isPending}
+          />
+        </div>
       ) : null}
       {releaseClaim.isError ? (
         <QueryError
@@ -877,7 +890,7 @@ export function IssueHeader({
                 ? stoppedWriteNote("this change to the issue", "saved", {
                     anew: "Retry sends what the field holds now as a new write.",
                   })
-                : "Could not update this issue."
+                : STATE_LINES.header_update_failed
             }
             onRetry={drafts.retry}
             retrying={updateIssue.isPending}
