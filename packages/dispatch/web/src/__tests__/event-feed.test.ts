@@ -2377,6 +2377,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "message.deleted": event("message.deleted", { id: "message-2" }),
   "message.edited": event("message.edited", { id: "message-2" }),
   "message.delivery": event("message.delivery", { target: "session:planner" }),
+  "message.written": event("message.written", { target: "session:planner" }),
   "message.withdrawn": event("message.withdrawn", {
     target: "session:planner",
     session_id: "planner",
