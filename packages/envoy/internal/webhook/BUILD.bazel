@@ -90,3 +90,10 @@ exports_files(
     ["github.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
+
+# keep
+filegroup(
+    name = "slack_fixtures",
+    srcs = glob(["testdata/slack-*.json"]),
+    visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
+)

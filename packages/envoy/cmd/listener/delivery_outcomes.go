@@ -112,6 +112,7 @@ func (o *deliveryOutcomes) sent(redelivered bool) {
 		return
 	}
 	o.outcomes.Inc(outcomeSent)
+	faultCountReceivedAtSend(o)
 	if redelivered {
 		o.outcomes.Inc(outcomeRedelivered)
 	}

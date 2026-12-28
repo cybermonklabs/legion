@@ -1,0 +1,6 @@
+{
+		"type": "event_callback",
+		"event_id": "",
+		"team_id": "T01234567",
+		"event": {"type": "message", "channel": "C01234567"}
+	}
