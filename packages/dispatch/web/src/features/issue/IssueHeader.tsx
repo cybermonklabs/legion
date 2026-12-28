@@ -7,9 +7,7 @@ import {
   api,
   apiErrorCodeIn,
   apiErrorMessage,
-  isSubscriberNotFound,
   issuePatchRequest,
-  removedEvenIfGone,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
@@ -88,8 +86,10 @@ import {
   UnresponsiveRouteMarker,
 } from "./RouteReach";
 import { SubscribedAgents } from "./SubscribedAgents";
+import { unsubscribeFailure } from "./unsubscribe-words";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
+import { subscribedIssue, useUnsubscribe } from "./useUnsubscribe";
 
 const titleRefusals = new Set(["CAP_EXCEEDED", "ISSUE_CLOSED"]);
 
@@ -139,19 +139,7 @@ export function IssueHeader({
   });
   const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
   const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
-  const unsubscribe = useKeyedWrite({
-    method: "DELETE",
-    write: (sessionId: string, bounds) =>
-      removedEvenIfGone(
-        api.unsubscribeIssueSession(issue.key, sessionId, bounds),
-        isSubscriberNotFound
-      ),
-    inline: true,
-    label: (sessionId) =>
-      `${agentText.sessionText(sessionId, subscriberList.find((row) => row.session_id === sessionId)?.title)} unsubscribed from ${issue.key}`,
-    reread: () =>
-      readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", issue.key] })),
-  });
+  const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({
     method: "DELETE",
     write: (_variables, bounds) => api.releaseIssueClaim(issue.key, bounds),
@@ -694,7 +682,7 @@ export function IssueHeader({
           <>
             {subscribersOpen ? (
               <SubscribedAgents
-                onUnsubscribe={(sessionId) => unsubscribe.mutate(sessionId)}
+                onUnsubscribe={unsubscribe.mutate}
                 ownerLabel={issue.key}
                 subscribers={subscriberList}
                 unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
@@ -782,10 +770,7 @@ export function IssueHeader({
       ) : null}
       {unsubscribe.isError ? (
         <QueryError
-          message={
-            stoppedNote(unsubscribe, "this agent's unsubscribe", "made") ??
-            "Could not unsubscribe this agent."
-          }
+          message={unsubscribeFailure(unsubscribe.error)}
           onRetry={unsubscribe.retry}
           retrying={unsubscribe.isPending}
         />

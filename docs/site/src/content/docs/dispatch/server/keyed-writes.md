@@ -8,8 +8,9 @@ A route declared with `NoRequestKey` bypasses the keyed layer (`keyedMethod`, `i
 The dashboard mints one per press and the `dispatch` CLI one per command's write, and each keeps its key on its retries.
 Their retry rules are defined in [`keyed-write.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/dispatch/web/src/features/writes/keyed-write.ts) and [`dispatch-http.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy-client/src/dispatch-http.ts), using the helpers in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts) and [`dispatch-api-limits.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-limits.ts).
 No route requires the header: a write without one runs as it always did, unkeyed; Legion's outbox sends a key on comment posts.
-On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already;
-on `/api/v2` they are keyed unless declared with `NoRequestKey`, so a repeated keyed `PUT` or `DELETE` is answered as its first was.
+On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already, except the `DELETE` of a subscriber:
+each call of it stores an unsubscribe request of its own, so a caller that repeats one uses `/api/v2` and a key.
+On `/api/v2` a `PUT` and a `DELETE` are keyed unless declared with `NoRequestKey`, so a repeated keyed `PUT` or `DELETE` is answered as its first was.
 The legacy-shaped delivery and Legion routes (`/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…`) and the test hooks keep `/api/v1`'s rule.
 The privacy acknowledgement also runs unkeyed: a retry must check whether the project still has that open revision.
 A `/api/v2` `PUT` whose whole body equals the object's present state and fields, sent by the caller the object records as having set them (anyone, for an object that records no setter; for a credential request, a caller the broker would let decide it, `record.MayDecide`), answers `200` with the object and writes nothing (`putChangesNothing`), and it is held first to the scopes and authorities the write it stands in for needs, so a caller the write would not let write is refused as the write refuses it;
