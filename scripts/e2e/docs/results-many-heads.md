@@ -12,21 +12,17 @@
   and every credential class a process reaches without a broker or an OIDC issuer is answered at the head as at the baseline
 
 ```sh
-# On a GitHub-hosted runner, the way it runs (scripts/e2e/docs/github-hosted-runner.md):
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=results-many-heads.sh
-gh run list --repo cybermonklabs/legion --workflow e2e.yaml --branch <branch> --event workflow_dispatch --limit 1 --json databaseId,headSha,status,conclusion,url
-gh run download <databaseId> --repo cybermonklabs/legion --dir "$(mktemp -d "$TMPDIR/results-many-heads.XXXXXX")"
-
 # On any Linux host with the tools below, after `bun install --frozen-lockfile` at the checkout's root:
 DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   [RESULTS_MANY_HEADS_BASELINE=<commit>] [RESULTS_MANY_HEADS_EVIDENCE_DIR=<dir>] \
   bash scripts/e2e/results-many-heads.sh     # → "results many heads e2e: PASS in <n>s (evidence: <dir>)", exit 0
 ```
 
-The run's `headSha` is the head a result is recorded at.
-It needs `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum` and `base64`, reaches the checkout's origin for the baseline and the npm registry for the released clients, and starts no container.
-It builds two servers and makes about seventy cold reads, so it runs on a hosted runner and never in an issue pod; its row of `.github/e2e-scripts.json` gives it 60 minutes.
-The row is `dispatch_only`, so the nightly run of `main` does not run it: only a dispatch at a branch does, on that branch's head.
+Record the checkout's commit with the result.
+Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum`, `base64`.
+Cases: `c1`, `c2`, `c3`, `c4`, `c5a`, `c5b`, `c5b2`, `c5c`, `c5d`, `c5e`, `c5f`, `c5g`, `c5h`, `c6`, `c7`.
+It reaches the checkout's origin for the baseline and the npm registry for the released clients.
+Run it on a Linux host, not in an issue pod: it builds two servers and makes about seventy cold reads.
 The proof holds the head's whole answer to the answer of one frozen baseline commit, and that baseline's timeout under the control delay is its negative control, which no later commit can keep, so the first intended change to the results answer would fail a run of `main` for a change that is no defect.
 The wall times are the runner's, and the evidence records its CPU count.
 
@@ -52,7 +48,6 @@ Each item below names an input and its default, then what it means.
 
   a PostgreSQL server on `127.0.0.1`, `localhost` or `::1` ([`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer), whose role may create databases.
   The run creates two databases of its own there, `results_many_heads_<tag>_seed` and `results_many_heads_<tag>_cell`, through [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `run_database_url`, and drops both when it passes; a failed run keeps those it created and names them.
-  The CI job's service, whose role is `postgres`, serves it: `.github/workflows/e2e.yaml` sets `DATABASE_URL` to `postgres://postgres:ci@localhost:5432/postgres?sslmode=disable`.
 
 - `RESULTS_MANY_HEADS_BASELINE` — `f6e969538d9747d457ad3cf40e39593b7e7e07c6`
 
@@ -62,7 +57,7 @@ Each item below names an input and its default, then what it means.
 
 - `RESULTS_MANY_HEADS_EVIDENCE_DIR` — a fresh directory under `TMPDIR`, kept and printed
 
-  where the run writes what it keeps (below); the hosted job sets it to the directory it uploads
+  where the run writes its evidence (below)
 
 - `RESULTS_MANY_HEADS_DISPATCH_PORT`, `RESULTS_MANY_HEADS_PROXY_PORT`, `RESULTS_MANY_HEADS_ENVOY_PORT` and `RESULTS_MANY_HEADS_GITHUB_PORT` — unset: the run holds them
 
@@ -97,10 +92,13 @@ It also answers a seeded pull request's commits from its `messages` list, an emp
 The run keeps `verification-results.sh`'s isolation.
 It drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything.
 Each stack gets a NATS of its own, the fake Envoy, the fake GitHub, the server with only the settings it names, given through its environment (`start_with_settings`), with an agent token minted for the run and a throwaway RSA App key, and the proxy.
+Among those settings the delivery reconcile's interval is 720 hours (`DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL`), in place of five minutes, so its first pass, drawn uniformly within one interval of each server's start, almost never lands in a cell: the stacks run one after another for about 950 s in a run, so the chance is about 950 s in 720 hours, 0.04%.
+That pass reads GitHub on its own timer with the client the results read uses, and the client carries a caller's kind in the request's context alone, never on the wire, so the fake GitHub cannot tell its requests from the read's.
+A pass inside a read counted its fetches as the read's and failed the once-per-key gate in one cell of two runs in a row (`c5d-head`, then `c4-latest-head-delay-full`).
 A head cell's stack also gets the head's real Envoy listener on its NATS, started before the server through `packages/dispatch/e2e/run-github-listener.sh`, with GitHub's webhooks and the CI copies on (`ENVOY_GITHUB_CI_COPIES=on`) and a webhook secret minted for the run.
 The head build reads a check CI proves only from Dispatch's CI record, which its CI intake fills from those copies, so before the cell's reads the driver posts each CI run of the case to that listener as GitHub delivers it, signed (`feedCIRecord`): the run's `check_run`, its suite's `workflow_run` and the suite's completed `check_suite`, with the ids, times and URL the baseline reads of the same run at the fake GitHub (`ciRunsOf`, `ciDeliveriesOf`).
 The `check_run` and the `check_suite` also carry the suite's `created_at`, the workflow run's start, as GitHub's do.
-It first waits until the intake has bound `dispatch-ci` (a row of `ci_event_positions`), then records an activation of the CI lane on 2000-01-01 in the cell's database (a `ci_lane_controls` row, generation 1, as the intake writes one but for its time), and then waits until the intake has applied each delivery (its `ci_*` claim in `applied_deliveries`, no hold of it in `ci_event_held`; a row of `ci_event_parked` fails the cell).
+It first waits until the intake has recorded its position `dispatch-ci-copies` (a row of `ci_event_positions`), then records an activation of the CI lane on 2000-01-01 in the cell's database (a `ci_lane_controls` row, generation 1, as the intake writes one but for its time), and then waits until the intake has applied each delivery (its `ci_*` claim in `applied_deliveries`, no hold of it in `ci_event_held`; a row of `ci_event_parked` fails the cell).
 The record reads no head whole before an activation, and reads a fact whose GitHub time is not more than 5 minutes after the latest activation as incomplete, so without it c-ci would read unread at every head.
 Cell 7 reads no check's answer and counts the events around its first read, so its stack is fed nothing.
 No credential is printed or written.
@@ -143,11 +141,22 @@ every RFC 3339 time becomes `<time>`;
 every URL that has a query becomes `<url …>` with its query's parameters sorted by name, each value decoded and encoded again, so two spellings of one value (`:` and `%3A`, `%20` and `+`) compare equal and a different value still differs ([`lib/url-query.ts`](lib/url-query.md));
 each fake GitHub origin the run's stacks recorded (the `github_url` of the seed's and every cell's `stack.json`) becomes `<fake-github>`, where it stands as a whole origin, since each stack's fake GitHub listens on a port the kernel chose and a CI detail names the URL it failed on; another host or port still compares;
 and object keys are sorted.
+Before that, two fields the head adds are taken off the answer under test, each only where the answer it is held to lacks it at the same place and it holds the one value the run knows (`withoutKnownAdditions`):
+a check's `repo` (under `checks`, or `items` on the v2 checks route) where it names the check's own repository, the repository of the check's issue (`issue_key`), `acme/many-heads-own` for both issues, the project's default, since neither names one of its own;
+and the `url` of a check's `ci` or of a subject's `ci` where it is the link of the CI run the run fed at that object's own repository and commit (`ci.repo`, `ci.commit`), `https://github.com/<repo>/runs/<id>` (`checkRunLink`), as the fed `check_run`'s `html_url` is.
+A `repo` naming any other repository or on a check of an issue the run did not write, and a `url` naming any other link, stay a difference; where both answers hold the field, the two compare as they are.
+A missing field is no difference: the rules take a field off where it is, and do not require it, so an answer that stopped naming `repo` or `url` would still equal the baseline's.
 The URL rule is there because a query's order carries no meaning and two builds may write the same request's query in either order: since #9595 (`6261507a`) the GitHub client builds it with Go's `net/url`, whose `Encode` sorts the keys (`?filter=all&page=1&per_page=100`), where the frozen baseline wrote it by hand (`?filter=all&per_page=100&page=1`), and a CI detail names that URL.
+The `repo` rule is there because since #12616 (`278819222ed2`) each check names its issue's repository, and the `url` rule because since #11860 (`f21cc71f56fd`) each CI object names its run's link; the frozen baseline names neither, and moving the baseline would lose its timeout under the control delay, the run's negative control.
 Nothing else changes: an answer, a reason, a commit, a pull request's number, a count and the order of every array compare as they are.
 The mapping of each id is kept beside each oracle's normalized answer.
 The printed text is compared the same way, line by line, with a printed date and time and an age (`12 minutes ago`) replaced too (`normalizeText`).
-A cell held to another cell's read (cells 2, 3 and 4) writes each difference to its `diff.txt`, path by path; cells 5d, 5e, 5f, 5h and 6 name theirs in the cell's problems alone.
+A `--json` read's printed text is the answer.
+Where each side's printed text is exactly its parsed answer printed again with two-space indents and a closing newline, the two fields are taken off the one under test by the same rules and it is printed again that way before the comparison; otherwise the two texts compare as they are, so a change of whitespace, escaping or number format in either side's printing is a difference (`printedPair`).
+Every comparison lists every difference, with no limit and each value whole, in a file of the cell's directory: a cell held to another cell's read (cells 2, 3 and 4) and cell 6 in `diff.txt`, path by path and, for the printed text, line by line; cell 5d in `base-difference-<n>.txt`, cell 5e in `oracle-difference-<n>.txt` and cell 5f's second read in `first-read-difference-<n>.txt`, where `<n>` is the read's number.
+Where two arrays differ in length, the line `<path>: N items, want M` comes first, then each item one side lacks, whole, with neither added field taken off: `<path>[i]: <item>, want absent`, or `absent, want <item>`.
+Cell 5h names its words in the cell's problems alone.
+A problem line counts an answer's differences by kind, each path with its indices written `[*]` beside its two values, cut at 200 characters for the count alone, and names the first five kinds (`diffSummary`), so a line like `34 differences: 34× $.checks[*].repo: "acme/many-heads-own", want absent` says that one kind is every difference.
 
 Beside the oracle, each healthy default read is held to the manifest itself (`defaultAnswerProblems`):
 every check in the document's order, each `before_merge` check comparing with the ten open heads and the 196 merged ones and naming exactly the ten as subjects by repository, number and commit, each stated pass, each result standing where the manifest says, and the retraction.
@@ -156,6 +165,9 @@ every check in the document's order, each `before_merge` check comparing with th
 
 Each item below names a cell, then what it runs and what must hold.
 The driver's `cells` list is the order they run in.
+The `Cases:` field above names these cells, `c1` to `c7`, and the report writes a receipt for each one whose cells all ran, which a build Job holds the run to ([Script steps](daemon-go-job.md#script-steps)).
+It writes them before it runs cell 8, so a run that judged every cell and then could not read what they kept is a failed run, not a run without evidence.
+Cell 8 is no case of its own: a run that reports every cell and exits 0 reached the end of the report, which runs cell 8 on the way.
 
 - 1, the oracle (`c1-*`) — the baseline with no delay and the head's packed client:
   default full, `--brief`, `--json`, `--at` an open head, `--at` a commit that heads nothing, `GET /api/v2/issues/{key}/checks`, and `--json` of the second issue
@@ -200,7 +212,7 @@ The driver's `cells` list is the order they run in.
   (c) the commit-pulls of five earlier heads of closed pull requests answer 500: the base reads `other_commit`, the head as above.
   (d) every comparison of the own repository answers 500 once: base and head give the same answer, a branch check's result the failed compare decides is `unknown` and none reads `other_commit`, while a result a stored fact places (the merge commit itself) keeps its basis.
   (e) the check runs of #401's head answer 500: the baseline, which lists them, reads `c-ci`'s pass not standing, while the head asks GitHub for no check runs and reads `c-ci` from Dispatch's CI record, so its answer equals the undelayed oracle's, with `c-ci`'s pass standing; the base's answer is recorded beside it.
-  (f) #404's commits answer 500 every time: the base compares without that head and with no error, while the head reads every `before_merge` check's pass `unknown` for `read_failed`, and a second read on the same server and database, after the first stored the incomplete row, reads the same.
+  (f) #404's commits answer 500 every time: the base compares without that head and with no error, while the head reads every `before_merge` check's pass `unknown` for `read_failed`, and a second read on the same server and database, after the first stored the incomplete row, reads the same, compared with the first read as it came, with neither field taken off.
   The differences in (a) to (c) and (f) are the failed-discovery rule's, named in the cell's notes
 
 - 5g, the second issue — its revealing commit's commit-pulls answers 500, read in full, `--brief` and `--json`, base beside head
@@ -227,9 +239,10 @@ The driver's `cells` list is the order they run in.
 
 - 8, the checker's own negative controls, run by the report over what the cells kept
 
-  each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), a CI detail whose GitHub URL differs from the one it is held to in a query value and not only in its order (that detail, so the query rule moves order alone), a CI detail on one recorded fake GitHub origin whose path differs from the one it is held to on another (that detail, so the origin rule replaces the origin alone), a CI detail on a host no stack recorded, and one on `127.0.0.1` at a port no stack recorded (that detail, so only recorded origins are replaced, not any loopback port), a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference), `c5b-head`'s answer with one linked result that reads `unknown` for `read_failed` naming its linked repository, whose discoveries all answered under (b) (that result's repository, by `failedDiscoveryProblems` under (b)'s rule), `c5b-head`'s answer with `c-after`'s own result and pass put back to the oracle's, `at_basis` and `yes`, under the own repository's failed discovery (that result, by `failedDiscoveryProblems` under (b)'s rule), and `c5h-head`'s head text with `h-selectors`' words replaced by the released tally line (`h-selectors`' pass line, by `readFailedWordsProblems` under 5h's rule)
+  each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), a CI detail whose GitHub URL differs from the one it is held to in a query value and not only in its order (that detail, so the query rule moves order alone), a CI detail on one recorded fake GitHub origin whose path differs from the one it is held to on another (that detail, so the origin rule replaces the origin alone), a CI detail on a host no stack recorded, and one on `127.0.0.1` at a port no stack recorded (that detail, so only recorded origins are replaced, not any loopback port), `c2-json`'s answer with its first check's `repo` naming the first linked repository, held to `c1-json`'s (that check's `repo`, so the `repo` rule accepts the check's own repository alone), `c2-json`'s answer with `c-ci`'s first subject naming the second subject's CI run link, held to `c1-json`'s (that subject's `url`, so the `url` rule accepts the link of the run fed at that subject's own head alone), `c2-json`'s answer with `c-ci`'s own `ci` naming a subject's run link, not its own run's, held to `c1-json`'s (that check's `url`, the same rule on a check's own `ci`), `c2-v2`'s answer with its first item's `repo` naming the first linked repository, held to `c1-v2`'s (that item's `repo`, the same rule under the v2 route's `items`), `c2-json`'s answer with `c-ci` holding one extra subject, a copy of its first at another commit, held to `c1-json`'s (that subject, written whole as `…subjects[10]: {…}, want absent`, so a longer array lists what it adds), `c2-json`'s printed `--json` with only its indent changed to four spaces, held to `c1-json`'s printed text (its lines, so a change in the printing alone is a difference), `c2-full`'s GitHub counts with one key fetched once more inside its read (that key, by `oncePerKeyProblems`, so the gate still sees an extra fetch in a read), a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference), `c5b-head`'s answer with one linked result that reads `unknown` for `read_failed` naming its linked repository, whose discoveries all answered under (b) (that result's repository, by `failedDiscoveryProblems` under (b)'s rule), `c5b-head`'s answer with `c-after`'s own result and pass put back to the oracle's, `at_basis` and `yes`, under the own repository's failed discovery (that result, by `failedDiscoveryProblems` under (b)'s rule), and `c5h-head`'s head text with `h-selectors`' words replaced by the released tally line (`h-selectors`' pass line, by `readFailedWordsProblems` under 5h's rule)
 
 The once-per-key gate holds every head cell that runs one read at a time (cells 2 to 5): a key fetched twice in that read, a page past the route's bound, or a page past three attempts fails the cell.
+Cell 8 plants `c2-full`'s counts with one key fetched once more, which the gate must reject.
 Cell 6's GitHub counts are recorded and not gated.
 
 ## What it keeps
@@ -246,7 +259,7 @@ Each cell's directory, `cells/<id>/` under the evidence directory, holds:
 
 - `logs/`: the server's, natsd's, the fakes' and the proxy's logs
 
-- `answer.normalized.json` for an oracle, `diff.txt` where a read of cells 2 to 4 differs from the read it is held to, and `base-difference-<n>.txt` for a fault cell
+- `answer.normalized.json` for an oracle, `diff.txt` where a read of cells 2 to 4 or cell 6 differs from the read it is held to, `base-difference-<n>.txt` for a fault cell, `oracle-difference-<n>.txt` for cell 5e and `first-read-difference-<n>.txt` for cell 5f's second read
 
 The evidence directory also holds `manifest.json`, `provenance.json`, the seed's `seed/` directory, and `summary.json` and `summary.md`, which lay every cell side by side with the negative controls and every failure.
 The run prints `results many heads e2e: PASS` and exits 0 only when every head cell and oracle passed, both negative controls of cell 3 failed and every planted input of cell 8 was rejected.

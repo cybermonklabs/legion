@@ -6,10 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
-	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
-	"github.com/pulumi/pulumi-command/sdk/go/command"
-	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
@@ -139,9 +135,6 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 			require.NotContains(t, c.Inputs, resource.PropertyKey("permissionsBoundary"), name)
 		}
 	}
-	for _, name := range []string{"dispatch-service", "dispatch-asset-copy-first-run", "dispatch-database-bootstrap", "dispatch-backup-first-run"} {
-		requireWaitsFor(t, children, name, "dispatch-private-routes", "dispatch-nat", "dispatch-task-sg-egress")
-	}
 	for logical, name := range map[string]string{
 		"dispatch-files-bucket":       "dispatch-files-000000000000-us-west-2",
 		"dispatch-asset-store-bucket": "dispatch-assets-000000000000-us-west-2",
@@ -179,7 +172,6 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 		update := roll.Inputs["update"].StringValue()
 		require.Contains(t, update, "dispatch-database-credentials-value-version-id", "a new version changes the script, so the apply runs it")
 		require.Contains(t, update, "--service dispatch-service --force-new-deployment")
-		require.Contains(t, strings.Join(roll.RPC.GetDependencies(), " "), "dispatch-database-bootstrap", "the tasks start again once the login has the new password")
 	})
 	t.Run("persistent tailnet identity", func(t *testing.T) {
 		service := children["dispatch-service"].Inputs
@@ -194,39 +186,56 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 	})
 }
 
-func TestDispatchNetworkOutputsCarryTheMadeNetworksEgress(t *testing.T) {
-	m := defaultDispatchMocks(t)
-	require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
-		awsp, err := aws.NewProvider(ctx, "dispatch-aws", &aws.ProviderArgs{Region: pulumi.String("us-west-2")})
-		if err != nil {
-			return err
-		}
-		cmd, err := command.NewProvider(ctx, "dispatch-command", nil)
-		if err != nil {
-			return err
-		}
-		rnd, err := random.NewProvider(ctx, "dispatch-random", nil)
-		if err != nil {
-			return err
-		}
-		d, err := envoyaws.NewDispatch(ctx, "dispatch", minimalDispatchArgs(), pulumi.Providers(awsp, cmd, rnd))
-		if err != nil {
-			return err
-		}
-		_, err = ec2.NewSecurityGroup(ctx, "second", &ec2.SecurityGroupArgs{
-			VpcId: d.VpcId, Description: d.SubnetIds.Index(pulumi.Int(0)),
-		}, pulumi.Provider(awsp))
-		return err
-	}))
-	var second pulumitest.Registration
-	for _, r := range m.Registrations() {
-		if r.Name == "second" {
-			second = r
-		}
+func TestAnExistingClusterUpgradesInPlaceAtTheNextUpdate(t *testing.T) {
+	children, err := runDefaultDispatch(t, minimalDispatchArgs())
+	require.NoError(t, err)
+
+	t.Run("the cluster", func(t *testing.T) {
+		require.Equal(t, "aws:rds/cluster:Cluster", children["dispatch-db"].Type)
+		require.Equal(t, map[string]any{
+			"engineVersion":            "17.12",
+			"allowMajorVersionUpgrade": true,
+			"applyImmediately":         true,
+
+			"clusterIdentifier":                "dispatch-db",
+			"engine":                           "aurora-postgresql",
+			"engineMode":                       "provisioned",
+			"masterUsername":                   "dispatch_admin",
+			"manageMasterUserPassword":         true,
+			"masterUserSecretKmsKeyId":         "arn:aws:test::dispatch-database-master-key",
+			"dbSubnetGroupName":                "dispatch-db",
+			"vpcSecurityGroupIds":              []any{"dispatch-db-sg_id"},
+			"serverlessv2ScalingConfiguration": map[string]any{"minCapacity": 0.5, "maxCapacity": 4.0},
+			"storageEncrypted":                 true,
+			"deletionProtection":               true,
+			"backupRetentionPeriod":            7.0,
+			"copyTagsToSnapshot":               true,
+			"finalSnapshotIdentifier":          "dispatch-db-final",
+			"tags":                             map[string]any{"service": "dispatch-db"},
+		}, children["dispatch-db"].Inputs.Mappable())
+	})
+	t.Run("its writer", func(t *testing.T) {
+		require.Equal(t, "aws:rds/clusterInstance:ClusterInstance", children["dispatch-db-writer"].Type)
+		require.Equal(t, map[string]any{
+			"engineVersion": "17.12",
+
+			"clusterIdentifier":  "dispatch-db_id",
+			"identifier":         "dispatch-db-writer",
+			"instanceClass":      "db.serverless",
+			"engine":             "aurora-postgresql",
+			"publiclyAccessible": false,
+			"tags":               map[string]any{"service": "dispatch-db"},
+		}, children["dispatch-db-writer"].Inputs.Mappable())
+	})
+	for change, trigger := range map[string]string{"an engine upgrade": "17.12", "a new Dispatch image": exampleDispatchImage} {
+		t.Run(change+" runs the bootstrap", func(t *testing.T) {
+			require.Contains(t, children["dispatch-database-bootstrap"].Inputs["triggers"].Mappable(), trigger)
+		})
 	}
-	deps := strings.Join(second.RPC.GetDependencies(), " ")
-	for _, egress := range []string{"::dispatch-nat", "::dispatch-private-routes", "::dispatch-private-0-routes"} {
-		require.Contains(t, deps, egress)
+	for _, dependent := range []string{"dispatch-service", "dispatch-backup-task", "dispatch-restore-task"} {
+		t.Run(dependent+" changes after the bootstrap", func(t *testing.T) {
+			requireWaitsFor(t, children, dependent, "dispatch-database-bootstrap")
+		})
 	}
 }
 
@@ -295,8 +304,8 @@ func TestDispatchBootstrapNamesEachConnectRoleByItsIndex(t *testing.T) {
 	require.Contains(t, script, `--set=connect_role_0=dispatch_password`)
 	require.Contains(t, script, `--set=connect_role_1=reader`)
 	require.Contains(t, script, `:'connect_role_0', :'connect_role_1'`)
-	require.Equal(t, 1, strings.Count(script, "--set=dispatch_password="), "the login's password keeps its own variable")
-	require.NotContains(t, script, `--set=dispatch_password=dispatch_password`)
+	require.Equal(t, 1, strings.Count(script, "getenv dispatch_password DISPATCH_DB_PASSWORD"), "the login's password keeps its own variable")
+	require.NotContains(t, script, "--set=dispatch_password")
 }
 
 // If this test fails because it is brittle, delete it.

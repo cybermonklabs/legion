@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -116,8 +115,8 @@ func installPlugins(t *testing.T, omp string, environ []string, roots ...string)
 	}
 }
 
+//nolint:paralleltest // its omp models call is bounded by testwait's cut, which the parallel load can push it past.
 func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
-	t.Parallel()
 	omp := testbin.OMP(t)
 	envoy, legion := packedPlugin(t, "pi-envoy"), packedPlugin(t, "pi-legion")
 	for _, testCase := range []struct {
@@ -126,12 +125,11 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 		answer    []string
 		refusal   string
 	}{
-		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=11\n"},
+		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=12\n"},
 			"pi-legion manifest at @MANIFEST could not be read"},
-		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=11\n", "LEGION_ENVOY_INTERFACE=11\n"}, ""},
+		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=12\n", "LEGION_ENVOY_INTERFACE=12\n"}, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
 			dir := testbin.OMPDirForChild(t)
 			home := filepath.Join(dir, "home")
 			testbin.OMPHome(t, omp, home)
@@ -235,80 +233,14 @@ func packedPlugin(t *testing.T, name string) string {
 
 func packedRelease(t *testing.T, name string) string {
 	t.Helper()
-	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") != "" {
-		root, runfile := os.Getenv("TEST_SRCDIR"), os.Getenv("LEGION_TEST_PACKED_PLUGINS")
-		if root == "" || runfile == "" {
-			t.Fatal("the Bazel plugin test must declare its packed archives")
-		}
-		tarball := filepath.Join(root, filepath.FromSlash(runfile), name+".tgz")
-		if info, err := os.Stat(tarball); err != nil || !info.Mode().IsRegular() {
-			t.Fatalf("the declared plugin archive %s is not a readable regular file: %v", tarball, err)
-		}
-		return tarball
+	plugins := os.Getenv("LEGION_TEST_PLUGIN_RELEASES")
+	if plugins == "" {
+		t.Fatal("LEGION_TEST_PLUGIN_RELEASES names no directory of packed plugins: run //packages/daemon/internal/daemon:daemon_plugin_pack_test, " +
+			"which takes them from :daemon_plugin_releases, or set it to a directory holding pi-envoy.tgz and pi-legion.tgz")
 	}
-	repository := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
-	held := func() *packedTarball {
-		t.Helper()
-		packs.Lock()
-		defer packs.Unlock()
-		held := packs.byName[name]
-		if held == nil {
-			dir, err := os.MkdirTemp(filepath.Dir(pluginDir(t)), "legion-plugin-pack-")
-			if err != nil {
-				t.Fatalf("place the pack of %s: %v", name, err)
-			}
-			held = &packedTarball{dir: dir, done: make(chan struct{})}
-			packs.byName[name] = held
-			go func() {
-				held.tarball, held.err = packRelease(name, repository, dir)
-				close(held.done)
-			}()
-		}
-		held.holders++
-		return held
-	}()
-	t.Cleanup(func() {
-		packs.Lock()
-		defer packs.Unlock()
-		if held.holders--; held.holders > 0 {
-			return
-		}
-		delete(packs.byName, name)
-		testwait.Receive(t, "the pack of "+name+" to end before its directory is removed", held.done)
-		if err := os.RemoveAll(held.dir); err != nil {
-			t.Errorf("remove the pack of %s: %v", name, err)
-		}
-	})
-	testwait.Receive(t, "the pack of "+name, held.done)
-	if held.err != nil {
-		t.Fatalf("pack %s: %v", name, held.err)
-	}
-	return held.tarball
-}
-
-var packs = struct {
-	sync.Mutex
-	byName map[string]*packedTarball
-}{byName: map[string]*packedTarball{}}
-
-type packedTarball struct {
-	done         chan struct{}
-	dir, tarball string
-	err          error
-	holders      int
-}
-
-func packRelease(name, repository, dir string) (tarball string, err error) {
-	pack := exec.Command("bash", filepath.Join(repository, "scripts", "e2e", "lib", "pack-plugin.sh"), name, dir)
-	var stderr bytes.Buffer
-	pack.Stderr = &stderr
-	out, err := pack.Output()
-	if err != nil {
-		return "", fmt.Errorf("%s: %w\n%s", strings.Join(pack.Args, " "), err, stderr.String())
-	}
-	tarball = strings.TrimSpace(string(out))
+	tarball := filepath.Join(os.Getenv("TEST_SRCDIR"), plugins, name+".tgz")
 	if _, err := os.Stat(tarball); err != nil {
-		return "", fmt.Errorf("%s answered %q, which is no tarball: %w", strings.Join(pack.Args, " "), tarball, err)
+		t.Fatalf("the packed release of %s: %v", name, err)
 	}
-	return tarball, nil
+	return tarball
 }

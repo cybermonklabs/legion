@@ -4,6 +4,8 @@ export type ExpectsReply = (typeof EXPECTS_REPLY_VALUES)[number];
 
 export {
   decodeEnvelope,
+  ENVELOPE_SOURCES,
+  ENVELOPE_URGENCIES,
   type Envelope,
   EnvelopeSchema,
   EXPECTS_REPLY_VALUES,

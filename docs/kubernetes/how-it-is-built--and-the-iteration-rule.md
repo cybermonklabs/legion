@@ -1,42 +1,68 @@
 # How it is built — and the iteration rule
 
-`.github/workflows/worker-image.yaml` builds on the GitHub-hosted runner with `docker/setup-buildx-action` and `docker/build-push-action` (the pair `release-envoy-listener.yaml` uses).
-Its layer cache is the GitHub Actions cache under the image's own scope (`cache-from: type=gha,scope=worker-image`).
-Only a build on `main` writes it, only the final image's layers (`cache-to: type=gha,mode=min,scope=worker-image,ignore-error=true`);
-a merge group's or a branch's build reads what main wrote and writes none, and GitHub never lets a `main` run restore a branch's entries, so no build off `main` can put a layer into the attested release build (`.github/workflows/worker-image.yaml`, step "Build and push").
-The image is pushed with the workflow's own `GITHUB_TOKEN`: no third-party builder, no project variable, no extra credential.
-It runs in two ways:
+Production builds run in `release.yaml` on pushes to `main`.
+The reusable `release-plan-reserve.yaml` workflow holds `release-production` with `queue: max` and `cancel-in-progress: false`.
+Before checkout, its read-only job lists this workflow's main-push runs with `actions: read`.
+It ends without a plan only if a non-completed run is at a strict descendant of its source.
+A failed run-list or ancestry read fails without reserving anything.
+Every later production job requires `planned=true`; manual chosen-commit builds are independent of this admission and lock.
+Its read-only job allocates the six automatic-version families together from one checkout.
+It freezes their versions, public previous releases, notes and embedded plugin versions before any production build.
+The next job reserves each planned tag at the run's exact source commit with its own GitHub token, without dependency setup or a deploy key.
+Production builds start after that workflow finishes and run outside the shared lock.
+A production build or publisher requires its family's reservation and any new plugin versions it embeds to be reserved.
+Skipped plugin plans use their previous public versions.
+A superseded plugin has no resolved version and cannot be embedded.
+Manual chosen-commit image builds run this workflow from `main` with `source_commit`, without production planning, reservation or the production lock.
+They create no production release tag.
 
-1. `release.yaml` builds the worker image only after verifying its main source, linking the plugin pair `legion_build` decides.
-   When the build returns a digest, `release.yaml` calls the workflow again after `publish` to attest without building.
+GitHub can refuse a new tag when its source's workflow files no longer match `main`.
+If tag creation returns 403 and authenticated reads prove that difference, the family is deferred and publishes no package or version image.
+The next eligible push includes its unreleased changes.
+An unproved 403, a read failure or another reservation failure stops the job.
+An existing lightweight or annotated tag at the same source is accepted unchanged; a different source is refused.
+Each versioned publisher reacquires `release-production` with the same queue settings before its first public write.
+It rechecks the exact remote tag and refuses a missing or moved tag.
+For an automatic-version family, a higher public release or a public release containing this source also stops publication.
+The fixed-version AWS provider checks only its exact tag.
+Publication never recreates the tag and creates the release without naming a target commit.
+An interrupted publication can reuse its same-source reservation without advancing the notes boundary when the run is admitted to planning.
+An older rerun with a bare reservation follows the same active-descendant rule.
 
-2. `gh workflow run worker-image.yaml --ref <ref>` builds that ref's head, pushes its `sha-` tag
-   and attests it when no tag exists, or keeps the image an existing tag names and attests nothing, including on `main`.
+Only the Listener's isolated comparison-pin writer receives the deploy key, after release publication.
 
-`e2e.yaml`'s `head-worker-image` job makes that dispatch on the e2e run's branch before each kind proof that reads its own head's image.
-Builds of one commit share one concurrency group, and no run cancels a build that has started.
-The [worker image's build group](../../.github/workflows/worker-image.yaml) keeps pending builds of one commit separate from the production release queue.
-`ci.yaml` does not build the worker image.
-The `Worker Image` workflow runs the Dockerfile's probes.
-To check a branch without publishing an image, run `gh workflow run worker-image.yaml --ref <branch> -f publish=false`.
+The build exports an image archive without registry credentials.
+The workflow runs its notice preparation action before the selected checkout's release planning scripts.
+The versions in the selected `bazel/images/worker_notice_sources.bzl` and `.omp-pin` determine the notice sources.
+If the Dockerfile uses the named notice context, the action stages it from the selected checkout with Bazel's repository cache.
+For a test image, the action verifies the selected checkout's Bazel pin against the official release if it differs from the workflow's pin.
+A self-contained Dockerfile collects its notice sources during its build.
+For tools listed in `bazel/images/worker_notice_sources.bzl`, update the notice version and any changed source digests when the Dockerfile pin changes.
+The image build rejects a version that differs from the notice sources.
+The protected job in `worker-image.yaml` runs after Pi Envoy and Pi Legion publication and any required Claude Envoy content scan.
+For a new worker image, it verifies the local archive's digest and attests that digest before tagging.
+Claude Envoy or Codex Envoy publication failures do not stop the worker.
+It publishes the commit and Legion version tags from that archive without reading a newly uploaded manifest back from the registry.
+It assigns `sha-<first 12 hex of commit>` before adding the Legion version tag and publishing the Legion archives.
+
+For a test image, [run the release workflow from `main` and pass the source commit](../deployment.md).
+The publisher records the `test-<full commit SHA>` tag and its digest without a production attestation.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
 the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the two plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/cipher-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`);
 the OMP pin (`.omp-pin`); the Go module the image compiles `legion` from (`packages/daemon/**`, but for its `_test.go` files and every `testdata` directory, which the `.dockerignore` drops) and its build inputs;
-the context's `.dockerignore`; and the workflows (`worker-image.yaml`, and `release.yaml`, which calls it on a release).
+the context's `.dockerignore`; and the release workflow.
 The Dockerfile probes the image before the final browser payload scan.
 Both must pass before the workflow publishes the image.
 The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds), plus `tools/go.mod`, `tools/go.sum`, `tools/moves/cmd` and `tools/moves/internal` for `legion-carry`.
 The build context leaves out tools' `_test.go` files, every `testdata` directory, and the test-only packages `tools/moves/internal/testrepo` and `tools/moves/internal/splittest`.
 The image compiles these binaries at `go.work`'s Go version.
-No pull request or merge group run calls `worker-image.yaml`, so none holds the `packages: write`, `id-token` or `attestations` scopes its jobs declare (`.github/workflows/worker-image.yaml`, workflow and `attest` job permissions).
+Only the release and image workflows declare write scopes to publish or attest the image.
 
 The hosted build retries selected downloads without changing their integrity checks.
 If a required download still fails after its retries, the build fails.
 
-**The image is built only by this workflow, on the GitHub-hosted runner.**
-Never build it on a workstation — no `docker build`, `docker buildx`, or `docker compose build`:
-an unrelated buildx job took the devbox host to load 646 on 2026-09-12 and the Legion daemon with it (the CI runner is not a workstation).
+Build the worker image on a GitHub-hosted runner, not on a workstation.
 After every copy, setup step and tool probe, the final runtime stage asserts that the completed filesystem contains no Chrome payload, Chrome archive or downloaded browser cache.
 That root-only check scans ELF contents for the pinned browser's `ChromeMain` symbol, including renamed binaries, and rejects browser resources, Chrome-containing ZIP archives and download-cache directories.
 The shell launcher is allowed; matching a filename alone is not the ELF check.
@@ -45,30 +71,21 @@ It inspects the merged root filesystem, not bytes hidden in deleted lower layers
 the Dockerfile therefore downloads Chrome in no stage and never installs Debian's `chromium` package.
 The image returns to uid 1000 afterward.
 A failed assertion fails the build, so the workflow publishes no such image.
-Iterate on a branch by dispatching the build there (trigger 2, `gh workflow run worker-image.yaml --ref <branch>`), not by pushing to a pull request, whose run builds no image;
-check the Dockerfile and workflow statically with `hadolint` and the "Check every workflow file with actionlint" step in [`.github/workflows/workflow-files.yaml`](../../.github/workflows/workflow-files.yaml), and run `bun test` for the TypeScript.
+Check the Dockerfile with `hadolint` and the workflow with `actionlint`.
+Run `bun test` for the TypeScript.
 Test the `chromium` launcher without building the image with `packages/daemon/docker/chromium/smoke.sh`:
 it runs the launcher from source in its own user, mount and PID namespace, with a private `/opt` and `/legion` under `TMPDIR`, and downloads the pinned archive twice.
 It needs Linux user and mount namespaces, `unshare`, `mount`, `curl`, `unzip`, `flock`, `setsid`, Chrome's shared libraries and a set `TMPDIR`;
 inside the namespace it runs as root, so it does not prove a launch as the built image's uid 1000.
-A branch's dispatch builds and pushes the `sha-` tag of the branch's head only where no tag exists, and that build's attestation names the branch, so the verify command in [Pin by digest, never by tag](pin-by-digest-never-by-tag.md#pin-by-digest-never-by-tag) refuses it:
-pin a deployment only to a digest a run on `main` built.
-A second dispatch at the same head keeps the tagged image and attests nothing, even when its only attestation names a branch.
-Pulling and running the published image locally is fine.
-Read a failed build's log before you run it again.
-A dispatched or `release.yaml` build that failed for a cause outside the change, such as a lost runner (`docs/testing/a-ci-job-that-failed-with-no-log-at-all.md`, "A CI job that failed with no log at all") or a download that still failed after its retries, is re-run once with `gh run rerun <run-id> --failed`;
-a failure the change caused needs a fix and a new build.
-In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and a failed `publish` reruns whole, each step safe to repeat:
-npm reuses a published version, the tag step accepts its own tag, and the release step reuses a published release.
-A dispatch or whole-run rerun skips builds only if a different run completed all three publishers for the exact same commit.
-A rerun cannot use its own earlier attempt as that receipt, so it can repeat builds; the worker-image job can still reuse an already attested digest.
-Pushes and manual dispatches to `main` share `release-production`.
-The group holds one running and one pending run; a new arrival replaces the pending one, but never the running one.
-The source job checks the exact `refs/heads/main` spelling before any publisher starts.
-GitHub matches the concurrency group condition without regard to case, so do not dispatch to a case variant of `main`.
-The newer commit covers earlier changes still present in it.
-Versioned packages compare their release paths with their last tag; image publishers can reuse an already attested digest.
-Neither a staging CI completion nor a merge-queue CI completion can displace a pending release.
+Pin deployments only to an attested digest from `main`.
+Read a failed build's log before you retry it.
+Only retry the newest push-triggered production release after the cutover with `gh run rerun <run-id> --failed`.
+GitHub reruns use the original workflow and trigger, so an older rerun can attempt an obsolete release.
+The `release-production` queue keeps up to 100 waiting entries without cancelling a running publisher; GitHub cancels additional entries.
+The read-only source check runs again inside that lock because GitHub does not guarantee start order.
+Bare reservations never stop an in-flight publisher, but a newer public release stops an obsolete versioned publication.
+Versioned packages compare their release inputs and fragments with their last public GitHub release.
+Bare reservations, drafts and prereleases do not advance that comparison.
 
 The build has no prerequisites outside this repository.
 After the first push there is one human action:

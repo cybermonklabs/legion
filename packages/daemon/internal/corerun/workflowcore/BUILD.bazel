@@ -36,6 +36,16 @@ go_library(
     ],
 )
 
+# keep
+filegroup(
+    name = "sources_for_close_census",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//packages/daemon/internal/workflow:__pkg__"],
+)
+
 go_test(
     name = "workflowcore_test",
     srcs = [
@@ -43,6 +53,7 @@ go_test(
         "agent_snapshot_test.go",
         "agent_test.go",
         "applied_report_test.go",
+        "busy_handoff_test.go",
         "carriers_test.go",
         "close_holds_test.go",
         "closers_test.go",

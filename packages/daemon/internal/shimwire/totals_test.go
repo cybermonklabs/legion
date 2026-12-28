@@ -69,6 +69,31 @@ func TestTheTotalsFramesRoundTrip(t *testing.T) {
 	}
 }
 
+func TestUnavailableModelTotalsAreFinalAndRoundTrip(t *testing.T) {
+	const payload = `{"type":"model_totals_final","totals":{"read":0,"counts":null,"outsideForm":0,"overflowed":false,"unavailable":true}}`
+	frame, err := Decode([]byte(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	final, ok := frame.(ModelTotalsFinal)
+	if !ok {
+		t.Fatalf("decoded final accounting as %T", frame)
+	}
+	if err := final.Validate(); err != nil {
+		t.Fatalf("unavailable final accounting was refused: %v", err)
+	}
+	if encoded, err := json.Marshal(final); err != nil || string(encoded) != payload {
+		t.Fatalf("encoded final accounting as %s, %v, want %s", encoded, err, payload)
+	}
+	if err := (ModelTotalsResult{ID: "read", OK: true, Totals: &final.Totals}).Validate(); !errors.Is(err, ErrMalformedFrame) {
+		t.Fatalf("unavailable accounting in a successful totals read gave %v, want ErrMalformedFrame", err)
+	}
+	final.Totals.Read = 1
+	if err := final.Validate(); !errors.Is(err, ErrMalformedFrame) {
+		t.Fatalf("unavailable accounting in a numbered final snapshot gave %v, want ErrMalformedFrame", err)
+	}
+}
+
 func TestATotalsFrameOutsideItsRulesIsRefused(t *testing.T) {
 	counts := func(n int) []ModelCount {
 		out := make([]ModelCount, n)

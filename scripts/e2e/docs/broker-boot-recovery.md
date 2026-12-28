@@ -36,15 +36,8 @@ Where the merge base is the checkout itself, as in a run on `main`, only `base-a
 The script stops qualification if either matched arm misses its target, after waiting for that arm's Docker cleanup report; it starts no later arm.
 It prints each condition line under its run's name, one line for each run saying whether that run ended as K9 expects, and one verdict line.
 
-The hosted proof runs only by dispatch, since a nightly run at `main` has no distinct merge base:
-
-The hosted job's 300-minute limit encloses five timeline arms at their unchanged 45-minute driver bounds, plus stall and cancel at 15 minutes each.
-Those bounds total 255 minutes when the actual base is distinct; the remaining 45 minutes covers setup, compilation and evidence handling, not longer observations.
-Each timeline still observes 1,920 seconds, and a job timeout or incomplete cleanup is not a pass.
-
-```sh
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=broker-boot-recovery
-```
+Run from a checkout with a distinct merge base.
+Each timeline arm still observes 1,920 seconds; a timeout or incomplete cleanup is not a pass.
 
 One run by hand takes `--case restart|replace|all|upgrade|stall|cancel`, with `--legion-under-test <dir>`, `--nginx-cpu <cores>` and `--nginx-workers <n|auto>` beside it.
 `--legion-under-test` names the checkout whose daemon code the run drives, by default the script's own.
@@ -52,7 +45,7 @@ Another checkout, such as a worktree of the base commit, is copied from its `HEA
 `--nginx-cpu` and `--nginx-workers` default to the candidate's `0.2` and `1`.
 `--unpaced` beside `--case all` selects the current-source causal fault; it cannot select another daemon checkout.
 To run either matched arm by hand, pass `--nginx-cpu 0.1 --nginx-workers 1` explicitly, adding `--unpaced` for the fault arm.
-`--nginx-image` names the sidecars' image by digest, by default the copy of `nginx:1.27-alpine` in this repository's CI package (`.github/ci-images.yaml`), at the digest production's sidecars run.
+`--nginx-image` names the sidecars' image by digest and defaults to the pinned `nginx:1.27-alpine` image.
 The script takes no production value: every identity, key and address is a fixture of the run's own.
 
 ## The two sides
@@ -154,7 +147,7 @@ These are preflight results, not live K9 verdicts.
 
 - The live rows a reconnecting boot finds, written before timeline zero through the broker's own registration route with known keys and generations; no row is written into the database by hand.
 
-- The real Dispatch, introspecting each broker token at the broker, read at 29 a second through 180 live role tokens, so each token comes round past Dispatch's 5 s cache of a live answer, and token exchanges at 15 a second through the real broker client.
+- The real Dispatch, introspecting each broker token at the broker, read at 29 a second through 261 live role tokens, so each token comes round every 9 s, past the 8 s for which Dispatch keeps a live answer (the introspection's send plus the broker's `valid_for`), and token exchanges at 15 a second through the real broker client.
 
 ### Caller paths
 

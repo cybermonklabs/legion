@@ -12,11 +12,11 @@ import {
   type FetchImplementation,
   isArtifactDeleted,
   isCredentialFeatureOff,
-  isDeliveryNotConfigured,
   isDocumentNewerContent,
   isDocumentRemoved,
   isDocumentSchemaError,
   isPreconditionFailed,
+  isReadRefusal,
   isReferencesTimeout,
   isRetryableQueryError,
   isSearchTimeout,
@@ -599,6 +599,29 @@ test("an upload whose progress events keep coming asks nothing", async () => {
   });
 });
 
+test("a 4xx refuses a read, but for the 408 and the 429 of a slow or busy server", () => {
+  const refuses = (status: number) => isReadRefusal(new ApiError(status, { error: "no" }));
+  expect([400, 403, 404, 408, 409, 429, 500, 503].filter(refuses)).toEqual([400, 403, 404, 409]);
+  expect(isReadRefusal(new NetworkError("/", new Error("lost")))).toBe(false);
+});
+
+test("a read whose body breaks off, or is a page and not JSON, is no refusal", async () => {
+  const breaking = () =>
+    new Response(
+      new ReadableStream({
+        pull: (body) => body.error(new TypeError("network lost")),
+      }),
+      { headers: { "Content-Type": "application/json" }, status: 200 }
+    );
+  const page = () =>
+    new Response("<html>proxy</html>", { headers: { "Content-Type": "text/html" }, status: 200 });
+  for (const answer of [breaking, page]) {
+    const error = await outcome(createApiClient(async () => answer()).getIssue("CORE-1"));
+    expect(error).toHaveProperty("message");
+    expect(isReadRefusal(error)).toBe(false);
+  }
+});
+
 test("a write's failures are classified by kind", async () => {
   const failing = createApiClient(async () => {
     throw new TypeError("Failed to fetch");
@@ -1046,6 +1069,28 @@ test("API client does not invoke its default fetch as a client method", async ()
   }
 });
 
+test("API client's default fetch starts the request after its caller's synchronous work", async () => {
+  const originalFetch = globalThis.fetch;
+  let started = false;
+
+  globalThis.fetch = (() => {
+    started = true;
+    return Promise.resolve(Response.json({ login: "alice" }));
+  }) as unknown as typeof fetch;
+
+  try {
+    const { fetchImpl } = createApiClient() as unknown as {
+      fetchImpl: (path: string, init?: RequestInit) => Promise<Response>;
+    };
+    const answer = fetchImpl("/api/v1/whoami");
+    expect(started).toBe(false);
+    await answer;
+    expect(started).toBe(true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("API client uploads inline artifact content as JSON and files as multipart", async () => {
   const stub = stubFetch(() => Response.json({ artifact: {}, version: {} }));
   const api = createApiClient(stub.fetch);
@@ -1294,7 +1339,7 @@ test("API client sends inline artifacts as JSON", async () => {
     ["Idempotency-Key", "upload-1"],
     ["Content-Type", "application/json"],
     ["Dispatch-Trees", "1"],
-    ["Dispatch-Web-Capabilities", "document-delete"],
+    ["Dispatch-Web-Capabilities", "document-delete,send-at-commit"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     content: "# Draft",
@@ -1312,7 +1357,10 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
   await api.ownerArtifactText({ project: "CORE" }, "guide-md");
   await api.getArtifact("artifact-1");
 
-  const capabilities: [string, string] = ["Dispatch-Web-Capabilities", "document-delete"];
+  const capabilities: [string, string] = [
+    "Dispatch-Web-Capabilities",
+    "document-delete,send-at-commit",
+  ];
   const readsAsks: [string, string][] = [
     ["Dispatch-Asks", "1"],
     ["Dispatch-Trees", "1"],
@@ -1542,14 +1590,6 @@ test(
       ).fetch
     );
     const serverError = createApiClient(stubFetch(() => new Response(null, { status: 503 })).fetch);
-    const deliveryUnset = createApiClient(
-      stubFetch(() =>
-        Response.json(
-          { error: "delivery is not configured", code: "DELIVERY_NOT_CONFIGURED" },
-          { status: 404 }
-        )
-      ).fetch
-    );
     const referencesTimeout = createApiClient(
       stubFetch(() =>
         Response.json(
@@ -1579,7 +1619,6 @@ test(
       featureOffError,
       documentSchemaError,
       serverErrorResult,
-      deliveryUnsetError,
       referencesTimeoutError,
       searchTimeoutError,
     ] = await Promise.all([
@@ -1587,7 +1626,6 @@ test(
       featureOff.getCredentialGrants().catch((error: unknown) => error),
       documentSchema.getArtifactText("artifact-1").catch((error: unknown) => error),
       serverError.whoAmI().catch((error: unknown) => error),
-      deliveryUnset.getDeliveryRun(7).catch((error: unknown) => error),
       referencesTimeout.getIssueReferences("CORE-1").catch((error: unknown) => error),
       searchTimeout.search("astrolabe").catch((error: unknown) => error),
     ]);
@@ -1597,8 +1635,6 @@ test(
     expect(isRetryableQueryError(featureOffError)).toBe(false);
     expect(isRetryableQueryError(documentSchemaError)).toBe(false);
     expect(isRetryableQueryError(serverErrorResult)).toBe(true);
-    expect(isDeliveryNotConfigured(deliveryUnsetError)).toBe(true);
-    expect(isRetryableQueryError(deliveryUnsetError)).toBe(false);
     expect(isReferencesTimeout(referencesTimeoutError)).toBe(true);
     expect(isRetryableQueryError(referencesTimeoutError)).toBe(false);
     expect(isSearchTimeout(searchTimeoutError)).toBe(true);

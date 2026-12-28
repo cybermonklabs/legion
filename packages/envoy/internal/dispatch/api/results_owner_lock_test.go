@@ -353,9 +353,11 @@ func (*heldResultStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _
 func (*heldResultStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (h *heldResultStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if len(data.Batch.QueuedQueries) == 2 &&
-		data.Batch.QueuedQueries[0].SQL == store.OwnerLockStatement && data.Batch.QueuedQueries[1].SQL == parentKeyRead {
-		h.hold(ctx)
+	for _, query := range data.Batch.QueuedQueries {
+		if query.SQL == store.OwnerLockStatement {
+			h.hold(ctx)
+			break
+		}
 	}
 	return ctx
 }
@@ -674,7 +676,7 @@ func TestResultsAndSettlementUseApprovedVerificationSkippedByTheBlockIndex(t *te
 		check = "receipt"
 		words = "The command exits successfully."
 	)
-	rig := newCheckStatesRigWith(t, "", checkStatesRigOptions{deferBlockIndexBlocks: bound})
+	rig := newCheckStatesRigOf(t, "", checkStatesRigOptions{deferBlockIndexBlocks: bound}, settlerServerOptions{}, nil)
 	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
 	owner := "/api/v1/issues/" + rig.issue
 	padding := "\n" + strings.Repeat("- item\n", bound)
