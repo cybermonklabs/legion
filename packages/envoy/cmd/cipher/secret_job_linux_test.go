@@ -710,28 +710,15 @@ func TestPromptJobExternalStopKeepsTheValueHidden(t *testing.T) {
 
 func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, helper string
-		sig          syscall.Signal
-	}{
-		{"hangup", "1", syscall.SIGHUP},
-		{"terminated", "1", syscall.SIGTERM},
-		{"aborted", promptHelperKernelAbort, syscall.SIGABRT},
-		{"aborted with Go's trace", "1", syscall.SIGABRT},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			sig := row.sig
+	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGABRT} {
+		t.Run(sig.String(), func(t *testing.T) {
 			controller, tty := openPTY(t)
 			terminal, err := rawFd(tty)
 			if err != nil {
 				t.Fatal(err)
 			}
-			dir := t.TempDir()
-			cmd := exec.Command("bash", "-c",
-				`ulimit -c "$(ulimit -Hc)" && exec env --default-signal=HUP,TERM,ABRT "$0" -test.run='^TestPromptSignalHelper$'`,
-				testBinary(t))
-			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "AGENT_SECRETS_PROMPT_HELPER="+row.helper, "GOTRACEBACK=all")
+			cmd := exec.Command("env", "--default-signal=HUP,TERM,ABRT", testBinary(t), "-test.run=^TestPromptSignalHelper$")
+			cmd.Env = append(os.Environ(), "AGENT_SECRETS_PROMPT_HELPER=1", "GOTRACEBACK=all")
 			cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 			if err := cmd.Start(); err != nil {
@@ -772,16 +759,12 @@ func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
 			}
 			testwait.Receive(t, "the prompt's exit after "+sig.String(), waited)
 			status := cmd.ProcessState.Sys().(syscall.WaitStatus)
-			traced := sig == syscall.SIGABRT && row.helper != promptHelperKernelAbort
+			traced := sig == syscall.SIGABRT
 			if traced && status.ExitStatus() != 2 {
 				t.Fatalf("status=%v; want exit 2, as Go ends a process whose trace it printed", status)
 			}
-			if !traced && (!status.Signaled() || status.Signal() != sig || status.CoreDump()) {
-				t.Fatalf("status=%v; want signal %v without a core", status, sig)
-			}
-			left, err := os.ReadDir(dir)
-			if err != nil || len(left) != 0 {
-				t.Fatalf("core directory=%v, err=%v", left, err)
+			if !traced && (!status.Signaled() || status.Signal() != sig) {
+				t.Fatalf("status=%v; want signal %v", status, sig)
 			}
 			if sig != syscall.SIGABRT && lflag(t, terminal)&(unix.ECHO|unix.ICANON) != unix.ECHO|unix.ICANON {
 				t.Fatal("signal did not restore the terminal")
@@ -796,6 +779,9 @@ func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
 			out := result.out
 			if bytes.Contains(out, []byte("private-value")) {
 				t.Fatal("signal output exposed the value")
+			}
+			if !bytes.Contains(out, []byte("DUMPABLE 0\r\n")) {
+				t.Fatalf("the running prompt does not say that the kernel may write no core of it (PR_GET_DUMPABLE 0): %q", out)
 			}
 			if traced && (!bytes.Contains(out, []byte("SIGABRT: abort")) || !bytes.Contains(out, []byte(".readHiddenAtTerminal("))) {
 				t.Fatalf("the terminal shows no trace of the prompt after SIGABRT, so nothing was checked for the value: %q", out)

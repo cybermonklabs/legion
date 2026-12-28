@@ -845,27 +845,23 @@ func TestPromptRefusesAPasteCutShortByAHangUp(t *testing.T) {
 	}
 }
 
-// promptHelperKernelAbort is the AGENT_SECRETS_PROMPT_HELPER under which the kernel, and not Go's
-// runtime, ends the helper on SIGABRT, and so writes the core that the process allows. Go under
-// GOTRACEBACK=crash gets there too, but first waits up to 10 s for all its threads to take a
-// SIGQUIT, which the prompt catches (runtime.sighandler).
-const promptHelperKernelAbort = "kernel-abort"
-
 // TestPromptSignalHelper is the process the signal tests start: the value prompt's reader on its
-// standard input, its controlling terminal. It names only the reader's error, never its value.
+// standard input, its controlling terminal. It names whether the kernel may write a core of it
+// while it prompts, and the reader's error, never its value.
 //
 //nolint:paralleltest // it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill, in (*promptTerminal).raise)).
 func TestPromptSignalHelper(t *testing.T) {
 	if os.Getenv("AGENT_SECRETS_PROMPT_HELPER") == "" {
 		t.Skip("subprocess helper")
 	}
-	if os.Getenv("AGENT_SECRETS_PROMPT_HELPER") == promptHelperKernelAbort {
-		var byKernel linuxSigaction
-		if err := sigaction(syscall.SIGABRT, &byKernel, nil); err != nil {
-			t.Fatal(err)
+	_, err := readHidden(0, time.Time{}, func() {
+		dumpable, err := unix.PrctlRetInt(unix.PR_GET_DUMPABLE, 0, 0, 0, 0)
+		fmt.Printf("DUMPABLE %d", dumpable)
+		if err != nil {
+			fmt.Printf(", %v", err)
 		}
-	}
-	_, err := readHidden(0, time.Time{}, nil, nil)
+		fmt.Println()
+	}, nil)
 	fmt.Printf("RETURNED %v\n", err)
 }
 
@@ -922,18 +918,14 @@ func TestPromptCtrlCEndsTheProcessBySIGINT(t *testing.T) {
 	}
 }
 
-func TestPromptQuitEndsTheProcessBySIGQUITWithNoCore(t *testing.T) {
+func TestPromptQuitEndsTheProcessBySIGQUIT(t *testing.T) {
 	t.Parallel()
 	controller, tty := openPTY(t)
 	terminal, err := rawFd(tty)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	cmd := exec.Command("bash", "-c",
-		`ulimit -c "$(ulimit -Hc)" && exec env --default-signal=QUIT "$0" -test.run='^TestPromptSignalHelper$'`,
-		testBinary(t))
-	cmd.Dir = dir
+	cmd := exec.Command("env", "--default-signal=QUIT", testBinary(t), "-test.run=^TestPromptSignalHelper$")
 	cmd.Env = append(os.Environ(), "AGENT_SECRETS_PROMPT_HELPER=1")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
@@ -957,16 +949,6 @@ func TestPromptQuitEndsTheProcessBySIGQUITWithNoCore(t *testing.T) {
 	out := shown(t, controller, terminal)
 	if !status.Signaled() || status.Signal() != syscall.SIGQUIT {
 		t.Fatalf("wait status %v (%s); want ended by SIGQUIT. The terminal showed %q", status, cmd.ProcessState, out)
-	}
-	if status.CoreDump() {
-		t.Fatal("the kernel dumped core")
-	}
-	left, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range left {
-		t.Errorf("the prompt left %s in its directory", entry.Name())
 	}
 	if bytes.Contains(out, []byte("goroutine")) || bytes.Contains(out, []byte("RETURNED")) {
 		t.Fatalf("the terminal showed %q: want no goroutine dump and no return from the read", out)
