@@ -109,6 +109,39 @@ func TestADeclaredRefusalNoRequestGotIsNamed(t *testing.T) {
 	}
 }
 
+// A refusal the run holds no request for is a gap. One it does send a request for, and that the base
+// answers otherwise, is named with that answer, and a server's fault by what it is.
+func TestARefusalTheRunHoldsNoRequestForIsNamedAsAGap(t *testing.T) {
+	t.Parallel()
+	write := sidebyside.Mount{Method: "PATCH", Pattern: "/api/v2/comments/{id}", Driven: true, Refusals: []sidebyside.Refusal{
+		{Status: 409, Code: "ISSUE_CLOSED"}, {Status: 400, Code: "LABELS_INPUT"}, {Status: 409, Code: "KEY_IN_FLIGHT"}, {Status: 403, Code: "SIGN_IN_REQUIRED"},
+	}}
+	run := &runLog{Changed: map[string]bool{},
+		Requests: []sidebyside.Request{{Mount: write.Name(), Kind: sidebyside.KindRefusal, Detail: sidebyside.StateClosedIssue, Caller: "cookie"},
+			{Mount: write.Name(), Kind: sidebyside.KindCaller, Caller: "service-only"}},
+		Answered: []baseAnswer{answeredBy(jsonAnswer(200, `{}`)), answeredBy(jsonAnswer(403, `{"code":"OAUTH_SCOPE_REQUIRED"}`))}}
+	got := newReport([]sidebyside.Mount{write}, nil, run, scope{})
+	why := map[string]unrefused{}
+	for _, missing := range got.Unrefused {
+		why[missing.Refusal] = missing
+	}
+	for refusal, want := range map[string]unrefused{
+		"409 ISSUE_CLOSED":     {Why: "answered 200"},
+		"403 SIGN_IN_REQUIRED": {Why: "answered 403 OAUTH_SCOPE_REQUIRED"},
+		"409 KEY_IN_FLIGHT":    {Why: "a race"},
+		"400 LABELS_INPUT":     {Why: "holds no request", Gap: true},
+	} {
+		if named := why[refusal]; named.Gap != want.Gap || !strings.Contains(named.Why, want.Why) {
+			t.Errorf("%s is named %+v, want %q and the gap %v", refusal, named, want.Why, want.Gap)
+		}
+	}
+	summary := got.markdown()
+	gaps, rest, split := strings.Cut(summary, "## Refusals a route declares and no request can get")
+	if !split || !strings.Contains(gaps, "LABELS_INPUT") || strings.Contains(rest, "LABELS_INPUT") || !strings.Contains(rest, "KEY_IN_FLIGHT") {
+		t.Errorf("the summary does not list the gap apart:\n%s", summary)
+	}
+}
+
 // A recorded pad makes the body each side is sent, and a compressed answer is compared as what it
 // holds, with its Content-Encoding.
 func TestASideIsSentTheLongBodyAndItsCompressedAnswerIsRead(t *testing.T) {

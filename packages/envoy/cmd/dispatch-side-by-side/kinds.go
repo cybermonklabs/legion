@@ -34,10 +34,13 @@ type unmadeKind struct {
 	Routes []string `json:"routes"`
 }
 
-// unrefused is a refusal its routes declare and the base answered no request of the run with.
+// unrefused is a refusal its routes declare and the base answered no request of the run with. Gap is
+// whether the run holds no request for it: Why else says why none can get it, or what the base answered
+// the one sent for it.
 type unrefused struct {
 	Refusal string   `json:"refusal"`
 	Why     string   `json:"why"`
+	Gap     bool     `json:"gap,omitempty"`
 	Routes  []string `json:"routes"`
 }
 
@@ -184,36 +187,111 @@ func newKindReport(input []sidebyside.Mount, run *runLog, of scope) kindReport {
 }
 
 func refusalsNoRequestGot(input []sidebyside.Mount, run *runLog, of scope) []unrefused {
-	answered := map[string][]baseAnswer{}
+	type exchange struct {
+		request  sidebyside.Request
+		answered baseAnswer
+	}
+	sent := map[string][]exchange{}
 	for at, request := range run.Requests {
-		if at < len(run.Answered) && request.Sent() && request.Setup == 0 && run.Answered[at].Status >= http.StatusBadRequest {
-			answered[request.Mount] = append(answered[request.Mount], run.Answered[at])
+		if at < len(run.Answered) && request.Sent() && request.Setup == 0 {
+			sent[request.Mount] = append(sent[request.Mount], exchange{request, run.Answered[at]})
 		}
 	}
-	missing := map[string]*unrefused{}
+	missing := map[unrefusedAs][]string{}
 	for _, mount := range input {
 		if !of.route(mount.Name()) {
 			continue
 		}
 		for _, refusal := range mount.Refusals {
-			if slices.ContainsFunc(answered[mount.Name()], func(got baseAnswer) bool { return got.is(refusal) }) {
+			if slices.ContainsFunc(sent[mount.Name()], func(got exchange) bool { return got.answered.is(refusal) }) {
 				continue
 			}
-			name := fmt.Sprintf("%d %s%s", refusal.Status, refusal.Code, refusal.Shape)
-			if missing[name] == nil {
-				missing[name] = &unrefused{Refusal: name, Why: whyNoRequestGets(refusal)}
+			as := unrefusedAs{refusal: fmt.Sprintf("%d %s%s", refusal.Status, refusal.Code, refusal.Shape)}
+			as.why, as.gap = whyNoRequestGets(refusal)
+			answers := map[string]bool{}
+			for _, got := range sent[mount.Name()] {
+				if sentFor(refusal.Code, got.request) {
+					answers[strings.TrimSpace(fmt.Sprintf("%d %s", got.answered.Status, got.answered.Code))] = true
+				}
 			}
-			missing[name].Routes = append(missing[name].Routes, mount.Name())
+			if len(answers) > 0 {
+				as.why, as.gap = "the request sent for it was answered "+strings.Join(slices.Sorted(maps.Keys(answers)), " or "), false
+			}
+			missing[as] = append(missing[as], mount.Name())
 		}
 	}
 	var named []unrefused
-	for _, name := range slices.Sorted(maps.Keys(missing)) {
-		named = append(named, *missing[name])
+	for as, routes := range missing {
+		slices.Sort(routes)
+		named = append(named, unrefused{Refusal: as.refusal, Why: as.why, Gap: as.gap, Routes: routes})
 	}
+	slices.SortFunc(named, func(a, b unrefused) int { return strings.Compare(a.Refusal+"\x00"+a.Why, b.Refusal+"\x00"+b.Why) })
 	return named
 }
 
-// unmadeRefusals are the codes no request and no seed of the run can make, each with why.
+type unrefusedAs struct {
+	refusal, why string
+	gap          bool
+}
+
+// refusalRequest is a request the run sends for a refusal: the members set say which.
+type refusalRequest struct {
+	kind           sidebyside.Kind
+	detail, caller string
+}
+
+// refusalRequests are, by code, the requests the run sends each route for a refusal that most routes
+// share. A route answers one otherwise where a check before that refusal, or none, decides.
+var refusalRequests = map[string][]refusalRequest{
+	"NO_IDENTITY":                 {{caller: sidebyside.CallerNone}},
+	"UNAUTHORIZED":                {{caller: "personal-unknown"}},
+	"TOKEN_REVOKED":               {{caller: "personal-revoked"}},
+	"TOKEN_EXPIRED":               {{caller: "personal-expired"}},
+	"OIDC_TOKEN_INVALID":          {{caller: "service-account-forged"}},
+	"BROKER_TOKEN_NOT_ACTIVE":     {{caller: "broker-unknown"}},
+	"BROKER_TOKEN_KEY_MISMATCH":   {{caller: "broker-other-key"}},
+	"BROKER_TOKEN_PROOF_INVALID":  {{caller: "broker-no-proof"}},
+	"BROKER_TOKEN_NOT_A_SESSION":  {{caller: "session-none"}},
+	"APPROVE_ONLY_TOKEN":          {{caller: "approve-only"}},
+	"RESULTS_ONLY_TOKEN":          {{caller: "results"}},
+	"READ_ONLY_TOKEN":             {{caller: sidebyside.CallerReadOnly}},
+	"AS_OF_TOKEN_NOT_SERVED":      {{caller: "read-only-cut"}},
+	"DEPLOYS_ONLY_TOKEN":          {{caller: "deploys-only"}},
+	"DELEGATION_ONLY_TOKEN":       {{caller: "delegation-only"}},
+	"SIGN_IN_REQUIRED":            {{caller: "service-only"}},
+	"LOGIN_CHANGED":               {{caller: "cookie-changed-login"}},
+	"OAUTH_SCOPE_REQUIRED":        {{caller: "personal-noscope"}},
+	"RESTRICTED_MEMBER":           {{caller: "restricted"}},
+	"PROJECT_SCOPE":               {{caller: sidebyside.CallerElsewhere}},
+	"PROJECT_SCOPE_DEPLOYMENT":    {{kind: sidebyside.KindCaller, caller: sidebyside.CallerSession}},
+	"SESSION_SCOPE":               {{kind: sidebyside.KindCaller, caller: sidebyside.CallerOtherSession}},
+	"ACTOR_SESSION_MISMATCH":      {{kind: sidebyside.KindOtherWriter}, {kind: sidebyside.KindSession, caller: sidebyside.CallerSession}},
+	"ACTOR_KIND":                  {{kind: sidebyside.KindOtherWriter}, {kind: sidebyside.KindCaller, caller: "personal-person"}},
+	"QUERY_KEY_UNKNOWN":           {{kind: sidebyside.KindUnknownKey}},
+	"NUL_CHARACTER":               {{kind: sidebyside.KindUnstorable}},
+	"INVALID_UTF8":                {{kind: sidebyside.KindUnstorable}},
+	"INVALID_JSON":                {{kind: sidebyside.KindRefusedBody}},
+	"JSON_CONTENT_TYPE":           {{kind: sidebyside.KindRefusedBody}},
+	"REQUEST_TOO_LARGE":           {{kind: sidebyside.KindPastLimit}},
+	"CAP_EXCEEDED":                {{kind: sidebyside.KindLongText}},
+	"KEY_REUSED":                  {{kind: sidebyside.KindKeyReused}},
+	"KEY_INVALID":                 {{kind: sidebyside.KindKeyInvalid}},
+	"ID_AMBIGUOUS":                {{kind: sidebyside.KindRefusal, detail: sidebyside.StateSharedPrefix}},
+	"ARTIFACT_DELETED":            {{kind: sidebyside.KindRefusal, detail: sidebyside.StateDeletedDocument}},
+	"POST_DELETED":                {{kind: sidebyside.KindRefusal, detail: sidebyside.StateDeletedPost}},
+	"ISSUE_CLOSED":                {{kind: sidebyside.KindRefusal, detail: sidebyside.StateClosedIssue}},
+	"DOCUMENT_DELETED_SINCE_READ": {{kind: sidebyside.KindStale}},
+	"EARLIER_PAGE_REFUSED":        {{kind: sidebyside.KindStale}},
+}
+
+func sentFor(code string, request sidebyside.Request) bool {
+	return slices.ContainsFunc(refusalRequests[code], func(of refusalRequest) bool {
+		return (of.kind == "" || of.kind == request.Kind) && (of.detail == "" || of.detail == request.Detail) && (of.caller == "" || of.caller == request.Caller)
+	})
+}
+
+// unmadeRefusals are the codes below 500 no request and no seed of the run can make, and those above that
+// are no fault of the server's own, each with why.
 var unmadeRefusals = map[string]string{
 	"INTERNAL_ERROR":            "a server fault: no request makes it on a server that works",
 	"IDENTITY_ERROR":            "a server fault: the identity store fails",
@@ -223,17 +301,36 @@ var unmadeRefusals = map[string]string{
 	"BROKER_UNAVAILABLE":        "an outside service: the token broker does not answer",
 	"BROKER_TOKEN_RATE_LIMITED": "an outside service: the token broker refuses the server's rate",
 	"KEY_IN_FLIGHT":             "a race: the first request of the key is still running",
+	"KEY_COMMITTED":             "a server fault: it stopped after the write and before it kept the answer",
 	"REQUEST_BODY_UNREADABLE":   "a broken connection: the body ends before its length",
+	"FEATURE_OFF":               "a setting: the run's servers serve the feature",
+	"DOC_NEWER_CONTENT":         unsettled,
+	"DOC_SCHEMA":                unsettled,
+	"DOCUMENT_UNLOADABLE":       unsettled,
+	"BLOCK_INDEX_OWED":          "a race: the document's newest version awaits its block index, which each settle fills",
+	"PARENT_CONTENDED":          concurrent,
+	"CHECK_CONTENDED":           concurrent,
+	"DELETE_CONTENDED":          concurrent,
+	"RANK_CONTENDED":            concurrent,
+	"ROUTE_CHANGED":             concurrent,
+	"GOING_RUN_READERS_FULL":    "a race: other readers of the stream hold every place",
+
+	"EDIT_LOST_TO_CONCURRENT_CHANGE": concurrent,
 }
 
-func whyNoRequestGets(refusal sidebyside.Refusal) string {
+const (
+	unsettled  = "a stored document that this build cannot settle: after one, no settle of its world would end"
+	concurrent = "a race: another request changes the record while this one runs"
+)
+
+func whyNoRequestGets(refusal sidebyside.Refusal) (why string, gap bool) {
 	if why, known := unmadeRefusals[refusal.Code]; known {
-		return why
+		return why, false
 	}
 	if refusal.Status >= http.StatusInternalServerError {
-		return "a server fault or an outside service that fails, by its status"
+		return "a server fault or an outside service that fails, by its status", false
 	}
-	return "no request of the run makes the state it answers"
+	return "the run holds no request for it", true
 }
 
 // sections writes the report's part on the kinds.
@@ -264,11 +361,20 @@ func (r kindReport) sections(line func(format string, args ...any)) {
 		}
 		line("- %s%s: %s: %s", missing.Kind, detail, missing.Reason, routesSaid(missing.Routes))
 	}
-	line("")
-	line("## Refusals a route declares and no request got (%d)", len(r.Unrefused))
-	line("")
-	for _, missing := range r.Unrefused {
-		line("- %s: %s: %s", missing.Refusal, missing.Why, routesSaid(missing.Routes))
+	for _, part := range []struct {
+		title string
+		gap   bool
+	}{
+		{"Refusals a route declares and the run holds no request for: a gap, which a pull request shows in another way", true},
+		{"Refusals a route declares and no request can get, or the request sent for it did not", false},
+	} {
+		listed := slices.DeleteFunc(slices.Clone(r.Unrefused), func(missing unrefused) bool { return missing.Gap != part.gap })
+		line("")
+		line("## %s (%d)", part.title, len(listed))
+		line("")
+		for _, missing := range listed {
+			line("- %s: %s: %s", missing.Refusal, missing.Why, routesSaid(missing.Routes))
+		}
 	}
 	line("")
 }
