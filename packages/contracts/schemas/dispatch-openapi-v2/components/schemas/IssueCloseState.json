@@ -7,6 +7,13 @@
       },
       "type": "array"
     },
+    "close_request_id": {
+      "format": "uuid",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "close_sequence": {
       "format": "int64",
       "minimum": 1,
@@ -62,6 +69,7 @@
     "state",
     "blockers",
     "disposition",
+    "close_request_id",
     "request"
   ],
   "type": "object"

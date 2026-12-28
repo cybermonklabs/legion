@@ -1,6 +1,8 @@
 package record
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -97,91 +99,19 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case ClosedChildCheckNotice:
 		p := value.Proof
-		if value.Kind != ClosedCheckFailedNotice || value.Role != claim.RoleArchitect || value.Reason == "" || value.ResendOf != 0 ||
+		if value.Kind != ClosedCheckFailedNotice || value.Role != claim.RoleArchitect || value.Reason == "" ||
+			value.Resends < 0 || value.ResendOf < 0 || (value.ResendOf > 0) != (value.Resends > 0) ||
 			!claim.IsIssueKey(p.Parent) || p.Parent == issue || !claim.IsIssueKey(p.Tree) || p.Tree == issue ||
 			p.ParentTask == "" || p.Generation == 0 || p.CloseEvent <= 0 || p.CloseSeq <= 0 ||
 			p.ResultEvent <= 0 || p.ResultEvent == p.CloseEvent || p.ResultSeq <= p.CloseSeq || p.ResultID == "" {
 			return fmt.Errorf("a closed-child check notice requires the verified close, result, parent task and child generation")
 		}
-		return validateOutboxPayload(issue, value.Notice)
+		return validateNotice(issue, value.Notice)
 	case Notice:
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
-		if err := value.validateObligation(issue); err != nil {
-			return err
-		}
-		if value.Kind == RefreshHeldNotice {
-			if value.HeldSince == nil || value.HeldSince.IsZero() || !claim.IsRole(value.Role) || value.Reason == "" {
-				return fmt.Errorf("a refresh-held notice requires the hold's start, role and reason")
-			}
-			if err := namedClaim(value.Claim, issue); err != nil {
-				return err
-			}
-		} else if value.HeldSince != nil {
-			return fmt.Errorf("a %s notice carries the start of a stale-plugin refresh hold only when it is a refresh-held notice", value.Kind)
-		}
-		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
-			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
-		}
-		if value.Question != nil {
-			return fmt.Errorf("a %s notice carries a question; only a controller's agent-question notice does", value.Kind)
-		}
-		if err := validAgentDecision(value.Kind, value.AgentDecision); err != nil {
-			return err
-		}
-		decision, spec := SpecDecision(value.Kind)
-		if !spec && !basisNoticeKind(value.Kind) && (value.Actor != "" || value.Ref != "") {
-			return fmt.Errorf("a %s notice carries an actor or a ref; only a spec decision's does, and a basis notice's", value.Kind)
-		}
-		if carriesReview(value) && !designReview(decision) && !changesRequestKind(value.Kind) {
-			return fmt.Errorf("a %s notice carries a review's mark or document; "+
-				"only a design-approved or design-changes-requested notice does, and a basis-changes-requested one", value.Kind)
-		}
-		if value.Decision != "" || value.Root != "" {
-			return fmt.Errorf("a %s notice carries a decision or a root; only a parked-decision controller notice does", value.Kind)
-		}
-		if catchUp := value.CatchUp; catchUp != nil && catchUp.Kept != nil {
-			if err := catchUp.Kept.validate(); err != nil {
-				return err
-			}
-		}
-		if value.Update != nil {
-			return fmt.Errorf("a %s notice carries an update round; only the controller's update-stalled notice does", value.Kind)
-		}
-		if value.Pause != nil {
-			return fmt.Errorf("a %s notice carries a project pause; only the controller's project-paused and project-resumed notices do", value.Kind)
-		}
-		if value.Slots != nil {
-			return fmt.Errorf("a %s notice carries a slots reading; only the controller's tick notice does", value.Kind)
-		}
-		if (value.OwnerStep != nil) != (value.Kind == OwnerStepNotice) {
-			return fmt.Errorf("a %s notice carries the run of an owner's step only when it is an owner-step, and an owner-step names the run it tells", value.Kind)
-		}
-		if (value.Kind == VolumeNearFullNotice) != (value.Volume != nil) {
-			return fmt.Errorf("a %s notice carries a volume sweep only when it is one", value.Kind)
-		}
-		if volume := value.Volume; volume != nil && (volume.PodUID == "" || volume.Trimmer == "" || volume.Episode <= 0) {
-			return fmt.Errorf("a volume-near-full notice requires the pod it is of, the trimmer that swept it and the episode it was in")
-		}
-		if err := validateNoticeFailure(value.Kind, value.Failure); err != nil {
-			return err
-		}
-		if err := validateNoticeEscalation(value.Kind, value.Reason, value.Escalation); err != nil {
-			return err
-		}
-		if err := validateNoticeGiveUps(value.Kind, value.Role, value.Count, value.GiveUps); err != nil {
-			return err
-		}
-		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
-			return err
-		}
-		if (value.GoalCheck != nil) != (value.Kind == GoalCheckNotice) {
-			return fmt.Errorf("a %s notice carries a goal opening only when it is a goal-check", value.Kind)
-		}
-		if goal := value.GoalCheck; goal != nil && (goal.Opening == "" || value.Role != claim.RoleArchitect) {
-			return fmt.Errorf("a goal-check notice requires its opening and the architect role")
-		}
+		return validateNotice(issue, value)
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
@@ -616,6 +546,84 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	return nil
 }
 
+func validateNotice(issue string, value Notice) error {
+	if err := value.validateObligation(issue); err != nil {
+		return err
+	}
+	if value.Kind == RefreshHeldNotice {
+		if value.HeldSince == nil || value.HeldSince.IsZero() || !claim.IsRole(value.Role) || value.Reason == "" {
+			return fmt.Errorf("a refresh-held notice requires the hold's start, role and reason")
+		}
+		if err := namedClaim(value.Claim, issue); err != nil {
+			return err
+		}
+	} else if value.HeldSince != nil {
+		return fmt.Errorf("a %s notice carries the start of a stale-plugin refresh hold only when it is a refresh-held notice", value.Kind)
+	}
+	if (value.Kind == "catch-up") != (value.CatchUp != nil) {
+		return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
+	}
+	if value.Question != nil {
+		return fmt.Errorf("a %s notice carries a question; only a controller's agent-question notice does", value.Kind)
+	}
+	if err := validAgentDecision(value.Kind, value.AgentDecision); err != nil {
+		return err
+	}
+	decision, spec := SpecDecision(value.Kind)
+	if !spec && !basisNoticeKind(value.Kind) && (value.Actor != "" || value.Ref != "") {
+		return fmt.Errorf("a %s notice carries an actor or a ref; only a spec decision's does, and a basis notice's", value.Kind)
+	}
+	if carriesReview(value) && !designReview(decision) && !changesRequestKind(value.Kind) {
+		return fmt.Errorf("a %s notice carries a review's mark or document; "+
+			"only a design-approved or design-changes-requested notice does, and a basis-changes-requested one", value.Kind)
+	}
+	if value.Decision != "" || value.Root != "" {
+		return fmt.Errorf("a %s notice carries a decision or a root; only a parked-decision controller notice does", value.Kind)
+	}
+	if catchUp := value.CatchUp; catchUp != nil && catchUp.Kept != nil {
+		if err := catchUp.Kept.validate(); err != nil {
+			return err
+		}
+	}
+	if value.Update != nil {
+		return fmt.Errorf("a %s notice carries an update round; only the controller's update-stalled notice does", value.Kind)
+	}
+	if value.Pause != nil {
+		return fmt.Errorf("a %s notice carries a project pause; only the controller's project-paused and project-resumed notices do", value.Kind)
+	}
+	if value.Slots != nil {
+		return fmt.Errorf("a %s notice carries a slots reading; only the controller's tick notice does", value.Kind)
+	}
+	if (value.OwnerStep != nil) != (value.Kind == OwnerStepNotice) {
+		return fmt.Errorf("a %s notice carries the run of an owner's step only when it is an owner-step, and an owner-step names the run it tells", value.Kind)
+	}
+	if (value.Kind == VolumeNearFullNotice) != (value.Volume != nil) {
+		return fmt.Errorf("a %s notice carries a volume sweep only when it is one", value.Kind)
+	}
+	if volume := value.Volume; volume != nil && (volume.PodUID == "" || volume.Trimmer == "" || volume.Episode <= 0) {
+		return fmt.Errorf("a volume-near-full notice requires the pod it is of, the trimmer that swept it and the episode it was in")
+	}
+	if err := validateNoticeFailure(value.Kind, value.Failure); err != nil {
+		return err
+	}
+	if err := validateNoticeEscalation(value.Kind, value.Reason, value.Escalation); err != nil {
+		return err
+	}
+	if err := validateNoticeGiveUps(value.Kind, value.Role, value.Count, value.GiveUps); err != nil {
+		return err
+	}
+	if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
+		return err
+	}
+	if (value.GoalCheck != nil) != (value.Kind == GoalCheckNotice) {
+		return fmt.Errorf("a %s notice carries a goal opening only when it is a goal-check", value.Kind)
+	}
+	if goal := value.GoalCheck; goal != nil && (goal.Opening == "" || value.Role != claim.RoleArchitect) {
+		return fmt.Errorf("a goal-check notice requires its opening and the architect role")
+	}
+	return nil
+}
+
 func carriesReview(n Notice) bool {
 	return n.Review.Seq != 0 || !n.Review.At.IsZero() || n.Artifact != ""
 }
@@ -725,4 +733,18 @@ func validAgentDecision(kind NoticeKind, decision *AgentDecision) error {
 
 func worksCheck(role claim.Role) bool {
 	return role == claim.RoleImplementer || role == claim.RoleTester
+}
+
+// DecodePublishedNotice reads the notice a publish to an architect carried (Notice.Published) back
+// from a listener's exception: the fields of Notice and no other, of any kind. A closed-check-failed
+// notice is published plain though no plain notice row takes its kind (validNoticeKind), so its
+// exception is read here and held to the notice kept with its published key.
+func DecodePublishedNotice(payload []byte) (Notice, error) {
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	var notice Notice
+	if err := decoder.Decode(&notice); err != nil {
+		return Notice{}, fmt.Errorf("decode a published notice: %w", err)
+	}
+	return notice, nil
 }

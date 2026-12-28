@@ -766,9 +766,16 @@ func TestNativeBootProjectsARecordedFoldWithoutAnotherCloseReceipt(t *testing.T)
 	if foldedAgain == nil || foldedAgain.LastDispatchSeq != 4 {
 		t.Fatalf("native admission missed the newer fold after reopening: %+v", foldedAgain)
 	}
-	var saved record.StoredWait
-	if err := json.Unmarshal(foldedAgain.CloseWait, &saved); err != nil || saved.ClosedAtSeq != 3 {
-		t.Fatalf("reopened child's committed fold sequence = %d, want 3: %v", saved.ClosedAtSeq, err)
+	// The fold at sequence 3 wrote that sequence on the child's stored wait (ClosedAtSeq) until the
+	// all-tree's merge 2e86ef42 dropped the write from leaveCancelledChild, as the combined tree had
+	// deleted the stored wait's writers with the Verifying close wait (db942625). What the fold still
+	// writes is the suspension leaveCancelledChild queues for a folded close (FoldedCloseSeq > 0). A
+	// listing that drops the receipt's fold moves nothing on this child, which is done on both sides,
+	// and so queues none.
+	var suspensions int
+	if err := w.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = $2`,
+		refoldedKey, string(record.OutboxKindIssueSuspend)).Scan(&suspensions); err != nil || suspensions == 0 {
+		t.Fatalf("the reopened child's committed fold at sequence 3 queued %d suspensions, want its own: %v", suspensions, err)
 	}
 	if got := client.logReads[refoldedKey]; got != 0 {
 		t.Fatalf("the newer fold used %d history reads, want the close receipt", got)
@@ -893,12 +900,21 @@ func requireFoldedChild(t *testing.T, w *workflowRuntime, seq int64, check recor
 		child.LastDispatchSeq != seq || child.NextChange != 0 || child.ClosedOnChecksAt != nil {
 		t.Fatalf("projected child = %+v, want done at %d without a check-based close or open change", child, seq)
 	}
+	// The fold's close time and sequence 3 were written on the stored wait (Closed, ClosedAtSeq) until
+	// the all-tree's merge 2e86ef42 dropped that write from leaveCancelledChild (the combined tree had
+	// deleted the stored wait's writers at db942625). The fold leaves the stored wait as it stood, so
+	// the unfinished check stays intact there, and the fold's own write is the suspension it queues.
 	var saved record.StoredWait
 	if err := json.Unmarshal(child.CloseWait, &saved); err != nil {
 		t.Fatal(err)
 	}
-	if saved.Closed == nil || saved.ClosedAtSeq != 3 || len(saved.Checks) != 1 || saved.Checks[0] != check {
-		t.Fatalf("the folded child's final wait is %+v, want ended at the close sequence 3 with the unfinished check intact", saved)
+	if len(saved.Checks) != 1 || saved.Checks[0] != check {
+		t.Fatalf("the folded child's final wait is %+v, want the unfinished check intact", saved)
+	}
+	var suspensions int
+	if err := w.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2`,
+		writeChild, string(record.OutboxKindIssueSuspend)).Scan(&suspensions); err != nil || suspensions == 0 {
+		t.Fatalf("the folded child queued %d suspensions, want the fold's own: %v", suspensions, err)
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		plan, err := w.records.Plan(ctx, tx, child.Key, child.Generation)

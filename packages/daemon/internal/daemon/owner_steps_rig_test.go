@@ -37,6 +37,17 @@ const (
 	answerFail stepAnswer = "fail"
 )
 
+func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, configure ...func(*ownerStepsRig)) *ownerStepsRig {
+	t.Helper()
+	r := seededOwnerStepsRig(t, proof, dispatch, issues, project, newStepRecordsGitHub(t))
+	for _, setup := range configure {
+		setup(r)
+	}
+	r.boot()
+	r.registerArchitects()
+	return r
+}
+
 func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, github *stepRecordsGitHub) *ownerStepsRig {
 	t.Helper()
 	proof.cfg.Project = "OS" + randomSuffix(t)[:6]

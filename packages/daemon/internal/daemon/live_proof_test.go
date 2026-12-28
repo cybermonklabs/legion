@@ -203,16 +203,6 @@ func putEnvelopeOn(js jetstream.JetStream, subject, source, eventID, payload str
 	return nil
 }
 
-type livePullRequestEvent struct {
-	action                   string
-	number                   int
-	issue, head, base, title string
-	updated                  time.Time
-	merge                    string
-	mergedAt                 time.Time
-	before, sender           string
-}
-
 func (p *liveProof) admit(ctx context.Context, tx pgx.Tx, issues ...string) error {
 	taken, err := p.records.Slots(ctx, tx)
 	if err != nil {

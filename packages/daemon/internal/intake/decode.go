@@ -448,6 +448,10 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	StopReachedEventType,
 })
 
+// managingParentStatusRole is the status_role Dispatch writes on the park it permits a child's
+// current managing architect (envoy issue_status_rights.go, managingParentParkRole).
+const managingParentStatusRole = "managing_parent"
+
 func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	if !slices.Contains(dispatchFactTypes, event.Type) {
 		return nil, nil
@@ -506,6 +510,14 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			slices.Contains(issue.Changed, "labels") && !dispatch.CarriesLegionLabel(issue.Labels) {
 			labelSetter = issue.StatusRole
 		}
+		changedStatus := statusChanged(event.Type, issue.Changed)
+		// Dispatch names the controller as the status writer only where it granted the controller's
+		// status right on an actual status move (issue_patch.go), so that move carries the controller's
+		// authority as the daemon's own write for the controller does.
+		controllerMove := actorSession != "" && changedStatus && issue.StatusRole == string(claim.RoleController)
+		// Dispatch names the managing parent only on the park it verified for that parent's proven
+		// session, so that move carries the managing parent's authority over its child (R35).
+		managingPark := actorSession != "" && changedStatus && issue.StatusRole == managingParentStatusRole
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
 		var verifiedCloseAt *time.Time
@@ -524,8 +536,9 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			StatusChanged: statusChanged(event.Type, issue.Changed), VerifiedCloseAt: verifiedCloseAt, CancelledCloseSeq: cancelled,
-			FoldedCloseSeq: event.foldedCloseSeq(issue.Status, issue.Close), LabelSetter: labelSetter}, nil
+			StatusChanged: changedStatus, VerifiedCloseAt: verifiedCloseAt, CancelledCloseSeq: cancelled,
+			FoldedCloseSeq: event.foldedCloseSeq(issue.Status, issue.Close), LabelSetter: labelSetter, ControllerStatusMove: controllerMove,
+			ManagingParentPark: managingPark}, nil
 	}
 	switch event.Type {
 	case StopReachedEventType:

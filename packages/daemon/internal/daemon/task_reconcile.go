@@ -214,6 +214,8 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			}
 		}
 		switch {
+		case hint.Kind == intake.StopReachedEventType:
+			err = q.applyStopReached(ctx, hint)
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
 			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint)
 		case snapshot.Parent == nil && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&
@@ -262,6 +264,42 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		}
 	}
 	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
+}
+
+// applyStopReached applies the stop another issue's stop sent to this one. It reads the event its
+// notification named back from Dispatch and applies it in the transaction the regular consumer
+// gives a StopReached fact: the workflow marks the issue and the members the stop reaches, releases
+// their claims with the old-start fence, and claims the (issue, source, sequence) fence, which
+// refuses a replay of the same or an older stop. The issue's own snapshot apply follows in
+// reconcile; each other issue the stop marked is read again so its task custody follows the mark.
+func (q *taskIssueQueue) applyStopReached(ctx context.Context, hint intake.IssueHint) error {
+	fact, found, err := intake.ReadTaskStopReached(ctx, q.work.dispatch.IssueEvent, hint)
+	if err != nil {
+		return err
+	}
+	if !found {
+		q.work.log.Warn(intake.DispatchEventNotStoredLine, "issue", hint.Issue, "seq", hint.Revision,
+			"event_id", intake.DispatchEventID(hint.Event), "dispatch_answer", "[]")
+		return nil
+	}
+	if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact, q.lifecycleHandlers...); err != nil {
+		return err
+	}
+	reached, err := store.ReadOnly(ctx, q.work.pool, "read the issues a received stop marked", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, `select key from issues where project = $1 and stopped_by = $2 and key <> $3 order by key`,
+			q.work.dispatchProject, fact.By, fact.Issue)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	})
+	if err != nil {
+		return err
+	}
+	for _, key := range reached {
+		q.wakeLifecycleIssue(ctx, key)
+	}
+	return nil
 }
 
 func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
@@ -799,7 +837,16 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	parked := dispatch.Parked(snapshot.Status) || snapshot.Status == "triage"
 	stop := taskLifecycleStops(snapshot, change)
 	resume := change.Resumed && !parked
-	if !snapshot.Open || !stop && !resume {
+	// The daemon's own todo names no person in its event. It resumes a stop only as the write a
+	// person asked for, which the apply transaction's own-write attribution settles.
+	asked := false
+	if snapshot.Open && !stop && !resume && change.OwnTodo && !parked {
+		var err error
+		if asked, err = q.personMayHaveAskedTodo(ctx, fact); err != nil {
+			return false, err
+		}
+	}
+	if !snapshot.Open || !stop && !resume && !asked {
 		return false, nil
 	}
 	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
@@ -820,14 +867,14 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		ctx = intake.WithTaskRootReopen(ctx, fact.Key, fact.Seq)
 	}
-	resumeStopped := resume && (snapshot.Parent != nil || fact.DispatchUser() != "")
+	resumeStopped := resume && (snapshot.Parent != nil || fact.DispatchUser() != "") || asked
 	event := intake.DispatchEventID(hint.Event)
 	var err error
-	var targets []string
+	var targets, walked []string
 	var stoppedSources map[string][]string
 	var resumedSources []string
 	if stop {
-		targets, err = q.lifecycleIssues(ctx, hint.Issue)
+		targets, walked, err = q.lifecycleIssues(ctx, hint.Issue, !change.ParentParked)
 		if err != nil {
 			return false, err
 		}
@@ -856,7 +903,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	records := q.work.records
 	var changed []string
 	var stoppedBeforeBind []store.SavedTaskLaunch
-	write := taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) (err error) {
+	askedResumed := false
+	write := taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, settled intake.Fact) (err error) {
+		changed, stoppedBeforeBind, askedResumed = nil, nil, false
 		// Recovery takes admission before changing the issue or its Dispatch copy.
 		if err := store.LockAdmission(ctx, tx); err != nil {
 			return err
@@ -871,13 +920,24 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			}
 		}
 		if stop {
-			changed, err = records.MarkStopped(ctx, tx, targets, hint.Issue)
-			stoppedBeforeBind = nil
+			var marking []string
+			if marking, err = stopNotTakenYet(ctx, tx, targets, hint.Issue, fact.Seq); err != nil {
+				return err
+			}
+			changed, err = records.MarkStopped(ctx, tx, marking, hint.Issue)
 			if err == nil && change.Parked && slices.Contains(changed, hint.Issue) {
 				stoppedBeforeBind, err = store.EndUnstartedOutsideTaskLaunches(ctx, tx, hint.Issue)
 			}
 		} else if resumeStopped {
+			if asked {
+				// Own-write attribution has settled the fact: only the write a person asked for clears the stop.
+				issue, _ := settled.(intake.DispatchIssue)
+				if !issue.PersonAskedOwnStatus() || issue.Status != "todo" {
+					return nil
+				}
+			}
 			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
+			askedResumed = asked && len(changed) != 0
 		}
 		return err
 	})
@@ -888,6 +948,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	if stop {
 		// The workflow's stop releases the legacy claims of the issues this custody write marked.
 		applyCtx = workflow.WithTaskStopMarks(ctx, func(key string) bool { return slices.Contains(changed, key) })
+		// Its walk reaches the trees beneath the stopped issue through what this walk of Dispatch's
+		// children read, so an intermediate this daemon does not record hides none of them.
+		applyCtx = record.WithDispatchDescendants(applyCtx, hint.Issue, walked)
 	}
 	if _, err := intake.ApplyFact(applyCtx, q.work.pool, "dispatch", event, fact, handlers...); err != nil {
 		return false, err
@@ -913,13 +976,40 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		q.wakeLifecycleIssue(ctx, key)
 	}
-	return resume, nil
+	return resume || askedResumed, nil
+}
+
+// personMayHaveAskedTodo reads whether the daemon's own todo can be the write a person asked for on
+// an issue stopped here: the newest own-write asker below the event names a person for a todo. The
+// apply transaction decides from the settled fact; this read keeps the daemon's other own todos off
+// the resume path.
+func (q *taskIssueQueue) personMayHaveAskedTodo(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
+	return store.ReadOnly(ctx, q.work.pool, "read whether a person asked for the daemon's todo", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		issue, err := q.work.records.Issue(ctx, tx, fact.Key)
+		if err != nil || issue == nil || issue.StoppedBy == "" {
+			return false, err
+		}
+		askers, err := q.work.records.OwnWriteAskersBelow(ctx, tx, fact.Key, fact.Seq)
+		if err != nil || len(askers) == 0 {
+			return false, err
+		}
+		newest := askers[len(askers)-1]
+		return newest.Person != "" && newest.Status == "todo", nil
+	})
 }
 
 type taskLifecycleWrite func(context.Context, pgx.Tx) error
 
 func (fn taskLifecycleWrite) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
 	return intake.Result{}, fn(ctx, tx)
+}
+
+// taskLifecycleFactWrite is a custody write that reads the fact as the apply transaction settled it,
+// after own-write attribution.
+type taskLifecycleFactWrite func(context.Context, pgx.Tx, intake.Fact) error
+
+func (fn taskLifecycleFactWrite) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	return intake.Result{}, fn(ctx, tx, fact)
 }
 
 func (q *taskIssueQueue) outsideSourcesForTeam(ctx context.Context, issue string) ([]string, error) {
@@ -1055,24 +1145,67 @@ func (q *taskIssueQueue) wakeLifecycleIssue(ctx context.Context, issue string) {
 	}
 }
 
-func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string) ([]string, error) {
-	targets := []string{source}
+// lifecycleIssues names the stop targets of source and every same-project descendant its walk of
+// Dispatch's children read. The targets are each descendant Dispatch shows in the workflow, and
+// source itself where marksSource is set. The managing parent's park spares its child (R35: that
+// parent may resume the child it parked) while its stop holds the open issues beneath it (R36). The
+// walk passes through a closed descendant, and through one parked outside the workflow (backlog,
+// icebox or triage), to reach the open ones beneath it, as the local walk and Dispatch's fan-out do,
+// but marks neither: a closed child has nothing a stop holds, and a mark on it would refuse its
+// managing architect's rerun of it (CHILD_STOPPED); a parked one keeps its state and any earlier
+// stop, since a new mark would change how it can resume.
+func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string, marksSource bool) (targets, walked []string, err error) {
+	if marksSource {
+		targets = append(targets, source)
+	}
+	walk := []string{source}
 	seen := map[string]bool{source: true}
-	for i := 0; i < len(targets); i++ {
-		parent := targets[i]
+	// The walk grows while it is read, so its length is read on each pass.
+	for i := 0; i < len(walk); i++ {
+		parent := walk[i]
 		children, err := q.work.dispatch.ListChildren(ctx, parent)
 		if err != nil {
-			return nil, fmt.Errorf("read Dispatch children of %s for the stop or resume of %s: %w", parent, source, err)
+			return nil, nil, fmt.Errorf("read Dispatch children of %s for the stop or resume of %s: %w", parent, source, err)
 		}
 		for _, child := range children {
 			if seen[child.Key] || !claim.KeyOfProject(q.work.dispatchProject, child.Key) {
 				continue
 			}
 			seen[child.Key] = true
-			targets = append(targets, child.Key)
+			walk = append(walk, child.Key)
+			if !record.OutOfWorkflow(child.Status) {
+				targets = append(targets, child.Key)
+			}
 		}
 	}
-	return targets, nil
+	return targets, walk[1:], nil
+}
+
+// stopNotTakenYet drops from the targets of source's stop at seq, the sequence of source's own move,
+// each descendant that has already taken that stop, or a newer one of source: its stop fence for
+// source (record.ClaimStopSeen, claimed where the issue.stopped notice of the stop applied) stands at
+// seq or later. The producer puts that same sequence on each notice as by_seq. A descendant that
+// took the stop from its notice and has run again since on its own authorized move is new work, so
+// source's move arriving after it must not mark it. This only reads the fence: the workflow's stop
+// in the same transaction may still claim it. source itself is never fenced: its own move marks it.
+func stopNotTakenYet(ctx context.Context, tx pgx.Tx, targets []string, source string, seq int64) ([]string, error) {
+	if seq <= 0 {
+		return targets, nil
+	}
+	marking := make([]string, 0, len(targets))
+	for _, key := range targets {
+		if key != source {
+			seen, err := record.NewStore().StopsSeen(ctx, tx, key)
+			if err != nil {
+				return nil, err
+			}
+			if took, found := seen[source]; found && took.BySeq >= seq {
+				continue
+			}
+		}
+		marking = append(marking, key)
+	}
+	return marking, nil
 }
 
 func (q *taskIssueQueue) requestRoster() {
@@ -1612,7 +1745,16 @@ func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.
 	if w.engine == nil || !closesDelivered(snapshot) {
 		return nil
 	}
+	// closesDelivered holds every pull request merged into a protected branch. The run's delivery
+	// is recorded first, since CloseDelivered returns early while a status write still waits.
+	pulls := make([]record.PullRequest, 0, len(snapshot.PullRequests))
+	for _, pull := range snapshot.PullRequests {
+		pulls = append(pulls, record.PullRequest{Repo: pull.Repository, Number: pull.Number})
+	}
 	return store.TransactScoped(ctx, w.pool, "ask the close of a delivered issue", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := w.engine.DeliverRunAtMerge(ctx, tx, snapshot.Issue, pulls); err != nil {
+			return err
+		}
 		return w.engine.CloseDelivered(ctx, tx, snapshot.Issue, snapshot.Status)
 	})
 }

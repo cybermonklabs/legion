@@ -17,7 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}/close", Auth: authAny, Versions: onlyV2, Sight: sightPath,
 		Read: readNoHistoryNoted("The GitHub client may record rate limits. Reading the live Verification document may queue compaction."),
 		Description: "Read what blocks the issue's verified close now (POST /api/v2/issues/{key}/close) and how it closed. " +
-			"The answer is {issue, revision, state, blockers, disposition, request}: revision is the issue's last_seq; state is open " +
+			"The answer is {issue, revision, state, blockers, disposition, close_request_id, request}: revision is the issue's last_seq; state is open " +
 			"or closed; blockers lists, for an open issue, each rule of the verified close that refuses it now, in the route's order, " +
 			"as {rule, keys, count}, where keys names only what the reader may read and count counts all it found. A delivery blocker " +
 			"lists the IDs of undelivered tasks that merge separately, or else the merged pull requests (owner/repo#N) with no " +
@@ -27,7 +27,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"Dispatch computes the standing check verdicts and checks their inputs in the snapshot used for the other close facts. " +
 			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. Disposition is " +
 			"verified, cancelled or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null for an open one. " +
-			"A cancelled fold returns its close_sequence and, for a readable receiving issue, folded_into and reason. " +
+			"close_request_id is the request ID that close names: a verified close's or a parent's reasoned cancellation's close request, " +
+			"and null for a fold, an ordinary close or an open issue. A cancelled close returns its close_sequence. " +
+			"A fold, a cancelled close whose close_request_id is null, also returns folded_into and reason for a readable receiving issue. " +
 			"Request is the record of the issue's newest close request or null if it has none. A cancelled request records the parent's reason. " +
 			"A refusal names open children and joining pull requests the reader may read and counts the rest. 404 ISSUE_NOT_FOUND.",
 		Handler: s.readIssueClose, Resource: "close", Kind: kindSingleton, Key: "{key}",
@@ -76,7 +78,7 @@ func (s *server) verifiedCloseState(ctx context.Context, key string) (issueClose
 				if err != nil {
 					return err
 				}
-				answer.Disposition = &mark.Disposition
+				answer.Disposition, answer.CloseRequestID = &mark.Disposition, mark.RequestID
 				if mark.Disposition == model.IssueCloseCancelled {
 					answer.CloseSequence = seq
 					if project, ok := contracts.IssueProject(mark.FoldedInto); ok && sees(project) {

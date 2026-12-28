@@ -124,10 +124,14 @@ func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue recor
 
 func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn, holding bool, nativeRetros []claim.Token) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
+	// A root's leave other than done ends its tree's runs. Every other leave ends the issue's own
+	// run: ApplyStop ends the runs of the members beneath a named issue, never the named issue's.
 	if claim.IsTreeRoot(issue.Key, issue.Tree) && status != "done" {
 		if err := e.store.EndTreeFlowRuns(ctx, tx, issue, e.now(), status); err != nil {
 			return err
 		}
+	} else if err := e.store.EndFlowRun(ctx, tx, issue, e.now(), status); err != nil {
+		return err
 	}
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
 		return err
@@ -1024,8 +1028,10 @@ func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		members []record.Issue
 	}
 	trees := make([]treeStop, 0, len(roots))
-	keys := make([]string, 1, 1+len(members)+len(roots))
-	keys[0] = in.Issue
+	keys := make([]string, 0, 1+len(members)+len(roots))
+	if !in.SparesIssue {
+		keys = append(keys, in.Issue)
+	}
 	for _, member := range members {
 		keys = append(keys, member.Key)
 	}

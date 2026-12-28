@@ -147,6 +147,12 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			diverge: storedWith(func(t *testing.T, event map[string]any) {
 				object(t, event, "payload")["result_id"] = "00000000-0000-4000-8000-0000000000e1"
 			})},
+		{name: "issue.stopped", eventType: StopReachedEventType, want: "StopReached", pair: stopReachedPair,
+			fields: []string{"By", "BySeq"},
+			diverge: storedWith(func(t *testing.T, event map[string]any) {
+				payload := object(t, event, "payload")
+				payload["by"], payload["by_seq"] = "OTHER-2", 15
+			})},
 	}
 
 	for _, typ := range dispatchFactTypes {
@@ -361,6 +367,25 @@ func inventoryPair(t *testing.T, row inventoryRow) capturedPair {
 		return row.pair(t)
 	}
 	return readBackPair(t, row.variant)
+}
+
+// stopReachedPair is the stop notification Dispatch queues on ACME-1, the recipient of another
+// project's stop (issue_stop_fanout.go): the recipient's own event, whose payload names the stopped
+// issue, the sequence of its stopping event in its own project, and the originating cause.
+func stopReachedPair(t *testing.T) capturedPair {
+	t.Helper()
+	const subject = "notifications.dispatch.issue.ACME-1.issue.stopped"
+	pair := readBackPair(t, "issue-updated")
+	event := editedJSON(t, pair.event, func(event map[string]any) {
+		event["type"] = StopReachedEventType
+		event["payload"] = map[string]any{"by": "OTHER-1", "by_seq": 14, "cause": "backlog"}
+	})
+	envelope := editedJSON(t, envelopeJSON(t, pair.eventID(), "dispatch", string(event)), func(fields map[string]any) {
+		fields["topic"] = subject
+	})
+	pair = pairOf(t, event, envelope)
+	pair.subject = subject
+	return pair
 }
 
 func storedWith(edit func(t *testing.T, event map[string]any)) func(*testing.T, capturedPair) ([]byte, []byte) {

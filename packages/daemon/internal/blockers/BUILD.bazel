@@ -26,6 +26,7 @@ go_test(
     srcs = [
         "admission_rank_test.go",
         "blockers_test.go",
+        "cancelled_close_test.go",
         "claim_mirror_test.go",
         "main_test.go",
         "mirror_test.go",

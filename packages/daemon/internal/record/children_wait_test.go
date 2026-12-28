@@ -73,6 +73,15 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 	})
 }
 
+// E6 (f4630431) ran this cycle through blocker-merge evidence at :108-136: a merged pull request
+// of the ancestor read by NewStoreWithBlockerMerges ended the cycle, a newer mirror of the
+// ancestor lost that read, the dependent's AcceptBlockerMerges ended it again, and a new
+// generation of the dependent and a reopened ancestor read lost it. That reader is not in this
+// tree: NewStoreWithBlockerMerges, PutBlockerMergeReads, AcceptBlockerMerges, BlockerMerge and
+// BlockerPull are absent here, in the tree's own parent d7bae069 and in its base ace8374a, so it
+// was never this tree's and its acceptance and loss are not ported. What this tree still judges a
+// cycle by is the ancestor's own record, so the loss across a reopen and a new generation is
+// tested at that boundary.
 func TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle(t *testing.T) {
 	t.Parallel()
 	ctx, st := t.Context(), migratedStore(t)
@@ -100,8 +109,17 @@ func TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle(t *testing.T) {
 			}
 		}
 		readCycle(parent)
+		// No acceptance here is keyed to the dependent's generation, so its new generation keeps
+		// the cycle named rather than hiding it.
+		dependent.Generation++
+		must(t, recordtest.WriteIssue(ctx, tx, records, dependent))
+		readCycle(parent)
 		ancestor.Status = DoneStatus
 		readCycle("")
+		// The ancestor's finish is no evidence past its reopen: once it runs again, the child's
+		// block on it is a cycle again.
+		ancestor.Status, ancestor.Generation = "in_progress", ancestor.Generation+1
+		readCycle(parent)
 	})
 }
 

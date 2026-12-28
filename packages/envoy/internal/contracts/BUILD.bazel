@@ -15,6 +15,7 @@ go_library(
         "dispatch_frame_generated.go",
         "dispatch_issue_event.go",
         "dispatch_status_comment.go",
+        "dispatch_stop_event.go",
         "generated.go",
         "github_authority_event.go",
         "github_body.go",

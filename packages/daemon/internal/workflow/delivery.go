@@ -86,6 +86,40 @@ func (e *Engine) deliveryOfRun(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return nil
 }
 
+// DeliverRunAtMerge records the open run's delivery at the first of pulls that no earlier run
+// delivered. The caller passes the pull requests Dispatch's workflow snapshot shows merged into a
+// protected branch for an issue with a delivered attempt. A pull request opened after the GitHub
+// intake was retired has no pull_requests row, so the snapshot stands in for it, and the time is the
+// daemon's clock: the snapshot carries no merge time. DeliverFlowRun takes one delivery per run and
+// refuses a pull request an earlier run of the issue delivered, so a replay records nothing more.
+func (e *Engine) DeliverRunAtMerge(ctx context.Context, tx pgx.Tx, key string, pulls []record.PullRequest) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	run, err := e.store.OpenFlowRunOf(ctx, tx, *issue)
+	if err != nil || run == nil || run.DeliveredAt != nil {
+		return err
+	}
+	for _, pr := range pulls {
+		pr.Issue = key
+		otherRepo := ""
+		if partner, renamed := e.cfg.RepositoryRenames.Partner(pr.Repo); renamed {
+			otherRepo = partner.String()
+		}
+		delivered, err := e.store.DeliverFlowRun(ctx, tx, run.ID, *issue, pr, e.now(), otherRepo)
+		if err != nil {
+			return err
+		}
+		if delivered {
+			e.logOnCommit(ctx, "flow: delivery judged", "issue", key, "run", run.ID,
+				"pull_request", prName(pr.Repo, pr.Number), "verdict", "delivered", "reason", "dispatch-snapshot-protected-merge")
+			return nil
+		}
+	}
+	return nil
+}
+
 // CloseDelivered queues the close of an issue that Dispatch shows delivered with its checks passed, unless a status write of it still waits.
 func (e *Engine) CloseDelivered(ctx context.Context, tx pgx.Tx, key, status string) error {
 	if _, waiting, err := e.store.OutboxWaiting(ctx, tx, key, record.OutboxKindDispatchStatus); err != nil || waiting {

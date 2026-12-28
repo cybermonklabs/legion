@@ -1,29 +1,14 @@
 package workflow
 
 import (
-	"context"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// TestTheLocalStopPassesAClosedIntermediate measures what the LOCAL traversal reaches when an open
-// issue sits beneath a CLOSED intermediate in the same project: root X stopped, its child Y closed,
-// and Y's child Z open and running as a tree of its own. It is a measurement for the owner, set
-// beside the cross-project walk, which does NOT pass a closed issue: the two halves should not
-// disagree about one tree, and this case is what shows whether they do.
-//
-// The reading predicts: RootsBeneath (record/store.go rootsBeneathSQL) recurses through every issue
-// of the project by its parent link and filters nothing on status, phase or closure at any level,
-// and stopTreesBeneath then skips only a root of the stopped tree itself, one out of the workflow,
-// or one that lingers. So Z should be reached. The run decides.
-//
-// The control is the same tree with Y open: Z must be reached there, or the instrument cannot see
-// a reach at all.
 func TestTheLocalStopPassesAClosedIntermediate(t *testing.T) {
 	t.Parallel()
 	const root, middle, beneath = "LEGION-208", "LEGION-209", "LEGION-300"
@@ -38,7 +23,7 @@ func TestTheLocalStopPassesAClosedIntermediate(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := readsAfter(3 * time.Minute)
-			liveRootOf(t, pool, root, 0)
+			rootIssue := liveRootOf(t, pool, root, 0)
 			middleIssue := record.Issue{Key: middle, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: root, Parent: record.ParentOf(root), Project: "LEGION", Title: middle, Phase: phase.Implementing,
 				Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
@@ -60,9 +45,12 @@ func TestTheLocalStopPassesAClosedIntermediate(t *testing.T) {
 					beneath, z.Phase, z.Status, z.Tree, z.StoppedBy)
 			}
 
-			onStored(t, pool, engine, root, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-				return engine.leave(ctx, tx, issue, "backlog", "a person")
-			})
+			apply := applyFacts(t, pool, engine)
+			mustTake(t, "the person's Dispatch backlog move", apply("root-backlog", intake.DispatchIssue{
+				Key: root, Seq: rootIssue.LastDispatchSeq + 1, Type: "issue.updated", Status: "backlog",
+				Title: rootIssue.Title, Rank: rootIssue.Rank, ResolvedRepo: rootIssue.Repo, HandedOver: rootIssue.HandedOver,
+				StatusChanged: true, PersonActor: "alice",
+			}))
 
 			z := issueRecord(t, pool, beneath)
 			reached := z.StoppedBy == root && !record.InWorkflow(*z)

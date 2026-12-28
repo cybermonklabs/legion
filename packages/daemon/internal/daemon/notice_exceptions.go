@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -385,7 +386,11 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	}
 	notice.Resends++
 	notice.ResendOf = reported.row
-	row, err := record.NewOutboxRow(issue, notice, due)
+	var copied record.OutboxPayload = notice
+	if reported.proof != nil {
+		copied = record.ClosedChildCheckNotice{Notice: notice, Proof: *reported.proof}
+	}
+	row, err := record.NewOutboxRow(issue, copied, due)
 	if err != nil {
 		return fmt.Errorf("the copy is a notice the outbox refuses: %w", err)
 	}
@@ -503,6 +508,8 @@ type reportedNotice struct {
 	createdAt time.Time
 	architect claim.Token
 	claims    int64
+	// proof is the proof a closed-child check notice was offered with, which its copy carries.
+	proof *record.ClosedChildNoticeProof
 }
 
 func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneException) (reportedNotice, bool, error) {
@@ -525,11 +532,14 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneExceptio
 	if !found || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
 		return reportedNotice{}, false, nil
 	}
+	if kind == record.ClosedCheckFailedNotice {
+		return r.closedChildException(ctx, exception, reportedNotice{issue: issue, row: row, createdAt: createdAt, architect: architect})
+	}
 	payload, err := record.DecodeOutboxPayload(record.OutboxRow{
 		ID: row, Kind: record.OutboxKindNotice, Issue: issue, Payload: []byte(exception.Payload),
 	})
 	notice, isNotice := payload.(record.Notice)
-	if err != nil || !isNotice || kind != notice.Kind {
+	if err != nil || !isNotice || kind != notice.Kind || notice.Resends < 0 {
 		return reportedNotice{}, false, nil
 	}
 	if !createdAt.IsZero() {
@@ -539,6 +549,76 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneExceptio
 		}
 	}
 	return reportedNotice{issue: issue, notice: notice, row: row, createdAt: createdAt, architect: architect}, true, nil
+}
+
+// closedChildException reads the exception of a closed-child check notice's publish. The publish
+// carried the plain notice alone, so the exception is the daemon's own only while its key, which
+// names its time, is kept with the notice offered under it (keepClosedChildNotice), for the issue its
+// summary names, and only where the notice it carries is that notice but for its count of copies. The
+// copy takes the kept notice and its proof: nothing is read from Dispatch or from the child's
+// ancestry as it stands now. The count is the marks' (closedChildCopiesMarked), not the sender's.
+func (r *outbox) closedChildException(ctx context.Context, exception roleLaneException, reported reportedNotice) (reportedNotice, bool, error) {
+	if reported.createdAt.IsZero() {
+		return reportedNotice{}, false, nil
+	}
+	offered, kept, err := store.KeptPublishedNotice(ctx, r.pool, exception.DedupeKey)
+	if err != nil || !kept || offered == nil {
+		return reportedNotice{}, false, err
+	}
+	var stored publishedClosedChildNotice
+	if err := json.Unmarshal(offered, &stored); err != nil {
+		return reportedNotice{}, false, fmt.Errorf("read the closed-child check notice kept with %s: %w", exception.DedupeKey, err)
+	}
+	payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: reported.row, Kind: record.OutboxKindNotice, Issue: stored.Issue, Payload: stored.Notice})
+	closed, isClosed := payload.(record.ClosedChildCheckNotice)
+	if err != nil || !isClosed {
+		return reportedNotice{}, false, fmt.Errorf("read the closed-child check notice kept with %s: %+v is not one (%v)", exception.DedupeKey, payload, err)
+	}
+	sent, err := record.DecodePublishedNotice([]byte(exception.Payload))
+	if err != nil || stored.Issue != reported.issue || sent.Resends < 0 {
+		return reportedNotice{}, false, nil
+	}
+	claimed := sent.Resends
+	sent.Resends = 0
+	if same, err := sameNotice(sent, closed.Notice); err != nil || !same {
+		return reportedNotice{}, false, err
+	}
+	if marked, err := r.closedChildCopiesMarked(ctx, reported.row, claimed); err != nil || !marked {
+		return reportedNotice{}, false, err
+	}
+	reported.notice = closed.Notice
+	reported.notice.Resends = claimed
+	reported.proof = &closed.Proof
+	return reported, true, nil
+}
+
+// closedChildCopiesMarked reports whether the copies of the closed-child check notice of row that the
+// exception path queued are as many as an exception claims, so its copy counts one more. Each copy is
+// queued with its mark (reholdMark of the count it copies from), never deleted, and a count's mark is
+// written once (reholdNotice), so the marks run from 0 with no gap: the claim n holds where n is 0 or
+// the mark of n-1 is there, and the mark of n, which reholdNotice writes, is not. A claim of 0 after
+// the first copy, one that skips ahead, and one past the three copies therefore queue nothing more.
+func (r *outbox) closedChildCopiesMarked(ctx context.Context, row int64, claimed int) (bool, error) {
+	if claimed == 0 {
+		return true, nil
+	}
+	previous := reholdMark(record.OutboxKey(row), claimed-1)
+	return store.ReadOnly(ctx, r.pool, "read the copies of a closed-child check notice", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return r.records.Processed(ctx, tx, reholdMarks, previous)
+	})
+}
+
+// sameNotice reports whether two notices encode alike.
+func sameNotice(a, b record.Notice) (bool, error) {
+	left, err := json.Marshal(a)
+	if err != nil {
+		return false, fmt.Errorf("encode a published notice: %w", err)
+	}
+	right, err := json.Marshal(b)
+	if err != nil {
+		return false, fmt.Errorf("encode a kept notice: %w", err)
+	}
+	return bytes.Equal(left, right), nil
 }
 
 func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) error {

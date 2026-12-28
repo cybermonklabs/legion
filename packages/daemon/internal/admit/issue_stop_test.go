@@ -604,6 +604,7 @@ func TestAStoppedRootsOpenChangeDoesNotReturnOnAnUnauthorizedTodo(t *testing.T) 
 		})
 		return open
 	}
+	var requestID int64
 	inTx(t, rig.pool, func(tx pgx.Tx) {
 		id, err := records.PutDefect(t.Context(), tx, record.Defect{
 			Issue: ownerRoot, Generation: 1, Kind: record.DefectKindRequest, Text: "Keep this request.",
@@ -615,6 +616,7 @@ func TestAStoppedRootsOpenChangeDoesNotReturnOnAnUnauthorizedTodo(t *testing.T) 
 		if err := records.CarryDefects(t.Context(), tx, ownerRoot, 2, "", []int64{id}); err != nil {
 			t.Fatal(err)
 		}
+		requestID = id
 	})
 	rig.moveBy(ownerRoot, "backlog", true, "controller")
 	stopped := issue(t, rig.pool, ownerRoot)
@@ -640,17 +642,65 @@ func TestAStoppedRootsOpenChangeDoesNotReturnOnAnUnauthorizedTodo(t *testing.T) 
 	}
 	rig.personMove(ownerRoot, "backlog", true)
 	rig.personMove(ownerRoot, "todo", true)
-	if resumed := issue(t, rig.pool, ownerRoot); resumed.StoppedBy != "" || resumed.Generation != stopped.Generation+1 || resumed.Phase == phase.Done {
+	resumed := issue(t, rig.pool, ownerRoot)
+	if resumed.StoppedBy != "" || resumed.Generation != stopped.Generation+1 || resumed.Phase == phase.Done {
 		t.Fatalf("the person's todo did not readmit the root: %+v", resumed)
+	}
+	// Ported from E6 (f4630431) admit/merged_new_work_test.go:1811-1819: the person's own resume
+	// takes the next generation as the parked change's continuation, so the stop leaves no request
+	// behind. Generation 3 is the second change of this root; its first, generation 2, was parked.
+	if resumed.Generation != 3 || resumed.NextChange != 3 || resumed.NextChanges != 2 || resumed.Phase == phase.Verifying || resumed.Lingers() {
+		t.Fatalf("%s resumed at generation %d in %s, change %d of %d, lingering %t; want the next generation 3 on its change 3, "+
+			"the second, carrying the parked change's reasons", ownerRoot, resumed.Generation, resumed.Phase, resumed.NextChange,
+			resumed.NextChanges, resumed.Lingers())
+	}
+	var request *record.Defect
+	inTx(t, rig.pool, func(tx pgx.Tx) {
+		var err error
+		if request, err = records.Defect(t.Context(), tx, ownerRoot, requestID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if request == nil || !request.Open() || request.WithdrawnAt != nil || request.Role != record.RequesterPerson ||
+		request.Person != "smoke" || request.CarriedBy != 3 {
+		t.Fatalf("the original person's request %d after the resume = %+v, want it open, not withdrawn and carried by generation 3", requestID, request)
 	}
 }
 
+// The stale hand-over is E6's (f4630431) admit/next_change_write_test.go "hand-over" row, whose
+// refused outcome kept the exact standing and phase rows (:474-480), and the chain through the
+// child's own move is E6's admit/readmit_carried_reasons_test.go:220-247 on the same child.
+//
+// E6 went on to merge the child's change 3 and read a failing after-merge check, which opened a
+// change 4 carrying a third reason row (:237-249). That step has no route in this tree: the
+// after-merge check reader (intake.CloseChecksRead, intake.PullRequestMerged) is absent, and the
+// one door that opens a next change carrying check reasons, workflow.StartRequestedChange
+// (task_root_reopen.go), refuses an issue with a parent, which this child keeps in Dispatch after
+// its own move. A child reopen carries retained failures only under a live tree
+// (workflow.reenterChild), and this child's tree has ended. So the chain ends at the two rows the
+// own move must leave, the old check's reason still with change 2 and the person's own request
+// carried by change 3.
 func TestAStoppedChildIgnoresLingerHandoverUntilItsOwnTodo(t *testing.T) {
 	t.Parallel()
 	rig := seedStopTree(t, func(issues map[string]*record.Issue) {
 		child := issues[ownerChild]
 		child.Generation, child.NextChange, child.NextChanges = 2, 2, 1
 	})
+	inTx(t, rig.pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		id, err := records.PutDefect(t.Context(), tx, record.Defect{Issue: ownerChild, Generation: 1, Kind: record.DefectKindCheck,
+			Text: "Dispatch recorded failure result-1.", Check: "c-after", Result: "result-1", ReportedAt: fixedNow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := records.CarryDefects(t.Context(), tx, ownerChild, 2, "", []int64{id}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	oldReason := reasonRow{generation: 1, kind: record.DefectKindCheck, result: "result-1", carriedBy: 2, open: true}
+	if rows := reasonRows(t, rig.pool, ownerChild); !reflect.DeepEqual(rows, []reasonRow{oldReason}) {
+		t.Fatalf("premise: the reasons of %s = %+v, want c-after's fail by result-1, carried by its change 2", ownerChild, rows)
+	}
 	rig.personMove(ownerRoot, "backlog", true)
 	rig.moveBy(ownerRoot, record.DoneStatus, true, "person")
 	root := issue(t, rig.pool, ownerRoot)
@@ -665,7 +715,9 @@ func TestAStoppedChildIgnoresLingerHandoverUntilItsOwnTodo(t *testing.T) {
 			t.Fatalf("the root's linger left a usable handover of %s: %+v, %v", ownerChild, fence, err)
 		}
 	})
+	stopped = issue(t, rig.pool, ownerChild)
 	priorSlots, priorStarts := slots(t, rig.pool), startsOf(t, rig.pool, ownerChild)
+	standing, phases, queued := heldStandingOf(t, rig.pool, ownerChild), heldPhaseRows(t, rig.pool, ownerChild), rowsFor(effects(t, rig.pool), ownerChild)
 	rig.applyEvent("old-handover-todo", intake.DispatchIssue{Key: ownerChild, Seq: stopped.LastDispatchSeq + 1,
 		Type: "issue.updated", Status: "todo", HandedOver: true, DaemonActor: true,
 		Title: stopped.Title, Parent: ownerRoot, Rank: stopped.Rank, ResolvedRepo: stopped.Repo})
@@ -674,9 +726,39 @@ func TestAStoppedChildIgnoresLingerHandoverUntilItsOwnTodo(t *testing.T) {
 		!reflect.DeepEqual(slots(t, rig.pool), priorSlots) || !reflect.DeepEqual(startsOf(t, rig.pool, ownerChild), priorStarts) {
 		t.Fatalf("the old handover changed the child's stopped run, slots or starts: before %+v, after %+v", stopped, got)
 	}
+	if got := issue(t, rig.pool, ownerChild); got.DispatchStatus != "todo" || got.LastDispatchSeq != stopped.LastDispatchSeq+1 {
+		t.Fatalf("the old handover left Dispatch showing %s at %d for %s, want todo at %d", got.DispatchStatus, got.LastDispatchSeq,
+			ownerChild, stopped.LastDispatchSeq+1)
+	}
+	if after := heldStandingOf(t, rig.pool, ownerChild); !reflect.DeepEqual(after, standing) {
+		t.Fatalf("%s after the old handover = %+v, want it on its change as it stood, %+v", ownerChild, after, standing)
+	}
+	if after := heldPhaseRows(t, rig.pool, ownerChild); !reflect.DeepEqual(after, phases) {
+		t.Fatalf("the phase rows of %s after the old handover = %+v, want them as they stood, %+v", ownerChild, after, phases)
+	}
+	if after := rowsFor(effects(t, rig.pool), ownerChild); !reflect.DeepEqual(after, queued) {
+		t.Fatalf("the effects of %s after the old handover = %+v, want them as they stood, %+v: a refused hand-over queues nothing", ownerChild, after, queued)
+	}
+	if rows := reasonRows(t, rig.pool, ownerChild); !reflect.DeepEqual(rows, []reasonRow{oldReason}) {
+		t.Fatalf("the reasons of %s after the old handover = %+v, want only c-after's fail by result-1, carried by its change 2", ownerChild, rows)
+	}
 	rig.personMove(ownerChild, "backlog", true)
 	rig.personMove(ownerChild, "todo", true)
-	if got := issue(t, rig.pool, ownerChild); got.Tree != ownerChild || got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
+	got := issue(t, rig.pool, ownerChild)
+	if got.Tree != ownerChild || got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
 		t.Fatalf("the child's own person todo did not admit it to its own tree: %+v", got)
+	}
+	// E6 :232-235: its own tree at generation 3 with its own change 3 open.
+	if got.Generation != 3 || got.NextChange != 3 {
+		t.Fatalf("%s after its person's todo = tree %s at generation %d with change %d open; want its own tree at generation 3 with its own change 3 open",
+			ownerChild, got.Tree, got.Generation, got.NextChange)
+	}
+	// E6 :242-246, the two rows the own move leaves: the person's resume requests its own change, and
+	// the older check's reason still belongs only to change 2.
+	rows := reasonRows(t, rig.pool, ownerChild)
+	if len(rows) != 2 || rows[0] != oldReason ||
+		rows[1].kind != record.DefectKindRequest || rows[1].role != record.RequesterPerson || rows[1].carriedBy != 3 || !rows[1].open {
+		t.Fatalf("the reasons of %s after its own move = %+v, want the old fail by result-1 still with change 2 and open, then the person's own request carried by its change 3",
+			ownerChild, rows)
 	}
 }

@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -53,17 +54,21 @@ func (c *HTTPClient) ReadCloseState(ctx context.Context, issue string) (CloseSta
 }
 
 // FoldCloseSequence reads the current fold's sequence and the issue revision of the same receipt.
+// A fold is a cancelled close that names no close request: its close_request_id is null. A parent's
+// reasoned cancellation is cancelled too, but names its close request, so it is no fold; nor is a
+// receipt that leaves close_request_id out, which cannot tell the two apart.
 func (c *HTTPClient) FoldCloseSequence(ctx context.Context, issue string) (sequence, revision int64, err error) {
 	var receipt struct {
-		State         string `json:"state"`
-		Disposition   string `json:"disposition"`
-		CloseSequence int64  `json:"close_sequence"`
-		Revision      int64  `json:"revision"`
+		State          string          `json:"state"`
+		Disposition    string          `json:"disposition"`
+		CloseSequence  int64           `json:"close_sequence"`
+		CloseRequestID json.RawMessage `json:"close_request_id"`
+		Revision       int64           `json:"revision"`
 	}
 	if err := c.request(ctx, http.MethodGet, "/api/v2/issues/"+url.PathEscape(issue)+"/close", nil, &receipt); err != nil {
 		return 0, 0, err
 	}
-	if receipt.State != "closed" || receipt.Disposition != "cancelled" {
+	if receipt.State != "closed" || receipt.Disposition != "cancelled" || string(receipt.CloseRequestID) != "null" {
 		return 0, receipt.Revision, nil
 	}
 	if receipt.CloseSequence <= 0 || receipt.CloseSequence > receipt.Revision {

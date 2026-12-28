@@ -134,8 +134,11 @@ var ancestorsOfSQL builtSQL = `with recursive chain as (
 		)
 		select ` + issueColumns + ` from issues where project = $1 and key in (select key from chain) order by key`
 
+// rootsBeneathSQL follows parent links through this daemon's records from $2 and from each key of
+// $3, the descendants of $2 a walk of Dispatch's children read (WithDispatchDescendants), so a tree
+// beneath an issue this daemon does not record is reached as well.
 var rootsBeneathSQL builtSQL = `with recursive below as (
-			select key from issues where project = $1 and parent = $2
+			select key from issues where project = $1 and (parent = $2 or key = any($3))
 			union
 			select under.key from issues under
 				join below on under.parent = below.key and under.project = $1

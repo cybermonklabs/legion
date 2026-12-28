@@ -222,17 +222,34 @@ func (w *workflowRuntime) applyCommittedTaskFold(ctx context.Context, recorded *
 	}
 	fact := intake.ObservedIssue(current)
 	change, err := w.listedWrite(ctx, *recorded, fact)
-	if err != nil || change == nil || change.FoldedCloseSeq == 0 {
+	if err == nil && change == nil && fact.CancelledCloseSeq > recorded.LastDispatchSeq && fact.CancelledCloseSeq <= fact.Seq {
+		// A settled child's close receipt reads a reasoned cancellation as no fold, so listedWrite
+		// leaves it. Dispatch's row still names a cancelled close after the record: the log says which.
+		events, readErr := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
+		if readErr != nil {
+			return fmt.Errorf("read the event log of %s after %d for its cancelled close: %w", recorded.Key, recorded.LastDispatchSeq, readErr)
+		}
+		change, err = intake.NewestStatusChange(events, fact.Seq)
+	}
+	if err != nil || change == nil || change.FoldedCloseSeq == 0 && change.CancelledCloseSeq == 0 {
 		return err
 	}
+	// The committed close event decides fold or reasoned cancellation: a fold's close request is
+	// null, a reasoned cancellation names one (intake decode), and the engine reads a fold first. A
+	// missed reasoned cancellation reaches no other listing or reload route, and its stream message
+	// may be gone.
 	fact.FoldedCloseSeq = change.FoldedCloseSeq
+	kind := "fold-close"
+	if change.FoldedCloseSeq == 0 {
+		fact.CancelledCloseSeq, kind = change.CancelledCloseSeq, "cancelled-close"
+	}
 	// The committed event decides the close. The current row supplies its issue fields.
 	fact.Observed = false
 	fact, err = w.prepareIssueOn(ctx, fact, recorded, true)
 	if err != nil {
 		return err
 	}
-	id := fmt.Sprintf("fold-close:%s:%d", recorded.Key, fact.Seq)
+	id := fmt.Sprintf("%s:%s:%d", kind, recorded.Key, fact.Seq)
 	_, err = intake.ApplyFact(ctx, w.pool, "dispatch", id, fact, w.handlers...)
 	return err
 }

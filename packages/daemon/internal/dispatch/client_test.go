@@ -364,17 +364,25 @@ func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 	}
 }
 
+// A fold and a parent's reasoned cancellation both close an issue as cancelled. The receipt tells
+// them apart by the request its close names: a fold names none (close_request_id null), and a
+// reasoned cancellation names its close request, so only the fold is read as one.
 func TestFoldCloseSequenceUsesTheCommittedCloseReceipt(t *testing.T) {
+	const request = "6bb8ade0-6c22-46a9-a4b2-e0291a1a5cdd"
 	for _, tc := range []struct {
 		name string
 		wire map[string]any
 		seq  int64
 		bad  bool
 	}{
-		{"cancelled", map[string]any{"state": "closed", "revision": 4, "disposition": "cancelled", "close_sequence": 3}, 3, false},
-		{"ordinary", map[string]any{"state": "closed", "revision": 4, "disposition": "ordinary"}, 0, false},
-		{"reopened", map[string]any{"state": "open", "revision": 4, "disposition": nil}, 0, false},
-		{"future sequence", map[string]any{"state": "closed", "revision": 4, "disposition": "cancelled", "close_sequence": 5}, 0, true},
+		{"fold", map[string]any{"state": "closed", "revision": 4, "disposition": "cancelled", "close_sequence": 3, "close_request_id": nil}, 3, false},
+		{"reasoned cancellation", map[string]any{"state": "closed", "revision": 4, "disposition": "cancelled", "close_sequence": 3, "close_request_id": request}, 0, false},
+		{"cancelled without the close's request", map[string]any{"state": "closed", "revision": 4, "disposition": "cancelled", "close_sequence": 3}, 0, false},
+		{"ordinary", map[string]any{"state": "closed", "revision": 4, "disposition": "ordinary", "close_request_id": nil}, 0, false},
+		{"verified", map[string]any{"state": "closed", "revision": 4, "disposition": "verified", "close_request_id": request}, 0, false},
+		{"reopened", map[string]any{"state": "open", "revision": 4, "disposition": nil, "close_request_id": nil}, 0, false},
+		{"future sequence", map[string]any{"state": "closed", "revision": 4, "disposition": "cancelled", "close_sequence": 5, "close_request_id": nil}, 0, true},
+		{"fold without a sequence", map[string]any{"state": "closed", "revision": 4, "disposition": "cancelled", "close_request_id": nil}, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -389,7 +397,7 @@ func TestFoldCloseSequenceUsesTheCommittedCloseReceipt(t *testing.T) {
 				FoldCloseSequence(t.Context(), "LEGION-8")
 			if tc.bad {
 				if err == nil {
-					t.Fatal("accepted a close sequence from after the receipt's revision")
+					t.Fatalf("accepted the fold receipt %v, whose sequence is not in 1 to its revision", tc.wire)
 				}
 				return
 			}

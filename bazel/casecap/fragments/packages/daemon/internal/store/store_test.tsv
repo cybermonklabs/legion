@@ -568,6 +568,14 @@
 ["TestTheProjectPauseRecordsWith20261115194357"]	300
 ["TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads"]	300
 ["TestTheProjectReleaseMigrationAppliesOverTodaysRows"]	300
+["TestThePublishedNoticePayloadGoesUpBackAndUpAgain"]	300
+["TestThePublishedNoticePayloadMigrationAppliesBesideWritersThatKeepWriting"]	300
+["TestThePublishedNoticePayloadMigrationGivesUpWhenItsBudgetIsSpent"]	300
+["TestThePublishedNoticePayloadMigrationWaitsOutAWriterWithinItsBudget"]	300
+["TestThePublishedNoticePayloadWayBackRefusesAQueuedCopy"]	300
+["TestThePublishedNoticePayloadWayBackRefusesAnUnexpiredProof"]	300
+["TestThePublishedNoticePayloadWayBackRunsOnAnEmptyStore"]	300
+["TestThePublishedNoticePayloadWayBackRunsOnceTheProofAndTheCopyHaveSettled"]	300
 ["TestThePullRequestsByTaskWayBackKeepsTheRowOfEachIssuesMerge"]	300
 ["TestTheQueuedWaitingForSlotNoticeIsGoneAfter20261109060737"]	300
 ["TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode"]	300

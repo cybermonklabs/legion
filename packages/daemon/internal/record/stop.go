@@ -22,4 +22,9 @@ type StopInput struct {
 
 	// LeaveStatus is set when the caller owns the named issue's leave.
 	LeaveStatus string
+
+	// SparesIssue leaves the named issue itself unmarked, so the stop holds only what lies beneath
+	// it. A managing parent's park of its child is one (R35): that parent may resume the child it
+	// parked, which a mark on the child refuses, while R36 holds the open issues beneath the child.
+	SparesIssue bool
 }

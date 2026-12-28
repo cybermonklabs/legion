@@ -13,9 +13,9 @@ import "slices"
 // row's `blockedBy` names the ancestor as before. Every other row carries no `cycle`. A caller
 // below this entry is served `admission.blocked` without the key (withoutBlockedCycles, this
 // entry's band), the shape its contract's record describes.
-// `admission.held` serves `reason: root_merge_read` (record.HeldRootMergeRead), which
+// `admission.held` serves `reason: root_merge_read`, which
 // `LEGION_HELD_REASONS` names from this entry on, for an issue of a tree whose root's request for
-// new work waits for the daemon's read of its earlier merge (record.Issue.MergeReadWaits), held by
+// new work waits for the daemon's read of its earlier merge, held by
 // that root: such an issue read `tree_closed` while its root's linger deadline was still ahead and
 // `design_gate` once it had passed, neither of which names the read. A caller below this entry
 // knows no such word, so the daemon serves the row's `reason` as `tree_closed`, with its `heldBy`,
@@ -24,7 +24,9 @@ import "slices"
 // entry adds it, and follows the contract the caller states, else its pod's lowest:
 // `withoutUnadmittedHeldWords`, 219's frozen row of shaping.go's `valueStrips`, so this entry adds
 // no strip of its own. `tree_closed` arrived with the field at heldContract, so every reader that
-// knows `admission.held` admits it.
+// knows `admission.held` admits it. 20261225232131 (`no-root-merge-read`) retired the merge read
+// and the record field that said one waited: the daemon serves the word no more, and the word
+// stays in the enumeration.
 // The change ships no store migration. The tick controller notice carries the same rows
 // (record.Notice.Blocked and Held) in its raw payload, which the notice read-back serves as it was
 // queued (AnswerControllerNotice, an identity answer). The release before decodes a queued notice

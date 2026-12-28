@@ -218,6 +218,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.checkWakeDue(ctx, tx, fact)
 	case intake.CheckBound:
 		return e.checkBound(ctx, tx, fact)
+	case intake.DispatchResultChanged:
+		return e.resultWhileParked(ctx, tx, fact)
 	case intake.RetroReport:
 		return e.retroReported(ctx, tx, fact)
 	case intake.RetroBoundEnded:

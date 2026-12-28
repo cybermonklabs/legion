@@ -51,7 +51,7 @@ func TestAParkedCheckerResumesItsLastLookAcrossRestarts(t *testing.T) {
 			if got := r.launches(); got != 1 {
 				t.Fatalf("launches of the checker of %s on its last look = %d, want 1", parkOrderChild, got)
 			}
-			parked, resumed, startsAtPark := false, false, 0
+			parked, resumed, startsAtPark, heldResult := false, false, 0, int64(0)
 			for _, step := range tc.order {
 				r.restart()
 				switch step {
@@ -64,6 +64,19 @@ func TestAParkedCheckerResumesItsLastLookAcrossRestarts(t *testing.T) {
 					}
 					parked, startsAtPark = true, r.startRows()
 				case "result":
+					held := parked && !resumed
+					if before := readProductionCheck(t, r.pool, r.records, parkOrderChild); held && (!before.Open() || !before.Last || before.LookOpen) {
+						t.Fatalf("the check of %s while parked = %+v, want it open with its last look ended: the premise of a result its resume owes a look", parkOrderChild, before)
+					}
+					seq := r.seq()
+					r.fact(r.lateResult(seq))
+					r.drain()
+					if got := readProductionCheck(t, r.pool, r.records, parkOrderChild); held && (got.RelookSeq != seq || got.LastWakeKind != "result" || got.LookOpen) {
+						t.Fatalf("the check of %s after Dispatch's result at seq %d while parked = %+v, want the result held for the look its resume starts", parkOrderChild, seq, got)
+					}
+					if held {
+						heldResult = seq
+					}
 					r.readFailedResult()
 					r.drain()
 				case "resume":
@@ -90,15 +103,17 @@ func TestAParkedCheckerResumesItsLastLookAcrossRestarts(t *testing.T) {
 			check := readProductionCheck(t, r.pool, r.records, parkOrderChild)
 			stoppedBy := readIssue(t, r.pool, parkOrderChild).StoppedBy
 			if !tc.resumes {
-				if got := r.launches(); got != 1 || !r.runsNothing() || stoppedBy != parkOrderChild || check.Looks != 2 || r.startRows() != startsAtPark {
+				if got := r.launches(); got != 1 || !r.runsNothing() || stoppedBy != parkOrderChild || check.Looks != 2 || r.startRows() != startsAtPark ||
+					heldResult != 0 && (check.RelookSeq != heldResult || check.LastWakeKind != "result") {
 					t.Fatalf("after %v and a restart between each two: launches = %d, the checker runs nothing = %t, stopped by %q, the check = %+v, start rows %d (at the park %d); "+
-						"want the controller's stop held: one launch, nothing running, the stop and the check's looks kept, and no start granted",
+						"want the controller's stop held: one launch, nothing running, the stop and the check's looks kept, no start granted, and a result held while parked kept as the next look's cause",
 						tc.order, got, r.runsNothing(), stoppedBy, check, r.startRows(), startsAtPark)
 				}
 				return
 			}
-			if got := r.launches(); got != 2 || !check.Open() || !check.LookOpen || r.runsNothing() || stoppedBy != "" {
-				t.Fatalf("after %v and a restart between each two: launches = %d, the check = %+v, the checker runs nothing = %t, stopped by %q; want 2 launches, the checker on an open look and the stop cleared: an issue that waits with nothing left to wake it waits for ever",
+			if got := r.launches(); got != 2 || !check.Open() || !check.LookOpen || r.runsNothing() || stoppedBy != "" ||
+				heldResult != 0 && (check.RelookSeq != heldResult || check.LastWakeKind != "result") {
+				t.Fatalf("after %v and a restart between each two: launches = %d, the check = %+v, the checker runs nothing = %t, stopped by %q; want 2 launches, the checker on an open look and the stop cleared, a result held while parked the cause of that look: an issue that waits with nothing left to wake it waits for ever",
 					tc.order, got, check, r.runsNothing(), stoppedBy)
 			}
 		})
@@ -225,6 +240,23 @@ func (r *parkOrderRig) fact(fact intake.Fact) {
 	if _, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", fmt.Sprintf("park-order-%d", r.facts), fact, r.engine); err != nil {
 		r.t.Fatalf("apply %T: %v", fact, err)
 	}
+}
+
+func (r *parkOrderRig) lateResult(seq int64) intake.Fact {
+	r.t.Helper()
+	event, err := json.Marshal(map[string]any{"id": seq, "issue_key": parkOrderChild, "seq": seq, "notify": true, "type": "result.recorded",
+		"created_at": time.Now().UTC(), "actor": map[string]string{"kind": "user", "id": "a-checker"},
+		"payload": map[string]string{"result_id": "result-late", "check_block_id": "c-after", "verdict": "fail", "check_issue": parkOrderChild, "issue": parkOrderChild}})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	fact, unread, err := intake.DecodeDispatchEvent("LEGION", parkOrderChild, event)
+	result, ok := fact.(intake.DispatchResultChanged)
+	if err != nil || len(unread) != 0 || !ok || result.Seq != seq || result.Verdict != "fail" || !result.RecordsOwnCheck() {
+		r.t.Fatalf("Dispatch's result.recorded of %s at seq %d decodes to %+v (unread %v, error %v), want the fail of check c-after recorded on its own check",
+			parkOrderChild, seq, fact, unread, err)
+	}
+	return result
 }
 
 func (r *parkOrderRig) moves(status string) {

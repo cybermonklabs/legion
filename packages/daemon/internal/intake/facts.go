@@ -105,6 +105,16 @@ type DispatchIssue struct {
 
 	LabelSetter string
 
+	// ControllerStatusMove is a status move Dispatch itself attributed to the project's controller
+	// (status_role "controller"), by a controller session that wrote Dispatch directly rather than
+	// through the daemon's own write.
+	ControllerStatusMove bool
+
+	// ManagingParentPark is a status move Dispatch itself attributed to the issue's managing parent
+	// (status_role "managing_parent"). Dispatch writes that role only on the park it permits the
+	// current managing architect's proven session: its active child's move to backlog (R35).
+	ManagingParentPark bool
+
 	OutdatedBy int64
 }
 
@@ -167,6 +177,17 @@ func (i DispatchIssue) DispatchUser() string {
 		return ""
 	}
 	return i.PersonActor
+}
+
+// PersonAskedOwnStatus reports whether the fact is the daemon's own status move that its own-write
+// asker settled for a person. The outbox names a person on its asker only for a write it matched
+// to that person's current approval of the root's primary spec (outbox.handoverApprover), and the
+// API only for a person's own status call; own-write attribution then sets PersonActor and proves
+// the move at the event's own sequence (takeOwnWriteAsker). A person's own edit carries the person
+// but not the daemon's write, and a daemon write no person asked for carries no person.
+func (i DispatchIssue) PersonAskedOwnStatus() bool {
+	return i.DaemonActor && i.ActorSession == "" && i.PersonActor != "" && i.Requester == record.RequesterPerson &&
+		i.Seq > 0 && i.StatusMoveSeq == i.Seq
 }
 
 func ObservedIssue(issue dispatch.Issue) DispatchIssue {

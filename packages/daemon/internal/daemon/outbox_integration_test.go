@@ -650,16 +650,25 @@ func (d *approvalStatusDispatch) SetStatusAtKeyed(ctx context.Context, issue dis
 	return d.issue, err
 }
 
+// TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo drives the approval through the outbox
+// and its echo through the regular route. Only the write the outbox matched to the person's current
+// approval of the root's primary spec carries that person's authority; a daemon todo no approval
+// asked for, an approval of another document, a stale approval sequence, and an approval a later
+// status change overtook all leave the person's stop in place.
 func TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo(t *testing.T) {
 	t.Parallel()
 	const key, spec, person = "LEGION-208", "the-spec", "smoke"
 	for _, tc := range []struct {
 		name, reviewed string
-		moved, want    bool
+		approval       int64
+		moved          bool
+		writes, clears bool
 	}{
-		{name: "the root's primary spec", reviewed: spec, want: true},
-		{name: "another document", reviewed: "some-notes"},
-		{name: "a status change after approval", reviewed: spec, moved: true},
+		{name: "the root's primary spec", reviewed: spec, approval: 3, writes: true, clears: true},
+		{name: "another document", reviewed: "some-notes", approval: 3},
+		{name: "a status change after approval", reviewed: spec, approval: 3, moved: true},
+		{name: "a stale approval sequence", reviewed: spec, approval: 2},
+		{name: "a daemon todo no approval asked for", reviewed: spec, writes: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -673,22 +682,9 @@ func TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo(t *testing.T) {
 			if got := readIssue(t, pool, key); got.StoppedBy != key {
 				t.Fatalf("the person stopped %s but its record names %q", key, got.StoppedBy)
 			}
-			approval := issueEvent(key, 3, "artifact.approved", dispatch.Actor{Kind: "user", ID: person},
-				map[string]any{"artifact_id": tc.reviewed, "version": 1, "kind": "person"})
-			board := &approvalStatusDispatch{outboxDispatch: outboxDispatch{
-				issue: dispatch.Issue{Key: key, Title: key, Status: "backlog", Rank: "A",
-					HandedOver: true, Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: spec, LastSeq: 3},
-				events: []json.RawMessage{approval}, statusApplied: true,
-			}}
-			if tc.moved {
-				board.issue.LastSeq = 5
-				for i, status := range []string{"icebox", "backlog"} {
-					board.events = append(board.events, issueEvent(key, int64(4+i), "issue.updated", dispatch.Actor{Kind: "user", ID: person},
-						map[string]any{"key": key, "status": status, "changed": []string{"status"}}))
-				}
-			}
+			board := approvalBoard(key, spec, tc.reviewed, person, tc.moved)
 			write := record.PersonHandoverStatusWrite("todo", "backlog")
-			write.ApprovalSeq = 3
+			write.ApprovalSeq = tc.approval
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, log: quietLogger(),
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now()))
@@ -696,25 +692,47 @@ func TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo(t *testing.T) {
 				t.Fatal(err)
 			}
 			var wantWrites []string
-			if tc.want {
+			if tc.writes {
 				wantWrites = []string{"todo"}
 			}
 			if !slices.Equal(board.statuses, wantWrites) {
 				t.Fatalf("writes after %s = %v, want %v", tc.name, board.statuses, wantWrites)
 			}
-			if tc.want {
+			if tc.clears {
 				if wantKey := fmt.Sprintf("legion:outbox:%d", row.ID); board.writeKey != wantKey {
 					t.Fatalf("the approval's write used key %q, want %q", board.writeKey, wantKey)
 				}
+			}
+			if tc.writes {
 				applyFact(t, pool, "dispatch", "todo", intake.DispatchIssue{Key: key, Seq: board.issue.LastSeq, Type: "issue.updated", Status: board.issue.Status,
 					Title: key, Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true, DaemonActor: true,
 					StatusChanged: true, StatusMoveSeq: board.issue.LastSeq}, engine)
 			}
-			if got := readIssue(t, pool, key); (got.StoppedBy == "") != tc.want {
-				t.Fatalf("stop after %s is %q, want it cleared: %t", tc.name, got.StoppedBy, tc.want)
+			if got := readIssue(t, pool, key); (got.StoppedBy == "") != tc.clears {
+				t.Fatalf("stop after %s is %q, want it cleared: %t", tc.name, got.StoppedBy, tc.clears)
 			}
 		})
 	}
+}
+
+// approvalBoard is the Dispatch the approval test reads: the root at backlog after its person's stop,
+// that person's approval of reviewed at sequence 3 and, when moved, a later status round trip.
+func approvalBoard(key, spec, reviewed, person string, moved bool) *approvalStatusDispatch {
+	approval := issueEvent(key, 3, "artifact.approved", dispatch.Actor{Kind: "user", ID: person},
+		map[string]any{"artifact_id": reviewed, "version": 1, "kind": "person"})
+	board := &approvalStatusDispatch{outboxDispatch: outboxDispatch{
+		issue: dispatch.Issue{Key: key, Title: key, Status: "backlog", Rank: "A",
+			HandedOver: true, Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: spec, LastSeq: 3},
+		events: []json.RawMessage{approval}, statusApplied: true,
+	}}
+	if moved {
+		board.issue.LastSeq = 5
+		for i, status := range []string{"icebox", "backlog"} {
+			board.events = append(board.events, issueEvent(key, int64(4+i), "issue.updated", dispatch.Actor{Kind: "user", ID: person},
+				map[string]any{"key": key, "status": status, "changed": []string{"status"}}))
+		}
+	}
+	return board
 }
 
 func TestEveryStatusRowKindHasAStillWantedRule(t *testing.T) {

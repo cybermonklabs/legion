@@ -1660,6 +1660,11 @@ type stepRecordsPull struct {
 
 var stepRecordsPullUpdated = time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
 
+func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
+	t.Helper()
+	return &stepRecordsGitHub{t: t, url: newDoneByChecksGitHub(t).url}
+}
+
 func (g *stepRecordsGitHub) serveRepository(repository *githubtest.GitRepo) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

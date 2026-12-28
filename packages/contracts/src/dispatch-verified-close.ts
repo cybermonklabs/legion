@@ -61,7 +61,9 @@ const blocker = z.object({
 /**
  * `GET /api/v2/issues/{key}/close`: what blocks the verified close now, in rule order, and how
  * the issue closed once it has. An open issue with no blocker closes on the next request;
- * `blockers` lists only keys the reader may read and counts the rest.
+ * `blockers` lists only keys the reader may read and counts the rest. `close_request_id` is the
+ * request the newest close names: a verified close's or a parent's reasoned cancellation's, and
+ * null for a fold, an ordinary close or an open issue. A fold is a cancelled close with no request.
  */
 export const VerifiedCloseStateSchema = z.object({
   issue: key,
@@ -69,6 +71,7 @@ export const VerifiedCloseStateSchema = z.object({
   state: z.enum(["open", "closed"]),
   blockers: z.array(blocker),
   disposition: z.enum(["verified", "ordinary", "cancelled"]).nullable(),
+  close_request_id: z.uuid().nullable(),
   close_sequence: revision.optional(),
   folded_into: key.optional(),
   reason: z.string().optional(),

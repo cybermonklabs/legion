@@ -255,11 +255,14 @@ func TestAPersonsParkOfAVerifyingChildRetainsItsCheckAndReleasesItsProcess(t *te
 			if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != status || got.StoppedBy != waitChild {
 				t.Errorf("person's %s left %s at %s/%s stopped by %q, want done/%s stopped by itself", status, waitChild, got.Phase, got.Status, got.StoppedBy, status)
 			}
-			var releases, addedStarts int
+			var releases, addedStarts, otherEnds int
 			for _, row := range issueOutboxOf(t, rig.pool, waitChild, "supervise")[starts:] {
 				request := decodeSupervise(t, row)
 				if request.Op == "end_session" && request.Role == claim.RoleTester && request.CutsTurn && request.Release {
 					releases++
+				}
+				if request.Op == "end_session" && request.Role != claim.RoleTester {
+					otherEnds++
 				}
 				if request.Op == "start" {
 					addedStarts++
@@ -268,6 +271,11 @@ func TestAPersonsParkOfAVerifyingChildRetainsItsCheckAndReleasesItsProcess(t *te
 			if releases != 1 || addedStarts != 0 || rig.rows(waitChild, "issue_suspend") != suspensions+1 {
 				t.Errorf("person's %s queued %d checker releases and %d starts, with %d suspensions total; want one release, no starts and %d suspensions",
 					status, releases, addedStarts, rig.rows(waitChild, "issue_suspend"), suspensions+1)
+			}
+			// Ported from E6 (f4630431) workflow/merged_new_work_test.go:836-848: the stop ends the
+			// child's other roles as well, not just the checker it releases.
+			if otherEnds == 0 {
+				t.Errorf("person's %s queued no session end for %s's roles other than its checker, want them ended by the stop", status, waitChild)
 			}
 			got := rig.check(waitChild)
 			if !got.Open() || !got.OpenedAt.Equal(before.OpenedAt) || got.MergeSHA != before.MergeSHA || got.RelookSeq != before.RelookSeq ||

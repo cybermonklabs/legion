@@ -326,13 +326,6 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 		}
 		return notice.Claim, nil
 	}
-	if notice.Kind == record.ClosedCheckFailedNotice && issue.Phase == phase.Done && issue.Parent != nil {
-		active := activeNoticeArchitect(tree, runs)
-		owner, err := record.OwningAncestorArchitect(project, tree, issue, active)
-		if err != nil || owner != "" && active(owner) {
-			return owner, err
-		}
-	}
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice ||
 		notice.Kind == record.RefreshHeldNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)

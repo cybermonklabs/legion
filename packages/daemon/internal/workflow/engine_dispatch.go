@@ -203,6 +203,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				return intake.Result{}, err
 			}
 		}
+		if parked, err := e.managingParentPark(ctx, tx, left, fact); err != nil || parked {
+			return intake.Result{}, err
+		}
 		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), fact.DispatchUser() != "" || controllerStatusWrite(fact), kept...)
 	}
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() && record.HeldFor(*issue, record.HoldTaskStopped) {
@@ -297,14 +300,20 @@ func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.keepStatus(ctx, tx, issue, fact)
 }
 
+// controllerStatusWrite is a status move the project's controller made: the daemon's own write the
+// controller asked for, or a move Dispatch itself attributed to the controller's session.
 func controllerStatusWrite(fact intake.DispatchIssue) bool {
-	return fact.DaemonActor && fact.Requester == claim.RoleController
+	return fact.DaemonActor && fact.Requester == claim.RoleController || fact.ControllerStatusMove
 }
 
+// authorizedStoppedTodo is a todo that clears a stop: a person's own move, the daemon's own move a
+// person asked for (the approval write the outbox matched to the person's current approval of the
+// root's primary spec), or the controller's move of a child. The status-move clause is the same for
+// each, so a person's edit that only carries an earlier move's status and sequence stays refused.
 func authorizedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) bool {
 	return issue.StoppedBy != "" && fact.Status == "todo" && !fact.Observed && fact.OutdatedBy == 0 && !staleOwnEcho(fact) &&
 		(fact.StatusChanged || statusMoved(&issue, fact)) &&
-		(fact.DispatchUser() != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
+		(fact.DispatchUser() != "" || fact.PersonAskedOwnStatus() || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
 }
 
 func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
@@ -338,6 +347,23 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		return true, e.resumeChecks(ctx, tx, issue)
 	}
 	return false, nil
+}
+
+// managingParentPark takes the park Dispatch verified for the child's current managing parent
+// (R35), which it commits as the child's move to backlog. The child leaves the workflow as it does
+// for any backlog, and R36's stop holds the open issues beneath it in this project, as Dispatch's
+// fan-out holds those in other projects. The child itself takes no mark: its managing parent may
+// resume the child it parked, which a mark refuses (api rerunChild, CHILD_STOPPED). That resume
+// clears no mark beneath the child (R36: a parent resume does not resume its descendants).
+func (e *Engine) managingParentPark(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
+	if !fact.ManagingParentPark || fact.Status != "backlog" || claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return false, nil
+	}
+	if err := e.ApplyStop(ctx, tx, issue, record.StopInput{Issue: issue.Key, By: issue.Key, Cause: record.StopBacklog,
+		LeaveStatus: fact.Status, SparesIssue: true}); err != nil {
+		return false, err
+	}
+	return true, e.leave(ctx, tx, issue, fact.Status, movedBy(fact))
 }
 
 func resumesPark(issue record.Issue, fact intake.DispatchIssue) bool {

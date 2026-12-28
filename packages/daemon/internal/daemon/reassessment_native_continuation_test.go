@@ -46,8 +46,16 @@ func exerciseRetainedNativeReassessment(t *testing.T, r *ownerStepsRig, client *
 		t.Fatalf("the retained plan did not continue as two distinct native roles: %+v", plan.Tasks)
 	}
 	r.number++
+	// The integrated base (275c9ba9) published GitHub's opened event of this pull request and waited
+	// for the daemon's processed_events row of it. The all-tree has no GitHub consumer (4e533335; the
+	// intake keeps legion-go-<project>-github only as an old consumer name to delete) and reads no
+	// pull request (d7a83bf7), so that row is never written. A native task's pull request is
+	// Dispatch's, and the scratch Dispatch of TestRetainedReassessmentFromTheReleasedPlanWriter reads
+	// GitHub through this stand-in (DISPATCH_GITHUB_API_BASE); an implementer's typed report names
+	// only its commit (TestPlanWithLoneImplementerRuns submits one with no pull request at all). So
+	// the stand-in holds the pull request open for Dispatch's reads, and no daemon-side event is
+	// published or awaited.
 	github.open(r.number, claim.IssueBranch(r.key), stepRecordsHead)
-	checks.awaitProcessed("github", checks.publishPull(r.number, "opened"))
 	implementer, implementationStart := takeTypedPlanTask(work, implementation)
 	submitTypedPlanReport(t, client, implementer, implementationStart, report.Facts{
 		Summary: "Implemented the retained task.",
