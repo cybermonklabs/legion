@@ -1,12 +1,14 @@
 -- charged_session is the session a keyed request names, in ?session= or in its body or form's
--- actor, and its first run was charged its database time to (accesslog.ActingSession): the session
+-- actor, and its last run was charged its database time to (accesslog.ActingSession): the session
 -- a personal or service-account token, or the shared token, acts for, or the one a broker token
 -- proved, where the request names it as well. The keyed layer stores it with the key in the run's
 -- own transaction as it commits a write (api/request_keys.go, markRequestKeyCommitted) and again
 -- with the run's answer (settleRequestKey). When a token that proves no session repeats the
--- request, the key's answer is charged to it (accesslog.NoteActingSession), whatever route it took:
+-- request, and the keyed layer has matched the repeat's content, the key's answer is charged to it
+-- (accesslog.NoteActingSession), whatever route it took:
 -- a stored success or refusal, the success rebuilt where the run's process ended before it stored
--- its answer, or KEY_COMMITTED where that answer is lost. It is null where the request named no
+-- its answer, KEY_COMMITTED where that answer is lost, or KEY_IN_FLIGHT where the run committed and
+-- has not stored its answer. It is null before the run's first commit, where the request named no
 -- session that its run accepted, and on every key a release before this one stored; such a key's
 -- repeat is charged to its own caller: its credential or, on a definition's recovered replay, which
 -- resolves its caller again, the session that repeat's ?session= names.
