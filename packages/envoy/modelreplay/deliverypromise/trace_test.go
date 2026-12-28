@@ -8,7 +8,6 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -33,9 +32,10 @@ var outcomes = []struct {
 }
 
 func TestEachOutcomeTraceDecodes(t *testing.T) {
-	archives := strings.Fields(os.Getenv(tracesEnv))
+	names, archived := os.LookupEnv(tracesEnv)
+	archives := strings.Fields(names)
 	var quint modelreplay.QuintRunner
-	if len(archives) == 0 {
+	if !archived {
 		quint = modelreplay.Quint(t)
 	}
 	for _, want := range outcomes {
@@ -44,10 +44,10 @@ func TestEachOutcomeTraceDecodes(t *testing.T) {
 			t.Logf("Quint trace module=%s seed=%s, traces=%d, samples=%d, steps=%d",
 				opts.Module, opts.Seed, opts.Traces, opts.Samples, opts.Steps)
 			var traces []modelreplay.Trace
-			if len(archives) == 0 {
-				traces = quint.Run(t, opts)
-			} else {
+			if archived {
 				traces = readArchive(t, archives, opts)
+			} else {
+				traces = quint.Run(t, opts)
 			}
 			if len(traces) != opts.Traces {
 				t.Fatalf("read %d traces, want %d", len(traces), opts.Traces)
@@ -95,11 +95,16 @@ func TestEachOutcomeTraceDecodes(t *testing.T) {
 
 func readArchive(t *testing.T, archives []string, opts modelreplay.RunOptions) []modelreplay.Trace {
 	t.Helper()
-	i := slices.IndexFunc(archives, func(path string) bool { return filepath.Base(path) == opts.Module+".tar" })
-	if i < 0 {
-		t.Fatalf("%s names no %s.tar: %q", tracesEnv, opts.Module, archives)
+	var found []string
+	for _, path := range archives {
+		if filepath.Base(path) == opts.Module+".tar" {
+			found = append(found, path)
+		}
 	}
-	path := archives[i]
+	if len(found) != 1 {
+		t.Fatalf("%s names %d archives %s.tar, want one: %q", tracesEnv, len(found), opts.Module, archives)
+	}
+	path := found[0]
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(os.Getenv("TEST_SRCDIR"), path)
 	}
@@ -133,6 +138,9 @@ func readArchive(t *testing.T, archives []string, opts modelreplay.RunOptions) [
 		}
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)
+		}
+		if !strings.HasPrefix(header.Name, "trace_") || !strings.HasSuffix(header.Name, ".itf.json") {
+			t.Fatalf("%s holds %s, want only options.txt and trace_*.itf.json", path, header.Name)
 		}
 		trace, err := modelreplay.ReadITF(reader)
 		if err != nil {
