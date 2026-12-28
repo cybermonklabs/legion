@@ -15,8 +15,10 @@
 # the machine's environment, and the file the events went to. Of the graph: the build options that are
 # alike in every configuration, the checksum that repeats an edge's configuration ID, and the order of a
 # rule's edges, which are by label here. Of the list of what the test gets, and of a group of files, all but
-# four of the files of each repository that Bazel fetches, since PostgreSQL has two thousand. So a second run
-# writes the same files, but for the order in which shards ended and whether Bazel found a result in its cache.
+# four of the files of each repository that Bazel fetches, since PostgreSQL has two thousand. A second run
+# writes the same files, but for three things that are of the run and not of the build: the order in which
+# shards ended, whether Bazel found a result in its cache, and the number that it gives each configuration,
+# which the files use in place of its checksum. The number stands for the same configuration within a file.
 set -euo pipefail
 
 cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"

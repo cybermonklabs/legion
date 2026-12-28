@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -65,25 +66,11 @@ type headAttributionCheck struct {
 	headRepo   string
 }
 
-// keptRead is an event's own part of the kept check (keptHeadRead): the digest of its inputs
-// other than the commits (readInputsDigest), and whether those inputs name a candidate.
 type keptRead struct {
 	digest string
 	named  bool
 }
 
-// keptHeadRead answers the issue, source, completeness and read time of the row of $1#$2 where
-// that row's read stands for an event at head $3 and base $4 whose own inputs it cannot change, so
-// the event keeps it and reads no commit list: the row is at that head and base, read under this
-// build's rule ($5) by a complete read, and either that read stored the event's digest ($6), equal
-// inputs that decide the same issue, or it stores no digest, as a row written before digests does,
-// its read credited the commits (commit_message), which proves the commits decided it, and the
-// event names no candidate of its own ($7 false), so a full read is decided by those same commits
-// alone. A row whose source is anything else proves nothing of its commits: an unresolved body
-// trailer stores `none` with no commit read. An incomplete read stores no digest and keeps no
-// event, so a row whose commit list GitHub refused is read again by its next event. In the write's
-// transaction it locks the row, so a link change that leaves the row unread
-// (LeaveLinkedHeadsUnread) lands after the write, not under it.
 const keptHeadRead = `
 	select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads
 	where lower(repo) = lower($1) and number = $2 and head_sha = $3 and base_ref = $4
@@ -99,11 +86,6 @@ type keptAttribution struct {
 	checkedAt *time.Time
 }
 
-// standsForNoInputs is what a write stores in read_inputs_digest where its read stands for no
-// event's inputs: a stamp of a row no read reached (MarkPullRequestHeadChecked), and a complete
-// write whose commit messages came from a list of a head and base it could not name
-// (commitHead.baseEvent). It equals no event's digest, so the row keeps no event, and it is not
-// null, so the row does not read as one written before digests (keptHeadRead's second arm).
 var standsForNoInputs = ""
 
 func readKeptHead(ctx context.Context, db store.Queryer, repo string, number int, head, base string, kept keptRead) (*keptAttribution, error) {
@@ -234,11 +216,12 @@ func markHeadNotStored(err error) error {
 //
 // A write that read the commit messages stores the keys they name with the head and base it read
 // them at (storeCommitKeys) and attributiontext.Version, where it applies and the row stands at that head
-// and base. The messages are that head's: a merged pull request's own list, a list of one page
-// whose last commit is the head, or else GitHub's comparison of the base and the head
-// (commitHead.proves, CommitMessageReads.readAt). A later envelope of that head and base is
-// attributed from them and reads no commit list (storedCommitKeys). The keys name the head they
-// were read at, so a write that moves the head leaves them standing, and they answer no other head.
+// and base. The messages are that head's: a merged pull request's own list, a list whose commits
+// all came from the first page and whose last commit is the head, or else GitHub's comparison
+// of the base and the head (commitHead.proves, CommitMessageReads.readAt). A later envelope of
+// that head and base is attributed from them and reads no commit list (storedCommitKeys). The keys
+// name the head they were read at, so a write that moves the head leaves them standing, and they
+// answer no other head.
 //
 // A complete write, one that read every source its issue can come from and stamps the row read,
 // stores the digest of the inputs other than the commits (read_inputs_digest, readInputsDigest).
@@ -405,14 +388,15 @@ func markHeadNotStored(err error) error {
 // A merge ends settlement at those heads but keeps them as sources for carried passes.
 //
 // Every error this function answers is ErrHeadNotStored: nothing of the row, the seed and the
-// events was written, and the caller may write all three again.
+// events was written, and the caller may write all three again. One that is duty.ErrFenced too
+// ended ctx, whose lease's generation has moved past its holder's, and only a later pass can write.
 func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
 	_, err := upsertPullRequestHead(ctx, pool, broker, head)
 	return err
 }
 
 func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) (string, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return "", fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
@@ -800,10 +784,6 @@ type headComparisons struct {
 	headColumn, stateColumn, merged string
 }
 
-// headLaidRules also answers facts, the rule of facts_at for a laying that names it: the read
-// time of the write that last carried the pull request's facts. It follows checked_at's rule branch
-// for branch, taking the write's checked_at exactly where checked_at takes it and keeping the stored
-// facts_at on every other branch, so a write the row keeps its own read time for proves nothing new.
 func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead string, compare headComparisons) (rules []string, guard, facts string) {
 	rowState, writeState := "stored."+compare.stateColumn, "excluded."+compare.stateColumn
 	headDiffers := "excluded." + compare.headColumn + " <> stored." + compare.headColumn
@@ -1044,7 +1024,9 @@ func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropp
 // MergedAt is when a merged pull request merged, as GitHub gave it (pull_request_heads.merged_at),
 // and nil where Dispatch holds no time of its merge; AttributionRule is the rule that last judged
 // the row (AttributionRuleVersion). The results read orders an issue's merged pull requests by the
-// two (MergeTime): the newest is the one that merged last.
+// two (MergeTime): the newest is the one that merged last. CIReadWholeSHA is the commit the row's
+// whole-read request names (pull_request_heads.ci_read_whole_sha, RequestCIWholeReads), "" where it
+// names none: a request names the head only where it equals HeadSHA.
 type AttributedHead struct {
 	Repo            string
 	Number          int
@@ -1061,6 +1043,7 @@ type AttributedHead struct {
 	MergedAt        *time.Time
 	AttributionRule int
 	MergeRank       int
+	CIReadWholeSHA  string
 }
 
 // ApplicabilityBranch is the branch a check can name in the pull request's repository.
@@ -1094,8 +1077,8 @@ func (head AttributedHead) MergeTime() MergeTime {
 	return MergeTime{Repo: head.RowRepo(), Number: head.Number, MergedAt: head.MergedAt, AttributionRule: head.AttributionRule}
 }
 
-const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `) as not materialized (
-		select repo, number, ` + headLaidColumns + ` from public.pull_request_heads)`
+const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `, ci_read_whole_sha) as not materialized (
+		select repo, number, ` + headLaidColumns + `, ci_read_whole_sha from public.pull_request_heads)`
 
 const storedHeadsWith = "with recursive " + storedHeadsRelation + "\n"
 
@@ -1178,11 +1161,11 @@ func answeredHeadsRelation(first int, keeps string) string {
 	` + keptPulls + `answer_places as materialized (
 		select array_agg(answer.next_place order by answer.place) as next_places from answered_heads answer
 	),
-	laid_heads (repo, number, next_place, found, head_code, state_code, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `) as (
+	laid_heads (repo, number, next_place, found, head_code, state_code, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `, ci_read_whole_sha) as (
 		select coalesce(stored.repo, answer.repo),
 			answer.number, answer.place, stored.repo is not null, ` + startedCodes + `,
 			` + strings.Join(started, ", ") + `,
-			` + strings.Join(stored, ", ") + `
+			` + strings.Join(stored, ", ") + `, stored.ci_read_whole_sha
 		from answered_heads answer
 		left join lateral (
 			select spelled.* from public.pull_request_heads spelled
@@ -1195,16 +1178,16 @@ func answeredHeadsRelation(first int, keeps string) string {
 		select stored.repo, stored.number, (select places.next_places from answer_places places)[stored.next_place],
 			true, ` + layingCodes + `,
 			` + strings.Join(laying, ",\n\t\t\t") + `,
-			` + strings.Join(carried, ", ") + `
+			` + strings.Join(carried, ", ") + `, stored.ci_read_whole_sha
 		from laid_heads stored
 		cross join lateral (select ` + strings.Join(excluded, ", ") + `) excluded
 		where stored.next_place <> 0
 	),
-	pull_request_heads (repo, number, ` + headLaidColumns + `) as not materialized (
-		select repo, number, ` + headLaidColumns + ` from (
-			select repo, number, ` + headLaidColumns + `, false as laid from public.pull_request_heads
+	pull_request_heads (repo, number, ` + headLaidColumns + `, ci_read_whole_sha) as not materialized (
+		select repo, number, ` + headLaidColumns + `, ci_read_whole_sha from (
+			select repo, number, ` + headLaidColumns + `, ci_read_whole_sha, false as laid from public.pull_request_heads
 			union all
-			select laid.repo, laid.number, ` + strings.Join(laid, ", ") + `, true from laid_heads laid
+			select laid.repo, laid.number, ` + strings.Join(laid, ", ") + `, laid.ci_read_whole_sha, true from laid_heads laid
 			where laid.next_place = 0
 		) heads
 		where heads.laid or (heads.repo, heads.number) not in (
@@ -1429,18 +1412,18 @@ func (a HeadAnswers) args() []any {
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule,
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank,
-		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo from (
+		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo, coalesce(ci_read_whole_sha, '') from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at, pull_repo)
-			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule
+			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule, ci_read_whole_sha
 		from (
 			select coalesce(h.read_via, h.repo) as repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open' as is_open,
 				h.checked_at, h.event_at, '' as linked_repo,
-				case when h.read_via is null then '' else h.repo end as pull_repo, h.merged_at, h.attribution_rule
+				case when h.read_via is null then '' else h.repo end as pull_repo, h.merged_at, h.attribution_rule, h.ci_read_whole_sha
 			from pull_request_heads h
 			where h.issue_key = $1 and h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
 			union all
 			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open', h.checked_at, h.event_at, l.repo, '',
-				h.merged_at, h.attribution_rule
+				h.merged_at, h.attribution_rule, h.ci_read_whole_sha
 			from linked_pulls l
 			` + linkedHeadJoin + `
 			where h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
@@ -1544,7 +1527,7 @@ func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]Attribute
 	for rows.Next() {
 		var head AttributedHead
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo); err != nil {
+			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo, &head.CIReadWholeSHA); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)
@@ -2184,11 +2167,6 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	return attributed, nil
 }
 
-// headCommitRead is how attributeHead reads the commits of a head whose commits can decide its
-// issue: at, the head it files them under (commitHead.proves, CommitMessageReads.readAt), and, for
-// an intake's event, stored, the keys a write stored at that head and base (storedCommitKeys),
-// kept, whether the row's read stands for the event (keptHeadRead), and bound, the part of the
-// message's deadline the read may use (pullRequestWriter.boundCommitRead).
 type headCommitRead struct {
 	at     commitHead
 	stored func() (*commitKeys, error)
@@ -2252,14 +2230,6 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	return attributed, err
 }
 
-// readInputsOf is what a write whose read time is checkedAt stores in read_inputs_digest of the
-// inputs other than the commits it read: the digest of a complete read whose commit messages came
-// from a head and base it could name (named); none at all where the read is not complete, so the
-// row keeps no event and its next event reads the commit list again; and standsForNoInputs where
-// a complete read took its messages from a list of a pair it could not name (commitHead.baseEvent,
-// a retarget under the read). Such a read decides its own event's issue and no other: a digest
-// would let a later event of the same inputs keep it, and none at all would read as a row written
-// before digests, whose complete commit-message read a later event may keep.
 func readInputsOf(attributed headAttributionResult, checkedAt *time.Time, named bool) *string {
 	if checkedAt == nil || !attributed.complete {
 		return nil
@@ -2295,12 +2265,6 @@ type headCommitKeys struct {
 	commitKeys
 }
 
-// readCommitKeys is the keys of messages to store with the head and base they were read at, and
-// none where no write may file them under that pair: a read whose base is the event's own
-// (commitHead.baseEvent) is of the head GitHub stands at, whose base GitHub may have moved since
-// the event, so the keys it read are of a pair the read cannot name. Such a read still decides
-// its own event's issue, as every read before this release did, and stores nothing a later event
-// is attributed from.
 func readCommitKeys(at commitHead, messages []string) *headCommitKeys {
 	if messages == nil || at.sha == "" || !at.baseRead {
 		return nil
@@ -2532,10 +2496,6 @@ type headReadMode struct {
 	ownPullRequest bool
 }
 
-// refusalStands reports whether the only input read's write lacks is a commit list GitHub refuses
-// for good (commitReadRefusedForGood): such a read read every other input and stamped the row, so
-// no later read of that head gets more, and the row owes the merge window no read. A commit list
-// GitHub failed to return now (commitReadUnanswered) is another read away, so it owes one.
 func refusalStands(read headRead) bool {
 	return read.commitReadRefused && !read.commitReadUnanswered
 }
@@ -3015,10 +2975,6 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	})
 }
 
-// headWriteReserve is the part of a message's deadline an intake's commit read leaves its head
-// write: the read ends that long before the message's own deadline (boundCommitRead), so a read
-// GitHub holds still leaves time to write the row, incomplete and unread for the reconcile, and the
-// envelope is not handed back to make the same read again.
 const headWriteReserve = 20 * time.Second
 
 func (w pullRequestWriter) boundCommitRead(ctx context.Context) (context.Context, context.CancelFunc) {

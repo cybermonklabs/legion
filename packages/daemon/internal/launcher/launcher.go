@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/redial"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -837,6 +838,14 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if err != nil {
 		return refuse(err)
 	}
+	if shimwire.EnvValue(command.Env, runtime.CodexThreadFileVariable) != "" {
+		if command.ResumeFile != "" || command.ResumeSession != "" || command.AgentExecutable != "" {
+			return refuse(errors.New("a Codex start cannot use Oh My Pi resume or session-writer fields"))
+		}
+		if err := runtime.CodexInstallFromEnv(command.Env).Validate(); err != nil {
+			return refuse(err)
+		}
+	}
 	dir, err := m.writeFiles(command)
 	if err != nil {
 		return refuse(err)
@@ -1309,7 +1318,7 @@ func writeCredential(path, content string) error {
 
 func (m *manager) startSession(ctx context.Context, command shimwire.LauncherStart, env []string, dir string) (*sessionproxy.Proxy, string, error) {
 	database := m.cfg.SessionDatabase
-	if database == (ompsessions.Database{}) {
+	if database == (ompsessions.Database{}) || shimwire.EnvValue(command.Env, runtime.CodexThreadFileVariable) != "" {
 		return nil, "", nil
 	}
 	generation := command.Generation

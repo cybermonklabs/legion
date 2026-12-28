@@ -1515,7 +1515,7 @@ func TestSessionsHandler_IncludesTitle(t *testing.T) {
 		return fmt.Sprintf("session %+v (%v), interest %+v (cached %t)", entry, sessionErr, interest, cached), sessionErr == nil && cached
 	})
 
-	handler := sessionsHandler(registry, sessions, nil, nil)
+	handler := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -1599,7 +1599,7 @@ func TestSessionsHandler_ReportsSelfSubscribedSession(t *testing.T) {
 	if err := sessions.Put("ses_omp", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register self-subscribed session: %v", err)
 	}
-	handler := sessionsHandler(registry, sessions, nil, nil)
+	handler := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 
@@ -1623,7 +1623,7 @@ func TestSessionsHandler_ReportsSelfSubscribedSession(t *testing.T) {
 
 func TestSessionsHandler_MethodNotAllowed(t *testing.T) {
 	t.Parallel()
-	handler := sessionsHandler(nil, nil, nil, nil)
+	handler := sessionsHandler(clock.Real(), nil, nil, nil, nil)
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/sessions", nil)
@@ -1637,7 +1637,7 @@ func TestSessionsHandler_MethodNotAllowed(t *testing.T) {
 func TestSessionsHandler_EmptyList(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := sessionsHandler(registry, sessions, nil, nil)
+	handler := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -1664,7 +1664,7 @@ func TestSessionsHandler_OnlyLiveSessions(t *testing.T) {
 		},
 		[]string{"ses_live"},
 	)
-	handler := sessionsHandler(registry, sessions, nil, nil)
+	handler := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -1697,7 +1697,7 @@ func TestSessionsHandler_NoInterestsData(t *testing.T) {
 		nil,
 		[]string{"ses_orphan"},
 	)
-	handler := sessionsHandler(registry, sessions, nil, nil)
+	handler := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -2478,6 +2478,11 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	if consumerInfo.Config.FilterSubject != "" || !slices.Equal(consumerInfo.Config.FilterSubjects, bus.StreamSubjects()) {
 		t.Fatalf("migrated consumer filters = %#v", consumerInfo.Config)
 	}
+	for _, lane := range []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"} {
+		if !slices.Contains(consumerInfo.Config.FilterSubjects, lane) {
+			t.Fatalf("migrated consumer filters = %q, want %s among them: the listener's durable names each envoy lane before the stream captures it", consumerInfo.Config.FilterSubjects, lane)
+		}
+	}
 	if consumerInfo.Config.InactiveThreshold != consumerInactiveThreshold {
 		t.Fatalf("migrated consumer inactive threshold = %v, want %v", consumerInfo.Config.InactiveThreshold, consumerInactiveThreshold)
 	}
@@ -2622,7 +2627,7 @@ func TestListenerDeliveryHandler_RoleLaneForwardsToAHolderItsSessionCacheHasNotS
 		t.Fatalf("flush exception probe: %v", err)
 	}
 
-	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 	cfg.roleForwards.settled(t)
 	if len(forwardedTo) != 1 || forwardedTo[0] != contracts.LegacyAgentSubject(holderID) {
 		t.Fatalf("the role message was forwarded to %v, want once to %s", forwardedTo, contracts.LegacyAgentSubject(holderID))
@@ -2650,7 +2655,7 @@ func TestListenerDeliveryHandler_RoleForwardPublishErrorEmitsDeliveryFailed(t *t
 		return errors.New("nats: connection closed")
 	})
 	cfg = wireTestRoleForwarder(t, cfg)
-	handler := coreNATSDeliveryHandler(cfg)
+	handler := coreTestHandler(t, cfg)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "forward-publish-error")
 	item.Payload = `{"type":"worker-queued"}`
 	data := marshalListenerEnvelope(t, item)
@@ -2700,7 +2705,7 @@ func TestListenerDeliveryHandler_RoleForwardRefusesUnadvertisedDeliveryMode(t *t
 		return nil
 	})
 	cfg = wireTestRoleForwarder(t, cfg)
-	handler := coreNATSDeliveryHandler(cfg)
+	handler := coreTestHandler(t, cfg)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "refuse-unadvertised-mode")
 	item.Payload = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"btw"}}`
 	data := marshalListenerEnvelope(t, item)
@@ -2747,7 +2752,7 @@ func TestListenerDeliveryHandler_RoleForwardDedupeSkipsCapabilityRecheckOnRedeli
 		return nil
 	})
 	cfg = wireTestRoleForwarder(t, cfg)
-	handler := coreNATSDeliveryHandler(cfg)
+	handler := coreTestHandler(t, cfg)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dedupe-before-guard")
 	item.Payload = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"btw"}}`
 	data := marshalListenerEnvelope(t, item)
@@ -2822,7 +2827,7 @@ func TestListenerDeliveryHandler_RoleForwardFailureIsAlwaysDeliveryFailed(t *tes
 			cfg := harness.config
 			cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error { return tc.forwardErr })
 			cfg = wireTestRoleForwarder(t, cfg)
-			handler := coreNATSDeliveryHandler(cfg)
+			handler := coreTestHandler(t, cfg)
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "forward-error-kind-"+role)
 			item.Payload = `{"type":"worker-queued"}`
 			probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
@@ -3224,6 +3229,9 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		deliveryDuration:      met.NewHistogram("test_delivery_duration", "test", metrics.DefaultBuckets),
 		roleKeptExpired:       met.NewCounter("test_role_kept_expired", "test"),
 		roleDeadLetters:       met.NewCounter("test_role_dead_letters", "test"),
+		laneRefused:           newLaneRefusedCounter(met),
+		originCopiesTooLarge:  newOriginCopiesTooLargeCounter(met),
+		originsDropped:        newOriginsDroppedCounter(met),
 		roleReceipts:          met.NewCounter("test_role_receipts", "test"),
 		roleKeptExpiryNotices: met.NewCounter("test_role_kept_expiry_notices", "test"),
 		roleKeptUndecodable:   met.NewCounter("test_role_kept_undecodable", "test"),
@@ -3252,21 +3260,28 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		sessionClock: sessionClock,
 		metrics:      met,
 		handler:      durableTestHandler(t, deliveryConfig),
-		coreHandler:  coreNATSDeliveryHandler(deliveryConfig),
+		coreHandler:  coreTestHandler(t, deliveryConfig),
 		logs:         logs,
 		config:       deliveryConfig,
 	}
 }
 
 func durableTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.MsgHandler {
-	handler := jetStreamDeliveryHandler(cfg)
+	return onItsTopic(t, jetStreamDeliveryHandler(cfg))
+}
+
+func coreTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.MsgHandler {
+	return onItsTopic(t, coreNATSDeliveryHandler(cfg))
+}
+
+func onItsTopic(t *testing.T, handler natsgo.MsgHandler) natsgo.MsgHandler {
 	return func(msg *natsgo.Msg) {
 		if msg.Subject == "" {
 			var stored struct {
 				Topic string `json:"topic"`
 			}
 			if err := json.Unmarshal(msg.Data, &stored); err != nil {
-				t.Errorf("read the topic of the message handed to the durable: %v", err)
+				t.Errorf("read the topic of the message handed to the listener: %v", err)
 			}
 			msg.Subject = stored.Topic
 		}
@@ -3668,7 +3683,7 @@ func TestCheckSelfHealth_HealthyReturnsNil(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
-	if err := checkSelfHealth([]listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, nil, nil); err != nil {
+	if err := checkSelfHealth([]listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, nil, nil, nil); err != nil {
 		t.Fatalf("healthy probe should not error: %v", err)
 	}
 }
@@ -3687,17 +3702,17 @@ func TestCheckSelfHealth_ClosedConnReturnsError(t *testing.T) {
 
 	bustest.Close(t, client)
 
-	if err := checkSelfHealth([]listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, nil, nil); err == nil {
+	if err := checkSelfHealth([]listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, nil, nil, nil); err == nil {
 		t.Fatal("probe after conn close should return error")
 	}
 }
 
 func TestCheckSelfHealth_DurableProbeFailurePropagates(t *testing.T) {
 	t.Parallel()
-	if err := checkSelfHealth(nil, nil, func() error { return nil }); err != nil {
+	if err := checkSelfHealth(nil, nil, func() error { return nil }, nil); err != nil {
 		t.Fatalf("healthy durable probe should not error: %v", err)
 	}
-	err := checkSelfHealth(nil, nil, func() error { return natsgo.ErrConsumerNotFound })
+	err := checkSelfHealth(nil, nil, func() error { return natsgo.ErrConsumerNotFound }, nil)
 	if err == nil {
 		t.Fatal("missing durable consumer should surface as unhealthy")
 	}
@@ -4337,6 +4352,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -4360,11 +4376,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 		defer close(done)
 		runSelfHealthMonitor(ctx, clk, logger,
 			func() error {
-				checkCopiedBuckets(ctx, logger, client.JS(), []string{bus.InterestBucket, bus.RoleClaimBucket}, missing)
-				err := checkSelfHealth(caches, nil, nil)
-				if err == nil {
-					err = missing.err()
-				}
+				err := probeSelfHealth(ctx, logger, client.JS(), []string{bus.InterestBucket, bus.RoleClaimBucket}, nil, missing, caches, nil, nil)
 				last.Store(&err)
 				probes.Add(1)
 				return err
@@ -4568,7 +4580,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 	if registry.NeedsRead() {
 		t.Fatal("with its probe's re-read of the recreated bucket due, the interest copy reads as needing a read, which the self-health probe reports without the watcher's end")
 	}
-	probe := func() error { return checkSelfHealth(caches, nil, nil) }
+	probe := func() error { return checkSelfHealth(caches, nil, nil, nil) }
 	err = probe()
 	if err == nil {
 		t.Fatal("the self-health probe passed with the interest bucket recreated under its watcher, want the watcher's end")
