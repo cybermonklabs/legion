@@ -74,8 +74,8 @@ It publishes to:
   copies than `ENVOY_NATS_REPLICAS` (for `envoy_known_sessions` the keeper alone, since a start
   opens that bucket as it finds it); neither writes fewer copies than it found. A grant without
   it ends that raise at once with the server's refusal,
-  `raise KV_<bucket>: ENVOY_NATS_REPLICAS=<n>: bus: NATS denied the publish to "$JS.API.STREAM.UPDATE.KV_<bucket>": ...`:
-  a start stops on it. The keeper, startup wait, self-health monitor and known-session store
+  `raise KV_<bucket>: ENVOY_NATS_REPLICAS=<n>: bus: NATS denied the publish to "$JS.API.STREAM.UPDATE.KV_<bucket>": ...`.
+  The keeper, startup wait, self-health monitor and known-session store
   share one ten-minute no-grant backoff (`bus.CopiedBucketNoGrantBackoff`) for refused bucket reads;
   the keeper also waits ten minutes after a refused update.
   When the keeper starts a refusal episode it logs one WARN,
@@ -559,10 +559,8 @@ bucket, so it can change no stream's subjects, limits or republish:
 
 It holds no subject of the Legion task bucket, as `ListenerPermissions` holds none.
 
-An edge listener reads the stream and its start ends, naming the stream, on a server that has
-none. It finds each bucket it opens: the interest, role, session and DPoP-proof buckets end its
-start, naming the refused create or raise, when the server lacks one or holds it at fewer copies
-than `ENVOY_NATS_REPLICAS`. The Legion agent bucket's open logs one ERROR and is retried in the
+An edge listener reads the stream. It finds each bucket it opens.
+The Legion agent bucket's open is retried in the
 background, and so is the known-session bucket's, which raises no bucket it finds with fewer
 copies. Every listener on this build that is not an edge listener creates the DPoP-proof bucket
 `envoy_dpop_proofs` at its start, whether or not it takes broker tokens, so a full listener on

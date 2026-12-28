@@ -1490,7 +1490,7 @@ answers `/healthz` 503 `starting` until it can serve, its interest
 copy's first complete read of its bucket included, even after a warm-up that
 ran out has opened `/v1` before that read, so the probe judges none of its
 starting ticks, and a replacement that waits for the old task's deliveries
-answers 200 `standby` while it serves `/v1`, so it is judged like the task it
+answers 200 while it serves `/v1`, so it is judged like the task it
 replaces.
 
 The refilling answer is another cause. A listener answers `GET /v1/sessions`

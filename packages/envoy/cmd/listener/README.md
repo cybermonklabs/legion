@@ -199,7 +199,7 @@ it fails with messages missing on v2.10.29.
   The messages the dead pod had in hand come back one ack wait after its last `InProgress`, and those the server pushed to a lost node's connection alone before the standby subscribed one ack wait after that push, so all are back within the cap:
   they land in the held batch and a session keeps the order of its events.
   With nothing outstanding the hold ends at its first read and messages reach their sessions about 5 to 6 s after the last renewal;
-  otherwise once the dead pod's messages are back, or when a message waits out the rest of a retry's delay (a failed delivery's 30 s, an unplaceable delivery's 5 s, a copy held for its session's own consumer's 9 s, `consumerCopyHold`), once that rest ends or at the cap, whichever comes first: at the latest about 12 to 13 s after the last renewal.
+  otherwise once the dead pod's messages are back, or when a message waits out the rest of a retry's delay (a failed delivery's 30 s, an unplaceable delivery's 5 s, a copy held for its session's own consumer's 9 s, `consumerCopyHold`), once that rest ends or at the cap, whichever comes first.
   A message whose delay ends after the cap stays outstanding and arrives after the hold, as it would have on the dead pod.
   Only the durable's own work waits for the hold (wake reports, hand-offs, the fan-out): the session relays start before it.
   The tests bound it at 15 s.
@@ -242,8 +242,8 @@ it fails with messages missing on v2.10.29.
   A term that only waited for an old build's binding does not acquire subscription evidence from losing its connection.
   The successor settles, but receives beside a binding only when the record carries `stale_binding`.
   The receive loop ends the term as it ends any lost lease - it drops the subscription and leaves what it queued to come back at its ack wait - since nothing can be NAKed over a connection that is down.
-  Where the bucket answers the lease's calls at once and takes the release, and a standby's own receive connection is up, the take-over delays a message that the stream stores as the connection is cut by about 14.5 s at worst:
-  up to 3 s before nats.go declares the connection stale (`bus.WithSilentCutDetection`), up to the holder's 1 s renewal round before the lease reads the signal down (`leaseRenewEvery`), the 3 s bound, the standby's 0.5 s poll (`leaseStandbyPoll`) and its 7 s settle hold (`consumerAckWait` and `settleMargin`), plus the standby's subscribe and the delivery itself, inside the 15 s a hard take-over is bounded at.
+  Where the bucket answers the lease's calls at once and takes the release, and a standby's own receive connection is up, the take-over delays a message that the stream stores as the connection is cut by
+  up to 3 s before nats.go declares the connection stale (`bus.WithSilentCutDetection`), up to the holder's 1 s renewal round before the lease reads the signal down (`leaseRenewEvery`), the 3 s bound, the standby's 0.5 s poll (`leaseStandbyPoll`) and its 7 s settle hold (`consumerAckWait` and `settleMargin`), plus the standby's subscribe and the delivery itself.
   The settle hold is the durable's: a session's own messages ride its consumer, which the cut pod's relay still pulls until the term ends, so what waits is a message published between that end and the successor's first pull (the standby's poll and its start).
   A message that also waits for something else, such as the retry of a failed delivery, can take longer.
   A role message that a client publishes straight onto NATS has no such bound: the role lane has a connection of its own, so the cut pod goes on taking messages that it cannot forward, and each waits until the main connection is back, or is lost.
