@@ -11,10 +11,10 @@ export function missingDescriptions(target: Locator): Promise<string[]> {
 }
 
 export async function failTooltip(page: Page) {
-  const failed = Promise.withResolvers<void>();
+  const failed = Promise.withResolvers<string>();
   await page.route(TOOLTIP_ASSET, async (route) => {
     await route.abort();
-    failed.resolve();
+    failed.resolve(route.request().url());
   });
   return { failed: failed.promise };
 }

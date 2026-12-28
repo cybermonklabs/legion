@@ -908,7 +908,7 @@ test("a priority's tooltip that cannot load leaves the page and its keys as they
   const seeded = await seedMatrix();
   const alice = await asUser(browser, READER);
   try {
-    const page = await readerPage(alice);
+    const page = await readerPage(alice, seeded.clock);
     let loads = 0;
     page.on("load", () => {
       loads++;
@@ -925,13 +925,8 @@ test("a priority's tooltip that cannot load leaves the page and its keys as they
     await expect(tag).toHaveAccessibleName(inheritedWords(seeded));
     await page.keyboard.press("Tab");
     await tag.focus();
-    await popup.failed;
-    await page.evaluate(
-      () =>
-        new Promise<void>((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-        )
-    );
+    await page.evaluate((src) => import(src).catch(() => undefined), await popup.failed);
+    await page.clock.runFor(1_000);
     await expect(tag).toBeFocused();
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     expect(await missingDescriptions(tag), "unresolved descriptions after a failed load").toEqual(
