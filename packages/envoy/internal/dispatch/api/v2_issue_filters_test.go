@@ -3965,3 +3965,76 @@ func TestEveryV2IssueListReadAnswersTheComponentsReasonTree(t *testing.T) {
 		}
 	}
 }
+
+func TestChangedAfterHoldsTheSnapshotGrants(t *testing.T) {
+	for _, scope := range []string{"", "&project=" + privateTestProject + "&project=" + brokerTestProject} {
+		t.Run("list"+scope, func(t *testing.T) {
+			hook := &afterTheViewerRead{}
+			rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
+			seedSnapshotReader(t, rig.database)
+			read := signedListSnapshotReader(t, rig)
+			create := func(project, title string) (string, int64) {
+				t.Helper()
+				key := rig.issue(t, project, title, nil)
+				var id int64
+				if err := rig.database.Pool.QueryRow(t.Context(), `select last_event_id from issue_last_event where key=$1`, key).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				return key, id
+			}
+			_, cursor := create(brokerTestProject, "Before the cursor")
+			hidden, lost := create(privateTestProject, "Private after withdrawal")
+			visible, next := create(brokerTestProject, "Still visible")
+			last, end := create(brokerTestProject, "On the following page")
+			if !(cursor < lost && lost < next && next < end) {
+				t.Fatalf("unexpected event order %d %d %d %d", cursor, lost, next, end)
+			}
+			awaitSafeHorizon(t, rig.served)
+			get := func(query string, after int64, limit int, want ...string) v2ChangedAfterTestPage {
+				t.Helper()
+				path := fmt.Sprintf("/api/v2/issues?changed_after=%d&limit=%d%s", after, limit, query)
+				res := read(http.MethodGet, path, nil)
+				p := decodeBody[v2ChangedAfterTestPage](t, res)
+				if res.Code != http.StatusOK || !slices.Equal(p.keys(), want) {
+					t.Fatalf("%s: status %d, keys %v through %d, want %v", path, res.Code, p.keys(), p.ChangedThrough, want)
+				}
+				return p
+			}
+			get(scope, cursor, 10, hidden, visible, last)
+			hook.act = func() { takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject) }
+			hook.armed.Store(true)
+			page := get(scope, cursor, 1, visible)
+			if !hook.ran.Load() || page.ChangedComplete || page.ChangedThrough != next {
+				t.Fatalf("after withdrawal: through %d, complete %v, want %d with more", page.ChangedThrough, page.ChangedComplete, next)
+			}
+			get(scope, page.ChangedThrough, 10, last)
+			get(scope, cursor, 10, visible, last)
+			get("&project="+privateTestProject, cursor, 10)
+
+			// Restore access between the gate and the snapshot. The initial gate
+			// cannot prune a project that the snapshot will see again.
+			hook.act = func() {
+				ctx := t.Context()
+				tx, err := rig.database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				by := model.Actor{Kind: "user", ID: brokerTestPerson}
+				if _, _, err := access.AddPrincipal(ctx, tx, rig.deps.Events, privateTestProject, "person", snapshotReader, by); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hook.ran.Store(false)
+			hook.armed.Store(true)
+			get(scope, cursor, 10, hidden, visible, last)
+			if !hook.ran.Load() {
+				t.Fatal("grant hook did not run")
+			}
+			get("&project="+privateTestProject, cursor, 10, hidden)
+		})
+	}
+}
