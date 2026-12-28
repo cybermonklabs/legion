@@ -605,16 +605,13 @@ func lockGoingSources(ctx context.Context, tx pgx.Tx, login string, issues, proj
 }
 
 func (a *AgentListener) workerReleaseContext(ctx context.Context, run string) context.Context {
-	if a.private != nil {
-		return a.publicationContext(ctx, run)
-	}
 	return goingrun.WithPublicationCheck(a.storeContext(ctx), func(ctx context.Context, tx pgx.Tx) (func(context.Context, pgx.Tx) error, error) {
 		deadline, err := goingrun.WorkBudgetDeadline(ctx, tx, run)
 		if err != nil {
 			return nil, err
 		}
 		return func(ctx context.Context, tx pgx.Tx) error {
-			return checkWorkerGrantDeadline(ctx, tx, run, deadline)
+			return markDeniedWorkerPublication(checkWorkerGrantDeadline(ctx, tx, run, deadline))
 		}, nil
 	})
 }

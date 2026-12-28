@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -917,6 +918,8 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 	for _, name := range []string{
 		"approved_landing_shared_cookie_expires",
 		"approved_landing_shared_cookie_expires_after_statement_error",
+		"unix_approved_landing_shared_cookie_expires",
+		"unix_approved_landing_shared_cookie_expires_after_statement_error",
 		"finish_shared_cookie_expires",
 		"plan_changed_with_live_authority",
 	} {
@@ -925,7 +928,12 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 			w := newCommandWitness(t)
 			issue := createTestIssue(t, w.alice, commandWitnessProject, "Original dock name")
 			id := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: e4PlanWords}, ""))
-			client := workerTLSClientFor(t, w.server)
+			transport := "tls"
+			kind, unix := strings.CutPrefix(name, "unix_")
+			if unix {
+				transport = "unix"
+			}
+			client := workerReleaseTestClient(t, w.server, transport)
 			run := s7Claim(t, client, id, name)
 			workerTLSProposeRename(t, client, run, issue, "Approved dock name")
 			path := commandBarRuns + "/" + id
@@ -949,7 +957,7 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 			if planChanged {
 				change = `update going_plan_rows set state = 'waiting'
 					where run_id = new.run_id and plan = new.plan and row = new.row;`
-			} else if name == "approved_landing_shared_cookie_expires_after_statement_error" {
+			} else if kind == "approved_landing_shared_cookie_expires_after_statement_error" {
 				change += ` raise exception 'cannot record the plan landing';`
 			}
 			s7Exec(t, w.db, `create sequence landing_attempted`)
@@ -974,7 +982,7 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 				update going_runs set lease_ends_at = (select expires_at from grant_expiry) where id = $1`, id, plan.Number)
 			}
 			var callErr error
-			if strings.HasPrefix(name, "approved_landing_") {
+			if strings.HasPrefix(kind, "approved_landing_") {
 				_, callErr = client.Call(ctx, request)
 			} else {
 				listener := &AgentListener{s: w.server, private: &privateWorker{}}
