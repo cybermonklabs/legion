@@ -643,15 +643,23 @@ func searchBM25Fused(addIssues bool, window searchWindow) string {
                     from legs group by kind, id, list) per_list) placed
    group by kind, id
 ),
+query_words as (
+  select tsvector_to_array(to_tsvector('english', regexp_replace(term, '[^[:alnum:]]+', ' ', 'g'))) as words
+    from q where not exists (select 1 from legs where own)
+),
 issue_leads as (
-  select id, place
-    from (select id, row_number() over (order by sum(1.0 / ($8 + place)) * max(lift) desc, max(updated_at) desc, id) as place
-            from (select id, updated_at, lift, row_number() over (partition by list order by r desc, updated_at desc, id) as place
-                    from (select id, list, max(r) as r, max(updated_at) as updated_at,
+  select id, row_number() over (order by score desc, updated_at desc, id) as place
+    from (select id, any_value(title) as title, sum(1.0 / ($8 + place)) * max(lift) as score, max(updated_at) as updated_at
+            from (select id, title, updated_at, lift, row_number() over (partition by list order by r desc, updated_at desc, id) as place
+                    from (select id, list, any_value(issue_title) as title, max(r) as r, max(updated_at) as updated_at,
                                  case when any_value(issue_status) in ('done', 'icebox') then 1 else %[4]g end as lift
-                            from legs, q where kind = 'issue' and not (id = any(q.own_keys)) group by id, list) per_list) placed
-           group by id) ordered
-   where place <= %[5]d
+                            from legs where kind = 'issue' group by id, list) per_list) placed
+           group by id) scored, query_words
+   where cardinality(words) > 0
+     and %[6]g * cardinality(words) <= (select count(*) from unnest(words) as word
+           where word = any(tsvector_to_array(to_tsvector('english', regexp_replace(title, '[^[:alnum:]]+', ' ', 'g')))))
+   order by score desc, updated_at desc, id
+   limit %[5]d
 ),
 documents_best as (
   select distinct on (l.issue_key) l.issue_key, d.id as document_id, d.score,
@@ -669,12 +677,12 @@ fused as (
               else f.score end as score,
          case when f.kind = 'issue' then b.document_id end as passage_id,
          case when f.kind = 'issue' and b.score + %[2]g >= f.score then b.score end as passage_score,
-         case when not f.own_lead then i.place end as lead_place
+         i.place as lead_place
     from fused_lists f
     left join documents_best b on f.kind = 'issue' and b.issue_key = f.id
     left join issue_leads i on f.kind = 'issue' and i.id = f.id%[3]s
 ),
-`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument, added, searchOpenIssueLift, searchIssueLeads)
+`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument, added, searchOpenIssueLift, searchIssueLeads, searchIssueLeadTitleShare)
 }
 
 func searchIssueAddedFilters(window searchWindow) string {
@@ -685,8 +693,9 @@ func searchIssueAddedFilters(window searchWindow) string {
 const searchIssueAboveItsDocument = 1e-9
 
 const (
-	searchIssueLeads    = 3
-	searchOpenIssueLift = 1.15
+	searchIssueLeads          = 3
+	searchIssueLeadTitleShare = 0.66
+	searchOpenIssueLift       = 1.15
 )
 
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {

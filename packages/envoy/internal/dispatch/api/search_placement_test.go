@@ -298,42 +298,68 @@ func dumpPlacement(results []displaymodel.SearchResult) string {
 	return b.String()
 }
 
-func TestTheThreeBestIssuesLeadFullSearchAndAnOpenOneIsRaised(t *testing.T) {
+func TestIssuesWhoseTitlesHoldTheQuerysWordsLeadFullSearch(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	const word = "quillfeather"
+	const query = "quillfeather lantern rota"
 	host := createSearchIssue(t, handler, "LEADS", "Weekly crew log", "Nothing of note.")
 	for range 6 {
-		searchComment(t, handler, host, "alice", word+" "+word+".")
+		searchComment(t, handler, host, "alice", query+", "+query+".")
 	}
-	finished := createSearchIssue(t, handler, "LEADS", "Ledger of the north quay", "The "+word+" ledger. The "+word+" quay.")
-	open := createSearchIssue(t, handler, "LEADS", "Roster of the south quay", "The "+word+" roster is kept by the crews of the south quay.")
-	shelved := createSearchIssue(t, handler, "LEADS", "Lanterns of the west quay", "The "+word+" lanterns are lit at dusk by the crews of the west quay, and put out at dawn.")
-	fourth := createSearchIssue(t, handler, "LEADS", "Ropes of the east quay",
-		"The crews of the east quay coil the ropes each evening, count them against the list in the store, "+
-			"mend the worn ones, and hang the rest to dry; one note in the list names "+word+".")
-	for key, status := range map[string]string{finished: "done", shelved: "icebox", fourth: "icebox"} {
-		if _, err := database.Pool.Exec(t.Context(), "update issues set status = $2 where key = $1", key, status); err != nil {
-			t.Fatalf("set %s to %s: %v", key, status, err)
+	finished := createSearchIssue(t, handler, "LEADS", "Quillfeather lantern rota", "The "+query+" of the north quay.")
+	open := createSearchIssue(t, handler, "LEADS", "Rota/lantern plan", "Who trims each quillfeather wick, by week, on the south quay.")
+	oneWord := createSearchIssue(t, handler, "LEADS", "Quillfeather ledger", "The "+query+", the "+query+" and the "+query+".")
+	if _, err := database.Pool.Exec(t.Context(), "update issues set status = 'done' where key = $1", finished); err != nil {
+		t.Fatalf("finish %s: %v", finished, err)
+	}
+	read := func(t *testing.T, q, mode string, more url.Values) []string {
+		t.Helper()
+		values := url.Values{"q": {q}, "keywords_only": {mode}}
+		for name, value := range more {
+			values[name] = value
 		}
-	}
-	for _, mode := range []string{"true", "false"} {
-		body := searchResponse(t, handler, url.Values{"q": {word}, "keywords_only": {mode}}.Encode())
 		var hits []string
-		for _, result := range body.Results {
+		for _, result := range searchResponse(t, handler, values.Encode()).Results {
 			hits = append(hits, result.Kind+"/"+result.ID)
 		}
-		if want := []string{"issue/" + open, "issue/" + finished, "issue/" + shelved}; len(hits) < 4 || !slices.Equal(hits[:3], want) {
-			t.Fatalf("keywords_only=%s: the page is %v; want it to start with %v, the open issue raised above the better-matching finished one", mode, hits, want)
+		return hits
+	}
+	for _, mode := range []string{"true", "false"} {
+		hits := read(t, query, mode, nil)
+		if len(hits) < 4 {
+			t.Fatalf("keywords_only=%s: the page is %v; want the issues and the comments", mode, hits)
 		}
-		if at := slices.Index(hits, "issue/"+fourth); at < 4 {
-			t.Errorf("keywords_only=%s: the fourth issue stands at %d of %v; want it below a comment, since three issues lead", mode, at, hits)
+		leads := slices.Sorted(slices.Values(hits[:2]))
+		if want := slices.Sorted(slices.Values([]string{"issue/" + finished, "issue/" + open})); !slices.Equal(leads, want) {
+			t.Errorf("keywords_only=%s: the page is %v; want it to start with %v, whose titles hold two words of the three or more", mode, hits, want)
 		}
-		for offset := range 5 {
-			page := searchResponse(t, handler, url.Values{"q": {word}, "keywords_only": {mode}, "limit": {"1"}, "offset": {strconv.Itoa(offset)}}.Encode())
-			if len(page.Results) != 1 || page.Results[0].Kind+"/"+page.Results[0].ID != hits[offset] {
-				t.Errorf("keywords_only=%s: the page of one hit at offset %d is %+v; want %s, the whole page's hit there", mode, offset, page.Results, hits[offset])
+		if hits[2] == "issue/"+oneWord {
+			t.Errorf("keywords_only=%s: the page is %v; want %s, whose title holds one word of the three, left where its score puts it, below the comments", mode, hits, oneWord)
+		}
+		for offset := range 4 {
+			one := read(t, query, mode, url.Values{"limit": {"1"}, "offset": {strconv.Itoa(offset)}})
+			if !slices.Equal(one, hits[offset:offset+1]) {
+				t.Errorf("keywords_only=%s: the page of one hit at offset %d is %v; want %s, the whole page's hit there", mode, offset, one, hits[offset])
 			}
 		}
+		if named := read(t, oneWord+" lantern rota", mode, nil); named[0] != "issue/"+oneWord || named[1] == "issue/"+finished || named[1] == "issue/"+open {
+			t.Errorf("keywords_only=%s: a query naming %s answers %v; want that issue first and no other issue raised", mode, oneWord, named)
+		}
+	}
+}
+
+func TestAnOpenIssueLeadsAFinishedOneThatMatchesAsWell(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	open := createSearchIssue(t, handler, "LIFTS", "Ropemaker survey", "Notes of the quay.")
+	finished := createSearchIssue(t, handler, "LIFTS", "Ropemaker survey", "Notes of the quay.")
+	if keys := searchIssueKeys(searchResponse(t, handler, "q=ropemaker+survey")); !slices.Equal(keys, []string{finished, open}) {
+		t.Fatalf("with both open the issues are %v; want the newer %s first, so that finishing it decides the order below", keys, finished)
+	}
+	if _, err := database.Pool.Exec(t.Context(), "update issues set status = 'done' where key = $1", finished); err != nil {
+		t.Fatalf("finish %s: %v", finished, err)
+	}
+	if keys := searchIssueKeys(searchResponse(t, handler, "q=ropemaker+survey")); !slices.Equal(keys, []string{open, finished}) {
+		t.Errorf("with %s done the issues are %v; want the open %s first", finished, keys, open)
 	}
 }
