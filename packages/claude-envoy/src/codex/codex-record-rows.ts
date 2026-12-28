@@ -17,6 +17,7 @@ import {
   isRolloutOf,
   jsonObject,
   openRollout,
+  presentRollouts,
   readExactly,
   rolloutHead,
   threadRollouts,
@@ -57,6 +58,10 @@ interface HeldRollout {
   owner: string | undefined
   ancestor: HeldRollout | undefined
   content: ReadRollout | undefined
+}
+
+function rolloutFile({ location }: RowReference): string {
+  return location.kind === "bytes" ? basename(location.fileId) : location.entryId
 }
 
 export function rolloutRowKey({ location }: RowReference): string {
@@ -318,19 +323,18 @@ export function createCodexRecordRows(options: {
     return [...shown.values()].flatMap(({ line }) => line)
   }
 
-  function isGoneWithItsThread({ location }: RowReference): boolean {
-    if (location.kind !== "bytes") return false
-    const name = basename(location.fileId)
-    return (
-      options.threads().some((thread) => thread !== options.thread && isRolloutOf(name, thread)) &&
-      !held.values().some(({ path, placed }) => placed && basename(path) === name)
-    )
-  }
-
   async function rowsWith(recorded: readonly RowReference[]): Promise<readonly CodexRecordRow[]> {
     const shown = await rows()
     const keys = new Set(shown.map(({ key }) => key))
-    const lost = recorded.find((row) => !keys.has(rolloutRowKey(row)) && !isGoneWithItsThread(row))
+    const missing = recorded.filter((row) => !keys.has(rolloutRowKey(row)))
+    if (missing.length === 0) return shown
+    const files = new Set(missing.map(rolloutFile))
+    const present =
+      options.thread === binding.sessionId ? files : await presentRollouts(options.codexHome, files)
+    const lost = missing.find((row) => {
+      const file = rolloutFile(row)
+      return isRolloutOf(file, options.thread) || present.has(file)
+    })
     if (lost === undefined) return shown
     throw new Error(`the thread's Codex rollouts have lost the recorded row ${rolloutRowKey(lost)}`)
   }

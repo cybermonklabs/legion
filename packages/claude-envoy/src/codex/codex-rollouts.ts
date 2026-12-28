@@ -140,6 +140,19 @@ export async function threadRollouts(home: string, threadId: string): Promise<re
   return own
 }
 
+/** The rollouts of these file names that are in either place, also where Codex has compressed one. */
+export async function presentRollouts(
+  home: string,
+  files: ReadonlySet<string>,
+): Promise<ReadonlySet<string>> {
+  const paths = await rolloutsNamed(
+    home,
+    "**/*.jsonl{,.zst}",
+    (stem) => files.has(`${stem}.jsonl`) || files.has(basename(stem, ".zst")),
+  )
+  return new Set(paths.map((path) => basename(path, ".zst")))
+}
+
 export async function ancestorRollout(
   home: string,
   rolloutId: string,
