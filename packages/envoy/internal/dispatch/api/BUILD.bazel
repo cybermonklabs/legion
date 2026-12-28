@@ -198,6 +198,7 @@ _TEST_MEMBERSHIP = {
         "references_access_reserved",
         "round_trips",
         "round_trips_at_a_cut",
+        "round_trips_threads",
         "snapshot_grants",
         "source_guards",
         "term_list_walks",
@@ -225,6 +226,7 @@ go_test(
             _TEST_MEMBERSHIP["board_telemetry"] +
             _TEST_MEMBERSHIP["round_trips"] +
             _TEST_MEMBERSHIP["round_trips_at_a_cut"] +
+            _TEST_MEMBERSHIP["round_trips_threads"] +
             _TEST_MEMBERSHIP["cut_bounds"] +
             _TEST_MEMBERSHIP["builtin_ranker"] +
             _TEST_MEMBERSHIP["builtin_hidden_rows"] +
@@ -308,7 +310,7 @@ go_test(
     env = _API_ENV,  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 45,  # keep
+    shards = 44,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "bun",
@@ -603,6 +605,23 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_TEST_MEMBERSHIP["round_trips"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    services = ["postgres"],
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_round_trips_threads_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["round_trips_threads"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 300,
