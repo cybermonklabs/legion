@@ -358,10 +358,12 @@ func Code(code string) string {
 	return ""
 }
 
-// Description returns the description of a server's refusal where each word of it is plain or it is
-// one of the broker's own refusals (refusalTemplates), and a fixed text in its place otherwise.
+// Description returns the description of a server's refusal, and a fixed text in its place where it
+// may hold a credential: the names in it decide for one of the broker's own refusals
+// (refusalTemplates), and each of its words for any other.
 func Description(text string) string {
-	if plainWords(text) || brokersRefusal(text) {
+	prints, known := brokersRefusal(text)
+	if prints || !known && plainWords(text) {
 		return text
 	}
 	return descriptionNotPrinted

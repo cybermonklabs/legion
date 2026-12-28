@@ -82,10 +82,14 @@ func TestARefusalsLimitsOnEachSide(t *testing.T) {
 		unregistered + "legion-daemon:OPS" + registered:                           true,
 		unregistered + "legion-daemon:ops/fleet" + registered:                     true,
 		unregistered + "legion-daemon:hunter2" + registered:                       false,
-		audience + long + ".":                 true,
-		audience + long + "a.":                false,
-		strings.Repeat("a", 32) + ": " + read: true,
-		strings.Repeat("a", 33) + ": " + read: false,
+		unregistered + "123456789012-123456789012" + registered:                   false,
+		audience + "https://127.0.0.1:8080.":                                      true,
+		audience + "https://127.0.0.1:8080/123456789.":                            false,
+		audience + "https://id.example//123.123.123.123.":                         false,
+		audience + long + ".":                                                     true,
+		audience + long + "a.":                                                    false,
+		strings.Repeat("a", 32) + ": " + read:                                     true,
+		strings.Repeat("a", 33) + ": " + read:                                     false,
 	} {
 		if got := Description(refusal) == refusal; got != prints {
 			t.Errorf("Description prints %q: %t, want %t", refusal, got, prints)

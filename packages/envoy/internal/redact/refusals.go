@@ -91,19 +91,19 @@ var refusalForms = sync.OnceValue(func() []*regexp.Regexp {
 	return forms
 })
 
-func brokersRefusal(text string) bool {
+func brokersRefusal(text string) (prints, known bool) {
 	for _, form := range refusalForms() {
 		if slots := form.FindStringSubmatch(text); slots != nil {
-			return !slices.ContainsFunc(slots[1:], valueHoldsToken)
+			return !slices.ContainsFunc(slots[1:], valueHoldsToken), true
 		}
 	}
-	return false
+	return false, false
 }
 
-var uuid = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
+var uuidOrIPv4Host = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|^https?://[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]{1,5})?`)
 
 func valueHoldsToken(value string) bool {
-	rest, digits := uuid.ReplaceAllString(value, ""), 0
+	rest, digits := uuidOrIPv4Host.ReplaceAllString(value, ""), 0
 	for _, r := range rest {
 		if unicode.IsNumber(r) {
 			digits++
