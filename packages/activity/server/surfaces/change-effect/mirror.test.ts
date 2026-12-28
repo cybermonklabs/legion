@@ -19,8 +19,9 @@ import { origin as makeOrigin } from "./test-origin";
 const temp = temporaryDirectories("activity-change-effect-mirror", {
   root: memoryRoot({ need: 16 * 1024 * 1024 }),
 });
-// A row that builds a repository and refreshes its mirror spawns some 40 git processes; on a
-// loaded box it took up to 18 s, past the command's 5 s guard, so it takes twice that.
+// A row that builds a repository and refreshes its mirror starts dozens of Git processes; on a
+// loaded machine that took several times the command's 5 s guard, so the guard is twice the
+// slowest time seen.
 const gitRowGuardMs = 40_000;
 const signal = new AbortController().signal;
 const empty: Sources = {

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { Selection } from "../../../shared/contract";
 import { checkQuestion, configuredScopeNames, parseQuestion, type Snapshot } from "./question";
 
-const projects = new Set(["DEMO", "LAB", "NEXT", "WILLOW", "ROADMAP"]);
+const projects = new Set(["DEMO", "LAB", "NEXT", "WILLOW", "HYACINTH"]);
 const now = Date.parse("2026-12-23T21:00:20.000Z");
 const day: Selection["window"] = {
   from: "2026-12-22T21:00:20.000Z",
@@ -879,7 +879,7 @@ test("refuses project words in any case, sessions with no linked issue and unrea
     "How many issues are assigned to lab?",
     "How many lab-related issues are open?",
     // A project key that is also a common word refuses too (the safe direction).
-    "Which issues have a roadmap?",
+    "Which issues mention a hyacinth?",
     "How many sessions ran with no linked issue?",
     "How many sessions ran without a linked issue?",
     "How many sessions were not linked to an issue?",

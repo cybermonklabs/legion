@@ -65,21 +65,26 @@ describe("whether the window's tool time and model cost are read", () => {
   });
 
   test("a host of the window's sessions whose calls were not read leaves the window not read, naming it", () => {
-    expect(costedHours(from, to, readAfter, ["legion-maple"])).toEqual({
+    expect(costedHours(from, to, readAfter, ["fixture-host.example.invalid"])).toEqual({
       state: "notRead",
-      hosts: ["legion-maple"],
+      hosts: ["fixture-host.example.invalid"],
     });
   });
 
   test("and so it does where the calls read holds part of the window", () => {
-    expect(costedHours(from, to, kept(at("2026-12-26T23:30:00Z")), ["legion-maple"])).toEqual({
+    expect(
+      costedHours(from, to, kept(at("2026-12-26T23:30:00Z")), ["fixture-host.example.invalid"])
+    ).toEqual({
       state: "notRead",
-      hosts: ["legion-maple"],
+      hosts: ["fixture-host.example.invalid"],
     });
   });
 
   test("calls never read are not read for the window, named as not read yet rather than by host", () => {
-    expect(costedHours(from, to, null, ["legion-maple"])).toEqual({ state: "notRead", hosts: [] });
+    expect(costedHours(from, to, null, ["fixture-host.example.invalid"])).toEqual({
+      state: "notRead",
+      hosts: [],
+    });
   });
 });
 

@@ -108,11 +108,11 @@ describe("an experiment's graded change over a window", () => {
   test("a repository the registry names no grade of makes every total unknown, and names it", () => {
     const db = model();
     grades(db, [{ pushed: "2026-12-27T06:00:00Z", functions: 5 }]);
-    const graded = readGraded(db, ["linux-exp-one", "linux-exp-two"], from, to, "acme");
+    const graded = readGraded(db, ["linux-exp-one", "linux-exp-spruce-two"], from, to, "acme");
     expect(graded.functionsAdded).toBeNull();
     expect(graded.pointsAdded).toBeNull();
     expect(graded.coversWindow).toBe(false);
-    expect(graded.reason).toContain("linux-exp-two");
+    expect(graded.reason).toContain("linux-exp-spruce-two");
     expect(graded.reason).not.toContain("linux-exp-one");
   });
 

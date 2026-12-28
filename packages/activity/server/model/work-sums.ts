@@ -427,7 +427,13 @@ export const transcriptCoverage = `transcript_coverage AS (
   FROM coverage WHERE source = 'transcripts' GROUP BY host
 )`;
 
-/** A session whose last record is this close to its certified time may still be running. */
+/**
+ * A session whose last record is this close to its certified time may still be running.
+ * The margin allows for a lag of about an hour between a session's activity and the preview's read.
+ * Replayed on earlier import cuts with that lag, a one-hour margin caught most of the sessions that
+ * were still running where a 15-minute margin caught fewer, and few of the sessions it called
+ * complete turned out to be still running.
+ */
 export const openSessionMs = 60 * 60_000;
 
 /**

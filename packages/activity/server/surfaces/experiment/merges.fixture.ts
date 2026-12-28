@@ -14,7 +14,7 @@ export const experiments = [experimentId];
 export const runKey = "one-launch-1";
 export const launched = '["experiment_path"]';
 export const word = (value: number) => new RegExp(`\\b${value}\\b`);
-export const proof = "kernel/sched/Proof.lean";
+export const proof = "orchard/lantern/Proof.lean";
 
 export const prepared = (
   db: Database,

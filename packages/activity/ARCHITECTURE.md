@@ -77,6 +77,7 @@ Coverage shows the last history error after three full turns without a part.
 Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time, in parts of 32 of that project's issues, and a project whose read fails publishes without its stage marks.
 The store's view reaches its rows through the project and issue.
 It builds every visit of each issue with its checks before applying the window filter, so memory use grows with the number of issues in the part.
+On a large project, a part of 32 issues stayed within the store's per-query memory limit where a part of 64 did not.
 A part the store stops at its time or memory limit is halved, down to one issue, because each half is disjoint and a part yields nothing before it is whole.
 One issue the store still refuses for memory is too big for that limit, so the read leaves it unread and names it; one it stopped at its time limit is tried twice more.
 A read that names the issues it has no marks for publishes the marks of every other issue of the project, because those are whole; any other failure stops after an unknown part of the project, so none of its marks are published.

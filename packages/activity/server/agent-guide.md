@@ -45,6 +45,7 @@ All durations are in milliseconds. `timeByState` splits a session's time by the 
 - `poll_loop`: inside a running poll tool. `message_wait`: inside a running wait-for-message tool. `parked`: between turns.
 - `stalled`: a background launch that stalled. `interrupted`: an interrupted turn.
 - `outside_classifier`: inside the session's transcript span, before its first or after its last classified interval. Work totals exclude this state. The span ends at the newest entry observed in the session's source, even if that entry was discarded.
+  When a Legion source records a final entry after the last message and classification ends at that message, the time between them counts here. For Legion sessions, that tail is most of this state.
 - `residual_gap`: inside the classifier's span, but in no counted interval.
 
 `timeByPart` groups them: work is `model` plus `tool_work`; waiting is `poll_loop`, `message_wait` and `parked`; stalled, interrupted, outside classifier and residual gap stand alone; unknown is time from another classifier version or an unknown state. `density[i]` is the number of distinct sessions with recorded activity in bucket i, which covers `[window.from + i × bucketMs, window.from + (i + 1) × bucketMs)`. A row's `buckets` hold the same count for that row's sessions.

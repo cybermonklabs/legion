@@ -1,33 +1,34 @@
 import assert from "node:assert/strict";
+import { projectKeySchema, timestampSchema } from "../../shared/contract";
 import { queries } from "./queries";
 
 const args = Bun.argv.slice(2);
 const [cutoff, completeProject, incompleteProject] = args;
 assert(
   args.length === 3 && cutoff && completeProject && incompleteProject,
-  "Usage: bun sql-links-control.ts <UTC cutoff> <complete project> <incomplete project>"
+  "sql-links-control: usage: bun sql-links-control.ts <UTC cutoff> <complete project> <incomplete project>"
 );
 assert(
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(cutoff),
-  "The cutoff must be an ISO 8601 UTC timestamp ending in Z."
+  timestampSchema.safeParse(cutoff).success,
+  "sql-links-control: the cutoff must be a valid ISO 8601 UTC timestamp."
 );
 const to = Date.parse(cutoff);
-const cutoffWithMilliseconds = cutoff.replace(/(T\d{2}:\d{2}:\d{2})Z$/, "$1.000Z");
+assert(Number.isFinite(to), "sql-links-control: the cutoff must be a valid date and time.");
 assert(
-  Number.isFinite(to) && new Date(to).toISOString() === cutoffWithMilliseconds,
-  "The cutoff must be a valid date and time."
+  projectKeySchema.safeParse(completeProject).success &&
+    projectKeySchema.safeParse(incompleteProject).success,
+  "sql-links-control: both projects must be uppercase project keys."
 );
-const projectKey = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$/;
-assert(
-  projectKey.test(completeProject) && projectKey.test(incompleteProject),
-  "Both projects must be uppercase project keys."
+assert.notEqual(
+  completeProject,
+  incompleteProject,
+  "sql-links-control: choose two distinct projects."
 );
-assert.notEqual(completeProject, incompleteProject, "Choose two distinct projects.");
 const from = to - 24 * 60 * 60 * 1000;
 const parameters = { from, to, observedAt: to, issueKeys: "[]" };
 function bind(query: string) {
   return query.replace(/\{(\w+):([^}]+)\}/g, (_, key: keyof typeof parameters, type) => {
-    assert(Object.hasOwn(parameters, key), `No pinned parameter for ${key}`);
+    assert(Object.hasOwn(parameters, key), `sql-links-control: No query parameter for ${key}.`);
     return `CAST(${parameters[key]}, '${type}')`;
   });
 }
@@ -71,28 +72,35 @@ const output = Bun.spawnSync(["tq", "sql", "--format", "JSONEachRow", sql], {
   stderr: "pipe",
   timeout: 25_000,
 });
-assert(output.success, `Pinned links: tq exited ${output.exitCode}. ${output.stderr.toString()}`);
+assert(
+  output.success,
+  `sql-links-control: tq exited ${output.exitCode}. ${output.stderr.toString()}`
+);
 const result = output.stdout.toString().trim();
-assert(result, "Link control: the query returned no rows.");
+assert(result, "sql-links-control: the query returned no rows.");
 const rows = result.split("\n").map((line) => JSON.parse(line));
 assert.deepEqual(
   rows.map((row) => row.scope),
-  [completeProject, incompleteProject, "all"].sort()
+  [completeProject, incompleteProject, "all"].sort(),
+  "sql-links-control: the answer must have one row for each project and one for all."
 );
 for (const row of rows) {
-  assert(row.indexed > 0, `${row.scope}: the reference enumerated no links.`);
+  assert(row.indexed > 0, `sql-links-control: ${row.scope}: the reference enumerated no links.`);
   if (row.scope === completeProject) {
     assert.equal(
       row.snapshotsOnlyMissing,
       0,
-      `${row.scope}: every linked issue in this cut has a snapshot.`
+      `sql-links-control: ${row.scope}: every linked issue in this cut has a snapshot.`
     );
   } else {
-    assert(row.snapshotsOnlyMissing > 0, `${row.scope}: snapshots alone did not lose any links.`);
+    assert(
+      row.snapshotsOnlyMissing > 0,
+      `sql-links-control: ${row.scope}: snapshots alone did not lose any links.`
+    );
   }
-  assert.equal(row.missing, 0, `${row.scope}: missing source links.`);
-  assert.equal(row.extra, 0, `${row.scope}: extra source links.`);
-  assert.equal(row.published, row.indexed, `${row.scope}: link counts differ.`);
+  assert.equal(row.missing, 0, `sql-links-control: ${row.scope}: missing source links.`);
+  assert.equal(row.extra, 0, `sql-links-control: ${row.scope}: extra source links.`);
+  assert.equal(row.published, row.indexed, `sql-links-control: ${row.scope}: link counts differ.`);
   console.log(
     `${row.scope}: ${row.published}/${row.indexed} links, ${row.missing} missing, ${row.extra} extra; snapshots alone omit ${row.snapshotsOnlyMissing}.`
   );

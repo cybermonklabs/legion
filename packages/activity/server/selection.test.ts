@@ -616,7 +616,7 @@ test("a project's missing stage marks show only in a selection that can hold its
             ancestors: ["STARLING-3"],
           };
           yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
-          yield { key: "WILLOW-71", project: "WILLOW", title: null, status: null, ancestors: [] };
+          yield { key: "WILLOW-1", project: "WILLOW", title: null, status: null, ancestors: [] };
         },
         async *memberships() {},
         async *activity() {},
@@ -648,10 +648,10 @@ test("a project's missing stage marks show only in a selection that can hold its
     const starling = stageMarksMissingDetail("STARLING", 100, cause);
     expect(notes({ kind: "project", project: "STARLING" })).toEqual([starling]);
     expect(notes({ kind: "roots", roots: ["STARLING-4"] })).toEqual([starling]);
-    expect(notes({ kind: "roots", roots: ["STARLING-3", "WILLOW-71"] })).toEqual([starling]);
+    expect(notes({ kind: "roots", roots: ["STARLING-3", "WILLOW-1"] })).toEqual([starling]);
     expect(notes({ kind: "all" })).toEqual([demo, starling]);
     expect(notes({ kind: "project", project: "WILLOW" })).toEqual([]);
-    expect(notes({ kind: "roots", roots: ["WILLOW-71"] })).toEqual([]);
+    expect(notes({ kind: "roots", roots: ["WILLOW-1"] })).toEqual([]);
     expect(notes(experimentScope)).toEqual([]);
   } finally {
     errors.mockRestore();

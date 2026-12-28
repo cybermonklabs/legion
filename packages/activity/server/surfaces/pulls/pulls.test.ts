@@ -389,15 +389,15 @@ test("a dismissal cancels only the review it names, so a live decision of anothe
     {
       credits: [{}, { number: 42 }, { number: 43 }],
       events: [
-        decision(6193121314, "changes_requested", "09:00:00"),
-        decision(6420837705, "approved", "11:55:52"),
-        dismissal(6193121314, "11:57:04"),
-        dismissal(6328577778, "11:57:07"),
-        decision(7001, "approved", "11:00:00", 42),
-        dismissal(7001, "12:00:00", 42),
-        decision(7002, "changes_requested", "10:00:00", 43),
-        decision(7003, "approved", "11:00:00", 43),
-        dismissal(7003, "12:00:00", 43),
+        decision(8153902764, "changes_requested", "09:14:26"),
+        decision(8365934812, "approved", "12:10:18"),
+        dismissal(8153902764, "12:11:30"),
+        dismissal(8274823705, "12:11:33"),
+        decision(7001, "approved", "11:14:26", 42),
+        dismissal(7001, "12:14:26", 42),
+        decision(7002, "changes_requested", "10:14:26", 43),
+        decision(7003, "approved", "11:14:26", 43),
+        dismissal(7003, "12:14:26", 43),
       ],
     },
     async ({ get }) => {
@@ -416,12 +416,12 @@ test("a dismissal cancels only the review it names, so a live decision of anothe
         [43, "changes_requested"],
         [number, "approved"],
       ]);
-      expect(await decisions("2026-12-23T11:58:00.000Z")).toEqual([
+      expect(await decisions("2026-12-23T12:12:26.000Z")).toEqual([
         [42, "approved"],
         [43, "approved"],
         [number, "approved"],
       ]);
-      expect(await decisions("2026-12-23T10:30:00.000Z")).toEqual([
+      expect(await decisions("2026-12-23T10:44:26.000Z")).toEqual([
         [42, null],
         [43, "changes_requested"],
         [number, "changes_requested"],
@@ -539,46 +539,46 @@ test("a job and an attempt created in the window that started after the cutoff m
   const units = (pull: number): Event[] => [
     {
       number: pull,
-      id: "job:158256495572",
+      id: "job:837260419841",
       kind: "job",
       outcome: "success",
-      native: t("03:08:00"),
-      received: t("03:08:10"),
+      native: t("04:21:18"),
+      received: t("04:21:28"),
     },
     {
       number: pull,
-      id: "job:158256495573",
+      id: "job:837260419842",
       kind: "job",
       outcome: "success",
-      native: t("04:02:24"),
-      unknownFrom: t("03:08:33"),
-      received: t("04:03:42.825"),
+      native: t("05:15:42"),
+      unknownFrom: t("04:21:51"),
+      received: t("05:17:00.417"),
     },
     {
       number: pull,
       id: "attempt:52:1",
       kind: "attempt",
       outcome: "success",
-      native: t("04:02:00"),
-      unknownFrom: t("03:08:40"),
-      received: t("04:05:00"),
+      native: t("05:15:18"),
+      unknownFrom: t("04:21:58"),
+      received: t("05:18:18"),
       runId: "52",
       attempt: 1,
     },
   ];
-  const window = { from: "2026-12-23T03:07:33.000Z", to: "2026-12-23T03:09:03.000Z" };
+  const window = { from: "2026-12-23T04:20:51.000Z", to: "2026-12-23T04:22:21.000Z" };
   await fixture(
     {
-      credits: [{}, { number: 11102 }],
+      credits: [{}, { number: 97032 }],
       events: [
         ...units(number),
-        ...units(11102),
+        ...units(97032),
         {
-          number: 11102,
+          number: 97032,
           id: "review:9",
           kind: "review",
-          native: t("03:07:00"),
-          received: t("03:08:20"),
+          native: t("04:20:18"),
+          received: t("04:21:38"),
         },
       ],
     },
@@ -597,12 +597,12 @@ test("a job and an attempt created in the window that started after the cutoff m
         }));
       const unknown = { attempts: null, requests: null, jobs: null, failedJobs: null };
       expect(await units(window.to)).toEqual([
-        { number: 11102, ...unknown },
+        { number: 97032, ...unknown },
         { number, ...unknown },
       ]);
       const known = { attempts: 0, requests: 0, jobs: 1, failedJobs: 0 };
       expect(await units()).toEqual([
-        { number: 11102, ...known },
+        { number: 97032, ...known },
         { number, ...known },
       ]);
       const detail = await detailOf(
@@ -621,22 +621,22 @@ test("a job and an attempt created in the window that started after the cutoff m
           id: "attempt:52:1",
           kind: "attempt_unknown",
           outcome: null,
-          at: "2026-12-23T03:08:40.000Z",
-          receivedAt: "2026-12-23T04:05:00.000Z",
+          at: "2026-12-23T04:21:58.000Z",
+          receivedAt: "2026-12-23T05:18:18.000Z",
         },
         {
-          id: "job:158256495573",
+          id: "job:837260419842",
           kind: "job_unknown",
           outcome: null,
-          at: "2026-12-23T03:08:33.000Z",
-          receivedAt: "2026-12-23T04:03:42.825Z",
+          at: "2026-12-23T04:21:51.000Z",
+          receivedAt: "2026-12-23T05:17:00.417Z",
         },
         {
-          id: "job:158256495572",
+          id: "job:837260419841",
           kind: "job",
           outcome: "success",
-          at: "2026-12-23T03:08:00.000Z",
-          receivedAt: "2026-12-23T03:08:10.000Z",
+          at: "2026-12-23T04:21:18.000Z",
+          receivedAt: "2026-12-23T04:21:28.000Z",
         },
       ]);
     }
@@ -649,8 +649,8 @@ test("a job created before the window that started in it by the cutoff makes Job
     id: "job:72",
     kind: "job",
     outcome: "success",
-    native: t("03:08:00"),
-    received: t("03:08:10"),
+    native: t("04:21:18"),
+    received: t("04:21:28"),
   };
   const started = (pull: number, clock: string, received: string): Event[] => [
     { ...known, number: pull },
@@ -660,42 +660,42 @@ test("a job created before the window that started in it by the cutoff makes Job
       kind: "job",
       outcome: "failure",
       native: t(clock),
-      unknownFrom: t("02:55:00"),
+      unknownFrom: t("04:08:18"),
       received: t(received),
     },
   ];
   await fixture(
     {
-      credits: [{}, { number: 11102 }, { number: 11103 }],
+      credits: [{}, { number: 97032 }, { number: 97033 }],
       events: [
-        ...started(number, "03:08:30", "04:00:00"),
-        ...started(11102, "03:08:30", "04:00:00"),
+        ...started(number, "04:21:48", "05:13:18"),
+        ...started(97032, "04:21:48", "05:13:18"),
         {
-          number: 11102,
+          number: 97032,
           id: "review:9",
           kind: "review",
-          native: t("03:07:00"),
-          received: t("03:08:20"),
+          native: t("04:20:18"),
+          received: t("04:21:38"),
         },
-        ...started(11103, "04:02:24", "04:03:42.825"),
+        ...started(97033, "05:15:42", "05:17:00.417"),
       ],
     },
     async ({ generation, get }) => {
-      const observedAt = "2026-12-23T03:09:03.000Z";
+      const observedAt = "2026-12-23T04:22:21.000Z";
       const jobs = async (to: string) =>
         (
           await listOf(
-            await get("pulls", { from: "2026-12-23T03:07:33.000Z", to, observedAt, sort: "name" })
+            await get("pulls", { from: "2026-12-23T04:20:51.000Z", to, observedAt, sort: "name" })
           )
         ).rows.map(({ number, counts, failedJobs }) => [number, counts.jobs, failedJobs]);
       expect(await jobs(observedAt)).toEqual([
-        [11103, 1, 0],
-        [11102, null, null],
+        [97033, 1, 0],
+        [97032, null, null],
         [number, null, null],
       ]);
-      expect(await jobs("2026-12-23T04:10:00.000Z")).toEqual([
-        [11103, 1, 0],
-        [11102, null, null],
+      expect(await jobs("2026-12-23T05:23:18.000Z")).toEqual([
+        [97033, 1, 0],
+        [97032, null, null],
         [number, null, null],
       ]);
       const listed = async (from: string) =>
@@ -709,13 +709,13 @@ test("a job created before the window that started in it by the cutoff makes Job
             })
           )
         ).events.map(({ id, kind, at, receivedAt }) => [id, kind, at, receivedAt]);
-      expect(await listed("2026-12-23T03:07:33.000Z")).toEqual([
-        ["job:73", "job_unknown", "2026-12-23T03:08:30.000Z", "2026-12-23T04:00:00.000Z"],
-        ["job:72", "job", "2026-12-23T03:08:00.000Z", "2026-12-23T03:08:10.000Z"],
+      expect(await listed("2026-12-23T04:20:51.000Z")).toEqual([
+        ["job:73", "job_unknown", "2026-12-23T04:21:48.000Z", "2026-12-23T05:13:18.000Z"],
+        ["job:72", "job", "2026-12-23T04:21:18.000Z", "2026-12-23T04:21:28.000Z"],
       ]);
-      expect(await listed("2026-12-23T02:50:00.000Z")).toEqual([
-        ["job:72", "job", "2026-12-23T03:08:00.000Z", "2026-12-23T03:08:10.000Z"],
-        ["job:73", "job_unknown", "2026-12-23T02:55:00.000Z", "2026-12-23T04:00:00.000Z"],
+      expect(await listed("2026-12-23T04:03:18.000Z")).toEqual([
+        ["job:72", "job", "2026-12-23T04:21:18.000Z", "2026-12-23T04:21:28.000Z"],
+        ["job:73", "job_unknown", "2026-12-23T04:08:18.000Z", "2026-12-23T05:13:18.000Z"],
       ]);
     }
   );
