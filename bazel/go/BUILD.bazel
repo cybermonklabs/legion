@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@rules_go//go:def.bzl", "nogo", _go_test = "go_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
@@ -84,6 +85,7 @@ alias(
     name = "nogo",
     actual = select({
         ":race": ":nogo_race",
+        ":control_mutant": ":nogo_race",
         "//conditions:default": ":nogo_full",
     }),
     tags = ["manual"],
@@ -93,6 +95,16 @@ alias(
 config_setting(
     name = "race",
     flag_values = {"@rules_go//go/config:race": "true"},
+)
+
+bool_flag(
+    name = "in_control",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "control_mutant",
+    flag_values = {":in_control": "true"},
 )
 
 _COMMON_VET = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS] + [
