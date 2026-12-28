@@ -777,6 +777,8 @@ Production admits its clients through an auth callout and reloads no server for 
 The event's record holds each such reload in `harness_reloads`, with its `started_at` and `ended_at`, beside the `load_errors` it explains.
 
 The window closes at the event's own waits at the latest (`eventWaitTime`).
+The window of `resend_in_process` and `webhook_replay_in_process` closes when the notification stream accepts a message again.
+Each of the two then waits, within the same bound, until the cluster's meta group and every stream that the run knows has a leader that heard from each replica since the servers went on, and fails with the name of one that has none.
 
 ## The event catalogue
 

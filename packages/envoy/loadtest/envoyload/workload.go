@@ -1597,11 +1597,74 @@ const storeConcurrency = 32
 type workloadNodes struct{ work *loadWorkload }
 
 func (w *loadWorkload) streamCluster(ctx context.Context) (*nats.ClusterInfo, error) {
-	info, err := w.legacy.StreamInfo(bus.Stream, nats.Context(ctx))
+	return w.clusterOf(ctx, bus.Stream)
+}
+
+func (w *loadWorkload) clusterOf(ctx context.Context, stream string) (*nats.ClusterInfo, error) {
+	info, err := w.legacy.StreamInfo(stream, nats.Context(ctx))
 	if err != nil {
-		return nil, namedRequest("read stream "+bus.Stream, err)
+		return nil, namedRequest("read stream "+stream, err)
 	}
 	return info.Cluster, nil
+}
+
+// A server refuses a read of any stream while it sees no leader of the meta group, and of a stream it holds while it
+// sees none there, and its refusal can come before the leader's answer. A server that a leader heard from sees that
+// leader.
+//
+// NATS calls a replica without lag current until 10 s after its leader last heard from it. So a server that led when it
+// was stopped can name each replica current when it goes on, and then step down at the first answer of a peer with a
+// later term.
+func ledSince(cluster *nats.ClusterInfo, since time.Duration) bool {
+	return cluster != nil && cluster.Leader != "" && !slices.ContainsFunc(cluster.Replicas, func(peer *nats.PeerInfo) bool {
+		return !peer.Current || peer.Offline || peer.Active >= since
+	})
+}
+
+func (w *loadWorkload) metaCluster(ctx context.Context) (*nats.ClusterInfo, error) {
+	for _, server := range w.opts.Servers {
+		raw, err := w.monitorRead(ctx, server, "/jsz")
+		if err != nil {
+			return nil, err
+		}
+		var jsz struct {
+			Meta *nats.ClusterInfo `json:"meta_cluster"`
+		}
+		if err := json.Unmarshal(raw, &jsz); err != nil {
+			return nil, fmt.Errorf("read the meta group of %s: %w", server.Name, err)
+		}
+		if jsz.Meta != nil && jsz.Meta.Leader == server.Name {
+			return jsz.Meta, nil
+		}
+	}
+	return nil, errors.New("no server leads the meta group")
+}
+
+func awaitLeader(ctx context.Context, group string, since time.Time, read func(context.Context) (*nats.ClusterInfo, error)) error {
+	for {
+		asked := time.Now()
+		readCtx, cancel := context.WithTimeout(ctx, driveRequestWait)
+		cluster, err := read(readCtx)
+		cancel()
+		if err == nil && ledSince(cluster, asked.Sub(since)) {
+			return nil
+		}
+		if ended := workloadSleep(ctx, driveLeaderPoll); ended != nil {
+			return fmt.Errorf("load cluster: %s has no leader that heard from each replica since the servers went on: %w (last read: %s, %v)", group, ended, workloadRaw(cluster), err)
+		}
+	}
+}
+
+func (w *loadWorkload) awaitLeaders(ctx context.Context, streams []string, since time.Time) error {
+	if err := awaitLeader(ctx, "the meta group", since, w.metaCluster); err != nil {
+		return err
+	}
+	for _, stream := range streams {
+		if err := awaitLeader(ctx, "stream "+stream, since, func(ctx context.Context) (*nats.ClusterInfo, error) { return w.clusterOf(ctx, stream) }); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // StreamLeadership reads the stream's leader from its info, and the meta group's from the /jsz of
@@ -7349,6 +7412,7 @@ func (f *streamFreeze) release(ctx context.Context) error {
 	f.once.Do(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), f.bound)
 		defer cancel()
+		goOn := time.Now()
 		for _, name := range f.stopped {
 			if _, err := f.w.node(ctx, name, "continue"); err != nil {
 				f.err = errors.Join(f.err, fmt.Errorf("continue %s: %w", name, err))
@@ -7358,6 +7422,9 @@ func (f *streamFreeze) release(ctx context.Context) error {
 			_, f.err = workloadNodes{f.w}.WaitStreamAccepts(ctx)
 		}
 		f.back()
+		if f.err == nil {
+			f.err = f.w.awaitLeaders(ctx, f.w.knownStreams(), goOn)
+		}
 	})
 	return f.err
 }

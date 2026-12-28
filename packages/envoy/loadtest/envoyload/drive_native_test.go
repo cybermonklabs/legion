@@ -136,6 +136,12 @@ func TestTheRoleLaneDriveNeedsEachOfItsChangesToTakeEffect(t *testing.T) {
 type driveTestCluster struct {
 	run    *workloadTestRun
 	freeze atomic.Bool
+	late   atomic.Pointer[lateServer]
+}
+
+type lateServer struct {
+	name string
+	hold func()
 }
 
 func newDriveTestCluster(ctx context.Context, t *testing.T) *driveTestCluster {
@@ -157,6 +163,7 @@ func newDriveTestCluster(ctx context.Context, t *testing.T) *driveTestCluster {
 				return err
 			}
 			t.Cleanup(func() { _, _ = server.Shutdown(context.Background()) })
+			configured := c.run.options.Servers[i].Name
 			node := &workloadTestNode{dir: c.run.options.Servers[i].ControlDir, answer: func(command string) nodeAnswer {
 				answer := nodeAnswer{Command: command}
 				var err error
@@ -164,6 +171,13 @@ func newDriveTestCluster(ctx context.Context, t *testing.T) *driveTestCluster {
 				case command == "stop" && c.freeze.Load():
 					err = server.Stop()
 				case command == "continue":
+					if late := c.late.Load(); late != nil && late.name == configured {
+						go func() {
+							late.hold()
+							_ = server.Continue()
+						}()
+						break
+					}
 					err = server.Continue()
 				}
 				if err != nil {
@@ -313,6 +327,122 @@ func roleDrivesRun(ctx context.Context, t *testing.T) *workloadTestRun {
 // holder is owed each message at least once, so its clause still passes; the frame that does not
 // decode reaches the role's holder once, so its clause fails. The killed holder is no session of
 // the schedule, so nothing registers it again.
+func TestADrivesFreezeEndsWhenEveryStreamHasALeader(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	cluster := newDriveTestCluster(ctx, t)
+	w := startDriveTestListener(ctx, t, cluster.run, "drive-late-leader")
+	if _, err := w.sampleConsumers(ctx, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	replica, _, err := w.driveListener()
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, err := w.connectionServer(ctx, replica)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stopped []string
+	for _, server := range w.opts.Servers {
+		if server.Name != running.Name {
+			stopped = append(stopped, server.Name)
+		}
+	}
+	const stream = authKVStream + bus.SessionBucket
+	late := stopped[0]
+	leaveOneCopy(ctx, t, w, stream, late)
+	cluster.freeze.Store(true)
+
+	cluster.late.Store(&lateServer{late, func() { _ = workloadSleep(ctx, 8*time.Second) }})
+	record, err := runTestDrive(ctx, w, "webhook_replay_in_process", driveTestBound("", 0))
+	requireDrive(t, record, err, "")
+
+	for _, name := range stopped {
+		if _, err := w.node(ctx, name, "stop"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outageEnded := make(chan struct{})
+	cluster.late.Store(&lateServer{late, func() {
+		select {
+		case <-outageEnded:
+			_ = workloadSleep(ctx, time.Second)
+		case <-ctx.Done():
+		}
+	}})
+	freeze := &streamFreeze{w: w, bound: driveMinBound, back: func() { close(outageEnded) }, stopped: stopped}
+	if err := freeze.release(ctx); err != nil {
+		t.Fatalf("the freeze ended with %v, want its outage to end when the notification stream accepts, before every stream has a leader", err)
+	}
+	if info, err := w.clusterOf(ctx, stream); err != nil || info == nil || info.Leader == "" {
+		t.Errorf("after the freeze %s is led by %+v (%v), want a leader", stream, info, err)
+	}
+
+	const absent = authKVStream + "absent"
+	short, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	if err := w.awaitLeaders(short, []string{stream, absent}, time.Now().Add(-time.Hour)); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), absent) {
+		t.Errorf("the wait for a stream that nothing leads ends with %v, want it to name %s", err, absent)
+	}
+}
+
+func TestAFreezeWaitsForALeaderThatHeardFromEachReplica(t *testing.T) {
+	t.Parallel()
+	heard := &nats.PeerInfo{Name: "nats-0", Current: true, Active: time.Second}
+	for _, row := range []struct {
+		name string
+		meta *nats.ClusterInfo
+		led  bool
+	}{
+		{"no meta group", nil, false},
+		{"no leader", &nats.ClusterInfo{Replicas: []*nats.PeerInfo{heard}}, false},
+		{"each replica heard since", &nats.ClusterInfo{Leader: "nats-1", Replicas: []*nats.PeerInfo{heard, heard}}, true},
+		{"a replica without lag, last heard before", &nats.ClusterInfo{Leader: "nats-1", Replicas: []*nats.PeerInfo{heard, {Name: "nats-2", Current: true, Active: time.Hour}}}, false},
+		{"a replica that lags", &nats.ClusterInfo{Leader: "nats-1", Replicas: []*nats.PeerInfo{heard, {Name: "nats-2", Active: time.Second, Lag: 1}}}, false},
+		{"a replica offline", &nats.ClusterInfo{Leader: "nats-1", Replicas: []*nats.PeerInfo{heard, {Name: "nats-2", Current: true, Offline: true, Active: time.Second}}}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			if !row.led {
+				short, stop := context.WithTimeout(ctx, 300*time.Millisecond)
+				defer stop()
+				ctx = short
+			}
+			w := &loadWorkload{}
+			w.opts.Servers = []WorkloadServer{{Name: "nats-0"}, {Name: "nats-1"}, {Name: "nats-2"}}
+			w.opts.HTTP = &http.Client{Transport: fixedAnswer(workloadRaw(map[string]any{"meta_cluster": row.meta}))}
+			err := w.awaitLeaders(ctx, nil, time.Now().Add(-2*time.Second))
+			if row.led && err != nil || !row.led && (!errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "the meta group")) {
+				t.Errorf("the wait ends with %v, want it to find a leader: %t", err, row.led)
+			}
+		})
+	}
+}
+
+func leaveOneCopy(ctx context.Context, t *testing.T, w *loadWorkload, stream, server string) {
+	t.Helper()
+	read := func(ctx context.Context) (*nats.ClusterInfo, error) { return w.clusterOf(ctx, stream) }
+	preferred := workloadRaw(map[string]any{"placement": map[string]string{"preferred": server}})
+	if err := w.moveLeader(ctx, driveMinBound, "stream "+stream, authJSAPI+"STREAM.LEADER.STEPDOWN."+stream, preferred, server, read); err != nil {
+		t.Fatal(err)
+	}
+	info, err := w.legacy.StreamInfo(stream, nats.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info.Config.Replicas = 1
+	if _, err := w.legacy.UpdateStream(&info.Config, nats.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, server+" to hold the only copy of "+stream, func() (string, bool) {
+		info, err := read(ctx)
+		return fmt.Sprintf("%s (%v)", workloadRaw(info), err), err == nil && info != nil && info.Leader == server && len(info.Replicas) == 0
+	})
+}
+
 func TestTheRoleDrivesReadEveryCopyOfTheirPhase(t *testing.T) {
 	t.Parallel()
 	for _, second := range []bool{false, true} {
