@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+echo "PHASE $(date +%s.%N) built inputs placed" >&2
 set -euo pipefail
 
 if [[ -z "${DISPATCH_E2E_PG_IMAGE:-}" && -z "${DISPATCH_E2E_PG_BIN:-}" ]]; then

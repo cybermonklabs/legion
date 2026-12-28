@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+echo "PHASE $(date +%s.%N) runner starts" >&2
 set -euo pipefail
 
 bun="$TEST_SRCDIR/$1"
@@ -153,11 +154,13 @@ else
     tar --dereference --no-wildcards "${excludes[@]}" -C "$TEST_SRCDIR/_main" -cf - . |
       tar -C "$ws" -xf -
   fi
+  echo "PHASE $(date +%s.%N) runfiles copied" >&2
   for relative in "${overlays[@]}"; do
     cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
   done
 fi
 
+echo "PHASE $(date +%s.%N) overlays copied" >&2
 if [ -n "$git_index" ]; then
   [ -f "$git_index" ] || { echo "runner.sh: --git-index: no list at $git_index" >&2; exit 2; }
   if [ -e "$ws/.git" ] || [ -L "$ws/.git" ]; then
@@ -204,6 +207,9 @@ if [ "$install" != - ]; then
   fi
 fi
 
+echo "PHASE $(date +%s.%N) install placed" >&2
+echo "SIZE $(du -s --apparent-size -BK "$ws" | cut -f1) $(find "$ws" -type f | wc -l) files; without node_modules $(find "$ws" -path "*/node_modules" -prune -o -type f -printf "%s\n" | awk '{s+=$1;n++} END{print s/1024"K "n" files"}')" >&2
+echo "PHASE $(date +%s.%N) size read" >&2
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
 TMPDIR=$(mktemp -d /tmp/bun-test.XXXXXX)
@@ -261,6 +267,7 @@ capped_command() {
   command=("${launch[@]}" test "${capped_args[@]}")
 }
 
+echo "PHASE $(date +%s.%N) command starts" >&2
 cd "$ws/$directory"
 command=("$@")
 [ "${command[0]}" = bun ] && command[0]=$bun
