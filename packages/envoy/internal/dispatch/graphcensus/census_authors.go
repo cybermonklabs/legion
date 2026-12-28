@@ -3,12 +3,10 @@ package graphcensus
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -324,15 +322,15 @@ func storedOwners(authors string) string {
 // comment a session wrote (graphstore.AuthorOf), as its row names it (commentWriters); every
 // session a delivery reached - a comment mention's and a targeted message's attempt alike,
 // whether the outbox's record states it (outbox.deliveredGraph) or the attempt's own settle does
-// (graphstore.QueueReached), and a fallback copy the outbox published to a session's own topic
-// (outbox.fallbackDelivered); an ask a session opened, every session that follows an ask now, and
-// every session an ask.follower_added event ever named (asks.Follow), so a follower added and
-// removed before the store existed is held to a node as well. A node is history and never goes,
-// so a session that once followed still owes it. The same holds of a session that asked: every
-// session an ask.opened event named as the ask's author is read too, so a session that asked
-// still owes its node whatever becomes of the ask's row, and the log keeps addressing it. And
-// every session that wrote a decision, a reading or an ask the store names an author of
-// (storedAuthors).
+// (graphstore.QueueReached), and a fallback copy the outbox published to a session's own topic or
+// on Dispatch's form of its copy (outbox.fallbackDelivered, model.SessionOfTopicSQL); an ask
+// a session opened, every session that follows an ask now, and every session an ask.follower_added event
+// ever named (asks.Follow), so a follower added and removed before the store existed is held to a
+// node as well. A node is history and never goes, so a session that once followed still owes it.
+// The same holds of a session that asked: every session an ask.opened event named as the ask's
+// author is read too, so a session that asked still owes its node whatever becomes of the ask's
+// row, and the log keeps addressing it. And every session that wrote a decision, a reading or an
+// ask the store names an author of (storedAuthors).
 //
 // A comment mention's attempt is read twice for the same reason: as its row, and as the
 // comment.delivery receipt its settle appends in the transaction that records the session
@@ -377,9 +375,9 @@ func recordedSessions(authors string) string {
 		select d.session_id, null, d.created_at from message_deliveries d
 		where coalesce(d.session_id, '') <> '' and d.state in ` + model.DeliveryTakenStatesSQL + `
 		union all
-		select substring(f.destination from ` + strconv.Itoa(len(contracts.AgentTopicPrefix)+1) + `), null, f.created_at
+		select ` + model.SessionOfTopicSQL("f.destination") + `, null, f.created_at
 		from comment_fallback_copies f
-		where f.published and f.destination like '` + contracts.AgentTopicPrefix + `%'
+		where f.published
 		union all
 		select a.author->>'id', null, a.created_at from asks a
 		where a.author->>'kind' = 'session' and coalesce(a.author->>'id', '') <> ''

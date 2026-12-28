@@ -2492,10 +2492,10 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 		cursor = stored.head
 	}
 	ledger := queueFor(ctx, tx)
-	var pending map[string]int
+	var pending *map[string]int
 	if ledger != nil {
 		if previous, ok := ledger.latest[artifactID]; ok && previous.Number == number-1 {
-			pending = previous.taskRunStarts
+			pending = &previous.taskRunStarts
 		}
 	}
 	starts, err := versions.TaskRunStartsForWrite(ctx, tx, artifactID, number, markdown, pending)

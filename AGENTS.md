@@ -50,13 +50,6 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - Use [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md) to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
 
-## Researcher requests in `INFRA`
-
-If your Legion project is `INFRA` and a researcher asks for a change to Legion or Dispatch, learn what the researcher needs and what gets in their way.
-You can make a quick prototype to get their feedback.
-Document what you learn, what you try, and the feedback you get.
-For work in `INFRA`, get approval through a Dispatch ask to `sami@theorem.dev` for every change to Legion or Dispatch.
-
 ## Pull requests and merging
 
 - `CONTRIBUTING.md` holds the pull request process: the title, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
@@ -78,7 +71,7 @@ For work in `INFRA`, get approval through a Dispatch ask to `sami@theorem.dev` f
   In Go, it keeps the doc comment of the package and of each exported function, method, type, constant and variable, and it removes the doc comment of a struct field or an interface method, outside the few paths that `tools/uncomment/policy.go` names.
   In each file it reads, it keeps a license header, a tool directive such as `@ts-expect-error`, `biome-ignore` or `//go:build`, a generated-file header, and markers such as `// Not parallel: <reason>` in Go, `// SLOW(>=2s): <why>` in TypeScript and the `@stack` header of an `.e2e.ts` file; `tools/uncomment` holds the whole list.
   In a file it does not read, such as YAML, SQL or Python, add only a comment that a guide or a test asks for, a documentation comment on an exported name, or a tool directive.
-  A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/` and `docs/superpowers/`, which hold history.
+  A document says what is true now, with no history and no Dispatch issue, outside `docs/solutions/`, which holds history.
   A changelog fragment says what changed.
   A commit message says what changed and why.
 
@@ -103,5 +96,5 @@ For work in `INFRA`, get approval through a Dispatch ask to `sami@theorem.dev` f
 
 - `STRATEGY.md`: what Legion and Dispatch are for.
 
-- `docs/plans/` and `docs/solutions/` are history:
+- `docs/solutions/` is history:
   no Legion role writes there, and a page marked `[HISTORICAL]` describes the code before the TypeScript rewrite.
