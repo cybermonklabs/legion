@@ -68,7 +68,7 @@ Each item below names a function, then what it does.
   The anonymous pull token reaches `curl` on standard input, not the command line.
   If neither tag resolves, the command returns 1 and prints nothing.
   `shared-clone-kind.sh`, `shared-review-kind.sh` and `cache-remake-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, and `issue-pod-start-kind.sh` for each arm's commit.
-  `claude-plugin-layout-kind.sh` always asks it for `HEAD` and accepts no image override.
+  `claude-plugin-layout-kind.sh` asks it for `HEAD`, or for the ancestor that `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT` names when the checkout differs from that commit only in the driver package's Go tests and under `scripts/e2e` (see [its doc](../claude-plugin-layout-kind.md)).
 
 - `kind_sandbox_teardown STATUS EVIDENCE`
 
