@@ -49,9 +49,8 @@ func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture, backen
 	t.Logf("runtime suite %s passed in a child process:\n%s", backend, out)
 }
 
-// Control requires Run's steps to fail at the intended assertion under fault. It runs the fault in
-// a child process of this test binary, which -runtimetest.fault sends to the same test, where
-// Control runs the lifecycle with the fault.
+// Control requires Run's steps to fail at the intended assertion under fault. It runs the lifecycle
+// with the fault in a child process of this test binary, which runs only this test.
 func Control(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture, fault Fault) {
 	t.Helper()
 	aloneInProcess(t)
@@ -60,16 +59,13 @@ func Control(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture, fa
 		t.Fatalf("unknown runtime suite control fault %q", fault)
 	}
 	c := controls[i]
-	switch Fault(*suiteFault) {
-	case "":
-		checkSuiteControl(t, c)
-	case fault:
+	if *suiteChild {
 		t.Run(string(c.backend), func(t *testing.T) {
 			lifecycle(t, factory(t, c.backend), c.backend, c.plant)
 		})
-	default:
-		t.Fatalf("this test runs runtime suite control %s, and -runtimetest.fault names %s", fault, *suiteFault)
+		return
 	}
+	checkSuiteControl(t, c)
 }
 
 var suiteProcess struct {
@@ -84,10 +80,14 @@ func aloneInProcess(t *testing.T) {
 	}
 	suiteProcess.Lock()
 	defer suiteProcess.Unlock()
-	if suiteProcess.test != "" && suiteProcess.test != t.Name() {
-		t.Fatalf("runtime suite tests %s and %s run in one Bazel test process, so they share its deadline: give the target a shard for each suite test, with the suite's tests next to each other in the binary's list", suiteProcess.test, t.Name())
+	switch suiteProcess.test {
+	case "":
+		suiteProcess.test = t.Name()
+	case t.Name():
+		t.Fatalf("runtime suite test %s runs a second time in one Bazel test process, so its runs share its deadline: run each suite test once in a process, with no -test.count above 1", t.Name())
+	default:
+		t.Fatalf("runtime suite tests %s and %s run in one Bazel test process, so they share its deadline: give the target a shard for each suite test, with the suite's tests next to each other in the binary's list, or narrow a name filter to one suite test", suiteProcess.test, t.Name())
 	}
-	suiteProcess.test = t.Name()
 }
 
 func lifecycle(t *testing.T, f Fixture, backend runtime.Backend, plant func(trackedRuntime) runtime.Runtime) {

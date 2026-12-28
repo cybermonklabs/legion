@@ -43,9 +43,7 @@ var controls = []control{
 
 const staleReportDelay = 20 * time.Millisecond
 
-var suiteFault = flag.String("runtimetest.fault", "", "the runtime suite control fault that Control plants in the child process it starts")
-
-var suiteChild = flag.Bool("runtimetest.child", false, "run the runtime suite lifecycle in this process; Run sets it on the child process it starts")
+var suiteChild = flag.Bool("runtimetest.child", false, "run the runtime suite lifecycle in this process; Run and Control set it on the child process they start")
 
 const controlMargin = 5 * time.Second
 
@@ -84,7 +82,7 @@ func runChild(t *testing.T, sub string, flags ...string) ([]byte, error) {
 
 func checkSuiteControl(t *testing.T, c control) {
 	t.Helper()
-	out, err := runChild(t, string(c.backend), "-runtimetest.fault="+string(c.fault))
+	out, err := runChild(t, string(c.backend), "-runtimetest.child")
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), c.want) {
 		t.Fatalf("runtime suite control %s: want failure %q, got %v\n%s", c.fault, c.want, err, out)
