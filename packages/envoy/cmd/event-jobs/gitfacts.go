@@ -47,6 +47,7 @@ type gitFactsJob struct {
 
 type gitStore interface {
 	columns(ctx context.Context, tables []string) (map[string][]string, error)
+	checkProofFiles(ctx context.Context) error
 	readMergeQuorum(ctx context.Context) error
 	listedRepositories(ctx context.Context) ([]listedRepository, error)
 	reviewApps(ctx context.Context) ([]reviewApp, error)
@@ -289,7 +290,10 @@ func (j *gitFactsJob) checkStore(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read the store's columns: %w", err)
 	}
-	return missingColumns(found, tables, gitWrittenRows, gitReadOnlyColumns)
+	if err := missingColumns(found, tables, gitWrittenRows, gitReadOnlyColumns); err != nil {
+		return err
+	}
+	return j.store.checkProofFiles(ctx)
 }
 
 type pullState struct {

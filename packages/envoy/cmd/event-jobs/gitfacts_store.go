@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -50,6 +51,9 @@ func (s *clickhouseGitStore) insert(ctx context.Context, table string, body []by
 		}
 		settings += fmt.Sprintf(", insert_quorum = %d, insert_quorum_parallel = 0", s.mergeQuorum)
 	}
+	if table == "git_merge_proofs" {
+		settings += ", input_format_json_ignore_unknown_keys_in_named_tuple = 0"
+	}
 	if err := s.client.Exec(ctx, "INSERT INTO events."+table+" SETTINGS "+settings+" FORMAT JSONEachRow\n"+string(body)); err != nil {
 		return fmt.Errorf("insert into events.%s: %w", table, err)
 	}
@@ -58,6 +62,45 @@ func (s *clickhouseGitStore) insert(ctx context.Context, table string, body []by
 
 func (s *clickhouseGitStore) columns(ctx context.Context, tables []string) (map[string][]string, error) {
 	return (&clickhouseCodeStore{client: s.client}).columns(ctx, tables)
+}
+
+func (s *clickhouseGitStore) checkProofFiles(ctx context.Context) error {
+	rows, err := rowsOf[struct {
+		Type string `json:"type"`
+	}](ctx, s.client, `SELECT type FROM system.columns
+WHERE database = 'events' AND table = 'git_merge_proofs' AND name = 'files'`+jsonRows)
+	if err != nil {
+		return fmt.Errorf("read the type of events.git_merge_proofs.files: %w", err)
+	}
+	if len(rows) != 1 || !proofFilesHaveDeclarations(rows[0].Type) {
+		return fmt.Errorf("events.git_merge_proofs.files must have a declarations array in its tuple")
+	}
+	return nil
+}
+
+func proofFilesHaveDeclarations(columnType string) bool {
+	fields, ok := strings.CutPrefix(columnType, "Array(Tuple(")
+	if !ok {
+		return false
+	}
+	const declarations = "declarations Array(Tuple("
+	if strings.HasPrefix(fields, declarations) {
+		return true
+	}
+	depth := 0
+	for i, char := range fields {
+		switch char {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			if depth == 0 && strings.HasPrefix(strings.TrimSpace(fields[i+1:]), declarations) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *clickhouseGitStore) listedRepositories(ctx context.Context) ([]listedRepository, error) {

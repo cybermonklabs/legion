@@ -19,11 +19,13 @@ type leanModule struct {
 	raw           bool
 	rewrites      bool
 	interpolators []string
+	commands      []leanCommandGrammar
 }
 
 type leanScope struct {
 	unknown       string
 	interpolators map[string]bool
+	commands      []leanCommandGrammar
 }
 
 type leanModules struct {
@@ -51,6 +53,11 @@ func (m *leanModules) scopeOf(imports []string) leanScope {
 func (s *leanScope) add(other *leanScope) {
 	if s.unknown == "" {
 		s.unknown = other.unknown
+	}
+	for _, command := range other.commands {
+		if !slices.Contains(s.commands, command) {
+			s.commands = append(s.commands, command)
+		}
 	}
 	if len(s.interpolators) == 0 {
 		s.interpolators = other.interpolators
@@ -85,11 +92,16 @@ func (m *leanModules) scope(module string) *leanScope {
 	case source == nil:
 		scope.unknown = "module " + module + " is not in the tree, or git cannot read it"
 	default:
-		switch {
-		case source.raw:
-			scope.unknown = "module " + module + " may declare a grammar that reads raw text"
-		case source.rewrites:
+		if source.rewrites {
 			scope.unknown = "module " + module + " can rewrite the placeholder"
+		} else if source.raw {
+			scope.unknown = "module " + module + " may declare a grammar that reads raw text"
+		}
+		for _, command := range source.commands {
+			command.module = module
+			if !slices.Contains(scope.commands, command) {
+				scope.commands = append(scope.commands, command)
+			}
 		}
 		if len(source.interpolators) > 0 {
 			scope.interpolators = make(map[string]bool, len(source.interpolators))
@@ -162,8 +174,11 @@ func (m *leanModules) load() error {
 			return err
 		}
 		for i, text := range texts {
-			source := readLean(text, nil)
-			m.sources[blobs[from+i]] = &leanModule{imports: source.imports, raw: source.raw, rewrites: source.rewrites, interpolators: source.interpolators}
+			source := scanLean(text, nil, nil)
+			m.sources[blobs[from+i]] = &leanModule{
+				imports: source.imports, raw: source.raw, rewrites: source.rewrites, interpolators: source.interpolators,
+				commands: source.commandGrammars,
+			}
 		}
 	}
 	return nil
@@ -234,7 +249,7 @@ func (m *leanModules) resolve(tree string, audit leanAudit) (unknown string, err
 		return unknown, err
 	}
 	toolchain := strings.TrimSpace(string(texts[0]))
-	if toolchain != audit.toolchain {
+	if !slices.Contains(audit.toolchains, toolchain) {
 		return fmt.Sprintf("the Lean toolchain %q is not audited", toolchain), nil
 	}
 	m.toolchain = audit.toolchainModules()

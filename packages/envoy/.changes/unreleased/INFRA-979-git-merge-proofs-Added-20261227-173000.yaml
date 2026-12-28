@@ -1,21 +1,20 @@
 kind: Added
 body: |-
-  The git-facts job records the proof files that each new default-branch commit changed, in the
-  repositories whose name starts `linux-exp-`. `events.git_merge_proofs` holds one row per commit:
-  each changed `Proof.lean` outside `LinuxProof/` with its old and new path, its status, and its
-  count of `sorry` and `admit` tokens at the commit's first parent and at the commit. A file that
-  does not exist on one side has a null count there. A commit that changes no proof file is recorded
-  apart from one whose difference or files git cannot read, or whose placeholders the job cannot
-  count with certainty. The job counts a file only when neither it nor a module it imports, directly
-  or through others, declares a grammar that could read a placeholder as a name or as text, or holds
-  code that can rewrite a placeholder.
-  `event-jobs audit-lean-packages` lists what the Lake packages of a checkout declare. The row names
-  the merged pull request and its `merged_at` when exactly one pull request of the repository's ID
-  was closed as merged on the commit, and on no other; otherwise both are null. `pr_state` is then
-  `none`, which a later close can correct, or `conflict`, which stays. The job refuses a store that
-  lacks the table, or whose `events.github_pull_items` lacks the columns `repository_id`,
-  `merged_at` and `merge_commit_sha`, so the store's schema change comes before this release. No
-  other table's rows change.
+  The git-facts job records changed Lean and Rocq files in `events.git_merge_proofs` for each
+  new default-branch commit in every repository it reads. Each file entry holds its paths,
+  status, and placeholder counts and declarations at the commit's first parent and at the
+  commit. The row records `declarations_complete` for readable files with certain counts,
+  `declarations_incomplete` for an unreadable diff or uncertain side, and
+  `no_lean_or_rocq_file` for a readable diff with no Lean or Rocq file. An unreadable
+  or uncertain side has a null count and no declarations.
+  Lean counts require an import closure that cannot read a placeholder as a name or text
+  or rewrite it. Rocq counts require that the file itself does not redefine `admit`.
+  The Lean audit supports the r24 and r26 toolchains with a shared module list. For packages
+  outside the tree, the audit checks the pinned fetch script and the paths in the manifest.
+  `event-jobs merge-proofs` emits the same evidence from a local clone.
+  The row joins the commit to a pull request when the stored closes uniquely identify the
+  match under the repository's ID. Before running the job, apply the store schema with the
+  `declarations` field in the `files` tuple and the pull request join columns.
 time: 2026-12-27T17:30:00Z
 custom:
   Issue: INFRA-979

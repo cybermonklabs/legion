@@ -17,7 +17,7 @@ import (
 )
 
 type leanAudit struct {
-	toolchain        string
+	toolchains       []string
 	toolchainModules func() map[string]bool
 	keyedBlobs       map[string]string
 	packageDirs      map[string]string
@@ -26,11 +26,13 @@ type leanAudit struct {
 
 func linuxExperimentAudit() leanAudit {
 	return leanAudit{
-		toolchain:        "theorem-labs/lean4:v4.36-r24-2a14131aee",
+		toolchains: []string{
+			"theorem-labs/lean4:v4.36-r24-2a14131aee",
+			"theorem-labs/lean4:v4.36-r26-507b0038b9",
+		},
 		toolchainModules: auditedToolchainModules,
 		keyedBlobs: map[string]string{
 			"vendor/fetch-packages.sh": "1939990c453ea224c97ee59313f972f603110d54",
-			"lake-manifest.json":       "b7a17f86f482d205bc0cfb342bdc8e00640f4182",
 		},
 		packageDirs: map[string]string{
 			"iris":      "vendor/packages/iris-lean/Iris",
@@ -88,6 +90,10 @@ var auditedModules = sync.OnceValue(func() map[string]leanScope {
 		for _, found := range fields[1:] {
 			if found == rawGrammarMark {
 				scope.unknown = "module " + fields[0] + " reads raw text or can rewrite the placeholder, by the audit of its package"
+				continue
+			}
+			if command, ok := readLeanCommandMark(found); ok {
+				scope.commands = append(scope.commands, command)
 				continue
 			}
 			if scope.interpolators == nil {
@@ -171,6 +177,9 @@ func auditLeanPackages(out io.Writer, checkout string) error {
 		line := append([]string{module}, slices.Sorted(maps.Keys(scope.interpolators))...)
 		if scope.unknown != "" {
 			line = append(line, rawGrammarMark)
+		}
+		for _, command := range scope.commands {
+			line = append(line, command.auditMark())
 		}
 		fmt.Fprintln(&rows, strings.Join(line, " "))
 	}

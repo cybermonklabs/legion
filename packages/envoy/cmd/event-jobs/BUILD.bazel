@@ -11,6 +11,7 @@ go_library(
         "gitfacts_proofs.go",
         "gitfacts_store.go",
         "lean.go",
+        "leancommands.go",
         "leangrammar.go",
         "leanlake.go",
         "leanmodules.go",
@@ -18,10 +19,12 @@ go_library(
         "leanparsers.go",
         "leanplaceholders.go",
         "main.go",
+        "rocq.go",
     ],
     embedsrcs = [
         "leanpackages.txt",
         "lean.go",
+        "leancommands.go",
         "leangrammar.go",
         "leanlake.go",
         "leanmodules.go",
@@ -70,6 +73,7 @@ go_test(
         "gitfacts_proofs_test.go",
         "gitfacts_test.go",
         "main_test.go",
+        "rocq_test.go",
     ],
     args = [
         "-test.skip",

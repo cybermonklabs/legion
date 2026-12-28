@@ -1,7 +1,9 @@
-# The modules of the audited toolchain, theorem-labs/lean4:v4.36-r24-2a14131aee, under the names Init,
-# Lake, Lean and Std. An import of any other name is read in the repository or a package, or is unknown.
-# From a checkout of theorem-labs/lean4 at 2a14131aee4428ebb5fa4265d3249ddd21b29f72, whose libraries
-# build each of these files:
+# The modules under Init, Lake, Lean and Std shared by the audited theorem-labs/lean4 toolchains
+# v4.36-r24-2a14131aee and v4.36-r26-507b0038b9.
+# The source changes between the two are in Lake build, CLI and configuration code.
+# Neither revision adds, removes or renames an audited module, and the grammar audit is shared.
+# https://github.com/theorem-labs/lean4/compare/2a14131aee...507b0038b9
+# From a checkout of either audited revision:
 #   git ls-tree -r --name-only HEAD src | sed -nE 's#^src/(lake/)?((Init|Lake|Lean|Std)(/.*)?)\.lean$#\2#p' | tr / . | LC_ALL=C sort
 Init
 Init.BinderNameHint

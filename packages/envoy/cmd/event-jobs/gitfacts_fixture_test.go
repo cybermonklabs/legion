@@ -244,6 +244,8 @@ func (f *fakeGitStore) columns(_ context.Context, tables []string) (map[string][
 	return found, nil
 }
 
+func (f *fakeGitStore) checkProofFiles(context.Context) error { return nil }
+
 func (f *fakeGitStore) readMergeQuorum(context.Context) error {
 	f.quorumRead = true
 	return nil
