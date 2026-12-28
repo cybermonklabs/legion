@@ -10,7 +10,8 @@ import (
 )
 
 // TestFallbackKeyReadsItsFallbackOnlyWhereThePrimaryIsNull takes each branch of the choice. A malformed
-// id in a fallback that is cast fails only the row that needs it, unless CastableUUID reads it as none.
+// id in a fallback that is cast fails only the row that needs it, unless CastableUUID reads it as none. The rows are
+// fenced, because PostgreSQL casts a bound value while it plans, before any check of it.
 func TestFallbackKeyReadsItsFallbackOnlyWhereThePrimaryIsNull(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -35,7 +36,6 @@ func TestFallbackKeyReadsItsFallbackOnlyWhereThePrimaryIsNull(t *testing.T) {
 			form = CastableUUID("k.fallback_id")
 		}
 		var got string
-		// The fence makes the row like a stored one. PostgreSQL would cast a bound value while it plans, before any check of it.
 		err := database.Pool.QueryRow(t.Context(), "select coalesce("+FallbackKey("k.primary_id", form)+`::text, '')
 			from (select * from (values ($1::uuid, $2::text)) bound(primary_id, fallback_id) offset 0) k`, row.primary, row.fallback).Scan(&got)
 		if row.fails {

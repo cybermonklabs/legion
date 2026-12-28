@@ -74,7 +74,6 @@ func TestGoingReplayDirectAndGraphSelectFramesInTheirEvidenceSnapshot(t *testing
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{tracer: hook})
 	seedMember(t, database, deps, "bob", "full", "")
 	issue := createInteractionIssue(t, handler, "CUT", "original source", "source body")
-	// While nothing is private, nothing is hidden from bob, and the graph reads no evidence.
 	createTestProject(t, handler, "VAULT")
 	seedExec(t, database, "another project is private", `update projects set owner = 'alice', visibility = 'private' where key = 'VAULT'`)
 	const old = "words selected before the source revoke"

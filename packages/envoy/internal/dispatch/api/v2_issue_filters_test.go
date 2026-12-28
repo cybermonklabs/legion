@@ -2802,8 +2802,6 @@ func totalIssueRowsWithoutHeapFetches(rep issueScanReport, planKind string) floa
 	return total
 }
 
-// v2TextsForAReaderWhoHidesRows names, for each text that has one, the text the server sends in its
-// place for a reader who may not see every issue, as no reader of AccessTree may.
 func v2TextsForAReaderWhoHidesRows() map[string]string {
 	names := map[string]string{}
 	for key := range v2IssueListBuiltByKey {
@@ -2966,8 +2964,7 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 	return f
 }
 
-// writeChangedAfterIssues runs insert once for every 500 keys, which are its last argument, so that no
-// statement comes near the 30 s that a statement of the server may take. It writes the issues with the two triggers of
+// writeChangedAfterIssues runs insert, which writes the issues keys names, with the two triggers of
 // issues off that fill issue_resolved and priority_members an issue at a time, half of the insert's
 // time, and fills both tables through the functions those triggers call, as issuelistseed's Scale
 // does. The other triggers of issues run as they do for any insert.

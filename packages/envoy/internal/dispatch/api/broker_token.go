@@ -38,9 +38,8 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 func isDispatchJudge(r *http.Request) bool {
-	caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
-	return ok && caller.err == nil && caller.actor.Kind == "session" &&
-		caller.actor.Service != nil && *caller.actor.Service == oauthwire.DispatchJudge
+	actor, ok := resolvedActor(r.Context())
+	return ok && actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
 }
 
 func servesDispatchJudge(r *http.Request, name string) bool {

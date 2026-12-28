@@ -96,7 +96,6 @@ func newClosedPriorityMarkerRig(t *testing.T, ctx context.Context) *closedPriori
 
 func (f *closedPriorityMarkerRig) assertMarkersDenyAllVerbs(t *testing.T, ctx context.Context, login string) {
 	t.Helper()
-	// Wrap deliberate closed-table negative probes so the package request-index check judges real route SQL only.
 	viewerCtx := withRequestViewer(f.rig.served.requestContext(ctx), model.BrowserActor(login))
 	probeCtx, _ := storetest.WithOwnRequestStatements(viewerCtx)
 	for _, name := range priorityFillMarkerNames {
@@ -433,7 +432,6 @@ func TestPriorityConsumersReadClosedFillMarkersRestrictedAndLimitedViewers(t *te
 	fixture.assertMarkersDenyAllVerbs(t, ctx, unlistedPerson)
 	fixture.assertMarkersDenyAllVerbs(t, ctx, limitedPriorityMember)
 
-	// priority_members RLS belongs to the relationships surface; until installed, priorityReadQuery reads unfiltered counts when both membership and fields fills are done.
 	var priorityMembersRLS bool
 	if err := fixture.rig.database.Pool.QueryRow(ctx, `select relrowsecurity from pg_catalog.pg_class where oid = 'public.priority_members'::regclass`).Scan(&priorityMembersRLS); err != nil {
 		t.Fatalf("read priority_members relrowsecurity: %v", err)

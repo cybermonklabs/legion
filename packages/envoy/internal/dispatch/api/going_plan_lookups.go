@@ -53,13 +53,13 @@ func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.A
 func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
 	credential := person.Credential
 	reader := goingVisibilityActor(person)
-	if caller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller); ok {
-		if caller.err != nil {
-			return nil, caller.err
-		}
-		reader = caller.actor
+	var viewer model.Viewer
+	var err error
+	if carried, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && !access.ResolvesAlike(carried.caller, reader) {
+		viewer, err = access.Resolve(ctx, q, reader)
+	} else {
+		_, viewer, err = snapshotViewerOf(withRequestViewer(ctx, reader), q)
 	}
-	_, viewer, err := snapshotViewerOf(withRequestViewer(ctx, reader), q)
 	if err != nil {
 		return nil, err
 	}
@@ -90,8 +90,6 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 	if err := json.Unmarshal(change.Arguments, &args); err != nil {
 		return goingplan.Refusal{Reason: "the change's arguments do not match its operation"}
 	}
-	// The context of a worker's call carries no viewer, and a refusal withholds a hidden issue's key only from a viewer
-	// that the context carries.
 	ctx = withHeldViewer(ctx, b.viewer)
 	switch change.Tool {
 	case "dispatch_issue":
@@ -99,7 +97,7 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 		if err != nil {
 			return err
 		}
-		if err := refuseIssueCreateWithoutScope(b.server.deps.IssueCreateScope, b.writer, project, false, false); err != nil {
+		if err := refuseIssueCreateWithoutScope(b.server.deps.IssueCreateScope, b.writer, project, false, false, false); err != nil {
 			return goingPlanPermission(err)
 		}
 		if _, err := refuseP0WithoutScope(ctx, b.q, b.writer, project, args.Priority, nil); err != nil {
@@ -350,8 +348,6 @@ func (b *planBackend) observeDocument(ctx context.Context, change agentwire.Plan
 	return shown, nil
 }
 
-// release checks plan and takes out of it what the run's person may not see. The rows it changes are for an answer: the
-// stored row keeps the holder of a claim, so that a run finds when another one holds it.
 func (b *planBackend) release(ctx context.Context, plan *goingplan.Plan) error {
 	if err := b.admit(ctx, plan); err != nil {
 		return err
@@ -360,8 +356,6 @@ func (b *planBackend) release(ctx context.Context, plan *goingplan.Plan) error {
 	return err
 }
 
-// hideHolders puts the actor that names nobody in place of each claim holder that the run's person may not see, as the
-// issue's own answer does, and reports whether it hid one.
 func (b *planBackend) hideHolders(ctx context.Context, rows []goingplan.Row) (bool, error) {
 	var holders []model.Actor
 	for _, row := range rows {
@@ -398,10 +392,6 @@ func holderActor(holder goingplan.Holder) model.Actor {
 
 var planSessionsStatement = `select listed.id, listed.recorded or ` + access.EveryProjectClause("$2") + ` from (` + access.RosterSessionsSQL + `) listed`
 
-// hidesSession reports which of actors are sessions that the run's person may not see. Each other answer hides an actor
-// by the project it acted from. A stored id can lack that project, so the session itself is judged too. One without a
-// stored row counts as hidden from a person who does not see every project: only the live list could show it to them,
-// and no transaction waits for the listener.
 func (b *planBackend) hidesSession(ctx context.Context, actors []model.Actor) (func(model.Actor) bool, error) {
 	if viewerSeesEveryRow(b.viewer) {
 		return func(model.Actor) bool { return false }, nil

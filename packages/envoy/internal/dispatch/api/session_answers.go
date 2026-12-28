@@ -41,9 +41,8 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 }
 
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	session, err := requestSessionID(r)
@@ -145,7 +144,6 @@ func shapeSessionAnswers(reader *displayTreeReader, items []displaymodel.Session
 	}
 }
 
-// answersReader is the caller of an after read as the read's snapshot has them (sessionanswers.Reader).
 func answersReader(ctx context.Context, tx pgx.Tx, session string) (model.Viewer, string, error) {
 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil {

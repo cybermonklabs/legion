@@ -260,8 +260,6 @@ func (tour *routeTour) eventsBesideReceipts(t *testing.T) int {
 
 const tourRecipient = "session-tour-recipient"
 
-// registration is the seeded session id as the listener's registry answers it, or nil: a session seeded without its
-// capabilities stands in the list alone.
 func (f *fakeListener) registration(id string) map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()

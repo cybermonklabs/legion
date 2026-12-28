@@ -345,15 +345,16 @@ func TestGraphRowSecurityServerTablesRefuseTheRequestRole(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			relation := pgx.Identifier{"public", name}.Sanitize()
 			var row []byte
-			var granted bool
+			var held bool
 			if err := database.Pool.QueryRow(t.Context(),
-				`select to_jsonb(t), has_table_privilege('dispatch_app', $1, 'INSERT') from `+relation+` t limit 1`, "public."+name).Scan(&row, &granted); err != nil {
+				`select to_jsonb(t), has_table_privilege('dispatch_app', $1, 'SELECT, INSERT, UPDATE, DELETE') from `+relation+` t limit 1`, "public."+name).Scan(&row, &held); err != nil {
 				t.Fatal(err)
 			}
-			if !granted {
-				t.Fatalf("%s grants the request role no INSERT, so a refusal would not prove its policy", name)
+			if held {
+				t.Errorf("the request role holds a right on %s, which is closed to it", name)
 			}
 			tx := relationshipProbeTransaction(t, database)
+			relationshipGrantRequestRights(t, tx, name)
 			graphRelationshipExec(t, tx, `select set_config('dispatch.backlink_counts_worker', 'off', true)`)
 			relationshipSetViewer(t, tx, relationshipPolicyCase{person: "reader", open: true})
 			var count int

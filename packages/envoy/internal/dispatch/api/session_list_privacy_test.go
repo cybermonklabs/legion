@@ -195,7 +195,6 @@ const (
 	lastListed   = "listed-session-c-of-the-shown-project"
 )
 
-// sessionListRig serves followerReaders and three live agents. Each list orders the hidden one between the other two.
 type sessionListRig struct {
 	*privateProjectRig
 	live           atomic.Pointer[[]byte]
@@ -249,7 +248,6 @@ func (rig *sessionListRig) follow(t *testing.T, method string, sessions ...strin
 	rig.changeFollowers(t, brokerTestPerson, method, "/api/v1/comments/"+rig.root, sessions...)
 }
 
-// planToFollow builds the plan of a command bar run in which session, an agent of login, asks to follow the question.
 func (rig *sessionListRig) planToFollow(t *testing.T, login, session string) string {
 	t.Helper()
 	arguments, err := json.Marshal(map[string]string{"ask": rig.ask})
@@ -280,10 +278,9 @@ func (rig *sessionListRig) planToFollow(t *testing.T, login, session string) str
 	return string(encoded)
 }
 
-// TestAChangeOfAHiddenAgentChangesNoByteOfAList: a hidden agent stops, unfollows and gives up its role. A reader outside
-// its project gets the same answer before and after, in the followers, the agents and their states, the collaborators,
-// the role holders and the plan of a command bar run. A page of N holds N rows with the hidden agent inside its window,
-// so no list filters a page that it has already cut. The same change of a visible agent changes each list.
+// TestAChangeOfAHiddenAgentChangesNoByteOfAList: a hidden agent stops, unfollows and leaves its role to another one of its
+// project, which gives it up, and each list that a reader outside the project gets stays the same. A page of N holds N rows
+// with the hidden agent inside its window. The control is the same change of a visible agent, which changes each list.
 func TestAChangeOfAHiddenAgentChangesNoByteOfAList(t *testing.T) {
 	t.Parallel()
 	rig := newSessionListRig(t)
@@ -349,6 +346,10 @@ func TestAChangeOfAHiddenAgentChangesNoByteOfAList(t *testing.T) {
 
 	before := readAll()
 	rig.follow(t, http.MethodDelete, hiddenListed)
+	const successor = "listed-session-d-of-the-hidden-project"
+	seedExec(t, rig.database, "another agent of the hidden project", `insert into agent_sessions (id, project_key, placed_by_broker, person)
+		values ($1, $2, true, $3)`, successor, privateTestProject, brokerTestPerson)
+	hold(architect, issueRoleHolderSetEntry{Role: "implementer", Session: successor}, tester)
 	hold(architect, tester)
 	rig.list(t, firstListed, lastListed)
 	expireStoredRoster(t, rig.served)
@@ -388,10 +389,8 @@ func TestAChangeOfAHiddenAgentChangesNoByteOfAList(t *testing.T) {
 	}
 }
 
-// shownReach is where one answer says that a route leads.
 type shownReach struct{ status, holder string }
 
-// shownReachesIn collects each route's reach and each question's claimant from an answer, at any depth.
 func shownReachesIn(t *testing.T, body []byte) (reaches []shownReach, claimants []string) {
 	t.Helper()
 	var answer any
@@ -423,10 +422,9 @@ func shownReachesIn(t *testing.T, body []byte) (reaches []shownReach, claimants 
 	return reaches, claimants
 }
 
-// TestARouteToAHiddenAgentLeadsNowhere: each answer that carries a route says who holds it. To a reader outside the
-// project of a hidden agent, a role that only this agent holds answers as one that nobody holds, its session as an
-// unknown one, and a role that a visible agent holds too names the visible one. The filters list each issue by what its
-// fields show, and a question hides its claimant where the issue hides the holder of its claim.
+// TestARouteToAHiddenAgentLeadsNowhere: for a reader outside a hidden agent's project, a role that only this agent holds
+// answers as one that nobody holds, and its session as an unknown one. A role that a visible agent holds too names the
+// visible one, and the filters list each issue by what its fields show.
 func TestARouteToAHiddenAgentLeadsNowhere(t *testing.T) {
 	t.Parallel()
 	rig := newSessionListRig(t)
@@ -532,17 +530,15 @@ func TestARouteToAHiddenAgentLeadsNowhere(t *testing.T) {
 	}
 }
 
-// claimAs gives the claim of the issue to session, which acts from project.
 func (rig *sessionListRig) claimAs(t *testing.T, key, session, project string) {
 	t.Helper()
 	seedExec(t, rig.database, "the claim of "+session, `update issues set claimed_at = now(),
 		claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text, 'project', $3::text) where key = $1`, key, session, project)
 }
 
-// TestAPlanHidesAHolderThatItsPersonMayNotSee: the plan of a command bar run shows who holds the issue's claim. To a
-// person who may not see that agent it shows the actor that names nobody, as the issue does. The run still finds that
-// another agent took the claim, although both holders look alike to the person. The second holder is an agent that the
-// person sees, but it holds the claim from the hidden project.
+// TestAPlanHidesAHolderThatItsPersonMayNotSee: the plan of a command bar run gives a claim's hidden holder as the actor
+// that names nobody, as the issue does. The run still finds that another agent took the claim, although both holders look
+// alike to its person.
 func TestAPlanHidesAHolderThatItsPersonMayNotSee(t *testing.T) {
 	t.Parallel()
 	rig := newSessionListRig(t)

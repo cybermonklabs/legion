@@ -15,27 +15,14 @@ type memberInput struct {
 
 const maxMemberPage = 100
 
-func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
-	if _, ok := s.actingPerson(w, r); !ok {
-		return false
-	}
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
-	if !s.adminReaches(r, viewer, "") {
-		writeError(w, r, apicode.AdminRequired,
-			"only an administrator of this Dispatch (DISPATCH_ADMINS), signed in as themselves rather than through an agent's credential, reads and changes its members")
-		return false
-	}
-	return true
+const adminRequiredText = "only an administrator of this Dispatch (DISPATCH_ADMINS), signed in as themselves rather than through an agent's credential, reads and changes its members"
+
+func refusesAllButAnAdmin(s *server, r *http.Request, _ model.Actor, _ bool) bool {
+	viewer, read := viewerFrom(r.Context())
+	return !read || !s.adminReaches(r, viewer, "")
 }
 
 func (s *server) listMembers(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
 	query := v2Query[pageQuery](r)
 	pool, err := s.readyPool()
 	if err != nil {
@@ -51,9 +38,6 @@ func (s *server) listMembers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
 	kind, err := access.ParseMemberKind(v2Body[memberInput](r).MemberKind)
 	if err != nil {
 		writeError(w, r, apicode.MemberInput, err.Error())

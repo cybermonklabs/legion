@@ -14,9 +14,6 @@ import (
 )
 
 func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	project := r.PathValue("key")
 	pool := s.deps.Store.Pool
 	var tree model.ArchitectureTree
@@ -291,7 +288,6 @@ func attachTreeIssues(ctx context.Context, q queryer, project string, issues []t
 				row.Via = new(how.via)
 			}
 			component.Issues = append(component.Issues, row)
-			// The other lists of the tree show an issue without its parent and its priority.
 			if issue.Parent != nil {
 				collectIssueKeys(ctx, *issue.Parent)
 			}

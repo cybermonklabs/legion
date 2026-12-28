@@ -140,7 +140,7 @@ func TestTheClosureVisibilityPredicatesKeepRequestProtectionAndBackgroundAnswers
 			subject_project, target_project_keys, target_owner_required, target_parties,
 			copied_project_keys, copied_owner_required, copied_parties) values
 			('issue', 'CORE-1', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0,
-			 'CORE', '{}', false, '{}', '{HIDE}', false, '{}')`,
+			 'CORE', '{HIDE}', false, '{}', '{HIDE}', false, '{}')`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("seed copied closure protection: %v", err)

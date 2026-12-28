@@ -55,8 +55,8 @@ func shortCardSourcesReadable(run, sources, viewer string) string {
 				end))`
 }
 
-var shortCardAdmittedSQL = sync.OnceValue(func() string {
-	return `select exists (select from going_requests r where r.id = ` + store.CanonicalUUID("$1::text") + `
+var shortCardAdmitted = sync.OnceValue(func() string {
+	return `exists (select from going_requests r where r.id = ` + store.CanonicalUUID("$1::text") + `
 		and ` + graphstore.RunAuthorIsSQL("r.author", "$2") + `
 		and ` + access.StoredRowReadable("going_requests", "r", "$3") + `)`
 })
@@ -74,7 +74,7 @@ var shortCardEvidenceSQL = `select source.kind, source.id, source.post, source.s
 
 func shortCardEvidence(ctx context.Context, q store.Queryer, who model.Actor, id string) ([]byte, int, bool, error) {
 	var admitted bool
-	if err := q.QueryRow(ctx, shortCardAdmittedSQL(), id, VisibilityArg(who),
+	if err := q.QueryRow(ctx, `select `+shortCardAdmitted(), id, VisibilityArg(who),
 		access.VisibilityArgument(*who.Viewer)).Scan(&admitted); err != nil || !admitted {
 		return nil, 0, false, err
 	}
@@ -104,7 +104,7 @@ func shortCardEvidence(ctx context.Context, q store.Queryer, who model.Actor, id
 }
 
 var shortCardSourcesStatement = sync.OnceValue(func() string {
-	return `select (` + shortCardAdmittedSQL() + `) and ` + shortCardSourcesReadable(store.CanonicalUUID("$1::text"), "$4", "$3")
+	return `select (select ` + shortCardAdmitted() + `) and ` + shortCardSourcesReadable(store.CanonicalUUID("$1::text"), "$4", "$3")
 })
 
 // ShortCardSourcesReadable checks every retained input of the calling credential's run.

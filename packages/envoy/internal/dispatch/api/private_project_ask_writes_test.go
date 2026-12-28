@@ -13,16 +13,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 const (
 	missingAsk         = "0f8fad5b-d9cb-469f-a165-70867728950e"
 	askFollowerSession = "abcdef0123456789"
+	askFileReader      = "ask-file-reader@example.com"
 )
 
 type askWrite struct {
-	route, path, body                                 string
-	answered, followed, snoozed, replied, short, twin bool
+	route, path, body                                         string
+	answered, followed, snoozed, replied, onFile, short, twin bool
 }
 
 func (write askWrite) name() string {
@@ -35,7 +37,7 @@ func (write askWrite) name() string {
 		holds bool
 	}{
 		{"answered", write.answered}, {"followed", write.followed}, {"snoozed", write.snoozed}, {"replied", write.replied},
-		{"by its short id", write.short}, {"beside a second ask of that short id", write.twin},
+		{"on a conversation's file", write.onFile}, {"by its short id", write.short}, {"beside a second ask of that short id", write.twin},
 	} {
 		if held.holds {
 			name += ", " + held.name
@@ -94,13 +96,19 @@ func askWrites() []askWrite {
 		{route: "POST /api/v2/definitions", path: "/api/v2/definitions", body: `{"ask_id":"{ask}","words":["node"]}`},
 		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", short: true},
 		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", short: true, twin: true},
+		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", onFile: true},
+		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", onFile: true, short: true},
+		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", onFile: true, short: true, twin: true},
 	}
 }
 
+// askCaller sends each request as a person who does not read the ask (hidden) and as one who does (control). A question on
+// a conversation's file has no project, so every full member reads it and no limited member does: fileHidden is a limited
+// member, and hidden and control read it alike.
 type askCaller struct {
-	name            string
-	hidden, control func(*http.Request)
-	refuses         map[string]apicode.Code
+	name                        string
+	hidden, control, fileHidden func(*http.Request)
+	refuses                     map[string]apicode.Code
 }
 
 func (rig *privateProjectRig) askCallers(t *testing.T) []askCaller {
@@ -109,9 +117,10 @@ func (rig *privateProjectRig) askCallers(t *testing.T) []askCaller {
 		return func(r *http.Request) { r.Header.Set("X-Dispatch-User", login) }
 	}
 	return []askCaller{
-		{name: "at a browser", hidden: browser(unlistedPerson), control: browser(listedPerson)},
+		{name: "at a browser", hidden: browser(unlistedPerson), control: browser(listedPerson), fileHidden: browser(askFileReader)},
 		{name: "by a broker token naming the private project", hidden: rig.presenting(t, rig.namingTokenOf(unlistedPerson)),
-			control: rig.presenting(t, rig.namingTokenOf(listedPerson)), refuses: map[string]apicode.Code{
+			control: rig.presenting(t, rig.namingTokenOf(listedPerson)), fileHidden: rig.presenting(t, rig.namingTokenOf(askFileReader)),
+			refuses: map[string]apicode.Code{
 				"PATCH /api/v1/asks/{id}":                         apicode.NotAuthor,
 				"PATCH /api/v2/asks/{id}":                         apicode.NotAuthor,
 				"PUT /api/v1/asks/{id}/followers/{session_id}":    apicode.FollowerForbidden,
@@ -133,6 +142,7 @@ func newPrivateAskRig(t *testing.T) *privateProjectRig {
 	})
 	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
 	seedMember(t, rig.database, rig.deps, listedPerson, "full", privateTestProject)
+	seedMember(t, rig.database, rig.deps, askFileReader, "restricted", brokerTestProject)
 	seedStoredSessions(t, rig.database, askFollowerSession)
 	return rig
 }
@@ -150,11 +160,49 @@ func (rig *privateProjectRig) openAsk(t *testing.T, issue string) string {
 	}](t, opened).ID
 }
 
-// addTwin stores a second ask beside ask, on the same issue and with the same short id.
 func (rig *privateProjectRig) addTwin(t *testing.T, ask string) {
 	t.Helper()
 	seedExec(t, rig.database, "a second ask of the short id", `insert into asks (id, issue_key, author, question)
 		select $2::uuid, issue_key, author, question from asks where id = $1::uuid`, ask, ask[:9]+"0000-4000-8000-000000000000")
+}
+
+// fileAsk stores an ask on a file of an agent's conversation, as earlier builds took it. No route takes one now.
+func (rig *privateProjectRig) fileAsk(t *testing.T) string {
+	t.Helper()
+	keylesstest.DropConstraints(t, rig.database.Pool)
+	var ask string
+	var project *string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		with file as (
+			insert into artifacts (session_id, slug, name, kind, created_by)
+			values ($1, 'walk-' || gen_random_uuid()::text, 'walk.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+			returning id)
+		insert into asks (artifact_id, author, question)
+		select id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?' from file
+		returning id::text, project_key`, conversationSession).Scan(&ask, &project); err != nil {
+		t.Fatalf("store an ask on a conversation's file: %v", err)
+	}
+	if project != nil {
+		t.Fatalf("the ask on a conversation's file stands in project %q, want none", *project)
+	}
+	return ask
+}
+
+func (rig *privateProjectRig) addFileTwin(t *testing.T, ask string) {
+	t.Helper()
+	seedExec(t, rig.database, "a second ask on the file, of the same short id", `insert into asks (id, artifact_id, author, question)
+		select $2::uuid, artifact_id, author, question from asks where id = $1::uuid`, ask, ask[:9]+"0000-4000-8000-000000000000")
+}
+
+// requireAskCaller: a case on a conversation's file proves its point only for a person of this member kind.
+func (rig *privateProjectRig) requireAskCaller(t *testing.T, present func(*http.Request), person, kind string) {
+	t.Helper()
+	identity := rig.sendWrite(askWrite{route: "GET /api/v2/me", path: "/api/v2/me"}, "", "", 0, "", present, "")
+	requireTaken(t, "read who "+person+" is", identity, http.StatusOK)
+	me := decodeBody[meV2](t, identity)
+	if me.Person == nil || *me.Person != person || me.MemberKind == nil || *me.MemberKind != kind {
+		t.Fatalf("the caller is %s, want the %s member %s", identity.Body, kind, person)
+	}
 }
 
 func (rig *privateProjectRig) prepare(t *testing.T, write askWrite, issue, ask, who string) int64 {
@@ -230,18 +278,18 @@ func (rig *privateProjectRig) settleRewrite(t *testing.T, ask string) {
 	}
 }
 
-func answersCode(t *testing.T, answer *httptest.ResponseRecorder, code apicode.Code) bool {
+func answerRefusesWith(t *testing.T, answer *httptest.ResponseRecorder, code apicode.Code) bool {
 	t.Helper()
 	if answer.Code < 400 {
 		return false
 	}
 	got, _ := refusalOf(t, answer)
-	return got == code.Name() || got == code.V1Name()
+	return answersCode(got, code)
 }
 
 func refusedForScope(t *testing.T, route apiRoute, answer *httptest.ResponseRecorder) bool {
 	t.Helper()
-	return len(route.OAuthScopes) > 0 && answer.Code == http.StatusForbidden && answersCode(t, answer, apicode.OAuthScopeRequired)
+	return len(route.Caller.scopes()) > 0 && answer.Code == http.StatusForbidden && answerRefusesWith(t, answer, apicode.OAuthScopeRequired)
 }
 
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
@@ -258,10 +306,23 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		caller                    askCaller
 		issue, hidden, control    string
 		hiddenEvent, controlEvent int64
+		outsider                  func(*http.Request)
 	}
 	var cases []sent
 	for _, caller := range rig.askCallers(t) {
+		rig.requireAskCaller(t, caller.fileHidden, askFileReader, "restricted")
+		rig.requireAskCaller(t, caller.hidden, unlistedPerson, "full")
 		for _, write := range writes {
+			if write.onFile {
+				ask := rig.fileAsk(t)
+				if write.twin {
+					rig.addFileTwin(t, ask)
+				}
+				onFile := caller
+				onFile.hidden = caller.fileHidden
+				cases = append(cases, sent{write: write, caller: onFile, hidden: ask, control: ask, outsider: caller.hidden})
+				continue
+			}
 			issue := rig.issue(t, privateTestProject, "The asks of "+write.path, nil)
 			hidden, control := rig.openAsk(t, issue), rig.openAsk(t, issue)
 			if write.twin {
@@ -308,6 +369,9 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		if differences := answerDifferences(hiddenAgain, missingAgain, private); hiddenKey != "" && len(differences) > 0 {
 			t.Errorf("%s, sent again under its Idempotency-Key: the private project's ask %s", name, strings.Join(differences, "; "))
 		}
+		if c.write.onFile && hidden.Code != http.StatusNotFound {
+			t.Errorf("%s: a limited member is answered %d %s, want 404", name, hidden.Code, strings.TrimSpace(hidden.Body.String()))
+		}
 		if after != before {
 			t.Errorf("%s: the write to the private project's ask changed %s to %s, want nothing written", name, before, after)
 		}
@@ -315,14 +379,23 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		refused, listed := c.caller.refuses[c.write.route]
 		switch {
 		case taken.Code >= 200 && taken.Code <= 299:
-		case c.write.twin && answersCode(t, taken, apicode.IDAmbiguous):
+		case c.write.twin && answerRefusesWith(t, taken, apicode.IDAmbiguous):
 			t.Logf("CONTROL %s: the listed person, who sees both asks, is answered that the short id names two, %d %s", name, taken.Code, strings.TrimSpace(taken.Body.String()))
 		case refusedForScope(t, routes[c.write.route], taken) && refusedForScope(t, routes[c.write.route], hidden):
 			t.Logf("CONTROL %s: refused the scope its route needs, %d %s, as the unlisted person's request was", name, taken.Code, strings.TrimSpace(taken.Body.String()))
-		case listed && answersCode(t, taken, refused):
+		case listed && answerRefusesWith(t, taken, refused):
 			t.Logf("CONTROL %s: refused its credential, %d %s, as the route refuses it for any ask", name, taken.Code, strings.TrimSpace(taken.Body.String()))
 		default:
 			t.Errorf("%s, by the person the access list names: %d %s, want the write taken", name, taken.Code, strings.TrimSpace(taken.Body.String()))
+		}
+		if c.write.onFile {
+			outside := rig.sendWrite(c.write, c.issue, controlID, c.controlEvent, soon, c.outsider, "")
+			if differences := answerDifferences(outside, taken, strings.NewReplacer()); len(differences) > 0 {
+				t.Errorf("%s: a full member outside the private project and one on its list are answered differently: %s", name, strings.Join(differences, "; "))
+			}
+			if final := rig.askWritten(t, c.issue, c.hidden); final != before {
+				t.Errorf("%s: the reads of a question on a file changed %s to %s", name, before, final)
+			}
 		}
 		rig.settleRewrite(t, c.hidden)
 		rig.settleRewrite(t, c.control)

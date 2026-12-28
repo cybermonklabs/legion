@@ -292,13 +292,11 @@ func TestRelationshipDeclaredOwnerReadsRejectLaterOwnerSQL(t *testing.T) {
 	baseCtx = store.WithOwnerRules(baseCtx, relationshipRouteName(route), effectiveRules)
 	baseCtx = context.WithValue(baseCtx, mountKey{}, &mount{version: route.Version, route: &route, name: relationshipRouteName(route)})
 	liveRoute := apiRoute{Method: http.MethodGet, Pattern: liveSocketPattern, OwnerRules: []store.OwnerRule{
-		delivery.OwnerReadsDeliverySettings, delivery.OwnerManagesSessionGroups, store.OwnerReadsRepositoryReferences,
+		delivery.OwnerReadsDeliverySettings, store.OwnerReadsRepositoryReferences,
 	}}
 	liveObservation := &relationshipSQLObservation{}
 	liveCtx := context.WithValue(baseCtx, mountKey{}, &mount{route: &liveRoute, name: relationshipRouteName(liveRoute)})
-	liveCtx = store.WithOwnerRules(liveCtx, relationshipRouteName(liveRoute), []store.OwnerRule{
-		store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, delivery.OwnerReadsDeliverySettings, store.OwnerReadsRepositoryReferences,
-	})
+	liveCtx = deliveryViewContext(liveCtx)
 	liveCtx = store.WithRequestViewerObserverForTest(poolguard.WithTransactionTracking(liveCtx), liveObservation.observe)
 	settings, err := delivery.GetSettings(liveCtx, served.deps.Store.Pool)
 	if err != nil {
@@ -312,10 +310,45 @@ func TestRelationshipDeclaredOwnerReadsRejectLaterOwnerSQL(t *testing.T) {
 	settingsOnly := liveRoute
 	settingsOnly.OwnerRules = []store.OwnerRule{delivery.OwnerReadsDeliverySettings}
 	if err := liveObservation.declaredError(settingsOnly, reads, "bob", false); err == nil {
-		t.Fatal("settings-only authority accepted a session-group read")
+		t.Fatal("a settings-only declaration accepted what the live reader's declaration sent")
 	}
-	if _, err := delivery.ListSessionGroups(liveCtx, served.deps.Store.Pool); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
-		t.Fatalf("a group read beside the live reader's own returned %v, want ErrOwnerRuleNotDeclared", err)
+	// The observation hears a transaction once, as it begins, so the reads inside the live reader's are recorded on it.
+	liveTxCtx, liveTx, _, err := served.beginItemRead(liveCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer liveTx.Rollback(context.WithoutCancel(liveTxCtx))
+	var sent []relationshipOwnerStatement
+	if _, err := served.readDeliveryRowsOn(liveTxCtx, relationshipOwnerReadQueryer{Queryer: liveTx, statements: &sent}, settings, now.Add(-time.Hour), now, nil, true, true); err != nil {
+		t.Fatalf("the live delivery reader on its own transaction: %v", err)
+	}
+	var listings []store.OwnerRule
+	for _, statement := range sent {
+		if statement.sql == reads.groups {
+			listings = append(listings, statement.rule)
+		}
+	}
+	if !slices.Equal(listings, []store.OwnerRule{delivery.OwnerManagesSessionGroups}) {
+		t.Fatalf("the live reader listed the complete session groups under the rules %q, want once under %q", listings, delivery.OwnerManagesSessionGroups)
+	}
+	groupCtx := store.WithOwnerRules(liveTxCtx, relationshipRouteName(liveRoute), []store.OwnerRule{delivery.OwnerManagesSessionGroups})
+	if err := store.AsOwnerIn(groupCtx, liveTx, delivery.OwnerManagesSessionGroups, func(q store.Queryer) error {
+		var role string
+		if err := q.QueryRow(groupCtx, `select current_user::text`).Scan(&role); err != nil {
+			return err
+		}
+		if role != reads.role {
+			return fmt.Errorf("the group rule runs as %q, want the tables' owner %q", role, reads.role)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertSnapshotSettings(t, liveTxCtx, liveTx, "PUB", "bob", "", "", true)
+	for name, q := range map[string]store.Queryer{"pool": served.deps.Store.Pool, "transaction": liveTx} {
+		if _, err := delivery.ListSessionGroups(liveTxCtx, q); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+			t.Fatalf("a group read on the %s beside the live reader's own returned %v, want ErrOwnerRuleNotDeclared", name, err)
+		}
 	}
 	readHidden := func(ctx context.Context, q store.Queryer) int {
 		t.Helper()

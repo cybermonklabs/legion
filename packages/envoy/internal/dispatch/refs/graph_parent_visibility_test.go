@@ -136,6 +136,7 @@ func TestConversationFileSessionParentVisibility(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
+	storetest.CompleteSessionHistory(t, database)
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, visibility) values
 		('SPOPEN', 'Visible sessions', 'alice', 'public'), ('SPHIDDEN', 'Hidden sessions', 'bob', 'private')`); err != nil {
 		t.Fatal(err)

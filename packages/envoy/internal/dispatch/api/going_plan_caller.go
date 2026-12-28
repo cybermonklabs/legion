@@ -441,7 +441,7 @@ func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, cal
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	s.goingWrites.ServeHTTP(out, r)
-	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}
+	return out.answer()
 }
 
 func goingWriteRoute(method, pattern string) bool {

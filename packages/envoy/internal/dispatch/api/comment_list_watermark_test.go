@@ -443,7 +443,8 @@ func requireReplyBlockText(t *testing.T, response *httptest.ResponseRecorder, re
 // the validator over the answer's own bytes could only be known by building the answer - and the
 // count below is the number that says the build is gone. The sight gate's resolve of the
 // caller's viewer, which every request of the route sends before the handler, is left out
-// (withoutViewerResolve), as the sign-in lookup is.
+// (withoutViewerResolve), as the sign-in lookup is. The statement that installs that viewer goes in
+// the validator statement's own round trip.
 // If this test fails because it is brittle, delete it.
 func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	t.Parallel()

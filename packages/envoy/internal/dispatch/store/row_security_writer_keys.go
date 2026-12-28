@@ -5,13 +5,8 @@ import (
 	"slices"
 )
 
-// viewerAbsent holds for the server's own write, and for a write by a build that sets no viewer.
 const viewerAbsent = "nullif(current_setting('dispatch.viewer_open', true), '') is null"
 
-// recipientDecisionColumns follow recipient_project on a table with a Recipient. A null recipient_decided leaves the
-// recipient to be read from its address. Otherwise recipient_project and recipient_person are all that it gives, and
-// recipient_decided is RecipientSeen, RecipientUnseen or RecipientAbsent. An empty recipient_project does not tell them
-// apart: a session that the writer saw can have no project to give.
 var recipientDecisionColumns = []RowSecurityColumn{{"recipient_person", "text"}, {"recipient_decided", "text"}}
 
 func recordsRecipientDecision(table RowSecurityTable, column string) bool {
@@ -19,9 +14,6 @@ func recordsRecipientDecision(table RowSecurityTable, column string) bool {
 		slices.ContainsFunc(recipientDecisionColumns, func(held RowSecurityColumn) bool { return held.Name == column }))
 }
 
-// recipientDecisionSQL decides what the recipient gives a row when the row is written or its address changes, by what
-// that writer sees, and keeps the decision through every other write. A row that holds none was written before
-// decisions were stored, so what the next writer sees must not decide for it.
 func (t RowSecurityTable) recipientDecisionSQL() (string, error) {
 	addressed, err := columnsRead(t.Recipient, "t")
 	if err != nil {

@@ -516,9 +516,6 @@ var LockFunctions = []string{"priority_members_lock"}
 
 var scopeRoots = []string{"cmd/dispatch/", "cmd/dispatch-seed/", "internal/dispatch/", "internal/pgmigrate/"}
 
-// generatedTriggers begins the path of each file that writes the text of triggers and of functions
-// for a migration to install. The server never sends it: a lock there waits inside the statement that
-// calls it.
 const generatedTriggers = "internal/dispatch/store/row_security_"
 
 func inScope(rel string) bool {

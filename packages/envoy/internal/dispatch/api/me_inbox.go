@@ -148,12 +148,9 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 	s.writeMeInbox(w, r, body)
 }
 
-// readMyInboxAtTheCut reads request at the cut ctx carries, with the waiting people its reader may
-// know, both in one snapshot. person is whom the request's asks wait on, empty for anyone.
 func (s *server) readMyInboxAtTheCut(ctx context.Context, request inbox.Request, person string) (inbox.Page, knownPastWaits, error) {
 	if _, limited := restrictedPersonViewer(ctx); !limited || request.CountsOnly {
 		page, err := inbox.ReadAtCut(ctx, s.deps.Store.Pool, request)
-		// The page's own snapshot says whether its reader is still a full member.
 		if err != nil || page.Viewer.Open || request.CountsOnly {
 			return page, knownPastWaits{everyone: page.Viewer.Open}, err
 		}
@@ -176,7 +173,6 @@ func (s *server) readMyInboxAtTheCut(ctx context.Context, request inbox.Request,
 	if err != nil {
 		return inbox.Page{}, knownPastWaits{}, err
 	}
-	// An ask listed with its person left out would confirm the person the filter names.
 	if !viewer.Open && person != "" && person != viewer.Person {
 		request.AskIDs = make([]string, 0, len(waits))
 		for _, wait := range waits {

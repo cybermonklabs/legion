@@ -75,7 +75,6 @@ type contentCutoverObservation struct {
 	Reads   map[string]int
 }
 
-// contentCutoverSeed is a database of rows and the requests to compare on clones of it.
 type contentCutoverSeed struct {
 	built      storetest.Built
 	fixture    *contentCutoverFixture
@@ -200,7 +199,6 @@ func contentCutoverConnect(ctx context.Context, databaseURL string, work func(*p
 	return work(connection)
 }
 
-// contentCutoverFilled is a database of the main build after the candidate's migrations and after the key fill.
 func contentCutoverFilled(from storetest.Built) storetest.Built {
 	return storetest.Built{
 		Key:  from.Key + "/filled",
@@ -222,8 +220,6 @@ func contentCutoverFilled(from storetest.Built) storetest.Built {
 	}
 }
 
-// contentCutoverAtMainSchema is the census in a database whose schema the main build made, so each row holds only what
-// that build can store.
 func contentCutoverAtMainSchema(t *testing.T, standalone, census contentCutoverSeed) contentCutoverSeed {
 	t.Helper()
 	source := storetest.OpenBuilt(t, census.built)
@@ -265,9 +261,6 @@ func contentCutoverColumns(ctx context.Context, connection *pgx.Conn) (map[strin
 	return tables, nil
 }
 
-// contentCutoverReplaceRows gives each table of to the rows that from holds, in the columns that both have.
-// session_replication_role stops every trigger and foreign key but those that fire in each session, and those would
-// store marks beside the copied ones.
 func contentCutoverReplaceRows(ctx context.Context, from, to *pgx.Conn) error {
 	held, err := contentCutoverColumns(ctx, from)
 	if err != nil {
@@ -322,7 +315,6 @@ func contentCutoverReplaceRows(ctx context.Context, from, to *pgx.Conn) error {
 	})
 }
 
-// requireContentCutoverKeysOwed fails unless the candidate served rows without keys while the key fill waited.
 func requireContentCutoverKeysOwed(t *testing.T, databaseURL string) {
 	t.Helper()
 	if err := contentCutoverConnect(t.Context(), databaseURL, func(connection *pgx.Conn) error {
@@ -1096,9 +1088,6 @@ func seedContentCutover(t *testing.T, process *dispatchProcess, databaseURL stri
 	return fixture
 }
 
-// contentCutoverRunsAbout starts a command bar run from the page of each issue and reads it back. The server records the
-// issue that a page names without looking it up, so an issue that does not exist or that the caller cannot see stops no
-// run.
 func contentCutoverRunsAbout(issues ...string) []contentCutoverCase {
 	var drives []contentCutoverCase
 	for _, issue := range issues {

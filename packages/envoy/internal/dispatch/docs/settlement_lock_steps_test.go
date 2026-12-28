@@ -145,7 +145,7 @@ func (r *docsWriterRig) settledCopy(t *testing.T, ctx context.Context) docsWrite
 			r.ownerStep(), settlementFenceStep(),
 			{
 				name: "the copy's claim", order: docsTupleStep, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: "with graph_claims as (",
+				hold: holdDocsTableWrites("graph_tuples"), at: "with graph_claims as materialized (",
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},

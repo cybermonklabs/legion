@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A comment's native order is its id, so the later comment comes first.
 const (
 	lockBodyOlder    = "97000000-0000-4000-8000-000000000002"
 	lockBodyLater    = "97000000-0000-4000-8000-000000000001"
@@ -93,6 +92,8 @@ func TestRowSecurityLockBodyRefusesIncompleteSpecifications(t *testing.T) {
 	}
 }
 
+// TestRowSecurityLockBodyMergesHiddenSourcesBeforeTakingTheirNativeOrder: a comment's native order is its id, and the
+// later comment has the lower one, so it is taken first.
 func TestRowSecurityLockBodyMergesHiddenSourcesBeforeTakingTheirNativeOrder(t *testing.T) {
 	for _, reversed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reversed_inputs_%t", reversed), func(t *testing.T) {

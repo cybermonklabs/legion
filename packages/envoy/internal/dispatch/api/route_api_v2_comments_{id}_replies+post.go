@@ -10,8 +10,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerMaintainsDocumentWork, store.OwnerRecordsReachedSession, store.OwnerStatesDerivedGraph, store.OwnerWritesTextReferences},
-		Method:     http.MethodPost, Pattern: "/comments/{id}/replies", Auth: authBearer, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerMaintainsDocumentWork, store.OwnerRecordsReachedSession, store.OwnerStatesDerivedGraph},
+		Method:     http.MethodPost, Pattern: "/comments/{id}/replies", Caller: callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "The mentioned session's answer to one delivery attempt of a comment, " +
 			"under a bearer credential: the session names itself in actor, and the " +

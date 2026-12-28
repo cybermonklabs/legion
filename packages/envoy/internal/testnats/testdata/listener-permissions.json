@@ -122,7 +122,8 @@
       "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
       "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
       "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
-      "$KV.envoy_consumer_repairs.>"
+      "$KV.envoy_consumer_repairs.>",
+      "dispatch.session-access.v1"
     ],
     "deny": [
       "notifications.dispatch.>",
@@ -136,7 +137,8 @@
     "allow": [
       "_INBOX.>",
       "notifications.role.> envoy-listener-__MACHINE_ID__",
-      "notifications.role.> envoy-roles"
+      "notifications.role.> envoy-roles",
+      "_INBOX_envoy._session_access.>"
     ],
     "deny": [
       "notifications.ci.>"

@@ -36,9 +36,7 @@ func TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext(t *testing.T) 
 			return nil, nil, errors.New("lost caller context")
 		}
 		var all []int
-		if err := AsOwnerIn(ctx, tx, OwnerReadsAccess, func(q Queryer) error {
-			return q.QueryRow(ctx, probeRows).Scan(&all)
-		}); err != nil {
+		if err := AsOwnerIn(ctx, tx, OwnerReadsAccess, func(q Queryer) error { return q.QueryRow(ctx, probeRows).Scan(&all) }); err != nil {
 			return nil, nil, err
 		}
 		if !slices.Equal(all, []int{1, 2, 3}) {
@@ -145,9 +143,7 @@ func TestTransactionViewerFailureRollsBackBeforeReturning(t *testing.T) {
 			}
 		})
 	}
-	ctx := WithViewerSource(background, func(context.Context) (*PreparedViewer, error) {
-		return Prepare(Viewer{Sees: []string{"PUB"}})
-	})
+	ctx := WithViewerSource(background, func(context.Context) (*PreparedViewer, error) { return Prepare(Viewer{Sees: []string{"PUB"}}) })
 	if tx, err := request.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}); !errors.Is(err, ErrNoTransactionViewer) || tx != nil {
 		t.Fatalf("dynamic viewer without boundary tx=%v err=%v", tx, err)
 	}

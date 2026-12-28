@@ -100,11 +100,23 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
+	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
+	observeSnapshotOnceBegan = recordSnapshotOnceBegan
 	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
+		code = max(code, 1)
+	}
+	if refused := refusedUndeclaredRules(); len(refused) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: requests of this run were refused an owner rule that their route does not declare (OwnerRules):\n\t%s\n",
+			strings.Join(refused, "\n\t"))
+		code = max(code, 1)
+	}
+	if late := snapshotsOnceBegan(); len(late) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: reads of this run opened a snapshot after they had begun to answer, where a change of their caller's grants can no longer start them again:\n\t%s\n",
+			strings.Join(late, "\n\t"))
 		code = max(code, 1)
 	}
 	census := takeContentWriteCensus()
@@ -337,6 +349,15 @@ func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
 	return handler, database
+}
+
+func withAdmittedCaller(t testing.TB, served *server, request *http.Request) *http.Request {
+	t.Helper()
+	actor, human, err := served.optionalActor(request)
+	if err != nil {
+		t.Fatalf("the caller of %s %s does not resolve, so the caller gate would refuse it: %v", request.Method, request.URL.Path, err)
+	}
+	return request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 }
 
 func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
@@ -2610,7 +2631,7 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 }
 
 // The document socket refuses the shared agent token the HTTP API accepts: that token acts for no
-// person, and a personal bearer needs the person scope (decideDocumentSocketCaller). The
+// person, and a personal bearer needs the person scope (refuseDocumentSocketCredential). The
 // same room admits the person's cookie, and the token sent beside that cookie decides, so it is
 // refused too: a bearer is the connection's credential whatever rides beside it.
 func TestTheDocumentSocketRefusesTheSharedAgentToken(t *testing.T) {

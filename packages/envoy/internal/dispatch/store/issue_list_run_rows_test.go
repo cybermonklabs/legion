@@ -82,7 +82,6 @@ func appendListedIssueEvents(t *testing.T, database *Store, keys ...string) {
 	contentExec(t, database, `update issues set last_seq = 1 where key = any($1::text[])`, keys)
 }
 
-// requireIssuesSeen reads table as a person of SEEDA and as a person of SEEDB, and wants the issues of that project alone.
 func requireIssuesSeen(t *testing.T, database *Store, table, column string, want [2]string) {
 	t.Helper()
 	for index, project := range []string{"SEEDA", "SEEDB"} {

@@ -16,12 +16,22 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			hidden: `{"key": "PUB-1", "parent": "PRIV-1", "needs": ["PUB-2", "PRIV-2"], "changed": ["title"], "blocked_by": ["PUB-2", "PRIV-2"],
 				"forced": {"reason": "kept", "past": ["PRIV-2", "PUB-2"], "by": "alice"}, "references_changed": [{"kind": "issue", "id": "PRIV-2"}], "ancestors": ["PRIV-1"]}`,
 			untouched: `{"key":"PUB-1","parent":null,"needs":["PUB-2"],"changed":["title"],"blocked_by":["PUB-2"],` +
-				`"forced":{"reason":"kept","past":["PUB-2"],"by":"alice"},"references_changed":[],"ancestors":[]}`,
+				`"forced":{"reason":"kept","past":["PUB-2"],"by":"alice"},"ancestors":[]}`,
 		},
 		{
 			name: "comment", kind: "comment.created",
 			hidden:    `{"id":"1","reply_block_projects":["PRIV"],"reply_block":{"text":"Private words","node":"comment/2#b2","quote":"words","block_id":"b2"},"body":"A reply"}`,
 			untouched: `{"id":"1","reply_block":{"text":"","node":"comment/2#b2","block_id":"b2"},"body":"A reply"}`,
+		},
+		{
+			name: "issue with a name written twice", kind: "issue.updated",
+			hidden:    `{"key":"PUB-1","forced":{"past":["PUB-2"],"reason":"first","reason":"second","past":["PRIV-2"]},"key":"PUB-1"}`,
+			untouched: `{"key":"PUB-1","forced":{"past":[],"reason":"second"}}`,
+		},
+		{
+			name: "comment with a name written twice", kind: "comment.created",
+			hidden:    `{"reply_block_projects":["PRIV"],"reply_block":{"text":"One","text":"Two","node":"comment/2#b2","node":"comment/2#b2"},"id":"1","id":"1"}`,
+			untouched: `{"reply_block":{"text":"","node":"comment/2#b2"},"id":"1"}`,
 		},
 		{
 			name: "result", kind: "result.recorded",
@@ -63,6 +73,34 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			}
 			if got := apply(test.untouched); got != nil {
 				t.Errorf("the payload with nothing hidden became %s, want no replacement", got)
+			}
+		})
+	}
+}
+
+// TestACutKindIsNamedOnlyToAReaderOfEveryProject: an event that touched more items of a kind than it lists names the
+// kind alone. An edge listener cannot tell what is private, so its frames never name one.
+func TestACutKindIsNamedOnlyToAReaderOfEveryProject(t *testing.T) {
+	t.Parallel()
+	const cut = `{"id":"1","body":"Many names","references_changed_truncated":true,"references_changed_truncated_kinds":["issue"]}`
+	for name, reader := range map[string]struct {
+		seesEverything func() bool
+		want           string
+	}{
+		"a reader of every project":         {func() bool { return true }, ""},
+		"a reader who misses a project":     {func() bool { return false }, `{"id":"1","body":"Many names"}`},
+		"a session behind an edge listener": {nil, `{"id":"1","body":"Many names"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(cut), &payload); err != nil {
+				t.Fatal(err)
+			}
+			projected, err := ProjectableDispatchEvent("comment.created").Apply(json.RawMessage(cut), payload, "PUB",
+				func(string) bool { return true }, reader.seesEverything, nil)
+			if err != nil || string(projected) != reader.want {
+				t.Errorf("the event is replaced by %q (%v), want %q", projected, err, reader.want)
 			}
 		})
 	}

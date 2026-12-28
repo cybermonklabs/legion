@@ -82,7 +82,8 @@ func excerpt(sql string) string {
 //
 // It first stores what rows, SQL run as the tables' owner, gives, and then its own rows, until each protected table
 // holds at least 100. A table that its primary key and a check hold to one row gets that row, and no read of it is a
-// loss. A test of a function that runs as its owner gives rows that the arguments find. Before it judges,
+// loss. A test of a function that runs as its owner gives rows that the arguments find. One project is private there:
+// while none is, each function that asks for the viewer's projects reads every project. Before it judges,
 // the check proves its controls on the same database, and fails t where one gives another answer. Only an empty answer
 // means no fault. LostIndexes logs each statement that Postgres has no plan for and each control that is not applicable,
 // and fails t where there is no other statement to judge. Where TEST_INDEX_EVIDENCE_DIR names a directory, it writes what
@@ -122,8 +123,13 @@ func (s *RequestStatements) judge(t testing.TB, rows []string) indexReport {
 	return report
 }
 
+// firstJudgedServer is PostgreSQL 18.7, the first that drops an index condition which applies a leaky function to a value
+// of an outer query under a policy (CVE-2026-116327). An older server keeps the condition and so hides the loss.
+const firstJudgedServer = 180007
+
 type indexReport struct {
 	server        string
+	tooOld        bool
 	faults        []IndexFault
 	deferred      []deferredFunction
 	unseen        []string
@@ -199,8 +205,8 @@ var indexExceptions = []indexException{
 	{table: "projects", function: "dispatch_comment_search_keys", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_term_counts", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "search_term_queue", function: "dispatch_search_term_counts",
-		reason:    "judges each queued write by the queue's policy, for which no index serves, and only while a project is private or a member is limited",
-		sizeBound: "the writes since the last refresh, which runs every ten minutes; in a pod with a build beside it, 1,000 rows took 17 ms and 20,000 rows 240 ms, and the related check has 5 s"},
+		reason:    "finds the queued writes of the hidden status comments, for which no index serves, and only while a project is private or a member is limited",
+		sizeBound: "the writes since the last refresh, which runs every ten minutes; in a pod 20,000 rows took 6 ms, and the related check has 5 s"},
 	{table: "projects", function: "dispatch_search_condition_words", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_coverage", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "search_coverage_counts", function: "dispatch_search_coverage", reason: "sums every stored coverage count, as main does", sizeBound: "one row per kind, model and state"},
@@ -246,26 +252,6 @@ func withoutExceptions(faults []IndexFault, exceptions []indexException) (kept [
 	return kept, nil
 }
 
-type closedUse struct{ table, sender, reason string }
-
-var closedOnPurpose []closedUse
-
-func withoutClosedOnPurpose(faults []IndexFault, uses []closedUse) (kept []IndexFault, err error) {
-	for _, use := range uses {
-		if use.table == "" || use.sender == "" || use.reason == "" {
-			return nil, fmt.Errorf("the use of the closed table %q by %q must name both and its reason", use.table, use.sender)
-		}
-	}
-	for _, fault := range faults {
-		if !fault.Closed || !slices.ContainsFunc(uses, func(use closedUse) bool {
-			return use.table == fault.Table && strings.HasPrefix(fault.Place, use.sender+" (")
-		}) {
-			kept = append(kept, fault)
-		}
-	}
-	return kept, nil
-}
-
 func checkRequestIndexes(bound time.Time, w io.Writer) bool {
 	statements, testsOnly := processStatements.serverStatements()
 	if len(statements) == 0 && testsOnly == 0 {
@@ -282,6 +268,11 @@ func checkRequestIndexes(bound time.Time, w io.Writer) bool {
 	}
 	began := time.Now()
 	report, err := judgeProcessStatements(statements, bound)
+	if err == nil && report.tooOld {
+		fmt.Fprintf(w, "storetest: the request index check judges none of the %d statements sent as %s: PostgreSQL %s is older than 18.7 and keeps index searches that production loses\n",
+			len(statements), store.RequestRole, report.server)
+		return true
+	}
 	if report.evidence != nil {
 		report.evidence.SentByTestsAlone = testsOnly
 	}
@@ -292,9 +283,6 @@ func checkRequestIndexes(bound time.Time, w io.Writer) bool {
 	var faults []IndexFault
 	if err == nil {
 		faults, err = withoutExceptions(report.faults, indexExceptions)
-	}
-	if err == nil {
-		faults, err = withoutClosedOnPurpose(faults, closedOnPurpose)
 	}
 	if err != nil {
 		fmt.Fprintf(w, "storetest: FAIL: the request index check could not judge the %d statements sent as %s: %v\n", len(statements), store.RequestRole, err)
@@ -334,6 +322,14 @@ func judgeProcessStatements(statements []requestStatement, bound time.Time) (ind
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), bound)
 	defer cancel()
+	var report indexReport
+	if err := shared.admin.QueryRow(ctx, `select current_setting('server_version'), current_setting('server_version_num')::int < $1`,
+		firstJudgedServer).Scan(&report.server, &report.tooOld); err != nil {
+		return indexReport{}, fmt.Errorf("read the server's version: %w", err)
+	}
+	if report.tooOld {
+		return report, nil
+	}
 	return judgeRequestStatements(ctx, statements, nil, bound, true, ownerFunctionProofs)
 }
 

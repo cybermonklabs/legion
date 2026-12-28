@@ -252,6 +252,7 @@ func TestTheIndexCheckGivesAReasonForEachTextThatItSkips(t *testing.T) {
 		{"set local lock_timeout = '1s'", []string{"set"}},
 		{"-- a comment; of its own line\nSET LOCAL lock_timeout = '1;s' -- and one at the end", []string{"set"}},
 		{"savepoint kept; set local statement_timeout = 5;", []string{"savepoint", "set"}},
+		{"fetch forward 500 from listed", []string{"fetch"}},
 		{"/* only */ -- comments", []string{"no command"}},
 		{"-- a comment\nselect 1 -- and one at the end", nil},
 		{"set local statement_timeout = 5; select 1", nil},
@@ -261,6 +262,28 @@ func TestTheIndexCheckGivesAReasonForEachTextThatItSkips(t *testing.T) {
 		if (reason != "") != (len(tc.names) != 0) || slices.ContainsFunc(tc.names, func(name string) bool { return !strings.Contains(reason, name) }) {
 			t.Errorf("the reason to skip %q is %q, want one that names %q, or none", tc.sql, reason, tc.names)
 		}
+	}
+}
+
+func TestTheIndexCheckJudgesACursorWhereItIsDeclared(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+
+	report, err := checkStatements(ctx, conn, []requestStatement{
+		{sql: "declare listed no scroll cursor for select i.key from unnest($1::text[], $2::text[]) p(a, b) join issues i on i.key = coalesce(p.a, p.b)", place: "the declaration"},
+		{sql: "fetch forward 500 from listed", place: "the fetch"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.ContainsFunc(report.faults, func(f IndexFault) bool {
+		return f.Table == "issues" && slices.Equal(f.Without, []string{"key"})
+	}) || slices.ContainsFunc(report.faults, func(f IndexFault) bool { return f.Place != "the declaration" }) {
+		t.Errorf("the check answered %v, want the loss of issues.key at the declaration alone", report.faults)
+	}
+	if len(report.skipped) != 1 || report.skipped[0].first.place != "the fetch" {
+		t.Errorf("the check skipped %v, want the fetch alone", report.skipped)
 	}
 }
 
@@ -720,6 +743,29 @@ func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T)
 	}
 }
 
+func TestAWholeReadOnPurposeIsNotLaidOnAFunctionBesideIt(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+	report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
+		{sql: "select public.session_content_visible($1, $2::jsonb), public.dispatch_search_sees_every_project()",
+			place: "prod.caller (caller.go:1)", args: []any{"absent-session", `{"open":true,"sees":[]}`}, kept: true},
+	}, nil, ownerFunctionProofs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := faultsOf(report.faults, "dispatch_search_sees_every_project"); !slices.ContainsFunc(got, func(f IndexFault) bool { return f.Table == "projects" && f.Whole }) {
+		t.Fatalf("the function that reads every project answered %v, so the statement shows no whole read to lay on another", got)
+	}
+	if got := faultsOf(report.faults, "session_content_visible"); len(got) != 0 {
+		t.Errorf("the function beside it answered %v, want no fault", got)
+	}
+	if !slices.ContainsFunc(report.deferred, func(d deferredFunction) bool {
+		return d.function == "session_content_visible" && d.table == "projects"
+	}) {
+		t.Errorf("the check left %+v to the catalogue, want how session_content_visible reads projects", report.deferred)
+	}
+}
+
 func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyApprovedReasons(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t, `
@@ -849,7 +895,7 @@ func TestAnIndexExceptionAdmitsOnlyTheReadThatItNames(t *testing.T) {
 	faults := []IndexFault{
 		{Table: "small", Whole: true},
 		{Table: "small", Refused: errors.New("no row")},
-		{Table: "small", Closed: true, Place: "api.sender (file.go:1)"},
+		{Table: "small", Closed: true},
 		{Table: "large", Whole: true},
 		{Table: "large", Function: "reader", Refused: errors.New("too few rows")},
 		{Refused: errors.New("no plan")},
@@ -874,17 +920,6 @@ func TestAnIndexExceptionAdmitsOnlyTheReadThatItNames(t *testing.T) {
 		if _, err := withoutExceptions(faults, []indexException{exception}); err == nil {
 			t.Errorf("the check took the exception %+v, want it refused", exception)
 		}
-	}
-	for _, use := range []struct {
-		sender string
-		left   int
-	}{{"api.sender", 5}, {"api.send", 6}} {
-		if left, err := withoutClosedOnPurpose(faults, []closedUse{{table: "small", sender: use.sender, reason: "on purpose"}}); err != nil || len(left) != use.left {
-			t.Errorf("the use of small by %s left %d faults, %v, want %d", use.sender, len(left), err, use.left)
-		}
-	}
-	if _, err := withoutClosedOnPurpose(faults, []closedUse{{table: "small", sender: "api.sender"}}); err == nil {
-		t.Error("the check took a closed use with no reason, want it refused")
 	}
 }
 
@@ -958,42 +993,60 @@ func TestAProcessEndsWithOneWhereARequestLosesAnIndexChild(t *testing.T) {
 	}
 }
 
+const inAFill = "in a Fill"
+
 func TestAProcessCountsCatalogueDeferredFunctionsAndKeepsBothFactsInEvidence(t *testing.T) {
 	t.Parallel()
 	requirePolicyOn(t, Open(t).Pool, "agent_sessions")
-	directory := t.TempDir()
-
-	passed, exits, output := evidenceChild(t, "TestAProcessCountsCatalogueDeferredFunctionsChild", directory, catalogueDeferChildEnv+"=1")
-	if !passed || exits != 0 {
-		t.Fatalf("the child ended with %d, its test passed: %t, want a pass and 0:\n%s", exits, passed, output)
-	}
-	if !strings.Contains(output, "1 proved by the function catalogue") {
-		t.Errorf("the child summary did not count the catalogue-deferred function:\n%s", output)
-	}
-	evidence := readEvidenceFile(t, directory, "process.json")
-	if len(evidence.Faults) != 0 {
-		t.Errorf("the process evidence recorded faults %+v, want none", evidence.Faults)
-	}
-	if len(evidence.Statements) != 1 || !slices.Equal(evidence.Statements[0].OwnerFunctions, []string{"session_clause_visible"}) || len(evidence.Statements[0].CallReads) == 0 {
-		t.Errorf("the process evidence did not keep the observed call reads: %+v", evidence.Statements)
-	}
-	if len(evidence.DeferredToCatalogue) != 1 || evidence.DeferredToCatalogue[0].Function != "session_clause_visible" || evidence.DeferredToCatalogue[0].Table != "agent_sessions" {
-		t.Errorf("the process evidence did not keep the deferred catalogue fact: %+v", evidence.DeferredToCatalogue)
+	for _, sent := range []string{"in a test", inAFill} {
+		t.Run(sent, func(t *testing.T) {
+			t.Parallel()
+			directory := t.TempDir()
+			passed, exits, output := evidenceChild(t, "TestAProcessCountsCatalogueDeferredFunctionsChild", directory, catalogueDeferChildEnv+"="+sent)
+			if !passed || exits != 0 {
+				t.Fatalf("the child ended with %d, its test passed: %t, want a pass and 0:\n%s", exits, passed, output)
+			}
+			if !strings.Contains(output, "1 proved by the function catalogue") {
+				t.Errorf("the child summary did not count the catalogue-deferred function:\n%s", output)
+			}
+			evidence := readEvidenceFile(t, directory, "process.json")
+			if len(evidence.Faults) != 0 {
+				t.Errorf("the process evidence recorded faults %+v, want none", evidence.Faults)
+			}
+			if len(evidence.Statements) != 1 || !slices.Equal(evidence.Statements[0].OwnerFunctions, []string{"session_clause_visible"}) || len(evidence.Statements[0].CallReads) == 0 {
+				t.Errorf("the process evidence did not keep the observed call reads: %+v", evidence.Statements)
+			}
+			if len(evidence.DeferredToCatalogue) != 1 || evidence.DeferredToCatalogue[0].Function != "session_clause_visible" || evidence.DeferredToCatalogue[0].Table != "agent_sessions" {
+				t.Errorf("the process evidence did not keep the deferred catalogue fact: %+v", evidence.DeferredToCatalogue)
+			}
+		})
 	}
 }
 
 func TestAProcessCountsCatalogueDeferredFunctionsChild(t *testing.T) {
-	if os.Getenv(catalogueDeferChildEnv) == "" {
+	sent := os.Getenv(catalogueDeferChildEnv)
+	if sent == "" {
 		t.Skip(catalogueDeferChildEnv + " is not set: this test is the child of TestAProcessCountsCatalogueDeferredFunctionsAndKeepsBothFactsInEvidence")
 	}
-	request := Request(t, Open(t))
-	ctx := store.WithOwnerRules(requestContext(t.Context()), sendingRoute, nil)
-	if err := store.SendRequestStatementForTest(ctx, request.Pool, `select public.session_clause_visible($1, $2::jsonb, $3)`, "absent-session", `{"open":true,"sees":[]}`, true); err != nil {
+	send := func(ctx context.Context, request *store.Store) error {
+		ctx = store.WithOwnerRules(requestContext(ctx), sendingRoute, nil)
+		return store.SendRequestStatementForTest(ctx, request.Pool, `select public.session_clause_visible($1, $2::jsonb, $3)`, "absent-session", `{"open":true,"sees":[]}`, true)
+	}
+	if sent == inAFill {
+		OpenFilled(t, Filled{Key: "a request of its Fill", Fill: func(ctx context.Context, database *store.Store) error {
+			closeRequest := func() {}
+			request := RequestClosedBy(t, database, func(step func()) { closeRequest = step })
+			defer closeRequest()
+			return send(ctx, request)
+		}})
+		return
+	}
+	if err := send(t.Context(), Request(t, Open(t))); err != nil {
 		t.Fatalf("send listed owner-run function call: %v", err)
 	}
 }
 
-func TestIsTestSenderClassifiesByFileAndStoretestPackage(t *testing.T) {
+func TestIsTestSenderClassifiesByFileAndTestPackage(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name           string
@@ -1005,6 +1058,7 @@ func TestIsTestSenderClassifiesByFileAndStoretestPackage(t *testing.T) {
 		{"test file in storetest", "github.com/sjawhar/envoy/internal/dispatch/store/storetest.sendControl", "request_indexes_test.go", true},
 		{"non-test file in storetest", "github.com/sjawhar/envoy/internal/dispatch/store/storetest.Open", "storetest.go", true},
 		{"subpackage of storetest", "github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep.Run", "lockstep.go", true},
+		{"explain helper of the tests", "github.com/sjawhar/envoy/internal/explaintest.analyzedPlan", "explaintest.go", true},
 		{"production store test helper", "github.com/sjawhar/envoy/internal/dispatch/store.SendRequestStatementForTest", "testhooks.go", false},
 		{"production function with Test prefix", "github.com/sjawhar/envoy/internal/dispatch/api.TestPrefixHelper", "issues.go", false},
 		{"production refs reader", "github.com/sjawhar/envoy/internal/dispatch/refs.heldBlockParentDifferences", "held_document_blocks.go", false},

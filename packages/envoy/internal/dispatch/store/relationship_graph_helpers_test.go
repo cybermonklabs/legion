@@ -195,6 +195,17 @@ func relationshipProbeTransaction(t *testing.T, database *Store) pgx.Tx {
 	return tx
 }
 
+// relationshipGrantRequestRights gives the request role every right on tables that are closed to it, in this transaction
+// alone, so that their policies are what refuses it.
+func relationshipGrantRequestRights(t *testing.T, tx pgx.Tx, relations ...string) {
+	t.Helper()
+	for _, relation := range relations {
+		if _, err := tx.Exec(t.Context(), `grant select, insert, update, delete on `+pgx.Identifier{"public", relation}.Sanitize()+` to dispatch_app`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func relationshipSetViewer(t *testing.T, tx pgx.Tx, test relationshipPolicyCase) {
 	t.Helper()
 	if _, err := tx.Exec(t.Context(), `set local role dispatch_app`); err != nil {

@@ -297,8 +297,6 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 	}
 	switch {
 	case viewerSeesEveryRow(reader.viewer):
-		// Nothing can be hidden from this person, so a change left out is one of a removed document,
-		// and a deployment with no private project does not count those.
 		out.Unavailable = 0
 	case len(out.Lines) == 0 && out.Unavailable != 0:
 		return out, errorf(apicode.GoingPlanChanged,
@@ -310,7 +308,6 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Actor, signIn goingGrant, l goingplan.Landing) (goingplan.UndoLine, bool, error) {
 	line := goingplan.UndoLine{Plan: l.Plan, Row: l.Row, Fields: []goingplan.UndoField{}}
 	pool := s.deps.Store.Pool
-	// The write below runs on the item's own route, which does not declare the reversal's owner rule.
 	undo := ctx
 	receipt := func(q queryer) (*goingplan.UndoLine, error) {
 		var saved *goingplan.UndoLine
@@ -350,7 +347,6 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		if l.Reversal != nil {
 			return *l.Reversal, true, nil
 		}
-		// The answer leaves out a change that links a hidden issue, so none of its fields is reversed either.
 		if linked, _ := goingReversalTargets(l.Effect); len(linked) > 1 && !viewerSeesEveryRow(reader.viewer) {
 			visible, err := reader.visibleIssues(ctx, linked)
 			if err != nil {
@@ -645,8 +641,6 @@ func undoWriters(lines []goingplan.UndoLine) []model.Actor {
 	return writers
 }
 
-// hideWriters leaves out of each receipt a session that the person may not see any more: a receipt kept from an earlier
-// reversal names the writer as the person saw it then.
 func (b *planBackend) hideWriters(ctx context.Context, lines []goingplan.UndoLine) error {
 	hides, err := b.hidesSession(ctx, undoWriters(lines))
 	if err != nil {

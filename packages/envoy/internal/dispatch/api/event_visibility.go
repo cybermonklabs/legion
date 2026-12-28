@@ -95,8 +95,6 @@ func (s *server) eventSeesUnknownReplySource(ctx context.Context, viewer model.V
 	})
 }
 
-// projectOwnEvents are the kinds of a project's own events. No item carries them, so nothing else
-// tells a limited member who their actor is.
 var projectOwnEvents = map[string]bool{
 	"project.created":        true,
 	"project.updated":        true,
@@ -112,13 +110,11 @@ var followerEvents = map[string]bool{
 }
 
 var (
-	referencesChangedMember = []byte(`"references_changed"`)
+	referencesChangedPrefix = []byte(`"references_changed`)
 	askSessionsMember       = []byte(`"ask_sessions"`)
 	suppressedRouteMember   = []byte(`"suppressed_route_session_id"`)
 )
 
-// eventFollowers are the followers that an event's payload names, and the session that a comment's route reached, which
-// the payload keeps for the outbox.
 type eventFollowers struct {
 	SessionID       string   `json:"session_id"`
 	Sessions        []string `json:"ask_sessions"`
@@ -143,8 +139,6 @@ type stepPullRequestKey struct {
 	number int
 }
 
-// eventReader holds every fact about its reader that projectEventRelationships asks for, read once
-// for a batch of events. A fact that is absent hides what it would have shown.
 type eventReader struct {
 	everyRow               bool
 	viewer                 model.Viewer
@@ -268,8 +262,6 @@ func (s *server) visibleStepPullRequests(ctx context.Context, wanted []stepPullR
 	return visible, nil
 }
 
-// eventSessions are the sessions that the event's payload names by id alone, where its projection
-// asks eventReader.sessions whether the reader sees them.
 func eventSessions(event model.Event) ([]string, error) {
 	switch event.Type {
 	case projectControllerChanged:
@@ -350,8 +342,6 @@ func projectEventRelationships(event *model.Event, reader eventReader) (bool, er
 	if reader.everyRow {
 		return false, nil
 	}
-	// An actor of the event's own project stays visible. The hidden parent of a child event leaves
-	// the event first, or its project would keep that project's actors visible here.
 	changed := contracts.IsDispatchChildEvent(event.Type) && projectChildEventParent(event, reader.viewer)
 	if reader.hidesActorOf(event) {
 		event.Actor = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
@@ -379,12 +369,10 @@ func projectEventRelationships(event *model.Event, reader eventReader) (bool, er
 	return changed || hidden, nil
 }
 
-// projectEventFields returns a replacement only when a field of the payload names what the reader
-// may not see.
 func projectEventFields(event *model.Event, payload json.RawMessage, reader eventReader) (json.RawMessage, error) {
 	projection := contracts.ProjectableDispatchEvent(event.Type)
 	controller := event.Type == projectControllerChanged
-	if !projection.NeedsPayload() && !controller && !followerEvents[event.Type] && !slices.Contains(model.RecordEventTypes, event.Type) && !bytes.Contains(payload, askSessionsMember) && !bytes.Contains(payload, referencesChangedMember) ||
+	if !projection.NeedsPayload() && !controller && !followerEvents[event.Type] && !slices.Contains(model.RecordEventTypes, event.Type) && !bytes.Contains(payload, askSessionsMember) && !bytes.Contains(payload, referencesChangedPrefix) ||
 		!bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
 		return nil, nil
 	}
@@ -396,7 +384,6 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 	if err != nil {
 		return nil, err
 	}
-	// reply_body holds the first words of the message that in_reply_to names.
 	var parent string
 	if json.Unmarshal(fields["in_reply_to"], &parent) == nil && parent != "" && !reader.posts[parent] {
 		delete(fields, "reply_body")

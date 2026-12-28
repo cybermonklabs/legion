@@ -172,7 +172,6 @@ func TestEventReferencesUseTheSameProjectionOnListsReplayAndLive(t *testing.T) {
 		for _, base := range []string{"/api/v1/events/log", "/api/v2/events", "/api/v1/issues/" + issue + "/events", "/api/v2/issues/" + issue + "/events"} {
 			from := after
 			if strings.Contains(base, "/issues/") {
-				// An issue's list counts from the issue's own sequence, and not from the log's ids.
 				from = 0
 			}
 			path := fmt.Sprintf("%s?after=%d&limit=%d", base, from, maxEventPage)
@@ -449,8 +448,6 @@ func appendReferenceCacheEvent(t *testing.T, rig *privateProjectRig, issue strin
 	return event
 }
 
-// writeConversationFileFrom adds a version of a conversation's file that bob writes from project, which decides who
-// may read the file from then on.
 func writeConversationFileFrom(t *testing.T, rig *privateProjectRig, artifact, project string) {
 	t.Helper()
 	actor := model.Actor{Kind: "user", ID: "bob"}

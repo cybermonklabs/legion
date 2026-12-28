@@ -12,7 +12,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerRecordsWithdrawals},
-		Method:     http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Auth: authAny,
+		Method:     http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Caller: callerRule{Kind: callerPerson},
 		Sight: sightFiltered,
 		Description: "Stop the turn named by turn_id under the same credential rules as sending the session a message, " +
 			"with current session-content access required before requesting a stop and before returning its answer. " +
@@ -61,8 +61,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: agentInterruptResponse{},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: agentInterruptNoAnswerResponse{}}},
 		},
-		OAuthScopes: v2PersonScope,
-		Scope:       scopeSession, SessionPath: "session_id",
+		Scope: scopeSession, SessionPath: "session_id",
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.InterruptSessionNotUUID, Code: apicode.SessionIDInput},

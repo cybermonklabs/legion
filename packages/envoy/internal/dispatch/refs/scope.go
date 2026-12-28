@@ -56,10 +56,11 @@ func AskScopeJoin(ask, spec string) string {
 	return issueSpecJoin("left join", spec, ask)
 }
 
-// issueSpecJoin joins the spec of holder's issue as spec. The index on an issue's one primary document answers the two
-// conditions together.
 func issueSpecJoin(join, spec, holder string) string {
-	return join + ` artifacts ` + spec + ` on ` + spec + `.issue_key = ` + holder + `.issue_key and ` + spec + `.is_primary`
+	return join + ` lateral (
+		select issue_spec.id, issue_spec.ref_key from artifacts issue_spec
+		where issue_spec.issue_key = ` + holder + `.issue_key and issue_spec.is_primary limit 1
+	) ` + spec + ` on true`
 }
 
 func issueSpecID(issueKey string) string {

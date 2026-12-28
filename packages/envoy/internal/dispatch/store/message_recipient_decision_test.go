@@ -71,6 +71,7 @@ func TestMessageRecipientAdmissionUsesSessionPolicy(t *testing.T) {
 		{"personless-agent", `{"kind":"session","id":"recipient-free-writer"}`, `{"project_key":null,"owner":"session:recipient-free-writer","parties":[]}`, Viewer{Session: "recipient-free-writer", Open: true, Sees: []string{"RECPUB"}}},
 		{"held-credential", `{"kind":"session","id":"recipient-free-writer"}`, `{"project_key":"RECPUB","owner":null,"parties":null}`, Viewer{Session: "recipient-free-writer", HeldTo: "RECPUB", Sees: []string{"RECPUB"}}},
 		{"broker-session-fallback", `{"kind":"session","id":"recipient-writer"}`, `{"project_key":"RECPUB","owner":null,"parties":null}`, Viewer{Session: "recipient-writer", Sees: []string{"RECPUB"}}},
+		{"limited-person-as-a-hidden-session", `{"kind":"session","id":"recipient-hidden"}`, `{"project_key":"RECPUB","owner":null,"parties":null}`, Viewer{Person: "carol", HeldTo: "RECPUB", Sees: []string{"RECPUB"}}},
 	} {
 		t.Run(writer.name, func(t *testing.T) {
 			for _, session := range []string{"recipient-hidden", "recipient-missing"} {

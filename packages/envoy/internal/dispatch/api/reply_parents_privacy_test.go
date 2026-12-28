@@ -39,7 +39,6 @@ func TestAnAnswerIsReadWithoutItsHiddenFirstMessage(t *testing.T) {
 	const writer, bystander = "writer@example.com", "bob"
 	const firstWords, answerWords = "The private launch password is violet.", "The launch moved to Friday."
 
-	// A limited member's credential for one project gives the message that project.
 	seedMember(t, rig.database, rig.deps, writer, "restricted", privateTestProject)
 	minted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 		"name": "private writer", "scopes": []string{model.ScopePerson}, "projects": []string{privateTestProject},
@@ -266,7 +265,6 @@ func TestADeliveryIsReadWithoutItsHiddenAnswer(t *testing.T) {
 		t.Errorf("messages and comments took %d lookups, want one", asked)
 	}
 
-	// A socket sends an event as this projection leaves it, with no answer layer after it.
 	event := model.Event{Type: "message.edited", Payload: json.RawMessage(
 		`{"id":"` + questions["v1"] + `","in_reply_to":null,"deliveries":[{"attempt":1,"reply_id":"` + answers["v1"] + `"},{"attempt":2,"reply_id":"` + shownComment + `"}]}`)}
 	reader, err := rig.served.newEventReader(t.Context(), viewer, 1, func(int) model.Event { return event })
@@ -336,7 +334,8 @@ func TestABroadcastCountsOnlyTheAnswersItsReaderSees(t *testing.T) {
 
 // TestAMessageNamesNoBroadcastThatItsReaderCannotSee: one broadcast went to a visible and to a hidden session, so it is
 // hidden from whoever does not see both. The visible session's message stays, and its broadcast's id beside a broadcast
-// that answers as missing would tell of the hidden recipient. A broadcast to the visible session alone keeps its name.
+// that answers as missing would tell of the hidden recipient. A broadcast to the visible session alone keeps its name
+// for a full member. A limited member opens no broadcast of another writer that belongs to no project.
 func TestAMessageNamesNoBroadcastThatItsReaderCannotSee(t *testing.T) {
 	t.Parallel()
 	rig, _ := newHiddenReadsRig(t)
@@ -369,11 +368,19 @@ func TestAMessageNamesNoBroadcastThatItsReaderCannotSee(t *testing.T) {
 			if body := read(reader.login, "/messages/"+mixed.message, http.StatusOK); strings.Contains(body, mixed.broadcast) || !strings.Contains(body, `"broadcast_id":null`) {
 				t.Errorf("%s: %s reads the message with a broadcast that they cannot see: %s", version, reader.login, body)
 			}
-			if body := read(reader.login, "/messages/"+alone.message, http.StatusOK); !strings.Contains(body, named(alone.broadcast)) {
-				t.Errorf("%s: %s reads the message without the broadcast that they see: %s", version, reader.login, body)
+			closed, opened := []string{mixed.broadcast}, reader.kind == "full"
+			if body := read(reader.login, "/messages/"+alone.message, http.StatusOK); strings.Contains(body, named(alone.broadcast)) != opened || !opened && !strings.Contains(body, `"broadcast_id":null`) {
+				t.Errorf("%s: %s reads the message to the visible session, want its broadcast named: %t: %s", version, reader.login, opened, body)
 			}
-			if hidden, missing := read(reader.login, "/broadcasts/"+mixed.broadcast, http.StatusNotFound), read(reader.login, "/broadcasts/"+missingResult, http.StatusNotFound); hidden != missing {
-				t.Errorf("%s: %s reads the hidden broadcast as %s, and a missing one as %s", version, reader.login, hidden, missing)
+			if opened {
+				read(reader.login, "/broadcasts/"+alone.broadcast, http.StatusOK)
+			} else {
+				closed = append(closed, alone.broadcast)
+			}
+			for _, broadcast := range closed {
+				if hidden, missing := read(reader.login, "/broadcasts/"+broadcast, http.StatusNotFound), read(reader.login, "/broadcasts/"+missingResult, http.StatusNotFound); hidden != missing {
+					t.Errorf("%s: %s reads the hidden broadcast as %s, and a missing one as %s", version, reader.login, hidden, missing)
+				}
 			}
 		}
 	}

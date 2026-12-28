@@ -37,7 +37,6 @@ const oldSources = `
 		(1, 'session.updated', '{"kind":"session","id":"s-old","project":"SEEDB","origin":{"session_title":"An old title"}}', '{}', false, '2026-01-01');
 	insert into session_titles (session_id, title, titled_at) values ('s-old', 'An old title', '2026-01-01');`
 
-// openOldSources is a store whose rows a release before the keys wrote, and whose key fill has not started.
 func openOldSources(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
@@ -81,7 +80,7 @@ func TestASourceGetsTheKeysThatTheKeyFillGivesIt(t *testing.T) {
 		{"a message on an issue", "messages", "9d000000-0000-4000-8000-000000000041", []string{"SEEDA"}, false},
 		{"a direct message", "messages", "9d000000-0000-4000-8000-000000000042", []string{"SEEDB"}, false},
 		{"a document", "artifacts", "9d000000-0000-4000-8000-000000000001", []string{"SEEDA"}, false},
-		{"a version of a document", "artifact_versions", "9d000000-0000-4000-8000-000000000012", []string{"SEEDB"}, false},
+		{"a version of a document", "artifact_versions", "9d000000-0000-4000-8000-000000000012", []string{"SEEDB"}, true},
 		{"a file of a conversation", "artifacts", "9d000000-0000-4000-8000-000000000003", []string{"SEEDB"}, true},
 		{"the title of a session", "session_titles", "s-old", []string{"SEEDB"}, false},
 		{"a check result", "check_results", "9d000000-0000-4000-8000-000000000051", []string{"SEEDA", "SEEDA"}, true},

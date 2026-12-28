@@ -83,9 +83,8 @@ func plantTuples(t *testing.T, database *Store) {
 
 type propagationLookup struct {
 	source, child, alias, row, sql string
-	// upper is the table whose rows the statement takes before any update, through the rows of child that name them.
-	upper          string
-	insert, update bool
+	upper                          string
+	insert, update                 bool
 }
 
 var (
@@ -215,8 +214,6 @@ func (p propagationPlanner) passesNothing(t *testing.T, lookup propagationLookup
 	return !slices.ContainsFunc(explaintest.Nodes(t, plan), func(node explaintest.Node) bool { return node.Relation != "" })
 }
 
-// unsearched describes the reads of alias in plan that no index searches by a column that by finds. A kind finds too
-// many rows to count as a search, and so does each column of broad.
 func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias string, by *regexp.Regexp, broad ...string) []string {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
@@ -268,6 +265,8 @@ func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias
 	return problems
 }
 
+// TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow plants rows in the graph's tables: with few rows, an index
+// on the kind alone costs the planner no more than the index on the owner or the role.
 func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 	t.Parallel()
 	for _, registry := range []struct {
@@ -283,7 +282,6 @@ func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 			database := openTestStore(t)
 			keylesstest.DropConstraints(t, database.Pool)
 			installPropagation(t, database, registry.classes, registry.tables...)
-			// On a table with few rows, an index on the kind alone costs the planner no more than the index on the owner or the role.
 			if registry.name == "graph" {
 				changeRow(t, database, graphLookupIndexes)
 				plantTuples(t, database)

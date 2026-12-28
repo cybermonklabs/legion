@@ -838,7 +838,7 @@ func movedSinceTheCut(then, present asOfAnswer) bool {
 }
 
 func servedAtTheCut(route string, read asOfRead, caller asOfReader, answer asOfAnswer) string {
-	needsPerson := slices.Contains(declared(route).OAuthScopes, model.ScopePerson)
+	needsPerson := slices.Contains(declared(route).Caller.scopes(), model.ScopePerson)
 	if needsPerson && !caller.person {
 		var refusal refusalAnswer
 		_ = json.Unmarshal(answer.body, &refusal)

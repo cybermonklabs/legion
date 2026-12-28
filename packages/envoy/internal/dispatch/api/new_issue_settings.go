@@ -55,9 +55,6 @@ func (s *server) configuredNewIssue(r *http.Request) (newIssueSettings, error) {
 }
 
 func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	set, err := s.configuredNewIssue(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -82,9 +79,6 @@ type newIssueSettingsInput struct {
 }
 
 func (s *server) setNewIssueSettings(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input newIssueSettingsInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -169,9 +163,6 @@ func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, set)
 }
 
-// saveNewIssueSettings stores set. A save without a session leaves the configured one where the caller may not see it:
-// the read showed them none, so they cannot mean to clear it. The caller's answer holds set itself, and so does not
-// tell that a session stayed.
 func (s *server) saveNewIssueSettings(ctx context.Context, set newIssueSettings, by []byte) error {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -189,7 +180,6 @@ func (s *server) saveNewIssueSettings(ctx context.Context, set newIssueSettings,
 		_, err := s.writeNewIssueSettings(ctx, set, by, false, nil)
 		return err
 	}
-	// Each further turn follows another save that has committed between the read and the write.
 	for {
 		var stored *string
 		configured := s.deps.NewIssueSession
@@ -219,8 +209,6 @@ func (s *server) saveNewIssueSettings(ctx context.Context, set newIssueSettings,
 	}
 }
 
-// writeNewIssueSettings stores set. Where the caller has judged the stored session, null for no stored row, it writes
-// only while that is still the one, and says whether it did.
 func (s *server) writeNewIssueSettings(ctx context.Context, set newIssueSettings, by []byte, judged bool, stored *string) (bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {

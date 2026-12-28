@@ -23,7 +23,8 @@ func MayNameDispatchSession(encoded []byte) bool {
 // depth of encoded, with the system actor that names nothing. An object that says it is a session
 // but does not decode as an actor is replaced too, since nothing shows that the reader may see it.
 // The object that holds a hidden actor can repeat its id as text in a member named session, as a
-// check result does: that text becomes empty, the form for a person's result.
+// check result does: that text becomes empty, the form for a person's result, also where the hidden
+// actor gives no id.
 // Every other byte stays, and text with nothing to hide is returned as it came, with false.
 func RedactDispatchActors(encoded []byte, source string, sees func(project string) bool) ([]byte, bool, error) {
 	if !MayNameDispatchSession(encoded) {
@@ -67,7 +68,6 @@ func RedactDispatchActors(encoded []byte, source string, sees func(project strin
 			if closed.repeated.end == 0 || len(closed.hiddenActors) == 0 {
 				continue
 			}
-			// An actor that gives no id cannot show that the text names another session.
 			var named string
 			if err := json.Unmarshal(encoded[closed.repeated.start:closed.repeated.end], &named); err != nil ||
 				slices.Contains(closed.hiddenActors, named) || slices.Contains(closed.hiddenActors, "") {
@@ -122,8 +122,6 @@ func jsonStringIs(encoded []byte, want string) bool {
 	return json.Unmarshal(encoded, &text) == nil && text == want
 }
 
-// jsonTextAfter finds the text that is the value of the member whose name ends at end. It finds none
-// where the string that ends there is no name, or where its value is no text.
 func jsonTextAfter(encoded []byte, end int) (start, stop int, found bool) {
 	value, member := bytes.CutPrefix(bytes.TrimLeft(encoded[end:], " \t\r\n"), []byte(":"))
 	value = bytes.TrimLeft(value, " \t\r\n")

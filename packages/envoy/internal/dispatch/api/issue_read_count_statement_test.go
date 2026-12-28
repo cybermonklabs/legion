@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func doubleCounts(baseline refs.CountStatement) refs.CountStatement {
@@ -19,6 +20,13 @@ func doubleCounts(baseline refs.CountStatement) refs.CountStatement {
 		return `select to_id, (n * 2)::int from (` +
 			baseline(statement, toKind, excludeKinds, one) + `) doubled(to_id, n)`
 	}
+}
+
+// rewrittenCounts is ctx whose counts are read by rewrite's text. The server does not send that text itself, so the
+// request index check does not judge what is sent under it.
+func rewrittenCounts(ctx context.Context, rewrite refs.CountStatement) context.Context {
+	own, _ := storetest.WithOwnRequestStatements(refs.WithCountStatement(ctx, rewrite))
+	return own
 }
 
 // If this test fails because it is brittle, delete it.
@@ -71,7 +79,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 			request.Header.Set(displayTreesHeader, "1")
 		}
 		if rewrite != nil {
-			request = request.WithContext(refs.WithCountStatement(request.Context(), rewrite))
+			request = request.WithContext(rewrittenCounts(request.Context(), rewrite))
 		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
@@ -141,7 +149,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 			request.Header.Set(displayTreesHeader, "1")
 		}
 		if rewrite != nil {
-			request = request.WithContext(refs.WithCountStatement(request.Context(), rewrite))
+			request = request.WithContext(rewrittenCounts(request.Context(), rewrite))
 		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)

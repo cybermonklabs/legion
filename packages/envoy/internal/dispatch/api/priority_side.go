@@ -76,8 +76,6 @@ func (s *server) prioritySideDrops(ctx context.Context, levels []int16, none boo
 	return kept > 0.5
 }
 
-// readPriorityShares reads as the server: pg_stats answers no row of a table whose row security is
-// active for the role that asks.
 func (s *server) readPriorityShares(ctx context.Context) (*priorityShares, error) {
 	var none float32
 	var values []int16

@@ -19,6 +19,9 @@ import (
 var updateContentRowSecurity = flag.Bool("update-content-row-security", false, "Write fixed content row-security migration SQL")
 var groupServerRowSecurityOutput = flag.String("group-server-row-security-output", "", "Write the server-only session-group conversion SQL beside canonical stage generation")
 
+// TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders. The
+// one for the issue lists and the workflow runs makes every function before its first trigger, so that it locks no table
+// while it still has a function to make.
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	migrations, err := RowSecurityContentMigrations()
 	if err != nil {
@@ -177,8 +180,6 @@ func matchCoverageStamps(t *testing.T) {
 	}
 }
 
-// matchIssueListStamps holds the migration that gives the tables of the issue lists and of workflow runs their stamps. It
-// makes every function before the first trigger, so that it locks no table while it still has a function to make.
 func matchIssueListStamps(t *testing.T) {
 	t.Helper()
 	const path = "migrations/20261227153100_issue_list_and_run_security.up.sql"
@@ -304,8 +305,6 @@ func TestGraphKeyMigrationMatchesRegistry(t *testing.T) {
 	}
 }
 
-// viewerFunctionTables are the tables that the migration of the viewer functions reads, for a database that holds no
-// other migration.
 const viewerFunctionTables = `create table public.projects (key text primary key, visibility text not null default 'public');
 	create table public.project_privacy_preparations (project_key text, revision integer, state text);
 	`

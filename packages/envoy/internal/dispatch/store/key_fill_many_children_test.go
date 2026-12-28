@@ -9,18 +9,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
 const manySource = "9d000000-0000-4000-8000-000000000001"
 
 type manyChildren struct {
-	name, table string
-	children    int
-	// source and child insert the one row and its children as the release before keys left them. n numbers the children.
+	name, table   string
+	children      int
 	source, child string
-	// tables are those whose fills the case runs, in the order of the schedule.
-	tables []string
+	tables        []string
 }
 
 var manyChildrenCases = []manyChildren{
@@ -121,6 +120,9 @@ func TestTheKeyFillCarriesKeysInPagesThatFitItsLimit(t *testing.T) {
 	quoting := manyChildrenCases[1]
 	quoting.children = 40
 	quoting.store(t, database, true)
+	// The walk writes what a reply can have before the message it quotes, so the replies get that here and the pages alone
+	// write the rest.
+	changeRow(t, database, `update messages set project_key = project_key where in_reply_to is not null`)
 	changeRow(t, database, fmt.Sprintf(`create function slow_reply() returns trigger language plpgsql as $$
 		begin
 			perform pg_sleep(%f);
@@ -143,6 +145,64 @@ func TestTheKeyFillCarriesKeysInPagesThatFitItsLimit(t *testing.T) {
 		t.Errorf("%d transactions ran out of time, want each page to fit", ranOut)
 	}
 	requireRowSecurityExpectedKeys(t, database, quoting.tables)
+}
+
+// A row that a user's write holds for some seconds is no row that the fill cannot finish. The walk halves its batch 13
+// times before it takes one row alone, so the row is held for longer than that. The holder begins to write only once the
+// fill has seen every older transaction end, since the fill would wait for the holder too.
+func TestTheKeyFillWaitsForARowThatAnotherTransactionHolds(t *testing.T) {
+	t.Parallel()
+	const heldFor = 16
+	replies := manyChildrenCases[2]
+	replies.children = 40
+	for _, each := range []struct {
+		name, held string
+		filled     bool
+	}{
+		{"where the walk reaches it", `id = $1`, false},
+		{"where the fill carries keys to it", `in_reply_to = $1`, true},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			fillClock(t, database)
+			seedContentProjects(t, database)
+			replies.store(t, database, each.filled)
+			holder, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(context.Background())
+			held, met, waited := int64(0), 0, false
+			fills := replies.fills()
+			fills[0].around = func(ctx context.Context, batch func() (bool, error)) (bool, error) {
+				if waited && held == 0 {
+					tag, err := holder.Exec(ctx, `select from messages where `+each.held+` and (owner is not null) = $2 for update`, manySource, each.filled)
+					if err != nil {
+						return false, err
+					}
+					held = tag.RowsAffected()
+				}
+				done, err := batch()
+				waited = waited || done
+				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+					if met++; met == heldFor {
+						if err := holder.Rollback(ctx); err != nil {
+							return false, err
+						}
+					}
+				}
+				return done, err
+			}
+			if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills); err != nil {
+				t.Fatal(err)
+			}
+			if met != heldFor {
+				t.Errorf("the fill met the held row %d times, want %d", met, heldFor)
+			}
+			requireRowSecurityExpectedKeys(t, database, replies.tables)
+		})
+	}
 }
 
 // Without the two conditions on the rows that a message passes its keys on to, one message carries all of its replies.
@@ -232,7 +292,6 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 	requireRowSecurityExpectedKeys(t, database, []string{"handoffs", "comments"})
 }
 
-// oneRowAtMost are the links by which a row that the fill writes reaches a table whose own fill can have begun.
 var oneRowAtMost = map[string]string{
 	"artifact_versions to artifacts":        "a version belongs to one document",
 	"messages to broadcasts":                "a message belongs to one broadcast",
@@ -245,10 +304,7 @@ var oneRowAtMost = map[string]string{
 func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 	t.Parallel()
 	classes := RowSecurityClasses
-	place := map[string]int{}
-	for index, fill := range classes.keyFills() {
-		place[fill.table] = index
-	}
+	place := firstFills(classes)
 	installed := activePropagationTables(classes)
 	used := map[string]bool{}
 	for _, parent := range installed {
@@ -274,7 +330,12 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 			case !step.above && place[step.table] > place[parent]:
 				reason = "their own fill begins later"
 			}
-			if step.inserted != "" && parent == "agent_sessions" && !strings.Contains(propagation, classes.withoutUnfilled(step, step.inserted)) {
+			if parent == "agent_sessions" && step.table == "graph_tuples" {
+				reason = "a session that many of them name leaves a mark, and they follow in steps"
+				if !strings.Contains(propagation, sessionTuplesPrepareSQL()) || !strings.Contains(propagation, sessionTuplesFinishSQL()) {
+					reason = ""
+				}
+			} else if step.inserted != "" && parent == "agent_sessions" && !strings.Contains(propagation, classes.withoutUnfilled(step, step.inserted)) {
 				reason = ""
 			}
 			if reason == "" {

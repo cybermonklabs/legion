@@ -18,9 +18,6 @@ func TestIssueCountReadsCommentBlocksAsASet(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	// The row-security trigger costs each block about half a millisecond. So it stamps block b of each comment, and the
-	// other blocks are copies of that one, written with the triggers off. No count reads the comment list's marks, whose
-	// two triggers fire in every session and cost each comment some milliseconds more.
 	copies := func(prefix, comments string, first, last int) string {
 		return fmt.Sprintf(`insert into comment_blocks select copied.*
 			from comment_blocks stamped cross join generate_series(%[2]d,%[3]d) n

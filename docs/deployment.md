@@ -519,7 +519,10 @@ The PostgreSQL fixture uses `ghcr.io/cybermonklabs/legion/postgres-fixture`, sep
 Find the `Publish test images · build <run-id>` run for the build and use the image digest in its summary.
 Production releases run only on a push to `main`.
 Retry only the newest push-triggered release after this cutover with `gh run rerun <run-id> --failed`.
-An older rerun keeps its original workflow and trigger and can replace the newest pending release.
+A rerun uses its original workflow and source; the versioned publisher rechecks its reserved tag and newer public releases before writing.
+Before planning, an automatic run inside `release-production` ends without reserving anything if a non-completed main-push run of the same workflow is at a strict descendant.
+An unreadable run list or commit comparison fails that run.
+Manual chosen-commit builds use neither production planning nor the production lock.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
@@ -1096,9 +1099,9 @@ gh workflow run test-target.yaml --ref <workflow-ref> \
 Leave `request_id` unset when using Legion's workflow relay so that the relay supplies the key and finds the run by its title.
 The input accepts whitespace-separated explicit `//package:target` labels, including `//:target`, but no patterns, queries, flags, test suites or aliases.
 An invalid request fails without a whole-suite fallback.
-The only test invocation is `bazel test --config=ci --nocache_test_results --remote_download_minimal '--remote_download_regex=.*testlogs/.*/test[.](log|xml)$' --jobs=64` on those labels as array arguments; each label is first checked with an exact-label Bazel query.
-With the shared build cache, Bazel fetches only the outputs that an action or a test on the runner reads, and each test's log and report.
-The pattern names those two because a test that writes no `test.xml` gets one from an action of its own, which the cache can answer although the test itself ran.
+The only test invocation is `bazel test --config=ci --nocache_test_results --remote_download_minimal '--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$' --jobs=64` on those labels as array arguments; each label is first checked with an exact-label Bazel query.
+With the shared build cache, Bazel fetches only the outputs that an action or a test on the runner reads, and each test's log, report and undeclared outputs.
+The pattern names those because a test that writes no `test.xml` gets one from an action of its own, which the cache can answer although the test itself ran, and retained diagnostics live under `test.outputs` and `test.outputs_manifest`.
 At most 64 actions are in flight at a time, as in `ci.yaml`: most of them wait for the cache, and the runner's CPUs still bound those that run on it.
 Tests execute on the hosted runner, not a remote executor.
 The setup restores the Bazel repository cache.
@@ -1130,6 +1133,12 @@ Missing, incompatible, aborted, incomplete, remote, reused or unrequested result
 Only after every label, declared attempt, run, shard and report passes validation does the collector publish case counts and mode-appropriate completeness.
 Any refusal leaves `cases` empty, per-report case counts null and completeness unknown, with no certified Go-event references.
 Every available confined XML and log is then retained as an UNVERIFIED diagnostic, including reports copied before a later label or attempt failed; its bytes prove no attempt or case ran.
+Requested targets' regular files under `test.outputs`, and Bazel's output archive, manifest and annotations, are copied as bytes and never extracted.
+The BEP names `test.outputs__outputs.zip`, `test.outputs_manifest__MANIFEST`, `test.outputs_manifest__ANNOTATIONS` and `test.outputs_manifest__ANNOTATIONS.pb`, along with shorthand and slash-prefixed forms, use that same confined diagnostic-copy path.
+`diagnostics` records each retained path, byte count, SHA-256 and only the configuration, run, shard and attempt identity actually observed.
+An interrupted stream uses the confined requested-target fallback, without inventing missing identity.
+All diagnostic files remain `UNVERIFIED`; `diagnostic_errors` reports missing, unsafe, conflicting or unreadable files separately from the evidence verdict.
+Neither retained diagnostics nor their absence can certify cases or clear a test failure.
 An unreadable XML encoding, malformed BEP event, decoder recursion failure or invalid consumed BEP scalar is a refusal, not permission to omit the proof or the remaining available diagnostics.
 Run and shard coverage is checked against the observed attempts, without allocating the declared run/shard product.
 `proof.json` distinguishes an observed client exit (`termination: exited`, with `exit_code`) from interruption; neither a failed client nor an incomplete event stream certifies cases.
@@ -1143,6 +1152,9 @@ The tested rule must be a direct `go_test`, or a shell or service test with one 
 A configured provider query selects that producer's internal `GoArchive.direct` entry by exact target label and name, and uses its effective importpath.
 Choosing `go-cases` does not establish provenance by itself.
 Required named-case inventories remain the tested targets' responsibility; this command does not invent an expected inventory for an arbitrary target.
+
+The collector's fixture tests call the helper's `main()` in-process for ordinary input tables, with separate argv and captured streams.
+They keep child processes where a case needs one: `//:test_target_test` for the CLI lifecycle, leading-dash input, memory-limit and timeout cases, and `//:test_target_stream_test` for the decoder-depth, audit-hook, FIFO and Bazel-emitted output name cases.
 
 ## What a pane's Dispatch credential is
 
@@ -1448,6 +1460,14 @@ Claude Code roles alone goes in the claim's directory instead, before the claim 
 the live proof, writes it. In a pod the route is the operator's the same way: `provider_keys`
 carries `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`, which are not
 credentials, go in `runtime.kubernetes.pod.env` (`docs/kubernetes/configuration.md`, "Configuration").
+Where `ANTHROPIC_API_KEY` is in the role's environment, `legion claude-bridge` sets `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1` for Claude Code.
+Claude Code then takes its model address, its proxy and its key from that environment and from no settings file, so the repository's `.claude/settings.json` and `.claude/settings.local.json` cannot send a role's model calls to another address.
+It also ignores the variables of a settings file that it counts to a model route, a proxy, certificates, or git's TLS, proxy or configuration (such as `GIT_SSL_CAINFO` and `GIT_CONFIG_GLOBAL`), `AWS_REGION` and `GOOGLE_CLOUD_PROJECT` among them: put one that a role needs in the role's environment.
+The same holds for the role's own `settings.json`; the hooks of both still load.
+Claude Code leaves its model credentials out of the environment of the commands, hooks and MCP servers it runs, so a test that expects `ANTHROPIC_API_KEY` there does not find it, and a `claude` that the role starts itself is not signed in.
+This does not keep the key from the repository's code, which runs as the role and can read what the role can.
+A role that has only an `apiKeyHelper` or only `ANTHROPIC_AUTH_TOKEN` is not covered.
+A role that has a key in its environment and an `apiKeyHelper` uses the key, and the helper does not run.
 
 ### How a harness plugs in
 
@@ -2641,7 +2661,8 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    runtime last wrote it — so what this key buys is the takeover of the other runtime's locators:
    a claim whose pod this daemon cannot see is resumed without waiting that process out.
    Each workspace is provisioned before its first launch.
-4. Retry what failed to launch meanwhile, once the cause is gone: `legion claims retry --failed`
+4. Retry what failed to launch meanwhile, once the cause is gone: `legion claims retry --failed`,
+   with the daemon's own release of `legion`
    (an architect relaunches on its session, or on a new one once supervise's `forgetSession` has
    dropped it; a phase worker whose issue is held for its own role retries that phase).
 5. Remove `take_over` once no claim can still wake on a session a pod recorded: every claim that

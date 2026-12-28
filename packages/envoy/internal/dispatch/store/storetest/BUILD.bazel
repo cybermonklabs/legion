@@ -96,6 +96,7 @@ go_test(
         "sent_test.go",
         "sent_wire_test.go",
         "storetest_test.go",
+        "trigger_owners_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/storetest/storetest_test.tsv",
     data = glob(["testdata/**"]),

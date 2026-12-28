@@ -364,9 +364,9 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		after = nil
 	}
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
-	credential, _, err := s.optionalActor(r.WithContext(accesslog.Detached(ctx)))
-	if err != nil {
-		return displaymodel.MyRepliesResponse{}, err
+	credential, _, admitted := admittedCallerOf(r)
+	if !admitted {
+		return displaymodel.MyRepliesResponse{}, errNoAdmittedCaller
 	}
 	ctx = withRequestViewer(ctx, credential)
 
@@ -380,14 +380,14 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := tx.QueryRow(ctx, "select now()").Scan(&response.AsOf); err != nil {
-		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
-	}
-	_, viewer, err := snapshotViewerOf(ctx, tx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil {
 		return displaymodel.MyRepliesResponse{}, err
 	}
 	visibility := access.VisibilityArgument(viewer)
+	if err := tx.QueryRow(ctx, "select now()").Scan(&response.AsOf); err != nil {
+		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
+	}
 	if after != nil {
 		if err := dismissedAfterWritten(ctx, tx, login, read.afterRaw, after, visibility); err != nil {
 			return displaymodel.MyRepliesResponse{}, err

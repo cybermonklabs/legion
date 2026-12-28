@@ -1,14 +1,15 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph, store.OwnerWritesTextReferences},
-		Method:     http.MethodPost, Pattern: "/agents/{session_id}/messages", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph},
+		Method:     http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightFiltered,
 		Description: "Send an issue-less targeted message to a session" +
 			", which needs the person scope: delivery is btw, aside or steer, and a reply names a message " +
@@ -26,10 +27,9 @@ var _ = declareRow(func(s *server) routeRow {
 			replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  s.createAgentMessageV2,
 		Resource: "messages", Kind: kindCollection, Key: "{id}",
-		Body:        requestBody{Kind: bodyJSON, Type: createAgentMessageInput{}},
-		Shape:       routeShape{Status: http.StatusCreated, Response: shapedMessage{}},
-		OAuthScopes: v2PersonScope,
-		Scope:       scopeSession, SessionPath: "session_id",
+		Body:  requestBody{Kind: bodyJSON, Type: createAgentMessageInput{}},
+		Shape: routeShape{Status: http.StatusCreated, Response: shapedMessage{}},
+		Scope: scopeSession, SessionPath: "session_id",
 		Replay:   replayRecovered(s, s.replayAgentMessage),
 		Refusals: messageWriteRefusals(),
 	}

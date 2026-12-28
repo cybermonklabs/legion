@@ -77,9 +77,6 @@ type createIssueInput struct {
 }
 
 func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input createIssueInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -101,22 +98,21 @@ type outageCreate struct {
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
-	r = s.withDocumentWriter(r)
+	r, ok := s.withDocumentWriter(w, r)
+	if !ok {
+		return
+	}
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
 	caller, err := s.requestWriter(r, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	if outage != nil && !caller.provesProjectDaemon(input.Project) {
-		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
-		return
-	}
 	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
-		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

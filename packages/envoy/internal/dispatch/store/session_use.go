@@ -69,7 +69,8 @@ type SessionUse struct {
 // nothing itself. So Postgres ends the transaction of a use after at most 5 seconds and closes its connection, and
 // ends a wait for a lock sooner, which keeps the connection. A longer limit goes to 0 first, since Postgres arms the
 // limit of a running transaction anew only from 0, and a stricter one stays. A caller does no other work in a
-// transaction that it passes.
+// transaction that it passes. The first use takes its lock in a statement of its own, because a statement does not see
+// what committed while it waited.
 func RecordSessionUse(ctx context.Context, q Queryer, use SessionUse) (bool, error) {
 	if len(use.Session) > MaxSessionIDBytes {
 		return true, nil
@@ -101,7 +102,6 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 	if err := tx.QueryRow(ctx, `select exists (select from public.agent_sessions where id = $1)`, use.Session).Scan(&known); err != nil {
 		return false, fmt.Errorf("read whether the session %s was used before: %w", use.Session, err)
 	}
-	// The statement that decides the first use must start after the lock: it cannot see what committed during its own wait.
 	if !known {
 		if err := lockFirstUse(ctx, tx, use.Session); err != nil {
 			return false, fmt.Errorf("wait for what names the session %s: %w", use.Session, err)
@@ -118,8 +118,6 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 	return settled, nil
 }
 
-// laterUsePlaces is whether the credential c gives its project to held, a session that has a row. Only a
-// limited member's personal token rests on the session's person, so the condition asks the history for it alone.
 const laterUsePlaces = `c.project is not null and (c.broker or held.person = c.person
 	and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)`
 
@@ -173,7 +171,6 @@ const sessionEvents = `
 			and writer.session <> '' and octet_length(writer.session) <= 1024
 	)`
 
-// newSessionsOfEvents names the sessions that sessionsOfEvents makes a row for in the same blocks.
 const newSessionsOfEvents = sessionEvents + `
 	select coalesce(array_agg(distinct named.session order by named.session), '{}') from named
 	where not exists (select from public.agent_sessions held where held.id = named.session)`

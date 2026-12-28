@@ -53,13 +53,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 
 	const (
 		timeoutBookkeepingStatements = 3
-		// A snapshot resolves its viewer inside itself, then takes on what it resolved in a trip of its own.
-		snapshotViewerStatements = 1
-		snapshotViewerRoundTrips = 2
-		// The graph rows that the server derives from an answer, and the compaction that an edited document
-		// owes, are written as the tables' owner, each by a statement of its own in the write's batch.
-		derivedGraphStatement   = 1
-		owedCompactionStatement = 1
+		snapshotViewerStatements     = 1
+		snapshotViewerRoundTrips     = 2
+		derivedGraphStatement        = 1
+		owedCompactionStatement      = 1
 	)
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             13 + timeoutBookkeepingStatements,
@@ -581,7 +578,6 @@ func (expertPressTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data
 func (expertPressTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if trace := expertPressTraceOf(ctx); trace != nil {
 		span := expertPressSpan{trace: trace, start: time.Now()}
-		// The statements that give a request its role and viewer travel in the round trip of the statement they serve.
 		callers, _ := store.CallersStatements(data.Batch)
 		ctx = trace.statementCounter.TraceBatchStart(ctx, conn, pgx.TraceBatchStartData{Batch: &pgx.Batch{QueuedQueries: callers}})
 		return context.WithValue(ctx, expertPressBatch, span)

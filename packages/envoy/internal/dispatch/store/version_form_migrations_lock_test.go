@@ -28,10 +28,6 @@ var versionFormMigrations = []string{
 	taskRunStartsMigration,
 }
 
-// beforeRequestRoles is the last shipped version below the migrations of the request role and its row
-// security. Those name every table that holds a project's rows, so a set that leaves out a migration
-// that makes one ends here. The runner applies pending migrations in version order, so no database
-// reaches them without the table.
 func beforeRequestRoles(t testing.TB) int {
 	t.Helper()
 	last := 0

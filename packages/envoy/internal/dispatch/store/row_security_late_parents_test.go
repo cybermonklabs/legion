@@ -9,12 +9,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// judgedEdge covers the edges from one of children to one of parents whose condition contains on.
 type judgedEdge struct {
 	children, parents []string
 	on, why           string
-	// refused limits it to the edges whose missing parent makes the child's stamp refuse the row.
-	refused bool
+	refused           bool
 }
 
 func (j judgedEdge) covers(child string, edge RowSecurityParent) bool {
@@ -131,6 +129,7 @@ func (key foreignKey) holds(child string, edge RowSecurityParent) bool {
 
 // TestALateParentsInsertReachesItsRowsAlone names each edge that no foreign key orders and that the parent's insert passes
 // no keys along, unless judgedEdges says why the edge needs neither. It also names each table there that no edge needs.
+// A parent whose keys are fixed counts too, because its insert gives it its first ones.
 func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -149,7 +148,6 @@ func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	classes := graphPropagationClasses()
-	// liveEdges leaves out a parent whose keys are fixed, but its insert gives it the first ones, which an earlier child lacks.
 	for name, table := range classes {
 		table.FixedKeys = ""
 		classes[name] = table

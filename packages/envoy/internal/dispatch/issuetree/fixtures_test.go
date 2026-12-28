@@ -49,8 +49,6 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 			exec(`insert into issues (key,project_key,number,title,parent_key,created_by,rank)
 				select 'TREE-'||n,'TREE',n,'Issue '||n,case when n>1 then 'TREE-1' end,
 				'{"kind":"user","id":"alice"}'::jsonb,lpad(n::text,8,'0') from generate_series(1,1+$1::int) n`, shape.children)
-			// The triggers cost each comment some milliseconds and write rows that no tree reads. So they fire for the
-			// first comment, and the others are copies of it, written with the triggers off.
 			exec(`insert into comments (issue_key,author,body)
 				values ('TREE-1','{"kind":"user","id":"alice"}','Comment 1'||repeat(' words',24))`)
 			exec(`set local session_replication_role = replica`)

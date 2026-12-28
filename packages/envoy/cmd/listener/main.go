@@ -1115,6 +1115,8 @@ func main() {
 	var startingClient atomic.Pointer[bus.Client]
 	var privacy *privacyAnswer
 	start := newNATSStart(listenerCredentialWait)
+	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
+	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
 	start.extra = dialOptions
 	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
 

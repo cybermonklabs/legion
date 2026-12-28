@@ -272,7 +272,7 @@ func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
 
 	owned := map[string]any{"repo": "org/owned"}
 	changeRow(t, database, `update repo_projects set project = 'BETA' where repo = 'org/owned'`)
-	if err := classes.copyKeysInBatches(ctx, database, "repo_projects", owned); err != nil {
+	if err := classes.copyKeys(ctx, database.Pool, "repo_projects", owned); err != nil {
 		t.Fatalf("give the repository's rows their new owner: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
@@ -287,7 +287,7 @@ func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
 	}
 
 	changeRow(t, database, `delete from repo_projects where repo = 'org/owned'`)
-	if err := classes.copyKeysInBatches(ctx, database, "repo_projects", owned); err != nil {
+	if err := classes.copyKeys(ctx, database.Pool, "repo_projects", owned); err != nil {
 		t.Fatalf("take the repository's rows from their owner: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
@@ -753,9 +753,6 @@ func TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow(t *testing.T) {
 	} {
 		if err := RowSecurityClasses.copyKeys(context.Background(), nil, input.parent, input.row); err == nil {
 			t.Errorf("copy keys from %q with identity %v: want a refusal", input.parent, input.row)
-		}
-		if err := RowSecurityClasses.copyKeysInBatches(context.Background(), nil, input.parent, input.row); err == nil {
-			t.Errorf("copy keys in batches from %q with identity %v: want a refusal", input.parent, input.row)
 		}
 	}
 }

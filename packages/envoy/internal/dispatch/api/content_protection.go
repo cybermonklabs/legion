@@ -12,8 +12,6 @@ type contentProtectionKey struct{}
 type contentProtection struct {
 	mu     sync.Mutex
 	copied goingCopyProtection
-	// listed holds back, by session, what the roster's rows collect: the roster is cut after they are read, and a run
-	// keeps only the projects of what it was shown. It is nil for every other read, whose answer shows all it collects.
 	listed map[string]*goingCopyProtection
 }
 
@@ -43,7 +41,6 @@ func CollectContentProtection(ctx context.Context, source displaymodel.SearchPro
 	held.add(source)
 }
 
-// showSession keeps what the roster held back for session, whose row its answer shows.
 func showSession(ctx context.Context, session string) {
 	collected, ok := ctx.Value(contentProtectionKey{}).(*contentProtection)
 	if !ok {
@@ -79,8 +76,6 @@ func (c *contentProtection) take() goingCopyProtection {
 	return c.copied
 }
 
-// fillListed gives the sessions held back their keys. It leaves out, and answers, each session that has no row even
-// then: nothing says who may read its title, and no later try would find more.
 func (c *contentProtection) fillListed(ctx context.Context, s *server) ([]string, error) {
 	c.mu.Lock()
 	var owed []displaymodel.SearchProtection

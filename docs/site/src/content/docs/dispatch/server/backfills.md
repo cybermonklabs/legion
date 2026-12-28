@@ -13,17 +13,21 @@ It starts each table with batches of 64 blocks.
 A batch has half the connection's current PostgreSQL `deadlock_timeout` to take its progress-row lock, fill its rows and commit.
 The server's `transaction_timeout` bounds that whole span, including time between statements and the commit, rather than giving each statement a new budget.
 An overrun terminates that backend; the pool retires its connection and the fill retries from its committed progress at half the batch size, after a one-second pause.
-The batch also keeps its 500 ms lock wait and 5 s statement bounds.
+The batch also waits for a lock for a quarter of `deadlock_timeout` at most, so a row that another transaction holds is told from one that does not fit, and it keeps its 5 s statement bound.
 When one block does not fit, the fill takes it in row-offset parts, narrowing those parts down to one row if needed.
 Each part commits its filled rows and its `stale` and `filled` counts together, while `next_block` stays at the unfinished block.
 After a completed block, the step grows toward 64 blocks only when the transaction used less than half its time limit.
 When one row does not fit, the job logs an error that names the row by its primary key, and goes on with each table that takes no keys from that row's table, directly or through another one.
+A row that another transaction holds is no such row: the job tries it again each second, for about a minute, before it does the same.
 The log line lists the tables left out, and the leased job tries them again later.
+`graph_tuples`, the largest table, comes last, so an operator can pause the job once every other table is done and fill this one at another time.
 A walk that found a row to fill is followed by another, and the table is done after a walk that found none.
 Where a row takes keys from another row of its table, as a reply does in a direct thread, the fill carries the keys on to the rows that it has already passed, in transactions of their own, so a long thread needs no walk for each reply.
+What a crash leaves out there, the next walk finds, because it compares each such row with its source.
 
 `key_fills` holds a row for each table: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `started_at`, when a fill first began to write the table; and `done_at`, when the table was done.
-Before the first block of a table, the job commits `started_at` and waits until each transaction that was open then has ended, in every database of the server.
+Before the first block of a table, the job commits `started_at` and waits until each transaction of this database that had begun to write by then has ended.
+The server's other databases hold no row of its tables, so their open transactions do not count, but a prepared transaction counts whichever database it is of.
 It holds no lock while it waits, and it waits again after a restart, so a long transaction delays the fill and the fill delays no request.
 A process that stops loses at most one uncommitted batch, and the next one repeats any unfinished block from its beginning.
 To see what is left, run this as the tables' owner:

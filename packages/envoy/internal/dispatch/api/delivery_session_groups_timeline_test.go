@@ -74,6 +74,20 @@ func seedGroupsTimeline(t *testing.T, database *store.Store, firstSessions []str
 	recordSessionTitles(t, database, merged.Add(-time.Hour), titles)
 }
 
+// storeTimelineAttribution records what GitHub says of a seeded pull request. Without it a credited issue is a claim
+// that nothing has read, and the pull request is withheld from a reader who does not see every project.
+func storeTimelineAttribution(t *testing.T, database *store.Store, number int, sessions []string, branch ...string) {
+	t.Helper()
+	var listed time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select updated_at from delivery_pull_requests where repo = 'acme/widgets' and number = $1`, number).Scan(&listed); err != nil {
+		t.Fatal(err)
+	}
+	if err := delivery.StoreAttributionInputs(t.Context(), database.Pool, "acme/widgets", number, listed,
+		delivery.AttributionInputs{BranchKeys: branch, HeadRepo: new("acme/widgets")}, sessions); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func readGroupsTimeline(t *testing.T, database *store.Store, query string) groupsTimeline {
 	t.Helper()
 	return decodeDeliveryBody[groupsTimeline](t, database, deliveryLiveTimeline, query)
@@ -205,6 +219,43 @@ func deliveryPRIDsOf(body groupsTimeline) []string {
 	return ids
 }
 
+// TestAFullMemberReadsEachDeliveryViewWhileAProjectIsPrivate: a private project hides rows from a full member too, so
+// the live reader then resolves priorities past hidden parents, which takes an owner rule that it has to declare.
+func TestAFullMemberReadsEachDeliveryViewWhileAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	if !rig.served.deps.Store.Pool.IsRequest() {
+		t.Fatal("the test server does not read its live views on the request pool")
+	}
+	seedGroupsTimeline(t, rig.database, []string{""}, nil, nil)
+	hidden := rig.issue(t, privateTestProject, "Hidden parent", map[string]any{"priority": 2})
+	visible := rig.issue(t, brokerTestProject, "Visible child", map[string]any{"parent": hidden})
+	seedExec(t, rig.database, "credit the visible issue with the pull request", `
+		update delivery_pull_requests set issue_key = $1 where repo = 'acme/widgets' and number = 1`, visible)
+	storeTimelineAttribution(t, rig.database, 1, nil, visible)
+	rig.makePrivate(t)
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	from := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
+	to := from.Add(24 * time.Hour)
+
+	var timeline groupsTimeline
+	if err := json.Unmarshal(readRelationshipDeliveryView(t, rig.handler, timelineRange(from, to, ""), "bob"), &timeline); err != nil {
+		t.Fatalf("decode the timeline: %v", err)
+	}
+	if len(timeline.PRs) != 1 || timeline.PRs[0].Issue == nil || *timeline.PRs[0].Issue != visible ||
+		timeline.PRs[0].Priority == nil || *timeline.PRs[0].Priority != "P2" || timeline.PRs[0].PriorityFrom != nil {
+		t.Errorf("the timeline holds %+v, want one pull request of %s with the inherited P2 and no source", timeline.PRs, visible)
+	}
+	var measured deliveryMeasuresResponse
+	if err := json.Unmarshal(readRelationshipDeliveryView(t, rig.handler, measuresRange(from, to, "priority=P2"), "bob"), &measured); err != nil {
+		t.Fatalf("decode the measures: %v", err)
+	}
+	if got := measured.Measures.ChangeFailureRate.PerPR.Total; got != 1 {
+		t.Errorf("the measures of the P2 work count %d pull requests, want the one whose P2 is inherited", got)
+	}
+	readRelationshipDeliveryView(t, rig.handler, livePipelineView(&to), "bob")
+}
+
 func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -217,11 +268,6 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 	seedGroupsTimeline(t, rig.database, []string{"timeline-visible", "timeline-hidden", "timeline-visible", "timeline-visible"}, nil, map[string]string{
 		"timeline-visible": "Visible planner", "timeline-hidden": "Hidden planner",
 	})
-	seedExec(t, rig.database, "mixed session attribution preserves the first session's role", `
-		update delivery_pull_requests set sessions = case number
-			when 1 then array['timeline-visible', 'timeline-hidden']
-			when 2 then array['timeline-hidden', 'timeline-visible'] end
-		where repo = 'acme/widgets' and number in (1, 2)`)
 	group := createSessionGroup(t, rig.database, "Mixed crew", "timeline-visible", "timeline-hidden")
 	hiddenIssue := rig.issue(t, privateTestProject, "Hidden delivery attribution", map[string]any{"priority": 2})
 	visibleIssue := rig.issue(t, brokerTestProject, "Visible inherited delivery", map[string]any{"parent": hiddenIssue})
@@ -230,6 +276,9 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 		where repo = 'acme/widgets' and number = 3`, hiddenIssue)
 	seedExec(t, rig.database, "visible pull-request inherited priority", `
 		update delivery_pull_requests set issue_key = $1 where repo = 'acme/widgets' and number = 4`, visibleIssue)
+	storeTimelineAttribution(t, rig.database, 1, []string{"timeline-visible", "timeline-hidden"})
+	storeTimelineAttribution(t, rig.database, 2, []string{"timeline-hidden", "timeline-visible"})
+	storeTimelineAttribution(t, rig.database, 4, []string{"timeline-visible"}, visibleIssue)
 	rig.makePrivate(t)
 	seedMember(t, rig.database, rig.deps, "bob", "full", "")
 	seedMember(t, rig.database, rig.deps, "limited-timeline@example.com", "restricted", brokerTestProject)

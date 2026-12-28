@@ -75,8 +75,6 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 	slog.Info("dispatch: warmed comment lists", "lists", warmed, "counted", len(keys), "elapsed_ms", clock.Now().Sub(started).Milliseconds())
 }
 
-// commentListWarmReader reads as a credential that names no person. It sees every public project,
-// so while none is private it builds the list that every full member reads.
 func (s *server) commentListWarmReader(ctx context.Context) context.Context {
 	return s.requestContext(withRequestViewer(ctx, model.Actor{Credential: &model.Credential{}}))
 }

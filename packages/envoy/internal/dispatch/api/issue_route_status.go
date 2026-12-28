@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// routeRoster is the listener's answer. shown and sees are nil in one that hides nothing (readShownRoster).
 type routeRoster struct {
 	answered   bool
 	reason     string
@@ -111,10 +110,6 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 	}
 }
 
-// readShownRoster is readRouteRoster for an answer or a filter that tells where a route leads (reach): a role that only
-// sessions hidden from the caller hold has no holder, and a hidden session answers as one that is not live. A hidden
-// session still counts where a claim is judged (claimLiveness, blockingClaimHolders): whether a claim can be taken shows
-// nobody. It costs one statement more for a caller from whom something is hidden. Call it with no transaction open.
 func (s *server) readShownRoster(ctx context.Context) (routeRoster, error) {
 	roster, err := s.readRouteRoster(ctx)
 	if err != nil || !roster.answered {
@@ -307,8 +302,6 @@ func buildRouteRoster(listed []envoy.Session) routeRoster {
 	return roster
 }
 
-// roleHolders is the session last seen with each role, among those of listed that shown has, or among all where shown is
-// nil.
 func roleHolders(listed []envoy.Session, shown map[string]bool) map[string]string {
 	holders := map[string]string{}
 	lastSeen := map[string]int64{}
@@ -377,8 +370,6 @@ func (r routeRoster) claimLiveness(claim *model.IssueClaim, now time.Time) model
 	}
 	judged := judgeClaim(held, lastSeen, now)
 	if r.sees != nil && (hidesDispatchActor(claim.Actor, "", r.sees) || listed && !r.shown[claim.Actor.ID]) {
-		// An unresponsive holder's takeable_at is its last_seen plus a fixed grace. So a reader from whom the holder is
-		// hidden gets the time of this read, and only once the claim can be taken.
 		hidden := model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
 		if judged.takeable {
 			hidden.TakeableAt = new(now.UTC())

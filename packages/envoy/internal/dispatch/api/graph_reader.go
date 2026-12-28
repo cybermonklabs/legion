@@ -30,18 +30,16 @@ func requireSearchViewer(viewer model.Viewer) error {
 }
 
 func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
 	}
 	return actor, true
 }
 
 func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, model.Viewer{}, false
 	}
 	viewer, err := s.viewerAt(r.Context(), actor)
@@ -70,10 +68,8 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 }
 
 func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, hidden http.HandlerFunc) (*http.Request, bool) {
-	r = s.withResolvedCaller(r)
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return r, false
 	}
 	project, _, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
@@ -102,17 +98,17 @@ func viewerReads(viewer model.Viewer, project string) bool {
 }
 
 func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
-	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
-	if err != nil {
-		return model.Viewer{}, err
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return model.Viewer{}, errNoAdmittedCaller
 	}
 	return s.viewerAt(r.Context(), caller)
 }
 
 func (s *server) requestCredentialArgument(r *http.Request) ([]byte, error) {
-	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
-	if err != nil {
-		return nil, err
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return nil, errNoAdmittedCaller
 	}
 	return access.CredentialArgument(caller)
 }
@@ -194,9 +190,7 @@ type lazyViewer struct {
 	err      error
 	hold     atomic.Pointer[model.Viewer]
 	listed   atomic.Pointer[string]
-	// latest is the viewer of the last snapshot that the request opened. Each viewer that the request resolves for its
-	// own caller shares it. A held viewer, and one of another caller, has none.
-	latest *atomic.Pointer[model.Viewer]
+	latest   *atomic.Pointer[model.Viewer]
 
 	prepared, preparedHold atomic.Pointer[store.PreparedViewer]
 }
@@ -214,7 +208,6 @@ func (v *lazyViewer) recordLatest() {
 	}
 }
 
-// hidesNothing reports whether the finished answer can hold nothing that its reader may not see.
 func (v *lazyViewer) hidesNothing() bool {
 	if v.latest != nil {
 		if latest := v.latest.Load(); latest != nil {
@@ -224,10 +217,6 @@ func (v *lazyViewer) hidesNothing() bool {
 	return v.read.Load() && v.err == nil && viewerSeesEveryRow(v.viewer)
 }
 
-// withAnswerViewer gives ctx the viewer that judges the finished answer. Where the request opened a snapshot, that is the
-// viewer of the last one and not the gate's, since the rows came from there: a session of a project that the caller lost
-// since the gate stays hidden, and one of a project that they gained may appear. The project that the gate listed for a
-// write stays.
 func withAnswerViewer(ctx context.Context) context.Context {
 	gate, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried || gate.latest == nil {
@@ -291,8 +280,6 @@ func withHeldViewer(ctx context.Context, viewer model.Viewer) context.Context {
 	return withReadViewer(ctx, &lazyViewer{viewer: viewer, held: true})
 }
 
-// withWriteViewer gives ctx the viewer that a write's own transaction runs under (prepareForStore),
-// for what the write reads before that transaction and compares inside it.
 func withWriteViewer(ctx context.Context) context.Context {
 	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
 		if hold := lazy.hold.Load(); hold != nil {
@@ -379,6 +366,11 @@ func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 				}
 			}
 		}
+		if lazy.read.Load() {
+			if err := refuseChangedGrants(ctx, lazy.viewer, read); err != nil {
+				return ctx, nil, err
+			}
+		}
 	}
 	fresh := &lazyViewer{caller: lazy.caller, viewer: read, held: lazy.held, snapshot: true, latest: lazy.latest}
 	fresh.recordLatest()
@@ -395,10 +387,7 @@ func (s *server) requestContext(ctx context.Context) context.Context {
 
 func (s *server) viewRequest(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-			r = s.withResolvedCaller(r)
-		}
-		if caller, _, err := s.optionalActor(r); err == nil && caller.Credential != nil {
+		if caller, _, admitted := admittedCallerOf(r); admitted && caller.Credential != nil {
 			r = requestWithViewer(r, caller)
 		}
 		next(w, r)
@@ -406,10 +395,7 @@ func (s *server) viewRequest(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *server) requestReader(r *http.Request) model.Actor {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return model.Actor{}
-	}
+	actor, _, _ := admittedCallerOf(r)
 	return actor
 }
 

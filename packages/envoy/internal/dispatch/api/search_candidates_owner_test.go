@@ -74,7 +74,6 @@ func TestTheKeywordCandidateStatementReadsNoTableItself(t *testing.T) {
 	}
 	comments, _ := parseSearchKinds([]string{"comment"})
 	until := time.Now().Add(time.Hour)
-	// A planner drops the lists whose test of the question's words is false, so each form of a question shows its own.
 	for _, text := range []string{"astrolabium survey", "astrolabium -survey", "-survey"} {
 		for _, kinds := range []searchKinds{0, comments} {
 			for _, missing := range []store.SearchIndexSet{0, searchIndexMissing(t, searchBM25Index), searchIndexMissing(t, searchBM25NewestIndex), searchIndexMissing(t, searchBM25CountIndex)} {

@@ -162,19 +162,16 @@ func TestARunLeavesOutAProjectThatDoesNotExist(t *testing.T) {
 					t.Errorf("%s: bob reads the run as %d, want %d", when, code, want)
 				}
 			}
-			require("every project is public", http.StatusOK)
-
-			by := model.Actor{Kind: "user", ID: brokerTestPerson}
-			rig.makePrivate(t)
-			accessWrite(t, rig.database, "list bob on the private project", func(tx pgx.Tx) error {
-				_, _, err := access.AddPrincipal(t.Context(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, "bob", by)
-				return err
-			})
 			if _, err := readRoster(run); err != nil {
 				t.Errorf("the worker reads on: %v", err)
 			}
 			run.write(t, "The run goes on.")
 			run.end(t)
+			require("every project is public", http.StatusOK)
+
+			by := model.Actor{Kind: "user", ID: brokerTestPerson}
+			rig.makePrivate(t)
+			seedMember(t, rig.database, rig.deps, "bob", "full", privateTestProject)
 			require("bob sees the private project", http.StatusOK)
 
 			requireTaken(t, "create the project of the missing name",
@@ -190,10 +187,8 @@ func TestARunLeavesOutAProjectThatDoesNotExist(t *testing.T) {
 			}
 			require("a project has the name", http.StatusOK)
 
-			accessWrite(t, rig.database, "take bob off the private project", func(tx pgx.Tx) error {
-				_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, "bob", by)
-				return err
-			})
+			seedExec(t, rig.database, "take bob off the private project",
+				`delete from project_access where project_key = $1 and principal_kind = 'person' and principal = 'bob'`, privateTestProject)
 			require("bob lost the private project", http.StatusNotFound)
 		})
 	}

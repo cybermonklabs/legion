@@ -61,7 +61,6 @@ func (f *answersFixture) position(t *testing.T) Position {
 	return position
 }
 
-// serverReader reads every row, as the server itself does.
 func serverReader(_ context.Context, _ pgx.Tx, session string) (model.Viewer, string, error) {
 	return *model.ServerViewer, session, nil
 }

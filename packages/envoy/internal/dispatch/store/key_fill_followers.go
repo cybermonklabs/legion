@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// followerPlace is how far the fill has carried keys on: sources are the rows whose followers it reads now, by id after
-// the row last, and waiting are the rows whose followers it reads next.
 type followerPlace struct {
 	sources, waiting []string
 	last             string
@@ -22,16 +20,9 @@ func (place *followerPlace) turn() {
 	place.sources, place.waiting, place.last = place.waiting[:next:next], place.waiting[next:], beforeEveryID
 }
 
-// keyFillTimeUsed is the part of its limit that a fill's transaction has used.
 const keyFillTimeUsed = `select (extract(epoch from clock_timestamp() - transaction_timestamp())
 	/ extract(epoch from current_setting('transaction_timeout')::interval))::float8`
 
-// fillFollowers carries the keys of the rows changed on to the rows that take keys from them, to those that take keys
-// from these, and so on, as far as the walk has passed them: the walk itself reaches the rest after their sources. A
-// source can have more followers than one transaction has time for, so each transaction takes pages of them. A page
-// starts only if one that takes as long as the last would end within half of the limit, and the pages grow while they
-// take less than an eighth of it. What a crash leaves out, the next walk finds, because it compares each such row with
-// its source.
 func (s *Store) fillFollowers(ctx context.Context, fill keyFill, progress string, follow followerStatements, changed []string, passed string) error {
 	attempt := fill.around
 	if attempt == nil {
@@ -39,7 +30,7 @@ func (s *Store) fillFollowers(ctx context.Context, fill keyFill, progress string
 	}
 	place := followerPlace{waiting: changed}
 	place.turn()
-	rows, onePage := int64(1), false
+	rows, onePage, held := int64(1), false, heldRow(0)
 	for len(place.sources) != 0 {
 		var reached followerPlace
 		var size int64
@@ -47,7 +38,7 @@ func (s *Store) fillFollowers(ctx context.Context, fill keyFill, progress string
 		_, err := attempt(ctx, func() (bool, error) {
 			reached, size = place, rows
 			return false, s.fillBriefly(ctx, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(ctx, keyFillTableSetting(fill.table)); err != nil {
+				if _, err := tx.Exec(ctx, keyFillTableSetting(fill.table)+"; "+keyFillLockSetting); err != nil {
 					return err
 				}
 				filled, used := 0, 0.0
@@ -86,7 +77,7 @@ func (s *Store) fillFollowers(ctx context.Context, fill keyFill, progress string
 		})
 		switch {
 		case err == nil:
-			place, rows, onePage = reached, size, false
+			place, rows, onePage, held = reached, size, false, 0
 			continue
 		case ctx.Err() != nil:
 			return ctx.Err()
@@ -94,7 +85,7 @@ func (s *Store) fillFollowers(ctx context.Context, fill keyFill, progress string
 			return err
 		case rows > 1 || !onePage:
 			rows, onePage = max(rows/2, 1), true
-		default:
+		case !held.again(err):
 			return unfinishedRow(fill.table, fmt.Sprintf("%q", page), err)
 		}
 		if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
@@ -111,7 +102,6 @@ func unfinishedRow(table, row string, err error) error {
 	return fmt.Errorf("one row of %s, %s, could not be filled: %w", table, row, err)
 }
 
-// rowAt names the row of table at place by its primary key, or by the place alone where no row is left there.
 func (s *Store) rowAt(ctx context.Context, table, place string) string {
 	relation := pgx.Identifier{"public", table}.Sanitize()
 	var name *string

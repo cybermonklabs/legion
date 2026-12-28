@@ -28,9 +28,10 @@ import (
 )
 
 const (
-	busySession         = "00000000-0000-4000-8000-000000014000"
-	busyIdleSession     = "00000000-0000-4000-8000-000000014001"
-	busySessionTuples   = 14_000
+	busySession     = "00000000-0000-4000-8000-000000001000"
+	busyIdleSession = "00000000-0000-4000-8000-000000001001"
+	// busySessionTuples is past the number that gets a session its mark, and takes five steps to follow it.
+	busySessionTuples   = 1_000
 	busySessionStepRows = 200
 	busySeedBatch       = 200
 	busySourceProject   = "OTHER"
@@ -106,7 +107,7 @@ func newBusySessionRig(t *testing.T, filled storetest.Filled, options testServer
 func busySessionFilled(t *testing.T) storetest.Filled {
 	t.Helper()
 	return storetest.Filled{
-		Key: "api session that 14,000 comments name (busySessionFilled)",
+		Key: "api session that 1,000 comments name (busySessionFilled)",
 		Fill: func(ctx context.Context, database *store.Store) error {
 			if err := database.FillKeys(ctx, testServerLogger(t)); err != nil {
 				return err

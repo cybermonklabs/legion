@@ -10,8 +10,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph, store.OwnerWritesTextReferences},
-		Method:     http.MethodDelete, Pattern: "/messages/{id}", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph},
+		Method:     http.MethodDelete, Pattern: "/messages/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Delete an issue message: its author alone (403 NOT_AUTHOR). A session names itself in " +
 			"actor where its credential proves none; a person's own credential - a browser cookie, or a personal token " +

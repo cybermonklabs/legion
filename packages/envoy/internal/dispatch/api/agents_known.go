@@ -22,9 +22,6 @@ type knownSessions struct {
 
 var knownSessionsEveryRow = `(` + access.ViewerFlag("$2", "all") + ` or (` + access.ViewerFlag("$2", "open") + ` and not ` + access.ViewerFlag("$2", "private") + `))`
 
-// knownSessionsStatement answers an id with no stored row as sessionsInList does. What names such an id can be a follow
-// that the lists keep from the reader. The policy on route_roster shows a limited member no live list, so a stored row is
-// what makes a session known to them.
 var knownSessionsStatement = `
 	with listed as (
 		select distinct on (entry->>'session_id')
@@ -59,9 +56,6 @@ var knownSessionsStatement = `
 const knownSessionIDMax = text.MaxTargetBytes
 
 func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	sessions, err := s.knownSessionsOf(r.Context(), r.URL.Query()["id"])
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -123,9 +117,6 @@ type knownSessionsV2Query struct {
 }
 
 func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[knownSessionsV2Query](r)
 	sessions, err := s.knownSessionsOf(r.Context(), query.ID)
 	if err != nil {

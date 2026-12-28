@@ -397,6 +397,10 @@ func TestNextBM25CountsFillBatchUsesActualWrites(t *testing.T) {
 	if got := nextBM25CountsFillBatch(20, boundary); got != 1 {
 		t.Fatalf("new kind: next batch = %d, want 1", got)
 	}
+	steady := searchItemsFillBatchResult{written: 100, held: (SearchItemsFillBatchTarget + SearchWordCountsFillBatchTarget) / 2}
+	if got := nextBM25CountsFillBatch(100, steady); got != 100 {
+		t.Fatalf("a batch that held the lock %s: next batch = %d, want 100", steady.held, got)
+	}
 	t.Log("control: original sizing kept 200 after a short-only batch; new sizing reset to one")
 }
 

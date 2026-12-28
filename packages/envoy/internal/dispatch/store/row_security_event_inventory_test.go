@@ -27,8 +27,6 @@ type ownerlessEventRule struct {
 	fullMemberReason   string
 }
 
-// ownerlessEventInventory accounts for every ownerless payload case accepted by eventOwnerKey and
-// agentEventSessionID in internal/dispatch/events/broker.go.
 var ownerlessEventInventory = []ownerlessEventRule{
 	{
 		payloadType:      "model.PriorityEventPayload",

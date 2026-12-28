@@ -201,8 +201,6 @@ func priorityReadQueryOf(advances string) string {
 
 var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + priorityWalkReads + priorityReadParts
 
-// priorityReadReaderWalkQuery is priorityReadWalkQuery for a reader who may not see every issue:
-// the membership passes through the issues that reader cannot see.
 var priorityReadReaderWalkQuery = `with recursive ` + priorityReaderMemberTerms + `, ` + priorityWalkReads +
 	priorityReadPartsOf(priorityReaderOriginTerms, issueAdvancesValuesTerm(priorityMemberValuesTerm, false))
 

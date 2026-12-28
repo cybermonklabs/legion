@@ -114,7 +114,7 @@ func TestGraphArmsWaitForSourcesWithoutNodes(t *testing.T) {
 			ctx := testwait.Context(t)
 			fixture := newLockOrderFixture(t)
 			tuple := Tuple{
-				FromKind: KindComment, FromID: fixture.comment, Kind: "mentions", ToKind: KindIssue, ToID: lockOrderIssue,
+				FromKind: nodeLower.Kind, FromID: nodeLower.ID, Kind: "mentions", ToKind: KindComment, ToID: fixture.comment,
 				At: nodeLower.MadeAt, Who: nodeLower.MadeBy, SourceEvent: NoEvent, Asserted: true,
 			}
 			if mode == "claim clear" {
@@ -147,7 +147,11 @@ func TestGraphArmsWaitForSourcesWithoutNodes(t *testing.T) {
 				t.Fatal(err)
 			}
 			holder, release := beginHolder(t, ctx, fixture.database)
-			if _, err := holder.Exec(ctx, `select 1 from comments where id = $1::uuid for update`, fixture.comment); err != nil {
+			hold, source := `select 1 from comments where id = $1::uuid for update`, []any{fixture.comment}
+			if mode == "value" {
+				hold, source = `select 1 from graph_nodes where kind = $1 and id = $2 for update`, []any{nodeLower.Kind, nodeLower.ID}
+			}
+			if _, err := holder.Exec(ctx, hold, source...); err != nil {
 				t.Fatal(err)
 			}
 			conn, done := startSourceLockWrite(t, ctx, fixture.database, func(ctx context.Context, tx pgx.Tx) error {

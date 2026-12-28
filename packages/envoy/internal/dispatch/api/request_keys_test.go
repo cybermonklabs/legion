@@ -82,10 +82,11 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	_, database, _, served := newRegisteredTestServer(t, options)
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
-	mux.HandleFunc(http.MethodPost+" "+pattern, served.routeContext(served.keyedWrites(
-		v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern}, nil),
+	route := v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}}, nil)
+	mux.HandleFunc(http.MethodPost+" "+pattern, served.routeContext(served.gateCallerScopes(route, served.keyedWrites(
+		route,
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
-	)))
+	))))
 	rig.handler = mux
 	return rig
 }
@@ -1172,12 +1173,12 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			ctx := withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("alice"))
 			switch route {
 			case "results":
-				_, _, err := served.readIssueChecks(ctx, issue, noCommitNamed, nil, nil)
+				_, _, err := served.readIssueChecks(ctx, issue, noCommitNamed, false, nil, nil)
 				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read recorded text of block") {
 					t.Fatalf("results read returned %v, want the original block-text query error", err)
 				}
 			case "close preflight":
-				read, err := served.readCloseChecks(ctx, issue, nil)
+				read, err := served.readCloseChecks(ctx, issue, nil, false)
 				if err != nil || read == nil || !errors.Is(read.refusal, context.Canceled) ||
 					!strings.Contains(read.refusal.Error(), "read recorded text of block") {
 					t.Fatalf("close preflight returned %+v, %v, want the original block-text query error", read, err)
@@ -1978,18 +1979,18 @@ func TestAKeptRefusalIsHeldToItsRoutesCheckAndToItsItems(t *testing.T) {
 			}
 			var route apiRoute
 			if version == "v1" {
-				route = v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern},
+				route = v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}},
 					map[string]keyedRoute{http.MethodPost + " " + pattern: {authorizeStoredAnswer: check}})
 			} else {
 				route = apiRoute{
-					routeRow: routeRow{Method: http.MethodPost, Pattern: pattern, AuthorizeStoredAnswer: check},
+					routeRow: routeRow{Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}, AuthorizeStoredAnswer: check},
 					Version:  apiV2,
 				}
 			}
 			limit, tooLarge := routeBody(http.MethodPost, pattern)
 			route.BodyLimit = routeBodyLimit{limit, tooLarge}
 			mux := http.NewServeMux()
-			mux.HandleFunc(http.MethodPost+" "+pattern, served.routeContext(served.keyedWrites(route, func(w http.ResponseWriter, r *http.Request) {
+			mux.HandleFunc(http.MethodPost+" "+pattern, served.routeContext(served.gateCallerScopes(route, served.keyedWrites(route, func(w http.ResponseWriter, r *http.Request) {
 				run := runs.Add(1)
 				var input struct {
 					Items []refusalItem `json:"items"`
@@ -2014,7 +2015,7 @@ func TestAKeptRefusalIsHeldToItsRoutesCheckAndToItsItems(t *testing.T) {
 					return
 				}
 				WriteJSON(w, http.StatusCreated, map[string]int32{"run": run})
-			})))
+			}))))
 
 			first := keyedRequest(t, mux, http.MethodPost, pattern, map[string]any{"n": 1}, "alice", "refusal-key")
 			if first.Code != http.StatusConflict || replayed(first) || runs.Load() != 1 || refusalCalls.Load() != 0 {
@@ -2124,7 +2125,6 @@ func TestAKeptRefusalIsHeldToItsRoutesCheckAndToItsItems(t *testing.T) {
 			if len(stored[storedRefusalItems]) != 1 {
 				t.Errorf("the refusal's items are not stored: %v", stored)
 			}
-			// A build that knows no items takes every value under this prefix off, so it sends none.
 			takeSuccessorValues(stored)
 			for name := range stored {
 				if strings.HasPrefix(name, storedSuccessorValue) {

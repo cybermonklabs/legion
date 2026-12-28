@@ -94,9 +94,6 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentResponse, bool) {
-	if !s.requireAuthenticated(w, r) {
-		return nil, false
-	}
 	listed, ok := s.rosterSessions(w, r)
 	if !ok {
 		return nil, false
@@ -200,24 +197,24 @@ func (s *server) visibleSessionTitlesOn(ctx context.Context, q store.Queryer, id
 	if viewerSeesEveryRow(viewer) && !copying {
 		return nil, nil
 	}
-	statement := `
-		select listed.id, stored.present, stored.title, ` + access.SessionContentClause("listed.id", "$2")
+	selected := access.SessionContentClause("listed.id", "$2")
 	if copying {
-		statement += `, title_source.project_key, title_source.owner, title_source.parties,
+		selected += `, title_source.project_key, title_source.owner, title_source.parties,
 			held.project_key, held.owner, held.parties, held.target_project_keys,
 			(select entry->>'title' from public.route_roster roster,
 				jsonb_array_elements(roster.sessions) entry where entry->>'session_id' = listed.id limit 1)`
 	}
-	statement += `
+	selected += `
 		from unnest($1::text[]) listed(id)
 		left join lateral public.session_title_readable(listed.id, $2::jsonb) stored on true`
 	if copying {
-		statement += `
+		selected += `
 			left join public.session_titles title_source on title_source.session_id = listed.id
 				and title_source.title = stored.title
 			left join public.agent_sessions held on held.id = listed.id`
 	}
-	rows, err := q.Query(ctx, statement, ids, access.VisibilityArgument(viewer))
+	rows, err := q.Query(ctx, `
+		select listed.id, stored.present, stored.title, `+selected, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
 	}
@@ -306,8 +303,6 @@ func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewe
 	return seen, err
 }
 
-// sessionRows holds ids to the rule of GET /agents: seen is each that viewer may see, and unrecorded those of them that
-// have no stored row. For a viewer who sees every row it reads nothing and names none unrecorded.
 func sessionRows(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (seen map[string]bool, unrecorded []string, err error) {
 	seen = make(map[string]bool, len(ids))
 	if viewerSeesEveryRow(viewer) || len(ids) == 0 {
@@ -358,9 +353,6 @@ type agentStatesQuery struct {
 }
 
 func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[agentStatesQuery](r)
 	if err := checkAgentStatesQuery(query); err != nil {
 		s.writeHandlerError(w, r, err)

@@ -24,8 +24,9 @@ create policy dispatch_row_security on "public"."going_events" to dispatch_app u
 create policy dispatch_other_roles on "public"."going_events" using (not (select public.dispatch_request_role()));
 create policy dispatch_going_evidence_read on "public"."going_events" as restrictive for SELECT to dispatch_app using ("name" <> 'item' or (("target_project_keys" is not null and array_position("target_project_keys", null) is null
 		and "target_owner_required" is not null and "target_parties" is not null) or ((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project()))));
-create policy dispatch_going_evidence_reader on "public"."going_events" as restrictive for SELECT using ("name" <> 'item' or (select not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
-		and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false)));
+create policy dispatch_going_evidence_reader on "public"."going_events" as restrictive for SELECT using ("name" <> 'item' or (select coalesce(pg_has_role(current_user, to_regrole('dispatch_dump_reader')::oid, 'USAGE'), false)
+		or (not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
+			and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false))));
 drop policy if exists dispatch_row_security on "public"."going_request_posts";
 drop policy if exists dispatch_other_roles on "public"."going_request_posts";
 drop policy if exists dispatch_going_evidence_read on "public"."going_request_posts";
@@ -35,8 +36,9 @@ create policy dispatch_row_security on "public"."going_request_posts" to dispatc
 create policy dispatch_other_roles on "public"."going_request_posts" using (not (select public.dispatch_request_role()));
 create policy dispatch_going_evidence_read on "public"."going_request_posts" as restrictive for SELECT to dispatch_app using (("target_project_keys" is not null and array_position("target_project_keys", null) is null
 		and "target_owner_required" is not null and "target_parties" is not null) or ((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project())));
-create policy dispatch_going_evidence_reader on "public"."going_request_posts" as restrictive for SELECT using ((select not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
-		and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false)));
+create policy dispatch_going_evidence_reader on "public"."going_request_posts" as restrictive for SELECT using ((select coalesce(pg_has_role(current_user, to_regrole('dispatch_dump_reader')::oid, 'USAGE'), false)
+		or (not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
+			and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false))));
 drop policy if exists dispatch_row_security on "public"."going_request_sources";
 drop policy if exists dispatch_other_roles on "public"."going_request_sources";
 drop policy if exists dispatch_going_evidence_read on "public"."going_request_sources";
@@ -46,8 +48,9 @@ create policy dispatch_row_security on "public"."going_request_sources" to dispa
 create policy dispatch_other_roles on "public"."going_request_sources" using (not (select public.dispatch_request_role()));
 create policy dispatch_going_evidence_read on "public"."going_request_sources" as restrictive for SELECT to dispatch_app using (("target_project_keys" is not null and array_position("target_project_keys", null) is null
 		and "target_owner_required" is not null and "target_parties" is not null) or ((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project())));
-create policy dispatch_going_evidence_reader on "public"."going_request_sources" as restrictive for SELECT using ((select not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
-		and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false)));
+create policy dispatch_going_evidence_reader on "public"."going_request_sources" as restrictive for SELECT using ((select coalesce(pg_has_role(current_user, to_regrole('dispatch_dump_reader')::oid, 'USAGE'), false)
+		or (not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
+			and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false))));
 drop policy if exists dispatch_row_security on "public"."going_requests";
 drop policy if exists dispatch_other_roles on "public"."going_requests";
 alter table only "public"."going_requests" enable row level security;

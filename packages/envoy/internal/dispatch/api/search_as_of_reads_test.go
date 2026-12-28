@@ -47,7 +47,6 @@ var cutReadsCounts = asOfSyntheticCounts{
 
 var cutReadsPerWindow = map[string]float64{"issue": 14.4, "ask": 4.2, "message": 5.2}
 
-// The second term of each bound is the pages that the row keys add to embeddings, whose rows the walk reads.
 var cutReadsWalk = map[string]float64{"issue": 3482 + 12, "ask": 3799 + 14, "message": 3977 + 14}
 
 var cutReadsChecked = map[string]int{"issue": 100, "ask": 1000, "message": 1000}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -51,7 +52,16 @@ func (p *goingCopyProtection) addParties(parties []string) {
 	p.parties = slices.DeleteFunc(p.parties, func(party string) bool { return !slices.Contains(parties, party) })
 }
 
-// goingUnfilledSources refuses to keep a copy of words whose protection is not stored yet. A later try can keep it.
+func (p *goingCopyProtection) addProject(project string) bool {
+	p.projects = append(p.projects, project)
+	return true
+}
+
+func (p *goingCopyProtection) addAgents(answer []byte) error {
+	_, _, err := contracts.RedactDispatchActors(answer, "", p.addProject)
+	return err
+}
+
 type goingUnfilledSources struct {
 	sources []displaymodel.SearchProtection
 }
@@ -76,9 +86,6 @@ func (s *server) fillGoingSources(ctx context.Context, protection *goingCopyProt
 	return nil
 }
 
-// withGoingSources runs keep, whose transaction holds the run's row while it reads and copies words. Where keep refuses
-// a source without keys, it fills the source once that transaction has ended, and runs keep once more: the store's lock
-// order places every source before a run.
 func (s *server) withGoingSources(ctx context.Context, keep func() error) error {
 	err := keep()
 	var refused *goingUnfilledSources
@@ -119,8 +126,6 @@ func keepGoingCopyProtection(ctx context.Context, q store.Queryer, statement, id
 	return q.QueryRow(ctx, statement, id, projects, protection.required, protection.parties).Scan(&written)
 }
 
-// existingProjects leaves out the names that no project has. An agent's token can name one, nobody can be given it, and a
-// copy that kept it would shut out everybody, the run's own person included.
 func (p *goingCopyProtection) existingProjects(ctx context.Context, q store.Queryer) ([]string, error) {
 	if len(p.unfilled) != 0 {
 		return nil, &goingUnfilledSources{sources: p.unfilled}

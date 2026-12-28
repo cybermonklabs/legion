@@ -83,7 +83,8 @@ const eventKeyHeader = `-- The operators that read inside an event's payload, it
 
 // RowSecurityEventKeySQL renders the owner-run functions that find a request's events by what their payload, actor or
 // destinations name. Each serves one partial index of events and writes out that index's predicate, which the planner
-// cannot prove from a parameter.
+// cannot prove from a parameter. One that takes an array of names keeps one plan, because PostgreSQL would plan its search
+// again at each call, and a read at a cut calls once a row.
 func RowSecurityEventKeySQL(classes RowSecurityList) (string, error) {
 	predicate, err := RowSecurityPredicate(classes, "events", "t", requestRowViewer)
 	if err != nil {
@@ -93,7 +94,6 @@ func RowSecurityEventKeySQL(classes RowSecurityList) (string, error) {
 	var sql strings.Builder
 	sql.WriteString(eventKeyHeader)
 	for _, read := range eventKeyReads {
-		// PostgreSQL would plan the search for an array of names again on each call, and a read at a cut calls once a row.
 		plan := ""
 		if strings.HasPrefix(read.arguments, "text[]") {
 			plan = "\nset plan_cache_mode = force_generic_plan"

@@ -158,8 +158,8 @@ func TestLiveUndeliveredNoteKeepsDocumentAndSourceProtectionAfterDocumentMove(t 
 	changeRow(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1, 'DOC', 'doc', 'Doc', 'doc', '{"kind":"user","id":"carol"}')`, doc)
 	var event int64
-	if err := database.Pool.QueryRow(ctx, `insert into events (issue_key, artifact_id, type, actor, payload, notify, seq)
-		values ('HOME-1', $1, 'artifact.created', '{"kind":"user","id":"carol"}', '{}', false, 1) returning id`, doc).Scan(&event); err != nil {
+	if err := database.Pool.QueryRow(ctx, `insert into events (issue_key, type, actor, payload, notify, seq)
+		values ('HOME-1', 'artifact.created', '{"kind":"user","id":"carol"}', '{}', false, 1) returning id`).Scan(&event); err != nil {
 		t.Fatal(err)
 	}
 	changeRow(t, database, `insert into outbox_role_undelivered_notes (event_id, role, issue_key, artifact_id, event_type, keeps, reason, window_opened_at)

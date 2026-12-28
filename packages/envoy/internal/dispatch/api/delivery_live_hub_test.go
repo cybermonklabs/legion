@@ -594,8 +594,6 @@ func livePipelineView(at *time.Time) DeliveryLiveView {
 	return DeliveryLiveView{Kind: deliveryLivePipeline, At: &s}
 }
 
-// subscribeFrame names whose view it is. A Legion view is read as alice, as its GET route reads it
-// for getBody; a delivery view, which no route serves, is the server's.
 func subscribeFrame(sub string, view DeliveryLiveView) deliverySubscription {
 	frame := deliverySubscription{Sub: sub, View: view, Caller: model.ServerReader}
 	if view.Kind == legionBoardView || view.Kind == legionIssueView {

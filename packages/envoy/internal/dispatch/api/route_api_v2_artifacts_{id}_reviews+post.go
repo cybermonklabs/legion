@@ -10,8 +10,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
-		Method:     http.MethodPost, Pattern: "/artifacts/{id}/reviews", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph},
+		Method:     http.MethodPost, Pattern: "/artifacts/{id}/reviews", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Approve or request changes on a document, state: approved or changes_requested " +
 			"(the person and approve scopes); changes_requested needs a reason (400 REASON_REQUIRED), and any other " +
@@ -33,8 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusCreated, Response: model.ArtifactReview{},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 		},
-		OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
-		Scope:       scopeProject, ProjectOf: projectPathArtifact,
+		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs: v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,

@@ -149,15 +149,17 @@ func TestAFeedCopyIsForwardedToTheControllerRoleHolder(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`); err != nil {
 		t.Fatalf("create the other project: %v", err)
 	}
-	rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	rig.claim(t, feedRole, feedHolder, recipientRegistration("controller@example.com", "feed-controller", "TT"))
 	const otherRole, otherHolder = "legion-other-controller", "ses_other_controller"
-	rig.claim(t, otherRole, otherHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	rig.claim(t, otherRole, otherHolder, recipientRegistration("other-controller@example.com", "other-controller", "OTHER"))
 	other := rig.receiver(t, otherHolder)
 	rig.silent(t, feedTopic)
 	recv := rig.receiver(t, feedHolder)
 	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
 
-	outbox := holding(t, rig.deps())
+	deps := rig.deps()
+	deps.RecipientCredential = rigRecipientCredential(rig)
+	outbox := holding(t, deps)
 	outbox.scan(t.Context(), unfenced{})
 	outbox.scan(t.Context(), unfenced{})
 

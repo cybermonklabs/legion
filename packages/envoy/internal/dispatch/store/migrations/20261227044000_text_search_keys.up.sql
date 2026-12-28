@@ -81,35 +81,21 @@ set search_path = pg_catalog, public, pg_temp
 set enable_seqscan = off
 as $$
   with hidden as materialized (
-    select 'comment' as kind, t.id::text as id, t.search, false as whole
+    select t.id, t.search
       from public.comments t
      where ((t.author->>'kind' = 'system' and t.author->>'id' = 'parent-status-rule') is true)
        and not (select public.dispatch_search_sees_every_project())
        and (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open())))))
        and t.project_key = project
-       and coalesce((select i.project_key from public.issues i where i.key = t.issue_key),
-         (select a.project_key from public.artifacts a where a.id = t.artifact_id)) = project
-    union all
-    select 'message' as kind, t.id::text as id, t.search, true as whole
-      from public.messages t
-     where (t.target_owner_required or not (t.target_project_keys <@ array[t.project_key]))
-       and (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and (("t"."target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("t"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "t"."target_owner_required" or ((select public.dispatch_viewer_open())) or "t"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("t"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))) is not true
-       and t.project_key = project
        and (select i.project_key from public.issues i where i.key = t.issue_key) = project
-  ), queued as materialized (
-    select distinct on (q.kind, coalesce(q.item_id::text, q.issue_key, q.artifact_id::text))
-           q.kind, coalesce(q.item_id::text, q.issue_key, q.artifact_id::text) as id, q.id as entry,
-           (("q"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("q"."project_key" is null and (((select public.dispatch_viewer_open())) or ("q"."owner" is not null and "q"."parties" && ((select public.dispatch_viewer_parties()))::text[]))))) as readable
-      from public.search_term_queue q
-     where coalesce((select i.project_key from public.issues i where i.key = q.issue_key),
-             (select a.project_key from public.artifacts a where a.id = q.artifact_id and (q.kind <> 'document' or a.kind = 'doc'))) = project
-     order by q.kind, coalesce(q.item_id::text, q.issue_key, q.artifact_id::text), q.id
   ), taken as materialized (
-    select case when k.entry is null then k.search else held.old_search end as search,
-           k.entry is null or held.old_search is not null as counted, k.whole
-      from (select h.search, coalesce(h.whole, true) as whole, q.entry
-              from hidden h full join queued q on q.kind = h.kind and q.id = h.id
-             where h.id is not null or q.readable is not true) k
+    select case when k.entry is null then k.search else held.old_search end as search
+      from (select named.id, min(named.entry) as entry, (array_agg(named.search) filter (where named.entry is null))[1] as search
+              from (select h.id, null::bigint as entry, h.search from hidden h
+                    union all
+                    select q.item_id, q.id, null from public.search_term_queue q
+                     where q.kind = 'comment' and (q.item_id in (select h.id from hidden h)) is true) named
+             group by named.id) k
       left join public.search_term_queue held on held.id = k.entry
   ), given as (
     select u.lexeme, count(*) as n
@@ -117,8 +103,7 @@ as $$
       join (select distinct word from unnest(words) word) asked on asked.word = u.lexeme
      group by u.lexeme
   )
-  select w.word, greatest(s.ndoc - coalesce(g.n, 0), 0)::integer,
-         greatest(t.items - (select count(*) from taken k where k.counted and k.whole), 0)::integer, t.refreshed_at
+  select w.word, greatest(s.ndoc - coalesce(g.n, 0), 0)::integer, t.items, t.refreshed_at
     from public.search_term_totals t
     cross join unnest(words) w(word)
     left join public.search_term_stats s on s.project_key = t.project_key and s.lexeme = w.word
@@ -126,7 +111,7 @@ as $$
    where t.project_key = project
      and (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open())))))
      and ((select public.dispatch_viewer_open())
-          or (select count(*) from public.key_fills f where f.table_name in ('asks', 'comments', 'document_search', 'messages') and f.done_at is not null) = 4)
+          or exists (select from public.key_fills f where f.table_name = 'comments' and f.done_at is not null))
 $$;
 revoke all on function public.dispatch_search_term_counts(text, text[]) from public;
 grant execute on function public.dispatch_search_term_counts(text, text[]) to dispatch_app;

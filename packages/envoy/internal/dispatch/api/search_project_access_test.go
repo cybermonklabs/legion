@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -267,9 +268,35 @@ func setVaultVisibility(t *testing.T, f projectAccessFixture, visibility string)
 	})
 }
 
+const vaultPostCrowd = contracts.SearchKindDepth + 10
+
+func seedVaultPostCrowd(t *testing.T, database *store.Store) {
+	t.Helper()
+	seedExec(t, database, "the sequence of the events of VAULT's crowd", `update issues set last_seq = last_seq + 2 * $1::int where key = 'VAULT-1'`, vaultPostCrowd)
+	seedExec(t, database, "VAULT's crowd of comments and asks", `
+		with commented as (
+			insert into comments (issue_key, author, body)
+			select 'VAULT-1', '{"kind":"user","id":"alice"}', repeat($1::text || ' ', 20) || n from generate_series(1, $2::int) n
+			returning *
+		), asked as (
+			insert into asks (issue_key, author, question)
+			select 'VAULT-1', '{"kind":"user","id":"alice"}', repeat($1::text || ' ', 20) || n from generate_series(1, $2::int) n
+			returning *
+		), written as (
+			select 'comment.created' as type, c.id, c.author, to_jsonb(c) as payload from commented c
+			union all
+			select 'ask.opened', k.id, k.author, to_jsonb(k) from asked k
+		)
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select i.key, i.last_seq - 2 * $2::int + row_number() over (order by w.id), w.type, w.author, w.payload, false
+		from written w cross join issues i where i.key = 'VAULT-1'`, projectAccessWord, vaultPostCrowd)
+}
+
 // TestPastTimeSearchUsesCurrentProjectAccess changes project access on either side of a cut.
 // A nonmember can read the private-at-the-cut project once it is public, and cannot read the
 // public-at-the-cut project after it becomes private. The owner is a positive control in both.
+// Then the private project gets more matching comments and asks than a kind's list holds: they
+// take every place of the owner's list, and none of the nonmember's.
 func TestPastTimeSearchUsesCurrentProjectAccess(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -304,6 +331,39 @@ func TestPastTimeSearchUsesCurrentProjectAccess(t *testing.T) {
 	setVaultVisibility(t, f, model.ProjectPrivate)
 	check(publicCut, "bob", false)
 	check(publicCut, "alice", true)
+
+	seedVaultPostCrowd(t, f.database)
+	awaitBackgroundWrites(t, f.served)
+	safeHorizon(t, f.served)
+	crowdedCut := databaseCut(t, f.database)
+	fillTextVersionsPast(t, f.database, crowdedCut)
+	for _, kind := range []string{"comment", "ask"} {
+		ofKind := func(project string) []string {
+			items := slices.DeleteFunc(slices.Clone(f.items[project]), func(item string) bool { return !strings.HasPrefix(item, kind+" ") })
+			slices.Sort(items)
+			return items
+		}
+		open := ofKind("OPEN")
+		target := withAsOf(t, fmt.Sprintf("/api/v1/search/results?q=%s&keywords_only=true&kind=%s&limit=%d",
+			url.QueryEscape(projectAccessWord), kind, searchMaxLimit), crowdedCut)
+		got := f.search(t, target, "bob")
+		slices.Sort(got.hits)
+		if !slices.Equal(got.hits, open) || got.total != len(open) || got.reachable != len(open) || namesVault(got.named) {
+			t.Errorf("bob reads %v at %s, total %d, reachable %d, names %v, want OPEN's %v and no other", got.hits, target, got.total, got.reachable, got.named, open)
+		}
+		total := len(open) + len(ofKind("VAULT")) + vaultPostCrowd
+		var reached []string
+		for offset := 0; offset < contracts.SearchKindDepth; offset += searchMaxLimit {
+			page := f.search(t, fmt.Sprintf("%s&offset=%d", target, offset), "alice")
+			if page.total != total || page.reachable != contracts.SearchKindDepth {
+				t.Errorf("alice reads total %d and reachable %d at %s, want %d and %d", page.total, page.reachable, target, total, contracts.SearchKindDepth)
+			}
+			reached = append(reached, page.hits...)
+		}
+		if len(reached) != contracts.SearchKindDepth || slices.ContainsFunc(reached, func(item string) bool { return slices.Contains(open, item) }) {
+			t.Errorf("alice reaches %d items at %s: %v, want %d with none of OPEN's %v, whose places VAULT's crowd takes", len(reached), target, reached, contracts.SearchKindDepth, open)
+		}
+	}
 }
 
 type accessTransitionResult struct {
@@ -934,7 +994,7 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	if _, err := lockTx.Exec(context.Background(), "lock table people in access exclusive mode"); err != nil {
 		t.Fatalf("lock people: %v", err)
 	}
-	writer := context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.BrowserActor("alice"), human: true})
+	writer := context.WithValue(t.Context(), admittedCallerKey{}, resolvedCaller{actor: model.BrowserActor("alice"), human: true})
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil).WithContext(writer)
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {

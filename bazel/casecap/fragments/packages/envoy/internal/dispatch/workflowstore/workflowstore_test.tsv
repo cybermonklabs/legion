@@ -85,5 +85,6 @@
 ["TestTheProjectReadCountsFixes"]	900
 ["TestTheReadOrdersAnUnknownStartFirstThenTheStartThenTheID"]	900
 ["TestTheStepsOfAnIssueListNoPlan"]	900
+["TestTheTablesAreThePriorityShape"]	900
 ["TestTwoEndsOfAStartedRunAtOneTimeKeepTheFirst"]	900
 ["TestTwoWritesOfOneIDAtOneTimeKeepBoth"]	900

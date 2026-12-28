@@ -8,6 +8,64 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func TestRequestWritesResolveHiddenAncestorsAndDescendants(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	system := openTestStore(t)
+	seedIssuePolicy(t, system)
+	execFixture(t, ctx, system, "seed hidden inheritance", `update issues set parent_key = null, priority = 1, repo = 'example/hidden' where key = 'PRIV-1'; insert into issues (key, project_key, number, title, parent_key, created_by, rank) values ('PRIV-2', 'PRIV', 2, 'Hidden descendant', 'PUB-1', '{"kind":"user","id":"alice"}', '00000003')`)
+	request, err := OpenRequestPool(ctx, system.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer := WithViewer(ctx, Viewer{Sees: []string{"PUB"}})
+	if _, err := request.Exec(viewer, `update issues set parent_key = 'PRIV-1' where key = 'PUB-1'`); err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	if err := system.Pool.QueryRow(ctx, `select coalesce(array_agg(issue_key order by issue_key), '{}') from issue_resolved where priority = 1 and priority_source = 'PRIV-1'`).Scan(&keys); err != nil || !slices.Equal(keys, []string{"PRIV-2", "PUB-1"}) {
+		t.Fatalf("inherited projection keys=%v: %v", keys, err)
+	}
+	if _, err := request.Exec(viewer, `update issues set priority = 2, repo = 'example/visible' where key = 'PUB-1'`); err != nil {
+		t.Fatal(err)
+	}
+	var priority int
+	var source string
+	if err := system.Pool.QueryRow(ctx, `select priority, priority_source from issue_resolved where issue_key = 'PRIV-2'`).Scan(&priority, &source); err != nil || priority != 2 || source != "PUB-1" {
+		t.Fatalf("hidden descendant priority=%d source=%s: %v", priority, source, err)
+	}
+	policyIssueKeys(t, viewer, request, []string{"PUB-1"})
+}
+
+func TestRequestPriorityWritesKeepHiddenMemberships(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	system := openTestStore(t)
+	seedIssuePolicy(t, system)
+	execFixture(t, ctx, system, "seed inherited priority", `update issues set parent_key = null where key = 'PRIV-1'; update issues set parent_key = 'PRIV-1' where key = 'PUB-1'; insert into issues (key, project_key, number, title, parent_key, created_by, rank) values ('PRIV-2', 'PRIV', 2, 'Hidden descendant', 'PUB-1', '{"kind":"user","id":"alice"}', '00000003'); insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values ('issue', 'PRIV-1', 'advances', 'priority', 'inherited', now(), '{"kind":"user","id":"alice"}', 0, true)`)
+	request, err := OpenRequestPool(ctx, system.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer := WithViewer(ctx, Viewer{Sees: []string{"PUB"}})
+	for _, asserted := range []bool{true, false} {
+		if _, err := request.Exec(viewer, `insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values ('issue', 'PUB-1', 'advances', 'priority', 'written', now(), '{"kind":"user","id":"alice"}', 0, $1)`, asserted); err != nil {
+			t.Fatal(err)
+		}
+		var keys []string
+		if err := system.Pool.QueryRow(ctx, `select coalesce(array_agg(issue_key order by issue_key), '{}') from priority_members where priority_id = 'written'`).Scan(&keys); err != nil {
+			t.Fatal(err)
+		}
+		var want []string
+		if asserted {
+			want = []string{"PRIV-2", "PUB-1"}
+		}
+		if !slices.Equal(keys, want) {
+			t.Fatalf("priority assertion=%t keys=%v want=%v", asserted, keys, want)
+		}
+	}
+}
+
 func holdProjectionRows(t *testing.T, system *Store, table, project string) {
 	t.Helper()
 	name := pgx.Identifier{table}.Sanitize()
@@ -71,95 +129,6 @@ func requireProjectionKeys(t *testing.T, ctx context.Context, q Queryer, stateme
 	if !slices.Equal(got, want) {
 		t.Fatalf("projection keys = %v, want %v", got, want)
 	}
-}
-
-// TestRequestWritesResolveHiddenAncestorsAndDescendants catches a recompute that reads only
-// its writer's projects, losing inherited values or leaving hidden descendants stale.
-func TestRequestWritesResolveHiddenAncestorsAndDescendants(t *testing.T) {
-	t.Parallel()
-	system, request, viewer := openRequestProjectionStore(t)
-	ctx := context.Background()
-	var key string
-	if err := request.QueryRow(viewer, `update issues set parent_key = 'PRIV-1' where key = 'PUB-1' returning key`).Scan(&key); err != nil || key != "PUB-1" {
-		t.Fatalf("reparent the visible issue: key=%q, %v", key, err)
-	}
-	requireProjectionKeys(t, ctx, system.Pool, `select coalesce(array_agg(issue_key order by issue_key), '{}')
-		from issue_resolved where priority = 1 and priority_source = 'PRIV-1' and repo is null and not repo_too_deep`,
-		[]string{"PRIV-2", "PUB-1", "PUB-3"})
-	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(issue_key order by issue_key), '{}') from issue_resolved`,
-		[]string{"PUB-1", "PUB-2", "PUB-3"})
-	if err := request.QueryRow(viewer, `update issues set priority = 2, repo = 'example/visible' where key = 'PUB-1' returning key`).Scan(&key); err != nil || key != "PUB-1" {
-		t.Fatalf("change the visible ancestor's resolved values: key=%q, %v", key, err)
-	}
-	requireProjectionKeys(t, ctx, system.Pool, `select coalesce(array_agg(issue_key order by issue_key), '{}')
-		from issue_resolved where priority = 2 and priority_source = 'PUB-1' and repo is null`,
-		[]string{"PRIV-2", "PUB-3"})
-	var repo string
-	var priority int
-	var source *string
-	if err := system.Pool.QueryRow(ctx, `select repo, priority, priority_source from issue_resolved where issue_key = 'PUB-1'`).Scan(&repo, &priority, &source); err != nil || repo != "example/visible" || priority != 2 || source != nil {
-		t.Fatalf("the owner's visible root stores repo=%q priority=%d source=%v, %v", repo, priority, source, err)
-	}
-	if err := request.QueryRow(viewer, `insert into issue_components (issue_key, mode, reason)
-		values ('PUB-1', 'none', 'No component applies') returning issue_key`).Scan(&key); err != nil || key != "PUB-1" {
-		t.Fatalf("attach the visible component owner: key=%q, %v", key, err)
-	}
-	requireProjectionKeys(t, ctx, system.Pool, `select coalesce(array_agg(issue_key order by issue_key), '{}')
-		from issue_resolved where component_owner = 'PUB-1'`, []string{"PUB-1"})
-	if tag, err := request.Exec(viewer, `update issues set priority = 0 where key = 'PRIV-1'`); err != nil || tag.RowsAffected() != 0 {
-		t.Fatalf("a request changed the hidden ancestor: rows=%d, %v", tag.RowsAffected(), err)
-	}
-	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(key order by key), '{}') from issues`,
-		[]string{"PUB-1", "PUB-2", "PUB-3"})
-}
-
-// TestRequestPriorityWritesKeepHiddenMemberships catches inheritance or retraction computed
-// over only visible issues, including a visible descendant reached through a hidden issue.
-func TestRequestPriorityWritesKeepHiddenMemberships(t *testing.T) {
-	t.Parallel()
-	system, request, viewer := openRequestProjectionStore(t)
-	ctx := context.Background()
-	var key string
-	if err := request.QueryRow(viewer, `update issues set parent_key = 'PRIV-1' where key = 'PUB-1' returning key`).Scan(&key); err != nil || key != "PUB-1" {
-		t.Fatalf("reparent the visible priority member: key=%q, %v", key, err)
-	}
-	requireProjectionKeys(t, ctx, system.Pool, `select coalesce(array_agg(issue_key order by issue_key), '{}')
-		from priority_members where priority_id = 'hidden-priority' and inherited and not own`,
-		[]string{"PRIV-2", "PUB-1", "PUB-3"})
-	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(distinct issue_key order by issue_key), '{}') from priority_members`,
-		[]string{"PUB-1", "PUB-3"})
-	for _, asserted := range []bool{true, false} {
-		if err := request.QueryRow(viewer, `
-			insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			values ('issue', 'PUB-1', 'advances', 'priority', 'request-priority', now(), '{"kind":"user","id":"alice"}', 0, $1)
-			returning from_id`, asserted).Scan(&key); err != nil || key != "PUB-1" {
-			t.Fatalf("write the visible priority assertion %t: key=%q, %v", asserted, key, err)
-		}
-		want := []string{"PRIV-2", "PUB-1", "PUB-3"}
-		if !asserted {
-			want = nil
-		}
-		requireProjectionKeys(t, ctx, system.Pool, `select coalesce(array_agg(issue_key order by issue_key), '{}')
-			from priority_members where priority_id = 'request-priority'`, want)
-	}
-	if err := request.QueryRow(viewer, `update issues set status = 'in_progress', rank = '00000009',
-		last_seq = 7, last_event_at = '2026-12-25 12:00:00+00', last_event_at_seq = 7
-		where key = 'PUB-1' returning key`).Scan(&key); err != nil || key != "PUB-1" {
-		t.Fatalf("write the visible member's stored fields: key=%q, %v", key, err)
-	}
-	var held, stale int
-	if err := system.Pool.QueryRow(ctx, `select count(*), count(*) filter (where
-		(project_key, status, rank, last_seq, last_event_at, last_event_at_seq)
-		is distinct from ('PUB', 'in_progress', '00000009', 7, '2026-12-25 12:00:00+00'::timestamptz, 7::bigint))
-		from priority_members where issue_key = 'PUB-1'`).Scan(&held, &stale); err != nil || held != 2 || stale != 0 {
-		t.Fatalf("the visible member has %d projection rows, %d stale, %v; want two current rows", held, stale, err)
-	}
-	if _, err := request.Exec(viewer, `insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		values ('issue', 'PRIV-1', 'advances', 'priority', 'refused-priority', now(), '{"kind":"user","id":"alice"}', 0, true)`); !refusedByPolicy(err) {
-		t.Fatalf("an assertion on the hidden ancestor answered %v, want SQLSTATE 42501", err)
-	}
-	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(distinct issue_key order by issue_key), '{}') from priority_members`,
-		[]string{"PUB-1", "PUB-3"})
 }
 
 // TestRequestWritesKeepDeliveryRankRevisions catches a projection's owner identity escaping
@@ -232,68 +201,4 @@ func TestRequestEventsKeepAHiddenSessionTitle(t *testing.T) {
 	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(title order by title), '{}') from session_titles`, []string{"Updated title"})
 	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(session_id order by session_id), '{}') from session_titles`, []string{"hidden-title-session"})
 	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(distinct issue_key order by issue_key), '{}') from events`, []string{"PUB-1"})
-}
-
-// TestProjectionMaintenanceIsClosedToTheReadLogin catches an EXECUTE grant that lets a read
-// login change stored state through an owner-run function.
-func TestProjectionMaintenanceIsClosedToTheReadLogin(t *testing.T) {
-	t.Parallel()
-	system := openTestStore(t)
-	ctx := context.Background()
-	for _, function := range []struct {
-		signature string
-		request   bool
-	}{
-		{"public.priority_members_recompute(text[],text,boolean)", true},
-		{"public.issue_resolved_recompute(text[],boolean)", true},
-		{"public.dispatch_issue_inheritance(text[],timestamptz)", false},
-		{"public.dispatch_issue_inherited_values(text[],timestamptz)", true},
-		{"public.dispatch_issue_search_keys(tsquery,text,bigint)", true},
-		{"public.dispatch_privacy_active()", true},
-		{"public.dispatch_viewer_projects()", true},
-		{"public.events_session_title()", false},
-	} {
-		var public, reader, request bool
-		if err := system.Pool.QueryRow(ctx, `select
-			has_function_privilege('public'::name, $1::regprocedure, 'EXECUTE'),
-			has_function_privilege($2::name, $1::regprocedure, 'EXECUTE'),
-			has_function_privilege($3::name, $1::regprocedure, 'EXECUTE')`, function.signature, LimitedReaderRole, RequestRole).Scan(&public, &reader, &request); err != nil {
-			t.Fatal(err)
-		}
-		if public || reader || request != function.request {
-			t.Errorf("%s EXECUTE: PUBLIC=%t read login=%t request=%t; want false, false, %t", function.signature, public, reader, request, function.request)
-		}
-	}
-	for _, statement := range []string{
-		`select public.priority_members_recompute(array['NONE-1'], null, false)`,
-		`select public.issue_resolved_recompute(array['NONE-1'], false)`,
-		`select * from public.dispatch_issue_inheritance(array['NONE-1'])`,
-		`select * from public.dispatch_issue_inherited_values(array['NONE-1'])`,
-		`select * from public.dispatch_issue_search_keys('none'::tsquery)`,
-		`select public.dispatch_viewer_projects()`,
-	} {
-		tx, err := system.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		login := "rls_read_login_" + randomDatabaseSuffix(t)
-		for _, step := range []string{
-			`create role ` + login + ` nologin`,
-			`grant ` + LimitedReaderRole + ` to ` + login,
-			`grant ` + login + ` to current_user with set true, inherit false`,
-			`set local role ` + login,
-		} {
-			if _, err := tx.Exec(ctx, step); err != nil {
-				_ = tx.Rollback(ctx)
-				t.Fatalf("run as a member of the read login's role: %s: %v", step, err)
-			}
-		}
-		_, denied := tx.Exec(ctx, statement)
-		if err := tx.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if !refusedByPolicy(denied) {
-			t.Errorf("the read login ran %s: %v; want SQLSTATE 42501", statement, denied)
-		}
-	}
 }

@@ -40,8 +40,6 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("mark the answer delivered: %s, %v", tag, err)
 	}
-	// The follower reads search comment and follow events too. Without rows of those types, their small partial
-	// indexes cost less than the ids that the functions give.
 	types := append(asof.AskStateTypes(), "comment.created", "ask.follower_added")
 	seedExec(t, db, "outside asks and the event types that an ask's reads search", `
 		with other_asks as (
@@ -100,7 +98,6 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		readEvents[s.read.route]++
 		subject := s.read.route + ": " + s.sql
 		keys := calledEventKeys(t, plan)
-		// An approval's follower can begin with the hand-back of its ask, a type that events_ask_state alone holds.
 		if !strings.Contains(s.sql, asof.FollowerActorSQL("f")) && (s.read.route == singleAskRoute || len(keys) > 0) {
 			requirePresentKeys(t, plan, subject)
 		}

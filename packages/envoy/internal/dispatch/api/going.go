@@ -310,14 +310,6 @@ var goingRunStateOf = `
 	from going_requests r
 	where r.id = $1::uuid`
 
-func (s *server) readGoingStream(ctx context.Context, requestID string, after int) ([]goingEvent, goingRunState, error) {
-	return s.readGoingStreamAt(ctx, requestID, after, nil)
-}
-
-func (s *server) readGoingStreamAt(ctx context.Context, requestID string, after int, cut *time.Time) ([]goingEvent, goingRunState, error) {
-	return readGoingStreamIn(ctx, s.deps.Store.Pool, requestID, after, cut)
-}
-
 func readGoingStreamIn(ctx context.Context, q interface {
 	SendBatch(context.Context, *pgx.Batch) pgx.BatchResults
 }, requestID string, after int, cut *time.Time) ([]goingEvent, goingRunState, error) {

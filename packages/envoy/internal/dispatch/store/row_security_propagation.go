@@ -12,10 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// lookupHints let an index find the rows, t, that one changed row, p, names. Each follows from the condition that it is
-// added to, so it leaves no row out. A block's id is its owner, '#' and the block, and an owner can hold more than one
-// slash, so a range in byte order finds the blocks: '$' follows '#', and '0' follows '/'. A window's owner is always one
-// item, so an equality finds it.
 var lookupHints = []struct {
 	on   *regexp.Regexp
 	hint string
@@ -31,13 +27,10 @@ var lookupHints = []struct {
 	{regexp.MustCompile(`t\.kind = '(\w+)_(?:block|part)' and p\.id::text = split_part\(split_part\(t\.id,`), `split_part(t.id, '#', 1) = '${1}/' || p.id::text`},
 	{regexp.MustCompile(`t\.kind = '(\w+)_(?:block|part)' and p\.id::text = split_part\(split_part\(t\.owner_key,`), `t.owner_key = '${1}/' || p.id::text`},
 	{regexp.MustCompile(`t\.kind = 'document_block' and p\.id::text = split_part\(t\.owner_key,`), `t.owner_key = p.id::text`},
-	// The indexes on the source of a tuple are two, one for the plain values and one for the rest.
 	{regexp.MustCompile(`^p\.kind = t\.from_kind and p\.id = t\.from_id$`), `(t.to_kind <> 'value' or t.to_kind = 'value')`},
 	{regexp.MustCompile(`^p\.kind = t\.to_kind and p\.id = t\.to_id$`), `t.to_kind <> 'value'`},
 }
 
-// lookupCondition puts the hints of an edge before its condition, because PostgreSQL can check conditions in the order in
-// which they are written.
 func lookupCondition(edges []RowSecurityParent) string {
 	conditions := make([]string, len(edges))
 	for index, edge := range edges {
@@ -73,31 +66,25 @@ func (l RowSecurityList) propagationOrder(name, alias string) (string, error) {
 	return strings.Join(columns, ", "), err
 }
 
-// lockBelow takes the rows of child that a change stamps again, in their order. Each row's own propagation takes it for
-// update only after the whole statement has written it, which is too late to keep two writes in one order.
 func (l RowSecurityList) lockBelow(changed, child, row, on string) (string, error) {
 	order, err := l.propagationOrder(child, "t")
 	return fmt.Sprintf("if %s then\n  perform 1 from public.%s t, (select (%s).*) p where %s order by %s for update of t;\nend if;\n", changed, child, row, on, order), err
 }
 
-// lockAbove is lockBelow for the rows of target that the changed row's Changes name.
 func (l RowSecurityList) lockAbove(changed, target, row, on string) (string, error) {
 	order, err := l.propagationOrder(target, "p")
 	return fmt.Sprintf("if %s then\n  perform 1 from public.%s p, (select (%s).*) t where %s order by %s for update of p;\nend if;\n", changed, target, row, on, order), err
 }
 
-// lockUpper takes the rows of upper that the rows of child, which the changed row names, pass a change to. A change of
-// such a row takes it first and the rows of child after it.
 func (l RowSecurityList) lockUpper(changed, child, row, on, upper, changesOn string) (string, error) {
 	order, err := l.propagationOrder(upper, "p")
 	return fmt.Sprintf("if %s then\n  perform 1 from (select t.* from public.%s t, (select (%s).*) p where %s) t, public.%s p where %s order by %s for no key update of p;\nend if;\n", changed, child, row, on, upper, changesOn, order), err
 }
 
 var (
-	conditionWord = regexp.MustCompile(`[()]|\b(?:case|end|and|or|between)\b`)
-	columnsEqual  = regexp.MustCompile(`^([pt])\.(\w+) = ([pt])\.(\w+)$`)
-	columnIsOneOf = regexp.MustCompile(`^t\.(\w+) (?:=|in) \(?('[^']*'(?:, '[^']*')*)\)?$`)
-	// parentColumnIs is a condition on the changed row alone.
+	conditionWord  = regexp.MustCompile(`[()]|\b(?:case|end|and|or|between)\b`)
+	columnsEqual   = regexp.MustCompile(`^([pt])\.(\w+) = ([pt])\.(\w+)$`)
+	columnIsOneOf  = regexp.MustCompile(`^t\.(\w+) (?:=|in) \(?('[^']*'(?:, '[^']*')*)\)?$`)
 	parentColumnIs = regexp.MustCompile(`^p\.(\w+) = ('[^']*')$`)
 )
 
@@ -161,22 +148,15 @@ func contradicts(one, other string) bool {
 	return false
 }
 
-// propagationStep is one table whose rows a change of another row's keys stamps again.
 type propagationStep struct {
 	table, on string
-	// edges are on without its lookup hints, whose text the column reader refuses.
-	edges []RowSecurityParent
-	// above says that the changed row's Changes name the rows, so they are p in on, and the changed row is t.
-	above bool
-	// inserted is on for the rows that the changed row's insert stamps too, and empty if it stamps none.
-	inserted string
-	// joins are the columns of the changed row that on reads.
-	joins []string
-	// changed are the columns of the changed row whose change reaches this step.
-	changed []string
+	edges     []RowSecurityParent
+	above     bool
+	inserted  string
+	joins     []string
+	changed   []string
 }
 
-// passesTo are the edges by which a change of parent's keys reaches child in l.
 func (l RowSecurityList) passesTo(parent, child string) []RowSecurityParent {
 	current, found := l[child]
 	if found && !slices.ContainsFunc(slices.Concat(current.Parents, current.Targets), func(edge RowSecurityParent) bool { return !edge.Copy }) {
@@ -185,8 +165,6 @@ func (l RowSecurityList) passesTo(parent, child string) []RowSecurityParent {
 	return l.liveEdges(parent, child)
 }
 
-// propagationSteps are in the order in which a propagation takes the tables: by LockOrder, then the rest by name. An edge
-// that names the same rows as the parent's Changes is left to those, which reach the rows on an insert and before a fill too.
 func (l RowSecurityList) propagationSteps(parent string, installed []string) []propagationStep {
 	var changes []RowSecurityParent
 	if slices.Contains(installed, parent) {
@@ -228,14 +206,11 @@ func (l RowSecurityList) propagationSteps(parent string, installed []string) []p
 
 func (t RowSecurityTable) place() int { return cmp.Or(t.LockOrder, math.MaxInt) }
 
-// propagationUpperStep is a table whose rows the rows of step pass a change to in turn, and that a write takes before them.
 type propagationUpperStep struct {
 	step      propagationStep
 	table, on string
 }
 
-// propagationUppers leaves out the changed row's own table, because the change holds that row already, and a table that
-// none of the rows of step can pass a change to.
 func (l RowSecurityList) propagationUppers(parent string, steps []propagationStep) []propagationUpperStep {
 	var uppers []propagationUpperStep
 	for _, step := range steps {
@@ -251,8 +226,6 @@ func (l RowSecurityList) propagationUppers(parent string, steps []propagationSte
 	return uppers
 }
 
-// propagationWrite stamps the rows of one step again, for the changed row as row holds it. It takes rows that pass keys
-// on themselves in their order first.
 func (l RowSecurityList) propagationWrite(step propagationStep, changed, row string, installed []string) (string, error) {
 	restamp := l.restampBelow(step.table, row, step.on)
 	if step.above {
@@ -270,10 +243,6 @@ func (l RowSecurityList) propagationWrite(step propagationStep, changed, row str
 	return taken + restamp + "\n", err
 }
 
-// withoutUnfilled leaves the rows without keys out of on, a condition of step. A table's fill gives them theirs from the
-// keys that this change leaves, because it is done only after a pass that gave no row any keys. Without this, a message
-// would stamp a whole chain of answers in one transaction, and a session that the fill records would stamp each of its
-// old events.
 func (l RowSecurityList) withoutUnfilled(step propagationStep, on string) string {
 	row := "t"
 	if step.above {
@@ -282,8 +251,6 @@ func (l RowSecurityList) withoutUnfilled(step propagationStep, on string) string
 	return "(" + on + ") and not (" + l.unfilledRow(step.table, row) + ")"
 }
 
-// keysRead are the key columns of parent whose change can change the rows of step. A row that takes its home alone from
-// parent reads none of parent's targets.
 func (l RowSecurityList) keysRead(parent string, step propagationStep) []string {
 	columns := l.KeyColumns(parent)
 	above, below := l[parent], l[step.table]
@@ -297,9 +264,6 @@ func (l RowSecurityList) keysRead(parent string, step propagationStep) []string 
 	})
 }
 
-// propagationGuard lets an update's statements for one step run only where they can find a row that has to change: for the
-// former row, only if the change moved the rows that it names; for the new row, only if a key column or a join column of
-// the step changed; and below it, only if the fill of the table has started.
 func propagationGuard(step propagationStep, row, statements string, passed int) string {
 	var guards []string
 	if row == "old" {
@@ -316,7 +280,6 @@ func propagationGuard(step propagationStep, row, statements string, passed int) 
 	return "if " + strings.Join(guards, " and ") + " then\n" + statements + "end if;\n"
 }
 
-// insertGuard runs an insert's statements for one step only for a new row whose own columns can meet on.
 func insertGuard(on, statements string) string {
 	var guards []string
 	for _, term := range conjuncts(on) {
@@ -330,7 +293,6 @@ func insertGuard(on, statements string) string {
 	return "if " + strings.Join(guards, " and ") + " then\n" + statements + "end if;\n"
 }
 
-// firstKeys is whether an update gives a row of name the keys that it had none of.
 func (l RowSecurityList) firstKeys(name string) string {
 	key := l[name].KeyColumn()
 	if l[name].TargetOnly {

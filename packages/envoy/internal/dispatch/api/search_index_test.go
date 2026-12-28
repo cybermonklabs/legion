@@ -429,8 +429,6 @@ var searchMeaningArmIndexes = map[string]string{
 	"message": "embeddings_cosine_message_block",
 }
 
-// seedCommentsOverTime gives search_items enough rows for a lookup by kind and id to cost least in its primary key. Over
-// one item, search_items_kind_written_at costs the same.
 func seedCommentsOverTime(t *testing.T, database *store.Store, issue string) {
 	t.Helper()
 	seedExec(t, database, "comments a minute apart", `

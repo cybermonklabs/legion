@@ -117,7 +117,6 @@ func TestGoingReplayMountedSurfacesKeepCompleteEvidenceAndCredentialRestrictions
 				seedMember(t, database, deps, "bob", "full", "")
 			})
 			id := run(t, "source", one.kind, one.id)
-			// The graph asks for the sources only of a reader from whom something can be hidden. The stream always asks.
 			readAt(t, false, stream(id))
 			readAt(t, true, graph(id)...)
 			seedMember(t, database, deps, "bob", "restricted", "EVID")
@@ -168,22 +167,31 @@ func TestGoingEvidenceRawRequestAndReadLoginCannotReadDeniedIdentities(t *testin
 		t.Fatal(err)
 	}
 	requests := storetest.Request(t, database)
-	count := func(ctx context.Context, q store.Queryer, want bool) {
+	count := func(ctx context.Context, q store.Queryer, who string, want bool) {
 		t.Helper()
 		for _, table := range []string{"going_request_sources", "going_request_posts", "going_events"} {
-			var n int
-			if err := q.QueryRow(ctx, `select count(*) from `+table+` where request_id=$1`, question.ID).Scan(&n); err != nil || (n > 0) != want {
-				t.Fatalf("%s rows=%d error=%v, want present=%t", table, n, err, want)
+			statement := `select count(*) from ` + table + ` where request_id=$1`
+			var held, read int
+			if err := database.Pool.QueryRow(t.Context(), statement, question.ID).Scan(&held); err != nil || held == 0 {
+				t.Fatalf("%s holds %d rows of the answer (%v), want some", table, held, err)
+			}
+			if err := q.QueryRow(ctx, statement, question.ID).Scan(&read); err != nil || want && read != held || !want && read != 0 {
+				t.Fatalf("%s reads %d of the %d rows of %s (%v), want every row=%t", who, read, held, table, err, want)
 			}
 		}
 	}
 	ctx, _ := goingReplayReaderForTest(t, database.Pool, model.BrowserActor("bob"))
-	count(ctx, requests.Pool, true)
+	count(ctx, requests.Pool, "a request before the project is private", true)
 	seedExec(t, database, "hide raw identities", `update projects set visibility='private', owner='alice' where key='RAW'`)
 	ctx, _ = goingReplayReaderForTest(t, database.Pool, model.BrowserActor("bob"))
-	count(ctx, requests.Pool, false)
-	count(t.Context(), database.Pool, true)
-	for _, member := range []string{store.LimitedReaderRole} {
+	count(ctx, requests.Pool, "a request", false)
+	for _, member := range []struct {
+		name, roles string
+		reads       bool
+	}{
+		{"a limited reader", store.LimitedReaderRole, false},
+		{"a dump login that is a limited reader too", store.LimitedReaderRole + `, dispatch_dump_reader`, true},
+	} {
 		tx, err := database.Pool.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -191,8 +199,10 @@ func TestGoingEvidenceRawRequestAndReadLoginCannotReadDeniedIdentities(t *testin
 		defer tx.Rollback(context.WithoutCancel(t.Context()))
 		login := "going_reader_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 		for _, sql := range []string{
+			`do $$ begin
+				if to_regrole('dispatch_dump_reader') is null then create role dispatch_dump_reader nologin; end if; end $$`,
 			`create role ` + login + ` nologin nosuperuser nobypassrls`,
-			`grant ` + member + ` to ` + login,
+			`grant ` + member.roles + ` to ` + login,
 			`grant usage on schema public to ` + login,
 			`grant select on going_request_sources, going_request_posts, going_events to ` + login,
 			`grant ` + login + ` to current_user with set true, inherit false`,
@@ -203,7 +213,7 @@ func TestGoingEvidenceRawRequestAndReadLoginCannotReadDeniedIdentities(t *testin
 				t.Fatal(err)
 			}
 		}
-		count(t.Context(), tx, false)
+		count(t.Context(), tx, member.name, member.reads)
 		var executable bool
 		if err := tx.QueryRow(t.Context(), `select has_function_privilege(current_user,
 			'public.going_request_sources_row_security_stamp()', 'EXECUTE')`).Scan(&executable); err != nil || executable {

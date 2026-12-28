@@ -354,9 +354,10 @@ type planCorpusNode struct {
 // use the grown corpus's statistics; the drained corpus is analyzed before measurement (seedPlanCorpus).
 // The test runs in a Bazel part of its own, on a Postgres no other test's DDL reaches (ACCESS_PLAN,
 // BUILD.bazel). While another database on the same server ran DDL, the statement with its access
-// tests read 817 shared buffers where it reads 606. Each BM25 statement is read once before its
-// measured reads: a connection's first BM25 read reads some 350 shared buffers more than the same
-// read again, in its probe's text-search calls, which would count against whichever read came first.
+// tests read 817 shared buffers where it reads 606. Each BM25 statement is read once with its
+// access tests and once without them before its measured reads: a connection's first BM25 read
+// reads some 350 shared buffers more than the same read again, in its probe's text-search calls,
+// and the first with its access tests some 200 more for the functions that they call.
 //
 // Where a read fails a bound, the test logs each node of both reads' plans with the shared
 // buffers it read itself, beside each read run again at once (logPlanCorpusReads), so a failure
@@ -411,7 +412,9 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			modes := []string{"generic", "custom"}
 			if statement.bm25Read {
 				modes = []string{"custom"}
-				readPlanCorpusStatement(t, connection, statement.name+" before its measured reads", statement, without, "custom")
+			}
+			for _, sql := range []string{without, statement.sql} {
+				readPlanCorpusStatement(t, connection, statement.name+" before its measured reads", statement, sql, "custom")
 			}
 			for _, mode := range modes {
 				with := readPlanCorpusStatement(t, connection, statement.name, statement, statement.sql, mode)

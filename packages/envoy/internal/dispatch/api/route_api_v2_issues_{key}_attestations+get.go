@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Caller: callerRule{Kind: callerSignedIn},
 		Sight: sightPath,
 		Read:  readNoHistory,
 		Description: "Read the issue's named and unnamed attestations on /api/v1 or /api/v2, ordered by generation, " +

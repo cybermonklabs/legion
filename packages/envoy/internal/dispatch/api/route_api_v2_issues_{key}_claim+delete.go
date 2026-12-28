@@ -1,14 +1,15 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerRecordsIssueWrites, store.OwnerWalksIssueTree},
-		Method:     http.MethodDelete, Pattern: "/issues/{key}/claim", Auth: authAny, Versions: onlyV2,
+		Method:     http.MethodDelete, Pattern: "/issues/{key}/claim", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Release the issue's claim: its holder, a caller whose credential holds the person scope, or " +
 			"anyone when the holding session is gone, or unresponsive and last seen more than 20 minutes ago; a bearer " +

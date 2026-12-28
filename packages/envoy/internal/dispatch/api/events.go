@@ -40,11 +40,6 @@ const eventFrom = `
 
 const eventSelect = eventColumns + eventFrom
 
-// eventPeopleKnown leaves out of a statement over events e the events that tell a limited member
-// of a person it may not know: the pins, read marks, snoozes and dismissals of others, and the
-// change of a default assignee. It stands before the statement's limit, because a reader of the log
-// takes a short page for its end. A read that runs as the server carries no viewer, so there the
-// condition would drop these events for every reader.
 const eventPeopleKnown = `((select public.dispatch_viewer_open())
 	or (e.type <> 'settings.project_default_assignee.updated'
 		and (e.type not in ('user_state.updated', 'user_thread_state.updated')
@@ -402,11 +397,6 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 	`, arguments...))
 }
 
-// ownMarksInSight answers the condition, and the statement's arguments with it, that leaves the
-// marks of who's person on sessions who does not see out of a statement over events e. Row security
-// serves a person's own marks by login and knows no scopes, so an agent without the person scope
-// would learn which sessions of other projects its person marks. The condition stands before the
-// statement's limit, because a reader of the log takes a short page for its end.
 func (s *server) ownMarksInSight(ctx context.Context, who model.Actor, arguments []any) (string, []any, error) {
 	if who.Credential.Holds(model.ScopePerson) {
 		return "", arguments, nil

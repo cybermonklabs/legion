@@ -2,6 +2,7 @@ kind: Fixed
 body: |-
   A read that finds a project private which was still open when the request came in no longer names an issue or an agent session of that project. This holds for every answer, and for the list of an issue's comments also when the list itself belongs to that project.
   An agent's `answers?after=` read by a person who has just been given a project now holds what changed there. Before, the cursor could pass over it.
+  Once a project is private, an event no longer tells a person who cannot see it that a text names hidden issues, questions or documents: a `references_changed` list without an entry for them is left out, and so are `references_changed_truncated` and `references_changed_truncated_kinds`. A writer cannot tell from an event whether a key that they guessed is real.
 time: 2026-12-27T20:05:00Z
 custom:
   Issue: INFRA-10019

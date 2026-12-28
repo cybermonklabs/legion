@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -62,9 +63,6 @@ type askFollowersRead struct {
 }
 
 func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	askID, err := parseAskID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -219,25 +217,25 @@ func (s *server) askFollowerActor(w http.ResponseWriter, r *http.Request, caller
 		return caller.actor, true
 	}
 	asTheSession, sessionErr := s.bearerSessionActor(r, caller.actor, caller.named)
-	switch {
-	case sessionErr == nil && asTheSession.ID == sessionID:
-		return asTheSession, true
-	case caller.person:
+	if caller.person && (sessionErr != nil || asTheSession.ID != sessionID) {
 		acting, ok := s.actingPerson(w, r)
 		if !ok {
 			return model.Actor{}, false
 		}
 		return s.actSessionFromBody(w, r, acting, caller.named)
-	default:
-		if sessionErr != nil {
-			s.writeHandlerError(w, r, sessionErr)
-			return model.Actor{}, false
-		}
-		writeError(w, r, apicode.FollowerForbidden,
-			"a session may follow or unfollow only itself; acting for another session needs the person scope")
+	}
+	switch {
+	case sessionErr != nil:
+		s.writeHandlerError(w, r, sessionErr)
+		return model.Actor{}, false
+	case asTheSession.ID != sessionID:
+		s.writeHandlerError(w, r, errFollowerOfAnotherSession)
 		return model.Actor{}, false
 	}
+	return asTheSession, true
 }
+
+var errFollowerOfAnotherSession = errors.New("api: a follower write reached its handler acting as a session other than the path's, which its caller rule refuses")
 
 func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
@@ -345,10 +343,6 @@ func (s *server) readFollowerBack(w http.ResponseWriter, r *http.Request, tx que
 	return true
 }
 
-// admitFollower judges the followed session before it resolves the writer where something is hidden from the caller:
-// resolving the writer records a use of the session that the body names, and that session can be the hidden one. A
-// caller who sees every row gets a refusal of the writer first, then of parent, then of the session. A nil parent is
-// one that the caller of admitFollower has already found.
 func (s *server) admitFollower(
 	w http.ResponseWriter, r *http.Request, caller followerCaller, sessionID string, follow bool, missing string, parent func() bool,
 ) (model.Actor, bool) {
@@ -396,12 +390,10 @@ func (s *server) seesFollower(ctx context.Context, caller followerCaller, sessio
 	case viewer.Session != "" && viewer.Session == sessionID:
 		return true, nil
 	case !itself && !caller.human && !caller.person:
-		// askFollowerActor refuses this caller every session but its own, so nothing here depends on the id.
 		return true, nil
 	case !follow && viewerSeesEveryRow(viewer):
 		return true, nil
 	case !follow:
-		// A removal answers as the list does, so it takes an id that the list leaves out as one that does not follow.
 		seen, err := s.sessionsInList(ctx, []string{sessionID}, viewer)
 		return seen[sessionID], err
 	case !itself:
@@ -417,20 +409,21 @@ func (s *server) seesFollower(ctx context.Context, caller followerCaller, sessio
 	return err == nil && !stored, err
 }
 
+func followerCallerOf(actor model.Actor, human bool) followerCaller {
+	if human || credentialProvesSession(actor) {
+		actor = actor.Recorded()
+	}
+	return followerCaller{actor: actor, human: human}
+}
+
 func (s *server) readFollowerCaller(w http.ResponseWriter, r *http.Request) (followerCaller, bool) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return followerCaller{}, false
 	}
-	caller := followerCaller{actor: actor.Recorded(), human: human}
+	caller := followerCallerOf(actor, human)
 	if human {
 		return caller, true
-	}
-	if !credentialProvesSession(actor) {
-		// The first use of a session that the body names takes its projects from the credential. A session that the
-		// credential proves goes without it, so its follow is stored with no act.
-		caller.actor = actor
 	}
 	var input actorInput
 	caller.person = s.callerHoldsScope(r, model.ScopePerson)

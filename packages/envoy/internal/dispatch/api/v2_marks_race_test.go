@@ -552,6 +552,11 @@ func TestHiddenAskAndThreadMarksRefuseBeforeBodyAndKeyClaim(t *testing.T) {
 	} {
 		t.Run(row.method+" "+row.pattern, func(t *testing.T) {
 			for _, body := range []string{"", "{", "{}"} {
+				status, missingBody := row.status, "{}"
+				if body == "{" && strings.Contains(row.pattern, "/followers/") {
+					// The rule for the followers of an ask stands behind the decoder of a v2 body.
+					status, missingBody = http.StatusBadRequest, body
+				}
 				for _, id := range []string{ask, missingAsk} {
 					send := func(login, key string) *httptest.ResponseRecorder {
 						request := rawJSONRequest(row.method, strings.ReplaceAll(row.pattern, "{id}", id), body)
@@ -561,8 +566,10 @@ func TestHiddenAskAndThreadMarksRefuseBeforeBodyAndKeyClaim(t *testing.T) {
 					}
 					key := uuid.NewString()
 					response := send(unlistedPerson, key)
-					requireTaken(t, "refuse the hidden or missing ask before decoding", response, row.status)
-					missing := dispatchRequest(t, rig.handler, row.method, strings.ReplaceAll(row.pattern, "{id}", missingAsk), map[string]any{}, unlistedPerson)
+					requireTaken(t, "refuse the hidden or missing ask", response, status)
+					absent := rawJSONRequest(row.method, strings.ReplaceAll(row.pattern, "{id}", missingAsk), missingBody)
+					absent.Header.Set("X-Dispatch-User", unlistedPerson)
+					missing := rig.serve(absent)
 					metadataMissingTwin(t, response, missing, ask, missingAsk)
 					claimed := countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1`, key)
 					if claimed != 0 {

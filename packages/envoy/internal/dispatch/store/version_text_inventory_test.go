@@ -96,9 +96,6 @@ var (
 // artifact_version_forms through to_regclass, which is null on a database that has no such table.
 const versionTextTables = `('public.artifact_versions'::regclass, to_regclass('public.` + versionFormsTable + `'))`
 
-// rowSecurityFunction says whether the row security generator writes the function: a table's stamp or its propagation. One
-// names artifact_version_forms to keep that table's keys, and its text changes with the generator, so it has no pin: it
-// names no column that holds version text.
 func rowSecurityFunction(name string) bool {
 	for _, suffix := range []string{"_row_security_stamp", "_row_security_propagate"} {
 		if table, written := strings.CutSuffix(name, suffix); written {
@@ -109,8 +106,6 @@ func rowSecurityFunction(name string) bool {
 	return false
 }
 
-// versionTextColumnOf matches each column that holds version text, as a word: those of artifact_versions, and every column
-// of artifact_version_forms but the version's id and the row's keys.
 func versionTextColumnOf(t *testing.T, store *Store) *regexp.Regexp {
 	t.Helper()
 	var columns []string

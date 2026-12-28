@@ -104,7 +104,8 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 // they see as a full member (lockProjectsSeenAsFull), then their people row. It is refused with a
 // *MemberOwns, writing nothing, while they own a project or a group, read after the row's lock so a
 // transfer to them that committed meanwhile is read (OwnerAllowed holds that row for share). Where
-// they lose a project, their machine logins are revoked (store.RecordMachineLoginRevocation).
+// they lose a project, the revocation of their machine
+// logins is owed (store.RecordMachineLoginRevocation), as a removal from an access list owes it.
 // Every change announces itself (store.AnnounceAccessChange), so each open socket resolves what its
 // caller sees again. Its errors name the read or the write that failed and never the person
 // (TestNoAccessErrorNamesAPerson).

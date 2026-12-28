@@ -25,19 +25,13 @@ func seedConfiguredHiddenSession(t *testing.T, tour *routeTour, f *sightFixture)
 }
 
 const (
-	sightHiddenRole = "night-watch"
-	// typedHiddenAgent is HIDDEN's agent as somebody types it for a route or a target.
-	typedHiddenAgent = "session:" + sightHiddenSession
-	// sightHiddenFailure is what Dispatch writes where the agent cannot take a post.
+	sightHiddenRole    = "night-watch"
+	typedHiddenAgent   = "session:" + sightHiddenSession
 	sightHiddenFailure = "session " + sightHiddenSession + " (HIDDEN's session) does not advertise btw"
 )
 
-// hiddenAgentTexts are the agent's id, its title, and the two forms of its last_seen, as seedHiddenSession gives them.
 var hiddenAgentTexts = []string{sightHiddenSession, "HIDDEN's session", "2027-01-15T08:00:00", "1800000000000"}
 
-// seedHiddenAgentInSeen gives HIDDEN's agent each place in SEEN's rows where an answer can name an agent. SEEN's issue
-// and its posts name the agent itself, as somebody typed it. The issue that the returned fixture holds and its posts
-// name only the agent's role.
 func seedHiddenAgentInSeen(t *testing.T, tour *routeTour, f *sightFixture) projectFixture {
 	t.Helper()
 	tour.listener.mu.Lock()
@@ -163,13 +157,10 @@ func seedHiddenAgentInSeen(t *testing.T, tour *routeTour, f *sightFixture) proje
 	return byRole
 }
 
-// shownAgentText is a text of an answer that shows something of HIDDEN's agent.
 type shownAgentText struct {
 	field, value string
-	// targeted is whether an object around the text names the agent as the target that somebody typed.
-	targeted bool
-	// event is the kind of the event whose payload holds the text.
-	event string
+	targeted     bool
+	event        string
 }
 
 func (text shownAgentText) is(members ...string) bool {
@@ -239,8 +230,6 @@ type agentTextRule struct {
 	holds  func(route string, text shownAgentText) bool
 }
 
-// hiddenAgentExceptions are the texts that show HIDDEN's agent to a reader who may not see it. The walk fails for one
-// that no answer needs, so an exception that waits for another change goes with that change.
 func hiddenAgentExceptions() []agentTextRule {
 	const receiver = "INFRA-10021 hides the receiver of a delivery: remove this once that is in"
 	delivery := func(text shownAgentText) bool {
@@ -273,7 +262,6 @@ func hiddenAgentExceptions() []agentTextRule {
 	}
 }
 
-// hiddenAgentPlaces are the places that seedHiddenAgentInSeen fills and that a reader outside HIDDEN must find empty.
 func hiddenAgentPlaces() []agentTextRule {
 	in := func(fields ...string) func(string, shownAgentText) bool {
 		return func(_ string, text shownAgentText) bool { return text.endsIn(fields...) }
@@ -301,11 +289,9 @@ func hiddenAgentPlaces() []agentTextRule {
 	}
 }
 
-// TestNoAnswerNamesAHiddenProjectsAgent walks every GET row that the server mounts, at the values of SEEN's rows, which
-// name HIDDEN's agent in each place where a row can (seedHiddenAgentInSeen). No answer shows a reader outside HIDDEN the
-// agent's id, title or last_seen, in any field, but for hiddenAgentExceptions. sightControl, who sees HIDDEN, finds the
-// agent in each of hiddenAgentPlaces, so the walk can see each of them leak. Once every project is public, a full member
-// finds it there again.
+// TestNoAnswerNamesAHiddenProjectsAgent walks every GET row that the server mounts, at rows of SEEN that name HIDDEN's
+// agent in each place where a row can. No answer shows a reader outside HIDDEN the agent's id, title or last_seen, but for
+// hiddenAgentExceptions. The control is a reader who sees HIDDEN and finds the agent in each of hiddenAgentPlaces.
 func TestNoAnswerNamesAHiddenProjectsAgent(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

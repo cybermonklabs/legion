@@ -43,8 +43,6 @@ func keyedSourceColumn(relation string) string {
 	return ""
 }
 
-// The id takes the type of its column: PostgreSQL keeps a cast of the column out of the primary
-// key's index.
 func keyedSourceExists(ctx context.Context, q store.Queryer, relation, id string) (bool, error) {
 	column, argument := keyedSourceColumn(relation), "$1"
 	switch {
@@ -126,12 +124,7 @@ func (s *server) keyedPathVisible(w http.ResponseWriter, r *http.Request, handle
 		}
 	}
 	if mounted && relation == "projects" {
-		rule, err := s.keyedMetadataRule(r, *route, viewer)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
-			return false
-		}
-		if rule != "" {
+		if rule := s.keyedMetadataRule(r, *route, viewer); rule != "" {
 			visible, err := s.keyedMetadataProjectVisible(r.Context(), rule, id)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -188,9 +181,9 @@ func (s *server) keyedRemovedArtifactReplay(r *http.Request) (bool, error) {
 	if !present || err != nil {
 		return false, nil
 	}
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		return false, err
+	actor, human, admitted := admittedCallerOf(r)
+	if !admitted {
+		return false, errNoAdmittedCaller
 	}
 	held, found, err := s.readHeldRequestKey(r.Context(), requestKeyLogin(actor, human), key)
 	if err != nil || !found || held.expired || !held.committed || !held.kept || held.status == nil ||
@@ -220,26 +213,20 @@ func (s *server) keyedRemovedArtifactVisible(ctx context.Context, id string) (bo
 	return visible, nil
 }
 
-func (s *server) keyedMetadataRule(r *http.Request, route apiRoute, viewer model.Viewer) (store.OwnerRule, error) {
+func (s *server) keyedMetadataRule(r *http.Request, route apiRoute, viewer model.Viewer) store.OwnerRule {
 	if route.ProjectOf != projectPathProject {
-		return "", nil
+		return ""
 	}
-	if route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) {
-		return store.OwnerManagesProjectAccess, nil
+	caller, _, _ := admittedCallerOf(r)
+	switch {
+	case route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")):
+		return store.OwnerManagesProjectAccess
+	case route.PrivacyStoresReach && s.privacyStoreOf(caller) != "":
+		return store.OwnerManagesProjectPrivacyState
+	case route.AccessAccountsReach && listsServiceAccount(caller, s.deps.AccessAccounts):
+		return store.OwnerAnswersProjectMembership
 	}
-	if route.PrivacyStoresReach {
-		name, err := s.privacyStoreOf(r)
-		if err != nil {
-			return "", err
-		}
-		if name != "" {
-			return store.OwnerManagesProjectPrivacyState, nil
-		}
-	}
-	if route.AccessAccountsReach && s.isAccessAccount(r) {
-		return store.OwnerAnswersProjectMembership, nil
-	}
-	return "", nil
+	return ""
 }
 
 func (s *server) keyedMetadataProjectVisible(ctx context.Context, rule store.OwnerRule, key string) (bool, error) {
@@ -303,8 +290,6 @@ func keyedRecoverySource(held heldRequestKey) (string, string) {
 	return held.sourceRelation, held.sourceID
 }
 
-// Only a status change's recovery point records events. Every answer made from one leaves out the
-// issues its caller cannot see, so the issue that the change names decides who gets one.
 func (held heldRequestKey) changesStatus() bool {
 	var point struct {
 		Events *[]int64 `json:"events"`
@@ -396,7 +381,12 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 		return true
 	}
 	if route, mounted := mountedRoute(r.Context()); mounted && route.Scope == scopeProject {
-		if covers, scoped := s.callerProject(r); scoped {
+		covers, scoped, err := s.callerProject(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		if scoped {
 			w.Header().Del(contracts.IdempotencyKeyHeader)
 			w.Header().Del(contracts.IdempotencyReplayedHeader)
 			s.writeHandlerError(w, r, projectScopeRefusal(r, *route, covers))
@@ -437,8 +427,6 @@ func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer
 		return visible, err
 	}
 	ctx := r.Context()
-	// The gate admitted this caller to the message of this path. The answer kept for the same request holds what
-	// the session itself wrote, or the words that it was sent.
 	if receivedOnly(ctx) && held.method == r.Method && held.path == r.URL.Path {
 		return true, nil
 	}
@@ -447,18 +435,12 @@ func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer
 	if legacy {
 		relation, id = s.legacyKeyedSource(ctx, held)
 	}
-	// A person's browser and their agents share a key's login, and a search belongs to the one of
-	// them that made it.
 	if relation == "search_records" {
 		return s.keyedSearchRecordVisible(ctx, id)
 	}
 	if relation == "projects" && id != "" && held.method == r.Method && held.path == r.URL.Path {
 		if route, mounted := mountedRoute(ctx); mounted && r.PathValue("key") == id {
-			rule, err := s.keyedMetadataRule(r, *route, viewer)
-			if err != nil {
-				return false, err
-			}
-			if rule != "" {
+			if rule := s.keyedMetadataRule(r, *route, viewer); rule != "" {
 				return s.keyedMetadataProjectVisible(ctx, rule, id)
 			}
 		}
@@ -563,9 +545,7 @@ func (s *server) legacyKeyedContent(held heldRequestKey) bool {
 		route.Sight != sightOwn && route.Resource != "" && !route.storesNothing
 }
 
-// answersOwnMarks reports whether held answers this same write of the caller's marks. The answer holds their own state
-// alone, and keyedPathVisible has read whether they still see the object that the path names. The mark of an agent also
-// counts the replies of others, which agentMarkAnswerVisible judges.
+// The mark of an agent also counts the replies of others, which agentMarkAnswerVisible judges.
 func answersOwnMarks(r *http.Request, held heldRequestKey) bool {
 	route, mounted := mountedRoute(r.Context())
 	return mounted && route.Resource == "marks" && held.method == r.Method && held.path == r.URL.Path && !ownAgentMarkRoute(r)

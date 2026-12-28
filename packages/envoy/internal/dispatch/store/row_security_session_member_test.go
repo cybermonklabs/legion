@@ -44,6 +44,7 @@ func TestDeliverySessionGroupTablesRefuseEveryRequestViewer(t *testing.T) {
 	} {
 		t.Run(viewer.name, func(t *testing.T) {
 			tx := relationshipProbeTransaction(t, database)
+			relationshipGrantRequestRights(t, tx, "delivery_session_groups", "delivery_session_group_members")
 			relationshipSetViewer(t, tx, viewer)
 			for _, table := range []string{"delivery_session_groups", "delivery_session_group_members"} {
 				var count int
@@ -79,6 +80,7 @@ func TestDeliverySessionGroupTablesRefuseEveryRequestViewer(t *testing.T) {
 			t.Run(viewer.name+"/insert/"+name, func(t *testing.T) {
 				tx := relationshipProbeTransaction(t, database)
 				graphRelationshipExec(t, tx, `delete from delivery_session_group_members`)
+				relationshipGrantRequestRights(t, tx, "delivery_session_groups", "delivery_session_group_members")
 				relationshipSetViewer(t, tx, viewer)
 				if _, err := tx.Exec(t.Context(), statement); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 					t.Fatalf("request insert answered %v, want SQLSTATE 42501", err)

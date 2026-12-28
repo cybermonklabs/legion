@@ -39,12 +39,9 @@ const (
 	movedResult     = "93000000-0000-4000-8000-00000000000a"
 	movedHandoff    = "93000000-0000-4000-8000-00000000000b"
 	sessionFile     = "93000000-0000-4000-8000-00000000000c"
-	// unusedID names no row of its own table: other SEEDB rows name it as their broadcast or request.
-	unusedID = "93000000-0000-4000-8000-00000000000d"
+	unusedID        = "93000000-0000-4000-8000-00000000000d"
 )
 
-// seedStampSources drops the checks and foreign keys first, and stops the two guards of the comment lists. They judge a
-// whole row, so they would refuse most writes of one column alone, and the proof is about the stamps.
 func seedStampSources(t *testing.T, database *Store) {
 	t.Helper()
 	seedContentProjects(t, database)
@@ -59,8 +56,6 @@ begin
 end $$;
 alter table comment_list_marks disable trigger comment_list_marks_guard;
 alter table comment_watermarks disable trigger comment_watermarks_guard`)
-	// first_at can cross the completed-history boundary only when the fixture has a finite one, and a copied row has keys
-	// only when it names a stored source.
 	for _, statement := range []string{
 		`insert into session_history_complete (complete_from) values ('2026-01-01')`,
 		`update agent_sessions set first_at = '2026-02-01', seen_before = false`,
@@ -140,6 +135,10 @@ func seedTargetSources(t *testing.T, database *Store) {
 		{"pull_request_heads", map[string]any{"repo": other, "number": 1, "head_sha": "shared", "state": "open", "issue_key": "KEYCASE-2"}},
 		{"delivery_pull_requests", map[string]any{"repo": repo, "number": 1, "issue_key": "KEYCASE-1"}},
 		{"delivery_pull_requests", map[string]any{"repo": other, "number": 1, "issue_key": "KEYCASE-2"}},
+		{"pull_request_items", map[string]any{"repo": repo, "number": 1, "item_claim_issue_keys": []string{"KEYCASE-1"}}},
+		{"pull_request_items", map[string]any{"repo": repo, "number": 2, "item_claim_issue_keys": []string{"KEYCASE-2"}}},
+		{"pull_request_items", map[string]any{"repo": other, "number": 1, "item_claim_issue_keys": []string{"KEYCASE-2"}}},
+		{"pull_request_item_heads", map[string]any{"repo": repo, "number": 1, "head_sha": "shared"}},
 		{"delivery_runs", map[string]any{"repo": repo, "run_id": 1, "pr_number": 1}},
 		{"delivery_runs", map[string]any{"repo": repo, "run_id": 900000001, "pr_number": 2}},
 		{"delivery_runs", map[string]any{"repo": other, "run_id": 1, "pr_number": 1}},
@@ -206,8 +205,6 @@ const fileOfASession = `project_key = null, issue_key = null, session_id = 'cata
 
 const namesOtherIssue = `to_kind = 'issue', to_id = 'KEYCASE-2'`
 
-// stampStates are further forms of a table's row, for the columns that its seeded form leaves without effect and the
-// sources that it does not name. A form that no one update can reach has its updates joined by "then".
 var stampStates = map[string][]string{
 	"agent_sessions": {`project_key = null`},
 	"messages": {
@@ -306,7 +303,6 @@ var stampValues = map[string][]string{
 
 const copiedOnce = "the row keeps the protection that it copied when it was written, and no later write of this column copies again"
 
-// stampUnmoved explains each column that the expected keys read and that no written value moves them through.
 var stampUnmoved = map[string]string{
 	"check_results.carried_from":            copiedOnce,
 	"check_results.check_block_id":          copiedOnce,
@@ -336,8 +332,6 @@ type stampColumn struct {
 	required   bool
 }
 
-// stampReads answers which columns of the row the expected keys read, from PostgreSQL's own printing of the query: it
-// qualifies each column with its row's alias, and prints a read of the whole row as t.*, which reads every column.
 func stampReads(ctx context.Context, tx pgx.Tx, table, expected string, columns []stampColumn) (map[string]bool, error) {
 	if _, err := tx.Exec(ctx, `create temporary view stamp_expected as select k.* from public.`+table+` t cross join lateral (`+expected+`) k`); err != nil {
 		return nil, err
@@ -366,7 +360,6 @@ var printedRowColumn = regexp.MustCompile(`\bt\.(\*|"[^"]+"|\w+)`)
 
 var errStampTried = errors.New("the write was tried")
 
-// stampedRow is a row's stored keys, the keys expected of it, what one of its columns holds, and what was written there.
 type stampedRow struct{ keys, want, value, written string }
 
 // stampMetadata answers the keys that the stamp of table keeps, and every column that holds its protection. A TargetOnly
@@ -387,10 +380,6 @@ func stampMetadata(t *testing.T, database *Store, table string) (metadata RowSec
 	return RowSecurityMetadata{Columns: RowSecurityColumns(RowSecurityClasses, table), ExpectedKeys: expected}, protection
 }
 
-// stampProblems writes each column that the keys of a row of table read and each column that holds its protection, or
-// every column where everyColumn says so. It answers each write that left other keys than the expected ones, each
-// column that the keys read and no write moved them through, and each such column whose every written value the stamp
-// put back.
 func stampProblems(t *testing.T, database *Store, table string, everyColumn bool) (wrong, unmoved, putBack []string) {
 	t.Helper()
 	ctx := t.Context()
@@ -421,7 +410,6 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 		if RowSecurityClasses[table].TargetOnly {
 			seeded = "coalesce('SEEDA' = any(t." + pgx.Identifier{RowSecurityClasses[table].TargetColumn()}.Sanitize() + "), false)"
 		}
-		// A write can move the row, and a trigger can move it again, so the row is the one that is none of the others.
 		var others []string
 		if err := tx.QueryRow(ctx, `select coalesce((array_agg(t.ctid::text order by (`+seeded+`) desc, t.ctid))[2:], '{}') from public.`+table+` t`).Scan(&others); err != nil {
 			return err
@@ -430,7 +418,6 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 		if len(others) != 0 {
 			held = " t.ctid <> all(array['" + strings.Join(others, "', '") + "']::tid[])"
 		}
-		// Each value is a parameter, so that PostgreSQL can keep one plan for the long query of the keys.
 		read := func(q pgx.Tx, column, kind string, value *string) (row stampedRow, err error) {
 			err = q.QueryRow(ctx, "select jsonb_build_array("+strings.Join(stored, ", ")+")::text, (select jsonb_build_array("+strings.Join(expected, ", ")+
 				") from ("+metadata.ExpectedKeys+") k)::text, coalesce((to_jsonb(t) -> $1::text)::text, 'null'), coalesce(to_jsonb($2::text::"+kind+")::text, 'null') from public."+
@@ -457,7 +444,7 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 				}
 				before, err := read(formed, "", "text", nil)
 				if err != nil {
-					return err
+					return fmt.Errorf("read the seeded row of %s: %w", table, err)
 				}
 				if before.keys != before.want {
 					wrong = append(wrong, fmt.Sprintf("%s after %q holds %s, want %s", table, state, before.keys, before.want))
@@ -486,7 +473,6 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 					}
 					assignment := pgx.Identifier{column.name}.Sanitize() + " = $1::text::" + column.kind
 					if table == "ask_blocks" && column.name == "ask_id" {
-						// The backlink trigger refuses a block whose address names another ask.
 						assignment += ", node_id = 'ask/' || $1::text || '#' || t.block_id"
 					}
 					now, err := read(formed, column.name, "text", nil)
@@ -557,7 +543,6 @@ func shownValue(value *string) string {
 	return quoteLiteral(*value)
 }
 
-// stampParts keeps each share of the tables well inside one test's time.
 const stampParts = 6
 
 func stampPart(part int) []string {
@@ -579,6 +564,10 @@ var stampPartTests = [stampParts]func(*testing.T){
 	TestEveryWriteThatChangesARowsKeysStampsItInPartSix,
 }
 
+// TestEveryWriteThatChangesARowsKeysStampsItInPartOne and the parts after it write one column at a time and compare the
+// row's keys with the expected ones. The checks, the foreign keys and the guards of the comment lists are off, because
+// they judge a whole row and would refuse most of these writes. An UPDATE OF trigger reads the statement and not what
+// another trigger set, so a table with such a trigger has every column written.
 func TestEveryWriteThatChangesARowsKeysStampsItInPartOne(t *testing.T) {
 	t.Parallel()
 	requireEveryWriteStamps(t, stampPart(0))
@@ -634,7 +623,6 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 	database := openTestStore(t)
 	seedStampSources(t, database)
 
-	// UPDATE OF reads the statement, not what another trigger set, so a table with such a trigger has every column written.
 	rows, err := database.Pool.Query(t.Context(), `select distinct c.relname::text from pg_trigger g join pg_class c on c.oid = g.tgrelid
 		where not g.tgisinternal and g.tgtype & 19 = 19 and g.tgname not like 'zz\_row\_security\_stamp%' and c.relname = any($1::text[])`, tables)
 	if err != nil {
@@ -681,6 +669,8 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 	}
 }
 
+// TestAStampListWithoutOneColumnLeavesOtherKeys: the expected keys of a copied source read the stored copy, so a copy
+// that the stamp missed shows as a column that moves nothing.
 func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -708,7 +698,6 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 			}
 			changeRow(t, database, "create or replace trigger zz_row_security_stamp before insert or update of "+strings.Join(listed, ", ")+
 				" on public."+removed.table+" for each row execute function public."+removed.table+"_row_security_stamp()")
-			// The expected keys of a copied source read the stored copy, so a missed copy shows as a column that moves nothing.
 			wrong, unmoved, _ = stampProblems(t, database, removed.table, false)
 			if !slices.ContainsFunc(slices.Concat(wrong, unmoved), named) {
 				t.Errorf("without %s in its list, %s keeps the expected keys: %v %v", removed.column, removed.table, wrong, unmoved)

@@ -12,8 +12,11 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerFillsCopiedSources, store.OwnerFindsCopiedProjects, store.OwnerReadsRepositoryReferences, store.OwnerReadsSearchCandidates, store.OwnerStatesDerivedGraph},
-		Method:     http.MethodPost, Pattern: "/going-requests", Auth: authAny, Versions: onlyV2,
-		Sight: sightFiltered,
+		Method:     http.MethodPost,
+		Pattern:    "/going-requests",
+		Caller:     callerRule{Kind: callerAuthor},
+		Versions:   onlyV2,
+		Sight:      sightFiltered,
 		Description: fmt.Sprintf("Ask a question of what Dispatch holds: records the question and "+
 			"answers 201 with its run - whose ends_at is the %s "+
 			"the run has to answer in - and answers it behind that, each frame of the answer stored for GET "+

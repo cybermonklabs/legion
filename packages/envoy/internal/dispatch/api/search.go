@@ -465,6 +465,11 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
        x.score::float8 as score,
        case when p.id is not null then p.headline else x.headline end as headline,
        case when p.id is not null then p.text else x.text end as text,
+       -- A page with no hit answers one row of totals and no snippet row (x is null), which the
+       -- scanner skips on its null kind; its sentinel pair and window start are still read into
+       -- non-null columns, so they fall back to the first pair and the text's head as the inline
+       -- sel lateral gives them for a null text (searchSentinelLateralSQL). Each snippet column
+       -- carries the name the scanner and searchTaskOriginColumns read it by, as main's does.
        case when p.id is not null then p.start_sel else coalesce(x.start_sel, U&'\E000') end as start_sel,
        case when p.id is not null then p.stop_sel else coalesce(x.stop_sel, U&'\E001') end as stop_sel,
        case when p.id is not null then p.is_free else coalesce(x.is_free, false) end as is_free,
@@ -1650,7 +1655,6 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	}
 	trace.take(origin, parameters)
 	defer func() { trace.settle(ctx, response, err) }()
-	// The record and the answer's filters keep the author that the request sent.
 	if parameters.author, err = sessionReadBy(ctx, s.deps.Store.Pool, parameters.viewer, parameters.author); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}

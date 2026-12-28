@@ -705,6 +705,33 @@ func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 	}
 }
 
+// TestTheTablesAreThePriorityShape: a workflow node also records who wrote it, since its writer is not the author of the
+// issue that it belongs to. Nothing else differs.
+func TestTheTablesAreThePriorityShape(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	for _, pair := range []struct {
+		priority, workflow string
+		own                []string
+	}{
+		{"priority_nodes", "workflow_nodes", []string{
+			"writer_project text YES ", "writer_person text YES ", "writer_recorded boolean YES ", "writer_decides boolean YES ",
+			"writer_project_known boolean YES ", "writer_origin text YES ", "recipient_project text YES ",
+		}},
+		{"priority_tuples", "workflow_tuples", nil},
+	} {
+		priority, workflow := tableShape(t, pool, pair.priority), tableShape(t, pool, pair.workflow)
+		if len(priority.columns) == 0 || len(priority.indexes) == 0 {
+			t.Fatalf("the schema holds no table %s to compare with", pair.priority)
+		}
+		if want := slices.Concat(priority.columns, pair.own); !slices.Equal(workflow.columns, want) {
+			t.Errorf("%s carries the columns\n%q\nwant %s's and its own\n%q", pair.workflow, workflow.columns, pair.priority, want)
+		}
+		if !slices.Equal(workflow.indexes, priority.indexes) {
+			t.Errorf("%s carries the indexes\n%v\nwant %s's\n%v", pair.workflow, workflow.indexes, pair.priority, priority.indexes)
+		}
+	}
+}
+
 func TestAStepWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	for name, change := range map[string]func(*StepWrite){
@@ -943,6 +970,44 @@ func wholeLog(t *testing.T, pool *store.Pool) []loggedTuple {
 		t.Fatalf("read the log: %v", err)
 	}
 	return log
+}
+
+type shape struct {
+	columns []string
+	indexes []string
+}
+
+func tableShape(t *testing.T, pool *store.Pool, table string) shape {
+	t.Helper()
+	ctx := context.Background()
+	prefix, _, _ := strings.Cut(table, "_")
+	read := func(query string) []string {
+		rows, err := pool.Query(ctx, query, table)
+		if err != nil {
+			t.Fatalf("read the shape of %s: %v", table, err)
+		}
+		values, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the shape of %s: %v", table, err)
+		}
+		for index, value := range values {
+			values[index] = strings.ReplaceAll(value, prefix+"_", "<table>_")
+		}
+		return values
+	}
+	return shape{
+		columns: read(`
+			select column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '')
+			from information_schema.columns
+			where table_schema = 'public' and table_name = $1
+			order by ordinal_position
+		`),
+		indexes: read(`
+			select indexdef from pg_indexes
+			where schemaname = 'public' and tablename = $1
+			order by indexname
+		`),
+	}
 }
 
 func valueTuples(t *testing.T, pool *store.Pool, id, attribute string) int {

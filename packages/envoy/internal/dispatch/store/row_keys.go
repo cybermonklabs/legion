@@ -47,20 +47,18 @@ func (l RowSecurityList) copyKeys(ctx context.Context, q Queryer, parent string,
 	return tx.Commit(ctx)
 }
 
-func (l RowSecurityList) copyKeysInTx(ctx context.Context, tx pgx.Tx, parent string, row map[string]any) error {
-	return l.copyKeysBelow(parent, row, func(child, statement string, identity []byte) (bool, error) {
-		changed := false
-		for {
-			var stale int64
-			if err := tx.QueryRow(ctx, statement, "(0,0)", "(4294967295,0)", identity).Scan(&stale); err != nil {
-				return false, err
-			}
-			if stale == 0 {
-				return changed, nil
-			}
-			changed = true
+func copyStaleKeys(ctx context.Context, tx pgx.Tx, statement string, identity []byte) (bool, error) {
+	changed := false
+	for {
+		var stale int64
+		if err := tx.QueryRow(ctx, statement, "(0,0)", "(4294967295,0)", identity).Scan(&stale); err != nil {
+			return false, err
 		}
-	})
+		if stale == 0 {
+			return changed, nil
+		}
+		changed = true
+	}
 }
 
 func (l RowSecurityList) validateCopyKeys(parent string, row map[string]any) error {
@@ -84,32 +82,7 @@ func (l RowSecurityList) givesKeys(parent string) bool {
 	return false
 }
 
-// CopyKeysInBatches is CopyKeys in small committed batches, for a parent with more rows below it than
-// one transaction should lock. Until it returns, a reader can meet some of those rows under the old
-// key. A call that failed is made again.
-func (s *Store) CopyKeysInBatches(ctx context.Context, parent string, row map[string]any) error {
-	return RowSecurityClasses.copyKeysInBatches(ctx, s, parent, row)
-}
-
-func (l RowSecurityList) copyKeysInBatches(ctx context.Context, s *Store, parent string, row map[string]any) error {
-	return l.copyKeysBelow(parent, row, func(child, statement string, identity []byte) (bool, error) {
-		var place blockPlace
-		return true, s.walkBlocks(ctx, blockWalk{
-			over:      child,
-			load:      func(context.Context, pgx.Tx) (blockPlace, error) { return place, nil },
-			committed: func(reached blockPlace) { place = reached },
-			run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
-				err = tx.QueryRow(ctx, statement, first, past, identity).Scan(&stale)
-				return stale, err
-			},
-		})
-	})
-}
-
-func (l RowSecurityList) copyKeysBelow(parent string, row map[string]any, copyTo func(child, statement string, identity []byte) (bool, error)) error {
-	if err := l.validateCopyKeys(parent, row); err != nil {
-		return err
-	}
+func (l RowSecurityList) copyKeysInTx(ctx context.Context, tx pgx.Tx, parent string, row map[string]any) error {
 	identity, err := json.Marshal(row)
 	if err != nil {
 		return fmt.Errorf("name the row of %s whose key moved: %w", parent, err)
@@ -146,7 +119,7 @@ func (l RowSecurityList) copyKeysBelow(parent string, row map[string]any, copyTo
 				if err != nil {
 					return err
 				}
-				changed, err := copyTo(child, statement, identity)
+				changed, err := copyStaleKeys(ctx, tx, statement, identity)
 				if err != nil {
 					return fmt.Errorf("copy the key of a row of %s to %s: %w", parent, child, err)
 				}
@@ -166,8 +139,6 @@ func (l RowSecurityList) fillStatement(name string) (string, error) {
 	return l.keyStatement(name, l.fillRows(name), false)
 }
 
-// fillRows are the rows of name that its fill compares with their sources: those that have no keys, and those whose keys
-// follow another row of the table. The fill gives a row its keys without passing them on to such a row.
 func (l RowSecurityList) fillRows(name string) string {
 	compared := "(" + l.unfilledRow(name, "t") + ")"
 	if l.everyProjectTables()[name] {
@@ -180,9 +151,7 @@ func (l RowSecurityList) fillRows(name string) string {
 	return `select t.ctid as row_place, t.* from public.` + name + ` t where ` + compared
 }
 
-// ownSources are the conditions by which a row of name, t, takes keys from another row of the table, p: waits where it
-// copies them once and has none until then, and follows where each change of p reaches it. What the live-source stage
-// copies has a fill of its own (liveRowSecurityKeyFills).
+// What the live-source stage copies has a fill of its own (liveRowSecurityKeyFills), so ownSources leaves it out.
 func (l RowSecurityList) ownSources(name string) (waits, follows []string) {
 	for _, edge := range l[name].edges() {
 		if edge.Table == name && !liveSource(name, edge) && !slices.Contains(waits, edge.On) {
@@ -201,16 +170,11 @@ func (l RowSecurityList) ownSources(name string) (waits, follows []string) {
 
 var rowAlias = regexp.MustCompile(`\b[pt]\.`)
 
-// followerStatements carry the keys of rows of a table on to the rows that take them from those.
 type followerStatements struct {
-	// walk is the table's fill statement, and fill the same for the rows $3. Both answer the ids of the rows that they
-	// changed beside their count.
 	walk, fill string
-	// next answers, by id after $3, the ids of up to $4 rows that take keys from the rows $1 and stand before $2.
-	next string
+	next       string
 }
 
-// followers answers false for a table in which no row takes keys from another.
 func (l RowSecurityList) followers(name string) (statements followerStatements, found bool, err error) {
 	waits, follows := l.ownSources(name)
 	conditions := slices.Clone(follows)
@@ -303,8 +267,6 @@ func (l RowSecurityList) keysOfRow(name string, copying bool) (string, error) {
 	return l.keysOfRowFrom(name, copying, copying, true, nil)
 }
 
-// keysOfRowFrom takes the row's home from its copy of it if copying is true, and its targets from its copies of them if
-// copiesFilled is true.
 func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retainCopies bool, read *stampSourceCache) (string, error) {
 	table := l[name]
 	reachable := l.everyProjectTables()
@@ -495,10 +457,6 @@ func (l RowSecurityList) writerKeys(name string) string {
 	}
 	keys += ", t.writer_origin"
 	return keys + ")"
-}
-
-func (l RowSecurityList) targetRows(name string, copied bool) (string, error) {
-	return l.targetRowsFrom(name, copied, nil)
 }
 
 func (l RowSecurityList) targetRowsFrom(name string, copied bool, read *stampSourceCache) (string, error) {

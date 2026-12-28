@@ -159,9 +159,10 @@ func (s *RequestStatements) serverStatements() (server []requestStatement, tests
 }
 
 const (
-	modulePrefix     = "github.com/sjawhar/envoy/"
-	storePackage     = modulePrefix + "internal/dispatch/store"
-	storetestPackage = storePackage + "/storetest"
+	modulePrefix       = "github.com/sjawhar/envoy/"
+	storePackage       = modulePrefix + "internal/dispatch/store"
+	storetestPackage   = storePackage + "/storetest"
+	explaintestPackage = modulePrefix + "internal/explaintest"
 )
 
 var sendingFiles = []string{
@@ -186,7 +187,8 @@ func (p senderPlace) format() string {
 func isTestSender(function, file string) bool {
 	return strings.HasSuffix(file, "_test.go") ||
 		strings.HasPrefix(function, storetestPackage+".") ||
-		strings.HasPrefix(function, storetestPackage+"/")
+		strings.HasPrefix(function, storetestPackage+"/") ||
+		strings.HasPrefix(function, explaintestPackage+".")
 }
 
 func sendingPlace() senderPlace {

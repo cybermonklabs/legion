@@ -314,7 +314,6 @@ func (world *accessCaseWorld) placeOf(place accessCasePlace, login string) acces
 
 func (world *accessCaseWorld) seedListAsks(t *testing.T) {
 	t.Helper()
-	// A full member's token places the session in no project, so bob reads the session and only its private ask is hidden.
 	token := mintPersonalToken(t, world.handler, brokerTestPerson, "the list asks", nil, privateTestProject).Token
 	for _, place := range []*accessCasePlace{&world.shown, &world.hidden} {
 		opened := agentRequest(t, world.handler, http.MethodPost, "/api/v1/issues/"+place.issue+"/asks", map[string]any{

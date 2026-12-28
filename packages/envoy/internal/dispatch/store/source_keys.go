@@ -34,12 +34,13 @@ func SourceOf(table, id string, read displaymodel.SearchProtection) displaymodel
 // Each row is filled in a transaction of its own, under the key fill's timeouts, so what one call filled stays when a
 // later row fails. A caller in a transaction would take these rows after rows that the store's lock order places behind
 // them, so the pool refuses it. The fill runs as the server's own work: where a request's viewer is set, a stamp places
-// a conversation's file by what that viewer sees.
+// a conversation's file by what that viewer sees. An error names no row, since that can be a parent that the source's
+// reader must not learn of.
 func (s *Store) FillSources(ctx context.Context, sources []displaymodel.SearchProtection) ([]displaymodel.SearchProtection, error) {
 	if len(sources) == 0 {
 		return nil, nil
 	}
-	if err := RequireOwnerRule(ctx, OwnerFillsCopiedSources); err != nil {
+	if err := checkOwnerRule(ctx, OwnerFillsCopiedSources); err != nil {
 		return nil, err
 	}
 	ctx = WithSystemWork(WithoutBeforeCommit(asof.WithoutCut(ctx)))
@@ -60,7 +61,6 @@ func (s *Store) FillSources(ctx context.Context, sources []displaymodel.SearchPr
 	}
 	for _, row := range owed {
 		if err := s.fillSource(ctx, row); err != nil {
-			// The row can be a parent that the reader of the named source must not learn of, so the error does not name it.
 			return nil, fmt.Errorf("fill the keys of a row of %s: %w", row.table, err)
 		}
 	}
@@ -88,8 +88,6 @@ func sourceID(table string) (column, kind string) {
 	}
 }
 
-// sourcesOwed are the named rows without keys and every row without keys that they take theirs from, each after the
-// rows that it takes them from.
 func (l RowSecurityList) sourcesOwed(ctx context.Context, q Queryer, named map[string][]string) ([]sourceRow, error) {
 	above := map[sourceRow][]sourceRow{}
 	var found []sourceRow
@@ -146,8 +144,8 @@ func (l RowSecurityList) sourcesOwed(ctx context.Context, q Queryer, named map[s
 	return owed, nil
 }
 
-// sourcesOwedStatement reads the named rows of table that have no keys, each once alone and once beside every row
-// without keys that its stamp reads: its parents and targets, and the rows whose Changes name it.
+// What the live-source stage copies has a fill of its own (liveRowSecurityKeyFills), so a row that waits for it stays
+// without keys here.
 func (l RowSecurityList) sourcesOwedStatement(table string) string {
 	column, kind := sourceID(table)
 	named := func(row string) string {
@@ -155,7 +153,7 @@ func (l RowSecurityList) sourcesOwedStatement(table string) string {
 	}
 	reads := []string{"select t." + column + "::text, null::text, null::text from public." + table + " t where " + named("t")}
 	for _, parent := range l[table].edges() {
-		if above := l[parent.Table]; l.gives(parent) && above.installed() && above.FixedKeys == "" {
+		if above := l[parent.Table]; l.gives(parent) && above.installed() && above.FixedKeys == "" && !liveSource(table, parent) {
 			id, _ := sourceID(parent.Table)
 			reads = append(reads, "select t."+column+"::text, '"+parent.Table+"', p."+id+"::text from public."+table+" t join public."+parent.Table+
 				" p on ("+parent.On+") where "+named("t")+" and ("+l.unfilledRow(parent.Table, "p")+")")
@@ -173,7 +171,6 @@ func (l RowSecurityList) sourcesOwedStatement(table string) string {
 	return strings.Join(reads, " union ")
 }
 
-// sourceFillStatement is fillStatement held to one row.
 func (l RowSecurityList) sourceFillStatement(table string) (string, error) {
 	column, kind := sourceID(table)
 	return l.keyStatement(table, "select t.ctid as row_place, t.* from public."+table+" t where ("+l.unfilledRow(table, "t")+") and t."+column+" = $3::"+kind, false)
@@ -250,7 +247,6 @@ func (s *Store) readSources(ctx context.Context, table string, ids []string, fou
 	case class.HasTargets():
 		targets = "t." + class.TargetColumn() + ", coalesce(t.target_owner_required, false), t.target_parties"
 	case table == "agent_sessions":
-		// No rule on the session's own row reads these projects. A copy of its title follows them all the same.
 		targets = "t.target_project_keys, false, null::text[]"
 	}
 	rows, err := s.Pool.Query(ctx, "select named.place - 1, t."+class.KeyColumn()+", "+owner+", "+targets+

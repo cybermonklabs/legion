@@ -373,13 +373,10 @@ func TestIssueProjectionPreservesTheCallersRelationshipSlices(t *testing.T) {
 	visible := rig.issue(t, brokerTestProject, "Visible blocker", nil)
 	rig.makePrivate(t)
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{store: rig.database})
-	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues", nil, "bob")
-	request = request.WithContext(served.requestContext(request.Context()))
-	request, _, _, err := served.requestViewerOf(request)
-	if err != nil {
+	ctx := withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("bob"))
+	if _, err := served.requestViewer(ctx); err != nil {
 		t.Fatal(err)
 	}
-	ctx := request.Context()
 	dependencies := []string{hidden, visible}
 	original := slices.Clone(dependencies)
 	issue := model.Issue{BlockedBy: dependencies, Needs: dependencies}
@@ -474,7 +471,6 @@ func TestIssueAdvancesKeepHiddenInheritanceUnderRLS(t *testing.T) {
 				}
 				return keys, total, after
 			}
-			// The /api/v2 list withholds an advance that a hidden issue states, and filters by what it shows.
 			listed := func(path string) []string {
 				v2 := strings.HasPrefix(path, "/api/v2/")
 				switch {
@@ -554,4 +550,56 @@ func TestIssueMapLinksHaveTwoVisibleEnds(t *testing.T) {
 			t.Errorf("authorized map loses cards or arrows: %s", allowed.Body)
 		}
 	}
+}
+
+func TestTheCountOfChildrenLeavesOutAHiddenChild(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "A visible parent", nil)
+	visible := rig.issue(t, brokerTestProject, "Its visible child", map[string]any{"parent": parent})
+	hidden := rig.issue(t, privateTestProject, "Its hidden child", map[string]any{"parent": parent})
+	finish := func(key string) {
+		t.Helper()
+		requireTaken(t, "finish "+key, rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}), http.StatusOK)
+	}
+	type counted struct {
+		Key      string              `json:"key"`
+		Progress model.IssueProgress `json:"progress"`
+	}
+	type answer struct {
+		counted
+		Issues []counted `json:"issues"`
+		Items  []counted `json:"items"`
+	}
+	requireCounts := func(outsider, member model.ProgressCount, paths ...string) {
+		t.Helper()
+		for _, path := range paths {
+			for person, want := range map[string]model.ProgressCount{"bob": outsider, brokerTestPerson: member} {
+				response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, person)
+				requireTaken(t, path, response, http.StatusOK)
+				var read answer
+				if strings.HasPrefix(response.Body.String(), "[") {
+					read.Items = decodeBody[[]counted](t, response)
+				} else {
+					read = decodeBody[answer](t, response)
+				}
+				issues := slices.Concat(read.Issues, read.Items, []counted{read.counted})
+				at := slices.IndexFunc(issues, func(issue counted) bool { return issue.Key == parent })
+				if at < 0 {
+					t.Fatalf("%s as %s answers no %s: %s", path, person, parent, response.Body)
+				}
+				if got := issues[at].Progress.Children; got == nil || *got != want {
+					t.Errorf("%s as %s counts the children %s, want %s", path, person, jsonOf(got), jsonOf(want))
+				}
+			}
+		}
+	}
+	finish(hidden)
+	cut := "as_of=" + url.QueryEscape(databaseCut(t, rig.database).String())
+	rig.makePrivate(t)
+	const one, list = "/api/v1/issues/", "/api/v1/issues"
+	requireCounts(model.ProgressCount{Done: 0, Total: 1}, model.ProgressCount{Done: 1, Total: 2}, one+parent, list, "/api/v2/issues/"+parent+"?include=progress", "/api/v2/issues")
+	finish(visible)
+	requireCounts(model.ProgressCount{Done: 1, Total: 1}, model.ProgressCount{Done: 2, Total: 2}, one+parent, list)
+	requireCounts(model.ProgressCount{Done: 0, Total: 1}, model.ProgressCount{Done: 1, Total: 2}, one+parent+"?"+cut, list+"?"+cut, list+"?limit=10&"+cut)
 }

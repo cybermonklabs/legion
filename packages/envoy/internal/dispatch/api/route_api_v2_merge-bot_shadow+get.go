@@ -10,10 +10,13 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
+		Method:     http.MethodGet,
+		Pattern:    "/merge-bot/shadow",
+		Caller:     callerRule{Kind: callerSignedIn},
+		Versions:   onlyV2,
 		OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences},
-		Method:     http.MethodGet, Pattern: "/merge-bot/shadow", Auth: authAny, Versions: onlyV2,
-		Sight:    sightOpenOnly,
-		Resource: "shadow", Kind: kindReport, Read: readNoHistory,
+		Sight:      sightOpenOnly,
+		Resource:   "shadow", Kind: kindReport, Read: readNoHistory,
 		Description: "The merge bot's print-only report for repo (owner/name) on day (YYYY-MM-DD, UTC), beside GitHub's merge-group runs. " +
 			"The report includes the day's recorded groups, queue reads and outcomes of pull-request heads, oldest first. " +
 			"Each group records the fixed maximum size N for its pass from DISPATCH_MERGE_BOT_GROUP_SIZES. " +

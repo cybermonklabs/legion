@@ -624,17 +624,21 @@ func TestATruncatedSearchRecordNeedsEveryProject(t *testing.T) {
 	now := time.Now().UTC()
 	window := url.Values{
 		"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		path := version + "/search-records?" + window
-		if answer := readSearchRecords(t, handler, path, erin); !slices.Equal(searchRecordIDs(answer), []string{ofTen}) ||
-			answer.Total == nil || *answer.Total != 1 {
-			t.Errorf("%s: erin reads %v and total %s, want only %s and total 1", version, searchRecordIDs(answer), searchRecordsTotal(answer), ofTen)
-		}
-		if read := searchRecordIDs(readSearchRecords(t, handler, path, "alice")); len(read) != 3 ||
-			!slices.Contains(read, ofEleven) || !slices.Contains(read, ofTen) || !slices.Contains(read, ofVault) {
-			t.Errorf("%s: alice reads %v, want her three searches %s, %s, %s", version, read, ofEleven, ofTen, ofVault)
+	requireMounted := func(records string) {
+		t.Helper()
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			path := version + "/search-records?" + window
+			if answer := readSearchRecords(t, handler, path, erin); !slices.Equal(searchRecordIDs(answer), []string{ofTen}) ||
+				answer.Total == nil || *answer.Total != 1 {
+				t.Errorf("%s, %s: erin reads %v and total %s, want only %s and total 1", version, records, searchRecordIDs(answer), searchRecordsTotal(answer), ofTen)
+			}
+			if read := searchRecordIDs(readSearchRecords(t, handler, path, "alice")); len(read) != 3 ||
+				!slices.Contains(read, ofEleven) || !slices.Contains(read, ofTen) || !slices.Contains(read, ofVault) {
+				t.Errorf("%s, %s: alice reads %v, want her three searches %s, %s, %s", version, records, read, ofEleven, ofTen, ofVault)
+			}
 		}
 	}
+	requireMounted("records with keys")
 	requests, err := store.OpenRequestStore(t.Context(), database)
 	if err != nil {
 		t.Fatal(err)
@@ -659,6 +663,17 @@ func TestATruncatedSearchRecordNeedsEveryProject(t *testing.T) {
 			}
 		})
 	}
+	// The policy shows a record that the key fill has not reached to every full member, so only the read's own condition hides it.
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update search_records set filter_project_keys = null, filter_projects_truncated = null, maker_key = null, maker_project_key = null`)
+		return err
+	}); err != nil {
+		t.Fatalf("take the keys out of the records: %v", err)
+	}
+	requireMounted("records without keys")
 	seedExec(t, database, "record the same completed searches as frank's", `
 		update search_records set caller_id = $1 where id::text = any($2)
 	`, frank, []string{ofEleven, ofTen, ofVault})

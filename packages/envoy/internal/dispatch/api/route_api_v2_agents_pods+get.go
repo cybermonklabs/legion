@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/agents/pods", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/agents/pods", Caller: callerRule{Kind: callerSignedIn},
 		OwnerRules:  []store.OwnerRule{store.OwnerReadsPodMetrics},
 		Sight:       sightFiltered,
 		Read:        readEntry{Writes: readWritesState, AsOf: asOfNoHistory, WriteNote: "After filtering sessions for the viewer, reads and records demand in podview_metric_cache as a declared owner operation. Background system work leases refreshes through podview_metric_refreshes and stores their results in podview_metric_cache."},

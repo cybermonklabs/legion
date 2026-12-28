@@ -93,8 +93,6 @@ func databaseLater(t *testing.T, database *store.Store, at time.Time, interval s
 	return later
 }
 
-// databaseClockAt returns a store on database whose now() is at. PostgreSQL skips a schema of the search path that the
-// role may not use, so the role of requests is let into the clock's schema too.
 func databaseClockAt(t *testing.T, database *store.Store, at time.Time, configure ...func(*pgxpool.Config)) *store.Store {
 	t.Helper()
 	ctx := context.Background()

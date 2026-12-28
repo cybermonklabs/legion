@@ -66,7 +66,11 @@ func (reference DispatchReference) Item() (kind, id string) {
 	}
 }
 
-const referencesChanged = "references_changed"
+const (
+	referencesChanged               = "references_changed"
+	referencesChangedTruncated      = "references_changed_truncated"
+	referencesChangedTruncatedKinds = "references_changed_truncated_kinds"
+)
 
 // WithoutReferenceProjects returns an event's payload without the project that its stored
 // references_changed entries record for the servers that decide who reads them. Every other byte

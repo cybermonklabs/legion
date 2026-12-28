@@ -101,8 +101,6 @@ func (request priorityListRequest) listed(t *testing.T, target string, answer *h
 
 const priorityListProbeBlocks = 3
 
-// viewerProjectsReads is how often one policy's dispatch_viewer_projects() reads projects: for whether one is private,
-// and for their keys.
 const viewerProjectsReads = 2
 
 var viewerProjectsPlan = regexp.MustCompile(`(?:= ANY \(|<@ )\((InitPlan \d+)\)\.col1`)
@@ -201,9 +199,6 @@ func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, sh
 	return over
 }
 
-// tableBlocks answers the blocks a plan reads of each table, their sum, and how many policies list the viewer's
-// projects. PostgreSQL shows what a function reads on the node that calls it, which names no table. It shows an
-// InitPlan below the node that owns it, and counts the InitPlan's blocks in the node that first asks for its value too.
 func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[string]float64, float64, int) {
 	t.Helper()
 	touched, scanned := map[string]float64{}, 0.0

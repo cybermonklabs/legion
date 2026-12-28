@@ -369,6 +369,7 @@ grant select (project_key, computed_at, computed_rows, computed_build) on issue_
 grant select (name, "position", at, updated_at) on issue_facts_cursor to dispatch_reader;
 grant select (issue_key, project_key, filed_at, filer_role, filer_issue, filer_phase, class,
   root_key, written_build) on issue_filings to dispatch_reader;
+grant select (key, project_key, last_event_id) on issue_last_event to dispatch_reader;
 grant select (issue_key, kind, target_key, created_at) on issue_links to dispatch_reader;
 grant select (issue_key, repo, repo_too_deep, priority, priority_source, component_owner) on
   issue_resolved to dispatch_reader;

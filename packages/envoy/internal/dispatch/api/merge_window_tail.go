@@ -10,9 +10,6 @@ import (
 )
 
 func (s *server) getMergeWindowTail(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	repo := strings.ToLower(r.PathValue("owner") + "/" + r.PathValue("name"))
 	if !slices.Contains(s.deps.MergeWindowRepos, repo) {
 		writeError(w, r, apicode.NotFound, repo+" is not a repository the merge window serves in this process")

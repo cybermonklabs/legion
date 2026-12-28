@@ -168,7 +168,6 @@ func TestASessionsReaderDoesNotWriteAVersionOfAnOutsidersFile(t *testing.T) {
 
 var conversationFileReads = []string{"v1 list", "v1 slug", "v1 version by slug", "v2 list", "v2 slug"}
 
-// readsThatShow names each of conversationFileReads that gives file to the reader who asks with get.
 func readsThatShow(t *testing.T, rig *privateProjectRig, get func(path string) *httptest.ResponseRecorder, session, file string) []string {
 	t.Helper()
 	type listed struct {
@@ -231,7 +230,7 @@ func TestAHiddenConversationsFilesStandOnTheirWritersSide(t *testing.T) {
 				t.Errorf("an upload by a credential of another project: %d %s, want 403 SESSION_SCOPE", refused.Code, refused.Body)
 			}
 
-			inside, outside := liveNamedToken(rig.caller.jkt), personScopedTokenAnswer(rig.caller.jkt)
+			inside, outside := personScopedTokenAnswer(rig.caller.jkt), personScopedTokenAnswer(rig.caller.jkt)
 			inside.Session, inside.Projects, outside.Session = session, []string{privateTestProject}, session
 			rig.broker.Says("a-token-of-"+session, inside)
 			rig.broker.Says("a-token-without-the-project-of-"+session, outside)

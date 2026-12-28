@@ -269,8 +269,7 @@ func touchedEventsOf(keys, ids string) string {
 // touchedFilter holds the delivery arms of itemSources to the touched items: the mentions to the
 // touched comments $7, read by comment_deliveries' primary key, the message deliveries to the
 // touched messages $8, read by message_deliveries' primary key, and the failed receipts to the
-// touched messages $6. The offset keeps the deliveries on that key: the planner may otherwise walk
-// the session's window and test each message after.
+// touched messages $6.
 var touchedFilter = sourceFilter{
 	mentions: ` and cd.comment_id = any($7::uuid[])`,
 	deliveries: `(select message_id, session_id, state, created_at
@@ -409,9 +408,6 @@ func checkCursor(ctx context.Context, tx pgx.Tx, after Position, upTo int64, sin
 		return fmt.Errorf("read the cursor's event: %w", err)
 	}
 	if after.ID > 0 && createdAt == nil {
-		// A reader can lose sight of the event its own cursor names, as when that event's project
-		// turns private, while the log still holds it. The answer to a wrong time is the answer to a
-		// missing event, so this tells the reader nothing of an event its cursor does not name.
 		if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksAnswersCursor, func(owner store.Queryer) error {
 			return owner.QueryRow(ctx, `select (select e.created_at from events e where e.id = $1)`, after.ID).Scan(&createdAt)
 		}); err != nil {

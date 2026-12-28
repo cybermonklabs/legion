@@ -437,9 +437,6 @@ func (s *server) filterWriteRecipientIdentities(ctx context.Context, viewer mode
 	return nil
 }
 
-// visibleWriteRecipientEvents answers which of the events that a write committed its caller sees now. The write can
-// change what its own caller sees, as the creation of a project does, so where a row can be hidden from the caller the
-// request's first viewer cannot decide it.
 func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (context.Context, *model.WriteRecipients) {
 	if len(ids) == 0 {
 		return ctx, &model.WriteRecipients{Known: true}

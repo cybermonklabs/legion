@@ -51,7 +51,7 @@ const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 // VisibleProjectsSQL answers one caller's viewer in one row: every project it sees as a sorted
 // jsonb array, whether it is a restricted member, whether any project is private or is being made
 // private (dispatch_privacy_active), whether Resolve answers its list as Viewer.Lists, whether it sees
-// every project (Viewer.EveryProject), and whether its credential's session has a tuple mark
+// every project (Viewer.EveryProject), and whether the credential's session has a tuple mark
 // (Viewer.SessionTuplesMarked). Its parameters are $1 the person (null for a credential that names
 // none), $2 whether the credential is a broker token, whose person reads as a full member when no
 // people row holds them (the broker signs in only people of its sign-in domain), $3 whether it is an
@@ -325,7 +325,8 @@ func sessionClauseFunctionBody() string {
 // any credential used with it could read. A name that no project has counts from the moment on
 // which a project takes it. A limited viewer must also be the person that the
 // session's complete history names as its only one. Proof of the session itself opens no content,
-// because another person can have used it.
+// because another person can have used it. The function that decides runs as the tables' owner: to
+// the caller, a hidden project would look like a name that no project has.
 func SessionContentClause(sessionExpr, viewerParam string) string {
 	return clause("SessionContentClause", fmt.Sprintf(`(%[3]s or (%[4]s and not %[5]s)
 		or public.session_content_visible((%[1]s), %[2]s::jsonb))`,
@@ -333,8 +334,15 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "private")))
 }
 
-// The function runs as the tables' owner: a project hidden from its caller would else look like one that does not exist,
-// and stop closing the transcript. The offset keeps PostgreSQL from reading every project for a few names.
+// sessionContentFunctionBody is the body of session_content_visible(session_id text, viewer
+// jsonb), the migration's function: SessionContentClause's decision for the session $1 and the
+// visibility argument $2 for every viewer the clause's own SQL does not answer first, the rule
+// SessionContentClause's comment states. It is written here, beside the clause whose rule it is,
+// and the migration holds it as this text renders it, as the
+// function's SQL-standard body (`begin atomic … end`), which PostgreSQL stores parsed:
+// TestTheContentFunctionIsTheBodyGoRenders fails while the function a migrated database holds
+// differs from it, so a change of the rule here ships with a migration that replaces the
+// function.
 func sessionContentFunctionBody() string {
 	return `select coalesce((
 		select (coalesce(($2->>'open')::boolean, false)

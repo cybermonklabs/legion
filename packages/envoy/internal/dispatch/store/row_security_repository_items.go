@@ -15,8 +15,11 @@ var pullRequestClaimRoots = []string{"pull_request_heads", "delivery_pull_reques
 
 var claimingIssues = rowOf("issues", `p.key = any(coalesce(t.item_claim_issue_keys, '{}'::text[]))`)
 
+// The numbers of the former heads come as one list first, as in headPullRequestsOf, so that an index on the number serves
+// the read. The repository of each is compared after that.
 var readThroughHeadsOf = secondProjectOf(rowOf("pull_request_heads", `p.read_via is not null and lower(p.read_via) = lower(t.repo) and (p.head_sha = t.head_sha
-	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.number = p.number and former.head_sha = t.head_sha))`))
+	or p.number = any(array(select former.number from public.pull_request_former_heads former where former.head_sha = t.head_sha))
+	and exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.number = p.number and former.head_sha = t.head_sha))`))
 
 var retainedHeadsOf = secondProjectOf(rowOf("pull_request_item_heads",
 	`p.head_sha = t.head_sha and (p.repo = lower(t.repo) or p.read_via <> '' and p.read_via = lower(t.repo))`))

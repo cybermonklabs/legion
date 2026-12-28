@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// eventAfter is the first event of eventType past the event head.
 func eventAfter(t *testing.T, database *store.Store, head int64, eventType string) int64 {
 	t.Helper()
 	var id int64
@@ -29,9 +28,8 @@ func eventAfter(t *testing.T, database *store.Store, head int64, eventType strin
 }
 
 // TestStepAndPlanRecordedEventsFollowTheirIssue: each kind of writer that the route of a step or of a plan admits writes
-// one event of an issue, whose project then turns private. Only a reader of the issue reads it. The routes refuse an
-// agent that is no daemon, and the plan's route also a person. In the control the event has no issue to follow, so the
-// writer's own place decides, and a reader outside gets the events of two writers.
+// one event of an issue, whose project then turns private. Only a reader of the issue reads it. In the control the event
+// has no issue to follow, so the writer's own place decides, and a reader outside gets the events of two writers.
 func TestStepAndPlanRecordedEventsFollowTheirIssue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -89,9 +87,8 @@ func TestStepAndPlanRecordedEventsFollowTheirIssue(t *testing.T) {
 
 		after := eventHead(t, rig.database)
 		type written struct {
-			name string
-			id   int64
-			// byWriter is the project that the control stores for a writer whom it takes out of the issue's project.
+			name     string
+			id       int64
 			byWriter *string
 		}
 		var events []written
@@ -183,7 +180,6 @@ func TestStepAndPlanRecordedEventsFollowTheirIssue(t *testing.T) {
 			if err := rig.database.Pool.QueryRow(ctx, `select coalesce(subject_project, '') from events where id = $1`, event.id).Scan(&stored); err != nil {
 				t.Fatalf("read the project of %s: %v", event.name, err)
 			}
-			// The log also asks for the issue that a record names, so the lost parent shows in SQL alone.
 			if outsiderHTTP[event.id] {
 				t.Errorf("%s: a reader outside gets the event in /api/v1/events/log", event.name)
 			}

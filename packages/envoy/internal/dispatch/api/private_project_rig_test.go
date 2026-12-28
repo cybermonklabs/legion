@@ -119,8 +119,7 @@ const (
 
 type privateProjectRig struct {
 	*brokerTokenRig
-	caller *brokerCaller
-	// alsoPrivate are the projects that makePrivate makes private beside privateTestProject.
+	caller      *brokerCaller
 	alsoPrivate []string
 }
 
@@ -171,7 +170,6 @@ func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	}
 }
 
-// A project's owner sees it whatever their member kind, so both projects change owner first.
 func (rig *privateProjectRig) limitCreator(t *testing.T, listed string) {
 	t.Helper()
 	const keeper = "project-keeper@example.com"
@@ -537,6 +535,11 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 			}
 			if title != tc.wantTitle || status != tc.wantStatus {
 				t.Fatalf("the write did not commit before the query failure: title %q, status %q", title, status)
+			}
+			stored := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+tc.issue, nil)
+			requireTaken(t, "read the committed change as a person", stored, http.StatusOK)
+			if got := decodeBody[model.Issue](t, stored); got.Title != tc.wantTitle || got.Status != tc.wantStatus {
+				t.Errorf("a person reads the committed issue as title %q, status %q: %s", got.Title, got.Status, stored.Body)
 			}
 			requireTaken(t, "answer the committed write", answer, http.StatusOK)
 			if strings.Contains(answer.Body.String(), parent) {

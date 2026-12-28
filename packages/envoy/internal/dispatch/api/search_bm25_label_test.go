@@ -30,9 +30,6 @@ func newLabelWorld(t *testing.T) *store.Store {
 	return database
 }
 
-// The project label is the candidate statement's only test of the project a search names, so a statement without it
-// answers every project. These tests compare it with the project of the item's own row, and name the searched projects
-// themselves: a statement that is given the wrong ones differs too.
 const searchSourceProject = `(case s.kind
       when 'issue' then (select i.project_key from public.issues i where i.key = s.id)
       when 'document' then (select a.project_key from public.artifacts a where a.id::text = s.id)

@@ -13,8 +13,9 @@ its 480 s deadline beside go_vet_linux, which compiled the module from nothing a
 Here one action builds the binary, and the test holds it in its runfiles and runs it. Bazel keeps
 the binary in its action cache and the remote cache until an input changes, and reserves for the
 action the CPUs and the memory its compiles take (memory). The srcs are the Go source files the
-build reads, a go_srcs over the package's test (bazel/go/srcs.bzl), and //:go_work, so an edit to
-a file no Go build reads builds no new binary. The action copies the srcs, links dereferenced (a
+build reads and //:go_work, so an edit to a file no Go build reads builds no new binary: a go_srcs
+(bazel/go/srcs.bzl) over the package's test, or over its library beside the test files to run, each
+of which then compiles without the package's others. The action copies the srcs, links dereferenced (a
 go:embed refuses a link), to their workspace paths in a temporary tree, and runs the
 SDK's go test -c in the package's directory there: that SDK as GOROOT, the declared module tree
 (bazel/go/module_proxy.bzl) as its one module source, build and module caches of its own, no go env
@@ -24,26 +25,43 @@ files and turns go list's output into the comma-separated -coverpkg argument wit
 An explicit coverpkg selects packages such as the standard-library walks above. Alternatively,
 modules emits the go list mapping of every non-standard dependency to its module. The same
 list selects the instrumented packages, so counts grouped by module cannot drift from the build.
+
+seed names a go_module_seed (bazel/go/module_seed.bzl) of the same flags, so that the build compiles
+this repository's packages alone. A coverpkg that names slices, sort or maps changes the archive of
+nearly every package, since each imports them, so such a build needs a seed whose flags name them too.
 """
 
 def _memory_1500(_os, _inputs_size):
     return {"cpu": 2, "memory": 1500}
 
-def _memory_8500(_os, _inputs_size):
-    return {"cpu": 4, "memory": 8500}
+def _memory_3000(_os, _inputs_size):
+    return {"cpu": 4, "memory": 3000}
 
 _MEMORY = {
     1500: _memory_1500,
-    8500: _memory_8500,
+    3000: _memory_3000,
 }
 
 def _source_pair(src):
     return "%s\t%s" % (src.path, src.short_path)
 
+_SEEDED_GO = """#!/bin/bash
+root=${0%%/bazel-out/*}
+exec "$root/%s" exec "$root/%s" "$root/%s" "$@"
+"""
+
+def _seeded_go(ctx, go):
+    """A go that runs the SDK's under seedcache, which the action runner starts by its absolute path."""
+    seeded = ctx.actions.declare_file(ctx.label.name + ".seeded-go")
+    ctx.actions.write(seeded, _SEEDED_GO % (ctx.executable._seedcache.path, ctx.file.seed.path, go.path), is_executable = True)
+    return seeded
+
 def _go_coverage_test_binary_impl(ctx):
     modules = ctx.outputs.modules
     if bool(ctx.attr.coverpkg) == bool(modules):
         fail("%s: supply either coverpkg or a modules output, not both" % ctx.label)
+    if modules and ctx.file.seed:
+        fail("%s: the go list that writes modules reads no build cache, so a seed serves only coverpkg" % ctx.label)
     toolchain = ctx.toolchains["@rules_go//go:toolchain"]
     sdk = toolchain.sdk
     for src in ctx.files.srcs:
@@ -52,7 +70,9 @@ def _go_coverage_test_binary_impl(ctx):
     binary = ctx.actions.declare_file(ctx.label.name)
     args = ctx.actions.args()
     args.add("coverage")
-    args.add(sdk.go)
+    seed = [ctx.file.seed] if ctx.file.seed else []
+    seeded_go = [_seeded_go(ctx, sdk.go)] if seed else []
+    args.add((seeded_go or [sdk.go])[0])
     args.add(sdk.root_file.dirname)
     args.add(binary)
     args.add(ctx.label.package)
@@ -68,8 +88,8 @@ def _go_coverage_test_binary_impl(ctx):
     ctx.actions.run(
         executable = ctx.executable._runner,
         outputs = [binary, modules] if modules else [binary],
-        inputs = depset(ctx.files.srcs + [ctx.file._proxy, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
-        tools = [sdk.go],
+        inputs = depset(ctx.files.srcs + seed + [ctx.file._proxy, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
+        tools = [sdk.go] + (seeded_go + [ctx.executable._seedcache] if seed else []),
         arguments = [args, sources],
         env = {
             "CGO_ENABLED": "0",
@@ -93,8 +113,10 @@ go_coverage_test_binary = rule(
             doc = "The MB of memory the build holds at its peak, reserved from Bazel's local resources. An action that reserves more than Bazel's whole budget runs only when no other does.",
         ),
         "modules": attr.output(doc = "Instead of coverpkg, count every non-standard dependency and write the package to module mapping to this file."),
-        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: a go_srcs over the package's test (bazel/go/srcs.bzl) and //:go_work."),
+        "seed": attr.label(allow_single_file = True, doc = "The go_module_seed of this build's flags."),
+        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: //:go_work and a go_srcs (bazel/go/srcs.bzl) over the package's test, or over its library beside the test files to run."),
         "_proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The declared module tree, go's one module source."),
+        "_seedcache": attr.label(default = Label("//bazel/go/internal/seedcache"), executable = True, cfg = "exec"),
         "_runner": attr.label(default = Label("//bazel/go/internal/actionrunner"), executable = True, cfg = "exec"),
     },
     executable = True,

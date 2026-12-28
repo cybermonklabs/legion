@@ -39,6 +39,8 @@ type treeQuery struct {
 
 type treeCursor struct {
 	Issue, Branch, Kind, Reader, Source, Before string
+	BranchDigest                                string                   `json:",omitempty"`
+	SourceArtifact                              string                   `json:",omitempty"`
 	Window                                      *issuetree.CommentWindow `json:",omitempty"`
 	View, Snapshot                              string                   `json:",omitempty"`
 	Offset                                      int                      `json:",omitempty"`
@@ -48,6 +50,18 @@ func (c treeCursor) encode() *string {
 	raw, _ := json.Marshal(c)
 	text := base64.RawURLEncoding.EncodeToString(raw)
 	return &text
+}
+
+func treeBranchDigest(branch string) string {
+	digest := sha256.Sum256([]byte(branch))
+	return hex.EncodeToString(digest[:])
+}
+
+func (c treeCursor) matchesBranch(branch string) bool {
+	if c.BranchDigest != "" {
+		return c.Branch == "" && c.BranchDigest == treeBranchDigest(branch)
+	}
+	return c.Branch == branch
 }
 
 func parseIssueTreeQuery(query issueTreeQuery, who model.Actor, projectScope string) (treeQuery, error) {
@@ -82,6 +96,9 @@ func parseIssueTreeQuery(query issueTreeQuery, who model.Actor, projectScope str
 		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Reader != asked.reader || cursor.Kind != asked.kind || cursor.View != asked.view || cursor.Before != query.CommentsBefore {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
+		if cursor.SourceArtifact != "" && (cursor.Source != "" || uuid.Validate(cursor.SourceArtifact) != nil) {
+			return treeQuery{}, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
+		}
 		asked.cursor = &cursor
 	}
 	return asked, nil
@@ -112,14 +129,17 @@ type treeCommentPosition struct {
 	id     string
 }
 
-func issueTreeRoot(ctx context.Context, q store.Queryer, key string, who model.Actor, viewer model.Viewer) (string, error) {
-	var title string
-	err := q.QueryRow(ctx, `select i.title from issues i where i.key=$1 and `+visibleTreeIssue("i"),
+func issueTreeRoot(ctx context.Context, q store.Queryer, key string, who model.Actor, viewer model.Viewer) (title string, found bool, err error) {
+	err = q.QueryRow(ctx, `select i.title from issues i where i.key=$1 and `+visibleTreeIssue("i"),
 		key, refs.VisibilityArg(who), access.VisibilityArgument(viewer)).Scan(&title)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errorf(apicode.IssueNotFound, "issue not found")
+	switch {
+	case !errors.Is(err, pgx.ErrNoRows):
+		return title, err == nil, err
+	case viewerSeesEveryRow(viewer):
+		return "", false, nil
+	default:
+		return "", false, errorf(apicode.IssueNotFound, "issue not found")
 	}
-	return title, err
 }
 
 func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +185,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	title, err := issueTreeRoot(ctx, tx, key, who, viewer)
+	title, found, err := issueTreeRoot(ctx, tx, key, who, viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -195,11 +215,27 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	}
 	before := query.CommentsBefore
 	if c := asked.cursor; c != nil {
-		if c.Issue != key || c.Branch != position.ID {
+		if c.Issue != key || !c.matchesBranch(position.ID) {
 			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "cursor does not match this branch"))
 			return
 		}
 		position.After = c.Source
+		if c.SourceArtifact != "" {
+			if position.Kind != "issue" || position.ID != key {
+				s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again"))
+				return
+			}
+			var found bool
+			position.After, found, err = source.ResolveArtifactOrder(ctx, c.SourceArtifact)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if !found {
+				s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again"))
+				return
+			}
+		}
 	}
 	if asked.before != nil {
 		source.Before(asked.before.madeAt, asked.before.id)
@@ -235,6 +271,10 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var root *displaymodel.IssueTreeNode
 	if asked.branch == "" && asked.cursor == nil && asked.before == nil {
+		if !found {
+			s.writeHandlerError(w, r, pgx.ErrNoRows)
+			return
+		}
 		root = &displaymodel.IssueTreeNode{Kind: "issue", ID: key, Supertag: "issue", Role: "tree", Text: title, State: "live", Visibility: "project", Author: []model.Actor{}, Attributes: map[string]string{}}
 		answer.Documents, answer.DocumentNodes, err = source.Documents(ctx)
 		if err != nil {

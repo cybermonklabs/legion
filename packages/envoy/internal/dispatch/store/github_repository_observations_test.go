@@ -28,14 +28,14 @@ func TestGitHubRepositoryObservationSchemaKeepsEvidenceSeparateFromGrants(t *tes
 		if entry := RowSecurityClasses[relation]; entry.Class != RowSecurityServer || entry.Requests {
 			t.Fatalf("%s class=%+v, want server-only with no request consumer", relation, entry)
 		}
-		var enabled, granted bool
+		var enabled, held bool
 		if err := database.Pool.QueryRow(ctx, `select c.relrowsecurity,
 			has_table_privilege('dispatch_app', c.oid, 'SELECT,INSERT,UPDATE,DELETE')
-			from pg_class c where c.oid = $1::regclass`, relation).Scan(&enabled, &granted); err != nil {
+			from pg_class c where c.oid = $1::regclass`, relation).Scan(&enabled, &held); err != nil {
 			t.Fatal(err)
 		}
-		if !enabled || !granted {
-			t.Fatalf("%s row_security=%t request privileges=%t, want row security behind the existing default grants", relation, enabled, granted)
+		if !enabled || held {
+			t.Fatalf("%s row_security=%t request rights=%t, want row security and no right", relation, enabled, held)
 		}
 		var row []byte
 		if err := database.Pool.QueryRow(ctx, `select to_jsonb(t) from `+relation+` t limit 1`).Scan(&row); err != nil {
@@ -47,6 +47,7 @@ func TestGitHubRepositoryObservationSchemaKeepsEvidenceSeparateFromGrants(t *tes
 			{name: "unset", unset: true},
 		} {
 			tx := relationshipProbeTransaction(t, database)
+			relationshipGrantRequestRights(t, tx, relation)
 			relationshipSetViewer(t, tx, viewer)
 			var count int
 			if err := tx.QueryRow(ctx, `select count(*) from `+relation).Scan(&count); err != nil || count != 0 {

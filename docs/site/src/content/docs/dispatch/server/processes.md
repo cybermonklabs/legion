@@ -162,6 +162,7 @@ What the two processes share, and what each keeps to itself:
   Every other failure — no listener configured, a 403 the mode was refused with, a session that does not advertise it, a 409 for a stopped session, a 400 — settles at once.
   An intent still pending 24 hours after its commit settles `failed` with no further send, whether or not the relay tried it before; later deliveries to the same addressee then go on (`loadDuePassIntents`, `settlePastBoundIntent`).
   It records its last failure verbatim; without one, a tried intent reports that it may already have been delivered, and an untried one reports that it was not sent.
+  Where the post or its attempt holds a value that the server cannot decode, the intent and its attempt end with that error, after the last failure if there is one, and with no receipt event; an ERROR line names the intent (`endUnreadableIntent`).
   The request waits none of that out:
   a message's create and a Retry wait at most a second on the server's clock for the relay to settle the attempt they opened, and answer it `pending` when it has not settled by then (`awaitRelayOutcome`, R5 of dispatch://INFRA-7343), while a comment's create and a broadcast's create wait for nothing and answer their attempts pending.
   A mention of a session that is really gone therefore reads `failed: no live session` about twelve seconds after the write, whenever its reader next reads it.
@@ -230,6 +231,7 @@ What the two processes share, and what each keeps to itself:
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
   The key fill (lease `key-fill`, `api.RunKeyFill`) follows it on the same goroutine and lease-pool connection, and tries again in the same way until every table it fills reads done and no operator holds it paused ([Backfills](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows)).
   The [search items fill](/legion/dispatch/server/search/) (lease `search-items-fill`, `api.RunSearchItemsFill`) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
+  When that fill's loop returns, its goroutine runs the BM25 counts fill (`api.RunBM25CountsFill`) under the same lease, and once that fill returns, the search word counts' walk (lease `search-word-counts-fill`, `api.RunSearchWordCountsFill`), all on the fill's reservation of the lease pool, so no two of them hold a connection at once: the walk walks whenever a project is on the counts' not-filled list, looking every minute, and takes its lease with no period.
 
 - Held duties use a renewable hold, not a lease for each pass or delivery.
   Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lock, and the file text extractor's claim of its rows of `file_text` for a minute (`api.RunFileTextExtractor`, [Backfills](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files)).
@@ -762,6 +764,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **SQL.**
   [Expand and then contract across two releases](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md).
+  While a release that takes a right from `dispatch_app` or puts a policy on a table rolls out, the servers of the release before work as the tables' owner, and so they do after a rollback to it.
+  Where a project is private or being made private, or a person's access is limited, they keep `dispatch_app` instead, and their writes to the tables that the newer release closed fail.
 
 - **The keyword table's narrowed issue versions.**
   Each process registers how it reads the keyword table's issue versions in `server_process_keyword_spec_vectors`, keyed by its instance (migration `20261202072449_search_text_versions_spec`): this build registers 1 (`processes.KeywordSpecVectors`) and reads a version that stores its spec's vector once whole, through `store.TextVersions`.

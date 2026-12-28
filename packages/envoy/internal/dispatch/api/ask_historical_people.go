@@ -16,8 +16,6 @@ type pastWait struct {
 	ask, person string
 }
 
-// knownPastWaits says of which past asks a reader may know the waiting person now. Its zero value
-// knows no one, so a read that never decided it leaves every person out.
 type knownPastWaits struct {
 	everyone bool
 	asks     map[string]bool
@@ -50,10 +48,6 @@ func leaveOutUnknownWaits(ctx context.Context, known knownPastWaits, asks []mode
 	}
 }
 
-// readKnownPastWaits asks who is named in each ask's project now, not at the cut. Its statements
-// name each table by its schema, since a transaction at a cut binds every statement sent on it
-// (asof.Bind): a bare name would read the past there, and these read the present in the
-// transaction's own snapshot.
 func readKnownPastWaits(ctx context.Context, q queryer, viewer model.Viewer, waits []pastWait) (knownPastWaits, error) {
 	if viewer.Open {
 		return knownPastWaits{everyone: true}, nil
@@ -105,8 +99,6 @@ func readKnownPastWaits(ctx context.Context, q queryer, viewer model.Viewer, wai
 	return known, nil
 }
 
-// readPastWaits reads the asks open at the cut that ctx carries with the person each waited on:
-// those that waited on person, or on anyone where it is empty.
 func readPastWaits(ctx context.Context, q queryer, person string) ([]pastWait, error) {
 	rows, err := q.Query(ctx, `
 		select a.id::text, `+inboxsql.AskedOfPersonExpression+` as waiting_on_person

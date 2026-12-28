@@ -320,9 +320,9 @@ func TestShortCardRunsAreOnlyServedOnV2(t *testing.T) {
 	}
 }
 
-// TestAMistypedLinkFailsNoAnswer: an answer of the command bar can link a question, a comment or a message by an id that is
-// cut short, malformed or in capitals. The link keeps its words alone where they are the item's own. An id that no item has
-// gets the reference beside its words, as each link does whose words say more than Dispatch holds, and the answer is kept.
+// TestAMistypedLinkFailsNoAnswer: an answer of the command bar is kept where a link's id is cut short, malformed or in
+// capitals. An id that no item has gets the reference beside its words, as each link does whose words say more than
+// Dispatch holds.
 func TestAMistypedLinkFailsNoAnswer(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})

@@ -115,6 +115,8 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		if version := match.check.approvalCandidate; version != 0 {
 			approved, held, err := approvedCheckResolution(ctx, q, match.check.checkBlockRef, version)
 			if err != nil {
+				// An unreadable snapshot is not evidence of a second match. Do not
+				// let it stop a write naming a check in a different document.
 				var unreadable *unreadableCheckVersion
 				if artifactFilter == "" && match.check.Version == 0 && errors.As(err, &unreadable) {
 					continue
@@ -275,6 +277,8 @@ var latestVerificationApprovalSQL = `
 	from (select case when ` + verificationApprovalApplies + ` then a.id end as id offset 0) approvable
 	cross join lateral (` + docs.StandingDesignVersionSQL("approvable.id") + `) standing`
 
+// An indexed version can rule out a block without reading its Markdown. An
+// unindexed version still needs a read: its block history can be incomplete.
 var approvedCheckCandidateSQL = `
 	select approved.version from (` + latestVerificationApprovalSQL + `) approved
 	where not exists (
@@ -377,6 +381,8 @@ func approvedCheckBlocks(ctx context.Context, q queryer, artifactID string, vers
 		if err := stampChecksFromStoredVersion(tree, checks, version); err != nil {
 			return nil, &unreadableCheckVersion{fmt.Errorf("stamp the checks of Verification %s version %d: %w", artifactID, version, err)}
 		}
+		// A later pass may have dated a text back to an older version; use that
+		// version only when the text agrees with the approved snapshot.
 	}
 	ids := make([]string, len(checks))
 	for i := range checks {

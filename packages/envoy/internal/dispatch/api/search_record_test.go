@@ -371,6 +371,11 @@ var searchEntryPoints = map[string][]string{
 	"goingSearchForRequest": {searchorigin.AnswererSource},
 }
 
+// Each search runSearch handles stores exactly one record, whatever its entry point: a search of
+// each route searchAnswer serves stores one, under that route's source and the id its answer
+// carries, and an answer run's goingSearchForRequest stores one for each search the run makes, source
+// answerer - three for a run whose answerer searches three times.
+// If this test fails because it is brittle, delete it.
 func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 	t.Parallel()
 	const question, asker = "when do the pelicans arrive?", "Mozilla/5.0 (X11; Linux x86_64)"

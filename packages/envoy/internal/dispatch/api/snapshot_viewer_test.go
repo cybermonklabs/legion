@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// newSnapshotViewerRig serves two live sessions, one of each project, to snapshotReader, a full member of neither.
 func newSnapshotViewerRig(t *testing.T) (*privateProjectRig, *answersFixture, *afterTheViewerRead) {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, `[
@@ -31,8 +30,6 @@ func newSnapshotViewerRig(t *testing.T) (*privateProjectRig, *answersFixture, *a
 		issue: rig.issue(t, brokerTestProject, title, nil), title: title}, hook
 }
 
-// readAcross reads path as snapshotReader and changes what they see between the gate's read of it and the snapshot. It
-// holds the answer to the one that the same read gives afterwards.
 func (hook *afterTheViewerRead) readAcross(t *testing.T, rig *privateProjectRig, path string, change func()) *httptest.ResponseRecorder {
 	t.Helper()
 	awaitBackgroundWrites(t, rig.served)
@@ -88,7 +85,6 @@ func TestAReadGoesOnWithTheViewerOfItsSnapshot(t *testing.T) {
 
 			path := strings.NewReplacer("{comment}", comment, "{issue}", f.issue, "{child}", child).Replace(read.path)
 			requireTaken(t, "the read before", dispatchRequest(t, rig.handler, http.MethodGet, path, nil, snapshotReader), http.StatusOK)
-			// The list that this read kept is brought up to date by the next one, in a snapshot.
 			say(f.issue, "One more comment.")
 			say(child, "One more comment.")
 			across := hook.readAcross(t, rig, path, func() {

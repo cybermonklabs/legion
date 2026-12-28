@@ -55,9 +55,8 @@ func mergeBotRefusedKindSentence() string {
 }
 
 func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if s.deps.MergeBot == nil {

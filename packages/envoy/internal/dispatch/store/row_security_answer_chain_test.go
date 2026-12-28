@@ -16,8 +16,6 @@ const chainDocument = "9c000000-0000-4000-8000-000000000001"
 
 func chainRow(n int) string { return fmt.Sprintf("md5('chain-%d')::uuid", n) }
 
-// storeOldChain stores rows of table as the release before keys left them, each after the first copying the words of
-// the one before it. The first belongs to SEEDB and the rest to SEEDA, so each later row must hold SEEDB as a target.
 func storeOldChain(t *testing.T, database *Store, table string, length int, newestFirst bool) {
 	t.Helper()
 	order := "n"

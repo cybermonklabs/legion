@@ -62,6 +62,7 @@ type contentSnapshotCall struct {
 	name, method, pattern, target string
 	body                          any
 	agent                         bool
+	plainAfterLoss                bool
 	beforeSend                    func(t *testing.T)
 }
 
@@ -108,7 +109,7 @@ func contentSnapshotCalls(rig *brokerTokenRig, visible projectFixture, handoff, 
 		contentSnapshotCall{name: "POST /api/v2/projects/{key}/related-searches", method: http.MethodPost, pattern: "/api/v2/projects/{key}/related-searches", target: "/api/v2/projects/" + visible.key + "/related-searches", body: map[string]any{"title": "Snapshotmarker", "text": "Snapshotmarker project work", "keywords_only": true}},
 		contentSnapshotCall{name: "POST /api/v2/delivery-rank", method: http.MethodPost, pattern: "/api/v2/delivery-rank", target: "/api/v2/delivery-rank", body: deliveryRankOrderRequest{Issues: []string{visible.issue}}},
 		contentSnapshotCall{name: "POST /api/v2/projects/{key}/delivery-rank", method: http.MethodPost, pattern: "/api/v2/projects/{key}/delivery-rank", target: "/api/v2/projects/" + visible.key + "/delivery-rank", body: deliveryRankRequest{Returned: []string{}, Starting: []string{visible.issue}}},
-		contentSnapshotCall{name: "GET /api/v1/issues/{key}/comments warm", method: http.MethodGet, pattern: "/api/v1/issues/{key}/comments", target: "/api/v1/issues/" + visible.issue + "/comments", beforeSend: func(t *testing.T) {
+		contentSnapshotCall{name: "GET /api/v1/issues/{key}/comments warm", method: http.MethodGet, pattern: "/api/v1/issues/{key}/comments", target: "/api/v1/issues/" + visible.issue + "/comments", plainAfterLoss: true, beforeSend: func(t *testing.T) {
 			t.Helper()
 			warm := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+visible.issue+"/comments", nil, snapshotReader)
 			requireTaken(t, "warm snapshot comment list", warm, http.StatusOK)
@@ -298,7 +299,6 @@ func TestEveryContentSnapshotInstallsItsOwnViewer(t *testing.T) {
 				if !strings.Contains(state.SQL, "repeatable read") && !strings.Contains(state.SQL, "serializable") {
 					return
 				}
-				// A snapshot that imports another sees the same rows, so it takes that one's viewer.
 				if !strings.Contains(state.SQL, "set transaction snapshot") {
 					boundaries.Add(1)
 				}
@@ -350,7 +350,8 @@ func TestEveryContentSnapshotInstallsItsOwnViewer(t *testing.T) {
 				takeProjectFromTheReader(t, rig.database, rig.deps.Events, revoked.key)
 				afterRevoke.Store(true)
 			}
-			before, beforeBoundaries := hook.reads.Load(), boundaries.Load()
+			beforeBoundaries := boundaries.Load()
+			hook.takeAttempts()
 			hook.ran.Store(false)
 			hook.armed.Store(true)
 			response := send()
@@ -364,9 +365,10 @@ func TestEveryContentSnapshotInstallsItsOwnViewer(t *testing.T) {
 			if strings.Contains(response.Body.String(), revoked.key) || strings.Contains(response.Body.String(), revoked.issue) {
 				t.Errorf("mounted response exposes revoked marker: %s", response.Body)
 			}
-			if count := boundaries.Load() - beforeBoundaries; count == 0 || hook.reads.Load()-before != 1+count {
-				t.Errorf("revoked request resolves %d times across %d snapshots, want one ordinary + independent snapshots", hook.reads.Load()-before, count)
+			if read := boundaries.Load() != beforeBoundaries; read == call.plainAfterLoss {
+				t.Errorf("the revoked request read in a protected snapshot: %t, want %t", read, !call.plainAfterLoss)
 			}
+			requireOneResolutionPerSnapshot(t, &hook.afterTheViewerRead, "the revoked request")
 		})
 	}
 	t.Run("refresh failure aborts before protected reads", func(t *testing.T) {

@@ -133,6 +133,7 @@ const tables = [
   "session_owners",
   "session_projects",
   "session_reached_projects",
+  "session_tuple_marks",
   "route_roster",
   "access_groups",
   "machine_login_revocations",
@@ -295,6 +296,8 @@ const keptFillRecord =
 const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
 const keptCoverageCounts =
   "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
+const keptWordCounts =
+  "the search word counts and their list (migration 20261219040000_search_word_counts): the reset's own delete of search_items fires the counts' three statement triggers, which take each project's counts down by the rows it removed, so search_word_counts comes out empty and each project's row of search_word_projects holds no item and its place on the list as before, which the triggers and the walk split by its cursor (search_word_counts_hold); a delete of either in the same statement would meet the triggers' changes as counts below zero, and the triggers would list every such project again and log a warning for it";
 const keptQuestionRevisions =
   "a key's kept question-map revision (migration 20261203165018_question_map_revisions): the sum of the key's rows, which rises with each write of what the key names and keeps rising from where it stood when the key is deleted and taken again, as the next scenario takes an issue key or a project key again, since no row is deleted but by a fold. A reader holding a question-map tag, as a page an earlier scenario left open can, is answered unchanged while the revisions the tag holds stand (internal/dispatch/api/question_map_etag.go): emptied, a key taken again would count up from 0 through the revisions an earlier scenario's tag holds";
 const keptAskCounts =
@@ -347,6 +350,14 @@ const kept: Readonly<Record<string, string>> = {
     "the key fill's per-table progress and completion records, which the boot fill and privacy readiness read across scenarios (internal/dispatch/store/key_fill.go): deleting them would restart completed fills and make KeyFillsDone false",
   key_fill_control:
     "the key fill's one row (migration 20261227022148), whether an operator has paused it, which its migration inserts: without it the fill stops for good and never reads done (store.ErrKeyFillsGone)",
+  key_fills:
+    "how far the key fill has come in each table (migration 20261225163050), which the fill writes after a boot: emptied, the server would take every session without a record for one from before the fill (sessionFillEnded, internal/dispatch/api/seen_sessions.go)",
+  agent_sessions:
+    "the record of each session's first use (migration 20261225163100), which a live server writes once and then remembers (sessionRecords, internal/dispatch/api/broker_token.go): emptied, a session that a later scenario uses again would have no record",
+  session_history_complete:
+    "from when the record of every session's use is complete (migration 20261225193553): a fact of the deployment, which no scenario writes",
+  question_document_removals:
+    "the proof that a document was removed (migration 20261226000502), which the reset's own delete of artifacts writes: question_document_revisions is kept and names such documents, and a write of its rows reads the proof",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   document_search_backfill:
@@ -367,6 +378,8 @@ const kept: Readonly<Record<string, string>> = {
     "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",
   search_coverage_counts: keptCoverageCounts,
   search_coverage_deltas: keptCoverageCounts,
+  search_word_counts: keptWordCounts,
+  search_word_projects: keptWordCounts,
   text_trees:
     "a cache keyed by the text's own SHA-256, which answers the same text with the same tree whoever wrote it (internal/dispatch/pmdoc/display_json.go)",
   comment_watermarks:

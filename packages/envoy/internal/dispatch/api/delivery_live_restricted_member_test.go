@@ -57,6 +57,7 @@ func TestLimitedMemberIsRefusedDeliveryLiveViewsAndGetsNoFreshnessFrame(t *testi
 	hub := rig.hubOnClock(clock)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
 	seedMember(t, database, rig.served.deps, bob, "restricted", "OPEN")
+	storetest.CompleteSessionHistory(t, database)
 	if _, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{
 		Session: plannerSessionID, Person: bob, Project: "OPEN", Projects: []string{"OPEN"}, Broker: true,
 	}); err != nil {
@@ -215,6 +216,7 @@ func TestQueuedFreshnessFrameIsDroppedWhenReaderBecomesLimited(t *testing.T) {
 	}
 	issue := createPlainIssue(t, rig.handler, "OPEN")
 	seedMember(t, database, rig.served.deps, bob, "full", "OPEN")
+	storetest.CompleteSessionHistory(t, database)
 	if _, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{
 		Session: plannerSessionID, Person: bob, Project: "OPEN", Projects: []string{"OPEN"}, Broker: true,
 	}); err != nil {

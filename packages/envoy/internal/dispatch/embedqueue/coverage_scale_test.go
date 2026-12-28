@@ -125,7 +125,10 @@ const changedEmbedderIdentity = "azure:example.services.ai.azure.com/embed-v-5-0
 //     page of embeddings is all-visible.
 //   - third: one row of every third heap page of embeddings updated, then the table analyzed, so
 //     about a third of its pages are not all-visible and its statistics say so, as an ANALYZE
-//     records them between two vacuums of a table the queue keeps writing.
+//     records them between two vacuums of a table the queue keeps writing. INFRA-4241's tester
+//     found an earlier version of this statement, which left the planner free, reading the
+//     unembedded half of the windows by a Seq Scan of embeddings once a third or more of the pages
+//     were not all-visible (dispatch://INFRA-4241/artifact/tester-scale-job-b3756b91-log).
 //   - all: one row of every page updated the same way, then the table analyzed, so no page is
 //     all-visible and its statistics say so.
 //   - stale: embeddings vacuumed, so every page is all-visible again; one row of every even page
@@ -134,16 +137,19 @@ const changedEmbedderIdentity = "azure:example.services.ai.azure.com/embed-v-5-0
 //     all-visible while the statistics still record about half. Autoanalyze waits for a tenth of
 //     the rows to change, and one row of each of half the pages is fewer (97,369 rows against
 //     99,566 at production's size), so a production table can stand so until its next ANALYZE.
-//     Its statistics must record at least laggingVisibleShare of the pages all-visible: at that
-//     share the planner can prefer index-only scans of the windows, which fetch every window row
-//     from the heap one at a time in this state.
+//     Its statistics must record at least laggingVisibleShare of the pages all-visible; an
+//     earlier version of this statement, which read the windows by index-only scans at that
+//     share, fetched every window row from the heap one at a time in this state
+//     (dispatch://INFRA-4241/artifact/tester-r2-job-2f9a6fc1-log).
 //   - embedder: the configured embedder changes to changedEmbedderIdentity, and its pass's
 //     identity step drops every vector another identity made, over every covered kind
 //     (dropForeignVectors over coverageKinds, as runIdentitySteps runs it), so every window row
 //     leaves the embedded half for the other until the queue embeds it again, which takes hours at
-//     production's size; with no ANALYZE after it, so the statistics are the stale state's. The
-//     embedded half is empty in it, which the planner can answer by reading the windows through
-//     embeddings_kind_project, with the blank test's regex as the heap scan's filter.
+//     production's size; with no ANALYZE after it, so the statistics are the stale state's.
+//     INFRA-4241's tester found an earlier version of this statement, which had the bitmap from
+//     the planner's underestimate of the embedded half, reading the windows in this state through
+//     embeddings_kind_project, with the blank test's regex as the heap scan's filter
+//     (dispatch://INFRA-4241/artifact/tester-r3-job-0ec6b4ad-log).
 //   - embedder-analyzed: the same table, then analyzed.
 //
 // From the embedder state on, the statements are compared and timed for the new identity; which
@@ -189,7 +195,10 @@ const coverageVisibleShare = `select case when relpages > 0 then relallvisible::
 // TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap are not made unless
 // their statistics record at least this share. The planner prices an index-only scan's heap
 // fetches by that record, so on such a table it takes that share of a window index's rows to be
-// read from the index alone, where every one is fetched from the heap.
+// read from the index alone, where every one is fetched from the heap. An earlier version of this
+// statement read each window half by an index-only scan of its own index from this share up, and
+// on such a table fetched every window row from the heap one at a time (planCoverage gives its
+// times, dispatch://INFRA-4241/artifact/tester-r2-job-2f9a6fc1-log).
 const laggingVisibleShare = 0.3
 
 // coverageWindowIndexes are the two window indexes the recount's window statement reads and the
@@ -571,13 +580,8 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	return point
 }
 
-// filteredCountProjects is how many projects the caller of the timed filtered count sees. The
-// corpus's own comes last, so row security compares every counted row with each of them.
 const filteredCountProjects = 50
 
-// timeFilteredCount answers how long the filtered count takes for a caller who sees every project,
-// read after main's statement has read the same rows in the same snapshot, whose answer it must
-// repeat, and logs its analyzed plan.
 func timeFilteredCount(t *testing.T, database *store.Store, stage, identity string) time.Duration {
 	t.Helper()
 	tx := beginSnapshot(t, database)

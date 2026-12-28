@@ -11,8 +11,6 @@ import (
 
 const everyProjectsHolder = "holder-of-every-project@example.com"
 
-// untilPrivateRoutes names the mounted rows whose hidden rows only their own statements withhold,
-// of reads or of writes. A row that drives leaves out fails, so a route added later joins the sweep.
 func untilPrivateRoutes(t *testing.T, served *server, read bool, driven func(name string) bool) map[string]bool {
 	t.Helper()
 	routes := map[string]bool{}
@@ -98,8 +96,6 @@ func TestNoWriteFailsForACallerWhoLostItsTarget(t *testing.T) {
 	t.Logf("%d writes of %d routes, each with its target hidden just before it was sent", reached, len(routes))
 }
 
-// loseEveryProject gives each project of the world to somebody else as a private one, and returns
-// the restore that the next drive's setup needs.
 func (world *compatibilityWorld) loseEveryProject(t *testing.T) func() {
 	t.Helper()
 	database := world.tour.database

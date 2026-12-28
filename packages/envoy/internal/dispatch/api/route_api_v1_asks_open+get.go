@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/asks/open",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Sight:       sightFiltered,
 	OwnerRules:  []store.OwnerRule{store.OwnerReadsIssueInheritance},
 	Description: "Open asks in one scope, with counts: ?author_session= for one session's own, or ?project= for every open ask on a project's issues and documents; exactly one is required. " + hiddenSessionReadScope,

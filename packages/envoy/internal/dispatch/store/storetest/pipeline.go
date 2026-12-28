@@ -8,12 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type callersStatement struct {
-	pgx.QueryTracer
-}
-
+type callersStatement struct{ pgx.QueryTracer }
 type tracedStatementKey struct{}
-
 type tracedStatement struct {
 	sql   string
 	ended bool

@@ -38,6 +38,8 @@ var keyFillOwnRoots = map[string]string{
 	"write_suggestions":       "WriteSuggestions",
 }
 
+// TestEveryKeyFillIsTimedByOneRoot: the tests that it lists allow a transaction a tenth more than its limit, because
+// their clock also holds the commit and its answer.
 func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 	t.Parallel()
 	var roots []string
@@ -516,7 +518,6 @@ func (p keyFillProof) run(t *testing.T, fill keyFill, first, last int) (keyFillR
 	var committed int64
 	for _, batch := range run.batches {
 		committed += batch.rows
-		// The server ends a transaction past its limit. This clock also holds the commit and its answer.
 		if batch.took >= p.limit+p.limit/10 {
 			t.Errorf("a transaction of the fill %s on %s committed %d rows after %s, past its limit of %s", fill.progress, fill.over, batch.rows, batch.took, p.limit)
 		}

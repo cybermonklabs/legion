@@ -8,7 +8,10 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Auth: authAny, Versions: onlyV2,
+		Method:     http.MethodGet,
+		Pattern:    "/ci-reconcile-passes",
+		Caller:     callerRule{Kind: callerSignedIn},
+		Versions:   onlyV2,
 		Sight:      sightUntilPrivate,
 		Read:       declaredRead("GET /api/v1/ci-reconcile/passes"),
 		OwnerRules: []store.OwnerRule{store.OwnerReadsCIReconcilePasses},

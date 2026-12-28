@@ -10,10 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestTheInboxAndItsCountsNameNoHiddenRequester: both reads ask inside their own statement whether a project is
-// private, and the policy on projects hides the private one from the caller who may not see it. The control asks with
-// that caller's rights: the statement then names the requester of a readable approval, and the answers still do not,
-// since each route holds the sessions that it names to the caller once more.
+// TestTheInboxAndItsCountsNameNoHiddenRequester: both reads ask in their own statement whether a project is private, which
+// the policy on projects hides from the caller. The control asks with that caller's rights: the statement then names the
+// requester of a readable approval, and the route still leaves the name out of its answer.
 func TestTheInboxAndItsCountsNameNoHiddenRequester(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -71,7 +70,7 @@ func TestTheInboxAndItsCountsNameNoHiddenRequester(t *testing.T) {
 	named := func() bool {
 		t.Helper()
 		request := withPerson(brokerRequest(t, http.MethodGet, "/api/v1/me/asks/by-session", nil, "", ""), outsider)
-		rows, err := rig.served.readInboxCountRows(request.WithContext(rig.asCaller(t, model.BrowserActor(outsider))), inboxCountRowsOfSessions, "", outsider)
+		rows, err := rig.served.readInboxCountRows(withAdmittedCaller(t, rig.served, request.WithContext(rig.asCaller(t, model.BrowserActor(outsider)))), inboxCountRowsOfSessions, "", outsider)
 		if err != nil {
 			t.Fatal(err)
 		}

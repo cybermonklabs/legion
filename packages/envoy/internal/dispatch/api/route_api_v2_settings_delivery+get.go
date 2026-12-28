@@ -9,7 +9,9 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/settings/delivery", Auth: authAny,
+		Method:      http.MethodGet,
+		Pattern:     "/settings/delivery",
+		Caller:      callerRule{Kind: callerSignedIn},
 		Sight:       sightOpenOnly,
 		OwnerRules:  []store.OwnerRule{delivery.OwnerReadsDeliverySettings},
 		Read:        readNoHistory,

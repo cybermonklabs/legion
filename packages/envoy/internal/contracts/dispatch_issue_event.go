@@ -135,7 +135,9 @@ func (projection DispatchEventProjection) namesDetails() bool {
 
 // Apply returns a replacement only when the event has details outside the reader's projects.
 // It may change the decoded fields, not stored, the JSON they were decoded from, whose member
-// order the replacement keeps. An event of any kind has its references_changed filtered;
+// order the replacement keeps. An event of any kind has its references_changed filtered, and the
+// member goes with its last entry: the event of a text that names no item has none. The members
+// that name a kind past the cap go too, unless the reader sees every project.
 // RedactDispatchActors hides the session actors that no kind's own rule names. readsReference
 // judges a named item whose project the event does not establish. A caller that cannot read items
 // passes nil, and seesUnknownReplySource then judges that item.
@@ -158,14 +160,15 @@ func (projection DispatchEventProjection) Apply(stored json.RawMessage, payload 
 }
 
 // EncodeInStoredOrder encodes members in the order of stored, the object they were decoded from,
-// so that a redacted object has the shape of one with nothing to redact. A member that stored does
-// not hold comes last.
+// so that a redacted object has the shape of one with nothing to redact. A name that stored repeats
+// is written once, where it first stands. A member that stored does not hold comes last.
 func EncodeInStoredOrder(stored []byte, members map[string]json.RawMessage) (json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(stored))
 	if _, err := decoder.Token(); err != nil {
 		return nil, err
 	}
 	names := make([]string, 0, len(members))
+	listed := make(map[string]bool, len(members))
 	for decoder.More() {
 		name, err := decoder.Token()
 		if err != nil {
@@ -175,10 +178,13 @@ func EncodeInStoredOrder(stored []byte, members map[string]json.RawMessage) (jso
 		if err := decoder.Decode(&value); err != nil {
 			return nil, err
 		}
-		names = append(names, name.(string))
+		if name := name.(string); !listed[name] {
+			listed[name] = true
+			names = append(names, name)
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(members)) {
-		if !slices.Contains(names, name) {
+		if !listed[name] {
 			names = append(names, name)
 		}
 	}
@@ -253,8 +259,6 @@ func (projection DispatchEventProjection) redactApprovalAsk(payload map[string]j
 	return changed || approvalChanged || resolutionChanged, err
 }
 
-// rewriteObject runs rewrite on the object that a field holds, and keeps the object's member order
-// where rewrite changed it.
 func rewriteObject(fields map[string]json.RawMessage, field string, rewrite func(map[string]json.RawMessage) (bool, error)) (bool, error) {
 	raw := fields[field]
 	if len(raw) == 0 {
@@ -517,9 +521,16 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 }
 
 func redactEventReferences(payload map[string]json.RawMessage, sees func(string) bool, seesUnknownSource func() bool, readsReference func(kind, id string) bool) (bool, error) {
+	seesEverything := func() bool { return seesUnknownSource != nil && seesUnknownSource() }
+	changed := false
+	if _, cut := payload[referencesChangedTruncated]; cut && !seesEverything() {
+		delete(payload, referencesChangedTruncated)
+		delete(payload, referencesChangedTruncatedKinds)
+		changed = true
+	}
 	raw := payload[referencesChanged]
 	if len(raw) == 0 {
-		return false, nil
+		return changed, nil
 	}
 	var values []json.RawMessage
 	if err := json.Unmarshal(raw, &values); err != nil {
@@ -543,13 +554,17 @@ func redactEventReferences(payload map[string]json.RawMessage, sees func(string)
 			if !readsReference(kind, id) {
 				continue
 			}
-		} else if seesUnknownSource == nil || !seesUnknownSource() {
+		} else if !seesEverything() {
 			continue
 		}
 		kept = append(kept, value)
 	}
 	if len(kept) == len(values) {
-		return false, nil
+		return changed, nil
+	}
+	if len(kept) == 0 {
+		delete(payload, referencesChanged)
+		return true, nil
 	}
 	payload[referencesChanged], _ = json.Marshal(kept)
 	return true, nil

@@ -37,7 +37,7 @@ var goingItemTextQuery = `with wanted as (
     from unnest($1::text[], $2::text[], $3::text[]) as w(kind, id, block)
 )
 select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.text) - 150), $4::int),
-       null::text, null::text, null::int, null::text, null::text, null::text,
+       null::text, null::text, null::int, null::jsonb, null::text,
        v.project_key, v.owner, v.parties, '{}'::text[], false, '{}'::text[], v.id::text
   from wanted w
   join lateral (select ` + versions.TextOf("a") + ` as markdown, a.id, a.project_key, a.owner, a.parties
@@ -47,7 +47,7 @@ select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.tex
 union all
 select 'issue', i.key, null, i.status, i.assignee,
        (select count(*)::int from issues c where c.parent_key = i.key and c.status <> 'done'),
-       i.claimed_by->>'kind', i.claimed_by->>'id',
+       i.claimed_by,
        (select string_agg('#' || p.number || coalesce(' (' || p.state || ')', ''), ', ' order by p.number desc)
                  filter (where p.place <= 10)
                || case when count(*) > 10 then ', and ' || (count(*) - 10) || ' more' else '' end
@@ -61,11 +61,6 @@ select 'issue', i.key, null, i.status, i.assignee,
   from wanted w
   join issues i on i.key = w.id
  where w.kind = 'issue'`
-
-func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]going.Body, error) {
-	texts, _, err := goingItemTextProtected(ctx, pool, hits, runes, nil, nil, true)
-	return texts, err
-}
 
 func goingItemTextProtected(ctx context.Context, pool store.Queryer, hits []going.Hit, runes int, admittedRepos []string, admittedNumbers []int, everyPull bool) (map[string]going.Body, goingCopyProtection, error) {
 	texts := map[string]going.Body{}
@@ -89,10 +84,11 @@ func goingItemTextProtected(ctx context.Context, pool store.Queryer, hits []goin
 	defer rows.Close()
 	for rows.Next() {
 		var kind, id string
-		var passage, status, assignee, claimKind, claimID, pulls *string
+		var passage, status, assignee, pulls *string
 		var openChildren *int32
+		var claimed *model.Actor
 		var source displaymodel.SearchProtection
-		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &claimKind, &claimID, &pulls,
+		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &claimed, &pulls,
 			&source.Project, &source.Owner, &source.Parties, &source.TargetProjectKeys, &source.TargetOwnerRequired, &source.TargetParties, &source.ID); err != nil {
 			return nil, goingCopyProtection{}, err
 		}
@@ -109,7 +105,14 @@ func goingItemTextProtected(ctx context.Context, pool store.Queryer, hits []goin
 				open = int(*openChildren)
 			}
 			body := texts[key]
-			body.Fields = issueFields(deref(status), deref(assignee), open, deref(claimKind), deref(claimID), deref(pulls))
+			switch {
+			case claimed == nil:
+			case hidesDispatchActor(*claimed, "", referenceSeen(ctx)):
+				claimed = nil
+			default:
+				hidesDispatchActor(*claimed, "", protection.addProject)
+			}
+			body.Fields = issueFields(deref(status), deref(assignee), open, claimed, deref(pulls))
 			texts[key] = body
 		case passage != nil && strings.TrimSpace(*passage) != "":
 			texts[key] = going.Body{Passage: *passage}
@@ -167,13 +170,13 @@ func (s *server) goingItemBodies(ctx context.Context, hits []going.Hit, runes in
 	return texts, protection, nil
 }
 
-func issueFields(status, assignee string, openChildren int, claimKind, claimID, pulls string) string {
+func issueFields(status, assignee string, openChildren int, claimed *model.Actor, pulls string) string {
 	if assignee == "" {
 		assignee = "none"
 	}
 	claim := "nobody"
-	if claimID != "" {
-		claim = strings.TrimSpace(claimKind + " " + claimID)
+	if claimed != nil && claimed.ID != "" {
+		claim = strings.TrimSpace(claimed.Kind + " " + claimed.ID)
 	}
 	if pulls == "" {
 		pulls = "none"
@@ -191,11 +194,6 @@ func goingHitOf(result displaymodel.SearchResult) going.Hit {
 var goingNamedQuery = `select i.key, i.title, i.project_key from issues i
  where i.key = any($1::text[]) and ($2 = '' or i.project_key = $2) and ` + access.ProjectClause("i.project_key", "$3") + `
  order by array_position($1::text[], i.key)`
-
-func goingNamedIssues(ctx context.Context, pool *store.Pool, keys []string, project string, viewer model.Viewer) ([]going.Hit, error) {
-	hits, _, err := goingNamedProtected(ctx, pool, keys, project, viewer)
-	return hits, err
-}
 
 func goingNamedProtected(ctx context.Context, pool *store.Pool, keys []string, project string, viewer model.Viewer) ([]going.Hit, goingCopyProtection, error) {
 	rows, err := pool.Query(ctx, goingNamedQuery, keys, project, access.VisibilityArgument(viewer))

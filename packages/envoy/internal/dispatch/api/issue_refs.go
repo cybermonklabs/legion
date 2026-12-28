@@ -21,9 +21,6 @@ type issueRefResolved struct {
 }
 
 func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key, err := s.resolveIssueRef(r.Context(), r.URL.Query().Get("ref"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -93,9 +90,6 @@ func issueRefKeysOn(ctx context.Context, q queryer, ref string) ([]string, error
 	return keys, nil
 }
 
-// githubLinkHolders is each link, in any letter case, to one of the lower-case URLs of $1, with the
-// issue that holds it. A policy keeps a request's condition on lower(url) out of that expression's
-// index, so dispatch_external_link_keys searches it.
 const githubLinkHolders = `issue_external_links l join issues i on i.key = l.issue_key
 	where l.url = any(array(select found.url from public.dispatch_external_link_keys($1) found))`
 
@@ -104,8 +98,6 @@ type importHolder struct {
 	hidden       bool
 }
 
-// resolveImportHolder finds the issue that already holds the GitHub reference repo#number under
-// either address, or nil. An issue the caller cannot read answers as hidden, with no key or project.
 func resolveImportHolder(ctx context.Context, q store.Queryer, external, repo, number string) (*importHolder, error) {
 	var holders []importHolder
 	read := func(q store.Queryer) error {

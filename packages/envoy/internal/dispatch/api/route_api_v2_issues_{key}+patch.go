@@ -12,8 +12,11 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerPlacesIssueRanks, store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps, store.OwnerRecordsIssueWrites, store.OwnerRefreshesLinkedPullRequests, store.OwnerRepairsIssueTree, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
-		Method:     http.MethodPatch, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2,
-		Sight: sightPath,
+		Method:     http.MethodPatch,
+		Pattern:    "/issues/{key}",
+		Caller:     callerRule{Kind: callerSignedIn},
+		Versions:   onlyV2,
+		Sight:      sightPath,
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
@@ -105,8 +108,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"above the issue has is none of its own. "+issueRankText+" "+
 			"404 ISSUE_NOT_FOUND."+issueCloseChecksText, contracts.IssueTitleMax),
 		Handler:  s.patchIssueV2,
-		Resource: "issues", Kind: kindItem, Key: "{key}",
-		Body: requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},
+		Resource: "issues",
+		Kind:     kindItem,
+		Key:      "{key}",
+		Body:     requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: issuePatchAnswer{}, Advice: writeAdvice{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: statusChangeAnswer{}}},
@@ -126,8 +131,9 @@ var _ = declareRow(func(s *server) routeRow {
 				{Status: http.StatusServiceUnavailable, Body: statusChangeRefusal{}},
 			},
 		},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
-		KeyedFor: s.patchIssueKeyedRoute,
+		Scope:     scopeProject,
+		ProjectOf: projectPathIssue,
+		KeyedFor:  s.patchIssueKeyedRoute,
 		Refusals: documentRefusals(issueFieldRefusals(
 			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal,
 			sessionOutsideProjectRefusal, envoyUnreachableRefusal,

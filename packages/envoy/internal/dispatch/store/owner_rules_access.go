@@ -1,11 +1,9 @@
 package store
 
-// OwnerCreatesProject writes a new project, its delivery-rank setting and its event.
-// The request's viewer was resolved before the project existed and cannot pass its policies.
+// OwnerCreatesProject writes a new project, its delivery-rank setting and its event before the viewer can see it.
 const OwnerCreatesProject OwnerRule = "create a project before its viewer sees it"
 
-// OwnerManagesProjectAccess reads the owner for the route's authorization check and reads or
-// changes authorized access records. An administrator may manage a private project without seeing its content.
+// OwnerManagesProjectAccess permits authorized management without granting an administrator private content access.
 const OwnerManagesProjectAccess OwnerRule = "manage a project's access as its owner or administrator"
 
 // OwnerReadsSearchCandidates ranks the BM25 candidates of a search. pg_textsearch scores a text only for a role that
@@ -13,13 +11,10 @@ const OwnerManagesProjectAccess OwnerRule = "manage a project's access as its ow
 // applies the caller's policy, and the statement answers no score and no weight of a word.
 const OwnerReadsSearchCandidates OwnerRule = "rank the keyword candidates that a search's caller may read"
 
-// OwnerAnswersProjectMembership reads the membership answer for a verified access account.
-// The broker must learn whether a person sees a private project that the account itself cannot see.
+// OwnerAnswersProjectMembership answers membership for a verified broker account that cannot itself see the project.
 const OwnerAnswersProjectMembership OwnerRule = "answer a private project's membership for the broker"
 
-// OwnerReadsProjectRepositories reads a project's existence and repositories for a verified
-// repository reader. The broker needs every repository of a private project that the reader's own
-// credential cannot see.
+// OwnerReadsProjectRepositories answers repositories to a verified repository reader, independently of its credential's project visibility.
 const OwnerReadsProjectRepositories OwnerRule = "read a private project's repositories for the broker"
 
 // OwnerReadsRepositoryReferences reads whether any project names a repository, and whether one the

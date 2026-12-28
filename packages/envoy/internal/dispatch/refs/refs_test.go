@@ -854,6 +854,69 @@ func TestMergeChangesNamesEachTargetOnceWithinTheCap(t *testing.T) {
 	}
 }
 
+// TestPastTheCapOnlyWhatEveryWriterSeesIsCounted: a text names as many issues of one project as an event lists, and one
+// of another, which only alice sees once it is private. While both are public the event names the kind alone, whoever
+// wrote it, also a person that Dispatch keeps no record of.
+func TestPastTheCapOnlyWhatEveryWriterSeesIsCounted(t *testing.T) {
+	t.Parallel()
+	type counted struct {
+		Targets, Beside int
+		Cut             bool
+	}
+	server, alice, bob, stranger := []model.Actor(nil), model.BrowserActor("alice"), model.BrowserActor("bob"), model.BrowserActor("stranger")
+	kindAlone := counted{Cut: true}
+	kindAndPublic, listed := counted{Beside: CountedChangeLimit, Cut: true}, counted{Targets: CountedChangeLimit, Beside: 1}
+	for _, test := range []struct {
+		visibility string
+		want       []counted
+		writers    [][]model.Actor
+	}{
+		{"public", []counted{kindAlone, kindAlone, kindAlone, kindAlone}, [][]model.Actor{server, {alice}, {alice, bob}, {stranger}}},
+		{"private", []counted{kindAndPublic, kindAndPublic, listed, listed}, [][]model.Actor{server, {alice}, {bob}, {alice, bob}}},
+	} {
+		t.Run(test.visibility, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			tx, err := storetest.Open(t).Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
+			for _, statement := range []string{
+				`insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full')
+					on conflict (email) do update set member_kind = excluded.member_kind`,
+				`insert into projects (key, name, default_assignee, visibility) values
+					('OPEN', 'Open', 'alice', 'public'), ('SHUT', 'Shut', 'alice', '` + test.visibility + `')`,
+				`insert into project_access (project_key, principal_kind, principal, added_by)
+					values ('SHUT', 'person', 'alice', '{"kind":"user","id":"alice"}')`,
+				`insert into issues (key, project_key, number, title, created_by, rank)
+					select p || '-' || n, p, n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'U' || n
+					from unnest(array['OPEN', 'SHUT']) p cross join generate_series(1, 100) n`,
+			} {
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			targets := []Target{{Kind: "issue", ID: "SHUT-1"}}
+			for number := range CountedChangeLimit {
+				targets = append(targets, Target{Kind: "issue", ID: "OPEN-" + strconv.Itoa(number+1)})
+			}
+			for index, writers := range test.writers {
+				changes, err := CountedChanges(WithWriters(ctx, writers), tx, targets)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := (counted{len(changes.Targets), len(changes.Beside), changes.Truncated()}); got != test.want[index] {
+					t.Errorf("written by %+v: %+v, want %+v", writers, got, test.want[index])
+				}
+				if merged := MergeChanges(changes, changes); !reflect.DeepEqual(merged, changes) {
+					t.Errorf("written by %+v: the changes merged with themselves are %+v, want %+v", writers, merged, changes)
+				}
+			}
+		})
+	}
+}
+
 func TestCountedChangesRecordsTheProjectOfADocumentsAsk(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

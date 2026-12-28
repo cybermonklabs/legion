@@ -80,11 +80,11 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 	storageCutoverRequireTimeline(t, builds, previous, 9001, first.DeployedAt)
 	storageCutoverRequireTailCommand(t, builds, builds.build.executable())
 	hiddenProject := previous.send(t, http.MethodPost, "/api/v1/projects",
-		jsonBody(t, map[string]string{"key": "GROUPSECRET", "name": "Earlier private group work"}), asUser(dispatchTestLogin))
+		jsonBody(t, map[string]string{"key": "GRPSECRET", "name": "Earlier private group work"}), asUser(dispatchTestLogin))
 	if hiddenProject.status != http.StatusCreated {
 		t.Fatalf("create the preceding build's private-state fixture: %s", hiddenProject)
 	}
-	execSQL(`update projects set visibility = 'private' where key = 'GROUPSECRET'`)
+	execSQL(`update projects set visibility = 'private' where key = 'GRPSECRET'`)
 
 	builds.migrateLane(t, builds.executable)
 	current := builds.startCurrent(t, serverEnv)
@@ -602,7 +602,7 @@ func storageCutoverRequirePreviousGroupPrivacy(t *testing.T, builds *twoBuilds, 
 	if signedIn := previous.send(t, http.MethodGet, "/auth/whoami", "", asUser(reader)); signedIn.status != http.StatusOK {
 		t.Fatalf("sign in the preceding build's full reader: %s", signedIn)
 	}
-	for _, key := range []string{"GROUPSECRET", "NOEXIST"} {
+	for _, key := range []string{"GRPSECRET", "NOEXIST"} {
 		answer := previous.send(t, http.MethodGet, "/api/v2/projects/"+key+"/access", "", asUser(reader))
 		if answer.status != http.StatusNotFound {
 			t.Fatalf("preceding full reader sees project %s: %s, want the missing-project answer", key, answer)
@@ -614,7 +614,7 @@ func storageCutoverRequirePreviousGroupPrivacy(t *testing.T, builds *twoBuilds, 
 				session := "private-roll-" + version + "-" + operation
 				shown := "visible-roll-" + version + "-" + operation
 				if _, err := builds.database.Pool.Exec(t.Context(), `insert into agent_sessions (id, project_key, placed_by_broker, person)
-					values ($1, 'GROUPSECRET', true, $2)`, session, dispatchTestLogin); err != nil {
+					values ($1, 'GRPSECRET', true, $2)`, session, dispatchTestLogin); err != nil {
 					t.Fatal(err)
 				}
 				create := func(name string, sessions []string) delivery.SessionGroup {

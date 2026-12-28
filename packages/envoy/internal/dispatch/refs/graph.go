@@ -193,11 +193,6 @@ func edgeFrom(alias string) string {
 		else ` + alias + `.from_id end)`
 }
 
-// nodeEdges is the rows of graph_edges whose end, "from" or "to", is the node of kind that the
-// parameter id names, as the from item g and its condition. The view spells the id of an ask, a
-// comment, a message, a document and a component in an expression over its key, and row security
-// keeps a condition on such an expression out of an index search. So each relation that the view
-// reads by one comes here from its own table by the key (keyedEdges), and the view answers the rest.
 func nodeEdges(end, kind, id string) string {
 	address := id
 	if end == "to" {
@@ -218,9 +213,6 @@ func nodeEdges(end, kind, id string) string {
 		) g where true`
 }
 
-// keyedEdges is the relations nodeEdges reads by key: the test of a row g of graph_edges that they
-// are, and the arms that answer them as the view's arms over the same tables do (migration
-// 20261222162113), with the relations that its tuple arm answers for a row that names its node.
 func keyedEdges(end, kind, id string) (replaced string, arms []string) {
 	key, address := store.CanonicalUUID(id+`::text`), id
 	if end == "to" {
@@ -330,8 +322,6 @@ func keyedEdges(end, kind, id string) (replaced string, arms []string) {
 	return "", nil
 }
 
-// placedEdges is the anchored_to and the owned_by out of the row of table whose id is key, while
-// that row names no node. anchored is the document that the row x is anchored to.
 func placedEdges(kind, table, anchored, key string) string {
 	return `select '` + kind + `', x.id::text, place.kind, 'artifact', a.ref_key, x.created_at, null, null
 			from (
@@ -342,17 +332,12 @@ func placedEdges(kind, table, anchored, key string) string {
 			join artifacts a on a.id = place.artifact_id`
 }
 
-// anchoredEdges is the anchored_to into the document whose ref_key is address, out of the rows of
-// table that name no node, by the ids that the owner function keys finds in the anchor's index.
 func anchoredEdges(kind, table, keys, address string) string {
 	return `select '` + kind + `', x.id::text, 'anchored_to', 'artifact', ` + address + `, x.created_at, null, null
 			from ` + table + ` x where ` + rowNamesNoNode(`x.node_kind`) + ` and x.id = any(array(select found.id
 				from public.` + keys + `(array(select a.id from artifacts a where a.ref_key = ` + address + `)) found))`
 }
 
-// projectedEdges is graph_edges' tuple arm for the relations out of nodes of fromKind that narrow
-// keeps: each while its newest tuple asserts, a row of table carries its node (projectionCarries)
-// and that node is not gone.
 func projectedEdges(table, fromKind, narrow string) string {
 	return `select newest.from_kind, newest.from_id, newest.kind, newest.to_kind, newest.to_id, newest.at, newest.legacy_source_seq, null
 			from (` + graphstore.CurrentTupleRead(blockRefTupleRelation, blockRefTupleRelation+`, t.at, t.legacy_source_seq, t.asserted`,
@@ -363,8 +348,6 @@ func projectedEdges(table, fromKind, narrow string) string {
 					where live.kind = newest.from_kind and live.id = newest.from_id and live.state <> '` + graphstore.StateGone + `')`
 }
 
-// componentKeys is the project_key and the id of each component that addresses, a text[], names as
-// '<project>/<id>'. A project's key holds no slash (projects_key_check), so the first one ends it.
 func componentKeys(addresses string) string {
 	return `(select distinct split_part(address, '/', 1) as project_key, substr(address, strpos(address, '/') + 1) as id
 				from unnest(` + addresses + `) address where strpos(address, '/') > 0 offset 0)`
@@ -625,7 +608,9 @@ func blockKindAt(kind string) string {
 // omitted, and so is one whose other end is a node kind this build does not know; on a
 // document's read, so is one at a block that no longer exists. An edge whose other end is a
 // block carries that block's stored excerpt. Document mentions carry the source's name as
-// excerpt; the API replaces it with the containing block.
+// excerpt; the API replaces it with the containing block. A relation that the view finds by an
+// expression over a key comes from its own table by that key instead, by the view's own arm
+// (nodeEdges), because row security keeps a condition on such an expression out of an index search.
 //
 // who is the person or session the read acts for, which decides which nodes it answers at all:
 // an edge whose other end is reserved for its author is absent for every other reader, and so
@@ -1437,9 +1422,7 @@ var _ = declareNodeKind("issue", resolvedKind(loadIssueNodes))
 // loadIssueNodes resolves issue nodes. An issue is made by its creator; its last change is the
 // latest event that wrote its own fields (issue.created, issue.updated, issue.closed: a claim, a
 // deploy notice or a comment is no change of it), by that event's actor. It belongs to its parent
-// issue, which has no versions. That parent can stand in a project the reader may not see, so its
-// key is read from its own row, whose policy decides. Its status is read in the same statement, for
-// TargetNames.
+// issue, which has no versions. Its status is read in the same statement, for TargetNames.
 func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, keys []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("issue", "i.key")
 	rows, err := q.Query(ctx, `
@@ -1981,8 +1964,6 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 
 var _ = declareNodeKind("message", resolvedKind(loadMessageNodes))
 
-// loadMessageNodes resolves message nodes. A reader can see a reply without the message it answers,
-// so the id of that message is read from its own row, whose policy decides.
 func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("message", "m.id::text")
 	rows, err := q.Query(ctx, `

@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// withoutTriggers runs statements as a release before the keys left their rows, with nothing stamped.
 func withoutTriggers(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) {
 	t.Helper()
 	keylesstest.DropConstraints(t, database.Pool)
@@ -66,7 +65,6 @@ func requireSourceProject(t *testing.T, database *store.Store, table, id, want s
 	}
 }
 
-// addBeforeKeys is the control of these tests: it takes a source without keys for one that needs no protection.
 func addBeforeKeys(p *goingCopyProtection, source displaymodel.SearchProtection) {
 	if deref(source.Project) != "" {
 		p.projects = append(p.projects, *source.Project)
@@ -85,7 +83,6 @@ type sourceRunner struct {
 	requests *store.Store
 }
 
-// newSourceRunner starts the runs of bob, a full member whom no project lists.
 func newSourceRunner(t *testing.T, rig *privateProjectRig) *sourceRunner {
 	t.Helper()
 	seedMember(t, rig.database, rig.deps, "bob", "full", "")
@@ -169,7 +166,6 @@ func (r sourceRun) copied(t *testing.T) []string {
 	return projects
 }
 
-// requireRead holds the run, its steps and its frames to what bob may read once the private project is closed to him.
 func (r sourceRun) requireRead(t *testing.T, what string, readable bool) {
 	t.Helper()
 	get := func(id string) *httptest.ResponseRecorder {

@@ -237,6 +237,8 @@ func TestAFirstUseAndATieFinishAfterTheOtherRollsBack(t *testing.T) {
 	requireOtherSessionsUnchanged(t, ctx, database)
 }
 
+// TestARowThatWaitedForAFirstUseHoldsBackTheSessionsPlacement: a placement looks for rows that name the session before
+// its wait and after it, and only the second look can find this one.
 func TestARowThatWaitedForAFirstUseHoldsBackTheSessionsPlacement(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -274,7 +276,6 @@ func TestARowThatWaitedForAFirstUseHoldsBackTheSessionsPlacement(t *testing.T) {
 				t.Errorf("the %s that waited holds %+v, want %+v", row.name, held, row.rowBefore)
 			}
 
-			// The look before the wait found no row to lock, so only the look after it can hold the placement back.
 			placed := placement.writeBehind(t, ctx, database, child)
 			child.commit(t, ctx)
 			placed()

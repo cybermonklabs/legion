@@ -1611,10 +1611,14 @@ or no claim at all. Each listener sweeps at a phase of its own in each five minu
 read from a hash of its host name (in Kubernetes, the pod's name), so its first sweep comes within
 five minutes of its start and two listeners started together do not sweep together. A sweep's
 pass walks the kept copies of every role from where its last completed pass left off. It reads
-the stream's newest sequence as a common bound, then reads the default and keep-time copy
-families through that bound with separate filters, and the head and cursor of each lane it finds.
-An empty copy family costs no stored-message read. Only the stream leader answers these reads. Each
-read loads the file-store block that holds its message. Reading the head of every lane across the
+the stream's newest sequence as a bound, then reads each message under `notifications.envoy.kept.>`
+through that bound, passes over each that is no role copy (a drain cursor, an expiry notice), and
+reads the head and cursor of each lane it finds. It uses one filter for the default and keep-time
+copies because nats-server loads every file-store block from a read's start to its match with the
+stream locked, so a filter of the rarer family would cross hours of the stream in one read. An
+empty kept prefix costs no stored-message read. Only the stream leader answers these reads. A
+read of a lane's head or cursor, and the read back below, loads the block that holds its message.
+Reading the head of every lane across the
 stream's 72 hours would load about the whole stream into the leader's memory. The next pass
 starts at the oldest copy whose cursor has not passed it or whose lane head the sweep could not
 read, and that the stream still holds. A copy at the stream's 72-hour age limit can leave between
@@ -1852,15 +1856,20 @@ when the stream does not give that list - no answer within `roleKeepDrainWindow`
 lost with its connection is sent again within that window) or a stream error - a claim's
 handover drains only the default lane, and a sweep's handover the lanes on which the sweep
 found copies left, and the default lane),
-under the role's guard, each from its own cursor under its own claims, in turns
+under the role's guard, each past its own cursor under its own claims, in turns
 (`handOverKeptLanes`): each pass of a lane runs in turn, and a lane whose next pass must wait - a
 read or a walk that failed, on its own widening pauses, or the default lane under another walk's
 claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
-lanes are walked, so no lane holds another back. A copy
+lanes are walked, so no lane holds another back. A walk reads its lane's head again and starts
+after the cursor. In a sweep, each read of the handover and of the wake after it starts at the next
+copy of the lane that the pass's walk found (`nextKeptCopyOn`): from one copy of a lane to its next,
+nats-server loads every block for an exact subject too. It starts after the cursor where the cursor
+has gone back behind the one the pass judged, where the walk found no such copy, and where the stream
+no longer holds that copy with its stored time. A copy
 that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's
 part, the second left to that walk and the sweep. Copies of one lane reach the holder in stream
 order, and two lanes carry no order between them. The sweep reads
-the default lanes and the keep-time lanes with two filters from its one position, keys each lane by
+the default lanes and the keep-time lanes with one filter from its one position, keys each lane by
 role and keep time, and holds that position at the lowest copy any lane still holds unfinished; a
 lane's copies wake their role while 20 minutes of their own keep are left. A copy's kind is its
 owner's: unless it is already an outbox or a Dispatch post copy, a copy with a keep time whose
@@ -2188,9 +2197,11 @@ stream keeps one copy for its duplicate window (`handoverPendingNotice`), saying
 pending, that the messages wait until both records name one principal, and when the handover
 record ends as that pass reads it, and naming no count, sender,
 topic or summary of them. Each pending pass that finds a message a pass would copy on the
-replaced session's subject, or whose check for one runs out of its time, logs `listener held a
-handover: the replaced session has no known-session record` at ERROR and counts
-`envoy_listener_handovers_pending_total` (`handoverPending`); the pass that ends the record tells
+replaced session's subject, or whose check times out or returns `bus.ErrUnreadableSubject`
+while the parent context remains active, logs `listener held a handover: the replaced session
+has no known-session record` at ERROR and counts
+`envoy_listener_handovers_pending_total` (`handoverPending`); other immediate read errors return
+without that alert. The pass that ends the record tells
 and pages nobody. Only a registration creates a known-session record, so a record lost before the
 claim stays absent until the replaced session registers again, and no pending handover copies a
 message or names a successor without a record that shows both sessions register as one principal.
@@ -2384,10 +2395,10 @@ window, every later note of that role there joins it, and once the hour has ende
 posts one message naming every event of the window, through the issue message route's own writer
 (`api.Background.PostSystemMessage`) under the same system actor, so it wakes no route either.
 The writer records the role and exact source event IDs before inserting that message, so its
-stored protection includes every counted source's projects, required parties and author readers.
+stored protection includes every counted source's projects and required parties.
 The note and the `role.undelivered` event retain their copied source protection too.
 A retry that attaches verified source identities to an existing message accumulates protection
-without removing projects or readers already copied, or broadening its required parties.
+without removing projects already copied, or broadening its required parties.
 An unresolved summary from the outbox's system author retains unknown source protection until
 verified source identities are attached; it cannot satisfy the canonical completeness check.
 An unresolved row keeps the canonical unfilled-row read rule; it does not block unrelated ordinary messages or events.

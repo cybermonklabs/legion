@@ -199,14 +199,8 @@ var (
 	nameLiteral = regexp.MustCompile(`'[a-z_][a-z0-9_]*(?:\([a-z0-9_, \[\]]*\))?'`)
 )
 
-// viewerFunctions are the functions by which every policy asks what the viewer sees. Each is judged by its own calls,
-// and a function that asks them by its other reads.
 var viewerFunctions = []string{"dispatch_privacy_active", "dispatch_viewer_projects"}
 
-// reachedFrom does not count a name that is a whole string literal, such as 'asks' in to_regclass('asks'): the text
-// names the relation and reads no row of it. Where a reached function builds SQL, the literal can become a table that
-// this SQL reads, so there each one counts. A body of language sql is parsed, because the words of its text also hold
-// its parameters, and one can have the name of a table.
 func (c checkCatalog) reachedFrom(function string) (tables []string, dynamic bool) {
 	if tables, dynamic = c.namedFrom(function, false); !dynamic {
 		tables, _ = c.namedFrom(function, true)
@@ -420,7 +414,6 @@ const (
 	cataloguePrivateProject  = `update public.projects set visibility = 'private' where key = 'CAT'`
 	cataloguePublicProjects  = `update public.projects set visibility = 'public' where visibility = 'private'`
 	catalogueNothingPrepared = `update public.project_privacy_preparations set state = 'cancelled'`
-	catalogueHiddenMessage   = `update public.messages set target_owner_required = true where id = '` + catalogueMessageID + `'`
 	catalogueLimitedViewer   = `select set_config('dispatch.viewer_open', 'false', true)`
 	catalogueUnseenProject   = `insert into public.projects (key, name, default_assignee, visibility) values ('CATUNSEEN', 'catalogue unseen', 'a', 'private') on conflict do nothing`
 
@@ -654,7 +647,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_search_term_counts": {
 		Rows: []string{
 			catalogueProject, catalogueIssues, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages,
-			catalogueHiddenMessage, catalogueTermCounts, catalogueTermTotals, catalogueKeyFills, catalogueQueuedComment,
+			catalogueTermCounts, catalogueTermTotals, catalogueKeyFills, catalogueQueuedComment,
 		},
 		Calls: []OwnerFunctionCall{
 			{Setup: []string{catalogueLimitedViewer, catalogueUnseenProject}, SQL: `select * from public.dispatch_search_term_counts('CAT', array['catalogueword'])`},
@@ -742,79 +735,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			{SQL: `select * from public.session_title_readable($1, $2::jsonb)`, Args: []any{"cat-session", `{"open":true,"sees":["CAT"],"person":"a"}`}},
 		},
 	},
-	"dispatch_graph_node_recorded": {
-		Rows: []string{
-			`insert into public.graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-				values ('issue', 'CAT-1', 'issue', 'project', 'active', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1) on conflict do nothing`,
-		},
-		Calls: []OwnerFunctionCall{
-			{SQL: `select public.dispatch_graph_node_recorded($1, $2)`, Args: []any{"issue", "CAT-1"}},
-		},
-	},
-	"dispatch_kept_ask_counts_v1": {
-		Rows: []string{
-			// The function answers nothing while a row of this kind stands. Deleting them all would leave the table with
-			// too few rows to prove anything.
-			`update public.backlink_pending set kind = 'graph_node', key = 'issue:CAT-' || id where kind = 'everything'`,
-			`insert into public.backlink_pending (id, kind, key) overriding system value
-				select 1000 + row_number() over (), arm.kind, arm.key from (values
-					('graph_node', 'issue:CAT-1'),
-					('graph_node', 'block:lens/cat#b1'),
-					('graph_node', 'block:CAT-1/spec#b1'),
-					('document_block', 'CAT-1/spec#b1'),
-					('document_block', 'CAT-1/spec#b2'),
-					('graph_node', 'artifact:CAT-1/spec'),
-					('artifact', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
-					('graph_node', 'comment:cccccccc-cccc-4ccc-8ccc-cccccccccccc'),
-					('graph_node', 'comment_block:comment/cccccccc-cccc-4ccc-8ccc-cccccccccccc#b1'),
-					('comment_block_row', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc/b1'),
-					('graph_node', 'message:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'),
-					('graph_node', 'message_block:message/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee#b1'),
-					('message_block_row', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee/b1'),
-					('graph_node', 'ask:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'),
-					('graph_node', 'ask_block:ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1#b1'),
-					('ask_block_row', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1/b1'),
-					('ask_block_target', 'ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2#question')
-				) arm (kind, key)`,
-			`insert into public.artifacts (id, project_key, slug, name, kind, created_by, ref_key)
-				values ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'CAT', 'spec', 'spec', 'doc', '{"kind":"user","id":"a"}', 'CAT-1/spec')`,
-			`insert into public.refs (from_kind, from_id, to_kind, to_id) values
-				('issue', 'CAT-1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'),
-				('lens_block', 'lens/cat#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'),
-				('artifact', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
-			`insert into public.block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version, to_types) values
-				('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'b1', 'CAT-1/spec#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 1, null),
-				('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'b3', 'CAT-1/spec#b3', 'ask_block', 'CAT-1/spec#b2', 1, '{decision}')`,
-			`insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
-				('block', 'CAT-1/spec#b1', 'mentions', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1),
-				('block', 'CAT-1/spec#b3', 'mentions', 'ask_block', 'CAT-1/spec#b2', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1)`,
-			// These statistics are of the migrations' own tuples, none of which is at a block or an ask. By them the planner
-			// searches for the kind alone, and the call would not show the search for the id.
-			`select pg_clear_attribute_stats('public', 'graph_tuples', named, false) from unnest(array['from_kind', 'to_kind']) named`,
-			`insert into public.comment_block_refs (comment_id, block_id, from_node, to_kind, to_id)
-				values ('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'b1', 'comment/cccccccc-cccc-4ccc-8ccc-cccccccccccc#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
-			`insert into public.message_block_refs (message_id, block_id, from_node, to_kind, to_id)
-				values ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'b1', 'message/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
-			`insert into public.ask_block_refs (ask_id, block_id, from_node, to_kind, to_id)
-				values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'b1', 'ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
-			`insert into public.ask_blocks (ask_id, block_id, node_id, type, text_sha256, excerpt, changed_revision, changed_at, position)
-				values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 'question', 'ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2#question', 'paragraph', '', '', 1, timestamptz '2026-01-01 00:00:00+00', 0)`,
-			// The check turns the marking triggers off, so the storage identity that the function compares is empty.
-			`insert into public.backlink_counts (target_kind, target_id, definition, storage, count, keys, deltas, counted_at, source_restricted) values
-				('ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3', 'catalogue', '', 1, '{}', '{}', timestamptz '2026-01-01 00:00:00+00', false),
-				('ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4', 'catalogue', '', 1, '{}', '{}', timestamptz '2026-01-01 00:00:00+00', false)`,
-			`insert into public.backlink_marks (id, target_kind, target_id) overriding system value values (1001, 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4')`,
-		},
-		Calls: []OwnerFunctionCall{
-			{
-				SQL: `select * from public.dispatch_kept_ask_counts_v1($1, $2, $3)`,
-				Args: []any{
-					[]string{"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4"},
-					"catalogue", `{"author":{"kind":"person","id":"a"}}`,
-				},
-			},
-		},
-	},
 }
 
 func lookupOwnerProof(proofs map[string]OwnerFunctionProof, key string) (OwnerFunctionProof, bool) {
@@ -840,6 +760,9 @@ func unionSorted(a, b []string) []string {
 // Each function must have listed calls in ownerFunctionProofs that together find a row by an index
 // in every reached protected table without reading any protected table or index whole. A whole read
 // that indexExceptions names by its table and its function is no fault.
+//
+// The two functions by which every policy asks what the viewer sees are judged by their own calls, and a function that
+// asks them by its other reads. A table named only in a string literal counts as reached where the function builds SQL.
 func ProveOwnerFunctionIndexes(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1225,6 +1148,8 @@ func judgeCalls(ctx context.Context, tx pgx.Tx, statement requestStatement, func
 			}
 			whole, unproved, kind := judgeReads(reads[table], rows.held, request.byTable[len(bitmapScans)-1][table])
 			switch {
+			case whole && listed && wholeReaderBeside(functions, function, table, catalog):
+				deferred.add(statement, name, table, "a function beside it reads the whole table on purpose, so the counters do not show what this one reads")
 			case whole:
 				found.add(statement, IndexFault{Table: table, Function: name, Whole: true})
 			case unproved != nil && refused == nil:
@@ -1237,6 +1162,15 @@ func judgeCalls(ctx context.Context, tx pgx.Tx, statement requestStatement, func
 		}
 	}
 	return reads, nil
+}
+
+// wholeReaderBeside says that functions holds another function than function that indexExceptions lets read table whole.
+func wholeReaderBeside(functions []string, function, table string, catalog checkCatalog) bool {
+	return slices.ContainsFunc(functions, func(beside string) bool {
+		return beside != function && slices.ContainsFunc(indexExceptions, func(exception indexException) bool {
+			return exception.table == table && exception.function == catalog.bodies[beside].Name
+		})
+	})
 }
 
 func judgeReads(reads tableReads, rows int64, beside []indexSearch) (whole bool, unproved error, kind unprovedKind) {

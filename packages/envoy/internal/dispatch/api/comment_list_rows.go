@@ -257,9 +257,6 @@ func (s *server) buildCommentList(ctx context.Context, who model.Actor, owner ow
 	return newCommentList(basis.commentListStamp, basis.createdAt, rows, nil), nil
 }
 
-// commentListMoved is the error of a list whose reader sees other projects in the update's snapshot than when its basis
-// was read. The key, the entity tag and the kept rows belong to the sight before, so the read starts again under ctx,
-// which carries the snapshot's viewer.
 type commentListMoved struct{ ctx context.Context }
 
 func (commentListMoved) Error() string {

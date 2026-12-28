@@ -453,6 +453,10 @@ func TestALimitedMemberMarksTheirOwnUnplacedSession(t *testing.T) {
 	seedExec(t, rig.database, "the member's unplaced session", `insert into agent_sessions (id, person) values ($1, $2)`, session, member)
 	seedMember(t, rig.database, rig.deps, member, "restricted", brokerTestProject)
 	rig.makePrivate(t)
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=limited-agent-mark-test", asUser(member)).servedBy(rig.database).read()
+	subscribeEvents(t, client, "events", nil)
 	const state = "/api/v1/me/agents/" + session + "/state"
 	marks := []struct {
 		name, method, path string
@@ -502,7 +506,10 @@ func TestALimitedMemberMarksTheirOwnUnplacedSession(t *testing.T) {
 		}
 	}
 	const last = "End of limited member marks"
-	rig.issue(t, brokerTestProject, last, nil)
+	marker := rig.issue(t, brokerTestProject, last, nil)
+	if got := agentMarkSessions(t, readAgentMarkFrames(t, client, marker), member); len(got) != len(marks) {
+		t.Errorf("the limited maker got %d live marks, want %d", len(got), len(marks))
+	}
 	for _, path := range []string{"/api/v1/events/log", "/api/v2/events"} {
 		body := awaitHorizonRead(t, rig.database, path, func() string {
 			response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, member)

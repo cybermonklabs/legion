@@ -24,9 +24,7 @@ const (
 type issueSessionsFillOutcome int
 
 const (
-	// issueSessionsFillBlocked is a locked table, or an event that moved the batch's end: no batch size avoids either.
 	issueSessionsFillBlocked issueSessionsFillOutcome = iota
-	// issueSessionsFillIssueHeld is a locked issue among those of the batch: a smaller batch can end before it.
 	issueSessionsFillIssueHeld
 	issueSessionsFillCommitted
 	issueSessionsFillFinished
@@ -100,6 +98,9 @@ const fillIssueSessionsBatchTail = fillIssueSessionsPairs + `, parents as materi
 	       (select seq from last_row)
 `
 
+// FillIssueSessions fills issue_sessions from the event log in committed batches until no event is left. It holds its
+// progress row while it tries the owner locks of a batch's issues, so it waits for none of them: behind a locked issue it
+// tries a smaller batch. A batch whose end moved between its two reads is tried again.
 func (s *Store) FillIssueSessions(ctx context.Context) (int64, error) {
 	var owed bool
 	if err := s.Pool.QueryRow(ctx, `select exists (select from issue_sessions_fill)`).Scan(&owed); err != nil {
@@ -136,9 +137,6 @@ func (s *Store) FillIssueSessions(ctx context.Context) (int64, error) {
 	}
 }
 
-// fillIssueSessionsBatch tries until a batch of at most size events is committed. Behind a locked issue it halves the
-// batch, so the events before that issue do not wait for it. A batch that is tried again at the same size waits longer
-// after each try.
 func (s *Store) fillIssueSessionsBatch(ctx context.Context, size int) (issueSessionsFilled, error) {
 	var retries int
 	var lastWaitLog time.Time
@@ -213,7 +211,6 @@ func (s *Store) tryFillIssueSessionsBatch(ctx context.Context, batchSize int) (r
 	if err := tx.QueryRow(ctx, ownersQuery, args...).Scan(&issueKeys, &nextIssue, &nextSeq); err != nil {
 		return 0, issueSessionsFillBlocked, fmt.Errorf("read the owners of an issue_sessions fill batch: %w", err)
 	}
-	// A progress-row holder must not keep a route waiting for an owner's lock.
 	if nextIssue == nil {
 		if _, err := tx.Exec(ctx, `delete from issue_sessions_fill`); err != nil {
 			return 0, issueSessionsFillBlocked, fmt.Errorf("finish the issue_sessions fill: %w", err)
@@ -244,7 +241,6 @@ func (s *Store) tryFillIssueSessionsBatch(ctx context.Context, batchSize int) (r
 		}
 		return 0, issueSessionsFillBlocked, fmt.Errorf("fill a batch of issue_sessions: %w", err)
 	}
-	// Non-session events can shift a LIMIT without waiting for the pair table.
 	if (nextIssue == nil) != (lastIssueKey == nil) || (nextIssue != nil && (*nextIssue != *lastIssueKey || *nextSeq != *lastSeq)) {
 		return 0, issueSessionsFillBlocked, nil
 	}

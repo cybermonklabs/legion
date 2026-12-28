@@ -32,7 +32,10 @@ _EVENT_STORE_PARTS = [
         "event_store_boot_test",
         "TestDispatchAppliesTheEventStoreAtBoot",
         "clickhouse_before_starting_state",
-        {"tags": ["cpu:4"]},
+        {"tags": [
+            "cpu:4",
+            "exclusive-if-local",
+        ]},
     ),
     ("event_store_late_repository_test", "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot", "clickhouse_migrated", {}),
     ("event_store_reader_filter_test", "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository", "clickhouse_migrated", {}),
@@ -1076,6 +1079,7 @@ content_cutover_builds(
         "//:go_work",
         "//packages/envoy:tree",
     ],
+    tags = ["manual"],
 )
 
 # keep
@@ -1086,7 +1090,6 @@ content_cutover_builds(
         data = [
             ":all_files",
             ":content_cutover_basebuild_test.go",
-            "//packages/envoy/internal/dispatch/api:content_cutover_fixture_test.go",
             "//packages/envoy/internal/dispatch/api:go_files",
             "//packages/envoy/internal/dispatch/api:test_files",
             "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",

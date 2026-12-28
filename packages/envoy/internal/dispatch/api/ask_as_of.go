@@ -74,8 +74,6 @@ func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool,
 	return s.inboxAtTheCutUnder(ctx, rows, trees, elementsOf(""), known)
 }
 
-// inboxAtTheCutUnder takes the decision of the snapshot that read rows on whom their reader may
-// know: a later one could leave out the person of an ask that a filter by that person listed.
 func (s *server) inboxAtTheCutUnder(ctx context.Context, rows []inboxAsk, trees bool, at func(int) string, known knownPastWaits) error {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return nil

@@ -3,6 +3,7 @@ package store
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -75,13 +76,30 @@ func TestDeliveryRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
 	}
 }
 
+// laterActivatedRelations get their keys and policies from migrations of their own after the delivery stage, so the
+// delivery registry holds them as activated and the stage's SQL names none of them.
+var laterActivatedRelations = []string{
+	"issue_folds", "issue_last_event", "issues_never_appended", "search_builtin_ranking", "search_word_counts",
+	"search_word_projects", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports",
+}
+
 func TestDeliveryRowSecurityRendererActivatesOnlySettledRelations(t *testing.T) {
 	t.Parallel()
+	rendered, err := RowSecuritySettledDeliverySQL(deliveryMigrationRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range laterActivatedRelations {
+		if strings.Contains(rendered, name) {
+			t.Errorf("the delivery stage names %s, which a later migration activates", name)
+		}
+	}
 	classes := cloneRowSecurityClasses(deliveryMigrationRegistry)
 	activateDeliveryRowSecurity(classes)
 	for name, table := range classes {
 		if table.Surface == "relationships" {
-			settled := slices.Contains(graphRowSecurityRelations, name) || slices.Contains(deliveryRowSecurityRelations, name)
+			settled := slices.Contains(graphRowSecurityRelations, name) || slices.Contains(deliveryRowSecurityRelations, name) ||
+				slices.Contains(laterActivatedRelations, name)
 			if table.Activated != settled {
 				t.Errorf("%s is activated=%t in the fixed delivery registry, want %t", name, table.Activated, settled)
 			}
@@ -139,16 +157,15 @@ func TestDeliveryRowSecurityServerTablesRefuseRequestReadsAndWrites(t *testing.T
 			relation := pgx.Identifier{"public", name}.Sanitize()
 			var row []byte
 			var first string
-			var privileges bool
+			var held bool
 			if err := database.Pool.QueryRow(t.Context(), `select to_jsonb(t),
 				(select attname::text from pg_attribute where attrelid = $1::regclass and attnum > 0 and not attisdropped order by attnum limit 1),
-				has_table_privilege('dispatch_app', $1, 'SELECT') and has_table_privilege('dispatch_app', $1, 'INSERT')
-				and has_table_privilege('dispatch_app', $1, 'UPDATE') and has_table_privilege('dispatch_app', $1, 'DELETE')
-				from `+relation+` t limit 1`, "public."+name).Scan(&row, &first, &privileges); err != nil {
+				has_table_privilege('dispatch_app', $1, 'SELECT, INSERT, UPDATE, DELETE')
+				from `+relation+` t limit 1`, "public."+name).Scan(&row, &first, &held); err != nil {
 				t.Fatal(err)
 			}
-			if !privileges {
-				t.Fatal("the request role lacks table privileges, so a refusal would not prove row security")
+			if held {
+				t.Error("the request role holds a right on a table that is closed to it")
 			}
 			for _, viewer := range []relationshipPolicyCase{
 				{name: "full", person: "reader", open: true},
@@ -157,6 +174,7 @@ func TestDeliveryRowSecurityServerTablesRefuseRequestReadsAndWrites(t *testing.T
 			} {
 				t.Run(viewer.name, func(t *testing.T) {
 					tx := relationshipProbeTransaction(t, database)
+					relationshipGrantRequestRights(t, tx, name)
 					relationshipSetViewer(t, tx, viewer)
 					var count int
 					if err := tx.QueryRow(t.Context(), `select count(*) from `+relation).Scan(&count); err != nil || count != 0 {
@@ -302,6 +320,7 @@ func TestDeliveryMaintenanceTriggersKeepRequestWritesAndPrivateStorage(t *testin
 				}
 				t.Run(name, func(t *testing.T) {
 					tx := relationshipProbeTransaction(t, database)
+					relationshipGrantRequestRights(t, tx, test.destination)
 					if control {
 						graphRelationshipExec(t, tx, `alter function public.`+test.function+`() security invoker`)
 					}

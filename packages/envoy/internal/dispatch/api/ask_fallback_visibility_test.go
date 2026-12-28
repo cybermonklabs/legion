@@ -17,8 +17,6 @@ import (
 
 const formerDefault = "former-default@example.com"
 
-// formerDefaultFixture is a private project whose default assignee no item names, read by one
-// limited member, with an open ask on an issue and one on a document that both wait on that default.
 type formerDefaultFixture struct {
 	accessFixture
 	served           *server
@@ -64,8 +62,6 @@ func (f formerDefaultFixture) openAsk(t *testing.T, path string, body map[string
 	return decodeBody[model.Ask](t, opened)
 }
 
-// cutThenReplaceDefault answers a cut at which formerDefault was the project's default, once the
-// project's default is its owner.
 func (f formerDefaultFixture) cutThenReplaceDefault(t *testing.T) asof.Cut {
 	t.Helper()
 	awaitBackgroundWrites(t, f.served)
@@ -78,7 +74,6 @@ func (f formerDefaultFixture) cutThenReplaceDefault(t *testing.T) asof.Cut {
 	return cut
 }
 
-// nameTheFormerDefault answers the id of the comment that names them.
 func (f formerDefaultFixture) nameTheFormerDefault(t *testing.T) string {
 	t.Helper()
 	return createdID(t, f.send(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments",
@@ -310,7 +305,6 @@ func TestAPastInboxKeepsTheNamesOfItsSnapshot(t *testing.T) {
 	}
 }
 
-// pastInboxWaiting is the asks an Inbox answers, each with the person it says the ask waits on.
 func pastInboxWaiting(t *testing.T, path string, response *httptest.ResponseRecorder) map[string]string {
 	t.Helper()
 	type row struct {

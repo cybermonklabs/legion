@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -105,26 +106,31 @@ func TestGraphSourceLocksRequireDeclaredAuthorityBeforeAnyWrite(t *testing.T) {
 	}
 }
 
-func TestGraphSourceLocksOrderCommentsByCreationBeforeID(t *testing.T) {
+func TestGraphSourceLocksTakeCommentsInTheirKeyOrder(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
 	comments := seedGraphLockComments(t, database)
+	var first, last string
+	if err := database.Pool.QueryRow(ctx, `select (array_agg(id::text order by `+strings.Join(RowSecurityClasses["comments"].KeyOrder, ", ")+`))[1],
+		(array_agg(id::text order by `+strings.Join(RowSecurityClasses["comments"].KeyOrder, ", ")+`))[2] from comments where id = any($1::uuid[])`, comments[:]).Scan(&first, &last); err != nil {
+		t.Fatal(err)
+	}
 	holder, holderPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	if _, err := holder.Exec(ctx, `select 1 from comments where id = $1::uuid for update`, comments[0]); err != nil {
+	if _, err := holder.Exec(ctx, `select 1 from comments where id = $1::uuid for update`, first); err != nil {
 		t.Fatal(err)
 	}
 	writerTx, writerPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 	inputs := GraphSourceLockInputs{
-		CommentIDs:     []uuid.UUID{uuid.MustParse(comments[1]), uuid.MustParse(comments[0])},
+		CommentIDs:     []uuid.UUID{uuid.MustParse(last), uuid.MustParse(first)},
 		CommentToKinds: []string{"", ""}, CommentToIDs: []string{"", ""},
 	}
 	writer := sessionWriter{name: "two comment source locks", tx: writerTx, pid: writerPID, write: func(ctx context.Context, tx pgx.Tx) error {
 		return LockGraphSources(ctx, tx, OwnerWritesTextReferences, inputs)
 	}}
-	finish := writer.writeBehind(t, ctx, database, sessionWriter{name: "earlier comment holder", tx: holder, pid: holderPID})
-	if _, err := holder.Exec(ctx, `select 1 from comments where id = $1::uuid for update nowait`, comments[1]); err != nil {
-		t.Fatalf("later-created lower-ID comment was locked before the earlier-created comment: %v", err)
+	finish := writer.writeBehind(t, ctx, database, sessionWriter{name: "holder of the first comment", tx: holder, pid: holderPID})
+	if _, err := holder.Exec(ctx, `select 1 from comments where id = $1::uuid for update nowait`, last); err != nil {
+		t.Fatalf("the last comment of the key order was locked before the first: %v", err)
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)

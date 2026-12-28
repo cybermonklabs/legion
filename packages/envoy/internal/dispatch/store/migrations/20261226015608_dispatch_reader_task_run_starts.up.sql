@@ -31,6 +31,12 @@ begin
     if 'read_inputs_digest' = any (present) then
       grant select (read_inputs_digest) on public.pull_request_heads to dispatch_reader;
     end if;
+    if to_regclass('public.issue_folds') is not null then
+      grant select (key, project_key, key_folded, title_folded) on public.issue_folds to dispatch_reader;
+    end if;
+    if to_regclass('public.issues_never_appended') is not null then
+      grant select (key) on public.issues_never_appended to dispatch_reader;
+    end if;
   end if;
 end
 $$;

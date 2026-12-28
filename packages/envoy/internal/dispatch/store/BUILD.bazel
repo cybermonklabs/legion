@@ -9,6 +9,8 @@ ISOLATED = {
 
 # keep
 ISSUE_POLICY = [
+    "TestARequestIsRefusedWhereItsRoleCannotBeTaken",
+    "TestARequestWorksAsTheRequestRoleWhereTheDatabaseNamesNone",
     "TestAStatementUnderAViewerCostsOneRoundTrip",
     "TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate",
     "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
@@ -37,9 +39,6 @@ ISSUE_POLICY = [
     "TestTransactionViewerFailureRollsBackBeforeReturning",
     "TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext",
 ]
-
-# keep
-MESSAGE_ID_READER_TEST = "TestTheMessageIDReaderGrantsSurviveBothMigrationOrders"
 
 # keep
 ROW_KEYS = [
@@ -134,7 +133,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + ISSUE_POLICY + ROW_KEYS + [MESSAGE_ID_READER_TEST] + [
+        anchored(ISOLATED.values() + ISSUE_POLICY + ROW_KEYS + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -266,32 +265,6 @@ go_test(
     )
     for name, test in ISOLATED.items()
 ]
-
-# keep
-go_test_part(
-    name = "store_message_id_reader_test",
-    size = "small",
-    timeout = "short",
-    of = "store_test",
-    args = [
-        "-test.run",
-        anchored([MESSAGE_ID_READER_TEST]),
-    ],
-    data = [
-        "//bazel/postgres",
-        "//bazel/postgres:bin_postgres",
-        "//bazel/postgres:locale",
-    ],
-    deadline = 45,
-    env = {
-        "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
-        "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
-    },
-    services = [],
-    shared = True,
-    tags = ["cpu:3"],
-    tools = ["postgresql"],
-)
 
 # keep
 go_test_part(

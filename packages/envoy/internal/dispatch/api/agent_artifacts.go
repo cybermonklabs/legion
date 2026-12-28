@@ -21,9 +21,8 @@ const agentOwnsFilesOnly = "an agent's conversation holds files and images; a do
 
 const agentArtifactSlugTakenSQL = `select exists(select 1 from artifacts where session_id = $1 and slug = $2)`
 
-// shown, in both, is what conversationFilesSQL adds for the caller.
-func agentArtifactByNameOrSlugSQL(shown string) string {
-	return `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1 and $2 in (name, slug)` + shown + `
+func agentArtifactByNameOrSlugFrom(shown string) string {
+	return ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1 and $2 in (name, slug)` + shown + `
 		order by slug = $2 desc, created_at, id limit 1`
 }
 
@@ -100,9 +99,6 @@ func (s *server) withinConversationUpload(route apiRoute, handler http.HandlerFu
 }
 
 func (s *server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	session, err := requestSessionID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

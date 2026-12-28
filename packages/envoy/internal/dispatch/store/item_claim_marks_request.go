@@ -6,10 +6,36 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const itemClaimRequestSettleBound = 2 * time.Second
-const requestItemClaimMarksSQL = `select public.request_pull_request_item_claim_marks()`
+const (
+	itemClaimRequestSettleBound = 2 * time.Second
+	requestItemClaimMarksSQL    = `select public.request_pull_request_item_claim_marks()`
+	itemClaimMarked             = "dispatch_item_claim_marks"
+)
+
+// notesItemClaimMarks has each connection of config remember the message that the trigger on the marks' table sends,
+// so that a transaction that marked no item asks nothing more before it commits.
+func notesItemClaimMarks(config *pgx.ConnConfig) {
+	noted := config.OnNotice
+	config.OnNotice = func(conn *pgconn.PgConn, notice *pgconn.Notice) {
+		if notice.Message == itemClaimMarked {
+			conn.CustomData()[itemClaimMarked] = true
+			return
+		}
+		if noted != nil {
+			noted(conn, notice)
+		}
+	}
+}
+
+func takeItemClaimMarked(tx pgx.Tx) bool {
+	held := tx.Conn().PgConn().CustomData()
+	_, marked := held[itemClaimMarked]
+	delete(held, itemClaimMarked)
+	return marked
+}
 
 type itemClaimCommit struct {
 	system *Pool
@@ -24,6 +50,9 @@ func (p *Pool) itemClaimCommit() *itemClaimCommit {
 }
 
 func (c *itemClaimCommit) capture(ctx context.Context, tx pgx.Tx) error {
+	if !takeItemClaimMarked(tx) {
+		return nil
+	}
 	return tx.QueryRow(ctx, requestItemClaimMarksSQL).Scan(&c.writer)
 }
 

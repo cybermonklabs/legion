@@ -19,7 +19,6 @@ func TestConversationUploadRechecksSessionBeforeReadingAKeyedReplay(t *testing.T
 		t.Run(version, func(t *testing.T) {
 			memory := filestest.NewMemory()
 			rig := newPrivateProjectRig(t, testServerOptions{files: memory})
-			// The limited member's session is theirs alone only where its history is complete.
 			storetest.CompleteSessionHistory(t, rig.database)
 			seedMember(t, rig.database, rig.deps, "bob", "restricted", "")
 			seedMember(t, rig.database, rig.deps, "carol", "full", "")

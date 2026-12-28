@@ -8,14 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -591,27 +588,25 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 				t.Fatalf("created issue effect = %+v, %v", landings, err)
 			}
 			issue := landings[0].Effect.Item
-			const words = "The later author's private dock note"
-			const privateProject = "VAULT"
-			var post string
+			const privateProject, agent, words = "VAULT", "an-agent-of-the-vault", "The vault has no rope left"
+			post := createdID(t, dispatchRequest(t, w.bob, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A dock note"}, ""))
+			later := "comment.created"
 			if hidden {
-				quoted, by := uuid.NewString(), commandJSON(t, model.Actor{Kind: "user", ID: commandWitnessBob})
-				post = uuid.NewString()
-				privateIssue := createTestIssue(t, w.bob, privateProject, "Private dock work")
-				seedExec(t, w.db, "make the quoted message's project private", `update projects set owner=$1, visibility='private' where key=$2`,
+				// An agent's own words for a failed delivery belong to its project, and with them the delivery's event.
+				later = "comment.delivery"
+				createTestIssue(t, w.bob, privateProject, "Private dock work")
+				seedExec(t, w.db, "make the agent's project private", `update projects set owner=$1, visibility='private' where key=$2`,
 					commandWitnessBob, privateProject)
-				seedExec(t, w.db, "the private message", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
-					quoted, privateIssue, by, words)
-				seedExec(t, w.db, "the later message that quotes it", `insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote, replies_to_occurrence)
-					values ($1::uuid, $2, $3::jsonb, $4, $5::uuid, $4, 0)`, post, issue, by, words, quoted)
-				seedExec(t, w.db, "the later message's issue event", `with bumped as (
+				seedExec(t, w.db, "the agent", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)`, agent, privateProject)
+				seedExec(t, w.db, "the delivery that the agent reports as failed", `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, error_author)
+					values ($1::uuid, 'session:' || $2::text, 1, 'steer', $2, 'failed', $3, jsonb_build_object('kind', 'session', 'id', $2::text, 'project', $4::text))`,
+					post, agent, words, privateProject)
+				seedExec(t, w.db, "the event of its report", `with bumped as (
 					update issues set last_seq=last_seq+1 where key=$1 returning last_seq
 				) insert into events (issue_key, seq, type, actor, payload, notify)
-				select $1, last_seq, 'message.created', $2::jsonb,
-					jsonb_build_object('id', $3::text, 'body', $4::text), false from bumped`,
-					issue, by, post, words)
-			} else {
-				post = createdID(t, dispatchRequest(t, w.bob, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": words}, ""))
+				select $1, last_seq, 'comment.delivery', jsonb_build_object('kind', 'session', 'id', $3::text, 'project', $4::text),
+					jsonb_build_object('comment_id', $2::text, 'target', 'session:' || $3::text, 'attempt', 1, 'state', 'failed'), false from bumped`,
+					issue, post, agent, privateProject)
 			}
 			requests := storetest.Request(t, w.db)
 			for _, person := range []string{commandWitnessAlice, commandWitnessBob} {
@@ -623,7 +618,7 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 				var role string
 				var events int
 				if err := requests.Pool.QueryRow(ctx, `select current_user::text,
-					(select count(*) from events where issue_key=$1 and payload->>'id'=$2)`, issue, post).Scan(&role, &events); err != nil {
+					(select count(*) from events where issue_key=$1 and type=$3 and $2 in (payload->>'id', payload->>'comment_id'))`, issue, post, later).Scan(&role, &events); err != nil {
 					t.Fatal(err)
 				}
 				want := 1
@@ -656,7 +651,7 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 				if field.By != nil {
 					t.Fatalf("hidden later writer disclosed in receipt: %+v", field.By)
 				}
-				for _, marker := range []string{commandWitnessBob, post, words} {
+				for _, marker := range []string{agent, words} {
 					if bytes.Contains(first.Body.Bytes(), []byte(marker)) {
 						t.Errorf("reversal disclosed hidden event data %q", marker)
 					}

@@ -72,8 +72,6 @@ func (s *server) recordSessionUse(ctx context.Context, use store.SessionUse, nam
 	if unrecorded == nil {
 		return s.finishSessionUse(ctx, use, state)
 	}
-	// This read has no bound of its own: whoever holds projects also holds the request's next read of it, so a read
-	// that gave up here would refuse a request that only has to wait.
 	if required, err := privacyanswer.Required(ctx, s.deps.Store.Pool); err == nil && !required {
 		s.log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
 			"session", use.Session, "error", unrecorded)

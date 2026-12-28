@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -453,22 +454,76 @@ func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 		issuesNamed[owner] = struct{}{}
 		references = append(references, model.ChangedReference{Kind: "issue", ID: owner, Project: referenceIssueProject(owner)})
 	}
+	return withinLimit(ctx, q, references)
+}
+
+func withinLimit(ctx context.Context, q store.Queryer, references []model.ChangedReference) (model.ReferenceChanges, error) {
 	named := make(map[string]int, len(countedKinds))
 	for _, reference := range references {
 		named[reference.Kind]++
 	}
 	changes := model.ReferenceChanges{}
+	if !slices.ContainsFunc(countedKinds[:], func(kind string) bool { return named[kind] > CountedChangeLimit }) {
+		changes.Targets = append(changes.Targets, references...)
+		return changes, nil
+	}
+	writersSee, err := seenByEach(ctx, q, writersOf(ctx))
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
+	everybodySees, err := seenByEach(ctx, q, []model.Actor{{}})
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
+	counted, public := make(map[string]int, len(countedKinds)), make(map[string]int, len(countedKinds))
+	for _, reference := range references {
+		if writersSee(reference) {
+			counted[reference.Kind]++
+		}
+		if everybodySees(reference) {
+			public[reference.Kind]++
+		}
+	}
 	for _, kind := range countedKinds {
-		if named[kind] > CountedChangeLimit {
+		if counted[kind] > CountedChangeLimit {
 			changes.TruncatedKinds = append(changes.TruncatedKinds, kind)
 		}
 	}
+	beside := make(map[string]int, len(countedKinds))
 	for _, reference := range references {
-		if named[reference.Kind] <= CountedChangeLimit {
+		kind := reference.Kind
+		if counted[kind] <= CountedChangeLimit && (named[kind] <= CountedChangeLimit || writersSee(reference)) {
 			changes.Targets = append(changes.Targets, reference)
+			continue
 		}
+		if counted[kind] > CountedChangeLimit && (public[kind] > CountedChangeLimit || !everybodySees(reference)) || beside[kind] == CountedChangeLimit {
+			continue
+		}
+		changes.Beside = append(changes.Beside, reference)
+		beside[kind]++
 	}
 	return changes, nil
+}
+
+func seenByEach(ctx context.Context, q store.Queryer, writers []model.Actor) (func(model.ChangedReference) bool, error) {
+	viewers := make([]model.Viewer, len(writers))
+	for index, writer := range writers {
+		var err error
+		if viewers[index], err = access.RecordedViewer(ctx, q, writer); err != nil {
+			return nil, err
+		}
+	}
+	return func(reference model.ChangedReference) bool {
+		return !slices.ContainsFunc(viewers, func(viewer model.Viewer) bool {
+			if viewer.SeesEveryRow() {
+				return false
+			}
+			if reference.Project == nil || *reference.Project == "" {
+				return !viewer.Open
+			}
+			return !slices.Contains(viewer.Sees, *reference.Project)
+		})
+	}, nil
 }
 
 type resolvedTarget struct {
@@ -518,6 +573,16 @@ func MergeChanges(first, second model.ReferenceChanges) model.ReferenceChanges {
 		if named[reference.Kind] <= CountedChangeLimit {
 			merged.Targets = append(merged.Targets, reference)
 		}
+	}
+	beside := make(map[string]int, len(countedKinds))
+	for _, reference := range slices.Concat(first.Beside, second.Beside) {
+		key := [2]string{reference.Kind, reference.ID}
+		if _, duplicate := seen[key]; duplicate || beside[reference.Kind] == CountedChangeLimit {
+			continue
+		}
+		seen[key] = struct{}{}
+		merged.Beside = append(merged.Beside, reference)
+		beside[reference.Kind]++
 	}
 	return merged
 }

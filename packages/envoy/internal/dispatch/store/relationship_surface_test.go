@@ -17,6 +17,8 @@ func TestRepositoryGraphWorkflowPoliciesRejectHiddenRows(t *testing.T) {
 	relationshipCatalog(t, database, names)
 	relationshipSeed(t, database, names)
 	keylesstest.DropConstraints(t, database.Pool)
+	// While no project is private, an open viewer sees every project.
+	graphRelationshipExec(t, database.Pool, `update projects set visibility = 'private' where key = 'SECRET'`)
 	for _, name := range names {
 		table := RowSecurityClasses[name]
 		if table.View || table.Class == RowSecurityNone {
@@ -26,6 +28,7 @@ func TestRepositoryGraphWorkflowPoliciesRejectHiddenRows(t *testing.T) {
 			relation := pgx.Identifier{"public", name}.Sanitize()
 			if table.Class == RowSecurityServer {
 				tx := relationshipProbeTransaction(t, database)
+				relationshipGrantRequestRights(t, tx, name)
 				relationshipSetViewer(t, tx, relationshipPolicyCase{person: "reader", open: true})
 				var count int
 				if err := tx.QueryRow(t.Context(), `select count(*) from `+relation).Scan(&count); err != nil || count != 0 {

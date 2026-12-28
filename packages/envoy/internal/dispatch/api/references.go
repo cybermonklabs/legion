@@ -142,9 +142,8 @@ func projectApprovalReferenceLinks(ctx context.Context, q queryer, links []model
 const referencesSinceWait = time.Second
 
 func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	values, undecodable := url.ParseQuery(r.URL.RawQuery)
@@ -567,9 +566,8 @@ func setQuestionMapCacheHeaders(w http.ResponseWriter, kind string) {
 }
 
 func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	who := actor.Recorded()
@@ -1229,7 +1227,6 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 	if err != nil || !viewerHidesRows(ctx) {
 		return list, err
 	}
-	// Which followers the reader sees can turn on the listener, which no transaction waits for.
 	list.edges, err = s.visibleFollowerEdges(ctx, s.deps.Store.Pool, query, list.edges)
 	return list, err
 }

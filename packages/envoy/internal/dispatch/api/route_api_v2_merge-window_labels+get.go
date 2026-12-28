@@ -8,10 +8,13 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
+		Method:     http.MethodGet,
+		Pattern:    "/merge-window/labels",
+		Caller:     callerRule{Kind: callerSignedIn},
+		Versions:   onlyV2,
 		OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences},
-		Method:     http.MethodGet, Pattern: "/merge-window/labels", Auth: authAny, Versions: onlyV2,
-		Sight:    sightOpenOnly,
-		Resource: "labels", Kind: kindReport, Read: readNoHistory,
+		Sight:      sightOpenOnly,
+		Resource:   "labels", Kind: kindReport, Read: readNoHistory,
 		Description: "The merge window's writes of the merge-window:held label for repo (owner/name, read in lower case) on day (YYYY-MM-DD, UTC): " +
 			"each write written that day, oldest first (by written_at, then as recorded). " +
 			"A write gives the pull request's number, the head the window judged, its action (add or remove), " +

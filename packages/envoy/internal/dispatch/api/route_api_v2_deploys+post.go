@@ -11,7 +11,10 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/deploys", Auth: authAny, Versions: onlyV2,
+		Method:     http.MethodPost,
+		Pattern:    "/deploys",
+		Caller:     callerRule{Kind: callerSignedIn},
+		Versions:   onlyV2,
 		Sight:      sightOpenOnly,
 		OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences},
 		Description: "Record a program's deployed build: repo is the " +

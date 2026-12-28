@@ -9,8 +9,11 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerManagesPersonalTokens},
-		Method:     http.MethodPost, Pattern: "/me/agent-tokens", Auth: authAny, Versions: onlyV2,
+		Method:            http.MethodPost,
+		Pattern:           "/me/agent-tokens",
+		Caller:            callerRule{Kind: callerPersonApprove},
+		Versions:          onlyV2,
+		OwnerRules:        []store.OwnerRule{store.OwnerManagesPersonalTokens},
 		Sight:             sightOwn,
 		CreatesCredential: true,
 		Description: "Mint a personal agent token: scopes is the set the new token holds, defaulting " +
@@ -32,7 +35,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "agent-tokens", Kind: kindCollection, Key: "{id}",
 		Body:              requestBody{Kind: bodyJSON, Type: createAgentTokenInput{}},
 		Shape:             routeShape{Status: http.StatusCreated, Response: createAgentTokenResponse{}},
-		OAuthScopes:       v2SettlesScope,
 		Scope:             scopeSession,
 		AnswerHoldsSecret: true,
 		Refusals: []apicode.Refusal{

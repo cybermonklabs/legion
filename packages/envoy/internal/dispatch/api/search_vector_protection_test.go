@@ -101,8 +101,6 @@ func requireProtectedMeaningIndex(t *testing.T, f accessFixture, database *store
 	t.Errorf("%s's actual request-role meaning statement did not execute %s with rows:\n%s", login, index, plan)
 }
 
-// crowdNearerWindows writes one item's windows, each nearer the query than a window at 0.5. No two vectors are equal:
-// a walk of an HNSW index stops inside a crowd of equal vectors and never reaches the window beyond it, for any role.
 func crowdNearerWindows(t *testing.T, database *store.Store, embedder *fakeEmbedder, kind, owner, project string) {
 	t.Helper()
 	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
@@ -144,8 +142,9 @@ func seedVectorReaders(t *testing.T, f accessFixture) {
 }
 
 // TestAMeaningSearchPassesOverTheNearerWindowsOfAHiddenProject: a message of one private project holds more windows near
-// the query than a scan of the index keeps, and a message of another holds a single one further off. A reader of the
-// second project alone gets that one, through the index, and neither a hit nor a count of the first.
+// the query than a scan of the index keeps, and a message of another holds one further off, which a reader of that project
+// alone gets through the index. No two windows are equal, because a walk of an HNSW index stops inside a crowd of equal
+// vectors for any role.
 func TestAMeaningSearchPassesOverTheNearerWindowsOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{vectorProtectionQuery: queryVector()}}

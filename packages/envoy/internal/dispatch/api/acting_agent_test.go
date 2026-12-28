@@ -23,7 +23,6 @@ const (
 	actingTokenName = "architect"
 )
 
-// mintPersonalToken lists projects in the token, which a limited member's token has to do.
 func mintPersonalToken(t *testing.T, handler http.Handler, login, name string, scopes []string, projects ...string) agentTokenResponse {
 	t.Helper()
 	body := map[string]any{"name": name}

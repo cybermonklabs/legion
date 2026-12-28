@@ -250,6 +250,7 @@ type deliverySub struct {
 	needsSnapshot bool
 	needsVerdict  bool
 	told          bool
+	withheld      bool
 	readerEpoch   <-chan struct{}
 }
 

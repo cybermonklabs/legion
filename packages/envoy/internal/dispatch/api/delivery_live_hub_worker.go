@@ -305,8 +305,8 @@ func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 
 func deliveryViewContext(ctx context.Context) context.Context {
 	return store.WithOwnerRules(ctx, liveSocketRoute, []store.OwnerRule{
-		store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerReadsRepositoryReferences,
-		delivery.OwnerReadsDeliverySettings, delivery.OwnerManagesSessionGroups,
+		store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerReadsIssueInheritance,
+		store.OwnerReadsRepositoryReferences, delivery.OwnerReadsDeliverySettings,
 	})
 }
 
@@ -527,8 +527,8 @@ func (h *deliveryHub) sendCheckedLocked(g *hubGeneration, view *deliveryView, ch
 }
 
 func (h *deliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
-	// A view can be shared by readers whom the access change that ended this epoch tells apart.
 	if epochEnded(sub.readerEpoch) {
+		sub.withheld = true
 		signal(g.wakeWork)
 		return false
 	}

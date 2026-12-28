@@ -40,9 +40,6 @@ var mergeWindowDecisionsRefusals = []apicode.Refusal{
 }
 
 func (s *server) getMergeWindowDecisions(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	repo, day, ok := parseMergeBotDay(w, r)
 	if !ok {
 		return
