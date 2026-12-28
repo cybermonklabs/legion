@@ -131,6 +131,8 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.DeleteCohort"}, Verb: "delete from", Table: `s.table("nats_hold_records")`},
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.DeleteCohort"}, Verb: "insert into", Table: `s.table("nats_hold_record_deletes")`},
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.PutCutover"}, Verb: "insert into", Table: `s.table("nats_cutover")`},
+	{Function: Function{"internal/cipher/sessionlist/sessionlist.go", "sessionlist.Store.store"}, Verb: "insert into", Table: `s.table()`},
+	{Function: Function{"internal/cipher/sessionlist/sessionlist.go", "sessionlist.Store.Sweep"}, Verb: "delete from", Table: `s.table()`},
 	{Function: Function{"internal/cipher/sessionpath/change.go", "sessionpath.Store.lockAndTakeTheTime"}, Verb: "insert into", Table: `s.table("session_paths")`},
 	{Function: Function{"internal/cipher/sessionpath/change.go", "sessionpath.Store.setPath"}, Verb: "update", Table: `s.table("session_paths")`},
 	{Function: Function{"internal/cipher/sessionpath/change.go", "sessionpath.Store.record"}, Verb: "insert into", Table: `s.table("session_path_changes")`},

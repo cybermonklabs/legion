@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
-import { connect, ErrorCode, Events, type NatsConnection, NatsError, type Status } from "nats";
+import { connect, ErrorCode, Events, type NatsConnection, type Status } from "nats";
 import { z } from "zod";
 import { importDpopKey } from "../../packages/cipher-client/src/dpop";
 import { projectedToken } from "../../packages/cipher-client/src/projected-token";
@@ -9,6 +9,7 @@ import {
   BrokerTokenClient,
   sleep,
 } from "../../packages/cipher-client/src/token-client";
+import { hasErrnoCode } from "../../packages/envoy-client/src/errors";
 import {
   brokerRedialDelays,
   connectNats,
@@ -38,10 +39,12 @@ type HostEvent = "connected" | "refused" | "reconnected" | "closed";
 
 interface Presented {
   readonly path: string;
+  readonly problem: string;
+  readonly listDiffers: string;
   readonly trade: number;
 }
 
-const NO_TOKEN: Presented = { path: "", trade: 0 };
+const NO_TOKEN: Presented = { path: "", problem: "", listDiffers: "", trade: 0 };
 
 function tell(event: HostEvent, details: object = {}): void {
   console.log(JSON.stringify({ event, ...details }));
@@ -80,7 +83,12 @@ const client = new BrokerTokenClient({
 const trades = new Map<string, Presented>();
 const given = (token: BrokerToken): NatsToken => {
   if (!trades.has(token.accessToken)) {
-    trades.set(token.accessToken, { path: token.path, trade: trades.size + 1 });
+    trades.set(token.accessToken, {
+      path: token.path,
+      problem: token.pathProblem,
+      listDiffers: token.listDiffers,
+      trade: trades.size + 1,
+    });
   }
   const renewsAt = client.renewalOf(token);
   return {
@@ -123,11 +131,12 @@ const connection = await connectNats(
     ...natsConnectionOptions({ servers: [config.hub], name: "session-path-host", credential }),
     reconnectDelayHandler: brokerRedialDelays(broker, () => 0),
   },
-  NATS_DIAL_PLAN,
+  { ...NATS_DIAL_PLAN, budgetMs: Number.POSITIVE_INFINITY },
   {
     credential,
+    random: () => 0,
     onRetry: (error) => {
-      if (error instanceof NatsError && error.code === ErrorCode.AuthorizationViolation) {
+      if (hasErrnoCode(error, ErrorCode.AuthorizationViolation)) {
         tell("refused", presented);
       }
     },
@@ -156,5 +165,6 @@ for await (const status of statuses) {
 }
 await closed;
 client.close();
-tell("closed");
+const { problem, listDiffers } = presented;
+tell("closed", { problem, listDiffers });
 process.exit(0);
