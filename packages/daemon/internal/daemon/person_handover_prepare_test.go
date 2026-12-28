@@ -66,37 +66,59 @@ func labelledBy(key, kind string) []json.RawMessage {
 	return []json.RawMessage{issueLogEvent(key, 1, "issue.created", "user"), issueLogEvent(key, 2, "issue.updated", kind, "legion")}
 }
 
-func TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) {
+func TestPrepareIssueDecidesTheLabelOfAnUnrecordedTriageRootFromItsRowAndReadsNoEventLog(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-755"
 	triageRoot := intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated", Status: "triage", Title: key, Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets"}
+	row := func(status string, labelled bool, statusSeq, labelSeq int64, by string) dispatch.Issue {
+		issue := shownUnder(key, status, "", labelled)
+		issue.LastSeq, issue.StatusSeq, issue.LegionLabelSeq, issue.LegionLabelBy = max(statusSeq, labelSeq, 1), statusSeq, labelSeq, by
+		if labelled {
+			issue.Labels = []string{dispatch.LegionLabel}
+		}
+		return issue
+	}
 	pool := isolatedOutboxPool(t)
 	for _, tc := range []struct {
 		name     string
 		event    func(issue intake.DispatchIssue) intake.DispatchIssue
 		recorded bool
-		logs     map[string][]json.RawMessage
-		logErr   error
+		row      dispatch.Issue
+		failing  bool
 		reads    int
-		want     string
+		want     dispatch.LabelHandover
 		fails    string
 	}{
-		{name: "a person's label on an unrecorded triage root", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
-			logs: map[string][]json.RawMessage{key: labelledBy(key, "user")}, reads: 1, want: "user"},
-		{name: "a session's label on an unrecorded triage root", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
-			logs: map[string][]json.RawMessage{key: labelledBy(key, "session")}, reads: 1, want: "session"},
+		{name: "a person's label with no status move since", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
+			row: row("triage", true, 1, 2, "user"), reads: 1, want: dispatch.LabelOwed},
+		{name: "a person's label and the status from one event", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
+			row: row("triage", true, 1, 1, "user"), reads: 1, want: dispatch.LabelOwed},
+		{name: "a person's label a later status move answered", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
+			row: row("triage", true, 4, 2, "user"), reads: 1, want: dispatch.LabelAnswered},
+		{name: "a label Dispatch now shows off", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
+			row: row("triage", false, 1, 0, ""), reads: 1, want: dispatch.LabelAnswered},
+		{name: "a root Dispatch now shows in todo", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
+			row: row("todo", true, 3, 2, "user"), reads: 1, want: dispatch.LabelAnswered},
+		{name: "a session's label", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
+			row: row("triage", true, 1, 2, "session"), reads: 1, want: dispatch.LabelForController},
+		{name: "a label whose setter Dispatch does not know", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
+			row: row("triage", true, 1, 0, ""), reads: 1, want: dispatch.LabelForController},
+		{name: "a person's label whose last status move Dispatch does not know", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
+			row: row("triage", true, 0, 2, "user"), reads: 1, want: dispatch.LabelForController},
+		{name: "a Dispatch that serves no facts", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
+			row: row("triage", true, 0, 0, ""), reads: 1, want: dispatch.LabelForController},
 		{name: "an unlabelled triage root", event: func(i intake.DispatchIssue) intake.DispatchIssue { i.HandedOver = false; return i },
-			logs: map[string][]json.RawMessage{key: labelledBy(key, "user")}},
+			row: row("triage", true, 1, 2, "user")},
 		{name: "a labelled triage child", event: func(i intake.DispatchIssue) intake.DispatchIssue { i.Parent = "LEGION-700"; return i },
-			logs: map[string][]json.RawMessage{key: labelledBy(key, "user")}},
+			row: row("triage", true, 1, 2, "user")},
+		// An admission event is read again before it applies (the observe read, as at 9e64fc67); the
+		// row shows the root in todo, which answers the label.
 		{name: "a labelled todo root", event: func(i intake.DispatchIssue) intake.DispatchIssue { i.Status = "todo"; return i },
-			logs: map[string][]json.RawMessage{key: labelledBy(key, "user")}},
+			row: row("todo", true, 3, 2, "user"), reads: 1, want: dispatch.LabelAnswered},
 		{name: "a recorded root a person moved back to triage", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i }, recorded: true,
-			logs: map[string][]json.RawMessage{key: labelledBy(key, "user")}},
-		{name: "a failed read of the log", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
-			logErr: errors.New("Dispatch is restarting"), reads: 1, fails: "Dispatch is restarting"},
-		{name: "a log that does not decode", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
-			logs: map[string][]json.RawMessage{key: {json.RawMessage(`{not json`)}}, reads: 1, fails: "decode Dispatch event 1 of 1"},
+			row: row("triage", true, 1, 2, "user")},
+		{name: "a failed read of the row", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
+			row: row("triage", true, 1, 2, "user"), failing: true, reads: 1, fails: "Dispatch is restarting"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := pool.Exec(context.Background(), "delete from issues"); err != nil {
@@ -110,11 +132,20 @@ func TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) {
 			repos.fill(ghrepo.MustParse("acme/widgets"))
 			branches := newDefaultBranches(roleTokens{}, repos, "", defaultBranchTTL, time.Now)
 			branches.read["acme/widgets"] = defaultBranchRead{repository: ghbranch.Repository{Name: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, at: time.Now()}
-			client := &eventLogDispatch{logs: tc.logs, logErrs: map[string]error{key: tc.logErr}}
-			client.issues = map[string]dispatch.Issue{key: shownUnder(key, "todo", "", true)}
+			client := &eventLogDispatch{logs: map[string][]json.RawMessage{key: labelledBy(key, "user")}}
+			client.issues = map[string]dispatch.Issue{key: tc.row}
+			if tc.failing {
+				client.failing = key
+			}
 			w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos, defaultBranches: branches, log: quietLogger()}
 
 			got, err := w.prepareRepository(context.Background(), tc.event(triageRoot))
+			if client.logReads[key] != 0 {
+				t.Fatalf("the event log of %s was read %d times, want none: Dispatch's row holds who added the label and when the status last moved", key, client.logReads[key])
+			}
+			if client.reads[key] != tc.reads {
+				t.Fatalf("%s was read %d times, want %d", key, client.reads[key], tc.reads)
+			}
 			if tc.fails != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.fails) || !strings.Contains(err.Error(), key) {
 					t.Fatalf("prepareRepository = %#v, %v; want the failed read to fail the preparation, naming %s and %q", got, err, key, tc.fails)
@@ -124,11 +155,8 @@ func TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) {
 			if err != nil {
 				t.Fatalf("prepareRepository: %v", err)
 			}
-			if got.LabelSetter != tc.want {
-				t.Fatalf("LabelSetter = %q, want %q", got.LabelSetter, tc.want)
-			}
-			if client.logReads[key] != tc.reads {
-				t.Fatalf("the event log of %s was read %d times, want %d", key, client.logReads[key], tc.reads)
+			if got.LabelHandover != tc.want {
+				t.Fatalf("LabelHandover = %v, want %v", got.LabelHandover, tc.want)
 			}
 		})
 	}
@@ -150,15 +178,13 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 		status     string
 		unlabelled bool
 		failing    bool
-		logErr     error
 		listings   int
 		listed     bool
-		logReads   int
 		fails      bool
 	}{
-		{name: "a person's approval", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { return a }, listings: 1, listed: true, logReads: 1},
+		{name: "a person's approval", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { return a }, listings: 1, listed: true},
 		{name: "a person's approval with a reason of their own", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { a.Reason = "Ship it."; return a },
-			listings: 1, listed: true, logReads: 1},
+			listings: 1, listed: true},
 		{name: "a session's approval", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
 			a.Actor = dispatch.Actor{Kind: "session", ID: "architect-1"}
 			return a
@@ -182,7 +208,7 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 		{name: "a person's approval of kind person", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
 			a.ReviewKind = new("person")
 			return a
-		}, listings: 1, listed: true, logReads: 1},
+		}, listings: 1, listed: true},
 		{name: "a carried approval, whatever its reason", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
 			a.CarriesVersion, a.CarryKnown, a.Reason = new(8), true, "Kept from version 8"
 			return a
@@ -190,7 +216,7 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 		{name: "a person's approval in the carry's old words, carries_version null", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
 			a.CarryKnown, a.Reason = true, "Carried forward from the approval of version 2: the answer to the open ask was the whole change"
 			return a
-		}, listings: 1, listed: true, logReads: 1},
+		}, listings: 1, listed: true},
 		{name: "a person's changes request", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
 			a.Kind, a.Reason = intake.DispatchArtifactChangesRequested, "Name the limit."
 			return a
@@ -206,8 +232,6 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 			listings: 1},
 		{name: "a person's approval with sequence 0", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { a.Mark = record.EventMark{}; return a },
 			listings: 1, listed: true},
-		{name: "a failed read of the log", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { return a }, logErr: errors.New("Dispatch is restarting"),
-			listings: 1, listed: true, logReads: 1, fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			view := shown
@@ -217,7 +241,7 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 			if tc.unlabelled {
 				view.HandedOver, view.Labels = false, nil
 			}
-			client := &eventLogDispatch{logErrs: map[string]error{key: tc.logErr}}
+			client := &eventLogDispatch{}
 			client.issues = map[string]dispatch.Issue{key: view, other: otherRoot}
 			if tc.failing {
 				client.failing = key
@@ -238,8 +262,8 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 			if client.parkedReads[project] != tc.listings {
 				t.Fatalf("the parked labelled issues of %s were read %d times, want %d", project, client.parkedReads[project], tc.listings)
 			}
-			if client.logReads[key] != tc.logReads {
-				t.Fatalf("the event log of %s was read %d times, want %d", key, client.logReads[key], tc.logReads)
+			if client.logReads[key] != 0 {
+				t.Fatalf("the event log of %s was read %d times, want none: the listing's row holds when the status last moved", key, client.logReads[key])
 			}
 			if tc.fails {
 				return
@@ -265,9 +289,10 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 	}
 }
 
-func TestBootReconcileReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) {
+func TestBootReconcileDecidesTheLabelOfAnUnrecordedTriageRootFromItsListedRow(t *testing.T) {
 	t.Parallel()
-	const unrecorded, recorded, unlabelled, child = "CAPTURE-755", "CAPTURE-589", "CAPTURE-526", "CAPTURE-756"
+	const unrecorded, recorded, unlabelled, child, answered = "CAPTURE-755", "CAPTURE-589", "CAPTURE-526", "CAPTURE-756", "CAPTURE-757"
+	legion := []string{dispatch.LegionLabel}
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	conn := testnats.Connect(t, workflowNATS(t))
@@ -291,15 +316,21 @@ func TestBootReconcileReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) 
 	under := func(key string) *string { return &key }
 	client := &eventLogDispatch{logs: map[string][]json.RawMessage{
 		unrecorded: labelledBy(unrecorded, "user"),
+		answered:   labelledBy(answered, "user"),
 		recorded:   labelledBy(recorded, "user"),
 		unlabelled: labelledBy(unlabelled, "user"),
 		child:      labelledBy(child, "user"),
 	}}
 	client.listed = []dispatch.IssueSummary{
-		{Key: unrecorded, ResolvedRepo: "acme/widgets", Title: unrecorded, Status: "triage", Rank: "A", HandedOver: true, LastSeq: 2},
-		{Key: recorded, ResolvedRepo: "acme/widgets", Title: recorded, Status: "triage", Rank: "B", HandedOver: true, LastSeq: 5},
-		{Key: unlabelled, ResolvedRepo: "acme/widgets", Title: unlabelled, Status: "triage", Rank: "C", LastSeq: 2},
-		{Key: child, ResolvedRepo: "acme/widgets", Title: child, Status: "triage", Rank: "D", Parent: under(unrecorded), HandedOver: true, LastSeq: 2},
+		{Key: unrecorded, ResolvedRepo: "acme/widgets", Title: unrecorded, Status: "triage", Rank: "A", HandedOver: true, Labels: legion, LastSeq: 2,
+			StatusSeq: 1, LegionLabelSeq: 2, LegionLabelBy: "user"},
+		{Key: answered, ResolvedRepo: "acme/widgets", Title: answered, Status: "triage", Rank: "E", HandedOver: true, Labels: legion, LastSeq: 4,
+			StatusSeq: 4, LegionLabelSeq: 2, LegionLabelBy: "user"},
+		{Key: recorded, ResolvedRepo: "acme/widgets", Title: recorded, Status: "triage", Rank: "B", HandedOver: true, Labels: legion, LastSeq: 5,
+			StatusSeq: 5, LegionLabelSeq: 2, LegionLabelBy: "user"},
+		{Key: unlabelled, ResolvedRepo: "acme/widgets", Title: unlabelled, Status: "triage", Rank: "C", LastSeq: 2, StatusSeq: 1},
+		{Key: child, ResolvedRepo: "acme/widgets", Title: child, Status: "triage", Rank: "D", Parent: under(unrecorded), HandedOver: true, Labels: legion, LastSeq: 2,
+			StatusSeq: 1, LegionLabelSeq: 2, LegionLabelBy: "user"},
 	}
 	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 2, "CAPTURE", log)
@@ -311,40 +342,36 @@ func TestBootReconcileReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) 
 	if err := w.reconcile(ctx); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
-	if len(client.logReads) != 1 || client.logReads[unrecorded] != 1 {
-		t.Fatalf("the boot read the event logs %v, want one read of %s alone", client.logReads, unrecorded)
+	if len(client.logReads) != 0 {
+		t.Fatalf("the boot read the event logs %v, want none: each listed row holds who added its label and when its status last moved", client.logReads)
 	}
 	if len(client.reads) != 0 {
 		t.Fatalf("the boot read %v from Dispatch, want no read of an issue alone: its listing shows every row it prepares", client.reads)
 	}
-
-	client.logErrs = map[string]error{unrecorded: errors.New("Dispatch is restarting")}
-	err = w.reconcile(ctx)
-	if err == nil || !strings.Contains(err.Error(), unrecorded) || !strings.Contains(err.Error(), "Dispatch is restarting") {
-		t.Fatalf("reconcile with the log unreadable = %v; want the failed read to fail the reconcile, naming %s", err, unrecorded)
+	for key, want := range map[string]int{unrecorded: 1, answered: 0, unlabelled: 0} {
+		if rows := outboxRowsOf(t, pool, key); rows != want {
+			t.Fatalf("%s has %d outbox rows after the boot, want %d: only the person's label no status move answered is handed over", key, rows, want)
+		}
 	}
 }
 
-const labelledRoot, leftOutRoot, listedTodo = "CAPTURE-755", "CAPTURE-760", "CAPTURE-761"
+const labelledRoot, listedTodo = "CAPTURE-755", "CAPTURE-761"
 
 const leftOutLine = "workflow: the listing leaves out of admission an issue whose Dispatch event log cannot be read"
 
 const notRecovered = "workflow: the issues of the repositories to recover were not recovered from Dispatch's listing"
 
-func leftOutBoard(t *testing.T, leftOutLog []json.RawMessage, readErr error) (*workflowRuntime, *syncBuffer) {
+func handoverBoard(t *testing.T) (*workflowRuntime, *syncBuffer) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	consumers := bootClaimConsumers(t, pool)
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	records := record.NewStore()
-	client := &eventLogDispatch{logs: map[string][]json.RawMessage{
-		labelledRoot: labelledBy(labelledRoot, "user"),
-		leftOutRoot:  leftOutLog,
-	}, logErrs: map[string]error{leftOutRoot: readErr}}
+	client := &eventLogDispatch{logs: map[string][]json.RawMessage{}, logErrs: map[string]error{}}
 	client.listed = []dispatch.IssueSummary{
-		{Key: labelledRoot, ResolvedRepo: "acme/widgets", Title: labelledRoot, Status: "triage", Rank: "A", HandedOver: true, LastSeq: 2},
-		{Key: leftOutRoot, ResolvedRepo: "acme/widgets", Title: leftOutRoot, Status: "triage", Rank: "B", HandedOver: true, LastSeq: 9},
+		{Key: labelledRoot, ResolvedRepo: "acme/widgets", Title: labelledRoot, Status: "triage", Rank: "A", HandedOver: true, Labels: []string{dispatch.LegionLabel},
+			LastSeq: 2, StatusSeq: 1, LegionLabelSeq: 2, LegionLabelBy: "user"},
 		{Key: listedTodo, ResolvedRepo: "acme/widgets", Title: listedTodo, Status: "todo", Rank: "C", HandedOver: true, LastSeq: 1},
 	}
 	repos := newRepositories("CAPTURE", ghrepo.Renames{})
@@ -360,172 +387,6 @@ func leftOutBoard(t *testing.T, leftOutLog []json.RawMessage, readErr error) (*w
 	}, logs
 }
 
-func appliedWithout(t *testing.T, w *workflowRuntime, logs *syncBuffer) map[string]any {
-	t.Helper()
-	var payload []byte
-	if err := w.pool.QueryRow(context.Background(), "select payload from outbox where issue = $1 and kind = $2",
-		labelledRoot, string(record.OutboxKindDispatchStatus)).Scan(&payload); err != nil {
-		t.Fatalf("read the status row of %s: %v; want the person's handover queued", labelledRoot, err)
-	}
-	queued, err := record.DecodeOutboxPayload(record.OutboxRow{Kind: record.OutboxKindDispatchStatus, Issue: labelledRoot, Payload: payload})
-	if err != nil {
-		t.Fatalf("decode the status row of %s (%s): %v", labelledRoot, payload, err)
-	}
-	if want := record.PersonHandoverStatusWrite("todo", "triage"); queued != want {
-		t.Fatalf("the status row of %s = %#v, want the person's handover %#v", labelledRoot, queued, want)
-	}
-	if got := readIssue(t, w.pool, listedTodo); got == nil {
-		t.Fatalf("%s has no record after the listing, want the labelled todo root recorded", listedTodo)
-	}
-	if got := readIssue(t, w.pool, leftOutRoot); got != nil {
-		t.Fatalf("%s = %#v after the listing, want no record: admission decides nothing on an issue whose log it cannot read", leftOutRoot, got)
-	}
-	if rows := outboxRowsOf(t, w.pool, leftOutRoot); rows != 0 {
-		t.Fatalf("%s has %d outbox rows after the listing, want none", leftOutRoot, rows)
-	}
-	if got := copied(t, w.pool, leftOutRoot).status; got != "triage" {
-		t.Fatalf("the copy of %s = %q; want its listed status, triage: the listing still copies an issue it leaves out of admission", leftOutRoot, got)
-	}
-	lines := loggedMessages(t, logs.String(), leftOutLine)
-	if len(lines) != 1 {
-		t.Fatalf("the listing logged %d lines %q, want one:\n%s", len(lines), leftOutLine, logs.String())
-	}
-	if line := lines[0]; line["level"] != "ERROR" || line["issue"] != leftOutRoot {
-		t.Fatalf("the line leaving %s out = %v, want ERROR naming %s", leftOutRoot, line, leftOutRoot)
-	}
-	return lines[0]
-}
-
-func appliedNothing(t *testing.T, w *workflowRuntime, logs *syncBuffer) {
-	t.Helper()
-	for _, key := range []string{labelledRoot, leftOutRoot, listedTodo} {
-		if got := readIssue(t, w.pool, key); got != nil {
-			t.Fatalf("%s = %#v after the failed listing, want no record", key, got)
-		}
-		if rows := outboxRowsOf(t, w.pool, key); rows != 0 {
-			t.Fatalf("%s has %d outbox rows after the failed listing, want none", key, rows)
-		}
-	}
-	if lines := loggedMessages(t, logs.String(), leftOutLine); len(lines) != 0 {
-		t.Fatalf("the failed listing logged %v, want no issue left out", lines)
-	}
-}
-
-type unreadableLog struct {
-	name    string
-	log     []json.RawMessage
-	readErr error
-	event   int
-	seq     int64
-	cause   string
-}
-
-const nonAscending = "page issue events for " + leftOutRoot + ": non-ascending sequence 9 after 9"
-
-var unreadableLogs = []unreadableLog{
-	{name: "an event that does not decode as a Dispatch event", log: append(labelledBy(leftOutRoot, "user"), json.RawMessage(`[9]`)),
-		event: 3, seq: 0, cause: "decode Dispatch event 3 of 3: json: cannot unmarshal array"},
-	{name: "a payload that is no JSON object", log: append(labelledBy(leftOutRoot, "user"), json.RawMessage(fmt.Sprintf(
-		`{"id":3,"issue_key":%q,"seq":9,"type":"issue.updated","actor":{"kind":"user","id":"user-1"},"notify":true,"payload":null}`, leftOutRoot))),
-		event: 3, seq: 9, cause: "decode Dispatch issue payload of event 3 of 3: the payload is not a JSON object"},
-	{name: "a page whose seq does not ascend", readErr: &dispatch.EventLogError{Event: 3, Seq: 9, Err: errors.New(nonAscending)},
-		event: 3, seq: 9, cause: nonAscending},
-}
-
-func namesTheEvent(t *testing.T, line map[string]any, tc unreadableLog) {
-	t.Helper()
-	if line["event"] != float64(tc.event) || line["seq"] != float64(tc.seq) || !strings.Contains(fmt.Sprint(line["error"]), tc.cause) {
-		t.Fatalf("the line leaving %s out = %v, want event %d (its place in the log), seq %d (its Dispatch sequence) and the error %q",
-			leftOutRoot, line, tc.event, tc.seq, tc.cause)
-	}
-}
-
-func TestBootReconcileLeavesOutATriageRootWhoseEventLogCannotBeRead(t *testing.T) {
-	t.Parallel()
-	for _, tc := range unreadableLogs {
-		t.Run(tc.name, func(t *testing.T) {
-			w, logs := leftOutBoard(t, tc.log, tc.readErr)
-			if err := w.reconcile(context.Background()); err != nil {
-				t.Fatalf("reconcile with one unreadable event log = %v, want the boot to go on without that issue", err)
-			}
-			namesTheEvent(t, appliedWithout(t, w, logs), tc)
-		})
-	}
-}
-
-var refusedReads = []struct {
-	name    string
-	readErr error
-	waits   bool
-}{
-	{name: "400 INVALID_QUERY", readErr: &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_QUERY",
-		Message: "after cannot be combined with before or order=desc"}},
-	{name: "404 no route", readErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND",
-		Message: "no route for GET /api/v1/issues/" + leftOutRoot + "/events"}},
-	{name: "404 issue not found", readErr: &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound,
-		Message: "no issue " + leftOutRoot}},
-	{name: "401 UNAUTHORIZED", readErr: &dispatch.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED",
-		Message: "invalid bearer token"}, waits: true},
-	{name: "403 FORBIDDEN", readErr: &dispatch.Error{Status: http.StatusForbidden, Code: "FORBIDDEN",
-		Message: "token revoked"}, waits: true},
-	{name: "503 DATABASE_UNAVAILABLE", readErr: &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "DATABASE_UNAVAILABLE",
-		Message: "database unavailable"}, waits: true},
-	{name: "no answer", readErr: &dispatch.TransientError{Err: errors.New("dial tcp 10.0.0.7:443: connect: connection refused")},
-		waits: true},
-}
-
-func TestBootReconcileFailsTheListingOnARefusedEventLogRead(t *testing.T) {
-	t.Parallel()
-	for _, tc := range refusedReads {
-		t.Run(tc.name, func(t *testing.T) {
-			w, logs := leftOutBoard(t, labelledBy(leftOutRoot, "user"), tc.readErr)
-			err := w.reconcile(context.Background())
-			if err == nil || !strings.Contains(err.Error(), leftOutRoot) {
-				t.Fatalf("reconcile with the read of %s's log answered %v = %v; want the listing to fail, naming %s", leftOutRoot, tc.readErr, err, leftOutRoot)
-			}
-			if waits := dispatch.Unreachable(err); waits != tc.waits {
-				t.Fatalf("dispatch.Unreachable(%v) = %t, want %t", err, waits, tc.waits)
-			}
-			appliedNothing(t, w, logs)
-		})
-	}
-}
-
-func TestARepositoryRecoveryLeavesOutAnUnreadableEventLogAndFailsOnARefusal(t *testing.T) {
-	t.Parallel()
-	pass := func(t *testing.T, log []json.RawMessage, readErr error) (*workflowRuntime, *syncBuffer, []map[string]any) {
-		t.Helper()
-		w, logs := leftOutBoard(t, log, readErr)
-		w.recovering = map[string]bool{"acme/widgets": true}
-		w.recoverRepositories(context.Background())
-		return w, logs, loggedMessages(t, logs.String(), notRecovered)
-	}
-	for _, tc := range unreadableLogs {
-		t.Run(tc.name, func(t *testing.T) {
-			w, logs, warnings := pass(t, tc.log, tc.readErr)
-			if len(warnings) != 0 {
-				t.Fatalf("the pass logged %v, want no warning %q: it leaves %s out and recovers the rest", warnings, notRecovered, leftOutRoot)
-			}
-			if w.recovering["acme/widgets"] {
-				t.Fatalf("acme/widgets is still to recover after the pass, want it recovered")
-			}
-			namesTheEvent(t, appliedWithout(t, w, logs), tc)
-		})
-	}
-	for _, tc := range refusedReads {
-		t.Run(tc.name, func(t *testing.T) {
-			w, logs, warnings := pass(t, labelledBy(leftOutRoot, "user"), tc.readErr)
-			if len(warnings) != 1 || !strings.Contains(fmt.Sprint(warnings[0]["error"]), leftOutRoot) {
-				t.Fatalf("the pass logged %v, want one warning %q naming %s:\n%s", warnings, notRecovered, leftOutRoot, logs.String())
-			}
-			if !w.recovering["acme/widgets"] {
-				t.Fatalf("acme/widgets is no longer to recover after a pass whose listing failed, want it kept for the next pass")
-			}
-			appliedNothing(t, w, logs)
-		})
-	}
-}
-
 const heldTodo = "CAPTURE-762"
 
 var heldWrite = record.OwnWriteAsker{Issue: heldTodo, ReadingSeq: 7, Status: "todo", Requester: claim.RoleController,
@@ -533,7 +394,7 @@ var heldWrite = record.OwnWriteAsker{Issue: heldTodo, ReadingSeq: 7, Status: "to
 
 func heldBoard(t *testing.T, heldLog []json.RawMessage, readErr error) (*workflowRuntime, *syncBuffer) {
 	t.Helper()
-	w, logs := leftOutBoard(t, labelledBy(leftOutRoot, "user"), nil)
+	w, logs := handoverBoard(t)
 	client := w.dispatch.(*eventLogDispatch)
 	client.listed = append(client.listed, dispatch.IssueSummary{Key: heldTodo, ResolvedRepo: "acme/widgets", Title: heldTodo, Status: "todo",
 		Rank: "D", HandedOver: true, LastSeq: 9})

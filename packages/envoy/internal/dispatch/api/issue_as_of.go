@@ -42,6 +42,7 @@ func refuseThreadPageAtCut(w http.ResponseWriter, r *http.Request) bool {
 func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees bool) error {
 	leaveOut(ctx, "/design_gates", "/"+model.ReferencedByCountKey)
 	leaveOut(ctx, "/pull_request")
+	leaveOut(ctx, issueHandoverMembers("")...)
 	leaveOutRouteReach(ctx, read.Route, "")
 	if issueClaimSession(read.Claim) != "" {
 		leaveOut(ctx, "/holder_state", "/last_seen", "/takeable_at")
@@ -87,6 +88,7 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymod
 			issues[index].Progress.Tasks = counted
 		}
 		leaveOutRouteReach(ctx, issues[index].Route, at)
+		leaveOut(ctx, issueHandoverMembers(at)...)
 		if issueClaimSession(issues[index].Claim) != "" {
 			leaveOut(ctx, at+"/claim_liveness")
 		}
@@ -95,6 +97,13 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymod
 		}
 	}
 	return nil
+}
+
+// issueHandoverMembers is the members of model.IssueHandoverFacts in the answer at place, which a
+// read at a cut leaves out: the records at the cut give no status_seq, legion_label_seq or
+// legion_label_by (asof.AbsentFields), so the read answers none rather than a null it does not know.
+func issueHandoverMembers(place string) []string {
+	return []string{place + "/status_seq", place + "/legion_label_seq", place + "/legion_label_by"}
 }
 
 var tasksAtTheCutStatement = `

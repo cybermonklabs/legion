@@ -1378,11 +1378,11 @@ func (personHandoverRule) firstAttempt(_ context.Context, r *outbox, row record.
 	if statusMoved(payload, issue) {
 		return true, nil
 	}
-	return r.personHandoverStands(row, issue), nil
+	return r.personHandoverStands(row, payload, issue), nil
 }
 
-func (personHandoverRule) stillWanted(_ context.Context, r *outbox, row record.OutboxRow, _ record.StatusWrite, read dispatch.Issue) (bool, error) {
-	return r.personHandoverStands(row, read), nil
+func (personHandoverRule) stillWanted(_ context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	return r.personHandoverStands(row, payload, read), nil
 }
 
 func (personHandoverRule) refused(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func(), bool) {
@@ -1631,12 +1631,42 @@ func (r *outbox) releaseAdmission(row record.OutboxRow, payload record.StatusWri
 	}
 }
 
-func (r *outbox) personHandoverStands(row record.OutboxRow, issue dispatch.Issue) bool {
-	if issue.HandedOver {
+func (r *outbox) personHandoverStands(row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) bool {
+	why := personHandoverRefusal(payload, issue)
+	if why == "" {
 		return true
 	}
-	r.log.Info("outbox: a person's handover is not written; the label is gone", "row", row.ID, "issue", row.Issue)
+	r.log.Info("outbox: a person's handover is not written; "+why, "row", row.ID, "issue", row.Issue, "status", issue.Status,
+		"status_seq", issue.StatusSeq, "legion_label_seq", issue.LegionLabelSeq, "legion_label_by", issue.LegionLabelBy, "approval_seq", payload.ApprovalSeq)
 	return false
+}
+
+// personHandoverRefusal is why the read issue owes no person's handover, or "" when it owes one. A
+// label's handover is owed while a person's label stands on the triage issue and no status move
+// came after it; an approval's while the label stands and no status move came after the approval.
+// A refused write, a lost answer or another row's todo moves the status past the label or the
+// approval, so each read decides again from the facts Dispatch keeps on the issue's row.
+func personHandoverRefusal(payload record.StatusWrite, issue dispatch.Issue) string {
+	switch {
+	case issue.Status == payload.Status:
+		return ""
+	case !issue.HandedOver:
+		return "the label is gone"
+	case payload.ApprovalSeq > 0:
+		if issue.StatusUnmovedSince(payload.ApprovalSeq) {
+			return ""
+		}
+		return "the status moved after the approval, or Dispatch did not say when it last moved"
+	case payload.ObservedStatus != "triage":
+		return ""
+	}
+	switch issue.LabelHandover() {
+	case dispatch.LabelOwed:
+		return ""
+	case dispatch.LabelAnswered:
+		return "a status move came after the person's label"
+	}
+	return "Dispatch does not say that a person added the label, or when the status last moved"
 }
 
 func (r *outbox) statusStillWanted(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {

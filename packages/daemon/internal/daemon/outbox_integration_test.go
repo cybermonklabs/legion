@@ -619,7 +619,7 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			shown := dispatch.Issue{Key: tc.key, Status: tc.observed, Title: tc.key, Rank: "A", Labels: []string{dispatch.LegionLabel},
-				HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 4}
+				HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 4, StatusSeq: 2, LegionLabelSeq: 3, LegionLabelBy: "user"}
 			reread := shown
 			reread.LastSeq, reread.HandedOver = shown.LastSeq+1, tc.labelled
 			if !tc.labelled {
@@ -901,6 +901,9 @@ func TestAMigratedStatusRowRunsUnderItsOwnRule(t *testing.T) {
 			t.Fatalf("%s carries kind %q after the migration, want %q", row.name, write.Kind, row.want)
 		}
 		read := dispatch.Issue{Key: row.issue, Status: write.ObservedStatus, HandedOver: true}
+		if write.Kind == record.PersonHandoverStatusRow {
+			read.Labels, read.StatusSeq, read.LegionLabelSeq, read.LegionLabelBy = []string{dispatch.LegionLabel}, 1, 1, "user"
+		}
 		rule, err := ruleFor(write.Kind)
 		if err != nil {
 			t.Fatalf("%s has no rule after the migration: %v", row.name, err)

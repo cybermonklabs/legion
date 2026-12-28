@@ -24,7 +24,7 @@ import (
 
 func parkedRootView(status string) *dispatch.Issue {
 	return &dispatch.Issue{Key: "LEGION-208", Project: "LEGION", Title: "root", Status: status, Labels: []string{dispatch.LegionLabel},
-		HandedOver: true, PrimaryArtifactID: "artifact-208"}
+		HandedOver: true, PrimaryArtifactID: "artifact-208", StatusSeq: 1}
 }
 
 func approvalOf(actor dispatch.Actor, view *dispatch.Issue) intake.DispatchArtifact {
@@ -32,7 +32,7 @@ func approvalOf(actor dispatch.Actor, view *dispatch.Issue) intake.DispatchArtif
 }
 
 func personHandoverWrite(status string) record.StatusWrite {
-	return record.PersonHandoverStatusWrite("todo", status)
+	return record.PersonApprovalHandoverStatusWrite("todo", status, 9)
 }
 
 func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StatusWrite {
@@ -345,38 +345,16 @@ func TestAPendingPersonsHandoverSuppressesASecondAndAHandOverRowDoesNot(t *testi
 	})
 }
 
-func rootLogEvent(seq int64, typ, payload string) json.RawMessage {
-	return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"LEGION-208","seq":%d,"type":%q,"actor":{"kind":%q,"id":%q},"payload":%s}`,
-		seq, seq, typ, askPerson.Kind, askPerson.ID, payload))
+// approvalSeenWith is the person's approval at sequence 9 of a root whose read shows its status
+// last moved at statusSeq.
+func approvalSeenWith(statusSeq int64) intake.DispatchArtifact {
+	view := parkedRootView("icebox")
+	view.StatusSeq = statusSeq
+	return approvalOf(askPerson, view)
 }
 
-func rootIssueEvent(seq int64, typ, status, title string) json.RawMessage {
-	return rootLogEvent(seq, typ, fmt.Sprintf(`{"key":"LEGION-208","status":%q,"title":%q,"labels":[%q]}`, status, title, dispatch.LegionLabel))
-}
-
-func rootApprovalEvent() json.RawMessage {
-	return rootLogEvent(9, "artifact.approved", `{"artifact_id":"artifact-208","version":2}`)
-}
-
-func preparedApprovalOf(t *testing.T, view *dispatch.Issue, log []json.RawMessage) intake.DispatchArtifact {
-	t.Helper()
-	fact := approvalOf(askPerson, view)
-	if fact.NeedsEventLog() {
-		prepared, err := fact.WithStatusChange(log)
-		if err != nil {
-			t.Fatalf("read the status changes of LEGION-208's log: %v", err)
-		}
-		fact = prepared
-	}
-	return fact
-}
-
-var (
-	parkedAfterTheApproval = []json.RawMessage{rootIssueEvent(1, "issue.created", "todo", "root"), rootApprovalEvent(),
-		rootIssueEvent(10, "issue.updated", "icebox", "root")}
-	renamedAfterTheApproval = []json.RawMessage{rootIssueEvent(1, "issue.created", "todo", "root"), rootIssueEvent(8, "issue.updated", "icebox", "root"),
-		rootApprovalEvent(), rootIssueEvent(11, "issue.updated", "icebox", "the root, renamed")}
-)
+// The root's status moved at 10, after the approval, or at 8, before it and before a rename at 11.
+const parkedAfterTheApproval, parkedBeforeTheApproval int64 = 10, 8
 
 func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 	t.Parallel()
@@ -385,16 +363,16 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 			Title: title, Rank: "U", HandedOver: true, Eligible: new(true)}
 	}
 	for _, tc := range []struct {
-		name     string
-		recorded *record.Issue
-		events   []intake.DispatchIssue
-		log      []json.RawMessage
-		queued   bool
+		name      string
+		recorded  *record.Issue
+		events    []intake.DispatchIssue
+		statusSeq int64
+		queued    bool
 	}{
 		{name: "a recorded lingering root parked after the approval", recorded: new(lingeringRoot("backlog")), events: []intake.DispatchIssue{event(10, "root")},
-			log: parkedAfterTheApproval},
+			statusSeq: parkedAfterTheApproval},
 		{name: "a root parked before the approval and renamed after it", events: []intake.DispatchIssue{event(8, "root"), event(11, "the root, renamed")},
-			log: renamedAfterTheApproval, queued: true},
+			statusSeq: parkedBeforeTheApproval, queued: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -406,7 +384,7 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 				applyMirrored(t, pool, engine, fmt.Sprintf("event-%d", fact.Seq), fact)
 			}
 
-			applyMirrored(t, pool, engine, "late-approval", preparedApprovalOf(t, parkedRootView("icebox"), tc.log))
+			applyMirrored(t, pool, engine, "late-approval", approvalSeenWith(tc.statusSeq))
 
 			queued := slices.Contains(statusWrites(t, pool, "LEGION-208"), personHandoverWrite("icebox"))
 			if queued != tc.queued {
@@ -427,19 +405,19 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 	relayed := record.ControllerNotice{Kind: record.ParkedDecisionNotice, Decision: record.DecisionDesignApproved, Root: "LEGION-208",
 		Ref: "dispatch://LEGION-208/spec", Actor: askPerson.Name(), Version: 2}
 	for _, tc := range []struct {
-		name     string
-		recorded bool
-		events   []intake.DispatchIssue
-		log      []json.RawMessage
-		queued   bool
-		warned   float64
-		told     []record.OutboxPayload
+		name      string
+		recorded  bool
+		events    []intake.DispatchIssue
+		statusSeq int64
+		queued    bool
+		warned    float64
+		told      []record.OutboxPayload
 	}{
-		{name: "a recorded root parked after the approval", recorded: true, events: []intake.DispatchIssue{event(10, "root")}, log: parkedAfterTheApproval,
+		{name: "a recorded root parked after the approval", recorded: true, events: []intake.DispatchIssue{event(10, "root")}, statusSeq: parkedAfterTheApproval,
 			warned: 10, told: []record.OutboxPayload{relayed}},
-		{name: "an unrecorded root parked after the approval", events: []intake.DispatchIssue{event(10, "root")}, log: parkedAfterTheApproval, warned: 10},
+		{name: "an unrecorded root parked after the approval", events: []intake.DispatchIssue{event(10, "root")}, statusSeq: parkedAfterTheApproval, warned: 10},
 		{name: "a recorded root parked before the approval and renamed after it", recorded: true,
-			events: []intake.DispatchIssue{event(8, "root"), event(11, "the root, renamed")}, log: renamedAfterTheApproval, queued: true},
+			events: []intake.DispatchIssue{event(8, "root"), event(11, "the root, renamed")}, statusSeq: parkedBeforeTheApproval, queued: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -453,7 +431,7 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 				applyMirrored(t, pool, engine, fmt.Sprintf("event-%d", fact.Seq), fact)
 			}
 
-			applyMirrored(t, pool, engine, "late-approval", preparedApprovalOf(t, parkedRootView("icebox"), tc.log))
+			applyMirrored(t, pool, engine, "late-approval", approvalSeenWith(tc.statusSeq))
 
 			if queued := slices.Contains(statusWrites(t, pool, "LEGION-208"), personHandoverWrite("icebox")); queued != tc.queued {
 				t.Fatalf("the approval at sequence 9 queued the person's handover = %v, want %v", queued, tc.queued)
@@ -489,5 +467,36 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 				t.Fatalf("the notices the approval left = %#v, want %#v", told, tc.told)
 			}
 		})
+	}
+}
+
+// A person's approval of a parked root whose read does not say when the root's status last moved
+// (Dispatch serves no status_seq: an older Dispatch, or a history its fill could not read whole) is
+// no person's handover: Legion queues no todo and relays the approval to the controller with the
+// reason, as it does an approval a later status move answered.
+func TestAPersonsApprovalOfARootWhoseLastStatusMoveIsUnknownIsRelayedToTheController(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, lingeringRoot("icebox"), phase.Done)
+	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	applyMirrored(t, pool, engine, "event-8", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 8, Type: "issue.updated",
+		Status: "icebox", Title: "root", Rank: "U", HandedOver: true, Eligible: new(true)})
+
+	applyMirrored(t, pool, engine, "late-approval", approvalSeenWith(0))
+
+	if writes := statusWrites(t, pool, "LEGION-208"); slices.Contains(writes, personHandoverWrite("icebox")) {
+		t.Fatalf("the approval queued the person's handover though Dispatch did not say when the root's status last moved; status writes %#v", writes)
+	}
+	var relayed []record.ControllerNotice
+	for _, payload := range noticeRows(t, pool) {
+		if notice, ok := payload.(record.ControllerNotice); ok && notice.Kind == record.ParkedDecisionNotice {
+			relayed = append(relayed, notice)
+		}
+	}
+	if len(relayed) != 1 || relayed[0].Root != "LEGION-208" || relayed[0].Decision != record.DecisionDesignApproved ||
+		!strings.Contains(relayed[0].Reason, "Dispatch did not say whether LEGION-208's status changed after the approval") ||
+		!strings.Contains(relayed[0].Reason, "set LEGION-208 to todo") {
+		t.Fatalf("the notices relayed to the controller = %#v, want one parked decision of LEGION-208 whose reason says Dispatch did not say when its status moved and that todo brings it back", relayed)
 	}
 }

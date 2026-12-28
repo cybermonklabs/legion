@@ -86,7 +86,7 @@ with recursive advances_relations as (
 	), filtered as (
 		select i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 		       i.repo, i.due_date, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
-		       i.claimed_by, i.claimed_at, i.tasks_done, i.tasks_total, i.closed_at
+		       i.claimed_by, i.claimed_at, i.tasks_done, i.tasks_total, i.closed_at, (select hf.status_seq from issue_handover_facts hf where hf.issue_key = i.key) as status_seq, (select hf.legion_label_seq from issue_handover_facts hf where hf.issue_key = i.key) as legion_label_seq, (select nullif(hf.legion_label_by, 'unknown') from issue_handover_facts hf where hf.issue_key = i.key) as legion_label_by
 		from (select array_agg(address) as addresses from matched) m
 		cross join generate_subscripts(m.addresses, 1) as place(n)
 		join issues i on i.ctid = m.addresses[place.n]
@@ -179,7 +179,8 @@ with recursive advances_relations as (
 	       comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown,
 	       i.repo, coalesce(repo.owned, repo_default.default_repo), coalesce(repo.too_deep, false),
 	       to_char(i.due_date, 'YYYY-MM-DD'),
-	       i.closed_at
+	       i.closed_at,
+	       (select hf.status_seq from issue_handover_facts hf where hf.issue_key = i.key) as status_seq, (select hf.legion_label_seq from issue_handover_facts hf where hf.issue_key = i.key) as legion_label_seq, (select nullif(hf.legion_label_by, 'unknown') from issue_handover_facts hf where hf.issue_key = i.key) as legion_label_by
 	from filtered i
 	left join (
 		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys

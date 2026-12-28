@@ -56,7 +56,7 @@ func TestAPersonsLabelOnAnUnrecordedRootInTriageIsQueuedByTheDaemon(t *testing.T
 	var logged bytes.Buffer
 	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
 
-	labelled := intake.DispatchIssue{Key: "LEGION-306", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "triage", Title: "Handed over by a person", Rank: "A", HandedOver: handed, LabelSetter: "user"}
+	labelled := intake.DispatchIssue{Key: "LEGION-306", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "triage", Title: "Handed over by a person", Rank: "A", HandedOver: handed, LabelHandover: dispatch.LabelOwed}
 	apply(t, pool, admission, "labelled-by-a-person", labelled, engineStub{})
 	queued := []effect{
 		{kind: record.OutboxKindDispatchStatus, issue: "LEGION-306", payload: record.PersonHandoverStatusWrite("todo", "triage")},
@@ -104,11 +104,11 @@ func TestNoTriageWakeForAChildOrARecordedRoot(t *testing.T) {
 			apply(t, pool, admission, "back", intake.DispatchIssue{Key: "LEGION-302", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "triage", Title: "waiting", Rank: "A", HandedOver: handed}, engineStub{})
 		}},
 		{"a child created in triage with a person's label", func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			apply(t, pool, admission, "child", intake.DispatchIssue{Key: "LEGION-301", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "triage", Title: "Child", Parent: "LEGION-300", Rank: "A", HandedOver: handed, LabelSetter: "user"}, engineStub{})
+			apply(t, pool, admission, "child", intake.DispatchIssue{Key: "LEGION-301", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "triage", Title: "Child", Parent: "LEGION-300", Rank: "A", HandedOver: handed, LabelHandover: dispatch.LabelOwed}, engineStub{})
 		}},
 		{"a recorded root a person set back to triage", func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			seedWaiting(t, pool, "LEGION-302", "A")
-			apply(t, pool, admission, "back", intake.DispatchIssue{Key: "LEGION-302", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "triage", Title: "waiting", Rank: "A", HandedOver: handed, LabelSetter: "user"}, engineStub{})
+			apply(t, pool, admission, "back", intake.DispatchIssue{Key: "LEGION-302", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "triage", Title: "waiting", Rank: "A", HandedOver: handed, LabelHandover: dispatch.LabelOwed}, engineStub{})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -136,7 +136,7 @@ func TestAPersonsLabelQueuesATriageRootUnderAParentOfAnotherProject(t *testing.T
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 			apply(t, pool, admission, "labelled-by-a-person", intake.DispatchIssue{Key: "LEGION-307", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "triage",
-				Title: "Handed over by a person", Parent: tc.parent, Rank: "A", HandedOver: handed, LabelSetter: "user"}, engineStub{})
+				Title: "Handed over by a person", Parent: tc.parent, Rank: "A", HandedOver: handed, LabelHandover: dispatch.LabelOwed}, engineStub{})
 
 			assertEffects(t, pool, tc.want)
 			assertWaiting(t, pool, nil)
@@ -274,10 +274,11 @@ func TestReconcileQueuesAPersonsLabelOnAnUnrecordedRootInTriage(t *testing.T) {
 	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
 	boot := func() {
 		listed := []intake.DispatchIssue{
-			intake.ListedIssue(dispatch.IssueSummary{Key: "LEGION-310", ResolvedRepo: "acme/widgets", Title: "labelled by a person while the daemon was down", Status: "triage", Rank: "A", HandedOver: true, LastSeq: 2}),
-			intake.ListedIssue(dispatch.IssueSummary{Key: "LEGION-311", ResolvedRepo: "acme/widgets", Title: "labelled by a session", Status: "triage", Rank: "B", HandedOver: true, LastSeq: 2}),
+			intake.ListedIssue(dispatch.IssueSummary{Key: "LEGION-310", ResolvedRepo: "acme/widgets", Title: "labelled by a person while the daemon was down", Status: "triage", Rank: "A", HandedOver: true,
+				Labels: []string{dispatch.LegionLabel}, LastSeq: 2, StatusSeq: 1, LegionLabelSeq: 2, LegionLabelBy: "user"}),
+			intake.ListedIssue(dispatch.IssueSummary{Key: "LEGION-311", ResolvedRepo: "acme/widgets", Title: "labelled by a session", Status: "triage", Rank: "B", HandedOver: true,
+				Labels: []string{dispatch.LegionLabel}, LastSeq: 2, StatusSeq: 1, LegionLabelSeq: 2, LegionLabelBy: "session"}),
 		}
-		listed[0].LabelSetter, listed[1].LabelSetter = "user", "session"
 		if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 			if err := testpg.TakeExclusive(ctx, tx); err != nil {
 				return err

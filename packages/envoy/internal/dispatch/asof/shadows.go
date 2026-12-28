@@ -399,6 +399,9 @@ var CutReadTables = map[string]string{
 	"document_search":           "Only the documents whose newest version at the cut is their present newest version.",
 	"embeddings": "Only the windows of items that did not change after the cut, " +
 		"embedded at or before the cut.",
+	"issue_handover_facts": "Only the three handover facts that every issue read and listing row names (api's issueHandoverColumns), " +
+		"which every answer at a cut leaves out (AbsentFields, reasonHandoverFacts): the table holds only their present values, " +
+		"so no value of it reaches an answer at a cut.",
 	"graph_nodes": "Only a node's visibility, through the predicate refs.VisibleKind and refs.VisibleEnd bind: " +
 		"which nodes the acting person may see is read as it stands now, so an answer at a cut gives no node " +
 		"that person may not see today. The node and tuple store keeps no history of a node's visibility.",

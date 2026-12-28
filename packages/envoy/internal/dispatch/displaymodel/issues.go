@@ -32,6 +32,7 @@ type IssueSummary struct {
 	ResolvedRepo     *string                   `json:"resolved_repo"`
 	DueDate          *string                   `json:"due_date"`
 	model.IssueRouteReach
+	model.IssueHandoverFacts
 	CreatedBy            *model.Actor        `json:"created_by"`
 	CreatedAt            time.Time           `json:"created_at"`
 	UpdatedAt            time.Time           `json:"updated_at"`

@@ -173,15 +173,21 @@
     "/*/claim_liveness",
     "/*/components/ids",
     "/*/components/unknown",
+    "/*/legion_label_by",
+    "/*/legion_label_seq",
     "/*/route_holder",
     "/*/route_status",
     "/*/route_status_reason",
+    "/*/status_seq",
     "/issues/*/claim_liveness",
     "/issues/*/components/ids",
     "/issues/*/components/unknown",
+    "/issues/*/legion_label_by",
+    "/issues/*/legion_label_seq",
     "/issues/*/route_holder",
     "/issues/*/route_status",
-    "/issues/*/route_status_reason"
+    "/issues/*/route_status_reason",
+    "/issues/*/status_seq"
   ],
   "GET /api/v1/issues/resolve": [],
   "GET /api/v1/issues/{key}": [
@@ -196,6 +202,8 @@
     "/design_gates",
     "/holder_state",
     "/last_seen",
+    "/legion_label_by",
+    "/legion_label_seq",
     "/open_asks/*/anchor/block_id",
     "/open_asks/*/answer/id",
     "/open_asks/*/approval/documents",
@@ -214,6 +222,7 @@
     "/route_holder",
     "/route_status",
     "/route_status_reason",
+    "/status_seq",
     "/takeable_at"
   ],
   "GET /api/v1/issues/{key}/artifacts": [

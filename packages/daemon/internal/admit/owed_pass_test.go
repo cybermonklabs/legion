@@ -499,9 +499,9 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 				}
 			}},
 		{name: "a labelled triage root a person labelled", fact: intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets", Seq: 1,
-			Type: "issue.created", Status: "triage", Title: "LEGION-TRIAGE", Rank: "M", HandedOver: handed, LabelSetter: "user"}},
+			Type: "issue.created", Status: "triage", Title: "LEGION-TRIAGE", Rank: "M", HandedOver: handed, LabelHandover: dispatch.LabelOwed}},
 		{name: "a labelled triage root a session labelled", triage: true, fact: intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets",
-			Seq: 1, Type: "issue.created", Status: "triage", Title: "LEGION-TRIAGE", Rank: "M", HandedOver: handed, LabelSetter: "session"}},
+			Seq: 1, Type: "issue.created", Status: "triage", Title: "LEGION-TRIAGE", Rank: "M", HandedOver: handed, LabelHandover: dispatch.LabelForController}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

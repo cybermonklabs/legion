@@ -706,7 +706,7 @@ func TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval(t *testing.T) {
 		}
 	})
 	view := &dispatch.Issue{Key: "LEGION-ROOT", Project: testProject, Title: "root", Status: "backlog", Labels: []string{dispatch.LegionLabel},
-		HandedOver: true, PrimaryArtifactID: "artifact-root"}
+		HandedOver: true, PrimaryArtifactID: "artifact-root", StatusSeq: 3}
 	approval := intake.DispatchArtifact{Key: "LEGION-ROOT", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
 		Version: 3, Mark: record.EventMark{Seq: 4, At: fixedNow}, Actor: alice, Issue: view}
 	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "approved", approval, admission.engine, admission); err != nil {
@@ -721,7 +721,7 @@ func TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval(t *testing.T) {
 			handovers = append(handovers, write)
 		}
 	}
-	if want := []record.StatusWrite{record.PersonHandoverStatusWrite("todo", "backlog")}; !reflect.DeepEqual(handovers, want) {
+	if want := []record.StatusWrite{record.PersonApprovalHandoverStatusWrite("todo", "backlog", 4)}; !reflect.DeepEqual(handovers, want) {
 		t.Fatalf("status writes for LEGION-ROOT = %#v, want the person's handover %#v", handovers, want)
 	}
 	readmitRoot(t, pool, admission)

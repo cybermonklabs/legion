@@ -91,7 +91,7 @@ type DispatchIssue struct {
 
 	StatusChanged bool
 
-	LabelSetter string
+	LabelHandover dispatch.LabelHandover
 
 	OutdatedBy int64
 }
@@ -141,10 +141,6 @@ func (i DispatchIssue) QueuesUnderParent(recorded *record.Issue) bool {
 
 func ParentKey(parent *string) string { return deref(parent) }
 
-func (i DispatchIssue) LabelSetByPerson() bool {
-	return dispatch.Actor{Kind: i.LabelSetter}.Person()
-}
-
 func (i DispatchIssue) DispatchUser() string {
 	if i.DaemonActor {
 		return ""
@@ -161,7 +157,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Eligible: issue.Eligible, ClaimedBy: issue.Claim.Holder(),
-		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true}
+		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true, LabelHandover: issue.LabelHandover()}
 }
 
 func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
@@ -192,7 +188,8 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	}
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		ResolvedRepo: issue.ResolvedRepo, Eligible: issue.Eligible, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
+		ResolvedRepo: issue.ResolvedRepo, Eligible: issue.Eligible, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread,
+		LabelHandover: issue.LabelHandover()}
 }
 
 func dispatchPriority(level *int) record.Priority {
@@ -269,8 +266,6 @@ type DispatchArtifact struct {
 	CarryKnown     bool
 
 	Issue *dispatch.Issue
-
-	StatusChangedSeq int64
 
 	DigestOwed     *bool
 	Verdict        *bool

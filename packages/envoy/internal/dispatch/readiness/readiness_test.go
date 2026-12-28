@@ -44,6 +44,8 @@ var readinessCases = []struct {
 	{name: "issue sessions row present", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill"},
 	{name: "issue sessions table absent", change: `drop table issue_sessions_fill`, missing: "pass issue-sessions-fill"},
 	{name: "issue sessions incomplete with no dashboard index", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
+	{name: "issue handover facts row present", change: `insert into issue_handover_facts_fill default values`, missing: "pass issue-handover-facts-fill"},
+	{name: "issue handover facts table absent", change: `drop table issue_handover_facts_fill`, missing: "pass issue-handover-facts-fill"},
 	{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
 	{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
 	{name: "old writer added an ask after the receipt", change: unmarkedAsk},
@@ -147,6 +149,7 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 		update document_search_backfill set done = true;
 		delete from session_titles_backfill;
 		delete from issue_sessions_fill;
+		delete from issue_handover_facts_fill;
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'owner');
 		insert into dashboard_assets (path, content, size, sha256)
 			select path, ''::bytea, 0, sha256(''::bytea)

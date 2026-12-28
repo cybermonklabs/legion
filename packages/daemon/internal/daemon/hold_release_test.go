@@ -207,6 +207,75 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 	}
 }
 
+func TestAHeldListingWritesNoTodoOverAPersonWhoTookTheIssueBackMeanwhile(t *testing.T) {
+	t.Parallel()
+	const key, target = "LEGION-755", 5
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	admission := admit.New(records, engine, 1, "LEGION", log)
+	board := &outboxDispatch{issue: dispatch.Issue{Key: key, Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 1,
+		StatusSeq: 1, LegionLabelSeq: 1, LegionLabelBy: "user"}, fenced: true}
+	runner := &outbox{pool: pool, records: records, log: log, dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	runHandovers := func(queuedBy string) {
+		t.Helper()
+		rows, err := pool.Query(ctx, "select id, payload, created_at from outbox where issue = $1 and kind = $2 order by id", key, string(record.OutboxKindDispatchStatus))
+		if err != nil {
+			t.Fatalf("read the handovers of %s that %s queued: %v", key, queuedBy, err)
+		}
+		queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+			queued := record.OutboxRow{Issue: key, Kind: record.OutboxKindDispatchStatus}
+			return queued, row.Scan(&queued.ID, &queued.Payload, &queued.CreatedAt)
+		})
+		if err != nil {
+			t.Fatalf("read the handovers of %s that %s queued: %v", key, queuedBy, err)
+		}
+		for _, row := range queued {
+			row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("run the handover of %s that %s queued: %v", key, queuedBy, err)
+			}
+			if _, err := pool.Exec(ctx, "delete from outbox where id = $1", row.ID); err != nil {
+				t.Fatalf("finish the handover of %s that %s queued: %v", key, queuedBy, err)
+			}
+		}
+	}
+
+	labelled := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Title: "Handed over by a person", Status: "triage", Rank: "A", HandedOver: true,
+		LabelHandover: board.issue.LabelHandover(), Seq: board.issue.LastSeq}
+	listing := dispatch.IssueSummary{Key: key, ResolvedRepo: "acme/widgets", Title: "Handed over by a person", Status: "triage", Rank: "A",
+		Labels: board.issue.Labels, HandedOver: true, LastSeq: board.issue.LastSeq, StatusSeq: board.issue.StatusSeq,
+		LegionLabelSeq: board.issue.LegionLabelSeq, LegionLabelBy: board.issue.LegionLabelBy}
+	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{listing}, target, intake.DispatchConsumerPosition{})
+	if !admission.HoldsIssue(key) {
+		t.Fatalf("the boot's listing of %s is not held, want it held for the consumer to catch up", key)
+	}
+
+	event := labelled
+	event.Type = "issue.updated"
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "the-label", event, admit.Handlers(records, "LEGION", engine, admission)...); err != nil {
+		t.Fatalf("apply the label's event: %v", err)
+	}
+	runHandovers("the label's event")
+	if board.issue.Status != "todo" {
+		t.Fatalf("Dispatch shows %s %s after the label's event was handed over, want todo", key, board.issue.Status)
+	}
+	board.moved("triage")
+
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "caught-up", intake.DispatchConsumerPosition{AckFloorStream: target}, engine, admission); err != nil {
+		t.Fatalf("apply the consumer's position at the target: %v", err)
+	}
+	if admission.Held() {
+		t.Fatal("Held() = true once the consumer caught up, want the listing released")
+	}
+	runHandovers("the released listing")
+	if todos := slices.DeleteFunc(slices.Clone(board.landed), func(status string) bool { return status != "todo" }); len(todos) != 1 || board.issue.Status != "triage" {
+		t.Fatalf("Dispatch took the statuses %v on %s, which shows %s; want the label's one todo, and the person's triage to stand", board.landed, key, board.issue.Status)
+	}
+}
+
 func TestPollHoldReleaseRetriesAFailedPositionRead(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

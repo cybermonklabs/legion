@@ -485,6 +485,8 @@ func withoutViewerResolve(t *testing.T, statements []string) []string {
 	return slices.DeleteFunc(slices.Clone(statements), isViewerResolve)
 }
 
+var issueHandoverFactMembers = []string{"legion_label_by", "legion_label_seq", "status_seq"}
+
 func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -496,6 +498,12 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	response := countedGet(t, rig.handler, target)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	trips, batched := counter.takeBatched()
+	if trips = withoutViewerResolve(t, trips); len(trips) != 1 || len(batched) != 2 ||
+		!strings.Contains(batched[0], issueHandoverColumns) || batched[1] != issueExternalLinksStatement {
+		t.Fatalf("the row read made %d round trips beside its viewer's resolve, batching %d statements, want one batch of two: the row's select, which reads the issue's handover facts in its own columns, and the issue's external links:\n%s",
+			len(trips), len(batched), strings.Join(issueReadStatementNames(batched), "\n"))
 	}
 
 	row := decodeBody[map[string]json.RawMessage](t, response)
@@ -512,8 +520,13 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 		}
 	}
 	for _, member := range slices.Sorted(maps.Keys(row)) {
-		if _, held := want[member]; !held {
+		if _, held := want[member]; !held && !slices.Contains(issueHandoverFactMembers, member) {
 			t.Errorf("the row read carries %s, which the issue loadIssue reads does not: %s", member, row[member])
+		}
+	}
+	for _, member := range issueHandoverFactMembers {
+		if _, held := row[member]; !held {
+			t.Errorf("the row read carries no %s; want each of a person's handover facts, which the Legion daemon decides a handover from", member)
 		}
 	}
 	for _, member := range []string{

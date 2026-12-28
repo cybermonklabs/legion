@@ -574,14 +574,10 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	case handoverRefused:
 		return intake.Result{}, e.refuseHandover(ctx, tx, fact, handover, step)
 	case handoverQueued:
-		pending, err := e.store.PersonHandoverPending(ctx, tx, fact.Key)
-		if err != nil || pending {
+		write := record.PersonApprovalHandoverStatusWrite("todo", fact.Issue.Status, fact.Mark.Seq)
+		if err := record.QueuePersonHandover(ctx, tx, e.store, e.log, fact.Key, write, "approval", e.now()); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.enqueue(ctx, tx, fact.Key, record.PersonHandoverStatusWrite("todo", fact.Issue.Status)); err != nil {
-			return intake.Result{}, err
-		}
-		e.logOnCommit(ctx, "admission: queued a person's handover", "issue", fact.Key, "source", "approval")
 	}
 	return intake.Result{}, nil
 }
@@ -603,13 +599,17 @@ func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 	}
 	e.warnOnCommit(ctx, "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover",
 		"issue", fact.Key, "artifact", fact.ArtifactID, "version", fact.Version, "actor", fact.Actor.Name(),
-		"approval_seq", fact.Mark.Seq, "status_change_seq", fact.StatusChangedSeq, "controller_told", outcome == record.RelaySent)
+		"approval_seq", fact.Mark.Seq, "status_change_seq", fact.Issue.StatusSeq, "controller_told", outcome == record.RelaySent)
 	return nil
 }
 
 func (e *Engine) relayRefusedHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, root record.Issue, ref string) (record.RelayOutcome, error) {
 	reason := fmt.Sprintf("the approval, at Dispatch event %d, came before a change of %s's status: its status changed after the approval, by event %d, "+
-		"so Legion did not queue %s as the person's handover; set %s to todo to bring it back", fact.Mark.Seq, fact.Key, fact.StatusChangedSeq, fact.Key, fact.Key)
+		"so Legion did not queue %s as the person's handover; set %s to todo to bring it back", fact.Mark.Seq, fact.Key, fact.Issue.StatusSeq, fact.Key, fact.Key)
+	if fact.Mark.Seq == 0 || fact.Issue.StatusSeq == 0 {
+		reason = fmt.Sprintf("Dispatch did not say whether %s's status changed after the approval, so Legion did not queue %s as the person's handover; "+
+			"set %s to todo to bring it back", fact.Key, fact.Key, fact.Key)
+	}
 	return record.RelayParkedDecision(ctx, tx, e.store, fact.Key, root, true,
 		record.ParkedDecision{Ref: ref, Decision: record.DecisionDesignApproved, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark),
 			Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version},
@@ -673,7 +673,7 @@ func (e *Engine) personHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 			return handoverDecision{}, err
 		}
 	}
-	if fact.StatusChangedSeq > 0 {
+	if !fact.Issue.StatusUnmovedSince(fact.Mark.Seq) {
 		return handoverDecision{kind: handoverRefused, root: stored}, nil
 	}
 	return handoverDecision{kind: handoverQueued, root: stored}, nil

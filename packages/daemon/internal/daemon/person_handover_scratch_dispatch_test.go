@@ -150,6 +150,9 @@ type scratchIssue struct {
 	PrimaryArtifactID string   `json:"primary_artifact_id"`
 	LastSeq           int64    `json:"last_seq"`
 	Parent            *string  `json:"parent"`
+	StatusSeq         *int64   `json:"status_seq"`
+	LegionLabelSeq    *int64   `json:"legion_label_seq"`
+	LegionLabelBy     *string  `json:"legion_label_by"`
 }
 
 type scratchEvent struct {
@@ -1185,6 +1188,29 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	t.Logf("the recorded root %s, moved back to triage and retitled by the person, got no todo:\n%s", handed.Key, body)
 }
 
+// A person creates an issue in triage with the label, in one event: Dispatch's row names that
+// event for both the status and the label, and the daemon queues the person's handover once.
+func TestAPersonsIssueCreatedInTriageWithTheLabelIsQueuedByTheDaemonAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	r := newPersonHandoverRig(t, 1)
+	r.boot()
+
+	created := r.create(asPerson, "Rollout filed and handed over at once", map[string]any{"labels": []string{"legion"}})
+	shown := r.issue(created.Key)
+	if shown.StatusSeq == nil || shown.LegionLabelSeq == nil || shown.LegionLabelBy == nil || *shown.StatusSeq != 1 || *shown.LegionLabelSeq != 1 ||
+		*shown.LegionLabelBy != "user" {
+		t.Fatalf("Dispatch shows %s with status_seq %v, legion_label_seq %v and legion_label_by %v; want 1, 1 and user: its creation set both",
+			created.Key, deref(shown.StatusSeq), deref(shown.LegionLabelSeq), deref(shown.LegionLabelBy))
+	}
+	r.queuedByThePerson(created.Key, "event", 1)
+	if notices := r.triageNotices(created.Key); notices != 0 {
+		t.Fatalf("the daemon queued %d triage notices on %s, which a person created labelled in triage; want none", notices, created.Key)
+	}
+	if todos := r.daemonTodos(created.Key); len(todos) != 1 {
+		t.Fatalf("the daemon wrote todo on %s at %v, want once", created.Key, todos)
+	}
+}
+
 func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 1)
@@ -1396,6 +1422,221 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("Dispatch holds %d todo writes of the daemon's on %s; want the first boot's one", todos, booted.Key)
 	}
 	t.Logf("the second boot found %s recorded and wrote nothing more", booted.Key)
+}
+
+func (r *personHandoverRig) inDispatchsDatabase(what, statement string) {
+	t := r.t
+	t.Helper()
+	ctx := testwait.Context(t)
+	conn, err := pgx.Connect(ctx, r.scratch.database)
+	if err != nil {
+		t.Fatalf("open the scratch Dispatch's database to %s: %v", what, err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	tag, err := conn.Exec(ctx, statement)
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("%s: the statement met %d rows, want one", what, tag.RowsAffected())
+	}
+}
+
+func (r *personHandoverRig) holdBackEvents() (send func()) {
+	t := r.t
+	t.Helper()
+	if !r.scratch.stop() {
+		t.Fatal("scratch Dispatch did not stop cleanly, so its publisher may not have released its hold")
+	}
+	r.inDispatchsDatabase("give the publisher's hold to another holder", `insert into duty_holds (name, holder, token, expires_at, token_write)
+		values ('dispatch-outbox', gen_random_uuid(), '', now() + interval '1 day', gen_random_uuid())`)
+	r.scratch.start()
+	return func() {
+		t.Helper()
+		r.inDispatchsDatabase("release the publisher's hold of the other holder", `with released as (
+				delete from duty_holds where name = 'dispatch-outbox' returning name)
+			select pg_notify('dispatch_duty_holds', name) from released`)
+	}
+}
+
+func (r *personHandoverRig) offTheBus(key string) {
+	t := r.t
+	t.Helper()
+	js, err := jetstream.New(testnats.Connect(t, r.cfg.NatsURLs[0]))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	ctx := testwait.Context(t)
+	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	for _, subjects := range []string{dispatchSubject(key, ">"), dispatchSubject(r.cfg.Project+"."+key, ">")} {
+		info, err := stream.Info(ctx, jetstream.WithSubjectFilter(subjects))
+		if err != nil {
+			t.Fatalf("read what the notification stream holds on %s: %v", subjects, err)
+		}
+		if len(info.State.Subjects) != 0 {
+			t.Fatalf("the notification stream holds %v, want no event of %s while another holder has the publisher's hold", info.State.Subjects, key)
+		}
+	}
+}
+
+func (r *personHandoverRig) daemonTodos(key string) []int64 {
+	r.t.Helper()
+	var written []int64
+	for _, event := range r.issueEvents(key) {
+		if event.Type == "issue.updated" && event.Actor == (scratchActor{Kind: "session", ID: dispatch.DaemonSession(key)}) && event.status() == "todo" {
+			written = append(written, event.Seq)
+		}
+	}
+	return written
+}
+
+type unheardHandover struct {
+	key    string
+	events []scratchEvent
+	send   func()
+}
+
+func (r *personHandoverRig) takenBackUnheard(title string) unheardHandover {
+	t := r.t
+	t.Helper()
+	send := r.holdBackEvents()
+	root := r.create(asPerson, title, nil)
+	labelled := r.addLabel(root.Key, asPerson, "legion")
+	r.boot()
+	if lines := r.personHandoverLogLines(root.Key, "listing"); lines != 1 {
+		t.Fatalf("the first boot logged %d queues of %s from its listing; want one; its log:\n%s", lines, root.Key, r.logs.String())
+	}
+	testwait.Eventually(t, "the outbox to write the todo of "+root.Key+" and finish the handover's row", func() bool {
+		return len(r.daemonTodos(root.Key)) == 1 && len(r.personHandoverRows(root.Key)) == 0
+	})
+	if shown := r.issue(root.Key).Status; shown != "todo" {
+		t.Fatalf("Dispatch shows %s %s once the first boot handed it over; want todo", root.Key, shown)
+	}
+	written := r.daemonTodos(root.Key)[0]
+	back := r.setStatus(root.Key, "triage")
+	r.offTheBus(root.Key)
+	handed := unheardHandover{key: root.Key, send: send}
+	for _, seq := range []int64{labelled.LastSeq, written, back.LastSeq} {
+		handed.events = append(handed.events, r.newestEvent(root.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == seq }))
+	}
+	t.Logf("the person labelled %s at Dispatch's sequence %d, the first boot's listing had the daemon write todo at %d, and the person set it back to triage at %d, with none of its events on the bus",
+		root.Key, labelled.LastSeq, written, back.LastSeq)
+	return handed
+}
+
+func (r *personHandoverRig) hearLate(handed unheardHandover) {
+	r.t.Helper()
+	handed.send()
+	for _, event := range handed.events {
+		r.applied(event)
+	}
+}
+
+const secondTodoWindow = 5 * time.Second
+
+func (r *personHandoverRig) staysTakenBack(key, after string) {
+	t := r.t
+	t.Helper()
+	var shown string
+	var todos []int64
+	began := time.Now()
+	overwritten := testwait.Holds(secondTodoWindow, 50*time.Millisecond, func() bool {
+		shown, todos = r.issue(key).Status, r.daemonTodos(key)
+		return shown != "triage" || len(todos) != 1
+	})
+	watched := time.Since(began).Round(time.Millisecond)
+	if rows, notices := r.personHandoverRows(key), r.triageNotices(key); overwritten || len(rows) != 0 || notices != 0 {
+		t.Fatalf("%s after %s, Dispatch shows %s %s with the daemon's todo writes at sequences %v, and the outbox holds the handover rows %+v and %d triage notices to the controller; want the person's triage to stand over the first handover's one todo, no row and no notice; "+
+			"the daemon queued the handover %d times from an event and %d from a listing; its lines on it: %v",
+			watched, after, key, shown, todos, rows, notices, r.personHandoverLogLines(key, "event"), r.personHandoverLogLines(key, "listing"),
+			loggedLines(t, r.logs.String(), "a person's handover"))
+	}
+}
+
+func TestALateEventOfAPersonsLabelLeavesTheirLaterTriageAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	r := newPersonHandoverRig(t, 1)
+	handed := r.takenBackUnheard("Nightly rotation handed over too early")
+
+	r.hearLate(handed)
+	r.staysTakenBack(handed.key, "the daemon applied the late events of the label, of its own todo and of the person's triage")
+}
+
+func (r *personHandoverRig) unheardEvent(handed *unheardHandover, seq int64) {
+	r.t.Helper()
+	handed.events = append(handed.events, r.newestEvent(handed.key, "issue.updated", func(e scratchEvent) bool { return e.Seq == seq }))
+}
+
+func TestALabelAPersonTakesOffAndSetsAgainHandsTheIssueOverAgainAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	r := newPersonHandoverRig(t, 1)
+	handed := r.takenBackUnheard("Nightly rotation handed over twice")
+
+	off := r.patch(handed.key, asPerson, map[string]any{"labels": []string{}})
+	again := r.addLabel(handed.key, asPerson, "legion")
+	r.offTheBus(handed.key)
+	r.unheardEvent(&handed, off.LastSeq)
+	r.unheardEvent(&handed, again.LastSeq)
+	r.hearLate(handed)
+
+	testwait.Eventually(t, "the daemon to hand "+handed.key+" over again once the person took its label off and set it anew", func() bool {
+		return len(r.daemonTodos(handed.key)) >= 2
+	})
+	if todos := r.daemonTodos(handed.key); len(todos) != 2 || todos[1] <= again.LastSeq {
+		t.Fatalf("the daemon's todo writes on %s stand at sequences %v; want two, the second after the label the person set anew at %d", handed.key, todos, again.LastSeq)
+	}
+	if notices := r.triageNotices(handed.key); notices != 0 {
+		t.Fatalf("the daemon queued %d triage notices on %s, a root a person labelled; want none", notices, handed.key)
+	}
+}
+
+func TestAnApprovalOfARootThePersonTookBackAndParkedHandsItOverAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	r := newPersonHandoverRig(t, 1)
+	handed := r.takenBackUnheard("Nightly rotation parked for a decision")
+
+	parked := r.setStatus(handed.key, "backlog")
+	r.offTheBus(handed.key)
+	r.unheardEvent(&handed, parked.LastSeq)
+	r.hearLate(handed)
+	testwait.Eventually(t, "the outbox to settle every handover row the late events of "+handed.key+" queued", func() bool {
+		return len(r.personHandoverRows(handed.key)) == 0
+	})
+	if shown, todos := r.issue(handed.key).Status, r.daemonTodos(handed.key); shown != "backlog" || len(todos) != 1 {
+		t.Fatalf("Dispatch shows %s %s with the daemon's todo writes at sequences %v once its late events were applied; want backlog, as the person parked it, over the first handover's one todo",
+			handed.key, shown, todos)
+	}
+
+	review := r.approve(r.issue(handed.key).PrimaryArtifactID)
+	approved := r.newestEvent(handed.key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version })
+	testwait.Eventually(t, "the daemon to hand "+handed.key+" over again once the person approved its spec", func() bool {
+		return len(r.daemonTodos(handed.key)) >= 2
+	})
+	if todos := r.daemonTodos(handed.key); len(todos) != 2 || todos[1] <= approved.Seq {
+		t.Fatalf("the daemon's todo writes on %s stand at sequences %v; want two, the second after the person's approval at %d", handed.key, todos, approved.Seq)
+	}
+	if lines := r.personHandoverLogLines(handed.key, "approval"); lines != 1 {
+		t.Fatalf("the daemon logged %d queues of %s from an approval; want one; its log:\n%s", lines, handed.key, r.logs.String())
+	}
+}
+
+func TestALaterBootsListingOfAPersonsLabelLeavesTheirLaterTriageAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	r := newPersonHandoverRig(t, 1)
+	handed := r.takenBackUnheard("Nightly rotation handed over before a restart")
+
+	r.restart()
+	r.offTheBus(handed.key)
+	r.staysTakenBack(handed.key, "a second boot, with none of its events on the bus")
+
+	r.hearLate(handed)
+	r.staysTakenBack(handed.key, "the second boot's daemon applied its late events")
+
+	r.restart()
+	r.staysTakenBack(handed.key, "a third boot, with its events applied")
 }
 
 func TestPersonHandoverIsQueuedForAnApprovalMadeWithThePersonsTokenAgainstScratchDispatch(t *testing.T) {

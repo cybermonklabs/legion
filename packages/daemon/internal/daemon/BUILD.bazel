@@ -169,6 +169,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
+    "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
 ] + _DAEMON_TEST_BINARIES
 
 go_test(

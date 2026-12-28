@@ -415,12 +415,17 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	}
 	handed := observation.HandedOver
 	if observation.LabelledTriageRoot() {
-		if observation.LabelSetByPerson() {
-			if err := a.queuePersonHandover(ctx, tx, observation.Key, "triage", "event"); err != nil {
+		switch observation.LabelHandover {
+		case dispatch.LabelOwed:
+			if err := record.QueuePersonHandover(ctx, tx, a.store, a.log, observation.Key, record.PersonHandoverStatusWrite("todo", "triage"), "event", a.now()); err != nil {
 				return nil, nil, err
 			}
-		} else if err := a.enqueue(ctx, tx, observation.Key, record.ControllerNotice{Kind: record.TriageNotice}, a.now()); err != nil {
-			return nil, nil, err
+		case dispatch.LabelAnswered:
+			a.logAnsweredLabel(ctx, observation, "event")
+		default:
+			if err := a.enqueue(ctx, tx, observation.Key, record.ControllerNotice{Kind: record.TriageNotice}, a.now()); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	started, err := a.startedByAuthority(ctx, tx, observation)
@@ -596,16 +601,11 @@ func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record
 	return err
 }
 
-func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, observedStatus, source string) error {
-	pending, err := a.store.PersonHandoverPending(ctx, tx, key)
-	if err != nil || pending {
-		return err
-	}
-	if err := a.enqueue(ctx, tx, key, record.PersonHandoverStatusWrite("todo", observedStatus), a.now()); err != nil {
-		return err
-	}
-	pg.OnCommit(ctx, func() { a.log.Info("admission: queued a person's handover", "issue", key, "source", source) })
-	return nil
+func (a *Admission) logAnsweredLabel(ctx context.Context, issue intake.DispatchIssue, source string) {
+	pg.OnCommit(ctx, func() {
+		a.log.Debug("admission: a person's label is answered by a later status move, or Dispatch shows it off or the issue out of triage; no handover is queued",
+			"issue", issue.Key, "source", source)
+	})
 }
 
 type tickReading struct {
@@ -1061,8 +1061,8 @@ const (
 func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, stored *record.Issue, live map[string]struct{}) error {
 	handed := summary.HandedOver
 	if stored == nil {
-		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
-			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
+		if summary.LabelledTriageRoot() && summary.LabelHandover == dispatch.LabelOwed {
+			return record.QueuePersonHandover(ctx, tx, a.store, a.log, summary.Key, record.PersonHandoverStatusWrite("todo", "triage"), "listing", a.now())
 		}
 		started, err := a.startedByAuthority(ctx, tx, summary)
 		if err != nil {

@@ -316,9 +316,10 @@ func (c *HTTPClient) ProjectDefaultRepo(ctx context.Context, project string) (st
 	return "", fmt.Errorf("Dispatch lists no project %s", project)
 }
 
-func deref(value *string) string {
+func deref[T any](value *T) T {
 	if value == nil {
-		return ""
+		var zero T
+		return zero
 	}
 	return *value
 }

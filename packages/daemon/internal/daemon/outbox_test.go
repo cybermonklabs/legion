@@ -70,16 +70,24 @@ func TestOutboxDropsSupersededStatusWrite(t *testing.T) {
 
 func TestOutboxWritesAPersonsHandoverOnlyWhileItsLabelAndStatusStand(t *testing.T) {
 	t.Parallel()
-	const dropped = "outbox: a person's handover is not written; the label is gone"
+	const dropped = "outbox: a person's handover is not written; "
+	labelled := func(statusSeq, labelSeq int64, by string) dispatch.Issue {
+		return dispatch.Issue{Key: "LEGION-208", Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: max(statusSeq, labelSeq),
+			StatusSeq: statusSeq, LegionLabelSeq: labelSeq, LegionLabelBy: by}
+	}
 	for _, tc := range []struct {
 		name     string
 		shown    dispatch.Issue
 		statuses []string
-		logged   int
+		why      string
 	}{
-		{name: "parked since", shown: dispatch.Issue{Key: "LEGION-208", Status: "backlog", Labels: []string{"legion"}, HandedOver: true}},
-		{name: "label gone", shown: dispatch.Issue{Key: "LEGION-208", Status: "triage"}, logged: 1},
-		{name: "label and status stand", shown: dispatch.Issue{Key: "LEGION-208", Status: "triage", Labels: []string{"legion"}, HandedOver: true}, statuses: []string{"todo"}},
+		{name: "parked since", shown: dispatch.Issue{Key: "LEGION-208", Status: "backlog", Labels: []string{"legion"}, HandedOver: true, StatusSeq: 3, LegionLabelSeq: 2, LegionLabelBy: "user"}},
+		{name: "label gone", shown: dispatch.Issue{Key: "LEGION-208", Status: "triage", StatusSeq: 1}, why: "the label is gone"},
+		{name: "label and status stand", shown: labelled(1, 2, "user"), statuses: []string{"todo"}},
+		{name: "label and status from one event", shown: labelled(1, 1, "user"), statuses: []string{"todo"}},
+		{name: "a status move after the label", shown: labelled(3, 2, "user"), why: "a status move came after the person's label"},
+		{name: "a session's label", shown: labelled(1, 2, "session"), why: "Dispatch does not say that a person added the label, or when the status last moved"},
+		{name: "a Dispatch that serves no facts", shown: labelled(0, 0, ""), why: "Dispatch does not say that a person added the label, or when the status last moved"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -95,14 +103,83 @@ func TestOutboxWritesAPersonsHandoverOnlyWhileItsLabelAndStatusStand(t *testing.
 			if !slices.Equal(client.statuses, tc.statuses) {
 				t.Fatalf("status writes = %v, want %v", client.statuses, tc.statuses)
 			}
-			lines := loggedLines(t, logs.String(), dropped)
-			if len(lines) != tc.logged {
-				t.Fatalf("logged %q %d times, want %d: %s", dropped, len(lines), tc.logged, logs.String())
+			lines := loggedLines(t, logs.String(), dropped+tc.why)
+			if want := min(len(tc.why), 1); len(lines) != want || tc.why == "" && len(loggedLines(t, logs.String(), dropped)) != 0 {
+				t.Fatalf("logged %q %d times, want %d: %s", dropped+tc.why, len(lines), want, logs.String())
 			}
-			if tc.logged == 1 && lines[0]["issue"] != "LEGION-208" {
+			if tc.why != "" && lines[0]["issue"] != "LEGION-208" {
 				t.Fatalf("the drop line names issue %v, want LEGION-208", lines[0]["issue"])
 			}
 		})
+	}
+}
+
+func personHandoverRun(t *testing.T) (*outboxDispatch, func() error) {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", record.PersonHandoverStatusWrite("todo", "triage"), time.Now()))
+	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 2,
+		StatusSeq: 1, LegionLabelSeq: 2, LegionLabelBy: "user"}, fenced: true}
+	runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	return client, func() error { return runner.execute(context.Background(), row) }
+}
+
+func staysInTriageWithOneTodo(t *testing.T, client *outboxDispatch) {
+	t.Helper()
+	if todos := slices.DeleteFunc(slices.Clone(client.landed), func(status string) bool { return status != "todo" }); len(todos) != 1 || client.issue.Status != "triage" {
+		t.Fatalf("Dispatch took the statuses %v and shows LEGION-208 %s; want one todo and the person's triage to stand", client.landed, client.issue.Status)
+	}
+}
+
+func TestAPersonsHandoverWritesNoTodoOverAMoveThePersonMadeBetweenItsReadAndItsWrite(t *testing.T) {
+	t.Parallel()
+	client, run := personHandoverRun(t)
+	client.beforeWrite = func() {
+		client.beforeWrite = nil
+		client.moved("todo")
+		client.moved("triage")
+	}
+
+	if err := run(); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	staysInTriageWithOneTodo(t, client)
+}
+
+func TestAPersonsHandoverWritesNoSecondTodoOnceItsLandedTodoLostItsAnswer(t *testing.T) {
+	t.Parallel()
+	client, run := personHandoverRun(t)
+	client.lostAnswer = errors.New("read tcp 10.0.0.7:443: connection reset by peer")
+
+	if err := run(); err == nil {
+		t.Fatal("execute: nil error, want the lost answer of the todo that landed")
+	}
+	client.lostAnswer = nil
+	client.moved("triage")
+	if err := run(); err != nil {
+		t.Fatalf("execute again: %v", err)
+	}
+	staysInTriageWithOneTodo(t, client)
+}
+
+// A comment lands between the outbox's read and its write. Dispatch refuses the write on its
+// expected_sequence; the read after the refusal shows the person's label still unanswered, since a
+// comment moves no status, and the todo lands once.
+func TestAPersonsHandoverWritesItsTodoOnceAfterACommentRefusedItsFirstWrite(t *testing.T) {
+	t.Parallel()
+	client, run := personHandoverRun(t)
+	client.beforeWrite = func() {
+		client.beforeWrite = nil
+		client.commented()
+	}
+
+	if err := run(); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !slices.Equal(client.statuses, []string{"todo", "todo"}) || !slices.Equal(client.landed, []string{"todo"}) || client.issue.Status != "todo" {
+		t.Fatalf("the outbox sent %v, Dispatch took %v and shows LEGION-208 %s; want the refused todo sent again once, landed once",
+			client.statuses, client.landed, client.issue.Status)
 	}
 }
 
@@ -155,6 +232,10 @@ type outboxDispatch struct {
 	eventsErr        error
 	afters           []int64
 	issueRead        func()
+	fenced           bool
+	landed           []string
+	beforeWrite      func()
+	lostAnswer       error
 }
 
 type markedWrite struct {
@@ -203,12 +284,40 @@ func (d *outboxDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Is
 func (d *outboxDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.statuses = append(d.statuses, status)
 	d.statusSeqs = append(d.statusSeqs, issue.LastSeq)
+	if d.fenced {
+		return d.fencedStatusWrite(issue, status)
+	}
 	if d.statusApplied {
 		row := d.row(issue.Key)
 		row.Status = status
 		row.LastSeq++
+		row.StatusSeq = row.LastSeq
 	}
 	return dispatch.Issue{}, d.statusErr
+}
+
+func (d *outboxDispatch) fencedStatusWrite(read dispatch.Issue, status string) (dispatch.Issue, error) {
+	if d.beforeWrite != nil {
+		d.beforeWrite()
+	}
+	if read.LastSeq != d.issue.LastSeq {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED"}
+	}
+	d.moved(status)
+	return d.issue, d.lostAnswer
+}
+
+// moved is a status change Dispatch commits: it appends an event, and the issue's status_seq is
+// that event's sequence.
+func (d *outboxDispatch) moved(status string) {
+	d.issue.Status, d.issue.LastSeq = status, d.issue.LastSeq+1
+	d.issue.StatusSeq = d.issue.LastSeq
+	d.landed = append(d.landed, status)
+}
+
+// commented is a comment Dispatch commits: it appends an event and moves no status.
+func (d *outboxDispatch) commented() {
+	d.issue.LastSeq++
 }
 
 func (d *outboxDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
@@ -231,6 +340,7 @@ func (d *outboxDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Iss
 	answer := d.markedAnswers[len(d.markedWrites)-1]
 	if answer.landed {
 		d.issue.Status, d.issue.LastSeq = status, d.issue.LastSeq+1
+		d.issue.StatusSeq = d.issue.LastSeq
 		d.eventLog = append(d.eventLog, markedStatusEvent(d.issue.Key, d.issue.LastSeq, status, writeID))
 	}
 	return d.issue, answer.err

@@ -89,6 +89,9 @@ const issue: IssueDetails = {
   labels: [],
   last_seen: null,
   last_seq: 1,
+  status_seq: null,
+  legion_label_seq: null,
+  legion_label_by: null,
   number: 1,
   open_asks: [
     openAsk("mine", "question", "alice"),

@@ -75,7 +75,7 @@ func (d *chainDispatch) ParkedLabelled(_ context.Context, project string) ([]dis
 		}
 		parked = append(parked, dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
 			HandedOver: issue.HandedOver, Labels: issue.Labels, PrimaryArtifactID: issue.PrimaryArtifactID, LastSeq: issue.LastSeq,
-			ResolvedRepo: issue.ResolvedRepo})
+			ResolvedRepo: issue.ResolvedRepo, StatusSeq: issue.StatusSeq, LegionLabelSeq: issue.LegionLabelSeq, LegionLabelBy: issue.LegionLabelBy})
 	}
 	return parked, nil
 }
