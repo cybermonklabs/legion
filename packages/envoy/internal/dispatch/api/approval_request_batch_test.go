@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -208,11 +209,14 @@ func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
 	database := storetest.Open(t)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	answer := newPrivacyAnswer(t, clocktest.New(time.Now()))
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store:    traced,
-		identity: headerIdentity(database),
-		settle:   time.Hour,
+		store:         traced,
+		identity:      headerIdentity(database),
+		settle:        time.Hour,
+		privacyAnswer: answer,
 	})
+	requireHeldOpen(t, answer, database)
 	first := createInteractionIssue(t, handler, "APPRC", "Warm the session record", "A spec")
 	another := func(title string) model.Issue {
 		t.Helper()

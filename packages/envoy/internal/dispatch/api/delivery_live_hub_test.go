@@ -677,13 +677,16 @@ func upsertPR(t *testing.T, database *store.Store, pr delivery.DeliveryPullReque
 // reader outside a hidden project that names the repository sees no check run of a pull request whose words are unread.
 func readHeadWords(t *testing.T, database *store.Store, number int) {
 	t.Helper()
-	seedExec(t, database, "the words of the pull request", `update pull_request_items item set own_words_owed_head = null,
+	if err := database.SettleItemClaimMarks(t.Context(), ""); err != nil {
+		t.Fatalf("settle the claims of pull request %d: %v", number, err)
+	}
+	stored, err := database.Pool.Exec(t.Context(), `update pull_request_items item set own_words_owed_head = null,
 		own_inputs = jsonb_build_object('version', 1, 'head_sha', h.head_sha, 'base_ref', h.base_ref, 'head_ref', h.head_ref,
 			'title', h.title, 'read_inputs_digest', h.read_inputs_digest, 'url', h.url, 'inputs',
 			'{"TitleKeys":[],"CitedIssues":[],"BranchKeys":[],"CommitKeys":[],"CommitTrailerKeys":[],"TitleOnlyKeys":[],"BodyTrailerKeys":[],"HeadRepo":"acme/widgets"}'::jsonb)
 		from pull_request_heads h where h.repo = 'acme/widgets' and h.number = $1 and item.repo = h.repo and item.number = h.number`, number)
-	if err := database.SettleItemClaimMarks(t.Context(), ""); err != nil {
-		t.Fatalf("settle the claims of pull request %d: %v", number, err)
+	if err != nil || stored.RowsAffected() != 1 {
+		t.Fatalf("store the words of pull request %d: %s, %v; want one row", number, stored, err)
 	}
 	seedExec(t, database, "its claims", `select refresh_pull_request_item_claims('acme/widgets', $1)`, number)
 }
