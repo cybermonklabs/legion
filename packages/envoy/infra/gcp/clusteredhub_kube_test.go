@@ -128,13 +128,16 @@ func wantChartValues(t *testing.T, authConf string) map[string]any {
 				"memoryStore": map[string]any{"enabled": false},
 			},
 			"monitor": map[string]any{"enabled": true, "port": 8222.0},
-			"merge":   map[string]any{"$include": "auth.conf"},
+			"merge":   map[string]any{"$include": "auth.conf", "write_deadline": "10s", "debug": false, "trace": false},
 		},
 		"configMap": map[string]any{"merge": map[string]any{"data": map[string]any{"auth.conf": authConf}}},
 		"container": map[string]any{
 			"image":     map[string]any{"fullImageName": natsImage},
 			"resources": appResources("1", "2Gi"),
 			"env":       map[string]any{"GOMEMLIMIT": "1638MiB"},
+			"livenessProbe": map[string]any{
+				"periodSeconds": 30.0, "timeoutSeconds": 5.0, "failureThreshold": 3.0,
+			},
 		},
 		"reloader": map[string]any{
 			"image": map[string]any{"fullImageName": reloaderImage},
@@ -148,7 +151,8 @@ func wantChartValues(t *testing.T, authConf string) map[string]any {
 		},
 		"service": map[string]any{"enabled": true, "name": "example-nats", "ports": ports},
 		"podTemplate": map[string]any{
-			"configChecksumAnnotation": false,
+			"configChecksumAnnotation":      false,
+			"terminationGracePeriodSeconds": 60.0,
 			"topologySpreadConstraints": map[string]any{"topology.kubernetes.io/zone": map[string]any{
 				"maxSkew": 1.0, "whenUnsatisfiable": "DoNotSchedule", "minDomains": 3.0,
 			}},
@@ -694,6 +698,49 @@ func TestTheRendersCheckRefusesAJetStreamDomain(t *testing.T) {
 			for _, part := range row.refusal {
 				require.ErrorContains(t, err, part)
 			}
+			require.Zero(t, countRegistrations(m, chartType), "a refused chart registers nothing")
+		})
+	}
+}
+
+func TestTheHubRefusesChartValuesOutsideCatchUpsMargin(t *testing.T) {
+	t.Parallel()
+	probe := func(values pulumi.Map) pulumi.Map {
+		return values["container"].(pulumi.Map)["livenessProbe"].(pulumi.Map)
+	}
+	pod := func(values pulumi.Map) pulumi.Map { return values["podTemplate"].(pulumi.Map) }
+	config := func(values pulumi.Map) pulumi.Map { return values["config"].(pulumi.Map)["merge"].(pulumi.Map) }
+	for _, row := range []struct {
+		name    string
+		edit    func(pulumi.Map)
+		refusal string
+	}{
+		{"a stall of 155 s, as rendered", func(pulumi.Map) {}, ""},
+		{"a stall of 155 s from other terms", func(values pulumi.Map) {
+			probe(values)["periodSeconds"], pod(values)["terminationGracePeriodSeconds"] = pulumi.Int(20), pulumi.Int(90)
+		}, ""},
+		{"a probe every 31 s", func(values pulumi.Map) { probe(values)["periodSeconds"] = pulumi.Int(31) }, "31 × 3 + 5 + 60 = 158 s"},
+		{"four failures", func(values pulumi.Map) { probe(values)["failureThreshold"] = pulumi.Int(4) }, "30 × 4 + 5 + 60 = 185 s"},
+		{"a probe's timeout of 6 s", func(values pulumi.Map) { probe(values)["timeoutSeconds"] = pulumi.Int(6) }, "30 × 3 + 6 + 60 = 156 s"},
+		{"a stop time of 61 s", func(values pulumi.Map) { pod(values)["terminationGracePeriodSeconds"] = pulumi.Int(61) }, "30 × 3 + 5 + 61 = 156 s"},
+		{"no stop time", func(values pulumi.Map) { delete(pod(values), "terminationGracePeriodSeconds") }, "30 × 3 + 5 + 0 = 95 s"},
+		{"a write deadline of 9 s", func(values pulumi.Map) { config(values)["write_deadline"] = pulumi.String("9s") }, "config.merge.write_deadline is 9s"},
+		{"a write deadline of 11 s", func(values pulumi.Map) { config(values)["write_deadline"] = pulumi.String("11s") }, "config.merge.write_deadline is 11s"},
+		{"debug", func(values pulumi.Map) { config(values)["debug"] = pulumi.Bool(true) }, "config.merge.debug is true"},
+		{"trace", func(values pulumi.Map) { config(values)["trace"] = pulumi.Bool(true) }, "config.merge.trace is true"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m := newMocks()
+			err := m.Run(func(ctx *pulumi.Context) error {
+				return gcp.RegisterClusteredHubChart(ctx, clusteredArgs(), row.edit)
+			})
+			if row.refusal == "" {
+				require.NoError(t, err)
+				require.Equal(t, 1, countRegistrations(m, chartType))
+				return
+			}
+			require.ErrorContains(t, err, row.refusal)
 			require.Zero(t, countRegistrations(m, chartType), "a refused chart registers nothing")
 		})
 	}

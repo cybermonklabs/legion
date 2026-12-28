@@ -162,7 +162,7 @@ var ProtectClusteredHubStatefulSet = protectClusteredHubStatefulSet
 
 // RegisterClusteredHubChart registers the hub's chart through newClusteredHubChart, the seam
 // newClusteredHubKubernetes registers it through, from the values args resolve to once edit has
-// changed them, for the test of the chart's JetStream domain check.
+// changed them, for the tests of its checks of those values.
 func RegisterClusteredHubChart(ctx *pulumi.Context, args *ClusteredNatsHubArgs, edit func(values pulumi.Map), opts ...pulumi.ResourceOption) error {
 	s, err := newClusteredHubSettings(args)
 	if err != nil {

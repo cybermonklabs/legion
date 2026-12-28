@@ -7254,7 +7254,10 @@
                     }
                   },
                   "merge": {
-                    "$include": "auth.conf"
+                    "$include": "auth.conf",
+                    "debug": false,
+                    "trace": false,
+                    "write_deadline": "10s"
                   },
                   "monitor": {
                     "enabled": true,
@@ -7298,6 +7301,11 @@
                   "image": {
                     "fullImageName": "example.invalid/nats:2.0.0-alpine@sha256:5555555555555555555555555555555555555555555555555555555555555555"
                   },
+                  "livenessProbe": {
+                    "failureThreshold": 3,
+                    "periodSeconds": 30,
+                    "timeoutSeconds": 5
+                  },
                   "resources": {
                     "limits": {
                       "cpu": "1",
@@ -7330,6 +7338,7 @@
                       "priorityClassName": "example-shared-infra"
                     }
                   },
+                  "terminationGracePeriodSeconds": 60,
                   "topologySpreadConstraints": {
                     "topology.kubernetes.io/zone": {
                       "maxSkew": 1,
@@ -8750,7 +8759,10 @@
                     }
                   },
                   "merge": {
-                    "$include": "auth.conf"
+                    "$include": "auth.conf",
+                    "debug": false,
+                    "trace": false,
+                    "write_deadline": "10s"
                   },
                   "monitor": {
                     "enabled": true,
@@ -8796,6 +8808,11 @@
                   "image": {
                     "fullImageName": "example.invalid/nats:2.0.0-alpine@sha256:5555555555555555555555555555555555555555555555555555555555555555"
                   },
+                  "livenessProbe": {
+                    "failureThreshold": 3,
+                    "periodSeconds": 30,
+                    "timeoutSeconds": 5
+                  },
                   "resources": {
                     "limits": {
                       "cpu": "1",
@@ -8828,6 +8845,7 @@
                       "priorityClassName": "example-shared-infra"
                     }
                   },
+                  "terminationGracePeriodSeconds": 60,
                   "topologySpreadConstraints": {
                     "topology.kubernetes.io/zone": {
                       "maxSkew": 1,
@@ -11118,7 +11136,10 @@
                     }
                   },
                   "merge": {
-                    "$include": "auth.conf"
+                    "$include": "auth.conf",
+                    "debug": false,
+                    "trace": false,
+                    "write_deadline": "10s"
                   },
                   "monitor": {
                     "enabled": true,
@@ -11164,6 +11185,11 @@
                   "image": {
                     "fullImageName": "example.invalid/nats:2.0.0-alpine@sha256:5555555555555555555555555555555555555555555555555555555555555555"
                   },
+                  "livenessProbe": {
+                    "failureThreshold": 3,
+                    "periodSeconds": 30,
+                    "timeoutSeconds": 5
+                  },
                   "resources": {
                     "limits": {
                       "cpu": "1",
@@ -11196,6 +11222,7 @@
                       "priorityClassName": "example-shared-infra"
                     }
                   },
+                  "terminationGracePeriodSeconds": 60,
                   "topologySpreadConstraints": {
                     "topology.kubernetes.io/zone": {
                       "maxSkew": 1,

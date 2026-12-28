@@ -73,6 +73,17 @@ The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's Con
 `<n>-config`, so Pulumi applies it only once the ConfigMap holding the new `nats.conf` and
 `auth.conf` is applied, and every restarted pod starts on them.
 
+Four settings bound how long a server goes on reading from a client whose login has ended. The hub
+gives each of them to the chart itself, at the chart's default. A server that stalls fails three
+liveness probes, one every 30 seconds with a timeout of 5, and is killed 60 seconds after Kubernetes
+stops it, so at most 155 seconds after it stalled. nats-server's `write_deadline` of `10s` bounds
+each write to a connection that it is closing. `debug` and `trace` are off, because with either one
+a server writes a log line before it closes a connection whose login has ended. The component
+refuses to register the chart from values whose probe and stop times add up to more than 155
+seconds, whose `write_deadline` is not `10s`, or that turn `debug` or `trace` on. It checks the
+values it gives the chart. A transform on the component runs later, so a program that sets a longer
+probe or stop time there is not refused, and its servers can read for that much longer.
+
 With `websocket`, the existing Secret `websocket.tlsSecretName` in the hub namespace holds
 `tls.crt` and `tls.key` for `websocket.hostname`, trusted by outside clients.
 NATS terminates TLS on port 8080 at `/`; the deployment supplies a private DNS record and a

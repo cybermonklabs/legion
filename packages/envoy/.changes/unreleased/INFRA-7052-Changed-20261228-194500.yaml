@@ -3,6 +3,7 @@ body: |-
   `gcp:ClusteredNatsHub`: a deploy no longer changes how many hub servers run, or which.
   Before, a deploy that brought a new pod template either failed on a conflict or started the servers that a repair had stopped.
   The first deploy still starts three servers. A program that restarts the servers in steps still writes the rolling update's `partition` in a transform of its own.
+  The hub now renders its liveness probe, its stop time, `write_deadline`, `debug` and `trace` itself, at the values it already ran with, and refuses to register its chart from values outside those limits.
 time: 2026-12-28T19:45:00Z
 custom:
   Issue: INFRA-7052

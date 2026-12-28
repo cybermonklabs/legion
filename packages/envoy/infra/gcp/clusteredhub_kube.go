@@ -34,6 +34,8 @@ const (
 	clusteredHubAuthConf               = "auth.conf"
 	statefulSetType                    = "kubernetes:apps/v1:StatefulSet"
 	clusteredHubDependsOnAnnotation    = "config.kubernetes.io/depends-on"
+	clusteredHubWriteDeadline          = "10s"
+	clusteredHubStallLimitSeconds      = 155
 )
 
 func clusteredHubConfigMapRef(namespace, release string) string {
@@ -121,6 +123,9 @@ func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pu
 	if err == nil {
 		err = core.ChartJetStreamDomainRefusal(plain)
 	}
+	if err == nil {
+		err = checkHubMargin(plain)
+	}
 	if err != nil {
 		return fmt.Errorf("%s %s: the chart's values: %w", clusteredHubType, s.name, err)
 	}
@@ -136,6 +141,39 @@ func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pu
 		Values:    values,
 	}, opts...)
 	return err
+}
+
+// These settings bound how long a server goes on reading from a connection whose login has ended.
+// A server that stalls runs on until the kubelet has stopped it. A closing connection waits up to
+// write_deadline for each of its last writes. At debug or trace nats-server writes a log line in
+// the login's expiry callback before it closes the connection.
+func checkHubMargin(values map[string]any) error {
+	at := func(path ...string) any {
+		var value any = values
+		for _, key := range path {
+			block, _ := value.(map[string]any)
+			value = block[key]
+		}
+		return value
+	}
+	period, _ := at("container", "livenessProbe", "periodSeconds").(int)
+	failures, _ := at("container", "livenessProbe", "failureThreshold").(int)
+	timeout, _ := at("container", "livenessProbe", "timeoutSeconds").(int)
+	stop, _ := at("podTemplate", "terminationGracePeriodSeconds").(int)
+	stall := period*failures + timeout + stop
+	if min(period, failures, timeout, stop) < 1 || stall > clusteredHubStallLimitSeconds {
+		return fmt.Errorf("container.livenessProbe's periodSeconds × failureThreshold + timeoutSeconds, plus podTemplate.terminationGracePeriodSeconds, is %d × %d + %d + %d = %d s: set each, for at most %d s in all",
+			period, failures, timeout, stop, stall, clusteredHubStallLimitSeconds)
+	}
+	for _, setting := range []struct {
+		key  string
+		want any
+	}{{"write_deadline", clusteredHubWriteDeadline}, {"debug", false}, {"trace", false}} {
+		if got := at("config", "merge", setting.key); got != setting.want {
+			return fmt.Errorf("config.merge.%s is %v, not %v", setting.key, got, setting.want)
+		}
+	}
+	return nil
 }
 
 func plainChartValues(values pulumi.Map) (map[string]any, error) {
@@ -289,7 +327,8 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		jetstreamPVC["storageClassName"] = pulumi.String(s.storageClassName)
 	}
 	podTemplate := pulumi.Map{
-		"configChecksumAnnotation": pulumi.Bool(false),
+		"configChecksumAnnotation":      pulumi.Bool(false),
+		"terminationGracePeriodSeconds": pulumi.Int(60),
 		"topologySpreadConstraints": pulumi.Map{"topology.kubernetes.io/zone": pulumi.Map{
 			"maxSkew": pulumi.Int(1), "whenUnsatisfiable": pulumi.String("DoNotSchedule"), "minDomains": pulumi.Int(clusteredHubServers),
 		}},
@@ -324,7 +363,12 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 			"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
 		},
 		"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
-		"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
+		"merge": pulumi.Map{
+			"$include":       pulumi.String(clusteredHubAuthConf),
+			"write_deadline": pulumi.String(clusteredHubWriteDeadline),
+			"debug":          pulumi.Bool(false),
+			"trace":          pulumi.Bool(false),
+		},
 	}
 	if websocket != nil {
 		config["websocket"] = websocket
@@ -338,6 +382,9 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 			"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
 			"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
 			"env":       env,
+			"livenessProbe": pulumi.Map{
+				"periodSeconds": pulumi.Int(30), "timeoutSeconds": pulumi.Int(5), "failureThreshold": pulumi.Int(3),
+			},
 		},
 		"reloader": pulumi.Map{
 			"image": pulumi.Map{"fullImageName": pulumi.String(s.images.reloader)},
