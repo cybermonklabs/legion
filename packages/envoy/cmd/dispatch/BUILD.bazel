@@ -13,6 +13,7 @@ workspace_sources(name = "tree")
 
 # gazelle:build_tags basebuild
 # gazelle:build_tags bazel
+# gazelle:build_tags ciclientproof
 # gazelle:build_tags e2e
 # gazelle:build_tags failover
 # gazelle:build_tags memory
@@ -1090,6 +1091,30 @@ go_test_part(
     for name, case in _FULL_MARGIN_MEMORY_SMALL.items()
     if name != "dispatch_full_margin_memory_other_test"
 ]
+
+# keep
+go_tagged_test(
+    name = "dispatch_ci_client_proof_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "dispatch_test",
+    data = [
+        ":dispatch_test_plain",
+        "//packages/envoy/cmd/listener",
+    ],
+    deadline = 120,
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
+        "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY, {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+            "command": "envoy-listener",
+        }]),
+    },
+    tag = "ciclientproof",
+)
 
 # keep
 go_tagged_test(
