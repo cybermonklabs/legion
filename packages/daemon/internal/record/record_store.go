@@ -64,7 +64,10 @@ type Store interface {
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 
 	MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error)
+	MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, by, actor string) ([]string, error)
 	ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]string, error)
+	ResumeOwnStop(ctx context.Context, tx pgx.Tx, key, actor string) ([]string, error)
+	IssueStop(ctx context.Context, tx pgx.Tx, key string) (by, actor string, err error)
 
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 
