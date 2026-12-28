@@ -188,7 +188,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A Retry of a comment's mention opens an attempt of its own, which waits for that build where only that build sends the mention.
   A session still gets its own copy of the comment beside such a delivery, because the delivery can fail, so it can be shown the comment twice.
   The prune keeps such a comment's row in `kept_delivery_expiries` past its retention, because that build reads the row to settle the attempts that the copy carried.
-  A repeat of a message or broadcast that the later build recorded only as a comment answers `503 RECOVERY_UNREADABLE`: send it again under the same key until a process of that build answers, because a new key would send the post a second time.
+  A repeat of a message or broadcast that the later build recorded only as a comment answers `503 RECOVERY_UNREADABLE` and closes its connection, so that the next try can reach another process: send it again under the same key until a process of that build answers, because a new key would send the post a second time.
 
 - **Stored documents.**
 

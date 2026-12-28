@@ -109,6 +109,9 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 			repeat := keyedRequest(t, handler, http.MethodPost, row.target, row.body, "alice", row.key)
 			_, unreadable := codeAnsweredOn("/api/"+row.version, apicode.RecoveryUnreadable)
 			refused := repeat.Code == http.StatusServiceUnavailable && refusalCode(repeat.Body.Bytes()) == unreadable
+			if connection := repeat.Header().Get("Connection"); (connection == "close") != (row.want == unread) {
+				t.Errorf("%s: answered Connection %q, want only 503 %s to close its connection", name, connection, unreadable)
+			}
 			switch row.want {
 			case unread:
 				if !refused {
@@ -123,6 +126,9 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 				}
 				if header := again.Header().Get(contracts.IdempotencyReplayedHeader); header != "" {
 					t.Errorf("%s: a second repeat answered %s %q, though it replays nothing", name, contracts.IdempotencyReplayedHeader, header)
+				}
+				if connection := again.Header().Get("Connection"); connection != "close" {
+					t.Errorf("%s: a second repeat answered Connection %q, want close", name, connection)
 				}
 			case replays:
 				var answered struct {
