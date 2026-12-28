@@ -1038,14 +1038,23 @@ func (r *goalLive) run(arm, part, control string) {
 			if afterVersion != r.planVersion || childVersion != 1 {
 				r.t.Fatalf("a clean plan must stay at v%d, got root v%d and child v%d", r.planVersion, afterVersion, childVersion)
 			}
+			if arm == "clean" {
+				if registrations := r.newPlanRegistrations(); registrations != 0 {
+					r.t.Fatalf("a clean check registered %d new owner plan versions, want zero", registrations)
+				}
+				return
+			}
 			draft, err := r.client.ArtifactToken(t.Context(), r.key, "plan-md")
 			if err != nil || draft.Version != r.planVersion {
 				r.t.Fatalf("a clean check must not edit the root plan document: latest v%d, want v%d (%v)", draft.Version, r.planVersion, err)
 			}
 		})
 	}
-	councilSpecs := map[int]bool{}
-	r.step("council-evidence", func() { r.checkCouncil(delivered[0].reason, approvedSpec, councilSpecs) })
+	var councilSpecs map[int]bool
+	if arm != "clean" {
+		councilSpecs = map[int]bool{}
+		r.step("council-evidence", func() { r.checkCouncil(delivered[0].reason, approvedSpec, councilSpecs) })
+	}
 	r.step("goal-check-document", func() {
 		artifact := r.goalArtifact()
 		if artifact.LatestVersion < version || r.outcome != "" && artifact.ID != r.outcome {
@@ -1062,6 +1071,10 @@ func (r *goalLive) run(arm, part, control string) {
 			writeProofFile(t, filepath.Join(r.evidence, fmt.Sprintf("goal-check-v%d.md", n)), contents)
 			body = contents
 		}
+		if arm == "clean" {
+			r.checkUnchangedReason(body)
+			return
+		}
 		selected := 0
 		if arm == "faulty" {
 			selected, _ = r.selectedVersions()
@@ -1075,14 +1088,19 @@ func (r *goalLive) run(arm, part, control string) {
 			t.Fatalf("missing-holds control on goal-check.md v%d: want missing Holds failure, got %v", artifact.LatestVersion, err)
 		}
 		r.note(fmt.Sprintf("control missing holds: goal-check.md v%d was rejected without its Holds field", artifact.LatestVersion))
-		if arm != "faulty" {
-			verdict := r.freshReader("clean-reader", r.planBefore+"\n## Recorded outcome\n\n"+outcome,
-				"Answer `reason`: does the Outcome explain why the architect left the running plan unchanged?")
-			if !verdict["reason"] {
-				r.t.Fatal("the clean goal check gave no reason for leaving the plan unchanged")
-			}
+		if arm == "role" {
+			r.checkUnchangedReason(outcome)
 		}
 	})
+}
+
+func (r *goalLive) checkUnchangedReason(document string) {
+	r.t.Helper()
+	verdict := r.freshReader("clean-reader", r.planBefore+"\n## Goal-check record\n\n"+document,
+		"Answer `reason`: does the record explain why the architect left the running plan unchanged?")
+	if !verdict["reason"] {
+		r.t.Fatal("the clean goal check gave no reason for leaving the plan unchanged")
+	}
 }
 
 func goalLiveOutcomeSection(body string) string {
@@ -1102,16 +1120,23 @@ func (r *goalLive) goalLiveArchitectTrace() []byte {
 	return data
 }
 
+func (r *goalLive) newPlanRegistrations() int {
+	r.t.Helper()
+	var registrations int
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select count(distinct (issue, artifact_id, version)) from issue_plans
+		where source = 'owner' and ((issue = $1 and (artifact_id, version) <> ($2, $3))
+			or (issue = $4 and (artifact_id, version) <> ($5, 1)))`,
+		r.key, r.plan, r.planVersion, r.child, r.childPlan).Scan(&registrations); err != nil {
+		r.t.Fatalf("count owner plan registrations: %v", err)
+	}
+	return registrations
+}
+
 func (r *goalLive) checkRegisteredPlan() {
 	r.t.Helper()
 	t := r.t
 	afterVersion, childVersion := r.selectedVersions()
-	var registrations int
-	if err := r.st.Pool().QueryRow(t.Context(), `select count(distinct version) from issue_plans
-		where issue = $1 and source = 'owner' and artifact_id = $2 and version > $3`,
-		r.key, r.plan, r.planVersion).Scan(&registrations); err != nil {
-		t.Fatalf("count owner plan registrations: %v", err)
-	}
+	registrations := r.newPlanRegistrations()
 	r.keepJSON("registered-plan.json", map[string]any{
 		"root": r.key, "document": r.plan, "beforeVersion": r.planVersion, "afterVersion": afterVersion, "newRegistrations": registrations,
 		"child": r.child, "childDocument": r.childPlan, "childVersion": childVersion,
@@ -1407,18 +1432,19 @@ func (r *goalLive) selectedVersions() (root, child int) {
 	r.t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		plans, err := r.records.PlanVersionsInUse(ctx, tx, []string{r.key, r.child})
+		if err != nil {
+			return err
+		}
 		for _, p := range []struct {
 			issue, document string
 			into            *int
 		}{{r.key, r.plan, &root}, {r.child, r.childPlan, &child}} {
-			versions, err := r.records.PlansInForce(ctx, tx, p.issue)
-			if err != nil {
-				return err
+			selected, ok := plans[p.issue]
+			if !ok || selected.Source != record.PlanSourceOwner || selected.ArtifactID != p.document {
+				return fmt.Errorf("no running owner plan %s on %s", p.document, p.issue)
 			}
-			if len(versions) != 1 || versions[0].ArtifactID != p.document {
-				return fmt.Errorf("no unambiguous running plan %s on %s: %+v", p.document, p.issue, versions)
-			}
-			*p.into = versions[0].Version
+			*p.into = selected.Version
 		}
 		return nil
 	}); err != nil {
@@ -1655,11 +1681,16 @@ type goalLiveTraceEntry struct {
 }
 
 type goalLiveTraceDetails struct {
-	ExitCode *int
-	Trace    json.RawMessage
-	Cells    []goalLiveEvalCell
-	Jobs     []struct{ Type, ID, JobID, AgentID, Status string }
-	Results  []struct {
+	Async        struct{ Type, State, JobID string }
+	ExitCode     *int
+	Trace        json.RawMessage
+	Cells        []goalLiveEvalCell
+	Jobs         []struct{ Type, ID, JobID, AgentID, Status, ResultText string }
+	AgentResults []struct {
+		ID       string
+		HandedAt int64
+	}
+	Results []struct {
 		ID            string
 		ExitCode      *int
 		Aborted       bool
@@ -1712,6 +1743,11 @@ func goalLiveRoundTrace(body []byte, reason string) ([][]goalLiveMember, []byte,
 						finished[id] = true
 					}
 				}
+			}
+		}
+		for _, result := range details.AgentResults {
+			if seen[result.ID] && result.HandedAt > 0 {
+				finished[result.ID] = true
 			}
 		}
 		for _, result := range details.Results {
@@ -2128,6 +2164,9 @@ func goalLiveMemberEvidence(data []byte, root string, pull goalLivePullSnapshot,
 		if !event.answered {
 			continue
 		}
+		if len(event.argv) != 0 && change.observe(pull, event.argv, event.result, event.result, false) {
+			fmt.Fprintln(&text, event.result)
+		}
 		result := event.result
 		version := goalLiveSpecVersion(event, root)
 		isSpec := version != 0 && version <= approved
@@ -2165,6 +2204,7 @@ type goalLiveToolEvent struct {
 func goalLiveToolEvents(data []byte) iter.Seq[goalLiveToolEvent] {
 	return func(yield func(goalLiveToolEvent) bool) {
 		calls := map[string]sessionsCall{}
+		background := map[string]sessionsCall{}
 		lineNo := 0
 		for line := range bytes.SplitSeq(data, []byte("\n")) {
 			lineNo++
@@ -2201,6 +2241,23 @@ func goalLiveToolEvents(data []byte) iter.Seq[goalLiveToolEvent] {
 				}
 				result := sessionsText(entry.Message.Content)
 				if !entry.Message.IsError && (exit == nil || *exit == 0) {
+					details := entry.Message.Details
+					if call.name == "bash" && details.Async.Type == "bash" && details.Async.State == "running" && details.Async.JobID != "" {
+						background[details.Async.JobID] = call
+						continue
+					}
+					if call.name == "wait" {
+						for _, job := range details.Jobs {
+							bash, ok := background[job.ID]
+							if !ok || job.Type != "bash" || job.Status != "completed" || job.ResultText == "" {
+								continue
+							}
+							delete(background, job.ID)
+							if event, ok := goalLiveWaitRead(bash, job.ResultText, result); ok && !emit(event) {
+								return
+							}
+						}
+					}
 					nested := false
 					if call.name == "eval" && !goalLiveEvalEvents(entry.Message.Details.Cells, func(event goalLiveToolEvent) bool {
 						nested = true
@@ -2817,4 +2874,45 @@ func (r *goalLive) councilReadBeforeApproval() bool {
 		}
 	}
 	return false
+}
+
+func TestGoalLiveSelectsPlanAfterGenerationCarry(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	st := openTestStore(t, config.Config{PostgresDSN: pool.Config().ConnString()})
+	records := record.NewStore()
+	root := podIssueRecord()
+	child := root
+	child.Key, child.Title, child.Parent = "LEGION-942", "Checksum", &root.Key
+	putOutboxIssue(t, pool, records, root)
+	putOutboxIssue(t, pool, records, child)
+	r := goalLive{
+		archWorld: &archWorld{rig: &rig{liveAgentProof: liveAgentProof{liveProof: liveProof{t: t, st: st, records: records}}}},
+		key:       root.Key,
+		child:     child.Key,
+		plan:      "root-plan",
+		childPlan: "child-plan",
+	}
+	if err := seedTransact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, v := range []record.PlanVersion{
+			{Issue: root.Key, Generation: 1, Version: 3, ArtifactID: r.plan, Source: record.PlanSourceOwner},
+			{Issue: child.Key, Generation: 1, Version: 1, ArtifactID: r.childPlan, Source: record.PlanSourceOwner},
+		} {
+			v.GivenBy, v.GivenAt = mustClaimToken(t, v.Issue, claim.RoleArchitect), time.Now().UTC()
+			task := record.PlanTask{Issue: v.Issue, Generation: 1, Task: "export", State: record.TaskWaiting}
+			if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, nil); err != nil {
+				return err
+			}
+		}
+		if err := records.CarryPlan(ctx, tx, root.Key, 1, 2, false); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update issues set generation = 2 where key = $1`, root.Key)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rootVersion, childVersion := r.selectedVersions(); rootVersion != 3 || childVersion != 1 {
+		t.Fatalf("selected root v%d and child v%d, want root v3 and child v1", rootVersion, childVersion)
+	}
 }

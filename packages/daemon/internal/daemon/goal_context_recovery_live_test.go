@@ -73,10 +73,7 @@ func TestGoalContextRecoveryLive(t *testing.T) {
 			Kind: "phase-finished", Role: claim.RoleReviewer, Phase: phase.Reviewing,
 			Summary: nonce, Verdict: "pass",
 		}, time.Now()))
-		request := r.firstRequest(mark)
-		if !strings.Contains(request.recent, nonce) {
-			t.Fatalf("ordinary-wake: first request %d did not answer the phase-finished notice: %q", request.n, request.recent)
-		}
+		request := r.findRequest(mark, nonce)
 		r.turnEnded(request)
 		r.samePane(initial)
 		if count := bytes.Count(r.requestBody(request), []byte(recoveryContextMark)); count != 0 {

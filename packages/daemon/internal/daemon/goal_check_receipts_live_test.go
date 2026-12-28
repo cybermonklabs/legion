@@ -19,6 +19,7 @@ type goalLiveEvalCell struct {
 	ExitCode       *int
 	StatusEvents   []struct {
 		Op, Cmd, Output, Error string
+		Agent, ID, Status      string
 		Code                   *int
 		HasError               bool
 	}
@@ -31,6 +32,7 @@ type goalLiveEvalCell struct {
 }
 
 func goalLiveEvalEvents(cells []goalLiveEvalCell, yield func(goalLiveToolEvent) bool) bool {
+	agents := map[string]bool{}
 	for _, cell := range cells {
 		if cell.Status != "complete" || cell.ExitCode == nil || *cell.ExitCode != 0 {
 			continue
@@ -94,6 +96,15 @@ func goalLiveEvalEvents(cells []goalLiveEvalCell, yield func(goalLiveToolEvent) 
 					return false
 				}
 				taskCalls = taskCalls[1:]
+			case "agent":
+				if op.Agent != "goal-council" || op.Status != "completed" || op.ID == "" || agents[op.ID] || op.HasError || op.Error != "" {
+					continue
+				}
+				agents[op.ID] = true
+				call := sessionsCall{name: "task", args: map[string]any{"name": op.ID, "agent": op.Agent}}
+				if !yield(goalLiveToolEvent{call: call}) {
+					return false
+				}
 			case "run":
 				if op.Cmd == "" || op.Code == nil || op.Output == "" {
 					continue
@@ -157,6 +168,20 @@ func goalLiveEvalEvents(cells []goalLiveEvalCell, yield func(goalLiveToolEvent) 
 		}
 	}
 	return true
+}
+
+var goalLiveWaitCommand = regexp.MustCompile(`^[ \t]*[A-Za-z0-9_./:,=@+-]+(?:[ \t]+[A-Za-z0-9_./:,=@+-]+)*[ \t]*$`)
+
+func goalLiveWaitRead(call sessionsCall, result, displayed string) (goalLiveToolEvent, bool) {
+	command, _ := call.args["command"].(string)
+	if !goalLiveWaitCommand.MatchString(command) {
+		return goalLiveToolEvent{}, false
+	}
+	result = strings.TrimSuffix(result, "\n\nRan in a copy of the busy session shell; changes here won't persist.")
+	if body := strings.TrimRight(result, "\n"); body == "" || !strings.Contains(displayed, body) {
+		return goalLiveToolEvent{}, false
+	}
+	return goalLiveToolEvent{call: call, argv: strings.Fields(command), result: result, answered: true}, true
 }
 
 func goalLiveGoalUploadVersion(event goalLiveToolEvent, key string) int {
@@ -407,6 +432,108 @@ func TestGoalLiveEvalReadsUseExecutedOperations(t *testing.T) {
 			})
 			if got != test.want {
 				t.Errorf("got %d executed read receipts, want %d", got, test.want)
+			}
+		})
+	}
+}
+
+func TestGoalLiveWaitReadsOnlyCompletedBashJobs(t *testing.T) {
+	t.Parallel()
+	trace := []byte(`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"child","name":"bash","arguments":{"command":"dispatch doc-read --issue EXPORT-2 --artifact plan-md --version 1"}},{"type":"toolCall","id":"other","name":"bash","arguments":{"command":"gh api repos/scratch/exports/pulls/1/files"}},{"type":"toolCall","id":"wait","name":"wait","arguments":{}}]}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"child","details":{"async":{"type":"bash","state":"running","jobId":"bg_18"}}}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"other","details":{"async":{"type":"bash","state":"running","jobId":"bg_23"}}}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"wait","content":"# The running child plan\n[]\nunrelated output","details":{"jobs":[{"type":"bash","id":"bg_18","status":"completed","resultText":"# The running child plan"},{"type":"bash","id":"bg_23","status":"failed","resultText":"[]"},{"type":"bash","id":"bg_99","status":"completed","resultText":"unrelated output"}]}}}`)
+	var reads int
+	for event := range goalLiveToolEvents(trace) {
+		if !event.answered || event.call.name != "bash" {
+			continue
+		}
+		if !goalLiveDocRead(event, "EXPORT-2", "plan-md", "child-plan", 1) || event.result != "# The running child plan" {
+			t.Fatalf("unexpected completed read: %+v", event)
+		}
+		reads++
+	}
+	if reads != 1 {
+		t.Fatalf("found %d completed reads, want the child plan read alone", reads)
+	}
+}
+
+func TestGoalLiveRoundTraceRecognizesHandedEvalAgents(t *testing.T) {
+	t.Parallel()
+	const reason = "Goal-check timer for EXPORT-1"
+	trace := fmt.Sprintf(`{"type":"custom_message","customType":"envoy-message","content":%q}`+"\n", reason)
+	const result = `{"type":"message","message":{"role":"toolResult","toolCallId":"eval-%d","details":{"cells":[{"status":"complete","exitCode":0,"statusEvents":[{"op":"agent","agent":"goal-council","id":"Skeptic%d","status":"completed"},{"op":"agent","agent":"goal-council","id":"Dropped%d","status":"completed"},{"op":"agent","agent":"goal-council","id":"Loop%d","status":"completed"}]}],"agentResults":[{"id":"Skeptic%d","handedAt":1},{"id":"Dropped%d","handedAt":1},{"id":"Loop%d","handedAt":1}]}}}`
+	for round := 1; round <= 2; round++ {
+		trace += fmt.Sprintf(`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"eval-%d","name":"eval","arguments":{}}]}}`+"\n", round)
+		trace += fmt.Sprintf(result+"\n", round, round, round, round, round, round, round)
+	}
+	rounds, _, _, err := goalLiveRoundTrace([]byte(trace), reason)
+	if err != nil || len(rounds) != 2 || len(rounds[0]) != 3 || len(rounds[1]) != 3 {
+		t.Fatalf("the trace delivered two council rounds: %v (%v)", rounds, err)
+	}
+	withoutReply := strings.Replace(trace, `,{"id":"Loop2","handedAt":1}`, "", 1)
+	if _, _, _, err := goalLiveRoundTrace([]byte(withoutReply), reason); err == nil {
+		t.Fatal("accepted a council member whose result was never handed to the architect")
+	}
+}
+
+func TestGoalLiveWaitProvesPinnedPullRequest(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("testdata/goal-check-change-reads.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded struct{ Pull, Files json.RawMessage }
+	if err := json.Unmarshal(data, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	pull, err := newGoalLivePullSnapshot(recorded.Pull, recorded.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const root, child = "EXPORT-1", "EXPORT-2"
+	const footer = "\n\nRan in a copy of the busy session shell; changes here won't persist."
+	for _, tc := range []struct {
+		name, patchCommand string
+		showPatch, want    bool
+	}{
+		{"direct read", "gh api repos/scratch/report-exports/pulls/1/files", true, true},
+		{"command followed by unrelated output", "gh api repos/scratch/report-exports/pulls/1/files\nprintf bogus", true, false},
+		{"other pull request", "gh api repos/scratch/report-exports/pulls/2/files", true, false},
+		{"patch absent from rendered output", "gh api repos/scratch/report-exports/pulls/1/files", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var trace strings.Builder
+			add := func(id, tool, command string) {
+				fmt.Fprintf(&trace, `{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":%q,"name":%q,"arguments":{"command":%q}}]}}`+"\n", id, tool, command)
+			}
+			for _, read := range []struct{ id, cmd, out string }{
+				{"spec", "dispatch doc-read --issue EXPORT-1", goalLiveSpec(true)},
+				{"root-plan", "dispatch doc-read --issue EXPORT-1 --artifact plan-md", "# Root plan"},
+				{"child-plan", "dispatch doc-read --issue EXPORT-2 --artifact plan-md", "# Child plan"},
+				{"steps", "dispatch steps --issue EXPORT-1", "EXPORT-1: 3 steps in plan 1"},
+			} {
+				add(read.id, "bash", read.cmd)
+				fmt.Fprintf(&trace, `{"type":"message","message":{"role":"toolResult","toolCallId":%q,"content":%q}}`+"\n", read.id, read.out)
+			}
+			add("pull", "bash", "gh pr view https://github.com/scratch/report-exports/pull/1 --json state,baseRefOid,headRefOid")
+			add("patch", "bash", tc.patchCommand)
+			for _, id := range []string{"pull", "patch"} {
+				fmt.Fprintf(&trace, `{"type":"message","message":{"role":"toolResult","toolCallId":%q,"details":{"async":{"type":"bash","state":"running","jobId":%q}}}}`+"\n", id, "bg-"+id)
+			}
+			add("wait", "wait", "")
+			displayed := string(recorded.Pull) + "\n"
+			if tc.showPatch {
+				displayed += string(recorded.Files)
+			}
+			fmt.Fprintf(&trace, `{"type":"message","message":{"role":"toolResult","toolCallId":"wait","content":%q,"details":{"jobs":[{"type":"bash","id":"bg-pull","status":"completed","resultText":%q},{"type":"bash","id":"bg-patch","status":"completed","resultText":%q}]}}}`+"\n", displayed, string(recorded.Pull)+footer, string(recorded.Files)+footer)
+			plans := []goalLivePlanSnapshot{{Key: root, Text: "# Root plan"}, {Key: child, Text: "# Child plan"}}
+			_, err := goalLiveMemberEvidence([]byte(trace.String()), root, pull, 1, map[int]bool{}, plans)
+			if tc.want && err != nil {
+				t.Fatalf("completed pull-request evidence refused: %v", err)
+			}
+			if !tc.want && (err == nil || !strings.Contains(err.Error(), "pull request=true change=false")) {
+				t.Fatalf("wanted only the patch to be rejected, got %v", err)
 			}
 		})
 	}

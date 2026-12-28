@@ -34,7 +34,7 @@ The live check waits for the production timer's ten-minute interval on each root
 In the faulty and clean scenarios, the fixture refuses ordinary notices to the root architect at the listener boundary.
 The staged architect's design record already includes the first approval, so a startup design-news turn cannot take the goal check's place.
 The goal notice still uses the real listener, and the driver reads the root's phase and slot immediately before forwarding it.
-It reads the receipt at the listener, the architect's turn, the council transcripts and the new `goal-check.md` version.
+The driver reads the receipt at the listener, the architect's turn and the new `goal-check.md` version.
 The first root starts with a faulty plan.
 During the council, the driver approves the next spec version, which replaces CSV export with newline-delimited JSON.
 The faulty fixture's approved spec permits removing `retry-test.log` as part of replacing the failed retry test.
@@ -44,9 +44,10 @@ It can show the root's plan read at any point in the goal check.
 It must show new text only for a version the council did not read.
 Any plan registration must follow those reads.
 A fresh reader compares that approval with the exact plan versions Legion ran before and after the check.
-The transcript check reads structured tool receipts when the architect launches a council or reads records from `eval`.
-Text in an `eval` program is not evidence that a nested tool ran.
-The plan verdict runs separately from the council transcript and document checks, so a failed council assertion does not hide the registered plan.
+The faulty run reads council transcripts and uses structured tool receipts when the architect launches a council or reads records from `eval`.
+Each counted launch or read requires an executed-operation receipt.
+The driver checks the registered plan, council transcript and document in separate steps.
+A background shell read counts when the original call names a single command with literal arguments and a matching `wait` receipt returns its completed output.
 A later failed lookup in a Bash batch does not erase a plan read that exited successfully and returned its text.
 For a current plan read recovered this way, the displayed text and document token must match the staging snapshot.
 Each council member must read the full pull-request diff or read a stat for the same commit range and the full contents of every changed file at the head.
@@ -57,17 +58,16 @@ The clean child plan calls for tests of the checksum of the final output after a
 It runs the existing export checks on the same commit, so the root does not need a second join task.
 Staging verifies a completed implementer, tester and reviewer run for every done root task.
 The faulty run checks the document's first creation: one ordinary issue event that does not wake a session or enter the person's Inbox.
-The clean run updates an existing document and checks that the owner-topic event is quiet and reaches no recipients.
-The new document records the findings by perspective and names the plan version Legion selected.
-If nothing changed, the outcome gives the reason.
+The clean run checks that neither plan gains a registered version and that a new version of the existing document explains why the plans stayed in force.
+In the faulty and role runs, the new document records the findings by perspective and names the plan version Legion selected.
 If a refused registration led to a correction, the last version names the accepted plan.
 The State block lists the next required results and each hold, with its evidence link, when it began, and who can act.
-The driver pairs the successful upload with its recipients receipt, whether the architect uses Bash or another tool to run the command.
+The driver pairs the successful upload with its recipients receipt in the faulty and role runs so it can check that later versions name no recipients.
 
 The role run replaces the repository's architect prompt.
 Its control removes the goal-check operation from the prompt the same launch would use, but sends the same notice.
 The other controls test a held delivery, findings based on a summary without tool access, and a plan that preserves a false link while dropping the link to work a child still delivers.
-For each scenario that writes a valid goal-check document, the driver removes the Holds field from a copy of the saved version and checks that the same State validator rejects it.
+In the faulty and role runs, the driver removes the Holds field from a copy of the saved version and checks that the same State validator rejects it.
 It does not write the copy to Dispatch.
 A control passes only when it detects the planted fault.
 

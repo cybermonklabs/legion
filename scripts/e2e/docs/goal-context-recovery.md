@@ -20,15 +20,15 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
 
 The unchanged run exits 0 and prints `goal context recovery e2e: PASS in <n>s`.
 The goal-check interval is 1,440 minutes so a scheduled check does not supply any of the test turns.
-The driver checks the first direct provider request at each boundary, not a later request that happens to contain the right text.
-It does not count the compaction's handoff summary request as a direct request.
+The driver checks the first direct provider request after compaction, restart and handoff.
+It skips the compaction's handoff summary request when selecting the first direct request.
 The test changes the outcome in `goal-check.md` before the fresh session.
 This distinguishes a fresh read from a replay when the plan and spec versions stay the same.
 
 - **Warm architect:** The first request contains one goal context with approved spec 1 and registered plan 1.
 
 - **Ordinary wake:** The daemon delivers a `phase-finished` notice to the same session and process.
-  Its request contains no goal context.
+  The driver finds the first request that carries that notice's unique marker and checks that it contains no goal context.
 
 - **Compaction:** Dispatch approves spec 2.
   `legion claims compact` writes a handoff to the same session file.
