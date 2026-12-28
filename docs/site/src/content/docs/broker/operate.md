@@ -3465,9 +3465,12 @@ the proxy already holds is no release and is held to no revision, but the proxy 
 the head's profile generation, profile file and configuration: it reads the head before it decides
 the call, and again once the connection the call leaves on is open, and decides the call again under
 the new policy where an activation has committed between the two. A call whose second read came before
-the activation goes on as it was decided. Where a first copy of a call may have reached its service,
-the proxy sends a second one only with the same credential, and otherwise answers `502` for the copy
-that failed. An enrollment, a machine login and
+the activation goes on as it was decided. The proxy adds no resend of its own. Where a first copy of a
+call may have reached its service, a second one goes out only where Go's HTTP transport repeats the
+call anyway, and only with the same credential. Otherwise nothing more is sent, and the answer says
+`Cipher-Proxy-Forwarded: unknown`: it is `502` for the copy that failed, the refusal of the new policy or
+of an ended grant where that ended the call first, or `503` where the committed policy could not be read.
+An enrollment, a machine login and
 a GitHub App operation are held to the head too; an App operation to its revision. Each
 request's creation, decision (the sweep's denial among them), `grant.used` row and
 `broker: released a grant` line carries `policy_revision`, the revision it ran under; a reuse keeps

@@ -944,8 +944,8 @@ func (s *Store) RetirePolicyAddress(ctx context.Context, serves string) (retired
 // candidate of its identity, the snapshot they agree on, and a line for each process or address
 // that is not ready. It takes no lock and writes nothing: the deployment reads it to prove both
 // deployments support the candidate before it publishes the request. A recorded inventory that
-// is not the one the request names is itself a refusal, and so is an empty one: an activation
-// over an inventory nobody could enumerate is the incident this work exists to stop.
+// is not the one the request names is itself a refusal, and so is an empty one, where no process
+// shows that it holds the candidate.
 func (s *Store) PolicyPreparedFor(ctx context.Context, request policyrev.ActivationRequest) (ready bool, snapshot string, waiting []string, err error) {
 	expected, err := expectedAddresses(request)
 	if err != nil {
