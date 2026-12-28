@@ -22,7 +22,8 @@ For every other role it passes the send on, over one NATS request on `envoy.role
 Its settings, answers, metrics and stop are in `cmd/role-service/README.md`.
 
 A listener takes such sends only where it connects to NATS with a service credential of its own, on a server that asks for one.
-An edge listener takes none, and a listener that receives webhooks takes them like any other.
+An edge listener takes none, and neither does the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`), whose NATS user the auth service gives no such grant.
+A listener that receives webhooks takes them like any other.
 Where the auth service does not give the grant, the listener stays ready, serves everything else and logs `role pass refused`.
 It takes role sends within 15 minutes of an upgrade of the auth service, when it signs in to NATS again, or at once after a restart.
 It loses them within the same time after the auth service goes back a release.
@@ -202,6 +203,7 @@ At a stop it takes no new one and answers each that runs.
   The role claim watcher also reads its bucket in full on a schedule (`kvwatch.WithScheduledRead`, `roleClaimRepairInterval` in `internal/store/role_claim_repair.go`), so a claim the copy lost is put back and one the bucket no longer holds is taken out within `store.RoleClaimRepairBound`.
   No act decides from that copy: each reads the role's claim record from the bucket when it acts.
 - `envoy-listener raise-holder-epochs` is the listener binary's one command besides serving (`cmd/listener/raise_holder_epochs.go`), read off its first argument before the listener's configuration is loaded. With the listener's own NATS settings (`NATS_URLS`, `ENVOY_MACHINE_ID`, its credential and, at an edge, `ENVOY_EDGE_PROJECTS`) it opens `envoy_roles` alone, creating no bucket and no stream, and gives each standing role claim a holder epoch above the one it carries (in `grant_id`'s prefix when prefixed, else in `holder_epoch` paired with `holder_epoch_grant_id`, rising above any carried `holder_epoch`), each in one write conditional on the claim it read (`store.Registry.RaiseHolderEpochs`). It prints one line, `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>`, and exits 0 only when `m`, `k` and `f` are 0, else 1, and 2 for bad arguments. It runs while no listener serves the bucket: after a restore of the role bucket and before any listener starts on it, so no epoch answered before the restore is answered again. A second run raises again, which is safe.
+- one Cloud Storage object outside the NATS store holds a role's holder generation (`rolegeneration`), which a recovery raises before the role service serves again, so a store restored from a backup cannot roll the generation back. No program reads this object yet, and the role service of `cmd/role-service` needs no such step
 
 ## Listener API
 
@@ -1651,7 +1653,9 @@ meet the frame store one forward past it on that holder's subject, and answers `
 forward. That is one publish and at most one read of the lane. The forward past it has an
 `issued_at` of its own, on this route the time its holder was resolved and on the kept lane the
 time of the resend, so a later duplicate of it is judged by its own age: one the stream stored in
-time is answered at once. This route withdraws its own forward past a withdrawn frame in its turn
+time is answered at once. Where the frame names the time its message arrived (`Envoy-Keep-Since`),
+which counts before `issued_at`, the forward past it names the new time there too (`sentAgain`).
+This route withdraws its own forward past a withdrawn frame in its turn
 when the stream stored that one late too, and answers `503` with `code: "maybe_stored"`; the kept
 lane withdraws none. The session is shown
 that time as the message's, `roles.ForwardFenceAge` (55 minutes) or more after the message was
@@ -2003,7 +2007,8 @@ nats-server answers a search by subject with the stream locked, and every publis
 read of a lane's next copy searches by its subject. A copy that a sweep's walk saw is read at its own
 sequence. Every other goes through `bus.Client.NextKeptMessage`, whose doc comment gives its rules and
 their reasons: in a claim's, a registration's and a newly kept message's handover, in the handover
-behind a keep of Dispatch's outbox, and in the outbox's read of the next expiry notice. It reads the
+behind a keep of Dispatch's outbox, in the outbox's read of the next expiry notice, and in the read a
+role service's hand-over makes of an older message kept for its role (`readOlderKept`). It reads the
 lane's newest message, which is the next one where the stream counts it alone on the lane. Else it reads
 each message under `notifications.envoy.kept.>` in turn until one is of the lane.
 
@@ -2031,9 +2036,10 @@ then fails with its cursor before the damaged notice, until that notice can be r
 A search that ends before it finds a copy keeps how far it got (`bus.KeptSearch`), and the next pass goes
 on from there, or from the end of a sweep's walk that lies further on and still stands.
 `roleKeepDrainWindow` ends a drain's search, and two seconds end
-each slice of the outbox's. The handover behind a keep goes on, slice after slice, for as long as each
-crosses a message: a lane whose last ended copy is days old can have thousands of other roles'
-messages before the copy just kept. It reads the role's holder and the lane's cursor again before each
+each slice of the outbox's. A role service's hand-over searches until the window of its send ends, and
+each of its tries goes on from where the last one stopped. The handover behind a keep goes on, slice
+after slice, for as long as each crosses a message: a lane whose last ended copy is days old can have
+thousands of other roles' messages before the copy just kept. It reads the role's holder and the lane's cursor again before each
 slice, since the role can change hands meanwhile. The holder's later events wait behind it, so it ends
 at `keptHandoverBound`, 5 seconds, and the listener's sweep hands the copy over. The search for an
 expiry notice goes on in the outbox's next pass.

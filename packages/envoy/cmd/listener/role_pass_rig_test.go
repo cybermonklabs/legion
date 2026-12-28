@@ -17,6 +17,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -42,6 +43,7 @@ type passRig struct {
 	service  *natsgo.Conn
 	token    string
 	logsRead int
+	sends    *clocktest.Fake
 }
 
 func newPassRig(t *testing.T) *passRig {
@@ -51,7 +53,12 @@ func newPassRig(t *testing.T) *passRig {
 
 func newPassRigOf(t *testing.T, slots int) *passRig {
 	t.Helper()
-	rig := &passRig{privateRig: newPrivateRig(t)}
+	return newPassRigWith(t, slots, privateRigOptions{})
+}
+
+func newPassRigWith(t *testing.T, slots int, options privateRigOptions) *passRig {
+	t.Helper()
+	rig := &passRig{privateRig: newPrivateRigWith(t, options)}
 	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
 	rig.token = rig.namedToken(passSender, "INFRA")
 	rig.deps.delivery.logger = rig.harness.config.logger
@@ -276,6 +283,19 @@ func (r *passRig) keptCopies(t *testing.T, role string) []contracts.Envelope {
 func (r *passRig) forwards(t *testing.T, holder string) []contracts.Envelope {
 	t.Helper()
 	return r.copies(t, contracts.LegacyAgentSubject(holder))
+}
+
+func (r *passRig) requireKeptWakes(t *testing.T, role string, count int) {
+	t.Helper()
+	for i := range count {
+		message, err := r.wakes.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("%d of %d kept sends reported a wake of %s: %v", i, count, role, err)
+		}
+		if report := wakeReportIn(t, message); report.Kind != wakeKindRole || report.Role != role || !report.Kept {
+			t.Fatalf("a kept send reported the wake %+v, want %s's, kept", report, role)
+		}
+	}
 }
 
 func (r *passRig) one(t *testing.T, subject string) contracts.Envelope {

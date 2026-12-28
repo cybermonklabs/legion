@@ -360,6 +360,19 @@ func TestTheServiceAnswersASendThatRunsWhenItIsStopped(t *testing.T) {
 	require.Equal(t, nats.CLOSED, conn.Status())
 }
 
+func TestAStopOutlastsASendThatNoListenerAnswers(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	base, stop, ended := runShifts(t, inMemory(url, roleservice.SideListener))
+	awaitReady(t, base, http.StatusOK)
+	listener := newStandIn(t, url, silentFor("publish.silent"))
+	running := newSession(t, url, sender, named("INFRA")).begin(t, sendOf(t, "publish.silent", named("INFRA"), nil))
+	testwait.Receive(t, "the hand-over", listener.passes)
+	stop()
+	require.Equal(t, native.RoleSendOutcomeUnavailable, testwait.Receive(t, "the running send's answer", running).Outcome)
+	require.NoError(t, testwait.Receive(t, "the service to stop", ended))
+}
+
 func TestSettings(t *testing.T) {
 	t.Parallel()
 	const scope = `{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"binding_generation":0}`
