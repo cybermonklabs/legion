@@ -110,6 +110,15 @@ def read_approval(text, candidate):
     return approval
 
 
+def build_binding(approval):
+    # The builder knows these inputs before the image digest and artifact ID exist.
+    fields = (
+        "source_run", "source_attempt", "source_head", "source_workflow", "source_job", "source_job_name",
+        "seed_workflow", "seed_job", "seed_artifact", "seed_artifact_sha256", "seed", "receipt", "build",
+    )
+    return hashlib.sha256(canonical({key: approval[key] for key in fields}).encode()).hexdigest()
+
+
 def release_artifact_name(approval, run, attempt):
     pin = hashlib.sha256(canonical(approval).encode()).hexdigest()
     return f"dispatch-command-worker-canary-{run}-{attempt}-{pin}.tar"
@@ -139,9 +148,10 @@ def checked_job(repo, run, attempt, head, name):
     successful = [job for job in listing["jobs"] if job["conclusion"] == "success"]
     require(len(successful) == 1, "the dispatch must have exactly one successful job")
     job, = successful
-    require(action_id(job["id"]) and all(job.get(key) == value for key, value in {
-        "name": name, "run_id": run, "run_attempt": attempt, "head_sha": head, "status": "completed",
-    }.items()), "the attempt does not contain the exact successful job")
+    require(action_id(job["id"]) and job.get("run_attempt", attempt) == attempt
+            and all(job.get(key) == value for key, value in {
+                "name": name, "run_id": run, "head_sha": head, "status": "completed",
+            }.items()), "the attempt does not contain the exact successful job")
     return job["id"]
 
 
@@ -204,7 +214,12 @@ def admit_release(approval, repo, event, candidate):
                 for row in (event, current)), "not the current successful same-repository main release dispatch for the candidate")
     job = checked_job(repo, run, attempt, commit, JOB)
     name = release_artifact_name(approval, run, attempt)
-    return job, read_artifact(repo, run, name, approval["oci_sha256"]), name
+    artifact = read_artifact(repo, run, name, approval["oci_sha256"])
+    logs = subprocess.check_output(["gh", "api", f"repos/{repo}/actions/jobs/{job}/logs"], timeout=30)
+    uploads = re.findall(rb"(?:^|[ \t])COMMAND-WORKER-RELEASE-ARTIFACT ([0-9]+) ([a-f0-9]{64})\r?$", logs, re.M)
+    require(uploads == [(str(artifact).encode(), approval["oci_sha256"].encode())],
+            "the exact release job did not record this artifact ID and SHA-256")
+    return job, artifact, name
 
 
 def check_archive(archive, approval):
@@ -269,11 +284,16 @@ def main(command):
         job, artifact, name = admit_release(approval, repo, event, os.environ["CANDIDATE"])
         admit_source(repo, approval)
         verify_seed(approval)
+        binding = build_binding(approval)
         outputs(artifact=artifact, name=name, oci_sha256=approval["oci_sha256"], digest=approval["manifest_digest"],
-                platform=approval["build"]["platform"], receipt=approval["receipt"], build=approval["build"], result={
+                platform=approval["build"]["platform"], binding=binding, candidate=approval["receipt"]["head"],
+                source_run=approval["source_run"], source_attempt=approval["source_attempt"],
+                seed_run=approval["seed"]["run_id"], seed_attempt=approval["seed"]["attempt"],
+                receipt=approval["receipt"], build=approval["build"], result={
                     "candidate": approval["receipt"]["head"], "workflow": RELEASE_WORKFLOW, "workflow_sha": event["head_sha"],
                     "run": event["id"], "attempt": event["run_attempt"], "job": job, "artifact": artifact,
                     "artifact_sha256": approval["oci_sha256"], "manifest_digest": approval["manifest_digest"],
+                    "build_binding_sha256": binding,
                     "source": {key: value for key, value in approval.items() if key.startswith("source_")},
                     "seed_workflow": approval["seed_workflow"], "seed_job": approval["seed_job"],
                     "seed_artifact": approval["seed_artifact"], "seed_artifact_sha256": approval["seed_artifact_sha256"],
