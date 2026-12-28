@@ -19,10 +19,6 @@
 
 A subagent's publish reaches its parent on a topic the parent follows.
 
-## An answer that Dispatch did not store
-
-When Dispatch does not store an answer that the plugin sent for you, to a side question or a person's command, a notice names the post, holds the text and gives the command that sends it again.
-
 ## Who receives a message
 
 - **Session delivery.** A session's durable consumer reads each retained message once, regardless of sender. The consumer reads the session's inbox and topics it follows with `envoy_subscribe`. Rendered deliveries can still repeat.
