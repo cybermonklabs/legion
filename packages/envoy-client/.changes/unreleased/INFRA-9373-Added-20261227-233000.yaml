@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  `@legion/envoy-client/lost-answer` writes the notice that a host shows its session when Dispatch
-  stored no try of an answer to a direct post. `directReplyCommand` gives the command that the post's
-  card and the notice both name.
-time: 2026-12-27T23:30:00Z
-custom:
-  Issue: INFRA-9373

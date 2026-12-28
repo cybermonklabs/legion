@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  `dispatch message --in-reply-to` reports an answer sent with `\r\n` line ends as posted.
-time: 2026-12-27T21:00:00Z
-custom:
-  Issue: INFRA-9373

@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  `NO_ROUTE_RETRY_LONGEST_MS` is the longest that the waits of `NO_ROUTE_RETRY_DELAYS_MS` take
-  together, each jittered to its longest. A caller adds it to its own deadline so that every attempt
-  fits.
-time: 2026-12-27T19:00:00Z
-custom:
-  Issue: INFRA-9373
