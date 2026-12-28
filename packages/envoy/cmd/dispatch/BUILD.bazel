@@ -1513,9 +1513,3 @@ exports_files(
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
-
-# keep
-exports_files(
-    ["twobuild_versions_test.go"],
-    visibility = ["//packages/envoy/scripts:__pkg__"],
-)
