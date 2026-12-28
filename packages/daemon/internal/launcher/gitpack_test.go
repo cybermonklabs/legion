@@ -1602,10 +1602,6 @@ type packMarker struct {
 	line string
 }
 
-// copyForRow gives a row its own copy of the clone c. Building the clone takes about 18 git and jj
-// commands, which over a test's rows fill its shard's time, so each row copies one clone that the
-// test built once. The copy's pointers name the copy, in the form newLockCloneUnder writes; a
-// relative .jj/repo already does.
 func (c *packClone) copyForRow(t *testing.T) *packClone {
 	t.Helper()
 	root := namespaceScratch(t, "")

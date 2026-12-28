@@ -1024,12 +1024,17 @@ func TestPGDiskUnixSocketIgnoresCompetingLoopbackServer(t *testing.T) {
 		if made := strings.Fields(query(t, madeSQL, rival)); !slices.Equal(made, []string{"tpg_other", "tpg_rival"}) {
 			t.Errorf("through the other server's DSN the cluster holds %v, want tpg_other and tpg_rival and nothing the rig made", made)
 		}
+		query(t, "drop database tpg_rig with (force)", r.dsn)
 		query(t, "drop database tpg_other with (force)", rival)
 		if again := query(t, startedSQL, rival); again != started {
 			t.Errorf("the other server started at %s and now says %s: the rig's script stopped or started it", started, again)
 		}
 	}
 	t.Run("after the rig's ensure", apart)
+	old := filepath.Join(data, "written-before-the-reset")
+	if err := os.WriteFile(old, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	r.initdbTakes(t, cluster)
 	r.check(pgDiskUnder)
 	server, err := os.ReadFile(testPGLog(r.cfg.RolesDir))
@@ -1041,6 +1046,9 @@ func TestPGDiskUnixSocketIgnoresCompetingLoopbackServer(t *testing.T) {
 	}
 	if lines := r.resetLines(); len(lines) != 1 || !strings.Contains(lines[0], "reset of the cluster in "+data+":") {
 		t.Fatalf("the reset lines are %q, want one, of the rig's cluster in %s\n%s", lines, data, r.log)
+	}
+	if pgDiskExists(t, old) {
+		t.Errorf("after the reset %s is still there, want a new cluster without the test's file", old)
 	}
 	r.assertReset(t)
 	t.Run("after the rig's reset", apart)
