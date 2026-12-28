@@ -142,31 +142,6 @@ func (k KnownSession) covers(registration SessionEntry) bool {
 	return len(k.Scope.projects) > 0 && !slices.ContainsFunc(k.Scope.projects, func(project string) bool { return !slices.Contains(registration.Projects, project) })
 }
 
-func (k KnownSession) keyHolder() string {
-	switch {
-	case k.KeyThumbprint == "":
-		return ""
-	case k.KeyPrincipalThumbprint == k.KeyThumbprint:
-		return k.KeyPrincipal
-	case k.PrincipalRecorded:
-		return k.Principal
-	}
-	return ""
-}
-
-func (k *KnownSession) keepUnknownHolder(head []byte) {
-	if !kvchunk.IsManifest(head) || k.KeyThumbprint == "" {
-		return
-	}
-	var view struct {
-		KeyPrincipal string `json:"key_principal"`
-	}
-	if json.Unmarshal(head, &view) == nil && view.KeyPrincipal != "" {
-		return
-	}
-	k.KeyPrincipal, k.KeyPrincipalThumbprint = "", k.KeyThumbprint
-}
-
 var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
 
 type KnownSessionsOption func(*knownSessionsOpts)

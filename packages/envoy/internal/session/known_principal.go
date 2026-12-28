@@ -95,8 +95,8 @@ func (s *KnownSessions) RecordRegistrationAgainWithin(writeCtx, readCtx context.
 	case err == nil || errors.Is(err, ErrKnownSessionsUnavailable):
 		return err
 	case errors.Is(err, ErrRecordWrittenSince):
-		if held, readErr := s.leaderRecordOf(readCtx, record); readErr == nil && held == leaderNamesRegistration {
-			return fmt.Errorf("%w: %w (session %s, revision %d): the record written since matches the registration", ErrRecordStands, ErrRecordWrittenSince, record.SessionID, admission.revision)
+		if stands, _, readErr := s.leaderRecordOf(readCtx, record); readErr == nil && stands != nil {
+			return fmt.Errorf("%w: %w (session %s, revision %d): the record written since matches the registration", stands, ErrRecordWrittenSince, record.SessionID, admission.revision)
 		}
 		return err
 	case errors.Is(err, ErrPrincipalUnrecorded):
@@ -106,13 +106,13 @@ func (s *KnownSessions) RecordRegistrationAgainWithin(writeCtx, readCtx context.
 }
 
 func (s *KnownSessions) readAfterFailedWrite(ctx context.Context, record KnownSession, err error) error {
-	held, readErr := s.leaderRecordOf(ctx, record)
+	stands, another, readErr := s.leaderRecordOf(ctx, record)
 	switch {
 	case readErr != nil:
 		return fmt.Errorf("%w: the leader read after the failed write: %w (the write: %v)", ErrPrincipalUnrecorded, readErr, err)
-	case held == leaderNamesRegistration:
-		return fmt.Errorf("%w: %w", ErrRecordStands, err)
-	case held == leaderNamesAnother:
+	case stands != nil:
+		return fmt.Errorf("%w: %w", stands, err)
+	case another:
 		return fmt.Errorf("%w: %w", ErrPrincipalUnrecorded, err)
 	}
 	return err
@@ -128,6 +128,18 @@ func (k *KnownSession) unrecordPrincipal() {
 		k.KeyPrincipal, k.KeyPrincipalThumbprint = k.keyHolder(), k.KeyThumbprint
 	}
 	k.Principal, k.PrincipalRecorded = "", false
+}
+
+func (k KnownSession) keyHolder() string {
+	switch {
+	case k.KeyThumbprint == "":
+		return ""
+	case k.KeyPrincipalThumbprint == k.KeyThumbprint:
+		return k.KeyPrincipal
+	case k.PrincipalRecorded:
+		return k.Principal
+	}
+	return ""
 }
 
 type Admission struct {
@@ -215,14 +227,6 @@ func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID stri
 	return s.leaderAt(ctx, watcher, sessionID, admission.revision)
 }
 
-func (s *KnownSessions) LeaderHoldsProof(ctx context.Context, sessionID, proofHash string) bool {
-	if s == nil || proofHash == "" {
-		return false
-	}
-	record, found, err := s.Read(ctx, sessionID)
-	return err == nil && found && record.ProofHash == proofHash
-}
-
 func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) error) (Admission, error) {
 	if s == nil || sessionID == "" {
 		return Admission{}, nil
@@ -280,12 +284,9 @@ func (s *KnownSessions) readAdmitted(ctx context.Context, watcher *kvwatch.Watch
 		return readStored(ctx, copied, sessionID, stored)
 	}
 	held := knownHeld{kv: copied.kv, epoch: copied.epoch, revision: stored.Revision, found: true}
-	if err := json.Unmarshal(stored.Value, &held.record); err != nil {
+	if err := held.decodeHead(copied, stored.Value); err != nil {
 		return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
 	}
-	held.record.keepUnknownHolder(stored.Value)
-	manifest, _ := kvchunk.ReadLayout(stored.Value)
-	held.takeFullCopy(copied, manifest.Generation)
 	if held.full {
 		held.layout = copied.layout
 	}
@@ -321,26 +322,26 @@ var ErrRecordWrittenSince = errors.New("the known-session record was written sin
 
 var ErrRecordStands = errors.New("session: the known-session record was not written, and the record the bucket holds names this registration's principal and projects")
 
-type leaderRecord int
+// ErrRecordHoldsProof is wrapped beside ErrRecordStands when the record the bucket's leader holds also
+// carries the registration's proof hash, so an earlier attempt of this same registration wrote it.
+var ErrRecordHoldsProof = errors.New("session: the record that stands carries this registration's proof hash")
 
-const (
-	leaderNamesNone leaderRecord = iota
-	leaderNamesRegistration
-	leaderNamesAnother
-)
+var errStandsWithProof = fmt.Errorf("%w: %w", ErrRecordStands, ErrRecordHoldsProof)
 
-func (s *KnownSessions) leaderRecordOf(ctx context.Context, record KnownSession) (leaderRecord, error) {
+func (s *KnownSessions) leaderRecordOf(ctx context.Context, record KnownSession) (stands error, another bool, err error) {
 	stored, found, err := s.Read(ctx, record.SessionID)
 	switch {
 	case err != nil:
-		return leaderNamesNone, err
+		return nil, false, err
 	case !found || !stored.PrincipalRecorded:
-		return leaderNamesNone, nil
-	case stored.Principal == record.Principal && stored.KeyThumbprint == record.KeyThumbprint &&
-		stored.ScopeRecorded() && slices.Equal(stored.scopeProjects(), record.scopeProjects()):
-		return leaderNamesRegistration, nil
+		return nil, false, nil
+	case stored.Principal != record.Principal || stored.KeyThumbprint != record.KeyThumbprint ||
+		!stored.ScopeRecorded() || !slices.Equal(stored.scopeProjects(), record.scopeProjects()):
+		return nil, true, nil
+	case record.ProofHash != "" && stored.ProofHash == record.ProofHash:
+		return errStandsWithProof, false, nil
 	}
-	return leaderNamesAnother, nil
+	return ErrRecordStands, false, nil
 }
 
 func (s *KnownSessions) leaderAt(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, revision uint64) bool {

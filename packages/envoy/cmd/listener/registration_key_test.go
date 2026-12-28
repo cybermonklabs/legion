@@ -16,13 +16,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -907,24 +910,38 @@ func TestAKeyedRecordWithNoRecordedPrincipalIsKeptFromAnotherPerson(t *testing.T
 }
 
 func TestARekeyWhoseAnswerWasLostStillWritesItsAuditLine(t *testing.T) {
+	const budget = 3 * time.Second
+	twice := func(n int32) bool { return n == 2 }
+	once := func(n int32) bool { return n == 1 }
 	for _, row := range []struct {
-		name          string
-		everyAnswer   bool
-		competing     bool
-		status        int
-		retriesLanded func(int32) bool
-		audits        int
+		name           string
+		everyAnswer    bool
+		competing      bool
+		late           bool
+		stalled        bool
+		reconcileFails bool
+		status         int
+		retriesLanded  func(int32) bool
+		audits         int
 	}{
-		{"its retry finds its own write standing", false, false, http.StatusOK, func(n int32) bool { return n == 2 }, 1},
-		{"every retry's answer is lost too", true, false, http.StatusServiceUnavailable, func(n int32) bool { return n >= 2 }, 1},
-		{"a competing write of the same key landed instead", false, true, http.StatusOK, func(n int32) bool { return n == 2 }, 0},
+		{name: "its retry finds its own write standing", status: http.StatusOK, retriesLanded: twice, audits: 1},
+		{name: "every retry's answer is lost too", everyAnswer: true, status: http.StatusServiceUnavailable, retriesLanded: func(n int32) bool { return n >= 2 }, audits: 1},
+		{name: "a competing write of the same key landed instead", competing: true, status: http.StatusOK, retriesLanded: twice},
+		{name: "its retry finds its own write standing and the reconcile runs past final", stalled: true, status: http.StatusServiceUnavailable, retriesLanded: twice, audits: 1},
+		{name: "a competing write landed instead and the reconcile runs past final", competing: true, stalled: true, status: http.StatusServiceUnavailable, retriesLanded: twice},
+		{name: "its first write finds itself standing with no time left to retry", late: true, status: http.StatusServiceUnavailable, retriesLanded: once, audits: 1},
+		{name: "its write is answered and the reconcile then fails", reconcileFails: true, status: http.StatusServiceUnavailable, retriesLanded: once, audits: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newRegistrationKeyRig(t)
+			rows := readRowsThrough(t, rig)
+			clk := clocktest.New(time.Now())
+			rig.deps.clock, rig.deps.registrationBudget = clk, budget
 			registerForContinuity(t, rig, continuityRegistration{rig.handler, rig.caller, "lost-box",
 				boxClaims("ada@example.com", "lost-box", rig.caller), ""}, http.StatusOK)
 			restored := ciphertokentest.NewCaller(t)
 			const principal = "person:ada@example.com"
+			final := clk.Now().Add(budget + knownRecordWriteBound())
 			var down atomic.Bool
 			var attempts atomic.Int32
 			down.Store(true)
@@ -932,9 +949,20 @@ func TestARekeyWhoseAnswerWasLostStillWritesItsAuditLine(t *testing.T) {
 				if id != registrationKeySession || !down.Load() {
 					return nil
 				}
+				if row.reconcileFails {
+					attempts.Add(1)
+					rows.arm(id, nil, errors.New("the reconcile's interest row read failed"), nil)
+					return nil
+				}
 				if attempts.Add(1) > 1 {
 					if row.everyAnswer {
 						return errors.New("the connection is still down: this attempt never reached the server")
+					}
+					if row.stalled {
+						rows.arm(id, func(ctx context.Context) {
+							clk.Set(final.Add(100 * time.Millisecond))
+							testwait.Receive(t, "the reconcile's end at final", ctx.Done())
+						}, nil, nil)
 					}
 					return nil
 				}
@@ -959,10 +987,20 @@ func TestARekeyWhoseAnswerWasLostStillWritesItsAuditLine(t *testing.T) {
 				return errors.New("the write landed and its answer was lost with the connection")
 			})
 			t.Cleanup(func() { rig.deps.known.SetRegistrationWriteFault(nil) })
+			if row.late {
+				rig.deps.consumers.beforeAnswer = func() { clk.Set(final.Add(-knownRecordRetryFirst - knownRecordLeaderRead)) }
+			}
 			restore := continuityRegistration{rig.handler, restored, "restored-host", boxClaims("ada@example.com", "restored-host", restored), ""}
 			registerForContinuity(t, rig, restore, row.status)
+			rig.deps.consumers.beforeAnswer = nil
 			if got := attempts.Load(); !row.retriesLanded(got) {
 				t.Fatalf("the registration made %d record writes", got)
+			}
+			if row.stalled && !clk.Now().After(final) {
+				t.Fatalf("control: the reconcile was not held past final %v (the route clock reads %v)", final, clk.Now())
+			}
+			if row.reconcileFails && rows.leader.Load() == 0 {
+				t.Fatal("control: the registration completed without the reconcile's leader row read")
 			}
 			record, found, err := rig.deps.known.Read(context.Background(), registrationKeySession)
 			if err != nil || !found || record.KeyThumbprint != restored.JKT() {
@@ -981,6 +1019,21 @@ func TestARekeyWhoseAnswerWasLostStillWritesItsAuditLine(t *testing.T) {
 			requireRekeyAudit(t, rig, principal, principal, rig.caller.JKT(), restored.JKT())
 		})
 	}
+}
+
+func readRowsThrough(t *testing.T, rig *brokerRig) *rowReads {
+	t.Helper()
+	rows := &rowReads{}
+	registry, err := store.Open(testwait.Context(t), rig.deps.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithBucketWrap(rows.wrap))
+	if err != nil {
+		t.Fatalf("open the interest registry through the row reads: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("warm the interest registry: %v", err)
+	}
+	rig.deps.registry, rig.deps.delivery.registry = registry, registry
+	return rows
 }
 
 func TestAKeyHolderAnEarlierBuildLeftBehindNamesNoHolderOfANewKey(t *testing.T) {

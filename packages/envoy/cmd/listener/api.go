@@ -3496,16 +3496,13 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	}
 	standing := errors.Is(err, session.ErrRecordStands)
 	settled := standing && storeAnswer(err) && !errors.Is(err, session.ErrRecordWrittenSince)
+	stored = err == nil && d.known != nil
+	landed = stored || errors.Is(err, session.ErrRecordHoldsProof)
 	var completionErr error
 	if d.known != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 		reconcileCtx, cancelReconcile := d.clk().WithDeadline(r.Context(), final)
 		completionErr = completeRegisteredTopics(reconcileCtx, d, record, admission, standing && !settled, admissionAfterRow, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
 		cancelReconcile()
-	}
-	if standing {
-		proofCtx, cancelProof := proofMetadataContext(d, r, final)
-		landed = d.known.LeaderHoldsProof(proofCtx, record.SessionID, record.ProofHash)
-		cancelProof()
 	}
 	if completionErr != nil && (err == nil || standing) {
 		logger.Warn("listener could not reconcile the known-session record's topics with the session's interest row; the registration is refused with the retryable 503",
@@ -3552,8 +3549,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	logRegistration(logger, *body, false)
 	logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
 	writeJSON(w, http.StatusOK, answer)
-	stored = err == nil && d.known != nil
-	return stored, landed || stored
+	return stored, landed
 }
 
 func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logger *logging.Logger) {

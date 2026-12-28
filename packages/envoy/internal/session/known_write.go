@@ -176,13 +176,11 @@ func readStored(ctx context.Context, copied knownHeld, sessionID string, stored 
 	value, head, _, revision, err := kvchunk.ReadHead(ctx, held.kv, sessionID, stored.Value, stored.Revision)
 	switch {
 	case errors.Is(err, kvchunk.ErrDamaged):
-		if json.Unmarshal(stored.Value, &held.record) != nil {
+		held.revision = revision
+		if held.decodeHead(copied, head) != nil {
 			return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
 		}
-		held.record.keepUnknownHolder(stored.Value)
-		manifest, _ := kvchunk.ReadLayout(stored.Value)
 		held.found, held.damaged = true, true
-		held.takeFullCopy(copied, manifest.Generation)
 		return held, fmt.Errorf("read it whole: %w", err)
 	case err != nil:
 		return held, fmt.Errorf("read it whole: %w", err)
@@ -196,6 +194,29 @@ func readStored(ctx context.Context, copied knownHeld, sessionID string, stored 
 	record.keepUnknownHolder(head)
 	held.record, held.found, held.full, held.unknown, held.layout, held.revision = record, true, true, unknown, copied.layout, revision
 	return held, nil
+}
+
+func (held *knownHeld) decodeHead(copied knownHeld, head []byte) error {
+	if err := json.Unmarshal(head, &held.record); err != nil {
+		return err
+	}
+	held.record.keepUnknownHolder(head)
+	manifest, _ := kvchunk.ReadLayout(head)
+	held.takeFullCopy(copied, manifest.Generation)
+	return nil
+}
+
+func (k *KnownSession) keepUnknownHolder(head []byte) {
+	if !kvchunk.IsManifest(head) || k.KeyThumbprint == "" {
+		return
+	}
+	var view struct {
+		KeyPrincipal string `json:"key_principal"`
+	}
+	if json.Unmarshal(head, &view) == nil && view.KeyPrincipal != "" {
+		return
+	}
+	k.KeyPrincipal, k.KeyPrincipalThumbprint = "", k.KeyThumbprint
 }
 
 func (s *KnownSessions) write(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, held knownHeld, w knownWrite, sent kvchunk.Sent) (kvchunk.Written, bool, error) {

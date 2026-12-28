@@ -999,15 +999,12 @@ func TestAdmissionTrustsNoKeyHolderAChunkedHeadDoesNotName(t *testing.T) {
 				}
 			}
 			if row.rewritten {
-				before, err := kv.Get(sessionID)
-				if err != nil {
-					t.Fatalf("fixture: read the head before the rewrite: %v", err)
-				}
+				before := storedRevision(t, known, sessionID)
 				if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return record.Topics, true, nil }, nil); err != nil {
 					t.Fatalf("rewrite the record: %v", err)
 				}
-				if after, err := kv.Get(sessionID); err != nil || after.Revision() == before.Revision() {
-					t.Fatalf("control: the rewrite wrote no record over revision %d: %v", before.Revision(), err)
+				if after := storedRevision(t, known, sessionID); after == before {
+					t.Fatalf("control: the rewrite wrote no record over revision %d", before)
 				}
 			}
 			admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, eve, nil, nil)

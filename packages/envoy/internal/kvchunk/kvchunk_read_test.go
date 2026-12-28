@@ -190,3 +190,77 @@ func TestReadOfAManifestARewriteReplacedAnswersTheNewRecord(t *testing.T) {
 		t.Fatalf("a read of the replaced manifest after the key's delete answered %v, want nats.ErrKeyNotFound", err)
 	}
 }
+
+func TestADamagedReadOfAReplacedManifestAnswersTheHeadItFollowedAndItsRevision(t *testing.T) {
+	conn := kvchunktest.SmallPayloadNATS(t)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	kv, err := bus.EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: "kvchunk_reread_damaged", Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	first := []byte(`{"topics":["` + strings.Repeat("a", 3*kvchunktest.MaxPayload) + `"]}`)
+	second := []byte(`{"topics":["` + strings.Repeat("b", 3*kvchunktest.MaxPayload) + `"]}`)
+	for _, damage := range []string{"its chunk is missing", "its chunk is changed", "its manifest is forged"} {
+		t.Run("the replacement's "+strings.TrimPrefix(damage, "its "), func(t *testing.T) {
+			key := "rewritten-" + strings.ReplaceAll(damage, " ", "-")
+			write := func(record []byte, replaced kvchunk.Layout) kvchunk.Written {
+				t.Helper()
+				written, err := kvchunk.Write(t.Context(), kv, key, record, nil, replaced, func(_ context.Context, kv bus.KeyValue, head []byte) (uint64, error) {
+					return kv.Put(key, head)
+				}, stillClock(), slog.Default(), "record", nil)
+				if err != nil || !written.Stored || !written.Layout.Chunked() {
+					t.Fatalf("write the record: %+v (%v), want a chunked record stored", written, err)
+				}
+				return written
+			}
+			old := write(first, kvchunk.Layout{})
+			stale, err := kv.Get(key)
+			if err != nil {
+				t.Fatalf("read the first manifest: %v", err)
+			}
+			if damage == "its manifest is forged" {
+				if _, err := kv.Put(key, []byte(`{"chunked":{"generation":"no write's generation"}}`)); err != nil {
+					t.Fatalf("store the forged manifest: %v", err)
+				}
+				for _, chunk := range old.Layout.Keys() {
+					if err := kv.Delete(chunk); err != nil {
+						t.Fatalf("delete the first record's chunk: %v", err)
+					}
+				}
+			} else {
+				replacing := write(second, old.Layout)
+				if _, err := kv.Get(old.Layout.Keys()[0]); !errors.Is(err, nats.ErrKeyNotFound) {
+					t.Fatalf("the rewrite left the first record's chunk (%v), so the read follows no replacement", err)
+				}
+				chunk := replacing.Layout.Keys()[0]
+				if damage == "its chunk is missing" {
+					if err := kv.Delete(chunk); err != nil {
+						t.Fatalf("delete a chunk: %v", err)
+					}
+				} else {
+					entry, err := kv.Get(chunk)
+					if err != nil {
+						t.Fatalf("read a chunk: %v", err)
+					}
+					altered := slices.Clone(entry.Value())
+					altered[0] ^= 1
+					if _, err := kv.Put(chunk, altered); err != nil {
+						t.Fatalf("rewrite a chunk: %v", err)
+					}
+				}
+			}
+			current, err := kv.Get(key)
+			if err != nil || current.Revision() == stale.Revision() {
+				t.Fatalf("read the replacement's manifest: revision %d (%v), want one past %d", current.Revision(), err, stale.Revision())
+			}
+			value, head, layout, revision, err := kvchunk.ReadHead(context.Background(), kv, key, stale.Value(), stale.Revision())
+			if !errors.Is(err, kvchunk.ErrDamaged) || value != nil || layout != (kvchunk.Layout{}) || !slices.Equal(head, current.Value()) || revision != current.Revision() {
+				t.Fatalf("a read of the replaced manifest over a damaged replacement answered %d bytes and a head of %d bytes at revision %d with layout %+v (%v); want ErrDamaged with no record and no layout, and the replacement's own manifest at %d, the head the read followed",
+					len(value), len(head), revision, layout, err, current.Revision())
+			}
+		})
+	}
+}

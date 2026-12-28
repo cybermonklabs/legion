@@ -209,7 +209,7 @@ func ReadHead(ctx context.Context, kv bus.KeyValue, key string, value []byte, re
 	for attempt := 1; ; attempt++ {
 		layout, err := ReadLayout(value)
 		if err != nil {
-			return nil, nil, Layout{}, revision, err
+			return nil, value, Layout{}, revision, err
 		}
 		if !layout.Chunked() {
 			return value, value, layout, revision, nil
@@ -227,7 +227,7 @@ func ReadHead(ctx context.Context, kv bus.KeyValue, key string, value []byte, re
 			return read.Value(), nil
 		})
 		if errors.Is(err, ErrDamaged) {
-			return nil, nil, Layout{}, revision, err
+			return nil, value, Layout{}, revision, err
 		}
 		if !errors.Is(err, errMissing) {
 			return record, value, layout, revision, err
@@ -241,7 +241,7 @@ func ReadHead(ctx context.Context, kv bus.KeyValue, key string, value []byte, re
 		case readErr != nil:
 			return nil, nil, Layout{}, 0, fmt.Errorf("read %s again after a chunk was not there: %w", key, readErr)
 		case latest.Revision() == revision:
-			return nil, nil, Layout{}, revision, fmt.Errorf("%w: %w", ErrDamaged, err)
+			return nil, value, Layout{}, revision, fmt.Errorf("%w: %w", ErrDamaged, err)
 		case attempt == readAttempts:
 			return nil, nil, Layout{}, 0, fmt.Errorf("read %s: %w (%d reads)", key, ErrMoved, attempt)
 		}
