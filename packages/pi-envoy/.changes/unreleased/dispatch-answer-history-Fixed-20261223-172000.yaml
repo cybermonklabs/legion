@@ -1,5 +1,0 @@
-kind: Fixed
-body: >-
-  Stop adding or replaying Dispatch answer lists in Oh My Pi model requests and live history.
-  Direct Envoy delivery and the `dispatch answers` command still work.
-time: 2026-12-23T17:20:00Z

@@ -329,6 +329,7 @@ test("an issue header's count follows an ask whose question cites it @phone", as
   await page.goto(`/issues/${target.key}`);
   const header = page.getByTestId("issue-header");
   await openIssueDetails(page);
+  await header.getByRole("button", { exact: true, name: "Referenced by" }).click();
   await expect(header.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible();
 
   const decision = await createAsk(source.key, {
@@ -361,7 +362,8 @@ test("an issue's backlinks skip an edge of a node kind this build does not know"
   await page.goto(`/issues/${target.key}`);
   await openIssueDetails(page);
   const header = page.getByTestId("issue-header");
-  await header.getByRole("button", { name: /^Referenced by \(2\)$/ }).click();
+  await header.getByRole("button", { exact: true, name: "Referenced by" }).click();
+  await expect(header.getByRole("button", { name: /^Referenced by \(2\)$/ })).toBeVisible();
   const references = header.getByRole("region", { name: "Referenced by" });
   await expect(references).toContainText(`Message · ${source.key}`);
   await expect(references).toContainText(`Waiting on ${target.key} to land.`);

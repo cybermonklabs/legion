@@ -10,7 +10,8 @@ Each package's doc comment holds the rules of that package.
 
 Run each command from `packages/envoy`, unless it names another directory.
 
-- A changed Go package: `go test -count=1 -run '^TestName$' ./<package>/` for each test the change touches, and `gofmt -l` of each changed Go file.
+- A changed Go package: `go test -tags testhooks -count=1 -run '^TestName$' ./<package>/` for each test the change touches, and `gofmt -l` of each changed Go file.
+  Run it again without `-tags testhooks` when the change touches a `//go:build !testhooks` file, the `testhooks` file it stands in for, or a test whose checks differ by build: the tagged run leaves the production side out and still prints `ok`.
 
 - An added, moved, deleted or edited Go file: `bazel run //:gazelle` from the repository root, then commit the `BUILD.bazel` files it writes.
 
@@ -66,7 +67,7 @@ Run each command from `packages/envoy`, unless it names another directory.
   - A write that can take a label off an issue: does it ask `checkLegionLabelRemoval` first (`internal/dispatch/api/issue_status_rights.go`)?
     Otherwise it can take the issue out of Legion.
 
-  - A write of `search_items`: does its transaction take `lockSearchItemsQuery` first, and does it run outside a person's or an agent's write?
+  - A write of `search_items`: does its transaction take `lockSearchItemsQuery` before it reads the item, and does it run outside a person's or an agent's write?
     Otherwise an older read can replace a newer row, or that write waits for the worker.
     Database triggers already queue the item for the worker, so such a write does nothing more.
 
