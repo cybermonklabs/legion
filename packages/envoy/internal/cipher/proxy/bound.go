@@ -656,8 +656,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// A call to a GitHub host that carries no placeholder of its grant leaves with nothing
 	// swapped into it (choosePair): it carries no installation's token, whatever slot it fell to,
 	// so neither its line nor broker_airlock_github_calls_total names that slot or its
-	// installation, and its line says instead which credential it carried and which client sent
-	// it. lined is the pair its line names.
+	// installation, and its line says instead whether it carried an Authorization value of the
+	// command's own and which family of client sent it. lined is the pair its line names.
 	lined := chosen
 	unswapped := unswappedCredential(holdsPlaceholder, way, isGitHubHost(info.host, s.gitHubAPIHost), r.Header)
 	if unswapped != "" {
@@ -794,11 +794,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if result.cache != "" {
 			fields = append(fields, "cache", result.cache)
 		}
-		// A call that carries no placeholder of its grant: the credential it left with, none or
-		// the command's own, and the client that sent it, which the grant does not name: any
-		// process of the session reaches the host under a live grant that binds it.
+		// A call that carries no placeholder of its grant: whether it carried an Authorization
+		// value of the command's own, and the family of the client that sent it, which the grant
+		// does not name: any process of the session reaches the host under a live grant that binds
+		// it. The family is one of a fixed list (userAgentFamily), never the caller's own text.
 		if unswapped != "" {
-			fields = append(fields, "credential", unswapped, "user_agent", r.UserAgent())
+			fields = append(fields, "credential", unswapped, "user_agent_family", userAgentFamily(r.UserAgent()))
 		}
 		// The slot's installation, from the value generation's Installations, else from the
 		// GitHubScopes the account binding read (requests.AirlockSecret).
@@ -1438,27 +1439,90 @@ func choosePair(candidates []pair, grant requests.AirlockConnection, request *pr
 	return candidates[0], false
 }
 
-// The credential a call to a GitHub host that carries no placeholder of its grant leaves with, as
-// its line names it (credential): none, or the command's own Authorization header, which the swap
-// leaves as the command wrote it. GitHub reads a credential from that header alone.
+// What the line of a call to a GitHub host that carries no placeholder of its grant says of the
+// Authorization header the proxy saw (credential): none, no value in it at all; or command, a
+// value of the command's own, which the swap leaves as the command wrote it. none says only that
+// the proxy saw no Authorization value. It is no proof that GitHub read the call as one with no
+// credential.
 const (
 	credentialNone    = "none"
 	credentialCommand = "command"
 )
 
-// unswappedCredential is the credential a call leaves with when the swap put none of its grant's
-// values into it: a call to a GitHub host that carries no placeholder of the pair it fell to, of
-// a way that puts the value into a header (swap or mint), so nothing of the grant went out with
-// it. It is "" for every other call: one that carries its placeholder, one to another host, and
-// one of a way that signs or exchanges, whose credential does not come from a placeholder.
+// unswappedCredential is what a call's line says of its Authorization header when the swap put
+// none of its grant's values into it: a call to a GitHub host that carries no placeholder of the
+// pair it fell to, of a way that puts the value into a header (swap or mint), so nothing of the
+// grant went out with it. Every value of a repeated header counts: one that is not blank is the
+// command's own. It is "" for every other call: one that carries its placeholder, one to another
+// host, and one of a way that signs or exchanges, whose credential does not come from a
+// placeholder.
 func unswappedCredential(holdsPlaceholder bool, way string, github bool, header http.Header) string {
 	if holdsPlaceholder || !github || (way != proxyrules.WaySwap && way != proxyrules.WayMint) {
 		return ""
 	}
-	if header.Get("Authorization") != "" {
-		return credentialCommand
+	for _, value := range header.Values("Authorization") {
+		if strings.TrimSpace(value) != "" {
+			return credentialCommand
+		}
 	}
 	return credentialNone
+}
+
+// userAgentFamilies maps the name of a User-Agent product, lowercased, to the family a call
+// line names (user_agent_family). The names and the forms below are what each client sends:
+// measured for curl (curl/8.14.1), git (git/2.47.3), Python's urllib (Python-urllib/3.13), Go's
+// net/http (Go-http-client/1.1), mise (mise/2026.8.12 linux-x64 (2026-08-24) bash), Node's fetch
+// (node), Bun's fetch (Bun/1.4.4) and gh (GitHub CLI 2.98.0 Agent/claude-code, ghCLIPrefix); and
+// from each library's default for requests (python-requests/<version>), aiohttp
+// (Python/<version> aiohttp/<version>), node-fetch (node-fetch/1.0 (+https://github.com/bitinn/node-fetch)),
+// undici (undici), axios (axios/<version>), Octokit (octokit-core.js/<version>, octokit.js,
+// octokit-rest.js) and the GitHub Actions toolkit (actions/<package>, as in
+// actions/github-script). omp is the reader of oh-my-pi, whose GitHub API requests send omp or
+// omp/<version> (crates/web/src/reader.rs, api_user_agent).
+var userAgentFamilies = map[string]string{
+	"curl":            "curl",
+	"git":             "git",
+	"python-urllib":   "python-urllib",
+	"python-requests": "python-requests",
+	"aiohttp":         "aiohttp",
+	"go-http-client":  "go-http-client",
+	"mise":            "mise",
+	"node":            "node",
+	"node-fetch":      "node-fetch",
+	"undici":          "undici",
+	"axios":           "axios",
+	"bun":             "bun",
+	"octokit.js":      "octokit",
+	"octokit-core.js": "octokit",
+	"octokit-rest.js": "octokit",
+	"actions":         "github-actions-toolkit",
+	"omp":             "omp",
+}
+
+// ghCLIPrefix begins every User-Agent gh sends (GitHub CLI <version>), whose first word is no
+// product name of its own.
+const ghCLIPrefix = "GitHub CLI "
+
+// userAgentFamily is the family of the client that sent a User-Agent: gh for gh's, else the
+// family of its first product whose name userAgentFamilies holds, a comment in parentheses
+// skipped, else unknown. It returns only a value of that fixed list, never the caller's own text,
+// which can hold anything, a credential included.
+func userAgentFamily(userAgent string) string {
+	if strings.HasPrefix(userAgent, ghCLIPrefix) {
+		return "gh"
+	}
+	depth := 0
+	for _, word := range strings.Fields(userAgent) {
+		if depth > 0 || strings.HasPrefix(word, "(") {
+			depth += strings.Count(word, "(") - strings.Count(word, ")")
+			continue
+		}
+		name, _, _ := strings.Cut(word, "/")
+		if family, ok := userAgentFamilies[strings.ToLower(name)]; ok {
+			return family
+		}
+	}
+	return "unknown"
 }
 
 // sniOf is the name the command asked for in its TLS handshake, "" for a client that sent none.
