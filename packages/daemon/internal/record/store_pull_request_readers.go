@@ -25,6 +25,7 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 
 const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch, 'tasks',
 	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs, 'state', t.state,
+	'merges', t.merges, 'mergeVeto', t.merge_veto,
 	'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task)
 	from plan_tasks t where t.issue = i.key and t.generation = i.generation))
 	from issues i where i.key = pull_requests.issue)`
@@ -860,11 +861,13 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		Repo          string `json:"repo"`
 		DefaultBranch string `json:"defaultBranch"`
 		Tasks         *[]struct {
-			Task   string    `json:"task"`
-			Branch string    `json:"branch"`
-			Needs  []string  `json:"needs"`
-			State  TaskState `json:"state"`
-			Place  struct {
+			Task      string    `json:"task"`
+			Branch    string    `json:"branch"`
+			Needs     []string  `json:"needs"`
+			State     TaskState `json:"state"`
+			Merges    bool      `json:"merges"`
+			MergeVeto bool      `json:"mergeVeto"`
+			Place     struct {
 				Kind     string `json:"kind"`
 				Position int    `json:"position"`
 			} `json:"place"`
@@ -878,6 +881,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		tasks := make([]PlanTask, len(*of.Tasks))
 		for i, task := range *of.Tasks {
 			tasks[i] = PlanTask{Task: task.Task, Branch: task.Branch, Needs: task.Needs, State: task.State,
+				Merges: task.Merges, MergeVeto: task.MergeVeto,
 				Place: TaskPlace{Kind: task.Place.Kind, Position: task.Place.Position}}
 		}
 		stored = &StoredPlan{Tasks: tasks}

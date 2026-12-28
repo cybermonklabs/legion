@@ -166,39 +166,131 @@ func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
 
 func verifyingBesideAAndR(t *testing.T) (*waitRig, uint64) {
 	t.Helper()
-	rig, retroClaim, gen := walkedMergeBesideTasks(t, []planTask{
-		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		{id: "r", steps: []string{"tester"}, agents: []claim.Agent{"test-r"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
-	}, []string{"r"}, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
-		Branch: claim.IssueBranch(waitRoot) + ".a", Base: "main", HeadSHA: "head-a", Failing: []string{}})
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		ctx, store := t.Context(), record.NewStore()
-		if err := store.SetJoinedHeads(ctx, tx, waitRoot, gen, "r", "head-r", map[string]string{"a": "head-a"}); err != nil {
+	pool, engine := attestationPool(t), returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	apply := applyFacts(t, pool, engine)
+	rig := &waitRig{t: t, pool: pool, engine: engine, now: stepClock, apply: apply}
+	pull := recordedPR(t, pool, key)
+	pull.HeadSHA, pull.Base = headOne, "main"
+	seedPR(t, pool, pull)
+
+	m := keyed(t, "m", "", []string{"implementer", "reviewer"})
+	m.Merges = true
+	mustTake(t, "the plan for m", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, m)))
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	(&retroRig{pool: pool, engine: engine, apply: apply}).walkTo(t, key, phase.Merging)
+	retro, found := runRetroOf(t, pool, key, gen)
+	if !found || !retro.open() || retro.agent == "" {
+		t.Fatalf("m's retro beside the merge = %+v (found %t), want it open on its agent's claim", retro, found)
+	}
+
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `insert into plan_key_names (issue, name, agent_key, generation) values
+			($1, 'impl-a', 'impl-a', $2), ($1, 'test-q', 'test-q', $2), ($1, 'test-r', 'test-r', $2)`, key, int64(gen))
+		return err
+	})
+	a := keyed(t, "a", "", []string{"implementer:impl-a"})
+	q := keyed(t, "q", "", []string{"tester:test-q"}, "a")
+	r := keyed(t, "r", "", []string{"tester:test-r"}, "a", "q", "m")
+	r.MergeVeto = true
+	mustTake(t, "the plan adding companion tasks without changing m's delivery inputs",
+		apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, m, a, q, r)))
+	seedTaskBranch(t, pool, key, "a", claim.IssueBranch(key)+".a")
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: waitRepo, Number: 44,
+		Branch: claim.IssueBranch(key) + ".a", Base: "main", HeadSHA: "head-a", Failing: []string{}})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		stored, err := records.Plan(ctx, tx, key, gen)
+		if err != nil {
 			return err
 		}
-		return store.PutAttestation(ctx, tx, record.Attestation{Issue: waitRoot, Generation: gen, Task: "a", Attester: "r",
-			Position: 1, Entry: 1, SourceHead: "head-a", ReadHead: "head-r", Verdict: "pass"})
+		for _, id := range []string{"a", "q"} {
+			task, _ := stored.TaskOf(id)
+			if err := records.MoveTask(ctx, tx, task.ID, stepPlace(1), record.TaskPassed); err != nil {
+				return err
+			}
+			if err := records.SetPassedHead(ctx, tx, key, gen, id, "head-"+id); err != nil {
+				return err
+			}
+		}
+		if err := records.SetJoinedHeads(ctx, tx, key, gen, "a", "head-a", nil); err != nil {
+			return err
+		}
+		if err := records.SetJoinedHeads(ctx, tx, key, gen, "q", "head-q", map[string]string{"a": "head-a"}); err != nil {
+			return err
+		}
+		return records.PutAttestation(ctx, tx, record.Attestation{Issue: key, Generation: gen, Task: "a", Attester: "q",
+			Position: 1, Entry: 1, SourceHead: "head-a", ReadHead: "head-q", Verdict: "pass"})
 	})
-	mergeOwnPullRequest(rig)
-	mustTake(t, "m's retro report", reportRetro(rig, retroClaim, gen))
+	assertSplitDeliveryEvidence(t, rig, gen)
+	mustTake(t, "m's observed merge", rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber,
+		Base: "main", HeadSHA: headOne, MergeSHA: waitRootMerge, MergedAt: rig.now}))
+	startSplitTestR(t, rig, gen, 1)
+	pass := completedBy(t, key, claim.RoleTester, "test-r", "r", "pass")
+	pass.Entry = taskRoleRun(t, pool, engine, key, "r", claim.RoleTester).Entry.Entry
+	mustTake(t, "r's first pass after m delivered", completeRaw(t, pool, engine, "r-first-pass", pass))
+	mustTake(t, "m's retro report", reportRetro(rig, claim.Token(retro.agent), gen))
 	if issue := rig.issue(waitRoot); issue.OwnState != record.IssueVerifying || issue.Phase != phase.Verifying {
-		t.Fatalf("after m's merge and its retro the issue stands in %s with own state %q, want verifying", issue.Phase, issue.OwnState)
+		t.Fatalf("after m's merge and r's first test the issue stands in %s with own state %q, want verifying", issue.Phase, issue.OwnState)
 	}
 	return rig, gen
+}
+
+func assertSplitDeliveryEvidence(t *testing.T, rig *waitRig, gen uint64) {
+	t.Helper()
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		stored, err := records.Plan(ctx, tx, waitRoot, gen)
+		if err != nil {
+			return err
+		}
+		pull, err := records.MergePullRequestRow(ctx, tx, waitRoot)
+		if err != nil {
+			return err
+		}
+		evidence, err := records.Attestations(ctx, tx, waitRoot, gen)
+		if err != nil {
+			return err
+		}
+		if owner, _ := stored.MergingTask(); owner != "m" || pull == nil || pull.Task != owner || pull.Number != waitRootNumber {
+			t.Fatalf("the plan's merger is %q and the merge pull reader returned %+v; want m's pull #%d", owner, pull, waitRootNumber)
+		}
+		m, _ := stored.TaskOf("m")
+		if pull.HeadSHA != headOne || m.PassedHead != headOne ||
+			!stored.ReadStandsOnPull(m, pull, evidence) ||
+			!stored.IndependentPassStandsAt("m", headOne, evidence) ||
+			!stored.IndependentPassStandsAt("a", "head-a", evidence) {
+			t.Fatalf("split delivery requires m's standing native read and current independent passes for m and a: m=%+v pull=%+v evidence=%+v", m, pull, evidence)
+		}
+		return nil
+	})
+}
+
+func startSplitTestR(t *testing.T, rig *waitRig, gen uint64, entry int64) {
+	t.Helper()
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		stored, err := records.Plan(ctx, tx, waitRoot, gen)
+		if err != nil {
+			return err
+		}
+		r, _ := stored.TaskOf("r")
+		if err := records.MoveTask(ctx, tx, r.ID, stepPlace(1), record.TaskRunning); err != nil {
+			return err
+		}
+		return records.SetJoinedHeads(ctx, tx, waitRoot, gen, "r", "head-r",
+			map[string]string{"a": "head-a", "m": headOne, "q": "head-q"})
+	})
+	seedRunAt(t, rig.pool, waitRoot, gen, record.StepPlace{Task: "r", Kind: record.PlaceStep, Place: 1},
+		agentClaim(t, waitRoot, "test-r"), record.RunEntry{Entry: entry}, stepClock, true)
+	standAsRows(t, rig.pool, waitRoot)
 }
 
 func heldWhileVerifying(t *testing.T) (*waitRig, uint64) {
 	t.Helper()
 	rig, gen := verifyingBesideAAndR(t)
-
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `update plan_tasks set state = 'running', step_wait = ''
-			where issue = $1 and generation = $2 and task = 'r'`, waitRoot, int64(gen))
-		return err
-	})
-	seedRunAt(t, rig.pool, waitRoot, gen, record.StepPlace{Task: "r", Kind: record.PlaceStep, Place: 1},
-		agentClaim(t, waitRoot, "test-r"), record.RunEntry{Entry: 2}, stepClock, true)
-	standAsRows(t, rig.pool, waitRoot)
+	startSplitTestR(t, rig, gen, 2)
 
 	fail := completedBy(t, waitRoot, claim.RoleTester, "test-r", "r", "fail")
 	fail.Generation, fail.HandoffRecord, fail.FailedTasks = gen, "r-fails-a", []string{"a"}
@@ -209,6 +301,7 @@ func heldWhileVerifying(t *testing.T) (*waitRig, uint64) {
 		r.State != record.TaskRunning || r.StepWait != record.StepWaitVerifying {
 		t.Fatalf("after r failed a: a = %+v, r = %+v; want a held passed and each waiting for the verifying", a, r)
 	}
+	assertSplitDeliveryEvidence(t, rig, gen)
 	return rig, gen
 }
 
