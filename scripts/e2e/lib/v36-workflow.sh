@@ -1,14 +1,21 @@
 # shellcheck shell=bash disable=SC2154 # work, evidence, root, base_path, build_procs, gh_bin, d_dir, d_state, d_port and the helpers named on the page are the driver's
 
-workflow_listener_port='' workflow_dispatch_port=''
+workflow_listener_port='' workflow_dispatch_port='' workflow_home='' workflow_tag=v36 workflow_build_home=''
+
+workflow_dir() { printf '%s\n' "${workflow_home:-$work/workflow}"; }
+
+workflow_build_dir() { printf '%s\n' "${workflow_build_home:-$(workflow_dir)}"; }
 
 workflow_build() {
-  local commit=$1 src=$work/workflow/src bin=$work/workflow/bin log=$evidence/logs/workflow-build.log
-  [ ! -f "$work/workflow/built" ] || return 0
-  [ ! -f "$work/workflow/build.failed" ] || fail "$(cat "$work/workflow/build.failed")"
+  local commit=$1 w src bin log
+  w=$(workflow_build_dir)
+  src=$w/src bin=$w/bin log=$evidence/logs/${workflow_home:+${workflow_tag}_}workflow-build.log
+  [ -z "$workflow_build_home" ] || log=$evidence/logs/$(basename "$workflow_build_home").log
+  [ ! -f "$w/built" ] || return 0
+  [ ! -f "$w/build.failed" ] || fail "$(cat "$w/build.failed")"
   mkdir -p "$src" "$bin"
   command -v bun >/dev/null || fail 'the workflow services need bun on PATH, which runs the fake secrets broker'
-  workflow_build_failed() { printf '%s\n' "$1" >"$work/workflow/build.failed"; fail "$1"; }
+  workflow_build_failed() { printf '%s\n' "$1" >"$(workflow_build_dir)/build.failed"; fail "$1"; }
   note "building the workflow services of $commit: Dispatch, the Envoy listener, NATS, the fake secrets broker and the GitHub fixture"
   git -C "$root" archive "$commit" | tar -x -C "$src" || workflow_build_failed "git archive $commit | tar -x for the workflow services failed"
   (cd "$src" && bun install --frozen-lockfile --ignore-scripts) >>"$log" 2>&1 ||
@@ -26,8 +33,8 @@ workflow_build() {
     --arg fixture "$(sha "$root/scripts/e2e/lib/v36-github-fixture.go.txt")" --arg broker "$(sha "$src/packages/dispatch/e2e/fake-broker.ts")" \
     '{commit: $commit, binaries: {"envoy-dispatch": $dispatch, listener: $listener, natsd: $natsd, fixturebuckets: $buckets,
       "v36-github-fixture": $github}, sources: {"scripts/e2e/lib/v36-github-fixture.go.txt": $fixture,
-      "packages/dispatch/e2e/fake-broker.ts": $broker}}' >"$work/workflow/build.json"
-  touch "$work/workflow/built"
+      "packages/dispatch/e2e/fake-broker.ts": $broker}}' >"$w/build.json"
+  touch "$w/built"
 }
 
 workflow_record() {
@@ -134,7 +141,7 @@ workflow_person() {
   local -a body=()
   [ -z "$3" ] || body=(-H 'Content-Type: application/json' --data-binary "$3")
   curl -sS --max-time 60 -o "$4" -w '%{http_code}' -X "$1" -H 'X-Dispatch-User: v36-person' ${body[@]+"${body[@]}"} \
-    "http://127.0.0.1:$(workflow_value dispatch)$2" || printf '000'
+    "http://127.0.0.1:$(workflow_dispatch)$2" || printf '000'
 }
 
 workflow_daemon_yaml() {
@@ -146,7 +153,7 @@ workflow_daemon_yaml() {
   done
   cat <<EOF
 daemon_url: "http://127.0.0.1:$port"
-dispatch_url: "http://127.0.0.1:$(workflow_value dispatch)"
+dispatch_url: "http://127.0.0.1:$(workflow_dispatch)"
 dispatch_token_file: $w/dispatch-token
 dispatch_token_broker: true
 envoy_url: "http://127.0.0.1:$(workflow_value listener)"
@@ -168,6 +175,63 @@ workflow_daemon_env() {
     "SSL_CERT_FILE=$(workflow_value githubCA)" "GIT_SSL_CAINFO=$(workflow_value githubCA)" \
     "AGENT_SECRETS_URL=http://127.0.0.1:$(workflow_value broker)" "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes" \
     "AGENT_SECRETS_MACHINE_TOKEN_FILE=$work/workflow/broker-identity"
+}
+
+workflow_dispatch_override='' workflow_rollout_port=''
+
+workflow_dispatch() { printf '%s\n' "${workflow_dispatch_override:-$(workflow_value dispatch)}"; }
+
+workflow_rollout_build() {
+  workflow_build_home=$work/workflow-build-${1:0:12}
+  workflow_build "$1"
+}
+
+workflow_rollout_dispatch() {
+  local commit=$1 label=$2 from=${3:-copy} w home dir db name dump
+  w=$(workflow_dir)
+  workflow_rollout_build "$commit"
+  home=$workflow_build_home
+  dir=$work/workflow-rollout-$label
+  db=${label}_dispatch name=${label}_dispatch
+  mkdir -p "$dir/home"
+  chmod 0700 "$dir/home"
+  create_db "$db"
+  if [ "$from" = copy ]; then
+    dump=$dir/$label.dump
+    "$pg_bin/pg_dump" --format=custom --no-owner --no-privileges -h "$pg_sock" -p "$pg_port" -U fixture \
+      -d "$(workflow_value dispatchDatabase)" -f "$dump" >>"$evidence/logs/$name.restore.log" 2>&1 ||
+      fail "pg_dump of the Dispatch database $(workflow_value dispatchDatabase) failed; see $evidence/logs/$name.restore.log"
+    "$pg_bin/pg_restore" --exit-on-error --no-owner --no-privileges -h "$pg_sock" -p "$pg_port" -U fixture -d "$db" "$dump" \
+      >>"$evidence/logs/$name.restore.log" 2>&1 || fail "pg_restore of the Dispatch copy into $db failed; see $evidence/logs/$name.restore.log"
+    driven "pg_dump of the Dispatch database $(workflow_value dispatchDatabase), restored into $db for the Dispatch of ${commit:0:12}"
+  fi
+  cd "$home/src/packages/envoy" || fail "no directory $home/src/packages/envoy"
+  start_held "$name" workflow_rollout_port DISPATCH_LISTEN_FD \
+    --setting DATABASE_URL="$(dsn_of "$db")" --setting DISPATCH_AGENT_TOKEN="$(cat "$w/dispatch-token")" \
+    --setting ENVOY_TOKEN="$(cat "$w/envoy-token")" \
+    --env PATH="$base_path" --env HOME="$dir/home" --env XDG_CONFIG_HOME="$dir/home/.config" --env LEGION_E2E_RUN="$work" \
+    --env DISPATCH_IDENTITY=header:X-Dispatch-User --env DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
+    --env NATS_URLS="nats://127.0.0.1:$(workflow_value nats)" --env DISPATCH_LISTEN_HOST=127.0.0.1 \
+    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
+    --env ENVOY_URL="http://127.0.0.1:$(workflow_value listener)" \
+    --env DISPATCH_AGENT_SECRETS_URL="http://127.0.0.1:$(workflow_value broker)" \
+    --env DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$home/src/packages/dispatch/e2e/fake-broker-account-token" -- "$home/bin/envoy-dispatch"
+  cd "$work" || fail "no directory $work"
+  workflow_record "$name"
+  await_start "$name" "$(daemon_pid "$name")" 1800 "the Dispatch of ${commit:0:12} to migrate $db and serve" \
+    curl -fsS --max-time 2 "http://127.0.0.1:$workflow_rollout_port/api/v1"
+  workflow_dispatch_override=$workflow_rollout_port
+  driven "the Dispatch of $commit serves on $db (from $from); the daemons started from here on and the person's calls reach it"
+}
+
+workflow_rollout_stop() {
+  local pid start
+  read -r pid start < <(awk -v n="${1}_dispatch" '$3 == n { p = $1; s = $2 } END { print p, s }' "$work/procs")
+  if [ -n "$pid" ] && [ -n "$start" ] && [ "$start" != gone ]; then
+    started_at["$pid"]=$start
+    stop_pid "$pid"
+  fi
+  workflow_dispatch_override=''
 }
 
 workflow_grant() {
