@@ -77,6 +77,36 @@ func (r *stopWalkRig) resume(key string) {
 	}
 }
 
+func (r *stopWalkRig) resumeMember(key string) {
+	r.t.Helper()
+	before := issue(r.t, r.pool, key)
+	r.personMove(key, "todo", false)
+	settleOwedPasses(r.t, r.pool, r.admission)
+	got := issue(r.t, r.pool, key)
+	if got.StoppedBy != "" || got.Generation != before.Generation+1 || r.openRun(key) != 0 {
+		r.t.Fatalf("premise: %s after its own todo stands at %s, generation %d, stopped by %q, open flow run %d; want it re-entered at generation %d, not started",
+			key, got.Phase, got.Generation, got.StoppedBy, r.openRun(key), before.Generation+1)
+	}
+	if tag, err := r.pool.Exec(r.t.Context(), `update claims set generation = $2, session = session || '-relaunched', state = 'working'
+		where issue = $1 and role = 'implementer'`, key, int64(got.Generation)); err != nil || tag.RowsAffected() != 1 {
+		r.t.Fatalf("launch the implementer of %s at generation %d: %d rows, %v", key, got.Generation, tag.RowsAffected(), err)
+	}
+	if _, err := r.pool.Exec(r.t.Context(), `insert into flow_runs (project, issue, began_at, began_by) values ($1, $2, $3, 'admission')`,
+		testProject, key, fixedNow); err != nil {
+		r.t.Fatalf("start the run of %s at generation %d: %v", key, got.Generation, err)
+	}
+}
+
+func (r *stopWalkRig) openRun(key string) int64 {
+	r.t.Helper()
+	var id int64
+	err := r.pool.QueryRow(r.t.Context(), `select coalesce(max(id), 0) from flow_runs where issue = $1 and ended_at is null`, key).Scan(&id)
+	if err != nil {
+		r.t.Fatalf("read the open flow run of %s: %v", key, err)
+	}
+	return id
+}
+
 func (r *stopWalkRig) slotted(key string) bool {
 	return slices.ContainsFunc(slots(r.t, r.pool), func(slot record.Slot) bool { return slot.Issue == key })
 }
@@ -178,6 +208,25 @@ func TestAStopReachesADescendantOnceWhetherItsWalkOrDispatchsNoticeComesFirst(t 
 			t.Fatalf("premise: the person's backlog of %s came at %d; want %d, the sequence the notice carried", ownerRoot, got, seq)
 		}
 		r.unchanged("after the walk of the stop whose notice it took first", stopOutside, before)
+	})
+	t.Run("Dispatch's notice first to a member of the root's own tree, its own todo, then the root's walk and leave of the same stop", func(t *testing.T) {
+		t.Parallel()
+		r := newStopWalkRig(t)
+		seq := issue(t, r.pool, ownerRoot).LastDispatchSeq + 1
+		r.notice(ownerSibling, ownerRoot, seq)
+		if got, want := r.seen(ownerSibling), map[string]int64{ownerRoot: seq}; issue(t, r.pool, ownerSibling).StoppedBy != ownerRoot || !maps.Equal(got, want) {
+			t.Fatalf("premise: %s after Dispatch's notice of the stop of %s at %d is stopped by %q, stops seen %v; want stopped by %s, %v",
+				ownerSibling, ownerRoot, seq, issue(t, r.pool, ownerSibling).StoppedBy, got, ownerRoot, want)
+		}
+		r.resumeMember(ownerSibling)
+		before, run := r.stand(ownerSibling), r.openRun(ownerSibling)
+		if got := r.backlog(ownerRoot); got != seq {
+			t.Fatalf("premise: the person's backlog of %s came at %d; want %d, the sequence the notice carried", ownerRoot, got, seq)
+		}
+		if got := r.openRun(ownerSibling); got != run {
+			t.Errorf("the open flow run of %s after the root's leave = %d; want its run %d as it stood", ownerSibling, got, run)
+		}
+		r.unchanged("after the walk and the leave of the root whose stop's notice it took first", ownerSibling, before)
 	})
 	t.Run("control: Dispatch's notice first, the descendant's own todo, then the walk of another stop", func(t *testing.T) {
 		t.Parallel()

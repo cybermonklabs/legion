@@ -365,7 +365,8 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
 			return err == nil, err
 		}
-		return true, e.ApplyStop(ctx, tx, issue, in)
+		_, err := e.ApplyStop(ctx, tx, issue, in)
+		return true, err
 	case resumesPark(issue, fact):
 		issue.Status = fact.Status
 		if fact.Status == "todo" {
@@ -397,7 +398,7 @@ func (e *Engine) managingParentPark(ctx context.Context, tx pgx.Tx, issue record
 	if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
 		return err == nil, err
 	}
-	if err := e.ApplyStop(ctx, tx, issue, in); err != nil {
+	if _, err := e.ApplyStop(ctx, tx, issue, in); err != nil {
 		return false, err
 	}
 	return true, e.leave(ctx, tx, issue, fact.Status, movedBy(fact))
