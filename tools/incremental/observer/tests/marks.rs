@@ -661,6 +661,86 @@ fn a_file_is_only_of_the_start_where_no_use_of_it_comes_after_the_look() {
     }
 }
 
+/// It can be read from then on with no call that stops.
+#[test]
+fn a_file_that_somebody_still_holds_at_the_look_is_not_of_the_start() {
+    let own = "/proc/self/cgroup";
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        ("nobody holds it", &["read a.txt", "read /proc/self/cgroup", "ready one"], &[own, "a.txt"]),
+        ("it is mapped", &["map a.txt", "ready one"], &[]),
+        ("it is on its way over a socket", &["send a.txt", "ready one"], &[]),
+        ("an orphan has it open", &["orphan a.txt", "ready one", "orphan-ends"], &[]),
+        ("an orphan had it open", &["orphan a.txt", "orphan-ends", "ready one"], &["a.txt"]),
+        ("a thread has it open in a table of its own", &["apart a.txt", "ready one"], &[]),
+        // The kernel makes it up for each process, so it is another file for the recorder.
+        ("a file of /proc is open", &["read a.txt", "hold /proc/self/cgroup", "ready one"], &["a.txt"]),
+        ("the same in another file of it", &["read /proc/self/cgroup", "hold /proc/self/mountinfo", "ready one"], &[]),
+    ];
+    for (name, orders, wants) in cases {
+        let orders = [&["begin one"], *orders, &["end one"]].concat();
+        let (seen, _) = started("held", &orders, "one", &["a.txt", own]);
+        assert_eq!(seen.at_start, *wants, "{name}");
+        assert_eq!(seen.gaps, Vec::<String>::new(), "{name}");
+    }
+}
+
+/// A process above the unit can read it and answer over a pipe. Only where the client answers for that, it counts for nothing.
+#[test]
+fn a_file_that_a_process_above_the_unit_holds_is_of_the_start_only_where_the_client_answers_for_that_process() {
+    let unit = "test -e $INCREMENTAL_MARK/begin/one; read x < a.txt; test -e $INCREMENTAL_MARK/ready/one; \
+                test -e $INCREMENTAL_MARK/end/one";
+    for (above, accepts, wants) in [
+        ("exec 7< a.txt", false, &[][..]),
+        ("exec 7< a.txt", true, &["a.txt"]),
+        ("exec 7< a.txt 7<&-", false, &["a.txt"]),
+    ] {
+        let line = format!("{above}; /bin/sh -c '{unit}' 7<&-; echo ok; read stop");
+        let (scratch, mut worker) = hand_out(&line, "above", accepts);
+        assert_eq!(worker.hear(), "ok");
+        let seen = worker.watched.seen("one", &[], &[], &[scratch.at.join("a.txt")]);
+        assert_eq!(seen.at_start, wants, "{above}, accepts {accepts}");
+        worker.end();
+    }
+}
+
+/// One program can watch two works at once, and it is given the orphans of both.
+#[test]
+fn what_another_work_left_running_is_not_at_work_for_a_unit_of_this_one() {
+    let (left, settings) = ready("left-by-another");
+    let mut other = start(&settings, &left.at);
+    let (scratch, settings) = ready("beside-another");
+    std::fs::remove_file(scratch.at.join("a.txt")).unwrap();
+    std::fs::hard_link(left.at.join("a.txt"), scratch.at.join("a.txt")).unwrap();
+    let mut worker = start(&settings, &scratch.at);
+    assert_eq!(worker.ask("begin one"), "ok");
+    assert_eq!(other.ask("orphan a.txt"), "ok");
+    for order in ["read a.txt", "run /bin/true", "ready one", "end one"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    let seen = worker.watched.seen("one", &[], &[], &[scratch.at.join("a.txt")]);
+    assert_eq!((seen.gaps, seen.at_start), (vec![], vec!["a.txt".to_owned()]));
+    assert_eq!(other.ask("orphan-ends"), "ok");
+    other.end();
+    worker.end();
+}
+
+/// The recorder lets a call go on, and the look of another thread comes before the kernel has done it.
+#[test]
+fn a_file_that_a_thread_is_about_to_open_at_the_look_is_not_of_the_start() {
+    for round in 0..25 {
+        let (scratch, settings) = ready("race");
+        (0..6).for_each(|at| drop(scratch.write(&format!("race/{at}"), "x\n")));
+        let mut worker = start(&settings, &scratch.at);
+        for order in ["begin one", "race one", "end one"] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        // Each of them is read after the look.
+        let starts: Vec<PathBuf> = (0..6).map(|at| scratch.at.join(format!("race/{at}"))).collect();
+        assert_eq!(worker.watched.seen("one", &[], &[], &starts).at_start, Vec::<String>::new(), "round {round}");
+        worker.end();
+    }
+}
+
 #[test]
 fn another_way_to_a_file_after_the_look_has_a_question_that_nothing_hides() {
     // By a link, the question is about the link. By `/proc/self/root`, it is about the file.
@@ -702,7 +782,8 @@ fn a_program_that_reads_its_own_file_or_starts_itself_again_used_it_after_the_st
             assert_eq!(worker.ask(order), "ok", "{order}");
         }
         let seen = worker.watched.seen("one", &[], &[], &[PathBuf::from(own)]);
-        assert_eq!(seen.at_start, if is_at_start { vec![own.to_owned()] } else { Vec::new() }, "{name}");
+        let wants = if is_at_start { vec![own.to_owned()] } else { Vec::new() };
+        assert_eq!((seen.at_start, seen.gaps), (wants, vec![]), "{name}");
         worker.end();
     }
 }

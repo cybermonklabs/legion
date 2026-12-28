@@ -1,10 +1,12 @@
 //! Watches through seccomp user notification: the kernel holds each stopped call, the recorder reads what it asks for and
 //! tells the kernel to go on. Nothing traces the work, so the work can trace.
 
+use crate::child::{self, Keeper};
+use crate::mem;
 use crate::world::{Call, World};
-use crate::{child, mem};
 use libc::*;
 use std::collections::BTreeMap;
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -53,7 +55,8 @@ pub fn works() -> bool {
 /// before the recorder took it, so a number that never comes is such a call. The error of the next take does not tell it: since
 /// Linux 6.11 the same error comes when every process has ended.
 ///
-/// The kernel gives them in their order since Linux 5.19. With an older one a call can look lost that is not.
+/// The kernel gives them in their order since Linux 5.19. With an older one a call can look lost that is not. The last number is
+/// that of a call of the recorder's own ([`Keeper::end`]).
 #[derive(Default)]
 struct Numbers {
     next: Option<u64>,
@@ -117,15 +120,15 @@ fn settle(all: &Mutex<Numbers>, id: u64, world: &World, servers: &[Server]) {
     }
 }
 
-/// Whether no process has the filter any more.
-fn is_over(listener: i32) -> bool {
+/// Whether no thread has the filter any more, or none has it within this time.
+fn is_over(listener: i32, within: Duration) -> bool {
     let mut poll = pollfd { fd: listener, events: 0, revents: 0 };
-    unsafe { libc::poll(&raw mut poll, 1, 0) == 1 && poll.revents & POLLHUP != 0 }
+    unsafe { libc::poll(&raw mut poll, 1, within.as_millis() as c_int) == 1 && poll.revents & POLLHUP != 0 }
 }
 
 /// The threads that serve the stops of one process and of all that it starts.
 pub struct Watching {
-    listener: i32,
+    pub keeper: Keeper,
     done: Arc<AtomicBool>,
     threads: Vec<(i32, JoinHandle<()>)>,
 }
@@ -137,9 +140,10 @@ fn wake() -> c_int {
 
 extern "C" fn nothing(_: c_int) {}
 
-/// Serves the stops at this listener. With `hand_over`, a stopped thread gives its processor to the one that serves it, and
-/// gets it back (Linux 6.6). An older kernel refuses that, and the stops only cost more.
-pub fn watch(listener: i32, world: &Arc<World>, threads: usize, hand_over: bool) -> Watching {
+/// Serves the stops of a filter. With `hand_over`, a stopped thread gives its processor to the one that serves it, and gets it
+/// back (Linux 6.6). An older kernel refuses that, and the stops only cost more.
+pub fn watch(keeper: Keeper, world: &Arc<World>, threads: usize, hand_over: bool) -> Watching {
+    let (listener, own) = (keeper.listener.as_raw_fd(), keeper.tid);
     if hand_over {
         unsafe { ioctl(listener, SET_FLAGS as _, SYNC_WAKE_UP) };
     }
@@ -158,14 +162,23 @@ pub fn watch(listener: i32, world: &Arc<World>, threads: usize, hand_over: bool)
             let tid = unsafe { gettid() };
             servers[which].tid.store(tid, SeqCst);
             let _ = say.send(tid);
-            serve(listener, &world, &numbers, &servers, which, &done);
+            serve(listener, own, &world, &numbers, &servers, which, &done);
         });
         (said.recv().unwrap_or(0), thread)
     };
-    Watching { listener, threads: (0..servers.len()).map(one).collect(), done }
+    Watching { keeper, threads: (0..servers.len()).map(one).collect(), done }
 }
 
-fn serve(listener: i32, world: &World, numbers: &Mutex<Numbers>, servers: &[Server], which: usize, done: &AtomicBool) {
+/// Serves the stops until it is told to end. A call of the thread `own` is the recorder's, and only its number counts.
+fn serve(
+    listener: i32,
+    own: i32,
+    world: &World,
+    numbers: &Mutex<Numbers>,
+    servers: &[Server],
+    which: usize,
+    done: &AtomicBool,
+) {
     let me = &servers[which];
     while !done.load(Relaxed) {
         let mut call: Notif = unsafe { std::mem::zeroed() };
@@ -177,13 +190,16 @@ fn serve(listener: i32, world: &World, numbers: &Mutex<Numbers>, servers: &[Serv
         me.asks.store(false, SeqCst);
         if !got {
             // EINTR: the end, or nothing. ENOENT: a signal ended the call, which its number tells, or nobody is left.
-            if std::io::Error::last_os_error().raw_os_error() == Some(ENOENT) && is_over(listener) {
+            if std::io::Error::last_os_error().raw_os_error() == Some(ENOENT) && is_over(listener, Duration::ZERO) {
                 return;
             }
             continue;
         }
         settle(numbers, call.id, world, servers);
-        world.take(&Call { tid: call.pid.cast_signed(), nr: call.nr, arch: call.arch, args: call.args });
+        let tid = call.pid.cast_signed();
+        if tid != own {
+            world.take(&Call { tid, nr: call.nr, arch: call.arch, args: call.args });
+        }
         let answer = Answer { id: call.id, val: 0, error: 0, flags: CONTINUE };
         // ENOENT here: the caller died in the meantime, so its call never ran.
         unsafe { ioctl(listener, SEND as _, &raw const answer) };
@@ -191,28 +207,32 @@ fn serve(listener: i32, world: &World, numbers: &Mutex<Numbers>, servers: &[Serv
 }
 
 impl Watching {
-    /// Waits for the first process. Gives how it ended, and whether another one lives on.
-    pub fn wait(&self, pid: i32) -> (i32, bool) {
+    /// Waits for the first process, and until it is known of each call of the work whether it was lost. Gives how the process
+    /// ended, and whether another one lives on.
+    pub fn wait(&mut self, pid: i32) -> (i32, bool) {
         let mut status = 0;
         while unsafe { waitpid(pid, &raw mut status, 0) } < 0
             && std::io::Error::last_os_error().raw_os_error() == Some(EINTR)
         {}
-        // The listener hangs up when no process has the filter any more, and one that nobody buried still has it.
         let by = Instant::now() + LINGER;
         loop {
             mem::bury();
-            if is_over(self.listener) {
-                return (child::code(status), false);
+            if !mem::is_work_left() || Instant::now() > by {
+                break;
             }
-            std::thread::sleep(Duration::from_micros(100));
-            if Instant::now() > by {
-                return (child::code(status), true);
-            }
+            std::thread::sleep(Duration::from_micros(200));
         }
+        self.keeper.end(true);
+        // The kernel lets go of the filter a moment after a thread has ended. One that nobody buried still has it.
+        let lives_on = !is_over(self.keeper.listener.as_raw_fd(), Duration::from_millis(100));
+        (child::code(status), lives_on)
     }
+}
 
-    /// Ends the threads. A process that still has the filter gets an error at its next stop.
-    pub fn end(self) {
+/// Ends the threads. A process that still has the filter gets an error at its next stop.
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.keeper.end(false);
         self.done.store(true, SeqCst);
         while !self.threads.iter().all(|(_, thread)| thread.is_finished()) {
             for (tid, _) in &self.threads {
@@ -220,7 +240,6 @@ impl Watching {
             }
             std::thread::sleep(Duration::from_micros(200));
         }
-        unsafe { close(self.listener) };
     }
 }
 

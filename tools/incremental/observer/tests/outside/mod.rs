@@ -26,7 +26,7 @@ pub fn cases() -> Vec<Case> {
     let taken = port.local_addr().unwrap().to_string();
     hold(port);
     let shared = shared_listener(0);
-    let (joined, replaced) = (free_port(), free_port());
+    let (joined, replaced, shut, undone) = (free_port(), free_port(), free_port(), free_port());
     let join = |address: &str| {
         let port = address.rsplit(':').next().unwrap().parse().unwrap();
         once_ready(move |d| {
@@ -81,10 +81,18 @@ pub fn cases() -> Vec<Case> {
         .during(join(&joined)),
         odd(
             "a port that a stranger takes after the own server",
-            &["tcp-replaced", &replaced],
+            &["tcp-replaced", &replaced, "close"],
             gap(&format!("network: {replaced}")),
         )
         .during(join(&replaced)),
+        odd(
+            "the same after a server that stays open and takes nothing more",
+            &["tcp-replaced", &shut, "shutdown"],
+            gap(&format!("network: {shut}")),
+        )
+        .during(join(&shut)),
+        odd("the same by another call", &["tcp-replaced", &undone, "unspec"], gap(&format!("network: {undone}")))
+            .during(join(&undone)),
         odd("a call to port 0, where nobody can be", &["tcp", "127.0.0.1:0"], Want::Same),
         // Other processes.
         odd("the group of another process", &["probe", "getpgid", &me], gap("process: it asks for a process")),

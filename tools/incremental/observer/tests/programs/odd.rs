@@ -21,6 +21,19 @@ fn must(r: c_long, what: &str) -> i32 {
     r as i32
 }
 
+fn errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+/// Makes a pipe, and gives its first end. The other one has the next number.
+fn pipe_end() -> i32 {
+    let mut ends = [0; 2];
+    match unsafe { pipe(ends.as_mut_ptr()) } {
+        0 if ends[1] == ends[0] + 1 => ends[0],
+        _ => -1,
+    }
+}
+
 fn show_fd(fd: i32) {
     let mut s = Vec::new();
     unsafe { std::fs::File::from_raw_fd(fd) }.read_to_end(&mut s).unwrap();
@@ -488,6 +501,62 @@ fn main() {
             };
             println!("{was_ended}");
         },
+        // The same with any signal, with a path of its own for each look. It says which look was ended. `orphan`: by a process that
+        // has the handler from one that ended long ago. `last`: and then it makes no other call that stops.
+        "lose" => unsafe {
+            extern "C" fn nothing(_: c_int) {}
+            let signal = match s(1) {
+                "usr1" => SIGUSR1,
+                "term" => SIGTERM,
+                "int" => SIGINT,
+                "hup" => SIGHUP,
+                "winch" => SIGWINCH,
+                "rt" => SIGRTMIN() + 3,
+                other => panic!("odd: no signal named {other}"),
+            };
+            let end = must(pipe_end() as _, "pipe");
+            if s(3) == "orphan" {
+                // The first process has no handler. It waits until the last one has closed the pipe.
+                if fork() != 0 {
+                    close(end + 1);
+                    let mut byte = 0u8;
+                    read(end, (&raw mut byte).cast(), 1);
+                    return;
+                }
+            }
+            let mut action: sigaction = std::mem::zeroed();
+            action.sa_sigaction = nothing as extern "C" fn(c_int) as usize;
+            action.sa_flags = if s(2) == "again" { SA_RESTART } else { 0 };
+            must(sigaction(signal, &raw const action, std::ptr::null_mut()) as _, "sigaction");
+            if s(3) == "orphan" {
+                if fork() != 0 {
+                    _exit(0);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1300));
+            }
+            let said = std::fs::File::create(s(4)).unwrap();
+            let mut event: sigevent = std::mem::zeroed();
+            (event.sigev_notify, event.sigev_signo) = (SIGEV_SIGNAL, signal);
+            let mut timer = 0i32;
+            must(syscall(SYS_timer_create, CLOCK_MONOTONIC, &raw mut event, &raw mut timer), "timer_create");
+            let every = [0i64, 100_000, 0, 100_000];
+            must(syscall(SYS_timer_settime, timer, 0, every.as_ptr(), 0), "timer_settime");
+            let until = if s(2) == "again" { 300 } else { 1500 };
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(until);
+            let mut ended = None;
+            for at in 0.. {
+                if access(c(&format!("/none/look-{at}-")).as_ptr(), F_OK) != 0 && errno() == EINTR {
+                    ended = Some(at);
+                }
+                if ended.is_some() || std::time::Instant::now() > until {
+                    break;
+                }
+            }
+            must(syscall(SYS_timer_delete, timer), "timer_delete");
+            let text = ended.map_or("none".to_owned(), |at: u64| format!("look-{at}-"));
+            write(said.as_raw_fd(), text.as_ptr().cast(), text.len());
+            _exit(0);
+        },
         "getlk" | "lease" => unsafe {
             let f = must(open(c(s(1)).as_ptr(), O_RDWR) as _, "open");
             let mut lock: flock = std::mem::zeroed();
@@ -536,14 +605,20 @@ fn main() {
             }
             println!("{:?}", std::net::TcpStream::connect(to).map(drop));
         },
-        // Calls its own server many times, closes it, and calls whoever has the port then.
+        // Calls its own server many times, closes it or only shuts it, and calls whoever has the port then.
         "tcp-replaced" => {
             let server = std::net::TcpListener::bind(s(1)).unwrap();
             for _ in 0..20 {
                 std::net::TcpStream::connect(s(1)).unwrap();
                 drop(server.accept().unwrap());
             }
-            drop(server);
+            let none: sockaddr = unsafe { std::mem::zeroed() };
+            match s(2) {
+                "close" => drop(server),
+                "shutdown" => println!("{}", unsafe { shutdown(server.as_raw_fd(), SHUT_RDWR) }),
+                // AF_UNSPEC
+                _ => println!("{}", unsafe { connect(server.as_raw_fd(), &raw const none, 16) }),
+            }
             std::fs::write("ready", "").unwrap();
             while !std::path::Path::new("joined").exists() {
                 std::thread::sleep(std::time::Duration::from_millis(1));

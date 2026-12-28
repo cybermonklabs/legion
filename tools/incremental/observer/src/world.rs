@@ -126,8 +126,8 @@ pub struct World {
 }
 
 impl World {
-    /// A world for one process, which is `first`, under what the client said. `name` tells its shared lists from another process's.
-    pub fn new(settings: Settings, env: &[(String, OsString)], first: i32, name: String) -> Self {
+    /// A world for one process, under what the client said. `name` tells its shared lists from another process's.
+    pub fn new(settings: Settings, env: &[(String, OsString)], name: String) -> Self {
         let by_family = settings.accepted.iter().any(|one| one == crate::PLUG_IN);
         let value = |name: &String| match env.iter().find(|(other, _)| other == name) {
             None => Got::Absent,
@@ -135,7 +135,7 @@ impl World {
         };
         let given = settings.variables.iter().map(|name| (name.clone(), value(name))).collect();
         let state = State {
-            spans: Spans::new(settings.mark.as_deref(), first, by_family, name),
+            spans: Spans::new(settings.mark.as_deref(), by_family, name),
             answers: Vec::new(),
             places: HashMap::new(),
             by_file: HashMap::new(),
@@ -168,6 +168,11 @@ impl World {
 
     fn digests(&self) -> MutexGuard<'_, Cache> {
         self.cache.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// Says which process is the first one.
+    pub fn begins(&self, first: i32) {
+        self.state().spans.first = first;
     }
 
     /// Every process of the work that was ever seen.
@@ -900,6 +905,23 @@ impl World {
     /// The path as the recorder must name it. `/proc/self` means another process here, and what it links to is a path like
     /// any other. `None` where the path tells the work only about itself.
     fn own_view(&self, tid: i32, path: &[u8]) -> Option<Vec<u8>> {
+        if !path.starts_with(b"/proc/") && !path.starts_with(b"/dev/") {
+            return Some(path.to_vec());
+        }
+        let mut at = path.to_vec();
+        // Such a link can lead to another one, as `/proc/self/root/proc/self/cwd`.
+        for _ in 0..40 {
+            match self.step(tid, &at) {
+                Step::Is(path) => return path,
+                Step::To(path) => at = path,
+            }
+        }
+        self.gap(tid, "process", format!("{}: too many links", answer::text(path)));
+        None
+    }
+
+    /// Follows the first link of a path by which `/proc` leads to what a process has open.
+    fn step(&self, tid: i32, path: &[u8]) -> Step {
         let standard = [(&b"/dev/stdin"[..], &b"fd/0"[..]), (b"/dev/stdout", b"fd/1"), (b"/dev/stderr", b"fd/2")];
         let (who, what) = if let Some((_, fd)) = standard.iter().find(|(name, _)| *name == path) {
             (tid, fd.to_vec())
@@ -907,11 +929,14 @@ impl World {
             (tid, [b"fd/", number].concat())
         } else {
             let Some(rest) = path.strip_prefix(b"/proc/") else {
-                return Some(path.to_vec());
+                return Step::Is(Some(path.to_vec()));
             };
+            if let Some(path) = without_ups(rest) {
+                return Step::To(path);
+            }
             if rest == b"filesystems" {
                 self.host(tid, "filesystems");
-                return None;
+                return Step::Is(None);
             }
             let mut names = rest.splitn(2, |byte| *byte == b'/');
             let who = names.next().unwrap_or(b"");
@@ -920,19 +945,19 @@ impl World {
                 Some(pid) if [Whose::Stranger, Whose::Client].contains(&mem::whose(pid)) => {
                     let text = format!("it reads {} of a process that is not the work's", answer::text(&what));
                     self.gap(tid, "process", text);
-                    return None;
+                    return Step::Is(None);
                 }
                 // Nobody has the number. A process of the work that has ended had it, or anybody can get it.
                 Some(pid) if mem::whose(pid) == Whose::Nobody => {
-                    return (!self.state().spans.is_known(pid)).then(|| path.to_vec());
+                    return Step::Is((!self.state().spans.is_known(pid)).then(|| path.to_vec()));
                 }
                 Some(pid) => (pid, what),
                 None if who == b"self" || who == b"thread-self" => (tid, what),
-                None => return Some(path.to_vec()),
+                None => return Step::Is(Some(path.to_vec())),
             }
         };
         if [&b"mountinfo"[..], b"mounts", b"cgroup"].contains(&&what[..]) {
-            return Some([b"/proc/self/", &what[..]].concat()); // of the host, and the same for the recorder
+            return Step::Is(Some([b"/proc/self/", &what[..]].concat())); // of the host, and the same for the recorder
         }
         let what =
             what.strip_prefix(b"task/").and_then(|rest| rest.splitn(2, |byte| *byte == b'/').nth(1)).unwrap_or(&what);
@@ -954,20 +979,20 @@ impl World {
                     b"limits" => (0..answer::LIMITS.len() as u64).for_each(|which| self.limit(tid, which)),
                     _ => {}
                 }
-                return None;
+                return Step::Is(None);
             }
             name => {
                 let what = format!("/proc/self/{}: what it holds is in no record", answer::text(name));
                 self.gap(tid, "process", what);
-                return None;
+                return Step::Is(None);
             }
         };
         let mut names = what.splitn(depth + 1, |byte| *byte == b'/');
         let link: Vec<&[u8]> = names.by_ref().take(depth).collect();
         if link.len() < depth {
-            return None; // the list of its own descriptors
+            return Step::Is(None); // the list of its own descriptors
         }
-        let to = mem::proc_link(who, &link.join(&b'/')).ok()?;
+        let Ok(to) = mem::proc_link(who, &link.join(&b'/')) else { return Step::Is(None) };
         if let Some(gone) = to.strip_suffix(b" (deleted)") {
             // Memory of its own, or a file that it made with no name (O_TMPFILE).
             let has_no_name = gone.starts_with(b"/memfd:")
@@ -975,12 +1000,12 @@ impl World {
             if gone.starts_with(b"/") && !has_no_name && !self.is_own(tid, gone) {
                 self.gap_at(tid, "moved", gone, "opened again after it was taken away");
             }
-            return None;
+            return Step::Is(None);
         }
         if !to.starts_with(b"/") {
-            return None; // a pipe, a socket: how it came to be was seen
+            return Step::Is(None); // a pipe, a socket: how it came to be was seen
         }
-        Some(match names.next() {
+        Step::To(match names.next() {
             Some(rest) => join(&to, rest),
             None => to,
         })
@@ -1001,18 +1026,28 @@ impl World {
         let args = &call.args;
         let cwd = AT_FDCWD as u64;
         let tid = call.tid;
-        self.state().spans.calls(tid);
+        let mut state = self.state();
+        if !state.canary {
+            // Until then it is the recorder's own start of the program.
+            let path = mem::path(tid, AT_FDCWD, args[1]);
+            state.canary = call.nr as c_long == SYS_faccessat
+                && path.is_ok_and(|(path, _)| path == crate::child::CANARY.to_bytes());
+            return;
+        }
+        state.spans.calls(tid);
+        drop(state);
         let ends_in_slash = Cell::new(false);
         let at = |dir: u64, path: u64| match mem::path(tid, dir as i32, path) {
             Ok((path, _)) if path.is_empty() => Some(path),
             Ok((path, ends)) => {
                 ends_in_slash.set(ends);
                 if self.mark.as_ref().is_some_and(|mark| mark.has(&path)) {
-                    self.state().spans.look(tid, &path);
-                    return None;
-                }
-                if path == crate::child::CANARY.to_bytes() {
-                    self.state().canary = true;
+                    let ready = self.state().spans.look(tid, &path);
+                    if let Some(ready) = ready {
+                        // Without the lock, so that the calls of other threads can end.
+                        let held = mem::held(&ready.processes, tid);
+                        self.state().spans.hold(&ready, held);
+                    }
                     return None;
                 }
                 if std::str::from_utf8(&path).is_err() {
@@ -1182,7 +1217,11 @@ impl World {
             SYS_fchmodat | SYS_fchmodat2 | SYS_fchownat | SYS_utimensat | SYS_futimesat => {
                 with(args[0], args[1], &|path| self.write(tid, path));
             }
+            SYS_connect if mem::sockaddr(tid, args[1], 2).is_ok_and(|family| family == [0; 2]) => {
+                self.stops_listening(call); // AF_UNSPEC
+            }
             SYS_connect => self.peer(call, args[1], args[2]),
+            SYS_shutdown => self.stops_listening(call),
             SYS_sendto => {
                 if mem::sockaddr(tid, args[4], 2).is_ok_and(|family| family == (AF_NETLINK as u16).to_ne_bytes()) {
                     self.netlink(call, args[1]);
@@ -1283,8 +1322,6 @@ impl World {
             SYS_ptrace | SYS_process_vm_readv | SYS_process_vm_writev => {
                 self.gap(tid, "process", "it takes hold of a process that is not the work's".to_owned());
             }
-            // They stop only for their numbers (notify.rs).
-            SYS_exit | SYS_exit_group => {}
             number => self.gap(tid, "call", format!("call {number} is not known to the recorder")),
         }
     }
@@ -1368,6 +1405,13 @@ impl World {
             let by = state.spans.target(call.tid);
             state.own_sockets.entry(inode).or_insert(Socket { by, pid, fd, is_shared: true }).is_shared = true;
             state.listening.retain(|_, who| !who.contains(&inode));
+        }
+    }
+
+    /// The work gives back the address of a socket that stays open. Somebody else can have it from now on.
+    fn stops_listening(&self, call: &Call) {
+        if let Some(inode) = mem::socket_inode(call.tid, call.args[0] as i32) {
+            self.state().listening.retain(|_, who| !who.contains(&inode));
         }
     }
 
@@ -1499,9 +1543,15 @@ impl World {
             return;
         }
         for which in 0..many {
-            match mem::words::<2>(call.tid, at + which * step) {
-                Ok([0, _]) => {}
-                Ok([name, len]) => self.peer(call, name, len & 0xffff_ffff),
+            match mem::words::<6>(call.tid, at + which * step) {
+                Ok([name, name_len, _, _, control, len]) => {
+                    if name != 0 {
+                        self.peer(call, name, name_len & 0xffff_ffff);
+                    }
+                    if control != 0 && self.mark.is_some() {
+                        self.state().spans.held.add_sent(call.tid, control, len);
+                    }
+                }
                 Err(error) => return self.unread(call, error),
             }
         }
@@ -1742,21 +1792,17 @@ impl World {
         let starts: Vec<&[u8]> = starts.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
         let mut is_early: BTreeMap<&[u8], bool> = BTreeMap::new();
         for target in targets {
-            let Some((uses, held)) = state.spans.uses(*target, unit) else { return Vec::new() };
+            let Some(uses) = state.spans.uses(*target, unit) else { return Vec::new() };
             for (place, is_before) in uses {
                 let had = &state.answers[place];
                 if !starts.iter().any(|at| below(&had.path, at)) {
                     continue;
                 }
-                // What can not be asked any more can be one of those that were open.
-                let is_open = || match had.stamp {
-                    Some((stamp, _)) => held.contains(&(stamp.dev, stamp.ino)),
-                    None => match answer::stat(&had.path, true) {
-                        Ok(there) => held.contains(&(there.st_dev, there.st_ino)),
-                        Err(_) => !held.is_empty() && had.file != Some(Got::Absent),
-                    },
+                let is_held = || {
+                    had.file != Some(Got::Absent)
+                        && state.spans.held.has(&had.path, had.stamp.map(|(stamp, _)| (stamp.dev, stamp.ino)))
                 };
-                let is_before = is_before && !is_open();
+                let is_before = is_before && !is_held();
                 is_early.entry(&had.path).and_modify(|all| *all &= is_before).or_insert(is_before);
             }
         }
@@ -1848,12 +1894,44 @@ fn is_by_way_of_proc(path: &[u8], there: &There) -> bool {
         return true;
     }
     let Ok(found) = there else { return false };
-    let me = format!("/proc/{}/", std::process::id());
+    let me = std::process::id().to_string();
     let about_me = |real: Vec<u8>| {
-        let what = real.strip_prefix(me.as_bytes())?;
-        Some(![&b"mountinfo"[..], b"mounts", b"cgroup"].contains(&what))
+        // `/proc` can be mounted a second time somewhere else.
+        let mut names = real.split(|byte| *byte == b'/').skip_while(|name| *name != me.as_bytes()).skip(1).peekable();
+        names.peek().is_some() && !names.all(|name| [&b"mountinfo"[..], b"mounts", b"cgroup"].contains(&name))
     };
-    answer::is_on_made_up(path, found) && mem::realpath(path).and_then(about_me).unwrap_or(false)
+    answer::is_on_proc(path, found) && mem::realpath(path).is_some_and(about_me)
+}
+
+/// Where a path in `/proc` leads.
+enum Step {
+    /// It is this one for the recorder, or it tells the work only about itself.
+    Is(Option<Vec<u8>>),
+    /// To this path, which can be such a one again.
+    To(Vec<u8>),
+}
+
+/// A path below `/proc` without its first `..`, where it has one that comes before any link to what a process has open. What
+/// comes after such a link is in another place.
+fn without_ups(rest: &[u8]) -> Option<Vec<u8>> {
+    let names: Vec<&[u8]> = rest.split(|byte| *byte == b'/').collect();
+    let up = names.iter().position(|name| *name == b"..")?;
+    // The names of a process, or of one of its threads.
+    let of = |names: &[&[u8]]| names.get(1) == Some(&&b"task"[..]) && names.len() > 3;
+    let what = if of(&names[..up]) { &names[3..up] } else { names.get(1..up).unwrap_or_default() };
+    let is_link = matches!(what, [b"root" | b"cwd" | b"exe", ..] | [b"fd" | b"map_files", _, ..]);
+    if is_link {
+        return None;
+    }
+    let before: &[&[u8]] = match &names[..up] {
+        [] => return Some([&b"/"[..], &names[1..].join(&b'/')].concat()),
+        // Links to a name below a process.
+        [b"thread-self"] => &[b"self", b"task"],
+        [b"net" | b"mounts"] => &[b"self"],
+        before => &before[..up - 1],
+    };
+    let left: Vec<&[u8]> = before.iter().chain(&names[up + 1..]).copied().collect();
+    Some([&b"/proc/"[..], &left.join(&b'/')].concat())
 }
 
 /// What a look found, or its error.

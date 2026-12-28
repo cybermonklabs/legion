@@ -29,14 +29,14 @@ const HARMLESS: &[c_long] = &[
     SYS_pipe, SYS_pipe2, SYS_socketpair, SYS_eventfd, SYS_eventfd2, SYS_signalfd, SYS_signalfd4,
     SYS_timerfd_create, SYS_timerfd_settime, SYS_timerfd_gettime, SYS_memfd_create,
     // sockets whose peer was seen at connect, or that listen
-    SYS_accept, SYS_accept4, SYS_recvfrom, SYS_recvmsg, SYS_recvmmsg, SYS_shutdown, SYS_getsockname,
+    SYS_accept, SYS_accept4, SYS_recvfrom, SYS_recvmsg, SYS_recvmmsg, SYS_getsockname,
     SYS_getpeername, SYS_getsockopt,
     // memory
     SYS_mmap, SYS_mprotect, SYS_munmap, SYS_brk, SYS_mremap, SYS_msync, SYS_mincore, SYS_madvise, SYS_mlock,
     SYS_mlock2, SYS_munlock, SYS_mlockall, SYS_munlockall, SYS_membarrier, SYS_pkey_alloc, SYS_pkey_free,
     SYS_pkey_mprotect, SYS_remap_file_pages, SYS_mbind, SYS_set_mempolicy, SYS_get_mempolicy,
     // processes, threads, signals
-    SYS_unshare, SYS_wait4, SYS_waitid,
+    SYS_unshare, SYS_wait4, SYS_waitid, SYS_exit, SYS_exit_group,
     SYS_pidfd_send_signal, SYS_rt_sigprocmask, SYS_rt_sigreturn,
     SYS_rt_sigpending, SYS_rt_sigtimedwait, SYS_rt_sigsuspend,
     SYS_sigaltstack, SYS_pause, SYS_restart_syscall, SYS_futex, SYS_futex_waitv, SYS_set_robust_list,
@@ -83,6 +83,14 @@ const RET: u16 = 0x06;
 
 /// Calls whose first argument is the number of the process that they ask about. There 0 is the caller itself.
 const OF_A_PROCESS: &[c_long] = &[SYS_getpgid, SYS_getsid, SYS_prlimit64];
+
+/// The signals for a fault of the program. Rust and Bun set handlers for them in every program.
+const OF_A_FAULT: [c_int; 6] = [SIGILL, SIGTRAP, SIGBUS, SIGFPE, SIGSEGV, SIGSYS];
+
+/// Whether this call never stops, whatever its arguments are.
+pub fn is_harmless(call: c_long) -> bool {
+    HARMLESS.contains(&call)
+}
 
 pub struct Filter(Vec<Insn>);
 
@@ -164,23 +172,18 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     block(&mut p, SYS_ioctl, &[i(LD, 0, 0, 24), i(JGE, 0, 2, 0x8900), i(JGT, 1, 0, 0x89ff), no, go]);
     // clone stops where it makes a process and no thread. clone3 has its flags in memory, so it always stops.
     block(&mut p, SYS_clone, &[i(LD, 0, 0, 16), i(JSET, 0, 1, CLONE_THREAD as u32), go, no]);
-    // rt_sigaction stops where it sets a handler for a signal that can come at any moment while the work goes on. A traced
-    // call is not ended by one.
+    // rt_sigaction stops where it sets a handler, and not where it only asks for the one that is there. A traced call is not
+    // ended by a signal, and neither is any call by the signals for a fault, which come from what the program itself does.
     if stop == RET_USER_NOTIF {
-        let signals = [SIGALRM, SIGCHLD, SIGIO, SIGPROF, SIGUSR1, SIGUSR2, SIGVTALRM].map(|signal| signal as u32);
-        let mut body = vec![i(LD, 0, 0, 16)];
-        body.extend(signals.iter().enumerate().map(|(at, signal)| i(JEQ, (signals.len() - at) as u8, 0, *signal)));
-        // Without a new handler it only asks for the one that is there.
-        body.extend([go, i(LD, 0, 0, 24), i(JEQ, 0, 1, 0), go, i(LD, 0, 0, 28), no]);
-        block(&mut p, SYS_rt_sigaction, &body);
+        let mut rule = vec![i(LD, 0, 0, 16)];
+        rule.extend((0..).zip(OF_A_FAULT).map(|(at, signal)| i(JEQ, 9 - at, 0, signal as u32)));
+        rule.extend([i(LD, 0, 0, 24), i(JEQ, 0, 3, 0), i(LD, 0, 0, 28), i(JEQ, 0, 1, 0), go, no]);
+        block(&mut p, SYS_rt_sigaction, &rule);
     } else {
         block(&mut p, SYS_rt_sigaction, &[go]);
     }
-    // The end of a thread stops for the same reason. A call that a signal ended is known by the number of the next one, so
-    // there has to be a next one (`Numbers` in notify.rs).
-    for call in [SYS_exit, SYS_exit_group] {
-        block(&mut p, call, &[if stop == RET_USER_NOTIF { no } else { go }]);
-    }
+    // shutdown stops where a socket takes nothing more. One that listened gives its port back by that.
+    block(&mut p, SYS_shutdown, &[i(LD, 0, 0, 24), i(JEQ, 0, 1, SHUT_WR as u32), go, no]);
     // setsockopt stops where it lets others have the same address.
     let share =
         [i(LD, 0, 0, 24), i(JEQ, 0, 3, SOL_SOCKET as u32), i(LD, 0, 0, 32), i(JEQ, 0, 1, SO_REUSEPORT as u32), no, go];
@@ -252,8 +255,21 @@ mod tests {
             assert_eq!(answer(call, 0), RET_USER_NOTIF, "call {call}");
         }
         assert_eq!(answer(SYS_read, 0), RET_ALLOW);
-        for (stop, wants) in [(RET_USER_NOTIF, RET_USER_NOTIF), (RET_TRACE, RET_ALLOW)] {
-            assert_eq!(build(stop, &[]).answer(SYS_exit_group as u32, ARCH_X86_64, [0; 6]), wants);
+        // A program that a signal keeps from its end dies in another way than it does else.
+        assert_eq!((answer(SYS_exit, 0), answer(SYS_exit_group, 0)), (RET_ALLOW, RET_ALLOW));
+        // Any signal can come at any moment.
+        for (stop, new, wants) in
+            [(RET_USER_NOTIF, 1 << 40, RET_USER_NOTIF), (RET_USER_NOTIF, 0, RET_ALLOW), (RET_TRACE, 77, RET_ALLOW)]
+        {
+            for signal in 1..=64 {
+                let is_of_a_fault = OF_A_FAULT.contains(&(signal as c_int));
+                let wants = if is_of_a_fault { RET_ALLOW } else { wants };
+                let filter = build(stop, &[]);
+                assert_eq!(filter.answer(SYS_rt_sigaction as u32, ARCH_X86_64, [signal, new, 0, 8, 0, 0]), wants);
+            }
+        }
+        for (how, wants) in [(SHUT_RD, RET_USER_NOTIF), (SHUT_RDWR, RET_USER_NOTIF), (SHUT_WR, RET_ALLOW)] {
+            assert_eq!(filter.answer(SYS_shutdown as u32, ARCH_X86_64, [1, how as u64, 0, 0, 0, 0]), wants);
         }
         assert_eq!(answer(SYS_io_uring_setup, 0), RET_ERRNO | ENOSYS as u32);
         // About itself, and about another process.

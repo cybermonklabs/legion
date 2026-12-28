@@ -5,6 +5,7 @@
 //! same with the calls that its own standard library has.
 
 use std::io::{BufRead, Write};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 /// The name of a unit in a mark: every byte outside `A-Z a-z 0-9 . _ -` written `%XX` in upper-case hex.
@@ -29,6 +30,80 @@ fn read(path: &str) -> usize {
     std::fs::read(path).map(|bytes| bytes.len()).unwrap_or(0)
 }
 
+/// Sends a file to a socket of this process, where it stays, and closes it.
+fn send(path: &str) {
+    let file = std::fs::File::open(path).expect("a file");
+    let (to, from) = std::os::unix::net::UnixStream::pair().expect("a pair of sockets");
+    let mut part = libc::iovec { iov_base: c"x".as_ptr() as _, iov_len: 1 };
+    // The length, the level and the kind, and then the descriptor.
+    let mut head = [20u64, 0, 0];
+    head[1] = u64::from(libc::SOL_SOCKET.cast_unsigned()) | u64::from(libc::SCM_RIGHTS.cast_unsigned()) << 32;
+    head[2] = u64::from(file.as_raw_fd().cast_unsigned());
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    (message.msg_iov, message.msg_iovlen) = (&raw mut part, 1);
+    (message.msg_control, message.msg_controllen) = (head.as_mut_ptr().cast(), 24);
+    assert_eq!(unsafe { libc::sendmsg(to.as_raw_fd(), &raw const message, 0) }, 1);
+    std::mem::forget((to, from));
+}
+
+/// Starts a process that keeps a file open and whose parent has ended. Gives its number, and what ends when it does. It makes a
+/// first call while it still has its parent.
+fn orphan(path: &str) -> (i32, std::io::PipeReader) {
+    let (mut from, to) = std::io::pipe().expect("a pipe");
+    let path = std::ffi::CString::new(path).expect("a path");
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        unsafe {
+            let parent = libc::getpid();
+            let (mut called, call) = std::io::pipe().expect("a pipe");
+            if libc::fork() == 0 {
+                let pid = libc::getpid();
+                libc::access(path.as_ptr(), libc::F_OK);
+                libc::write(call.as_raw_fd(), c"x".as_ptr().cast(), 1);
+                while libc::getppid() == parent {
+                    libc::usleep(1000);
+                }
+                libc::open(path.as_ptr(), libc::O_RDONLY);
+                libc::write(to.as_raw_fd(), (&raw const pid).cast(), 4);
+                loop {
+                    libc::pause();
+                }
+            }
+            std::io::Read::read_exact(&mut called, &mut [0]).expect("its first call");
+            libc::_exit(0);
+        }
+    }
+    unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
+    drop(to);
+    let mut pid = [0; 4];
+    std::io::Read::read_exact(&mut from, &mut pid).expect("its number");
+    (i32::from_ne_bytes(pid), from)
+}
+
+/// Opens each file of a directory in a thread of its own, one short moment after the other, and makes the look in the middle of
+/// that. Each thread reads its file only after the look.
+fn race(dir: &str, look: &(dyn Fn() + Sync)) {
+    let files: Vec<_> = std::fs::read_dir(dir).expect("a directory").map(|entry| entry.unwrap().path()).collect();
+    let step = std::time::Duration::from_micros(30);
+    let begin = std::time::Instant::now() + std::time::Duration::from_millis(5);
+    let wait = |until| while std::time::Instant::now() < until {};
+    let looked = std::sync::Barrier::new(files.len() + 1);
+    let looked = &looked;
+    std::thread::scope(|scope| {
+        for (at, file) in (0..).zip(&files) {
+            scope.spawn(move || {
+                wait(begin + step * at);
+                let mut file = std::fs::File::open(file).expect("a file");
+                looked.wait();
+                std::io::Read::read_to_end(&mut file, &mut Vec::new()).expect("its content");
+            });
+        }
+        wait(begin + step * files.len() as u32 / 2);
+        look();
+        looked.wait();
+    });
+}
+
 fn main() {
     let mark_at = std::env::var_os("INCREMENTAL_MARK").map(PathBuf::from);
     let mut over: Vec<std::process::Child> = Vec::new();
@@ -36,6 +111,7 @@ fn main() {
     let mut servers = Vec::new();
     let mut held: Vec<std::fs::File> = Vec::new();
     let mut helper: Option<std::process::Child> = None;
+    let mut lost = None;
     if std::env::args().nth(1).as_deref() == Some("again") {
         println!("ok");
     }
@@ -53,6 +129,43 @@ fn main() {
             // Opens a file and keeps it open.
             "hold" => held.push(std::fs::File::open(&what).expect("a file")),
             "let-go" => held.clear(),
+            // Other ways to hold one. It is closed here, and its content can still be had with no call that names it.
+            "map" => {
+                let file = std::fs::File::open(&what).expect("a file");
+                let (read, own) = (libc::PROT_READ, libc::MAP_PRIVATE);
+                let at = unsafe { libc::mmap(std::ptr::null_mut(), 1, read, own, file.as_raw_fd(), 0) };
+                assert_ne!(at, libc::MAP_FAILED);
+            }
+            "send" => send(&what),
+            "orphan" => lost = Some(orphan(&what)),
+            "orphan-ends" => {
+                let (pid, mut from) = lost.take().expect("an orphan");
+                assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+                std::io::Read::read_to_end(&mut from, &mut Vec::new()).expect("its end");
+                // Its files are closed a moment before it has ended.
+                let stat = || std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+                while !stat().is_empty() && !stat().contains(") Z ") {
+                    std::thread::yield_now();
+                }
+            }
+            // A thread with a table of descriptors of its own.
+            "apart" => {
+                let (say, said) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    assert_eq!(unsafe { libc::unshare(libc::CLONE_FILES) }, 0);
+                    let file = std::fs::File::open(&what).expect("a file");
+                    say.send(()).expect("somebody waits");
+                    loop {
+                        std::thread::park();
+                        drop(file.metadata());
+                    }
+                });
+                said.recv().expect("it has the file");
+            }
+            "race" => {
+                let at = mark_at.as_ref().expect("a mark");
+                race("race", &|| mark(at, "ready", &what));
+            }
             "run" => {
                 let mut program = std::process::Command::new(&what);
                 program.stdin(std::process::Stdio::null()).status().expect("a program");

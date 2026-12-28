@@ -294,6 +294,15 @@ fn cases() -> Vec<Case> {
             .setup(old())
             .change(new()),
         odd("a path below /proc/self/cwd", &["read", "/proc/self/cwd/a"], changed("file a")).setup(old()).change(new()),
+        sh("one such path in another", "cd s; cat /proc/self/root/proc/self/cwd/a", changed("file s/a"))
+            .setup(file("s/a", "old"))
+            .change(file("s/a", "new")),
+        sh("one with a step up in it", "cd s; cat /proc/sys/../self/cwd/a", changed("file s/a"))
+            .setup(file("s/a", "old"))
+            .change(file("s/a", "new")),
+        sh("one with two steps up", "cd s; cat /proc/self/task/../cwd/../s/a", changed("file s/a"))
+            .setup(file("s/a", "old"))
+            .change(file("s/a", "new")),
         case("a path below /dev/fd", &["/bin/sh", "-c", "exec 7<{d}/a; read x </dev/fd/7; echo $x"], changed("file a"))
             .setup(old())
             .change(new()),
@@ -812,6 +821,7 @@ const NOT_ON_GVISOR: &[&str] = &[
     "SYS_removexattr",
     "SYS_lremovexattr",
     "SYS_setsockopt",
+    "SYS_shutdown",
 ];
 
 macro_rules! numbers {
@@ -820,7 +830,7 @@ macro_rules! numbers {
 
 const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_access SYS_alarm SYS_bind SYS_capget SYS_chdir SYS_chmod SYS_chown SYS_chroot SYS_clone SYS_clone3 SYS_connect
-    SYS_creat SYS_execve SYS_execveat SYS_exit SYS_exit_group SYS_faccessat SYS_faccessat2 SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_fcntl
+    SYS_creat SYS_execve SYS_execveat SYS_faccessat SYS_faccessat2 SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_fcntl
     SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fsmount SYS_futimesat SYS_getcwd SYS_getdents SYS_getdents64
     SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_ioctl SYS_ioprio_get SYS_kill
     SYS_lchown SYS_lgetxattr SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_llistxattr SYS_lremovexattr
@@ -831,7 +841,7 @@ const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_sched_getparam SYS_sched_getscheduler SYS_sched_rr_get_interval SYS_seccomp SYS_sendmmsg SYS_sendmsg
     SYS_sendto SYS_setitimer SYS_setxattr SYS_socket SYS_stat SYS_statfs SYS_statx SYS_symlink SYS_symlinkat
     SYS_sysinfo SYS_tgkill SYS_timer_settime SYS_tkill SYS_truncate SYS_umount2 SYS_uname SYS_unlink SYS_unlinkat
-    SYS_utime SYS_utimensat SYS_utimes SYS_vfork
+    SYS_shutdown SYS_utime SYS_utimensat SYS_utimes SYS_vfork
     SYS_setsockopt SYS_getrlimit SYS_setrlimit SYS_setpriority SYS_ioprio_set SYS_sched_setattr SYS_sched_setparam
     SYS_sched_setscheduler
 };
@@ -847,7 +857,7 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
         let out: Vec<usize> = bad.iter().chain(&refused).map(|(place, _)| *place).collect();
         let good: Vec<usize> = places(&all, way).into_iter().filter(|place| !out.contains(place)).collect();
         for (name, call) in watched() {
-            if way == "trace" && ["SYS_rt_sigaction", "SYS_exit", "SYS_exit_group"].contains(&name.as_str()) {
+            if way == "trace" && name == "SYS_rt_sigaction" {
                 println!("{way}: {name} does not stop there, since no signal ends a call that a tracer watches");
                 continue;
             }

@@ -178,17 +178,29 @@ pub fn is_made_up(path: &[u8]) -> bool {
 
 /// The same by the file system that the file is on, for a path that leads there through a link, such as `/etc/mtab`.
 pub fn is_on_made_up(path: &[u8], there: &stat64) -> bool {
+    // proc, sysfs, cgroup and cgroup2, debugfs, tracefs, securityfs, bpf
+    const KINDS: [u32; 8] =
+        [PROC, 0x6265_6572, 0x0027_e0eb, 0x6367_7270, 0x6462_6720, 0x7472_6163, 0x7363_6673, 0xcafe_4a11];
+    KINDS.contains(&kind_of(path, there))
+}
+
+/// Whether a file is in some `/proc`, wherever that is mounted.
+pub fn is_on_proc(path: &[u8], there: &stat64) -> bool {
+    kind_of(path, there) == PROC
+}
+
+const PROC: u32 = 0x9fa0;
+
+/// The kind of the file system that a file is on, or 0.
+fn kind_of(path: &[u8], there: &stat64) -> u32 {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
-    static KNOWN: LazyLock<Mutex<HashMap<u64, bool>>> = LazyLock::new(Mutex::default);
+    static KNOWN: LazyLock<Mutex<HashMap<u64, u32>>> = LazyLock::new(Mutex::default);
     let mut known = KNOWN.lock().unwrap_or_else(|held| held.into_inner());
     *known.entry(there.st_dev).or_insert_with(|| {
-        // proc, sysfs, cgroup and cgroup2, debugfs, tracefs, securityfs, bpf
-        const KINDS: [u32; 8] =
-            [0x9fa0, 0x6265_6572, 0x0027_e0eb, 0x6367_7270, 0x6462_6720, 0x7472_6163, 0x7363_6673, 0xcafe_4a11];
         let mut on: statfs = unsafe { std::mem::zeroed() };
         let asked = cstr(path).is_some_and(|path| unsafe { statfs(path.as_ptr(), &raw mut on) } == 0);
-        asked && KINDS.contains(&(on.f_type as u32))
+        if asked { on.f_type as u32 } else { 0 }
     })
 }
 
@@ -210,6 +222,14 @@ pub fn is_through_proc(path: &[u8]) -> bool {
     }
 }
 
+/// Whether a link in this directory is one of those by which `/proc`, wherever it is mounted, leads to what a process has open.
+fn is_at_a_process(dir: &[u8]) -> bool {
+    let name = dir.rsplit(|byte| *byte == b'/').next().unwrap_or(dir);
+    let is_one =
+        !name.is_empty() && name.iter().all(u8::is_ascii_digit) || [&b"fd"[..], b"map_files", b"ns"].contains(&name);
+    is_one && stat(dir, true).is_ok_and(|there| is_on_proc(dir, &there))
+}
+
 /// The same with one look at each name on the way. Every link below the directory of a process in `/proc` leads by what that
 /// process has.
 fn leads_through_proc(path: &[u8]) -> bool {
@@ -229,7 +249,7 @@ fn leads_through_proc(path: &[u8]) -> bool {
             continue;
         };
         links += 1;
-        if links > 40 || at.strip_prefix(b"/proc/").is_some_and(|rest| rest.first().is_some_and(u8::is_ascii_digit)) {
+        if links > 40 || is_at_a_process(&at) {
             return true;
         }
         let to = to.into_os_string().into_encoded_bytes();
@@ -563,5 +583,33 @@ mod tests {
             assert_eq!(is_through_proc(&path), wants, "by the call: {}", text(&path));
         }
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// `/proc` can be mounted once more, under any name. This program runs itself again where it may do that.
+    #[test]
+    fn a_link_of_a_process_below_a_second_proc_is_found_with_and_without_the_call() {
+        if let Some(second) = std::env::var_os("SECOND_PROC") {
+            for (name, wants) in
+                [("self/cwd", true), ("self/root/tmp", true), ("self/status", false), ("uptime", false)]
+            {
+                let path = Path::new(&second).join(name).into_os_string().into_encoded_bytes();
+                assert_eq!(leads_through_proc(&path), wants, "{}", text(&path));
+                assert_eq!(is_through_proc(&path), wants, "by the call: {}", text(&path));
+            }
+            return;
+        }
+        let second = std::env::temp_dir().canonicalize().unwrap().join(format!("observer-proc-{}", std::process::id()));
+        std::fs::create_dir_all(&second).unwrap();
+        let line = r#"mount --rbind /proc "$SECOND_PROC" && exec "$0" a_link_of_a_process_below --nocapture"#;
+        let mut again = std::process::Command::new("unshare");
+        again.args(["-rm", "/bin/sh", "-c", line]).arg(std::env::current_exe().unwrap()).env("SECOND_PROC", &second);
+        let ran = again.output().unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        if said.contains("running 1 test") {
+            assert!(ran.status.success(), "{said}{}", String::from_utf8_lossy(&ran.stderr));
+        } else {
+            eprintln!("NOT TRIED, this machine refuses the mount: {}", String::from_utf8_lossy(&ran.stderr));
+        }
+        std::fs::remove_dir(second).unwrap();
     }
 }

@@ -52,6 +52,8 @@ pub const NEVER_SEEN: &[&str] = &[
     "how much space is free in a file system, where that was asked through an open file (`fstatfs`)",
     "how wide the terminal is",
     "a signal from outside, and what inotify tells of the files of others",
+    "a call that a signal ended, where that is a signal for a fault of the program and somebody sent it, or where the \
+     recorder had answered the call already and Linux has no repair for that (`cce436aafc2`)",
     "a change by somebody else during the run that was taken back before anybody asked again, or that was made through a \
      shared mapping",
     "what an earlier unit left in the memory, in an open file or in a helper of the process that does this one, and what two \
@@ -253,28 +255,24 @@ pub fn start(
         Way::Either => Way::Trace,
         way => way,
     };
-    let filter = match way {
-        Way::Notify => Some(filter::build(filter::RET_USER_NOTIF, &settings.blind)),
-        Way::Trace => Some(filter::build(filter::RET_TRACE, &settings.blind)),
-        Way::None | Way::Either => None,
-    };
     // An orphan of the work is given to this process, so that the chain of its parents never breaks.
     unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
-    let mut process = child::start(command, dir, env, filter.as_ref(), way == Way::Notify, piped)?;
     // The kernel uses its numbers again, and a client can keep the lists of several processes.
     static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let name = format!("watched process {}, list", STARTED.fetch_add(1, Relaxed));
-    let world = Arc::new(World::new(settings.clone(), env, process.pid, name));
+    let world = Arc::new(World::new(settings.clone(), env, name));
     world.given(env);
-    let (mut watching, mut tracing) = (None, None);
-    match way {
-        Way::Notify => {
-            watching =
-                process.listener().map(|listener| notify::watch(listener, &world, settings.threads, settings.hand_over))
-        }
-        Way::Trace => tracing = Some(trace::watch(process.pid, world.clone())?),
-        Way::None | Way::Either => {}
-    }
+    let watching = if way == Way::Notify {
+        let keeper = child::Keeper::new(filter::build(filter::RET_USER_NOTIF, &settings.blind))?;
+        Some(notify::watch(keeper, &world, settings.threads, settings.hand_over))
+    } else {
+        None
+    };
+    let filter = (way == Way::Trace).then(|| filter::build(filter::RET_TRACE, &settings.blind));
+    let keeper = watching.as_ref().map(|watching| &watching.keeper);
+    let mut process = child::start(command, dir, env, keeper, filter, piped)?;
+    world.begins(process.pid);
+    let tracing = if way == Way::Trace { Some(trace::watch(process.pid, world.clone())?) } else { None };
     world.inherited(piped);
     process.go()?;
     Ok(Watched { world, process, way, watching, tracing, ended: None })
@@ -300,9 +298,11 @@ impl Watched {
     /// [`Seen::at_start`] says which these are: every use of them that counts for this unit came before the program looked at
     /// its `ready` mark ([`Settings::mark`]). Only the first such look of a process counts, and only from the process that
     /// made the begin mark or from one below it. A use is each call that names the file, by this process or by another, also
-    /// one that runs it as a program. A file that was open at the look counts as used later, since a read of it does not
-    /// stop. The pages of a program that it runs from count for nothing: its code is what the client answers for. Where the
-    /// look never came, there are none.
+    /// one that runs it as a program. A file that a process could still read then with no call that stops counts as used later:
+    /// one that was open or mapped, in the process that began the unit, below it or in an orphan, or that was sent over a
+    /// socket before. Without [`PLUG_IN`] the client answers for no other process of the work either, so each of them counts.
+    /// The pages of a program that it runs from count for nothing: its code is what the client answers for. Where the look
+    /// never came, or another thread was still in the middle of a call, there are none.
     pub fn seen(&self, unit: &str, results: &[PathBuf], parts: &[PathBuf], starts: &[PathBuf]) -> Seen {
         self.world.seen_of(Some(unit), results, parts, starts)
     }
@@ -352,11 +352,7 @@ impl Watched {
             return Ok(ended);
         }
         let (ended, lives_on) = match (self.watching.take(), self.tracing.take()) {
-            (Some(watching), _) => {
-                let ended = watching.wait(self.process.pid);
-                watching.end();
-                ended
-            }
+            (Some(mut watching), _) => watching.wait(self.process.pid),
             // Only the thread that traces may wait for it.
             (None, Some(thread)) => thread.join().unwrap_or((125, false)),
             (None, None) => (child::wait(self.process.pid), false),
@@ -385,9 +381,6 @@ impl Watched {
 
 impl Drop for Watched {
     fn drop(&mut self) {
-        self.kill();
-        if let Some(watching) = self.watching.take() {
-            watching.end();
-        }
+        self.kill(); // before the threads that serve its stops end
     }
 }

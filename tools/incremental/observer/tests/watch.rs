@@ -232,3 +232,33 @@ fn a_digest_that_the_client_has_is_used_and_the_file_is_not_read() {
     let (_, seen) = run(&scratch.at, &settings, "cat in.txt > /dev/null");
     assert_eq!(asked(&all(&seen), &Ask::File("in.txt".to_owned())), Some(Got::Found(answer::digest(b"one"))));
 }
+
+/// In a process whose handler has no `SA_RESTART`, a signal can end a call that the recorder never took. The program goes
+/// another way then than it goes when nobody watches, so the record has to say it.
+#[test]
+fn a_call_that_a_signal_ended_is_always_named() {
+    let scratch = Scratch::new("lost");
+    let mut settings = settings(&scratch.at);
+    settings.variables = vec!["PATH".to_owned()];
+    settings.accepted = vec!["process".to_owned()];
+    let lose = |signal: &str, again: &str, shape: &str| {
+        // The shell has a handler of its own, so it does not stay.
+        let line = format!("exec {} lose {signal} {again} '{shape}' said", env!("CARGO_BIN_EXE_odd"));
+        let (_, seen) = run(&scratch.at, &settings, &line);
+        let look = std::fs::read_to_string(scratch.at.join("said")).expect("the program says how it went");
+        let is_named = seen.gaps.iter().any(|gap| gap.starts_with("signal: one ended a call"));
+        let is_question = files(&all(&seen)).iter().any(|path| look != "none" && path.contains(&look));
+        (look != "none", is_named, is_question)
+    };
+    for signal in ["usr1", "term", "int", "hup", "winch", "rt"] {
+        assert_eq!(lose(signal, "again", ""), (false, false, false), "{signal}: the kernel makes the call again");
+        for shape in ["", "orphan", "last"] {
+            // Linux had a fault (repaired by cce436aafc2) by which a signal can end a call that the recorder took and answered.
+            // The look is a question of the record then, and no recorder can see it.
+            let tries = std::iter::repeat_with(|| lose(signal, "no", shape)).take(5);
+            let last = { tries }.find(|(was_ended, _, is_question)| !(*was_ended && *is_question));
+            let wants = (observer::can_notify(), observer::can_notify(), false);
+            assert_eq!(last, Some(wants), "{signal}, {shape}: ended, named, and a question");
+        }
+    }
+}

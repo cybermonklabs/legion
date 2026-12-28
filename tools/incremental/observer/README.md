@@ -56,8 +56,11 @@ these files that was used only before that look. It leaves a file out if
 
 - a call named it after the look: to open it, to look at it, or to run it as a program once more, in this process or in one
   below it;
-- it was open at the look, since a read of an open file does not stop. A program whose runtime keeps such a file open has to
-  put something else in its place first;
+- some process of the work still held it at the look, since nothing stops when that one reads it: it was open or mapped, or
+  had been sent over a socket. Where the client accepts `plug-in`, only the process that made the begin mark counts, with all
+  below it and all whose parents have ended. One open file of `/proc` stands for every file there. A program whose runtime
+  keeps such a file open has to put something else in its place first;
+- another thread was in a call that did not end within 20 ms, since that call can be about to open it;
 - the look never came, or came from a process that is not below the one that made the begin mark.
 
 Only the first look of a process counts. By another name of the file, such as a link, a later use is a question about that
@@ -112,9 +115,11 @@ Three things are different for the work when it is watched:
 - A signal can end a call that never fails for that else, such as a look at a path, if it comes before the recorder has
   taken the call. If its handler has `SA_RESTART`, the kernel makes the call again and nobody notices. Else the program
   sees `EINTR`, and that is a named gap (`signal`). In Python, `signal.siginterrupt(number, False)` sets the flag. The
-  recorder knows it from the kernel's numbers of the held calls, which count such a call too. The end of a thread stops as
-  well, so that a number also follows the last call. So such a signal can also end the call `exit_group`, in the moment before
-  the recorder takes it. A program with glibc then dies with `SIGSEGV`, and the record has the gap.
+  recorder knows it from the kernel's numbers of the held calls, which count such a call too, and it makes one call itself
+  after the work has ended, so that a number also follows the last one. A handler for a fault of the program (`SIGSEGV` and
+  the like) does not count: only a signal that somebody sends could end a call there. And Linux had a fault by which a signal
+  can end a call that the recorder has answered already; no gap says that, but the call's question is in the record. Linux
+  6.18 has the repair (`cce436aafc2`), and so have the last versions of 6.6 and 6.12.
 
 ## Try it
 
