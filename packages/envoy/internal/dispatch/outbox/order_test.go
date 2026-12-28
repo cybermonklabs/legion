@@ -18,20 +18,18 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -136,12 +134,12 @@ type probeHook struct {
 	probing func()
 }
 
-func (c *probeHook) WindowUntil(deadline func() time.Time) bus.Sender {
+func (c *probeHook) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return probeHookSender{Sender: c.Publisher.WindowUntil(deadline), probing: c.probing}
 }
 
 type probeHookSender struct {
-	bus.Sender
+	envoybustest.Sender
 	probing func()
 }
 
@@ -166,12 +164,12 @@ func TestABackedOffEventHoldsBackOnlyItsDestination(t *testing.T) {
 func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	capturing := bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url})
+	capturing := envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	reader := testnats.Connect(t, url)
 	js, err := reader.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -180,7 +178,7 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 	notAgents := slices.DeleteFunc(slices.Clone(capturing.Subjects), func(subject string) bool {
 		return subject == contracts.AgentTopicPrefix+">"
 	})
-	bustest.SetStreamSubjects(t, js, notAgents)
+	envoybustest.SetStreamSubjects(t, js, notAgents)
 
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -195,7 +193,7 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 	first := write("first")
 	stop, retryNow := stageBlockedRetry(t, wiredOutbox(t, database, client, client, broker), first.ID, nil)
 	defer stop()
-	bustest.SetStreamSubjects(t, js, capturing.Subjects)
+	envoybustest.SetStreamSubjects(t, js, capturing.Subjects)
 	second, third := write("second"), write("third")
 	topic := "notifications.dispatch.issue.T-1.message.created"
 	waitFor(t, "the later events on the topic family while the session route is backed off", func() bool {
@@ -216,12 +214,12 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 	session := contracts.LegacyAgentSubject("S")
 	order := map[string][]int64{}
 	sequence := map[string]uint64{}
-	stream, err := js.StreamInfo(bus.Stream)
+	stream, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
 	for seq := stream.State.FirstSeq; seq <= stream.State.LastSeq; seq++ {
-		message, err := js.GetMsg(bus.Stream, seq)
+		message, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
 		if err != nil {
 			t.Fatalf("read stream message %d: %v", seq, err)
 		}
@@ -252,7 +250,7 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 	ack := clocktest.New(time.Time{})
 	rig := newRoleRigWithAckClock(t, ack)
 	const role, holder = "reviewer", "S"
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	// The stream captures no agent subject until it is let capture them again, so nothing
 	// acknowledges a forward to S and the first event's send runs out of time. S is handed every
@@ -293,7 +291,7 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
 	topicAck := make(chan topicAnswer, 1)
 	publisher := reportTopicAck{Publisher: rig.client, result: topicAck}
-	outbox := wiredOutboxJudgedBy(t, rig.database, rig.client, publisher, rig.broker, roles.Windows{Now: roleRigNow})
+	outbox := wiredOutboxJudgedBy(t, rig.database, rig.client, publisher, rig.broker, roleresolution.Windows{Now: roleRigNow})
 	stop, retryNow := stageBlockedRetry(t, outbox, first.ID, func() {
 		awaitTopicAck(t, topicAck, projectTopic)
 		expireForwardAck(t, ack)
@@ -406,7 +404,7 @@ func TestASessionTakesAnOwnersEventsInOrderThroughAFailedTopicPublish(t *testing
 // sessionOrderRig is an outbox's stream with a reader of it, its original subjects, which refuse
 // narrows and captureAgain puts back, and issue T-1, whose route is S.
 type sessionOrderRig struct {
-	client    *bus.Client
+	client    *envoybustest.Client
 	reader    *natsgo.Conn
 	js        natsgo.JetStreamContext
 	capturing []string
@@ -417,12 +415,12 @@ type sessionOrderRig struct {
 func newSessionOrderRig(t *testing.T) sessionOrderRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	capturing := bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url})
+	capturing := envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	reader := testnats.Connect(t, url)
 	js, err := reader.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -444,12 +442,12 @@ func (r sessionOrderRig) refuse(t *testing.T, prefix string) {
 	if len(narrowed) == len(r.capturing) {
 		t.Fatalf("no stream subject is under %q: %v", prefix, r.capturing)
 	}
-	bustest.SetStreamSubjects(t, r.js, narrowed)
+	envoybustest.SetStreamSubjects(t, r.js, narrowed)
 }
 
 func (r sessionOrderRig) captureAgain(t *testing.T) {
 	t.Helper()
-	bustest.SetStreamSubjects(t, r.js, r.capturing)
+	envoybustest.SetStreamSubjects(t, r.js, r.capturing)
 }
 
 func (r sessionOrderRig) write(t *testing.T, actor model.Actor, body string) model.Event {
@@ -775,7 +773,7 @@ func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 						event.ID, row.publishedAt, row.attempts, row.nextAttempt, publishFailure(row.failure))
 				}
 				reason, stored := row.refused[topic]
-				if !stored || len(row.refused) != 1 || !strings.Contains(reason, bus.ErrTooLarge.Error()) {
+				if !stored || len(row.refused) != 1 || !strings.Contains(reason, envoybustest.ErrTooLarge.Error()) {
 					t.Errorf("event %d has refused_destinations %v, want %s alone, with the refusal", event.ID, row.refused, topic)
 				}
 				want := []string{projectTopic}
@@ -940,11 +938,11 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		t.Parallel()
 		_, url := testnats.Start(t)
 		// A client that owns no stream, on a server that has none: no stream captures the subject.
-		client, err := bus.Connect([]string{url})
+		client, err := envoybustest.Connect([]string{url})
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
-		t.Cleanup(func() { bustest.Close(t, client) })
+		t.Cleanup(func() { envoybustest.Close(t, client) })
 		database := storetest.Open(t)
 		event := seed(t, database)
 		shifted, frozen := frozenDatabaseClock(t, database)
@@ -972,13 +970,13 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 	t.Run("a stream that never answers", func(t *testing.T) {
 		t.Parallel()
 		server, url := testnats.Start(t)
-		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+		envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 		ack := clocktest.New(time.Time{})
-		client, err := bus.Connect([]string{url}, bus.WithPublishAcknowledgementClock(ack))
+		client, err := envoybustest.Connect([]string{url}, envoybustest.WithPublishAcknowledgementClock(ack))
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
-		t.Cleanup(func() { bustest.Close(t, client) })
+		t.Cleanup(func() { envoybustest.Close(t, client) })
 		database := storetest.Open(t)
 		event := seed(t, database)
 		checkBackOff := recordAttemptMoment(t, database)
@@ -995,21 +993,21 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 			}
 		})
 		testwait.Receive(t, "the scan after the stream's acknowledgement deadline", done)
-		backedOff(t, database, event, bus.ErrNotAcknowledged.Error())
+		backedOff(t, database, event, envoybustest.ErrNotAcknowledged.Error())
 		checkBackOff(event.ID)
 	})
 
 	t.Run("a lost connection", func(t *testing.T) {
 		t.Parallel()
 		_, url := testnats.Start(t)
-		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+		envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 		proxy := testnats.StartProxy(t, url)
 		windows := clocktest.New(time.Time{})
-		client, err := bus.Connect([]string{proxy.URL()}, bus.WithPromptReconnect(), bus.WithWindowClock(windows))
+		client, err := envoybustest.Connect([]string{proxy.URL()}, envoybustest.WithPromptReconnect(), envoybustest.WithWindowClock(windows))
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
-		t.Cleanup(func() { bustest.Close(t, client) })
+		t.Cleanup(func() { envoybustest.Close(t, client) })
 		database := storetest.Open(t)
 		event := seed(t, database)
 		proxy.Cut()

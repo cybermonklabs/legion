@@ -18,7 +18,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -27,13 +27,14 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/webhooktest"
 )
 
 func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	publisher, err := envoybustest.ConnectOwningStream([]string{uri}, envoybustest.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
@@ -183,9 +184,9 @@ func hmacHex(secret, message string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func streamDedupeKeys(t *testing.T, client *bus.Client, subject string) []string {
+func streamDedupeKeys(t *testing.T, client *envoybustest.Client, subject string) []string {
 	t.Helper()
-	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+	info, err := client.JS().StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
 		t.Fatalf("stream info for %s: %v", subject, err)
 	}
@@ -194,7 +195,7 @@ func streamDedupeKeys(t *testing.T, client *bus.Client, subject string) []string
 	if held == 0 {
 		return keys
 	}
-	sub, err := client.JS().SubscribeSync(subject, natsgo.BindStream(bus.Stream), natsgo.OrderedConsumer(), natsgo.DeliverAll())
+	sub, err := client.JS().SubscribeSync(subject, natsgo.BindStream(testnatsstream.NotificationsStream), natsgo.OrderedConsumer(), natsgo.DeliverAll())
 	if err != nil {
 		t.Fatalf("read %s: %v", subject, err)
 	}

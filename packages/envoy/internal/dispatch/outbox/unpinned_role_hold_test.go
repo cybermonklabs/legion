@@ -8,8 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestARoleForwardWaitsForAnUnpinnedRoleMentionOfItsHolder(t *testing.T) {
@@ -22,8 +22,8 @@ func TestARoleForwardWaitsForAnUnpinnedRoleMentionOfItsHolder(t *testing.T) {
 	route := "role:" + routed
 
 	rig := newRoleRig(t)
-	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
-	rig.claim(t, mentioned, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, routed, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, mentioned, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+routed)
 	rig.silent(t, contracts.RoleTopicPrefix+mentioned)
 	recv := rig.receiver(t, holder)
@@ -99,7 +99,7 @@ func TestAnUnpinnedRoleMentionHoldsBackNoOtherSessionsCopy(t *testing.T) {
 	target := "role:" + mentioned
 
 	rig := newRoleRig(t)
-	rig.claim(t, mentioned, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, mentioned, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	claimant := rig.receiver(t, holder)
 	wrote := rig.receiver(t, author)
 

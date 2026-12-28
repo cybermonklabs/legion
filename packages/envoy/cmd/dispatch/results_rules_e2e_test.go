@@ -31,8 +31,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -43,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -541,7 +541,7 @@ type rulesServer struct {
 	github    *rulesGitHub
 	listener  *rulesListener
 	natsURL   string
-	publisher *bus.Client
+	publisher *envoybustest.Client
 	leases    *pgx.Conn
 
 	env      map[string]string
@@ -585,7 +585,7 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 	database := storetest.Open(t)
 	leases := holdBackgroundLeases(t, database.Pool.Config().ConnString())
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionURL(t, natsURL, 1)
+	envoybustest.ProvisionURL(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
@@ -594,7 +594,7 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 	logOutputOnFailure(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
 	listener := startRulesListenerFrom(t, natsURL, listenerBinary, "results-rules")
-	publisher, err := bus.Connect([]string{natsURL})
+	publisher, err := envoybustest.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -1196,7 +1196,7 @@ func (s *rulesServer) mergedPullRequest(t *testing.T, issue, repo string, number
 func (s *rulesServer) publishPullRequest(t *testing.T, issue, repo string, number int, head string, updatedAt time.Time, fields map[string]string) {
 	t.Helper()
 	testwait.Eventually(t, "Dispatch's delivery intake to hold its durable", func() bool {
-		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := s.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
 		return err == nil && info.PushBound
 	})
 	owner, name, _ := strings.Cut(repo, "/")

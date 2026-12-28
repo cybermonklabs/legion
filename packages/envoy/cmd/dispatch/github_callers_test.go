@@ -21,8 +21,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
@@ -242,8 +243,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
-	stopIntakes, err := delivery.StartIntakes(intakeCtx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
+	stopIntakes, err := delivery.StartIntakes(intakeCtx, func(name string) (*envoybustest.Client, error) {
+		return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
 	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil, nil, nil,
 		delivery.WithMergedHeadClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
@@ -254,14 +255,14 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		stopIntakes()
 	})
 	consumer := func(durable string) *natsgo.ConsumerInfo {
-		info, err := natsClient.JS().ConsumerInfo(bus.Stream, durable)
+		info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, durable)
 		if err != nil {
 			return nil
 		}
 		return info
 	}
 	testwait.Eventually(t, "both intakes' durables bound", func() bool {
-		events, jobs := consumer(bus.DispatchDeliveryDurable), consumer(bus.DispatchJobDurable)
+		events, jobs := consumer(envoybustest.DispatchDeliveryDurable), consumer(envoybustest.DispatchJobDurable)
 		return events != nil && events.PushBound && jobs != nil && jobs.PushBound
 	})
 
@@ -427,7 +428,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", 77),
 			})
 			testwait.Eventually(t, "the GitHub intake to handle and acknowledge the merged pull request", func() bool {
-				events := consumer(bus.DispatchDeliveryDurable)
+				events := consumer(envoybustest.DispatchDeliveryDurable)
 				return events != nil && events.AckFloor.Consumer >= 1 && events.NumAckPending == 0 && kinds.rowTotal() > 0
 			})
 		}},
@@ -441,7 +442,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			})
 			callerFile := "/repos/" + ciResultsRepo + "/contents/" + contracts.CIResultsPushPath
 			testwait.Eventually(t, "the GitHub intake to read the push run as far as its caller's file, and acknowledge it", func() bool {
-				events := consumer(bus.DispatchDeliveryDurable)
+				events := consumer(envoybustest.DispatchDeliveryDurable)
 				return ciResults.saw(callerFile) && events != nil && events.AckFloor.Consumer >= 2 && events.NumAckPending == 0
 			})
 		}},

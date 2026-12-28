@@ -13,14 +13,14 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestAnEnvelopeWhoseHeadRowCouldNotBeStoredIsHandedBack(t *testing.T) {
@@ -76,11 +76,11 @@ func startHeadWriteProcess(t *testing.T, pool *store.Pool, natsURL string, hold 
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
 	leasePool := deliveryTestLeases(t, second.Pool)
-	client, err := bus.Connect([]string{natsURL}, bus.WithName(intakeConnectionName))
+	client, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithName(intakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the process's intake: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	process := &headWriteProcess{leases: &cuttableLeases{pool: leasePool}}
 
 	held := make(chan struct{})
@@ -111,11 +111,11 @@ func startHeadWriteProcess(t *testing.T, pool *store.Pool, natsURL string, hold 
 	return process
 }
 
-func durableAnswers(t *testing.T, client *bus.Client) func() []string {
+func durableAnswers(t *testing.T, client *envoybustest.Client) func() []string {
 	t.Helper()
 	var mu sync.Mutex
 	var answers []string
-	sub, err := client.SubscribeCore("$JS.ACK."+bus.Stream+"."+bus.DispatchDeliveryDurable+".>",
+	sub, err := client.SubscribeCore("$JS.ACK."+testnatsstream.NotificationsStream+"."+envoybustest.DispatchDeliveryDurable+".>",
 		func(msg *natsgo.Msg) {
 			mu.Lock()
 			answers = append(answers, string(msg.Data))
@@ -193,7 +193,7 @@ func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelop
 	holder.release()
 
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
 		return err == nil && !info.PushBound
 	}, func() string {
 		return "the holder has not let the durable go: " + consumerState(publisher)

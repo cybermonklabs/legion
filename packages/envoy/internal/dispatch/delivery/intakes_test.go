@@ -15,10 +15,11 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -36,10 +37,10 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	tuning.clock = intakesClock
 	runCtx, cancel := context.WithCancel(ctx)
 	var names []string
-	var clients []*bus.Client
-	stop, err := startIntakes(runCtx, tuning, func(name string) (*bus.Client, error) {
+	var clients []*envoybustest.Client
+	stop, err := startIntakes(runCtx, tuning, func(name string) (*envoybustest.Client, error) {
 		names = append(names, name)
-		client, err := bus.Connect([]string{natsURL}, bus.WithName(name))
+		client, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
 		if err == nil {
 			clients = append(clients, client)
 		}
@@ -54,11 +55,11 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 		testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
 	})
 
-	durables := []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable}
+	durables := []string{envoybustest.DispatchDeliveryDurable, envoybustest.DispatchJobDurable}
 	consumers := func() string {
 		var states []string
 		for _, durable := range durables {
-			info, err := publisher.JS().ConsumerInfo(bus.Stream, durable)
+			info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, durable)
 			if err != nil {
 				states = append(states, fmt.Sprintf("%s: %v", durable, err))
 				continue
@@ -69,11 +70,11 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 		return strings.Join(states, "; ")
 	}
 	pushBound := func(durable string) bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, durable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, durable)
 		return err == nil && info.PushBound
 	}
 	waitFor(t, func() bool {
-		return pushBound(bus.DispatchDeliveryDurable) && pushBound(bus.DispatchJobDurable)
+		return pushBound(envoybustest.DispatchDeliveryDurable) && pushBound(envoybustest.DispatchJobDurable)
 	}, func() string {
 		return "the intakes' durables are not both push-bound: " + consumers()
 	})
@@ -86,7 +87,7 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 			}
 		}
 		for _, durable := range durables {
-			info, err := publisher.JS().ConsumerInfo(bus.Stream, durable)
+			info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, durable)
 			if err != nil {
 				t.Fatalf("read %s %s: %v", durable, when, err)
 			}
@@ -119,10 +120,10 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	})
 	awaitAcknowledged(t, publisher)
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchJobDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchJobDurable)
 		return err == nil && info.NumPending == 0 && info.NumAckPending == 0 && info.Delivered.Consumer > 0
 	}, func() string {
-		return fmt.Sprintf("%s holds messages its intake never acknowledged: %s", bus.DispatchJobDurable, consumers())
+		return fmt.Sprintf("%s holds messages its intake never acknowledged: %s", envoybustest.DispatchJobDurable, consumers())
 	})
 	requireSubscriptions("after both durables' messages were handled")
 
@@ -143,8 +144,8 @@ func TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning(t *testing.T) 
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 	runCtx, cancel := context.WithCancel(ctx)
-	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
+	stop, err := StartIntakes(runCtx, func(name string) (*envoybustest.Client, error) {
+		return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
 	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
@@ -158,7 +159,7 @@ func TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning(t *testing.T) 
 	var delivery *natsgo.ConsumerInfo
 	var state string
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
 		if err != nil {
 			state = err.Error()
 			return false
@@ -185,7 +186,7 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
-	publisher := intakeTestClient(t, bus.WithLogger(logger))
+	publisher := intakeTestClient(t, envoybustest.WithLogger(logger))
 	fake := newFakeGitHub(t)
 	entered, held := make(chan struct{}), make(chan struct{})
 	var enter sync.Once
@@ -199,8 +200,8 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	t.Cleanup(release)
 
 	runCtx, cancel := context.WithCancel(ctx)
-	stop, err := startIntakes(runCtx, tuningFor(t), func(string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithLogger(logger))
+	stop, err := startIntakes(runCtx, tuningFor(t), func(string) (*envoybustest.Client, error) {
+		return envoybustest.Connect([]string{natsURL}, envoybustest.WithLogger(logger))
 	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
@@ -212,7 +213,7 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	})
 	awaitBoundDurable(t, publisher)
 	consumer := func() string {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
 		if err != nil {
 			return err.Error()
 		}
@@ -226,7 +227,7 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	testwait.Receive(t, "the intake to fetch the merged pull request", entered)
 	cancel()
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
 		return err == nil && !info.PushBound
 	}, func() string {
 		return "the intake's durable kept its subscriber after ctx was cancelled: " + consumer()
@@ -242,7 +243,7 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 		return failed
 	}
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
 		return err == nil && info.Delivered.Consumer == 1 && info.AckFloor.Consumer == 1 && info.NumAckPending == 0
 	}, func() string {
 		return fmt.Sprintf("the message in its handler at shutdown was never acknowledged: %s; failed acknowledgements: %v",
@@ -272,8 +273,8 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 	stopClock := fakeIntakeClock()
 	tuning.clock = stopClock
 	runCtx, cancel := context.WithCancel(ctx)
-	stop, err := startIntakes(runCtx, tuning, func(string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL})
+	stop, err := startIntakes(runCtx, tuning, func(string) (*envoybustest.Client, error) {
+		return envoybustest.Connect([]string{natsURL})
 	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
@@ -320,12 +321,12 @@ func TestIntakesWithoutTheAppStartOnlyTheCIRecordWatch(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	var connected []string
-	connect := func(name string) (*bus.Client, error) {
+	connect := func(name string) (*envoybustest.Client, error) {
 		connected = append(connected, name)
 		if name != ciRecordWatchConnectionName {
 			return nil, fmt.Errorf("unexpected intake connection %q", name)
 		}
-		return bus.Connect([]string{testnats.URL(t)}, bus.WithName(name))
+		return envoybustest.Connect([]string{testnats.URL(t)}, envoybustest.WithName(name))
 	}
 	publisher := intakeTestClient(t)
 	leases := deliveryTestIntakeLeases(t, pool)
@@ -368,8 +369,8 @@ func TestIntakesWithoutTheAppStartOnlyTheCIRecordWatch(t *testing.T) {
 	if holds := held(); holds != "" {
 		t.Errorf("holds after stopping the watch = %q, want none", holds)
 	}
-	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
-		if _, err := publisher.JS().ConsumerInfo(bus.Stream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+	for _, durable := range []string{envoybustest.DispatchDeliveryDurable, envoybustest.DispatchJobDurable} {
+		if _, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			t.Errorf("%s with no GitHub App: %v, want no such durable", durable, err)
 		}
 	}
@@ -380,14 +381,14 @@ func TestIntakesWhoseSecondConnectFailsStartNeither(t *testing.T) {
 	pool, _ := deliveryTestPool(t)
 	publisher := intakeTestClient(t)
 	natsURL := testnats.URL(t)
-	var first *bus.Client
+	var first *envoybustest.Client
 	refused := errors.New("refused")
-	_, err := StartIntakes(t.Context(), func(string) (*bus.Client, error) {
+	_, err := StartIntakes(t.Context(), func(string) (*envoybustest.Client, error) {
 		if first != nil {
 			return nil, refused
 		}
 		var err error
-		first, err = bus.Connect([]string{natsURL})
+		first, err = envoybustest.Connect([]string{natsURL})
 		return first, err
 	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if !errors.Is(err, refused) {
@@ -396,8 +397,8 @@ func TestIntakesWhoseSecondConnectFailsStartNeither(t *testing.T) {
 	if first == nil || !first.Conn.IsClosed() {
 		t.Fatal("the intake's client was left open when the job intake's connect failed")
 	}
-	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
-		if _, err := publisher.JS().ConsumerInfo(bus.Stream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+	for _, durable := range []string{envoybustest.DispatchDeliveryDurable, envoybustest.DispatchJobDurable} {
+		if _, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			t.Errorf("%s after a failed start: %v, want no such durable", durable, err)
 		}
 	}
@@ -412,7 +413,7 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	github := newFakeGitHub(t).newTestClient()
 	leases := deliveryTestLeases(t, pool)
 	pushBound := func(durable string) bool {
-		info, err := shared.JS().ConsumerInfo(bus.Stream, durable)
+		info, err := shared.JS().ConsumerInfo(testnatsstream.NotificationsStream, durable)
 		return err == nil && info.PushBound
 	}
 
@@ -427,7 +428,7 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 		stopJobs()
 		testwait.Receive(t, "the job intake's Run to return once its context ended", jobsDone)
 	})
-	waitFor(t, func() bool { return pushBound(bus.DispatchJobDurable) }, func() string {
+	waitFor(t, func() bool { return pushBound(envoybustest.DispatchJobDurable) }, func() string {
 		return "the job intake never bound its durable"
 	})
 
@@ -454,8 +455,8 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	waitFor(t, func() bool {
 		for _, record := range logs() {
 			message, _ := record["error"].(string)
-			if record["msg"] == "dispatch delivery: bind NATS consumer" && record["name"] == bus.DispatchDeliveryDurable &&
-				strings.Contains(message, bus.ErrSubscriptionHeld.Error()) {
+			if record["msg"] == "dispatch delivery: bind NATS consumer" && record["name"] == envoybustest.DispatchDeliveryDurable &&
+				strings.Contains(message, envoybustest.ErrSubscriptionHeld.Error()) {
 				refusal = record
 				return true
 			}
@@ -463,7 +464,7 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 		return false
 	}, func() string {
 		return fmt.Sprintf("the delivery intake's bind on the job intake's client was not refused with %q; %s=%t %s=%t",
-			bus.ErrSubscriptionHeld, bus.DispatchJobDurable, pushBound(bus.DispatchJobDurable), bus.DispatchDeliveryDurable, pushBound(bus.DispatchDeliveryDurable))
+			envoybustest.ErrSubscriptionHeld, envoybustest.DispatchJobDurable, pushBound(envoybustest.DispatchJobDurable), envoybustest.DispatchDeliveryDurable, pushBound(envoybustest.DispatchDeliveryDurable))
 	})
 	if refusal["level"] != "ERROR" {
 		t.Fatalf("the refused bind was logged at %v, want ERROR: %v", refusal["level"], refusal)
@@ -472,14 +473,14 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the shared client after the refused bind: %v", err)
 	}
-	job, err := shared.JS().ConsumerInfo(bus.Stream, bus.DispatchJobDurable)
+	job, err := shared.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchJobDurable)
 	if err != nil {
 		t.Fatalf("read the job intake's durable after the refused bind: %v", err)
 	}
 	if subs := testnats.Subscriptions(t, conn, job.Config.DeliverSubject); len(subs) != 1 {
 		t.Fatalf("the job intake's durable has %d subscribers after the refused bind, want 1: %v", len(subs), subs)
 	}
-	delivery, err := shared.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	delivery, err := shared.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
 	switch {
 	case errors.Is(err, natsgo.ErrConsumerNotFound):
 	case err != nil:

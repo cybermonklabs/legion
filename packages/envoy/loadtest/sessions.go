@@ -17,11 +17,11 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/relaywire"
 )
 
 type natsSessions struct {
@@ -50,7 +50,7 @@ func (st *step) subscribeSessions() (*natsSessions, error) {
 	ns.relay = newRelaySessions(len(st.ids), len(ns.conns), os.Getenv("LOADTEST_NO_RESUME") == "1")
 	for i, id := range st.ids {
 		nc := ns.conns[i%len(ns.conns)]
-		if _, err := nc.Subscribe(bus.DeliverSubject(id), ns.relay.handler(ns, i, contracts.LegacyAgentSubject(id), st.nonce)); err != nil {
+		if _, err := nc.Subscribe(relaywire.DeliverSubject(id), ns.relay.handler(ns, i, contracts.LegacyAgentSubject(id), st.nonce)); err != nil {
 			return ns, err
 		}
 		ns.subs++

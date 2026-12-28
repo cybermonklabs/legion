@@ -9,8 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,7 +39,7 @@ func TestADurableTheGrantRefusesIsCreatedWithGenerationTwosConfigUntilTheGrantAd
 	admin := grants.admin
 
 	older := deliveryFallbackConfig(deliveryConsumerConfig(tuningFor(t)))
-	if _, err := admin.JS().AddConsumer(bus.Stream, &older); err != nil {
+	if _, err := admin.JS().AddConsumer(testnatsstream.NotificationsStream, &older); err != nil {
 		t.Fatalf("the admin creates the older build's durable: %v", err)
 	}
 	const before, after = 6401, 6402
@@ -79,7 +78,7 @@ func TestADurableTheGrantRefusesIsCreatedWithGenerationTwosConfigUntilTheGrantAd
 	holdClock.AwaitArmedAt(t, "the intake's try for its durable after the check", nextTry)
 	holdClock.Set(nextTry)
 	moveTicks(t, holdClock, durableBindInterval, func() bool {
-		info, err := admin.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := admin.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && slices.Equal(info.Config.FilterSubjects, githubIntakeSubjects) &&
 			info.Config.Metadata[generationKey] == strconv.Itoa(consumerConfigGeneration)
 	}, func() string {
@@ -108,7 +107,7 @@ func TestAKeptDurableWhoseUpdateTheGrantRefusesIsCreatedAgainWithGenerationTwosC
 	admin := grants.admin
 
 	kept := deliveryConsumerConfig(tuningFor(t))
-	if _, err := admin.JS().AddConsumer(bus.Stream, &kept); err != nil {
+	if _, err := admin.JS().AddConsumer(testnatsstream.NotificationsStream, &kept); err != nil {
 		t.Fatalf("the admin creates this build's durable: %v", err)
 	}
 	delivered, err := admin.Connection().SubscribeSync(kept.DeliverSubject)
@@ -135,7 +134,7 @@ func TestAKeptDurableWhoseUpdateTheGrantRefusesIsCreatedAgainWithGenerationTwosC
 		t.Fatalf("the admin unsubscribes the durable's deliver subject: %v", err)
 	}
 	waitFor(t, func() bool {
-		info, err := admin.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := admin.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
 		return err == nil && !info.PushBound && info.Delivered.Stream > info.AckFloor.Stream+intakeMaxAckPending
 	}, func() string {
 		return "control: the durable never read unbound and delivered more than intakeMaxAckPending past its floor, the durable a take-over keeps: " + consumerState(admin)
@@ -150,7 +149,7 @@ func TestAKeptDurableWhoseUpdateTheGrantRefusesIsCreatedAgainWithGenerationTwosC
 		return updateErrors, updateErrors > 0
 	})
 	moveTicks(t, holdClock, durableBindInterval, func() bool {
-		info, err := admin.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := admin.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && info.Config.FilterSubject == contracts.GithubTopicPrefix+">" &&
 			info.Config.Metadata[generationKey] == strconv.Itoa(deliveryFallbackGeneration)
 	}, func() string {
@@ -170,7 +169,7 @@ func TestAKeptDurableWhoseUpdateTheGrantRefusesIsCreatedAgainWithGenerationTwosC
 
 type dispatchGrantServer struct {
 	server       *testnats.Granted
-	admin        *bus.Client
+	admin        *envoybustest.Client
 	head         natsgrant.Permissions
 	plainCreate  string
 	seed, public string
@@ -180,7 +179,7 @@ func startDispatchGrantServer(t *testing.T) *dispatchGrantServer {
 	t.Helper()
 	g := &dispatchGrantServer{
 		head:        natsgrant.Dispatch("fallback-machine"),
-		plainCreate: "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + bus.DispatchDeliveryDurable,
+		plainCreate: "$JS.API.CONSUMER.CREATE." + testnatsstream.NotificationsStream + "." + envoybustest.DispatchDeliveryDurable,
 	}
 	if !slices.Contains(g.head.Publish, g.plainCreate) {
 		t.Fatalf("control: this build's Dispatch grant lacks %s, so the older grant is no narrower than it", g.plainCreate)
@@ -190,12 +189,12 @@ func startDispatchGrantServer(t *testing.T) *dispatchGrantServer {
 	g.seed, g.public = testnats.User(t)
 	g.server = testnats.StartGranted(t, g.user(older))
 	adminEnv := testnats.SeedOnly("")
-	bustest.ProvisionStream(t, []string{g.server.AdminURL}, testnatsstream.Settings{Environment: adminEnv})
-	admin, err := bus.Connect([]string{g.server.AdminURL}, bus.WithEnvironment(adminEnv))
+	envoybustest.ProvisionStream(t, []string{g.server.AdminURL}, testnatsstream.Settings{Environment: adminEnv})
+	admin, err := envoybustest.Connect([]string{g.server.AdminURL}, envoybustest.WithEnvironment(adminEnv))
 	if err != nil {
 		t.Fatalf("connect as the admin: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, admin) })
+	t.Cleanup(func() { envoybustest.Close(t, admin) })
 	g.admin = admin
 	return g
 }
@@ -209,11 +208,11 @@ func (g *dispatchGrantServer) user(grant natsgrant.Permissions) testnats.Granted
 
 func (g *dispatchGrantServer) startIntake(t *testing.T, ctx context.Context, pool *store.Pool, holdClock *clocktest.Fake) {
 	t.Helper()
-	natsClient, err := bus.Connect([]string{g.server.URL()}, bus.WithName(intakeConnectionName), bus.WithEnvironment(testnats.SeedOnly(g.seed)))
+	natsClient, err := envoybustest.Connect([]string{g.server.URL()}, envoybustest.WithName(intakeConnectionName), envoybustest.WithEnvironment(testnats.SeedOnly(g.seed)))
 	if err != nil {
 		t.Fatalf("connect the intake as Dispatch's user: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, natsClient) })
+	t.Cleanup(func() { envoybustest.Close(t, natsClient) })
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.holdClock = holdClock
 	startIntake(t, intake)
@@ -229,7 +228,7 @@ func (g *dispatchGrantServer) requireRefusalNamed(t *testing.T, refusal map[stri
 func durableLines(records []map[string]any, msg string) []map[string]any {
 	var lines []map[string]any
 	for _, record := range records {
-		if record["name"] == bus.DispatchDeliveryDurable && record["msg"] == msg {
+		if record["name"] == envoybustest.DispatchDeliveryDurable && record["msg"] == msg {
 			lines = append(lines, record)
 		}
 	}

@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
@@ -85,9 +85,9 @@ func actionsRun(pull fakePull, id int64, name string) object {
 	return atHead(gitHubRepository, pull.sha, checkRun(id, name, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z"))
 }
 
-var ciFacts = cistore.SuiteFacts{
+var ciFacts = cirecord.SuiteFacts{
 	Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: "5001",
-	Attempts: []cistore.Attempt{{Number: 1, StartedAt: "2026-11-05T03:00:00Z"}},
+	Attempts: []cirecord.Attempt{{Number: 1, StartedAt: "2026-11-05T03:00:00Z"}},
 }
 
 func ciRun() object {
@@ -111,14 +111,14 @@ func TestAReadListsTheWorkflowRunsOfASuiteTheRecordLacks(t *testing.T) {
 		h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 1, "ci-ok"))
 		h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
 	}
-	held := cistore.State{
-		Checks: map[string]cistore.Check{
+	held := cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"ci-ok": {Name: "ci-ok", CheckRunID: 1, URL: "https://github.com/" + gitHubRepository + "/runs/1", Status: "completed",
 				Conclusion: "success", ObservedAt: "2026-11-05T03:01:00Z", AppID: contracts.GithubActionsAppID, SuiteID: "900"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		RunsWhole:   true,
-		SuiteFacts:  map[string]cistore.SuiteFacts{"900": ciFacts},
+		SuiteFacts:  map[string]cirecord.SuiteFacts{"900": ciFacts},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	}
 	h.putRecordAt(gitHubOwner, gitHubName, holding, held)
@@ -207,12 +207,12 @@ func TestAWholeReadMakesTheRunsWhole(t *testing.T) {
 	second := atHead(gitHubRepository, pull.sha, checkRun(2, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:02:00Z"))
 	second["started_at"] = "2026-11-05T03:00:20Z"
 	h.github.setCheckRuns(gitHubRepository, pull.sha, first, second)
-	h.putRecordAt(gitHubOwner, gitHubName, pull, cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putRecordAt(gitHubOwner, gitHubName, pull, cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"ci-ok": {Name: "ci-ok", CheckRunID: 2, URL: "https://github.com/" + gitHubRepository + "/runs/2", Status: "completed",
 				Conclusion: "success", ObservedAt: "2026-11-05T03:02:00Z", AppID: strconv.Itoa(otherApp)},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 
@@ -530,8 +530,8 @@ func testRequestedWorkflowListingFailure(t *testing.T, via bool) {
 					h.exec(`update pull_request_heads set read_via = $2 where repo = $1 and number = $3`,
 						repository, gitHubRepository, pull.number)
 				}
-				h.putRecordAt(gitHubOwner, gitHubName, pull, h.marked(cistore.State{
-					Checks: map[string]cistore.Check{
+				h.putRecordAt(gitHubOwner, gitHubName, pull, h.marked(cirecord.State{
+					Checks: map[string]cirecord.Check{
 						"old": {Name: "old", CheckRunID: 1, Status: "completed", Conclusion: "success",
 							AppID: contracts.GithubActionsAppID, SuiteID: "900", ObservedAt: "2026-11-05T03:01:00Z"},
 					},

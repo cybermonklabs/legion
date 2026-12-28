@@ -17,10 +17,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -28,11 +28,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/webhooktest"
 )
 
 type endingRecorder struct {
-	*cistore.Store
+	*cirecordtest.Store
 	check string
 }
 
@@ -47,11 +47,11 @@ func (r endingRecorder) Record(ctx context.Context, observation contracts.CIObse
 
 func (h *harness) failWebhookWritesOf(check string) {
 	h.t.Helper()
-	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, endingRecorder{Store: h.listener, check: check}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	h.webhook = webhooktest.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, endingRecorder{Store: h.listener, check: check})
 }
 
 func (h *harness) mountWebhook() {
-	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, h.listener, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	h.webhook = webhooktest.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, h.listener)
 }
 
 func (h *harness) subscribeTo(number int64) *nats.Subscription {
@@ -103,9 +103,9 @@ func (h *harness) waitForRequestOf(sha string, after uint64) contracts.CIVerifyR
 	})
 }
 
-func (h *harness) waitForState(why string, done func(cistore.State) bool) cistore.State {
+func (h *harness) waitForState(why string, done func(cirecord.State) bool) cirecord.State {
 	h.t.Helper()
-	return drivenUntil(h, why, func() (cistore.State, bool) {
+	return drivenUntil(h, why, func() (cirecord.State, bool) {
 		state, _, ok := h.record()
 		return state, ok && done(state)
 	})
@@ -132,7 +132,7 @@ func TestARefusedCreationWebhookIsFoundByTheVerifyReadAndTheHeadStaysOpen(t *tes
 	h.verifyPass()
 
 	h.noSettlement(settlements, "after the verify read that found the queued run")
-	state := h.waitForState("the verify read was not answered", func(st cistore.State) bool { return st.VerifiedRev >= request.Revision })
+	state := h.waitForState("the verify read was not answered", func(st cirecord.State) bool { return st.VerifiedRev >= request.Revision })
 	if got := state.Checks["test"]; got.CheckRunID != 2 || got.Status != "queued" {
 		t.Fatalf("the record holds test as %+v, want run 2 queued", got)
 	}
@@ -394,11 +394,11 @@ func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testi
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := js.KeyValue(bus.CIStateBucket)
+	kv, err := js.KeyValue(envoybustest.CIStateBucket)
 	if err != nil {
 		t.Fatalf("bind the CI bucket: %v", err)
 	}
-	requestKey := "verify." + cistore.Key(request.Head.Owner, request.Head.Repo, request.Head.Number, request.Head.SHA)
+	requestKey := "verify." + cirecord.Key(request.Head.Owner, request.Head.Repo, request.Head.Number, request.Head.SHA)
 	asked, err := kv.Get(requestKey)
 	if err != nil {
 		t.Fatalf("read the request: %v", err)
@@ -488,7 +488,7 @@ func TestPermanentVerifyFailuresAreTheOnesNoLaterReadMends(t *testing.T) {
 		{"the App is not installed", fmt.Errorf("token: %w", githubapp.ErrNoInstallation), true},
 		{"a page past the response limit", &githubapp.ResponseTooLargeError{Limit: 1 << 20}, true},
 		{"a listing past maxPages", errTooManyPages, true},
-		{"the answer's own write past the record's bound", fmt.Errorf("mark verified: %w", bus.ErrTooLarge), true},
+		{"the answer's own write past the record's bound", fmt.Errorf("mark verified: %w", envoybustest.ErrTooLarge), true},
 		{"GitHub's 403 or 404 on the head's read", fmt.Errorf("check runs: %w: Acme/Widgets", githubapp.ErrRepositoryUnreadable), true},
 		{"GitHub's 404", &githubapp.StatusError{Status: http.StatusNotFound}, true},
 		{"GitHub's 410", &githubapp.StatusError{Status: http.StatusGone}, true},
@@ -740,7 +740,7 @@ const (
 	namedPullPath          = "/repos/" + gitHubRepository + "/pulls/" + pullNumber
 )
 
-func runningSuiteHarness(t *testing.T, options ...cistore.Option) (h *harness, settlements, requests *nats.Subscription) {
+func runningSuiteHarness(t *testing.T, options ...cirecordtest.Option) (h *harness, settlements, requests *nats.Subscription) {
 	t.Helper()
 	h = newHarnessBeforeTheListener(t, verdictAppID)
 	h.verify = true
@@ -1118,7 +1118,7 @@ func TestAStaleCarriageCannotStampARestoredRetiredHead(t *testing.T) {
 	h.reconciler.startRead = true
 	writer := h.interposeProofWriter()
 	interleaved := false
-	writer.afterCarries = func(carriage cistore.Carriage) {
+	writer.afterCarries = func(carriage cirecord.Carriage) {
 		if !carriage.Carried || carriage.Stopped {
 			t.Fatalf("the old take-up did not see the current, carried head: %+v", carriage)
 		}
@@ -1575,7 +1575,7 @@ func TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits(t *testing.T) {
 func TestAVerifyPassLetsItsLeaseGoWhenADeleteIsNotAnsweredWithinRecordWait(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
-	h := newVerifyHarnessOn(t, verdictAppID, hold.URL(), bus.WithRequestWait(time.Hour))
+	h := newVerifyHarnessOn(t, verdictAppID, hold.URL(), envoybustest.WithRequestWait(time.Hour))
 	h.listHead()
 	callers, err := h.pool.Leases()
 	if err != nil {
@@ -1591,18 +1591,18 @@ func TestAVerifyPassLetsItsLeaseGoWhenADeleteIsNotAnsweredWithinRecordWait(t *te
 	}
 	h.reconciler.VerifyLeases = leases
 	writerClock := clocktest.New(h.ciClock.Now())
-	requests := cistore.NewVerifyWatch(logging.New("writer"))
+	requests := cirecord.NewVerifyWatch(logging.New("writer"))
 	t.Cleanup(func() { requests.End(h.natsGiveUp) })
 	h.reconciler.Open = func() (Writer, error) {
-		return cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, cistore.WithWriterClock(writerClock))
+		return cirecord.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, cirecord.WithWriterClock(writerClock))
 	}
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
 	h.github.setCheckRuns(gitHubRepository, headSHA, run)
 	h.post("check_run", webhookBody("check_run", run), "d1")
 	h.waitForRequest(0)
-	held := hold.Hold("$KV." + bus.CIStateBucket + ".verify." + cistore.Key(gitHubOwner, gitHubName, "7", headSHA))
+	held := hold.Hold("$KV." + envoybustest.CIStateBucket + ".verify." + cirecord.Key(gitHubOwner, gitHubName, "7", headSHA))
 	t.Cleanup(hold.Restore)
-	bound := writerClock.Now().Add(cistore.RecordWait)
+	bound := writerClock.Now().Add(cirecord.RecordWait)
 	passed := make(chan struct{})
 	go func() {
 		defer close(passed)
@@ -1631,12 +1631,12 @@ func (h *harness) writeReadRequest(pull fakePull) {
 
 func (h *harness) writeReadRequestOf(head contracts.CIHead) {
 	h.t.Helper()
-	kv, err := h.bus.JS().KeyValue(bus.CIStateBucket)
+	kv, err := h.bus.JS().KeyValue(envoybustest.CIStateBucket)
 	if err != nil {
 		h.t.Fatalf("open the CI bucket: %v", err)
 	}
 	value := fmt.Sprintf(`{"kind":"read","owner":%q,"repo":%q,"number":%q,"sha":%q}`, head.Owner, head.Repo, head.Number, head.SHA)
-	if _, err := kv.Create("read."+cistore.Key(head.Owner, head.Repo, head.Number, head.SHA), []byte(value)); err != nil {
+	if _, err := kv.Create("read."+cirecord.Key(head.Owner, head.Repo, head.Number, head.SHA), []byte(value)); err != nil {
 		h.t.Fatalf("write the read request of %s/%s#%s: %v", head.Owner, head.Repo, head.Number, err)
 	}
 }
@@ -1724,7 +1724,7 @@ func TestAReadRequestOfAClosedOrMovedHeadIsDeletedUnread(t *testing.T) {
 	}
 }
 
-func (h *harness) settleThroughVerify(settlements *nats.Subscription) cistore.Summary {
+func (h *harness) settleThroughVerify(settlements *nats.Subscription) cirecord.Summary {
 	h.t.Helper()
 	type answer struct {
 		Settled bool
@@ -1762,7 +1762,7 @@ func (h *harness) settleThroughVerify(settlements *nats.Subscription) cistore.Su
 		request = next.Request
 	}
 	h.t.Fatal("three verify passes published no settlement")
-	return cistore.Summary{}
+	return cirecord.Summary{}
 }
 
 func TestARequiredStatusThatLandsBeforeTheLastRunEndsIsInTheSettlement(t *testing.T) {

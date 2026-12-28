@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestAWaitingCopyHoldsNoCopyOfItsOwnEvent(t *testing.T) {
@@ -27,7 +27,7 @@ func TestAWaitingCopyHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	holderSubject := contracts.LegacyAgentSubject(holder)
 
 	rig := newRoleRig(t)
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, roleTopic)
 	recv := rig.receiver(t, holder)
 

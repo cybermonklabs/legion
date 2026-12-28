@@ -8,8 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestAForwardKeyedByADeliveredMentionSkipsTheWaitForAnUnnamedMention(t *testing.T) {
@@ -46,7 +46,7 @@ func TestAForwardKeyedByADeliveredMentionSkipsTheWaitForAnUnnamedMention(t *test
 	seedDelivery(t, rig.database, commentID, firstTarget, "", "resumed")
 	seedDelivery(t, rig.database, commentID, secondTarget, "", "resumed")
 
-	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, routed, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 
 	laterBody := "and one more thing"
 	laterID := seedComment(t, rig.database, "T-1", alice, laterBody, nil)
@@ -124,7 +124,7 @@ func TestAForwardKeyedByAFailedMentionStillWaitsForAnUnnamedMention(t *testing.T
 	seedDelivery(t, rig.database, commentID, firstTarget, "", "resumed")
 	seedDelivery(t, rig.database, commentID, secondTarget, "", "resumed")
 
-	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, routed, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 
 	laterBody := "and one more thing"
 	laterID := seedComment(t, rig.database, "T-1", alice, laterBody, nil)

@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type creditMentionFixture struct {
@@ -212,7 +212,7 @@ func TestACreditThisReadResolvedTheRoleMentionToKeepsItsCopy(t *testing.T) {
 
 	rig := newRoleRig(t)
 	rig.database, _ = frozenDatabaseClock(t, rig.database)
-	rig.claim(t, role, credit.ID, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, credit.ID, roleresolution.SessionEntry{SelfSubscribed: true})
 	seedIssue(t, rig.database, "T-1", nil)
 	claimIssue(t, rig.database, "T-1", claimant)
 	notes := seedDocument(t, rig.database, new("T-1"), "notes", credit, []model.Actor{credit})

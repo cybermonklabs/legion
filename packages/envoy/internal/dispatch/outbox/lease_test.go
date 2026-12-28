@@ -16,8 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -228,16 +227,16 @@ func (c *sendCounter) forSubject(event int64, subject string) int {
 
 // countingClient is a bus client whose windows count every envelope they send.
 type countingClient struct {
-	*bus.Client
+	*envoybustest.Client
 	counter *sendCounter
 }
 
-func (c countingClient) WindowUntil(deadline func() time.Time) bus.Sender {
+func (c countingClient) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return countingSender{Sender: c.Client.WindowUntil(deadline), counter: c.counter}
 }
 
 type countingSender struct {
-	bus.Sender
+	envoybustest.Sender
 	counter *sendCounter
 }
 
@@ -246,7 +245,7 @@ func (s countingSender) PublishAsync(item contracts.Envelope) <-chan error {
 	return s.Sender.PublishAsync(item)
 }
 
-func (s countingSender) Request(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan error {
+func (s countingSender) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
 	s.counter.add(item)
 	return s.Sender.Request(subject, item, opts)
 }
@@ -261,13 +260,13 @@ func startProcess(t *testing.T, name string, database *store.Store, url string, 
 // startProcessWith connects to an already provisioned bus with options, lets with amend the
 // process's Deps, and calls set on the constructed outbox before starting Run. Either callback
 // can be nil.
-func startProcessWith(t *testing.T, name string, database *store.Store, url string, counter *sendCounter, with func(*bus.Client, *Deps), set func(*Outbox), options ...bus.ConnectOption) *process {
+func startProcessWith(t *testing.T, name string, database *store.Store, url string, counter *sendCounter, with func(*envoybustest.Client, *Deps), set func(*Outbox), options ...envoybustest.ConnectOption) *process {
 	t.Helper()
-	client, err := bus.Connect([]string{url}, options...)
+	client, err := envoybustest.Connect([]string{url}, options...)
 	if err != nil {
 		t.Fatalf("connect %s's NATS client: %v", name, err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	pool, err := database.Pool.Outbox()
 	if err != nil {
 		t.Fatalf("open %s's outbox pool: %v", name, err)
@@ -403,12 +402,12 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	holdClock := clocktest.New(time.Time{})
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url}, bus.WithWindowClock(holdClock))
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(holdClock))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	outbox := New(Deps{Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener})
 	timers := clocktest.New(time.Time{})
 	outbox.holdClock, outbox.clock = holdClock, timers
@@ -567,7 +566,7 @@ func backOffState(t *testing.T, database *store.Store, eventID int64) (published
 func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	epoch := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
 	fake := clocktest.New(epoch)
 	database, move := databaseMoment(t, storetest.Open(t), fake)
@@ -575,12 +574,12 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	counter := &sendCounter{}
 	start := func(name string, database *store.Store, tracer *statementTracer) (*process, func() int64) {
 		var rests func() int64
-		p := startProcessWith(t, name, database, url, counter, func(_ *bus.Client, deps *Deps) {
+		p := startProcessWith(t, name, database, url, counter, func(_ *envoybustest.Client, deps *Deps) {
 			deps.Store = tracedStore(t, deps.Store, tracer)
 		}, func(o *Outbox) {
 			o.holdClock, o.clock = fake, fake
 			rests = standbyWaits(o)
-		}, bus.WithWindowClock(fake))
+		}, envoybustest.WithWindowClock(fake))
 		return p, rests
 	}
 	firstSQL, secondSQL := &statementTracer{}, &statementTracer{}
@@ -638,7 +637,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 //nolint:paralleltest // neither process's timer clock moves; only a wake can let the standby try before its lapse timer.
 func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	counter := &sendCounter{}
@@ -848,7 +847,7 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, url)
 	timers, holdClock := clocktest.New(time.Time{}), clocktest.New(time.Time{})
 	database := storetest.Open(t)
@@ -856,7 +855,7 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	counter := &sendCounter{}
 	cut := startProcessWith(t, "cut", database, proxy.URL(), counter, nil, func(o *Outbox) {
 		o.clock, o.holdClock = timers, holdClock
-	}, bus.WithWindowClock(holdClock))
+	}, envoybustest.WithWindowClock(holdClock))
 	waitFor(t, "the first process taking the publisher hold", cut.outbox.Publishing)
 	stagePublisherHold(t, database, cut.outbox.instance)
 	var waits func() int64
@@ -894,7 +893,7 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, url)
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
@@ -903,7 +902,7 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	ack := clocktest.New(time.Time{})
 	probes := &probeClock{Clock: fake, fake: fake}
 	silent := startProcessWith(t, "silent", database, proxy.URL(), counter, nil, probes.setOutboxWithHoldClock,
-		bus.WithWindowClock(probes), bus.WithPublishAcknowledgementClock(ack))
+		envoybustest.WithWindowClock(probes), envoybustest.WithPublishAcknowledgementClock(ack))
 	waitFor(t, "the first process taking the publisher hold", silent.outbox.Publishing)
 	working := startProcess(t, "working", storetest.SecondProcess(t, database), url, counter)
 
@@ -984,22 +983,22 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	counter := &sendCounter{}
 	holdClock := clocktest.New(time.Time{})
 	holder := startProcessWith(t, "holder", database, url, counter, nil, func(o *Outbox) {
 		o.holdClock = holdClock
-	}, bus.WithWindowClock(holdClock))
+	}, envoybustest.WithWindowClock(holdClock))
 	waitFor(t, "the holder taking the publisher hold", holder.outbox.Publishing)
 	stagePublisherHold(t, database, holder.outbox.instance)
 
-	client, err := bus.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the standby's NATS client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	tracer := &statementTracer{}
 	standby := New(Deps{
 		Store:     tracedStore(t, storetest.SecondProcess(t, database), tracer),
@@ -1034,7 +1033,7 @@ type fenceAfterFirstSend struct {
 	passed atomic.Bool
 }
 
-func (p *fenceAfterFirstSend) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *fenceAfterFirstSend) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -1102,7 +1101,7 @@ type reconnectedQuietly struct {
 
 func (p *reconnectedQuietly) Connected() bool { return p.connected.Load() }
 
-func (p *reconnectedQuietly) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *reconnectedQuietly) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -1186,12 +1185,12 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	// Time reads are distinct but no renewal can fall due while the record runs.
 	renewals := steppingClock{clocktest.New(time.Time{})}
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url}, bus.WithWindowClock(renewals))
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(renewals))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	outbox := New(Deps{Store: tracedStore(t, database, tracer), Publisher: client})
 	outbox.holdClock = renewals
 	hold, _ := outbox.tryHold(ctx)

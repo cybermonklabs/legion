@@ -86,11 +86,11 @@ go_test(
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/cirecord",
+        "//packages/envoy/cirecord/cirecordtest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/cistore",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cichecks",
@@ -104,6 +104,7 @@ go_test(
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testnatsstream",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",

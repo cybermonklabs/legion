@@ -11,9 +11,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type fakeStreamPublisher struct {
@@ -79,7 +80,7 @@ func TestTheStartCheckDecidesByTheStreamsAnswer(t *testing.T) {
 		{name: "already missing", connection: "ready", want: streamMissing, level: slog.LevelError, message: "the NATS stream does not exist"},
 		{name: "late connection with no stream", connection: "late", want: streamMissing, level: slog.LevelError, message: "the NATS stream does not exist"},
 		{name: "no connection before the bound", connection: "never", want: streamUnknown, level: slog.LevelInfo, message: "NATS did not answer at start"},
-		{name: "denied", connection: "ready", readErr: bus.ErrPublishDenied, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
+		{name: "denied", connection: "ready", readErr: envoybustest.ErrPublishDenied, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
 		{name: "timed out", connection: "ready", readErr: context.DeadlineExceeded, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
 		{name: "JetStream disabled", connection: "ready", readErr: natsgo.ErrJetStreamNotEnabled, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
 	} {
@@ -138,9 +139,9 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 		{name: "present to missing", initial: streamPresent, want: streamMissing, level: slog.LevelError, message: "the NATS stream is missing"},
 		{name: "still missing", initial: streamMissing, want: streamMissing},
 		{name: "missing to present", initial: streamMissing, want: streamPresent, found: true, level: slog.LevelInfo, message: "the NATS stream is back"},
-		{name: "present to unknown", initial: streamPresent, want: streamUnknown, err: bus.ErrPublishDenied, level: slog.LevelWarn, message: "could not read the NATS stream"},
-		{name: "missing to unknown", initial: streamMissing, want: streamUnknown, err: bus.ErrPublishDenied, level: slog.LevelWarn, message: "could not read the NATS stream"},
-		{name: "still unknown", initial: streamUnknown, want: streamUnknown, err: bus.ErrPublishDenied},
+		{name: "present to unknown", initial: streamPresent, want: streamUnknown, err: envoybustest.ErrPublishDenied, level: slog.LevelWarn, message: "could not read the NATS stream"},
+		{name: "missing to unknown", initial: streamMissing, want: streamUnknown, err: envoybustest.ErrPublishDenied, level: slog.LevelWarn, message: "could not read the NATS stream"},
+		{name: "still unknown", initial: streamUnknown, want: streamUnknown, err: envoybustest.ErrPublishDenied},
 		{name: "replaced connection", initial: streamMissing, want: streamMissing, found: true, stale: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -226,8 +227,8 @@ func wantStreamLog(t *testing.T, log *logtest.Recorder, level slog.Level, messag
 		}
 		return true
 	})
-	if (level != slog.LevelInfo || message == "the NATS stream is back") && stream != bus.Stream {
-		t.Errorf("log stream = %q, want %q", stream, bus.Stream)
+	if (level != slog.LevelInfo || message == "the NATS stream is back") && stream != testnatsstream.NotificationsStream {
+		t.Errorf("log stream = %q, want %q", stream, testnatsstream.NotificationsStream)
 	}
 	if err != cause {
 		t.Errorf("log error = %v, want %v", err, cause)

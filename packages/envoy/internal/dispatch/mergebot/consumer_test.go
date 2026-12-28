@@ -14,8 +14,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -42,24 +41,24 @@ func TestRunnerEventTransactionDeduplicatesRedeliveryAndRepublish(t *testing.T) 
 		t.Fatal(err)
 	}
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	bustest.SetStreamDuplicateWindow(t, js, 100*time.Millisecond)
+	envoybustest.SetStreamDuplicateWindow(t, js, 100*time.Millisecond)
 	streamID := streamIdentity(t, js)
 	const durable = "merge-bot-runner-events"
 	const subject = "notifications.legion.infra.mergebot.run.started"
-	if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
 		Durable: durable, FilterSubject: "notifications.legion.infra.mergebot.run.>",
 		AckPolicy: natsgo.AckExplicitPolicy, AckWait: 500 * time.Millisecond, MaxAckPending: 1,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	sub, err := js.PullSubscribe("notifications.legion.infra.mergebot.run.>", "", natsgo.Bind(bus.Stream, durable))
+	sub, err := js.PullSubscribe("notifications.legion.infra.mergebot.run.>", "", natsgo.Bind(testnatsstream.NotificationsStream, durable))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,11 +151,11 @@ func TestRunnerEventTransactionDeduplicatesRedeliveryAndRepublish(t *testing.T) 
 // streamIdentity is the stream's identity (bus.StreamIDMetadataKey).
 func streamIdentity(t *testing.T, js natsgo.JetStreamContext) string {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := info.Config.Metadata[bus.StreamIDMetadataKey]
+	id := info.Config.Metadata[envoybustest.StreamIDMetadataKey]
 	if id == "" {
 		t.Fatal("the stream has no identity")
 	}
@@ -174,14 +173,14 @@ func newRunnerConsumerRig(t *testing.T) *runnerConsumerRig {
 	t.Helper()
 	pool := runnerConsumerPool(t)
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	bustest.SetStreamDuplicateWindow(t, js, 100*time.Millisecond)
+	envoybustest.SetStreamDuplicateWindow(t, js, 100*time.Millisecond)
 	return &runnerConsumerRig{pool: pool, conn: conn, js: js, url: url}
 }
 
@@ -191,7 +190,7 @@ func newRunnerConsumerRig(t *testing.T) *runnerConsumerRig {
 func newReconnectingRunnerConsumerRig(t *testing.T, urls []string, connect string, s testnatsstream.Settings) *runnerConsumerRig {
 	t.Helper()
 	pool := runnerConsumerPool(t)
-	bustest.ProvisionStream(t, urls, s)
+	envoybustest.ProvisionStream(t, urls, s)
 	conn, err := natsgo.Connect(connect, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond))
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +271,7 @@ func (r *runnerConsumerRig) publishEnvelope(t *testing.T, subject, source, id st
 
 func (r *runnerConsumerRig) fetch(t *testing.T) *natsgo.Msg {
 	t.Helper()
-	sub, err := r.js.PullSubscribe("", "", natsgo.Bind(bus.Stream, "merge-bot-runner-events"))
+	sub, err := r.js.PullSubscribe("", "", natsgo.Bind(testnatsstream.NotificationsStream, "merge-bot-runner-events"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +306,7 @@ func (r *runnerConsumerRig) position(t *testing.T) (int64, string) {
 func (r *runnerConsumerRig) consumerNames(t *testing.T) []string {
 	t.Helper()
 	var names []string
-	for name := range r.js.ConsumerNames(bus.Stream) {
+	for name := range r.js.ConsumerNames(testnatsstream.NotificationsStream) {
 		names = append(names, name)
 	}
 	slices.Sort(names)
@@ -340,7 +339,7 @@ func (r *runnerConsumerRig) awaitPull(t *testing.T, running func()) {
 	t.Helper()
 	testwait.Until(t, "the reader to wait in a pull", func() (string, bool) {
 		running()
-		info, err := r.js.ConsumerInfo(bus.Stream, bus.DispatchMergeBotRunnerDurable)
+		info, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchMergeBotRunnerDurable)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -367,7 +366,7 @@ func TestRunnerConsumerRestartsWithoutReplacingDurable(t *testing.T) {
 	if err := first.Bind(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	before, err := r.js.ConsumerInfo(bus.Stream, "merge-bot-runner-events")
+	before, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, "merge-bot-runner-events")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +386,7 @@ func TestRunnerConsumerRestartsWithoutReplacingDurable(t *testing.T) {
 	if err := second.Bind(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	after, err := r.js.ConsumerInfo(bus.Stream, "merge-bot-runner-events")
+	after, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, "merge-bot-runner-events")
 	if err != nil || !after.Created.Equal(before.Created) {
 		t.Fatalf("restart changed durable creation time: before %v, after %+v, %v", before.Created, after, err)
 	}
@@ -472,11 +471,11 @@ func TestRunnerConsumerTakeoverKeepsDurableAndMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	ack := r.publish(t, "started", "run-a")
-	before, err := r.js.ConsumerInfo(bus.Stream, "merge-bot-runner-events")
+	before, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, "merge-bot-runner-events")
 	if err != nil {
 		t.Fatal(err)
 	}
-	streamBefore, err := r.js.StreamInfo(bus.Stream)
+	streamBefore, err := r.js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +483,7 @@ func TestRunnerConsumerTakeoverKeepsDurableAndMessages(t *testing.T) {
 	if err := second.Bind(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	after, err := r.js.ConsumerInfo(bus.Stream, "merge-bot-runner-events")
+	after, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, "merge-bot-runner-events")
 	if err != nil || !after.Created.Equal(before.Created) {
 		t.Fatalf("takeover replaced the durable: before %v, after %+v, %v", before.Created, after, err)
 	}
@@ -492,18 +491,18 @@ func TestRunnerConsumerTakeoverKeepsDurableAndMessages(t *testing.T) {
 	if !slices.Equal(after.Config.FilterSubjects, want) {
 		t.Fatalf("filters = %v, want %v", after.Config.FilterSubjects, want)
 	}
-	streamAfter, err := r.js.StreamInfo(bus.Stream)
+	streamAfter, err := r.js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil || streamAfter.State.Msgs != streamBefore.State.Msgs {
 		t.Fatalf("takeover changed stream messages: before %d, after %+v, %v", streamBefore.State.Msgs, streamAfter, err)
 	}
-	if _, err := r.js.GetMsg(bus.Stream, ack.Sequence); err != nil {
+	if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, ack.Sequence); err != nil {
 		t.Fatalf("takeover removed the runner event: %v", err)
 	}
 	// The control is a real delete and recreate on this test's server, not production's path.
-	if err := r.js.DeleteConsumer(bus.Stream, "merge-bot-runner-events"); err != nil {
+	if err := r.js.DeleteConsumer(testnatsstream.NotificationsStream, "merge-bot-runner-events"); err != nil {
 		t.Fatal(err)
 	}
-	control, err := r.js.AddConsumer(bus.Stream, &after.Config)
+	control, err := r.js.AddConsumer(testnatsstream.NotificationsStream, &after.Config)
 	if err != nil || control.Created.Equal(before.Created) {
 		t.Fatalf("delete/recreate control did not change creation time: %+v, %v", control, err)
 	}
@@ -518,7 +517,7 @@ func TestRunnerConsumerFilterIsTheRunSubjectAlone(t *testing.T) {
 	if err := c.Bind(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	info, err := r.js.ConsumerInfo(bus.Stream, "merge-bot-runner-events")
+	info, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, "merge-bot-runner-events")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +532,7 @@ func TestRunnerConsumerFilterIsTheRunSubjectAlone(t *testing.T) {
 	if !natsserver.SubjectsCollide(contracts.GithubTopicPrefix+"*.*.workflow.runner-results_yaml.>", github) {
 		t.Fatal("the control, the cut runner-results.yaml filter, did not overlap GitHub's subjects")
 	}
-	if !slices.Contains(bus.StreamCarriedSubjects(), "notifications.legion.>") {
+	if !slices.Contains(envoybustest.StreamCarriedSubjects(), "notifications.legion.>") {
 		t.Fatal("the keeper's source subjects do not cover Legion events")
 	}
 }
@@ -555,7 +554,7 @@ func TestRunnerConsumerReadsNoWorkflowEnvelopeAndNoPublishedEvent(t *testing.T) 
 		t.Fatal(err)
 	}
 	r.publishWorkflow(t, "acme", "widgets", "1234", "1")
-	info, err := r.js.ConsumerInfo(bus.Stream, "merge-bot-runner-events")
+	info, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, "merge-bot-runner-events")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -669,7 +668,7 @@ func TestRunnerConsumerRunSurvivesIdlePulls(t *testing.T) {
 			t.Fatalf("reader stopped before the idle period: %v", err)
 		default:
 		}
-		_, err := r.js.ConsumerInfo(bus.Stream, "merge-bot-runner-events")
+		_, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, "merge-bot-runner-events")
 		return fmt.Sprint(err), err == nil
 	})
 	testwait.Span(t, time.Second, "the NATS pull's own 250ms expiry has no signal exposed to the test")
@@ -706,11 +705,11 @@ func TestRunnerConsumerRunKeepsReadingThroughAConsumerLeaderChange(t *testing.T)
 	r.publish(t, "started", "run-before")
 	r.awaitWrites(t, 1, running)
 	r.awaitPull(t, running)
-	before, err := r.js.ConsumerInfo(bus.Stream, bus.DispatchMergeBotRunnerDurable)
+	before, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchMergeBotRunnerDurable)
 	if err != nil || before.Cluster == nil || before.Cluster.Leader == "" {
 		t.Fatalf("the durable's leader before the step-down: %+v, %v", before, err)
 	}
-	reply, err := r.conn.Request("$JS.API.CONSUMER.LEADER.STEPDOWN."+bus.Stream+"."+bus.DispatchMergeBotRunnerDurable, nil, 10*time.Second)
+	reply, err := r.conn.Request("$JS.API.CONSUMER.LEADER.STEPDOWN."+testnatsstream.NotificationsStream+"."+envoybustest.DispatchMergeBotRunnerDurable, nil, 10*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -722,7 +721,7 @@ func TestRunnerConsumerRunKeepsReadingThroughAConsumerLeaderChange(t *testing.T)
 	}
 	testwait.Until(t, "another member to lead the durable", func() (string, bool) {
 		running()
-		info, err := r.js.ConsumerInfo(bus.Stream, bus.DispatchMergeBotRunnerDurable)
+		info, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchMergeBotRunnerDurable)
 		if err != nil || info.Cluster == nil {
 			return fmt.Sprint(err), false
 		}
@@ -766,7 +765,7 @@ func TestRunnerConsumerUsesDispatchGrantWithoutDelete(t *testing.T) {
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
 	}})
-	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{Environment: testnats.SeedOnly("")})
+	envoybustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{Environment: testnats.SeedOnly("")})
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)
 	adminJS, err := admin.JetStream(testnats.MaxWait(t))
@@ -802,7 +801,7 @@ func TestRunnerConsumerUsesDispatchGrantWithoutDelete(t *testing.T) {
 	if err := c.ReadOne(t.Context()); err != nil {
 		t.Fatalf("Dispatch could not pull and acknowledge the event: %v", err)
 	}
-	info, err := adminJS.ConsumerInfo(bus.Stream, "merge-bot-runner-events")
+	info, err := adminJS.ConsumerInfo(testnatsstream.NotificationsStream, "merge-bot-runner-events")
 	if err != nil || info.NumAckPending != 0 || info.AckFloor.Stream == 0 {
 		t.Fatalf("the event was not acknowledged: info %+v, error %v", info, err)
 	}
@@ -840,7 +839,7 @@ func TestRunnerConsumerUsesDispatchGrantWithoutDelete(t *testing.T) {
 	} else if !errors.Is(err, natsgo.ErrPermissionViolation) || !strings.Contains(err.Error(), subject) {
 		t.Fatalf("delete refusal = %v, want a permission violation for %s", err, subject)
 	}
-	if _, err := adminJS.ConsumerInfo(bus.Stream, "merge-bot-runner-events"); err != nil {
+	if _, err := adminJS.ConsumerInfo(testnatsstream.NotificationsStream, "merge-bot-runner-events"); err != nil {
 		t.Fatalf("the refused delete changed the durable: %v", err)
 	}
 }

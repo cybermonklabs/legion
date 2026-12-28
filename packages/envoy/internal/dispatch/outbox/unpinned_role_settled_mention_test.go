@@ -7,8 +7,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestAForwardCarriesTheKeyOfALiveUnnamedMentionBesideASettledOne(t *testing.T) {
@@ -22,7 +22,7 @@ func TestAForwardCarriesTheKeyOfALiveUnnamedMentionBesideASettledOne(t *testing.
 	route := "role:" + routed
 
 	rig := newRoleRig(t)
-	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, routed, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+routed)
 	rig.silent(t, contracts.RoleTopicPrefix+settled)
 	rig.silent(t, contracts.RoleTopicPrefix+live)
@@ -70,7 +70,7 @@ func TestAForwardCarriesTheKeyOfALapsedUnnamedMentionBesideASettledOne(t *testin
 
 	rig := newRoleRig(t)
 	rig.database, _ = frozenDatabaseClock(t, rig.database)
-	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, routed, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+routed)
 	rig.silent(t, contracts.RoleTopicPrefix+settled)
 	rig.silent(t, contracts.RoleTopicPrefix+lapsed)
@@ -116,7 +116,7 @@ func TestAForwardGoesUnkeyedOnceTheOneUnnamedMentionHasSettled(t *testing.T) {
 	route := "role:" + routed
 
 	rig := newRoleRig(t)
-	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, routed, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+routed)
 	rig.silent(t, contracts.RoleTopicPrefix+mentioned)
 	recv := rig.receiver(t, holder)

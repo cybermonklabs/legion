@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 )
@@ -35,7 +35,7 @@ func TestAWindowSettlementSharesItsTransactionAndRespectsServingMode(t *testing.
 			if err != nil || !found {
 				t.Fatalf("read legacy settlement: found=%t, err=%v", found, err)
 			}
-			payload := map[string]any{"kind": "checks", "repo": repo, "number": "7", "sha": head, "check_runs": cistore.SummaryOf(state).CheckRuns}
+			payload := map[string]any{"kind": "checks", "repo": repo, "number": "7", "sha": head, "check_runs": cirecord.SummaryOf(state).CheckRuns}
 			raw, err := json.Marshal(payload)
 			if err != nil {
 				t.Fatal(err)

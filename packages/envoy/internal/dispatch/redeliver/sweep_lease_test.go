@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -219,7 +219,9 @@ func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInte
 				logs := &lockedBuffer{}
 				lease := &sweepLease{}
 				sweeper := &redeliver.Sweeper{
-					Open:   func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, errNoStateInABubble },
+					Open: func(context.Context) (envoybustest.KeyValue, error) {
+						return envoybustest.KeyValue{}, errNoStateInABubble
+					},
 					Logger: slog.New(slog.NewTextHandler(logs, nil)),
 				}
 				ctx, cancel := context.WithCancel(context.Background())
@@ -297,7 +299,7 @@ func TestNoSweepOfALoneProcessIsSkippedAsAPeriodAlreadyServed(t *testing.T) {
 	swept := &lockedBuffer{}
 	sweeper := &redeliver.Sweeper{
 		GitHub: recordingGitHub{events: events},
-		Open:   func(context.Context) (bus.KeyValue, error) { return state, nil },
+		Open:   func(context.Context) (envoybustest.KeyValue, error) { return state, nil },
 		Logger: slog.New(slog.NewTextHandler(io.MultiWriter(events, swept), nil)),
 		Clock:  fake,
 	}

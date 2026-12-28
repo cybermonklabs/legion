@@ -21,7 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -605,7 +605,7 @@ func errorCode(response *httptest.ResponseRecorder) string {
 }
 
 func natsConnect(values map[string]string, url string) error {
-	client, err := bus.Connect([]string{url}, bus.WithEnvironment(envGetter(values).lookup))
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithEnvironment(envGetter(values).lookup))
 	if err == nil {
 		client.Close()
 	}

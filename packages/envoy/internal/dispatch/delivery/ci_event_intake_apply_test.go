@@ -12,10 +12,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func writingRegistry(calls *recordingCI, answer func(context.Context, pgx.Tx, cievents.Message) error) *cievents.Registry {
@@ -492,8 +492,8 @@ func TestABindThatCannotBindTheDurableMarksNothing(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store octo-org/octo-repo#43 at %s: %v", head, err)
 	}
-	if err := r.js.DeleteStream(bus.Stream); err != nil {
-		t.Fatalf("delete %s, so no bind can read it: %v", bus.Stream, err)
+	if err := r.js.DeleteStream(testnatsstream.NotificationsStream); err != nil {
+		t.Fatalf("delete %s, so no bind can read it: %v", testnatsstream.NotificationsStream, err)
 	}
 	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
 		t.Fatalf("clear the marks the head's own write made: %v", err)

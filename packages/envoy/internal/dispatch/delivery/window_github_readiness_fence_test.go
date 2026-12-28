@@ -20,10 +20,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/webhooktest"
 )
 
 func readinessDismissal(t *testing.T) *contracts.Envelope {
@@ -676,7 +675,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "99")
 			sink := &readinessWebhookSink{in: in}
 			response := httptest.NewRecorder()
-			webhook.GitHubHandler(secret, "", "", sink, sink, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithCICopies(true, func() int64 { return 1 }, nil), webhook.WithStatusApp("99"))(response, req)
+			webhooktest.GitHubHandler(secret, "", "", sink, sink, webhooktest.WithCICopies(true, func() int64 { return 1 }, nil), webhooktest.WithStatusApp("99"))(response, req)
 			if response.Code != http.StatusOK {
 				t.Fatalf("signed check-run delivery failed: %d %s", response.Code, response.Body.String())
 			}

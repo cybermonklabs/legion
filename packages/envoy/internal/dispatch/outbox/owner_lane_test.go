@@ -15,16 +15,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func (r *roleRig) laterEvent(t *testing.T, key string, actor model.Actor) model.Event {
@@ -43,8 +43,8 @@ func TestAnOwnerOfTheStalledHoldersBatchIsReleasedBeforeTheBatchEnds(t *testing.
 	)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	rig := newRoleRigWithAckClock(t, clocktest.New(time.Time{}))
-	rig.claim(t, stalledRole, stalledHolder, session.SessionEntry{SelfSubscribed: true})
-	rig.claim(t, liveRole, liveHolder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, stalledRole, stalledHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, liveRole, liveHolder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.narrowAgentCapture(t, liveHolder)
 	stalled := rig.receiver(t, stalledHolder)
 	live := rig.receiver(t, liveHolder)
@@ -77,7 +77,7 @@ func TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledg
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	ack := clocktest.New(time.Time{})
 	rig := newRoleRigWithAckClock(t, ack)
-	rig.claim(t, stalledRole, stalledHolder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, stalledRole, stalledHolder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.narrowAgentCapture(t)
 	silent := rig.receiver(t, stalledHolder)
 	topic := subscribe(t, rig.conn, "notifications.dispatch.issue.*.message.created")
@@ -137,7 +137,7 @@ func TestAnEventCommittedWhileItsOwnerIsInFlightIsReadWhenThatOwnerIsBack(t *tes
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	ack, timers := clocktest.New(time.Time{}), clocktest.New(time.Time{})
 	rig := newRoleRigWithAckClock(t, ack)
-	rig.claim(t, stalledRole, stalledHolder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, stalledRole, stalledHolder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.narrowAgentCapture(t)
 	silent := rig.receiver(t, stalledHolder)
 	topic := subscribe(t, rig.conn, issueTopic)
@@ -199,7 +199,7 @@ func (p *answeringTopics) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
-func (p *answeringTopics) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *answeringTopics) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -235,8 +235,8 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	})
 
 	publisher := &answeringTopics{answers: map[string]error{
-		contracts.DispatchIssueSubject("TT", "T-1", "message.created"): fmt.Errorf("bus: %w", bus.ErrUnavailable),
-		contracts.LegacyAgentSubject("writer"):                         fmt.Errorf("bus: %w", bus.ErrPublishDenied),
+		contracts.DispatchIssueSubject("TT", "T-1", "message.created"): fmt.Errorf("bus: %w", envoybustest.ErrUnavailable),
+		contracts.LegacyAgentSubject("writer"):                         fmt.Errorf("bus: %w", envoybustest.ErrPublishDenied),
 	}}
 	deps := Deps{Store: database, Publisher: publisher}
 	holder := holding(t, deps).instance
@@ -250,7 +250,7 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	}
 	reached := []string{contracts.LegacyDispatchIssueSubject("T-2", denied.Type), contracts.DispatchIssueSubject("TT", "T-2", denied.Type)}
 	attempts, failure, destinations := eventState(t, database, denied.ID)
-	if attempts != 1 || failure == nil || !strings.Contains(*failure, bus.ErrPublishDenied.Error()) || !slices.Equal(destinations, reached) {
+	if attempts != 1 || failure == nil || !strings.Contains(*failure, envoybustest.ErrPublishDenied.Error()) || !slices.Equal(destinations, reached) {
 		t.Fatalf("event %d has attempt_count %d, publish_error %s and published_destinations %v, want the one attempt its denial counts, naming the denial, with %v reached",
 			denied.ID, attempts, publishFailure(failure), destinations, reached)
 	}

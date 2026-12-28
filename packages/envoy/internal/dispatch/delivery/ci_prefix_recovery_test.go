@@ -15,12 +15,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const stepFExpiredTTL = "3s"
@@ -63,7 +63,7 @@ func newStepFRig(t *testing.T, anchorTTL string, retainedPush ...bool) *stepFRig
 	return r
 }
 
-func (r *stepFRig) stream() bus.NotificationStreamState {
+func (r *stepFRig) stream() envoybustest.NotificationStreamState {
 	r.t.Helper()
 	state, err := r.publisher.Bus.NotificationStreamInfo(r.t.Context())
 	if err != nil || state.Now.IsZero() || state.Epoch == 0 {
@@ -98,7 +98,7 @@ func (r *stepFRig) receipt(msg contracts.Envelope) uint64 {
 	return publishTTLItem(r.t, r.repairRig, msg, msg.DedupeKey, contracts.GitHubCIReceiptTTL.String())
 }
 
-func (r *stepFRig) expire(prefix bool) bus.NotificationStreamState {
+func (r *stepFRig) expire(prefix bool) envoybustest.NotificationStreamState {
 	r.t.Helper()
 	r.waitExpired()
 	state := r.stream()
@@ -116,7 +116,7 @@ func (r *stepFRig) waitExpired() {
 	}
 	for _, seq := range r.lost {
 		testwait.Until(r.t, fmt.Sprintf("stock NATS to expire copy %d", seq), func() (error, bool) {
-			_, err := r.js.GetMsg(bus.Stream, seq)
+			_, err := r.js.GetMsg(testnatsstream.NotificationsStream, seq)
 			return err, errors.Is(err, natsgo.ErrMsgNotFound)
 		})
 	}
@@ -170,7 +170,7 @@ func (r *stepFRig) missedRun(id int64, guid string) contracts.Envelope {
 func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 	t.Parallel()
 	r := newRepairRigWithOptions(t, ciRigOptions{maxAge: 72 * time.Hour})
-	if err := bustest.ProvisionCIEvidence(r.js, 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(r.js, 1); err != nil {
 		t.Fatal(err)
 	}
 	r.publisher.RawStream = cievidence.CopiesStream
@@ -178,7 +178,9 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 	r.openHead(121, sha)
 	const prior, missed = 71000, 71001
 	at := time.Now().UTC().Truncate(time.Second)
-	connect := func(name string) (*bus.Client, error) { return bus.Connect([]string{r.url}, bus.WithName(name)) }
+	connect := func(name string) (*envoybustest.Client, error) {
+		return envoybustest.Connect([]string{r.url}, envoybustest.WithName(name))
+	}
 	start := func() func() {
 		t.Helper()
 		ctx, cancel := context.WithCancel(t.Context())
@@ -230,13 +232,13 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 	}
 	stop := start()
 	_, _, floor := copies("last-applied-before-outage", prior)
-	awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, floor)
+	awaitFloor(cievidence.CopiesStream, envoybustest.DispatchCIDurable, floor)
 	stop()
 	stream, err := r.js.StreamInfo(cievidence.CopiesStream)
 	if err != nil {
 		t.Fatal(err)
 	}
-	epoch := bus.StreamEpoch(stream.Created)
+	epoch := envoybustest.StreamEpoch(stream.Created)
 	var lastCopy, lastReceipt uint64
 	for _, delivery := range []string{"missed-before-reconnect", "missed-before-reconnect-redelivery"} {
 		input, raw, seq := copies(delivery, missed)
@@ -257,7 +259,7 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 	}
 	testwait.Eventually(t, "the real copy age limit to expire the unread prefix", func() bool {
 		info, err := r.js.StreamInfo(cievidence.CopiesStream)
-		return err == nil && info.State.FirstSeq > lastCopy && bus.StreamEpoch(info.Created) == epoch
+		return err == nil && info.State.FirstSeq > lastCopy && envoybustest.StreamEpoch(info.Created) == epoch
 	})
 	if got := r.paths(); len(got) != 0 {
 		t.Fatalf("stopped intake spent a read: %v", got)
@@ -279,11 +281,11 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 		t.Fatalf("receipt-backed recovery read nothing: receipt rows=%d, loss ranges=%d, query=%v\n%s\n%s",
 			receipts, ranges, err, r.logs.String(), r.stepLogs.String())
 	}
-	answer, err := r.js.GetLastMsg(bus.Stream, contracts.GithubCIRepairSubject("octo-org", "octo-repo"))
+	answer, err := r.js.GetLastMsg(testnatsstream.NotificationsStream, contracts.GithubCIRepairSubject("octo-org", "octo-repo"))
 	if err != nil {
 		t.Fatalf("repair must publish on the notification stream: %v", err)
 	}
-	awaitFloor(bus.Stream, bus.DispatchCINotificationsDurable, answer.Sequence)
+	awaitFloor(testnatsstream.NotificationsStream, envoybustest.DispatchCINotificationsDurable, answer.Sequence)
 	var answered int
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts where raw_stream=$1
 		and stream_epoch=$2 and head_sha=$3 and answered_through >= raw_seq`, cievidence.CopiesStream, epoch, sha).Scan(&answered); err != nil || answered != 2 {
@@ -396,13 +398,13 @@ func TestStepFInteriorExpiryRecoversOneCanonicalObjectAcrossRestart(t *testing.T
 	receipt := r.missedRun(72001, "step-f-interior")
 	tail := publishTTLItem(t, r.repairRig, receipt, receipt.DedupeKey, "6s")
 	state := r.expire(false)
-	older, err := r.js.GetMsg(bus.Stream, state.FirstSeq)
+	older, err := r.js.GetMsg(testnatsstream.NotificationsStream, state.FirstSeq)
 	if err != nil || state.FirstSeq >= r.floor || state.MaxAge != 72*time.Hour ||
 		older.Subject != stepFPush("unused").Topic {
 		t.Fatalf("first retained message must be the non-CI push older than checkpoint %d: state=%+v message=%+v err=%v",
 			r.floor, state, older, err)
 	}
-	if _, err := r.js.GetMsg(bus.Stream, tail); err != nil {
+	if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, tail); err != nil {
 		t.Fatalf("the 24h-scaled receipt must outlive the 12h-scaled raw copy: %v", err)
 	}
 	_, stop := r.start()
@@ -430,7 +432,7 @@ func TestStepFRetainedUnappliedCopyDoesNotSendHTTP(t *testing.T) {
 	run := runSeed{id: 72002, suite: 70002, sha: r.sha, status: "completed", conclusion: "success", at: r.origin}
 	raw := publishTTLCheck(t, r.repairRig, run, "step-f-retained-unapplied", "2m")
 	tail := publishTTLReceipt(t, r.repairRig, contracts.GithubCheckRun, raw)
-	sub, err := r.js.PullSubscribe("", "", natsgo.Bind(bus.Stream, bus.DispatchCIDurable))
+	sub, err := r.js.PullSubscribe("", "", natsgo.Bind(testnatsstream.NotificationsStream, envoybustest.DispatchCIDurable))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +457,7 @@ func TestStepFRetainedUnappliedCopyDoesNotSendHTTP(t *testing.T) {
 		t.Fatalf("retained raw copy must have a committed but unanswered receipt: got %d/%d", held, answered)
 	}
 	r.pass(r.stream().Now.Add(13 * time.Hour))
-	if _, err := r.js.GetMsg(bus.Stream, raw); err != nil {
+	if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, raw); err != nil {
 		t.Fatalf("the exact unapplied raw sequence must still be retained: %v", err)
 	}
 	if got := r.gh.Requests(); len(got) != 0 {
@@ -471,8 +473,8 @@ func TestStepFUnansweredExactBrokerReadCannotAuthorizeHTTP(t *testing.T) {
 	_, stop := r.start()
 	defer stop()
 	r.awaitAckFloor(tail)
-	relay := testnats.StartUnansweredRelayOn(t, r.url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
-	client, err := bus.Connect([]string{relay.URL()})
+	relay := testnats.StartUnansweredRelayOn(t, r.url, "$JS.API.STREAM.MSG.GET."+testnatsstream.NotificationsStream)
+	client, err := envoybustest.Connect([]string{relay.URL()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -544,7 +546,7 @@ func TestStepFOldReceiptCannotUseReplacementStreamAbsence(t *testing.T) {
 		t.Fatalf("the original epoch must leave a usable unapplied receipt: got %d/%d", held, answered)
 	}
 	stop()
-	if err := r.js.DeleteStream(bus.Stream); err != nil {
+	if err := r.js.DeleteStream(testnatsstream.NotificationsStream); err != nil {
 		t.Fatal(err)
 	}
 	r.makeStream()
@@ -558,11 +560,11 @@ func TestStepFOldReceiptCannotUseReplacementStreamAbsence(t *testing.T) {
 	if reused == 0 {
 		t.Fatal("replacement stream did not reuse the old raw copy's sequence")
 	}
-	if err := r.js.DeleteMsg(bus.Stream, reused); err != nil {
+	if err := r.js.DeleteMsg(testnatsstream.NotificationsStream, reused); err != nil {
 		t.Fatal(err)
 	}
 	state := r.stream()
-	if _, err := r.js.GetMsg(bus.Stream, reused); !errors.Is(err, natsgo.ErrMsgNotFound) ||
+	if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, reused); !errors.Is(err, natsgo.ErrMsgNotFound) ||
 		state.FirstSeq >= reused || state.LastSeq < tail || state.Epoch == r.epoch {
 		t.Fatalf("need exact absence at the same interior sequence in a different broker epoch: state=%+v err=%v", state, err)
 	}
@@ -603,7 +605,7 @@ func TestStepFStaleUnrelatedPrefixDoesNotPageOnEveryWatch(t *testing.T) {
 	t.Parallel()
 	r := newStepFRig(t, stepFExpiredTTL)
 	if _, err := r.pool.Exec(t.Context(), `update ci_event_positions set last_applied_published_at = $1
-		where durable = $2 and worker = 0`, r.stream().Now.Add(-stepFPastReceiptWindow), bus.DispatchCIDurable); err != nil {
+		where durable = $2 and worker = 0`, r.stream().Now.Add(-stepFPastReceiptWindow), envoybustest.DispatchCIDurable); err != nil {
 		t.Fatal(err)
 	}
 	var unrelated []uint64
@@ -611,7 +613,7 @@ func TestStepFStaleUnrelatedPrefixDoesNotPageOnEveryWatch(t *testing.T) {
 		unrelated = append(unrelated, r.publish(stepFPush(fmt.Sprintf("step-f-stale-unrelated-%d", i))))
 	}
 	testwait.Until(t, "broker to expire the saved checkpoint", func() (error, bool) {
-		_, err := r.js.GetMsg(bus.Stream, r.floor)
+		_, err := r.js.GetMsg(testnatsstream.NotificationsStream, r.floor)
 		return err, errors.Is(err, natsgo.ErrMsgNotFound)
 	})
 	_, stop := r.start()
@@ -621,7 +623,7 @@ func TestStepFStaleUnrelatedPrefixDoesNotPageOnEveryWatch(t *testing.T) {
 		if state := r.stream(); state.FirstSeq != seq {
 			t.Fatalf("only unrelated traffic has advanced FirstSeq: got %d, want %d", state.FirstSeq, seq)
 		}
-		if err := r.js.DeleteMsg(bus.Stream, seq); err != nil {
+		if err := r.js.DeleteMsg(testnatsstream.NotificationsStream, seq); err != nil {
 			t.Fatal(err)
 		}
 		r.awaitFetches(2)
@@ -661,12 +663,12 @@ func TestStepFUnprovablePrefixReportsUnknown(t *testing.T) {
 			r := newStepFRig(t, stepFExpiredTTL)
 			if mode == "receipt_window_incomplete" {
 				_, err := r.pool.Exec(t.Context(), `update ci_event_positions set last_applied_published_at = $1
-					where durable = $2 and worker = 0`, r.stream().Now.Add(-stepFPastReceiptWindow), bus.DispatchCIDurable)
+					where durable = $2 and worker = 0`, r.stream().Now.Add(-stepFPastReceiptWindow), envoybustest.DispatchCIDurable)
 				if err != nil {
 					t.Fatal(err)
 				}
 			} else {
-				if err := r.js.DeleteStream(bus.Stream); err != nil {
+				if err := r.js.DeleteStream(testnatsstream.NotificationsStream); err != nil {
 					t.Fatal(err)
 				}
 				r.makeStream()

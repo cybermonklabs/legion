@@ -11,10 +11,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -30,8 +30,8 @@ type proofWriter struct {
 	afterRuns     func()
 	afterRequests func()
 	deleteRequest func(context.Context, contracts.CIHead, uint64) error
-	afterCarriage func(cistore.Carriage)
-	afterCarries  func(cistore.Carriage)
+	afterCarriage func(cirecord.Carriage)
+	afterCarries  func(cirecord.Carriage)
 	afterClear    func(bool)
 }
 
@@ -58,7 +58,7 @@ func (w *proofWriter) DoneVerifying(ctx context.Context, head contracts.CIHead, 
 	return w.Writer.DoneVerifying(ctx, head, revision)
 }
 
-func (w *proofWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error) {
+func (w *proofWriter) CarriesHead(owner, repo, number, sha string) (cirecord.Carriage, error) {
 	carriage, err := w.Writer.CarriesHead(owner, repo, number, sha)
 	if err == nil && w.afterCarries != nil {
 		w.afterCarries(carriage)
@@ -66,7 +66,7 @@ func (w *proofWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carr
 	return carriage, err
 }
 
-func (w *proofWriter) ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error) {
+func (w *proofWriter) ReadHead(owner, repo, number, sha string) (cirecord.HeadRecord, error) {
 	record, err := w.Writer.ReadHead(owner, repo, number, sha)
 	if err == nil && w.afterCarriage != nil {
 		w.afterCarriage(record.Carriage)
@@ -74,7 +74,7 @@ func (w *proofWriter) ReadHead(owner, repo, number, sha string) (cistore.HeadRec
 	return record, err
 }
 
-func (w *proofWriter) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cistore.VerifyStop, stream int64) (bool, error) {
+func (w *proofWriter) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cirecord.VerifyStop, stream int64) (bool, error) {
 	cleared, err := w.Writer.ClearVerifyStop(ctx, head, stop, stream)
 	if err == nil && w.afterClear != nil {
 		w.afterClear(cleared)
@@ -93,13 +93,13 @@ func (h *harness) interposeProofWriter() *proofWriter {
 	return interposed
 }
 
-func (h *harness) putProofRecord(state cistore.State) uint64 {
+func (h *harness) putProofRecord(state cirecord.State) uint64 {
 	h.t.Helper()
 	body, err := json.Marshal(state)
 	if err != nil {
 		h.t.Fatalf("encode the interleaved record: %v", err)
 	}
-	revision, err := h.ci.Put(cistore.Key(state.Owner, state.Repo, state.Number, state.SHA), body)
+	revision, err := h.ci.Put(cirecord.Key(state.Owner, state.Repo, state.Number, state.SHA), body)
 	if err != nil {
 		h.t.Fatalf("write the interleaved record: %v", err)
 	}
@@ -136,7 +136,7 @@ func mustProofNumber(t *testing.T, value string) int64 {
 	return number
 }
 
-func (h *harness) requireProofStop(request contracts.CIVerifyRequest) cistore.State {
+func (h *harness) requireProofStop(request contracts.CIVerifyRequest) cirecord.State {
 	h.t.Helper()
 	state, _, ok := h.record()
 	if !ok || state.Claim != nil || state.Generation <= request.Episode || state.VerifyStopped == "" || state.VerifiedRev != 0 || state.SettledEmitted {
@@ -252,7 +252,7 @@ func (h *harness) timeoutProofPull() {
 func (h *harness) proofRequestObserver(number string) *nats.Subscription {
 	h.t.Helper()
 	head := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: number, SHA: headSHA}
-	sub, err := h.bus.Conn.SubscribeSync(testnats.KVSubject(bus.CIStateBucket, verifyRequestKey(head)))
+	sub, err := h.bus.Conn.SubscribeSync(testnats.KVSubject(envoybustest.CIStateBucket, verifyRequestKey(head)))
 	if err != nil {
 		h.t.Fatalf("observe pull request %s's request puts: %v", number, err)
 	}
@@ -324,11 +324,11 @@ func (h *harness) hideProofRows() {
 // makes it with (startListener), and moves h.ci to it. It moves no listener.
 func (h *harness) recreateProofBucket() {
 	h.t.Helper()
-	if err := h.bus.JS().DeleteKeyValue(bus.CIStateBucket); err != nil {
+	if err := h.bus.JS().DeleteKeyValue(envoybustest.CIStateBucket); err != nil {
 		h.t.Fatalf("delete the CI bucket: %v", err)
 	}
-	testnats.RecreateKeyValue(h.t, h.bus.JS(), &nats.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: nats.FileStorage, TTL: time.Hour})
-	ci, err := bus.OpenKeyValue(h.ctx, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)
+	testnats.RecreateKeyValue(h.t, h.bus.JS(), &nats.KeyValueConfig{Bucket: envoybustest.CIStateBucket, Replicas: 1, Storage: nats.FileStorage, TTL: time.Hour})
+	ci, err := envoybustest.OpenKeyValue(h.ctx, h.bus.Conn, h.bus.JS(), envoybustest.CIStateBucket)
 	if err != nil {
 		h.t.Fatalf("bind the recreated CI bucket: %v", err)
 	}

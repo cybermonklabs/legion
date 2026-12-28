@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -293,7 +293,7 @@ func TestTheBackfillJobCarriesEverySettingTheCommandReads(t *testing.T) {
 			select exists (select from ci_event_positions p
 				join ci_lane_controls c on c.stream_epoch = p.stream_epoch
 				where p.durable = $1 and p.worker = 0 and c.generation = 1)`,
-			bus.DispatchCINotificationsDurable).Scan(&matches)
+			envoybustest.DispatchCINotificationsDurable).Scan(&matches)
 		return fmt.Sprintf("matches=%t, err=%v", matches, err), err == nil && matches
 	})
 	rig.github.installation("acme", 7, 15000)

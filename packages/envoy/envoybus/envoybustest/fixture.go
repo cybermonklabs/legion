@@ -1,0 +1,102 @@
+package envoybustest
+
+import (
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+// TestClient is internal/bus/bustest.Client: a client named for the test, connected and closed
+// when the test ends.
+func TestClient(t testing.TB, uri string, options ...ConnectOption) *Client {
+	t.Helper()
+	return bustest.Client(t, uri, options...)
+}
+
+func HeldClient(t testing.TB, uri string, options ...ConnectOption) *Client {
+	t.Helper()
+	return bustest.HeldClient(t, uri, options...)
+}
+
+func Answered(t testing.TB, options ...ConnectOption) []ConnectOption {
+	t.Helper()
+	return bustest.Answered(t, options...)
+}
+
+func Close(t testing.TB, client *Client) {
+	t.Helper()
+	bustest.Close(t, client)
+}
+
+// ConnectFixture is internal/bus/bustest.Connect: a connection marked as a fixture's, on which the
+// bus creates the buckets a listener copies.
+func ConnectFixture(t testing.TB, uri string) *natsgo.Conn {
+	t.Helper()
+	return bustest.Connect(t, uri)
+}
+
+func Fixture(conn *natsgo.Conn) *natsgo.Conn {
+	return bustest.Fixture(conn)
+}
+
+func ProvisionURL(t testing.TB, uri string, replicas int, options ...ConnectOption) {
+	t.Helper()
+	bustest.ProvisionURL(t, uri, replicas, options...)
+}
+
+func ProvisionStream(t testing.TB, urls []string, s testnatsstream.Settings) natsgo.StreamConfig {
+	t.Helper()
+	return bustest.ProvisionStream(t, urls, s)
+}
+
+func ProvisionCIEvidence(js natsgo.JetStreamContext, replicas int) error {
+	return bustest.ProvisionCIEvidence(js, replicas)
+}
+
+func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
+	return bustest.ProvisionPrivateProjects(js, replicas)
+}
+
+func FillStream(t *testing.T, client *Client) {
+	t.Helper()
+	bustest.FillStream(t, client)
+}
+
+func SetStreamSubjects(t testing.TB, js natsgo.JetStreamContext, subjects []string) natsgo.StreamConfig {
+	t.Helper()
+	return bustest.SetStreamSubjects(t, js, subjects)
+}
+
+func SetStreamDuplicateWindow(t testing.TB, js natsgo.JetStreamContext, window time.Duration) natsgo.StreamConfig {
+	t.Helper()
+	return bustest.SetStreamDuplicateWindow(t, js, window)
+}
+
+func TakeSubjectsInto(t testing.TB, conn *natsgo.Conn, name string, subjects []string) {
+	t.Helper()
+	bustest.TakeSubjectsInto(t, conn, name, subjects)
+}
+
+func RemoveStream(t testing.TB, js natsgo.JetStreamContext) {
+	t.Helper()
+	bustest.RemoveStream(t, js)
+}
+
+func RemoveStreamNamed(t testing.TB, js natsgo.JetStreamContext, name string) {
+	t.Helper()
+	bustest.RemoveStreamNamed(t, js, name)
+}
+
+func OpenTestBucket(t testing.TB, client *Client, config natsgo.KeyValueConfig) KeyValue {
+	t.Helper()
+	return bustest.OpenTestBucket(t, client, config)
+}
+
+func RemoveBucket(t testing.TB, js natsgo.JetStreamContext, name string) {
+	t.Helper()
+	bustest.RemoveBucket(t, js, name)
+}

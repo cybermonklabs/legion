@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,7 +32,7 @@ func (p *deadlinePassingOnTopic) Deadline() time.Time {
 	return openDeadline
 }
 
-func (p *deadlinePassingOnTopic) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *deadlinePassingOnTopic) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 

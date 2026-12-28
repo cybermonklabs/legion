@@ -21,8 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -50,7 +49,7 @@ import (
 type intakeRig struct {
 	t         *testing.T
 	database  *store.Store
-	publisher *bus.Client
+	publisher *envoybustest.Client
 	leases    delivery.DurableLeases
 	// wake is the settings wake of every intake the rig starts (Intake.settingsWake). A test
 	// signals it through wakeUp, which counts the wake so that quiet waits for the intake to have
@@ -99,7 +98,7 @@ type intakeRig struct {
 	intake  *Intake
 	stop    func()
 	subject string
-	client  *bus.Client
+	client  *envoybustest.Client
 	current *intakeRun
 }
 
@@ -424,8 +423,8 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	logger := slog.New(slog.NewJSONHandler(signalledLog{logs: logs, changes: changes}, nil))
 	database := storetest.Open(t)
 	urls := []string{testnats.URL(t)}
-	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
-	publisher, err := bus.Connect(urls)
+	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{})
+	publisher, err := envoybustest.Connect(urls)
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -522,7 +521,7 @@ func (r *intakeRig) startHandingBackOnNATS() (delays func() []time.Duration) {
 // (Intake.handBackAfter), and wraps the take-over hook set leaves.
 func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 	r.t.Helper()
-	client, err := bus.Connect([]string{testnats.URL(r.t)})
+	client, err := envoybustest.Connect([]string{testnats.URL(r.t)})
 	if err != nil {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
@@ -555,7 +554,7 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 // set, which the run before recorded, since the intake holds that run's own. stop marks the run as
 // stopping (stopping) before it cancels the intake's context, the moment from which delivery's own
 // hand-back refuses, so the rig refuses the run's hand-backs from then on and drops those it parked.
-func (r *intakeRig) runIntake(intake *Intake, client *bus.Client) {
+func (r *intakeRig) runIntake(intake *Intake, client *envoybustest.Client) {
 	r.t.Helper()
 	run := &intakeRun{tookOver: make(chan struct{}), handBackAfter: intake.handBackAfter, takeOverHook: intake.takeOverHook}
 	if intake == r.intake {
@@ -595,7 +594,7 @@ func (r *intakeRig) runIntake(intake *Intake, client *bus.Client) {
 	var info *natsgo.ConsumerInfo
 	var err error
 	r.waitFor(20*time.Second, func() bool {
-		info, err = r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
+		info, err = r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable)
 		return err == nil && info.PushBound && info.Config.DeliverSubject != previous
 	}, func() string { return fmt.Sprintf("the intake never bound its durable: %+v, %v", info, err) })
 	r.intake, r.stop, r.subject, r.client, r.current = intake, stop, info.Config.DeliverSubject, client, run
@@ -977,14 +976,14 @@ func (l signalledLog) Write(p []byte) (int, error) {
 // acknowledges a message once its batch has committed, or once it was skipped or dropped.
 func (r *intakeRig) settled() {
 	r.t.Helper()
-	stream, err := r.publisher.JS().StreamInfo(bus.Stream)
+	stream, err := r.publisher.JS().StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		r.t.Fatalf("read the stream: %v", err)
 	}
 	last := stream.State.LastSeq
 	var info *natsgo.ConsumerInfo
 	r.waitFor(20*time.Second, func() bool {
-		info, err = r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
+		info, err = r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable)
 		return err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0
 	}, func() string {
 		return fmt.Sprintf("the intake has not acknowledged through stream sequence %d: %+v, %v", last, info, err)
@@ -997,14 +996,14 @@ func (r *intakeRig) settled() {
 // messages waiting for an ack, and each has logged that it went back.
 func (r *intakeRig) settledHolding(held int) {
 	r.t.Helper()
-	stream, err := r.publisher.JS().StreamInfo(bus.Stream)
+	stream, err := r.publisher.JS().StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		r.t.Fatalf("read the stream: %v", err)
 	}
 	last := stream.State.LastSeq
 	var info *natsgo.ConsumerInfo
 	r.waitFor(20*time.Second, func() bool {
-		info, err = r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
+		info, err = r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable)
 		return err == nil && info.Delivered.Stream >= last && info.NumPending == 0 && info.NumAckPending == held &&
 			len(r.logRecords(heldLine)) >= held
 	}, func() string {
@@ -1063,7 +1062,7 @@ func (r *intakeRig) storedSeq() uint64 {
 // lastStreamSeq is the stream sequence of the message published last.
 func (r *intakeRig) lastStreamSeq() uint64 {
 	r.t.Helper()
-	stream, err := r.publisher.JS().StreamInfo(bus.Stream)
+	stream, err := r.publisher.JS().StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		r.t.Fatalf("read the stream: %v", err)
 	}
@@ -1073,7 +1072,7 @@ func (r *intakeRig) lastStreamSeq() uint64 {
 // consumerInfo is the state of the intake's durable.
 func (r *intakeRig) consumerInfo() *natsgo.ConsumerInfo {
 	r.t.Helper()
-	info, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
+	info, err := r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable)
 	if err != nil {
 		r.t.Fatalf("read the durable: %v", err)
 	}
@@ -3685,7 +3684,7 @@ func TestAProjectThatOwesAReadAndGoesQuietIsReadWithinTheMinute(t *testing.T) {
 		var applied int64
 		rig.waitFor(5*time.Second, func() bool {
 			var err error
-			if info, err = rig.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable); err != nil {
+			if info, err = rig.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable); err != nil {
 				return false
 			}
 			err = rig.database.Pool.QueryRow(t.Context(), `select coalesce(last_seq, 0) from legion_event_cursors where project = 'LINUX'`).Scan(&applied)
@@ -3745,7 +3744,7 @@ func TestAProjectThatOwesAReadAndGoesQuietIsReadWithinTheMinute(t *testing.T) {
 		[]string{`"planning"`, `"implementing"`, `"testing"`, `"reviewing"`}) {
 		t.Errorf("LINUX-1's phase history is %v, want the read's and each of its messages'", got)
 	}
-	info, err := rig.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
+	info, err := rig.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable)
 	if err != nil {
 		t.Fatalf("read the durable: %v", err)
 	}

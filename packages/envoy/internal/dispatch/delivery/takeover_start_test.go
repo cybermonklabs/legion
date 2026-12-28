@@ -6,8 +6,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -152,12 +151,12 @@ func TestATakeOverOfADurableThatDeliveredNothingStartsAfterTheStreamsLastMessage
 
 	const agedOut, beforeCreate, afterCreate, afterTakeOver = 6200, 6201, 6202, 6203
 	purged := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", agedOut, openedForKey(agedOut, key, "6200620062006200620062006200620062006200"))
-	if err := natsClient.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: purged + 1}); err != nil {
+	if err := natsClient.JS().PurgeStream(testnatsstream.NotificationsStream, &natsgo.StreamPurgeRequest{Sequence: purged + 1}); err != nil {
 		t.Fatalf("purge the stream's first message: %v", err)
 	}
 	first := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", beforeCreate, openedForKey(beforeCreate, key, "6201620162016201620162016201620162016201"))
-	old, err := natsClient.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable:        bus.DispatchDeliveryDurable,
+	old, err := natsClient.JS().AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
+		Durable:        envoybustest.DispatchDeliveryDurable,
 		DeliverSubject: natsgo.NewInbox(),
 		FilterSubject:  previousGitHubIntakeSubject,
 		AckPolicy:      natsgo.AckExplicitPolicy,
@@ -195,16 +194,16 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 63)
 	srv, uri := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
-	connect := func(options ...bus.ConnectOption) *bus.Client {
-		client, err := bus.Connect([]string{uri}, options...)
+	envoybustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	connect := func(options ...envoybustest.ConnectOption) *envoybustest.Client {
+		client, err := envoybustest.Connect([]string{uri}, options...)
 		if err != nil {
 			t.Fatalf("connect NATS: %v", err)
 		}
 		t.Cleanup(client.Close)
 		return client
 	}
-	publisher := connect(bus.WithPromptReconnect())
+	publisher := connect(envoybustest.WithPromptReconnect())
 
 	const before = 20
 	for i := range before {
@@ -217,11 +216,11 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	}
 	stopFirst()
 
-	srv.CutStream(t, bus.Stream, func(int64) int64 { return 0 })
+	srv.CutStream(t, testnatsstream.NotificationsStream, func(int64) int64 { return 0 })
 	testwait.Eventually(t, "the publisher to reconnect", publisher.Connected)
 	var stored uint64
 	testwait.Until(t, "the stream to answer a state read after the cut and the restart", func() (string, bool) {
-		stream, err := publisher.JS().StreamInfo(bus.Stream)
+		stream, err := publisher.JS().StreamInfo(testnatsstream.NotificationsStream)
 		if err == nil {
 			stored = stream.State.LastSeq
 		}
@@ -233,7 +232,7 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	const firstAfter, secondAfter = 6321, 6322
 	publishPullRequestEnvelope(t, publisher, "acme", "widgets", firstAfter, openedForKey(firstAfter, key, "6321632163216321632163216321632163216321"))
 	publishPullRequestEnvelope(t, publisher, "acme", "widgets", secondAfter, openedForKey(secondAfter, key, "6322632263226322632263226322632263226322"))
-	cut, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	cut, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable after the cut: %v", err)
 	}
@@ -254,7 +253,7 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	}
 	said := false
 	for _, record := range logs() {
-		if record["level"] == "ERROR" && record["name"] == bus.DispatchDeliveryDurable && record["created_at"] == float64(1) {
+		if record["level"] == "ERROR" && record["name"] == envoybustest.DispatchDeliveryDurable && record["created_at"] == float64(1) {
 			said = true
 		}
 	}

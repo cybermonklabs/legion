@@ -8,8 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const heldRoleLaneBound = 2 * model.DeliveryClaimLapse
@@ -26,7 +26,7 @@ func TestAHeldRoleLaneStarvesItsHolderNoLongerThanTheUnnamedForwardBound(t *test
 
 	rig := newRoleRig(t)
 	rig.database, _ = frozenDatabaseClock(t, rig.database)
-	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, routed, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, roleTopic)
 	recv := rig.receiver(t, holder)
 	alice := model.Actor{Kind: "user", ID: "alice"}

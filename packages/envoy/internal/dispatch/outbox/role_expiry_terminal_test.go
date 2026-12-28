@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestAWindowOfLongDocumentReferencesMakesOneMessageTheBodyCheckTakes(t *testing.T) {
@@ -164,7 +164,7 @@ func TestAGoneCopyDoesNotEndAnEventItsSiblingDelivers(t *testing.T) {
 			const holder = "ses_expiry_sibling_holder"
 			recv := rig.receiver(t, holder)
 			if held {
-				rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+				rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 			}
 			owedExpiry(t, rig.database, event.ID, role, 1, 999994, nil)
 			owedExpiry(t, rig.database, event.ID, role, 2, lane[0].Sequence, nil)

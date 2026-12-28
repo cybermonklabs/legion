@@ -23,18 +23,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/webhooktest"
 )
 
 const ciParityBase = "0cb51caa9c835e36e984a9a15346735c097a3951"
@@ -411,7 +411,7 @@ var ciParitySeq atomic.Uint64
 
 type ciParityListener struct {
 	handler http.HandlerFunc
-	reader  *cistore.Reader
+	reader  *cirecord.Reader
 	mu      sync.Mutex
 	copies  []contracts.Envelope
 }
@@ -421,7 +421,7 @@ func newCIParityListener(t *testing.T) *ciParityListener {
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
 	testcleanup.Add(t, conn.Close)
-	ciStore, err := cistore.Open(t.Context(), bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	ciStore, err := cirecordtest.Open(t.Context(), envoybustest.Fixture(conn), logging.New("listener"), cirecordtest.WithReplicas(1), cirecordtest.WithTTL(time.Hour), cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}
@@ -433,14 +433,13 @@ func newCIParityListener(t *testing.T) *ciParityListener {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	reader, err := cistore.OpenReader(conn, js)
+	reader, err := cirecord.OpenReader(conn, js)
 	if err != nil {
 		t.Fatalf("open a reader of the listener's CI record: %v", err)
 	}
 	listener := &ciParityListener{reader: reader}
-	listener.handler = webhook.GitHubHandler(ciParitySecret, "@legion", "", listener, ciStore,
-		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-		webhook.WithCICopies(true, func() int64 { return 1 }, func(context.Context) {}))
+	listener.handler = webhooktest.GitHubHandler(ciParitySecret, "@legion", "", listener, ciStore,
+		webhooktest.WithCICopies(true, func() int64 { return 1 }, func(context.Context) {}))
 	return listener
 }
 
@@ -628,7 +627,7 @@ func TestOneCheckNameInTwoWorkflowsReadsAmbiguousNeverTheNewerPass(t *testing.T)
 					t.Fatalf("the listener's record holds suite %d of %q, want %s", suite.suite, facts.Path, suite.path)
 				}
 			}
-			if summary := cistore.SummaryOf(record); !slices.Contains(summary.Passed.Checks, "test") || slices.Contains(summary.FailedChecks(), "test") {
+			if summary := cirecord.SummaryOf(record); !slices.Contains(summary.Passed.Checks, "test") || slices.Contains(summary.FailedChecks(), "test") {
 				t.Fatalf("the listener's settlement of #%d passes %v and fails %v, want test passed", row.number, summary.Passed.Checks, summary.FailedChecks())
 			}
 		})

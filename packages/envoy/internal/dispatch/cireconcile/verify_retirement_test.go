@@ -10,16 +10,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
 func TestObsoleteRunningSuiteStaysRetiredWithoutAnotherRead(t *testing.T) {
 	t.Parallel()
-	h, settlements, writes := runningSuiteHarness(t, cistore.WithTTL(24*time.Hour))
+	h, settlements, writes := runningSuiteHarness(t, cirecordtest.WithTTL(24*time.Hour))
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 	request := h.waitForRequest(0)
 	h.verifyPass()
@@ -276,10 +276,10 @@ func TestRetireVerifyRefusedOrAnsweredKeepsTheRequest(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
-		outcome cistore.Retirement
+		outcome cirecord.Retirement
 	}{
-		{name: "answered", outcome: cistore.RetirementAnswered},
-		{name: "refused", outcome: cistore.RetirementRefused},
+		{name: "answered", outcome: cirecord.RetirementAnswered},
+		{name: "refused", outcome: cirecord.RetirementRefused},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -293,7 +293,7 @@ func TestRetireVerifyRefusedOrAnsweredKeepsTheRequest(t *testing.T) {
 				return writer.Writer.DoneVerifying(ctx, head, revision)
 			}
 			h.duringProofRead(namedPullPath, h.verifyPass, func() {
-				if row.outcome == cistore.RetirementAnswered {
+				if row.outcome == cirecord.RetirementAnswered {
 					if changed, err := writer.MarkVerified(h.ctx, request.Head, request.Revision, request.Stream); err != nil || !changed {
 						t.Fatalf("answer the real request without deleting it: changed %v, %v", changed, err)
 					}
@@ -342,7 +342,7 @@ func TestAnObsoleteEpisodeFoundEndedLogsNoRetirement(t *testing.T) {
 	request := h.waitForRequest(0)
 	writer := h.interposeProofWriter()
 	h.duringProofRead(namedPullPath, h.verifyPass, func() {
-		if outcome, revision, err := writer.RetireVerify(h.ctx, request); err != nil || outcome != cistore.RetirementStopped || revision == 0 {
+		if outcome, revision, err := writer.RetireVerify(h.ctx, request); err != nil || outcome != cirecord.RetirementStopped || revision == 0 {
 			t.Fatalf("the other process's stop = %v at revision %d (%v), want a stop", outcome, revision, err)
 		}
 	})
@@ -412,7 +412,7 @@ func TestRunningSuiteRetirementPreservesAMarkedListenerRecord(t *testing.T) {
 	h, settlements, writes := runningSuiteHarness(t)
 	request := h.waitForRequest(0)
 	before, _, _ := h.record()
-	before.Checks["merge-window"] = cistore.Check{Name: "merge-window", CheckRunID: 3, AppID: verdictAppID, MergeWindow: true, Status: "completed", Conclusion: "success"}
+	before.Checks["merge-window"] = cirecord.Check{Name: "merge-window", CheckRunID: 3, AppID: verdictAppID, MergeWindow: true, Status: "completed", Conclusion: "success"}
 	h.putProofRecord(before)
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 	if before.Claim == nil || before.Claim.ID == "" || before.Claim.ClaimedAt == 0 {
@@ -452,7 +452,7 @@ func TestARecreatedRecordKeepsItsNewClaimAndRequestDuringRetirement(t *testing.T
 			before, _, _ := h.record()
 			var fresh contracts.CIVerifyRequest
 			recreate := func() {
-				if err := h.ci.Delete(cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA)); err != nil {
+				if err := h.ci.Delete(cirecord.Key(gitHubOwner, gitHubName, pullNumber, headSHA)); err != nil {
 					t.Fatalf("delete the earlier incarnation: %v", err)
 				}
 				before.Claim = nil
@@ -504,11 +504,11 @@ func TestARefreshOrTakeoverDuringCurrentnessReadStillRetiresTheEpisode(t *testin
 			h.duringProofRead(namedPullPath, h.verifyPass, func() {
 				if takeover {
 					fake := clocktest.New(h.ciClock.Now().Add(5 * time.Minute))
-					other, err := cistore.Open(h.ctx, h.bus.Conn, logging.New("takeover"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithVerify(true), cistore.WithClock(fake))
+					other, err := cirecordtest.Open(h.ctx, h.bus.Conn, logging.New("takeover"), cirecordtest.WithReplicas(1), cirecordtest.WithTTL(time.Hour), cirecordtest.WithVerify(true), cirecordtest.WithClock(fake))
 					if err != nil {
 						t.Fatalf("open the taking-over listener: %v", err)
 					}
-					state, taken, err := other.TakeOverClaim(cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA), request.Episode,
+					state, taken, err := other.TakeOverClaim(cirecord.Key(gitHubOwner, gitHubName, pullNumber, headSHA), request.Episode,
 						before.Claim.Hash, fake.Now().Add(-4*time.Minute).UnixMilli(), fake.Now().UnixMilli(), listenerDebounce)
 					if err != nil || !taken || state.Claim.ID != request.ClaimID || state.Claim.ClaimedAt == before.Claim.ClaimedAt {
 						t.Fatalf("the real takeover did not retain the ID and change the holder: %+v, %v, %v", state, taken, err)
@@ -593,7 +593,7 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t)
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
-	h.reconciler.Open = h.openWriter(h.ciClock.Now, kvwatch.WithStreamProbeInterval(0))
+	h.reconciler.Open = h.openWriter(h.ciClock.Now, cirecordtest.WithWatchStreamProbeInterval(0))
 	old := h.waitForRequest(0)
 	before, _, _ := h.record()
 	writer := h.interposeProofWriter()
@@ -621,7 +621,7 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	}
 
 	var fresh contracts.CIVerifyRequest
-	var freshRecord cistore.State
+	var freshRecord cirecord.State
 	var freshRecordRev uint64
 	var newReader Writer
 	writer.afterRequests = func() {

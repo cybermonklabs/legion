@@ -18,7 +18,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 var updateRecordFixtures = flag.Bool("update", false, "rewrite packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes")
@@ -150,7 +150,7 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 	}
 
 	js := client.JS()
-	issueConsumer, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+	issueConsumer, err := js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
 		Durable: "record-issue", FilterSubject: "notifications.dispatch.issue.>", AckPolicy: natsgo.AckExplicitPolicy,
 	})
 	if err != nil {
@@ -159,12 +159,12 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 	if issueConsumer.NumPending != 0 {
 		t.Fatalf("the issue subjects hold %d messages, want none: a record goes out on its record subject alone", issueConsumer.NumPending)
 	}
-	if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
 		Durable: "record-family", FilterSubject: "notifications.dispatch.record.>", AckPolicy: natsgo.AckExplicitPolicy,
 	}); err != nil {
 		t.Fatalf("create the record consumer: %v", err)
 	}
-	sub, err := js.PullSubscribe("notifications.dispatch.record.>", "record-family", natsgo.Bind(bus.Stream, "record-family"))
+	sub, err := js.PullSubscribe("notifications.dispatch.record.>", "record-family", natsgo.Bind(testnatsstream.NotificationsStream, "record-family"))
 	if err != nil {
 		t.Fatalf("bind to the record consumer: %v", err)
 	}

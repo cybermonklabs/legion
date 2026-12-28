@@ -15,13 +15,14 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -87,22 +88,22 @@ func (s *rulesServer) attemptsIssue(t *testing.T, title, verification string) st
 	return s.issue(t, attemptsProject, title, rulesRepo, verification)
 }
 
-func attemptsRecord(t *testing.T, records natsgo.KeyValue, number int, head string) (cistore.State, bool) {
+func attemptsRecord(t *testing.T, records natsgo.KeyValue, number int, head string) (cirecord.State, bool) {
 	t.Helper()
 	return attemptsRecordOf(t, records, rulesOwner, rulesName, number, head)
 }
 
-func attemptsRecordOf(t *testing.T, records natsgo.KeyValue, owner, name string, number int, head string) (cistore.State, bool) {
+func attemptsRecordOf(t *testing.T, records natsgo.KeyValue, owner, name string, number int, head string) (cirecord.State, bool) {
 	t.Helper()
-	key := cistore.Key(owner, name, strconv.Itoa(number), head)
+	key := cirecord.Key(owner, name, strconv.Itoa(number), head)
 	entry, err := records.Get(key)
 	if errors.Is(err, natsgo.ErrKeyNotFound) {
-		return cistore.State{}, false
+		return cirecord.State{}, false
 	}
 	if err != nil {
 		t.Fatalf("read the CI record %s: %v", key, err)
 	}
-	var state cistore.State
+	var state cirecord.State
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {
 		t.Fatalf("decode the CI record %s: %v: %s", key, err, entry.Value())
 	}
@@ -110,47 +111,47 @@ func attemptsRecordOf(t *testing.T, records natsgo.KeyValue, owner, name string,
 }
 
 type preRunsRecord struct {
-	Owner            string                               `json:"owner"`
-	Repo             string                               `json:"repo"`
-	Number           string                               `json:"number"`
-	SHA              string                               `json:"sha"`
-	Checks           map[string]preRunsCheck              `json:"checks"`
-	Suites           map[string]preRunsSuite              `json:"suites"`
-	ChecksByApp      map[string]map[string]cistore.AppRun `json:"checks_by_app,omitempty"`
-	Statuses         map[string]preRunsStatus             `json:"statuses,omitempty"`
-	LastEventAt      int64                                `json:"last_event_at"`
-	Generation       uint64                               `json:"generation"`
-	EmittedCount     uint64                               `json:"emitted_count"`
-	SettledEmitted   bool                                 `json:"settled_emitted"`
-	Claim            *cistore.SettlementClaim             `json:"claim,omitempty"`
-	Overflowed       bool                                 `json:"overflowed,omitempty"`
-	Webhook          bool                                 `json:"webhook,omitempty"`
-	WebhookAt        int64                                `json:"webhook_at,omitempty"`
-	Schema           int                                  `json:"schema,omitempty"`
-	VerifiedRev      uint64                               `json:"verified_rev,omitempty"`
-	VerifiedStream   int64                                `json:"verified_stream,omitempty"`
-	VerifyHeldRev    uint64                               `json:"verify_held_rev,omitempty"`
-	VerifyHeldStream int64                                `json:"verify_held_stream,omitempty"`
-	VerifyHeldAt     int64                                `json:"verify_held_at,omitempty"`
-	VerifyStopped    string                               `json:"verify_stopped,omitempty"`
-	VerifyStops      int                                  `json:"verify_stops,omitempty"`
-	VerifyRetryAt    int64                                `json:"verify_retry_at,omitempty"`
-	SettledHash      string                               `json:"settled_hash,omitempty"`
+	Owner            string                                `json:"owner"`
+	Repo             string                                `json:"repo"`
+	Number           string                                `json:"number"`
+	SHA              string                                `json:"sha"`
+	Checks           map[string]preRunsCheck               `json:"checks"`
+	Suites           map[string]preRunsSuite               `json:"suites"`
+	ChecksByApp      map[string]map[string]cirecord.AppRun `json:"checks_by_app,omitempty"`
+	Statuses         map[string]preRunsStatus              `json:"statuses,omitempty"`
+	LastEventAt      int64                                 `json:"last_event_at"`
+	Generation       uint64                                `json:"generation"`
+	EmittedCount     uint64                                `json:"emitted_count"`
+	SettledEmitted   bool                                  `json:"settled_emitted"`
+	Claim            *cirecord.SettlementClaim             `json:"claim,omitempty"`
+	Overflowed       bool                                  `json:"overflowed,omitempty"`
+	Webhook          bool                                  `json:"webhook,omitempty"`
+	WebhookAt        int64                                 `json:"webhook_at,omitempty"`
+	Schema           int                                   `json:"schema,omitempty"`
+	VerifiedRev      uint64                                `json:"verified_rev,omitempty"`
+	VerifiedStream   int64                                 `json:"verified_stream,omitempty"`
+	VerifyHeldRev    uint64                                `json:"verify_held_rev,omitempty"`
+	VerifyHeldStream int64                                 `json:"verify_held_stream,omitempty"`
+	VerifyHeldAt     int64                                 `json:"verify_held_at,omitempty"`
+	VerifyStopped    string                                `json:"verify_stopped,omitempty"`
+	VerifyStops      int                                   `json:"verify_stops,omitempty"`
+	VerifyRetryAt    int64                                 `json:"verify_retry_at,omitempty"`
+	SettledHash      string                                `json:"settled_hash,omitempty"`
 }
 
 type preRunsCheck struct {
-	Name          string               `json:"name,omitempty"`
-	CheckRunID    uint64               `json:"check_run_id,omitempty"`
-	URL           string               `json:"url"`
-	Status        string               `json:"status"`
-	Conclusion    string               `json:"conclusion"`
-	ObservedAt    string               `json:"observed_at"`
-	StartedAt     string               `json:"started_at,omitempty"`
-	AppID         string               `json:"app_id,omitempty"`
-	MergeWindow   bool                 `json:"merge_window,omitempty"`
-	MergeBot      bool                 `json:"merge_bot,omitempty"`
-	Concluded     cistore.ConcludedRun `json:"concluded,omitzero"`
-	BeforeCIOKEnd cistore.CIOKRun      `json:"before_ci_ok_end,omitzero"`
+	Name          string                `json:"name,omitempty"`
+	CheckRunID    uint64                `json:"check_run_id,omitempty"`
+	URL           string                `json:"url"`
+	Status        string                `json:"status"`
+	Conclusion    string                `json:"conclusion"`
+	ObservedAt    string                `json:"observed_at"`
+	StartedAt     string                `json:"started_at,omitempty"`
+	AppID         string                `json:"app_id,omitempty"`
+	MergeWindow   bool                  `json:"merge_window,omitempty"`
+	MergeBot      bool                  `json:"merge_bot,omitempty"`
+	Concluded     cirecord.ConcludedRun `json:"concluded,omitzero"`
+	BeforeCIOKEnd cirecord.CIOKRun      `json:"before_ci_ok_end,omitzero"`
 }
 
 type preRunsSuite struct {
@@ -173,7 +174,7 @@ type preRunsStatus struct {
 
 func attemptsRewriteBeforeRuns(t *testing.T, records natsgo.KeyValue, number int, head string) {
 	t.Helper()
-	key := cistore.Key(rulesOwner, rulesName, strconv.Itoa(number), head)
+	key := cirecord.Key(rulesOwner, rulesName, strconv.Itoa(number), head)
 	for try := 1; ; try++ {
 		entry, err := records.Get(key)
 		if err != nil {
@@ -195,19 +196,19 @@ func attemptsRewriteBeforeRuns(t *testing.T, records natsgo.KeyValue, number int
 	}
 }
 
-func requireSuiteFacts(t *testing.T, records natsgo.KeyValue, number int, head string, run rulesWorkflowRun, attempts ...cistore.Attempt) {
+func requireSuiteFacts(t *testing.T, records natsgo.KeyValue, number int, head string, run rulesWorkflowRun, attempts ...cirecord.Attempt) {
 	t.Helper()
 	state, found := attemptsRecord(t, records, number, head)
 	suite := strconv.FormatInt(run.CheckSuiteID, 10)
 	got := state.SuiteFacts[suite]
-	want := cistore.SuiteFacts{Path: run.Path, Event: run.Event, RunID: strconv.FormatInt(run.ID, 10), Attempts: attempts}
+	want := cirecord.SuiteFacts{Path: run.Path, Event: run.Event, RunID: strconv.FormatInt(run.ID, 10), Attempts: attempts}
 	t.Logf("the record of #%d at %s holds of suite %s: %+v", number, head, suite, got)
 	if !found || got.Path != want.Path || got.Event != want.Event || got.RunID != want.RunID || got.Listed || !slices.Equal(got.Attempts, want.Attempts) {
 		t.Errorf("the record of #%d at %s (found %t) holds of suite %s %+v, want %+v", number, head, found, suite, got, want)
 	}
 }
 
-func attemptsRecordedRun(state cistore.State, name string, id int64) (cistore.Check, bool) {
+func attemptsRecordedRun(state cirecord.State, name string, id int64) (cirecord.Check, bool) {
 	key := contracts.CheckNameKey(name)
 	if check, held := state.Checks[key]; held && uint64(check.CheckRunID) == uint64(id) {
 		return check, true
@@ -217,7 +218,7 @@ func attemptsRecordedRun(state cistore.State, name string, id int64) (cistore.Ch
 			return check, true
 		}
 	}
-	return cistore.Check{}, false
+	return cirecord.Check{}, false
 }
 
 func attemptsSetRunID[T ~uint64](field *T, id int64) { *field = T(id) }
@@ -229,7 +230,7 @@ func (s *rulesServer) attemptsSettled(t *testing.T, records natsgo.KeyValue, iss
 		return fmt.Sprintf("found %t, settled_emitted %t, emitted_count %d", found, state.SettledEmitted, state.EmittedCount), found && state.SettledEmitted
 	})
 	testwait.Eventually(t, "Dispatch's delivery intake to take every envelope", func() bool {
-		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := s.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
 		return err == nil && info.NumPending == 0 && info.NumAckPending == 0
 	})
 	testwait.Eventually(t, "no check states mark of "+issue+" to be due", func() bool {
@@ -441,13 +442,13 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 
 	t.Run("a workflow_run delivery that lists a pull request writes its suite's workflow file, event, run id and attempt with its start into that pull request's record, and each action of one attempt keeps the first start a delivery gave", func(t *testing.T) {
 		postRun(t, "requested", rerun)
-		requireSuiteFacts(t, records, folding, foldHead, rerun, cistore.Attempt{Number: 1, StartedAt: firstStart})
+		requireSuiteFacts(t, records, folding, foldHead, rerun, cirecord.Attempt{Number: 1, StartedAt: firstStart})
 		postRun(t, "in_progress", rerun)
-		requireSuiteFacts(t, records, folding, foldHead, rerun, cistore.Attempt{Number: 1, StartedAt: firstStart})
+		requireSuiteFacts(t, records, folding, foldHead, rerun, cirecord.Attempt{Number: 1, StartedAt: firstStart})
 		completed := rerun
 		completed.RunStartedAt = attemptsAt("09:00:30")
 		postRun(t, "completed", completed)
-		requireSuiteFacts(t, records, folding, foldHead, rerun, cistore.Attempt{Number: 1, StartedAt: firstStart})
+		requireSuiteFacts(t, records, folding, foldHead, rerun, cirecord.Attempt{Number: 1, StartedAt: firstStart})
 	})
 
 	t.Run("a second attempt adds its own start and keeps the first attempt's", func(t *testing.T) {
@@ -455,7 +456,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		second.RunAttempt, second.RunStartedAt = 2, secondStart
 		postRun(t, "requested", second)
 		requireSuiteFacts(t, records, folding, foldHead, rerun,
-			cistore.Attempt{Number: 1, StartedAt: firstStart}, cistore.Attempt{Number: 2, StartedAt: secondStart})
+			cirecord.Attempt{Number: 1, StartedAt: firstStart}, cirecord.Attempt{Number: 2, StartedAt: secondStart})
 	})
 
 	t.Run("attempt 2's deliveries before attempt 1's leave both attempts, each with its own start", func(t *testing.T) {
@@ -467,7 +468,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		postRun(t, "requested", first)
 		postRun(t, "completed", first)
 		requireSuiteFacts(t, records, folding, foldHead, first,
-			cistore.Attempt{Number: 1, StartedAt: first.RunStartedAt}, cistore.Attempt{Number: 2, StartedAt: second.RunStartedAt})
+			cirecord.Attempt{Number: 1, StartedAt: first.RunStartedAt}, cirecord.Attempt{Number: 2, StartedAt: second.RunStartedAt})
 	})
 
 	t.Run("a delivery with no run_started_at records its attempt with no start, and a later delivery with a start sets it", func(t *testing.T) {
@@ -475,9 +476,9 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		unstarted := rulesWorkflowRunWebhook(rulesRepo, foldHead, folding, "requested", lint)
 		delete(unstarted["workflow_run"].(map[string]any), "run_started_at")
 		post(t, "workflow_run", unstarted)
-		requireSuiteFacts(t, records, folding, foldHead, lint, cistore.Attempt{Number: 1})
+		requireSuiteFacts(t, records, folding, foldHead, lint, cirecord.Attempt{Number: 1})
 		postRun(t, "in_progress", lint)
-		requireSuiteFacts(t, records, folding, foldHead, lint, cistore.Attempt{Number: 1, StartedAt: lint.RunStartedAt})
+		requireSuiteFacts(t, records, folding, foldHead, lint, cirecord.Attempt{Number: 1, StartedAt: lint.RunStartedAt})
 	})
 
 	t.Run("each check_run delivery writes its run with its suite and start", func(t *testing.T) {
@@ -627,7 +628,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.listener.postCheckRun(t, rulesRepo, stampedHead, stamped, "completed", stampedLint)
 		attemptsRewriteBeforeRuns(t, records, stamped, stampedHead)
 		server.listener.postWorkflowRun(t, rulesRepo, stampedHead, stamped, "completed", stampedSuite)
-		requireSuiteFacts(t, records, stamped, stampedHead, stampedSuite, cistore.Attempt{Number: 1, StartedAt: attemptsAt("09:00:00")})
+		requireSuiteFacts(t, records, stamped, stampedHead, stampedSuite, cirecord.Attempt{Number: 1, StartedAt: attemptsAt("09:00:00")})
 		if again, _ := attemptsRecord(t, records, stamped, stampedHead); again.RunsWhole {
 			t.Errorf("after the head's listener wrote the record of #%d again it reads runs_whole, want not: the earlier write left the runs member holding none of the runs before it", stamped)
 		}
@@ -801,7 +802,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 			repository["owner"].(map[string]any)["login"] = aliasOwner
 			server.listener.postGitHubWebhook(t, delivery.event, delivery.payload)
 		}
-		readAlias := func() cistore.State {
+		readAlias := func() cirecord.State {
 			t.Helper()
 			state, found := attemptsRecordOf(t, records, aliasOwner, aliasName, number, head)
 			if !found {
@@ -816,16 +817,16 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		if check, held := attemptsRecordedRun(aliasBefore, attemptsBuild, attemptsCheckRunID(number, 1)); !aliasBefore.Webhook || aliasBefore.WebhookAt == 0 || !held || check.Status != "completed" {
 			t.Fatalf("the alias before repair is %+v, want a webhook-marked record of the completed run", aliasBefore)
 		}
-		unmarkedRun := cistore.Check{Name: attemptsBuild, URL: running["html_url"].(string), Status: "in_progress",
+		unmarkedRun := cirecord.Check{Name: attemptsBuild, URL: running["html_url"].(string), Status: "in_progress",
 			ObservedAt: attemptsAt("09:11:00"), StartedAt: attemptsAt("09:11:00"), AppID: strconv.Itoa(rulesActionsApp),
 			SuiteID: strconv.FormatInt(attemptsSuite(number, 2), 10)}
 		attemptsSetRunID(&unmarkedRun.CheckRunID, attemptsCheckRunID(number, 2))
-		unmarked := encodedBody(t, cistore.State{
+		unmarked := encodedBody(t, cirecord.State{
 			Owner: rulesOwner, Repo: rulesName, Number: strconv.Itoa(number), SHA: head,
 			Schema: 1, Generation: 1, LastEventAt: time.Now().UnixMilli(),
-			Suites: map[string]cistore.Suite{}, Checks: map[string]cistore.Check{contracts.CheckNameKey(attemptsBuild): unmarkedRun},
+			Suites: map[string]cirecord.Suite{}, Checks: map[string]cirecord.Check{contracts.CheckNameKey(attemptsBuild): unmarkedRun},
 		})
-		if _, err := records.Put(cistore.Key(rulesOwner, rulesName, strconv.Itoa(number), head), []byte(unmarked)); err != nil {
+		if _, err := records.Put(cirecord.Key(rulesOwner, rulesName, strconv.Itoa(number), head), []byte(unmarked)); err != nil {
 			t.Fatalf("seed the canonical unmarked running record: %v", err)
 		}
 		issue := server.attemptsIssue(t, "An unmarked running head with a marked completed alias", attemptsCICheck("c-build", attemptsBuild))
@@ -859,13 +860,13 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		if !aliasAfter.Webhook || aliasAfter.WebhookAt != aliasBefore.WebhookAt || !aliasAfter.RunsWhole {
 			t.Errorf("the alias after repair is %+v, want whole runs and its unchanged webhook mark at %d", aliasAfter, aliasBefore.WebhookAt)
 		}
-		for spelling, state := range map[string]cistore.State{rulesRepo: canonical, aliasOwner + "/" + aliasName: aliasAfter} {
+		for spelling, state := range map[string]cirecord.State{rulesRepo: canonical, aliasOwner + "/" + aliasName: aliasAfter} {
 			if check, held := attemptsRecordedRun(state, attemptsBuild, attemptsCheckRunID(number, 2)); !held || check.Status != "in_progress" || check.SuiteID != strconv.FormatInt(attemptsSuite(number, 2), 10) {
 				t.Errorf("the repaired record under %s holds the running run as %+v (held %t), want run %d in progress in suite %d",
 					spelling, check, held, attemptsCheckRunID(number, 2), attemptsSuite(number, 2))
 			}
 		}
-		requireSuiteFacts(t, records, number, head, runningSuite, cistore.Attempt{Number: 1, StartedAt: runningSuite.RunStartedAt})
+		requireSuiteFacts(t, records, number, head, runningSuite, cirecord.Attempt{Number: 1, StartedAt: runningSuite.RunStartedAt})
 		server.requireWholeRead(t, number, "")
 		if read, _ := server.attemptsRow(t, number); read != "" {
 			t.Errorf("after the whole read #%d is stamped at %q, want no stamp: the canonical running record is unmarked even though its repaired alias is marked", number, read)

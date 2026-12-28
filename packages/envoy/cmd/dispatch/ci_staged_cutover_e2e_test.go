@@ -16,15 +16,15 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -107,18 +107,18 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	t.Cleanup(conn.Close)
 	wantVerify := func(want bool) {
 		t.Helper()
-		const stream = "KV_" + bus.CIStateBucket
+		const stream = "KV_" + envoybustest.CIStateBucket
 		if _, err := s.lane.js.StreamInfo(stream); err != nil {
 			t.Fatalf("read the legacy CI bucket's stream: %v", err)
 		}
 		bootReadsAwait(t, "the legacy verify-request watch to match the serving mode", func() (string, bool) {
-			consumers, err := bus.ListConsumers(t.Context(), conn, stream)
+			consumers, err := envoybustest.ListConsumers(t.Context(), conn, stream)
 			if err != nil {
 				return err.Error(), false
 			}
 			found := false
 			for _, info := range consumers {
-				found = found || strings.HasSuffix(info.Config.FilterSubject, "."+bus.CIStateBucket+".verify.*.*.*.*")
+				found = found || strings.HasSuffix(info.Config.FilterSubject, "."+envoybustest.CIStateBucket+".verify.*.*.*.*")
 			}
 			return fmt.Sprintf("verify-request consumer present=%t, want %t", found, want), found == want
 		})
@@ -199,7 +199,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
 	const ttl = 8 * time.Second
-	info, err := s.lane.js.StreamInfo("KV_" + bus.CIStateBucket)
+	info, err := s.lane.js.StreamInfo("KV_" + envoybustest.CIStateBucket)
 	if err != nil {
 		t.Fatalf("read the legacy CI bucket's stream: %v", err)
 	}
@@ -209,13 +209,13 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	if _, err := s.lane.js.UpdateStream(&config); err != nil {
 		t.Fatalf("shorten the legacy CI bucket's MaxAge: %v", err)
 	}
-	legacy := listenertest.OpenCIStore(t, conn, cistore.WithTTL(ttl), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	legacy := cirecordtest.OpenStore(t, conn, cirecordtest.WithTTL(ttl), cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	bucket := ciStateBucket(t, s.natsURL)
 	process := s.start("keyless login")
 	bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
 	pull := bootReadsPulls[0]
 	number := strconv.Itoa(pull.number)
-	key := cistore.Key(bootReadsOwner, bootReadsName, number, pull.head)
+	key := cirecord.Key(bootReadsOwner, bootReadsName, number, pull.head)
 
 	ctx := t.Context()
 	record := func(t *testing.T) {
@@ -299,7 +299,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	}
 }
 
-func recordLegacyActionsRun(ctx context.Context, legacy *cistore.Store, number, head string, started time.Time) error {
+func recordLegacyActionsRun(ctx context.Context, legacy *cirecordtest.Store, number, head string, started time.Time) error {
 	suite := strconv.FormatInt(bootReadsSuiteU, 10)
 	observed := time.Now().UTC().Format(time.RFC3339Nano)
 	if err := legacy.RecordSuiteEvent(ctx, contracts.SuiteEventObservation{

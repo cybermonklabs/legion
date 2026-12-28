@@ -12,11 +12,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
@@ -319,11 +320,11 @@ func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T)
 	var info *natsgo.ConsumerInfo
 	var lastSeq uint64
 	waitFor(t, func() bool {
-		stream, err := natsClient.JS().StreamInfo(bus.Stream)
+		stream, err := natsClient.JS().StreamInfo(testnatsstream.NotificationsStream)
 		if err != nil {
 			t.Fatalf("read stream info: %v", err)
 		}
-		info, err = natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err = natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
 		if err != nil {
 			t.Fatalf("read consumer info: %v", err)
 		}

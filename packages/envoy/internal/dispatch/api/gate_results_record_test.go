@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -453,12 +453,12 @@ type countedRecords struct {
 	reads map[string]int
 }
 
-func (c *countedRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (c *countedRecords) Head(ctx context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	c.mu.Lock()
 	c.reads[fmt.Sprintf("%s/%s#%s@%s", owner, repo, number, sha)]++
 	c.mu.Unlock()
 	if c.err != nil {
-		return cistore.State{}, false, c.err
+		return cirecord.State{}, false, c.err
 	}
 	return c.inner.Head(ctx, owner, repo, number, sha)
 }
@@ -624,9 +624,9 @@ func TestTheGateReadsTheRecordByTheOneSelectionInLegacyMode(t *testing.T) {
 			if undecided := row.reason == passStandsReasonRecordUndecided; undecided != slices.Equal(got.RecordUndecided, []string{"c1"}) {
 				t.Errorf("the gate's record_undecided checks are %v; want c1 named %t", got.RecordUndecided, undecided)
 			}
-			wantKeys := []string{cistore.RevisionKey("acme", "widgets", "70", headCommit)}
+			wantKeys := []string{cirecord.RevisionKey("acme", "widgets", "70", headCommit)}
 			if row.infraHit {
-				wantKeys = append(wantKeys, cistore.RevisionKey("acme", "infra", "9", headCommit))
+				wantKeys = append(wantKeys, cirecord.RevisionKey("acme", "infra", "9", headCommit))
 			}
 			if keys := slices.Sorted(slices.Values(got.RecordKeys)); !slices.Equal(keys, slices.Sorted(slices.Values(wantKeys))) {
 				t.Errorf("the gate's read folded the records %v; want %v", keys, wantKeys)

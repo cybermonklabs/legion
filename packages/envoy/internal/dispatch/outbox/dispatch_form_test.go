@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -237,13 +237,13 @@ func TestTheCopyDecisionReadsDispatchsFormAsItsSession(t *testing.T) {
 
 type fallbackBeforeRollback struct {
 	Publisher
-	bus.Sender
+	envoybustest.Sender
 	destination string
 	lose        func()
 	sent        bool
 }
 
-func (p *fallbackBeforeRollback) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p *fallbackBeforeRollback) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 
 func (p *fallbackBeforeRollback) PublishAsync(item contracts.Envelope) <-chan error {
 	if item.Topic != "notifications.agent.s1" && item.Topic != p.destination {

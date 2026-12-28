@@ -16,8 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -59,7 +58,7 @@ type rulesServerEvent struct {
 	github    *rulesGitHubEvent
 	listener  *rulesListenerEvent
 	natsURL   string
-	publisher *bus.Client
+	publisher *envoybustest.Client
 	leases    *pgx.Conn
 	env       map[string]string
 	bun, cli  string
@@ -110,7 +109,7 @@ func startRulesServerOnEvent(t *testing.T, dispatchBinary, listenerBinary string
 	}
 	leases := holdBackgroundLeasesEvent(t, databaseURL)
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionURL(t, natsURL, 1)
+	envoybustest.ProvisionURL(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: env, Binary: dispatchBinary, SigningKey: rulesSigningKeyEvent})
@@ -126,7 +125,7 @@ func startRulesServerOnEvent(t *testing.T, dispatchBinary, listenerBinary string
 	}
 	cieventstest.ServeForTest(t, database.Pool)
 	listener := startRulesListenerFromEvent(t, natsURL, listenerBinary, "results-rules")
-	publisher, err := bus.Connect([]string{natsURL})
+	publisher, err := envoybustest.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}

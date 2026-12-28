@@ -8,12 +8,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
@@ -92,7 +92,7 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			js := client.JS()
-			consumer, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+			consumer, err := js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
 				Durable: tc.name, FilterSubject: tc.filter, AckPolicy: natsgo.AckExplicitPolicy,
 			})
 			if err != nil {
@@ -101,7 +101,7 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 			if consumer.NumPending != uint64(len(tc.want)) {
 				t.Fatalf("%s has %d pending messages, want exactly %d", tc.filter, consumer.NumPending, len(tc.want))
 			}
-			sub, err := js.PullSubscribe(tc.filter, tc.name, natsgo.Bind(bus.Stream, tc.name))
+			sub, err := js.PullSubscribe(tc.filter, tc.name, natsgo.Bind(testnatsstream.NotificationsStream, tc.name))
 			if err != nil {
 				t.Fatalf("bind to %s: %v", tc.filter, err)
 			}

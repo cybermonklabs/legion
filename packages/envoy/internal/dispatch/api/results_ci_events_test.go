@@ -20,9 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -35,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/webhooktest"
 )
 
 const (
@@ -68,7 +66,7 @@ const ciLaneFedListenerApp = "901"
 type ciLaneFedRig struct {
 	t         *testing.T
 	pool      *store.Pool
-	publisher *bus.Client
+	publisher *envoybustest.Client
 	route     http.Handler
 }
 
@@ -76,12 +74,12 @@ func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 	t.Helper()
 	cieventstest.ActivateLongAgo(t, pool)
 	_, uri := testnats.Start(t)
-	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("listener-publisher"))
+	publisher, err := envoybustest.ConnectOwningStream([]string{uri}, envoybustest.WithName("listener-publisher"))
 	if err != nil {
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}
 	testcleanup.Add(t, publisher.Close)
-	if err := bustest.ProvisionCIEvidence(publisher.JS(), 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(publisher.JS(), 1); err != nil {
 		t.Fatal(err)
 	}
 	copyInfo, err := publisher.JS().StreamInfo(cievidence.CopiesStream)
@@ -89,8 +87,8 @@ func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	stop, err := delivery.StartDedicatedCIIntake(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{uri}, bus.WithName(name))
+	stop, err := delivery.StartDedicatedCIIntake(ctx, func(name string) (*envoybustest.Client, error) {
+		return envoybustest.Connect([]string{uri}, envoybustest.WithName(name))
 	}, pool, storetest.RawLeases(t, pool), nil, delivery.CIWindow{})
 	if err != nil {
 		cancel()
@@ -100,14 +98,13 @@ func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 		cancel()
 		stop()
 	})
-	testwait.Until(t, "the CI intake to make its durable "+bus.DispatchCIDurable, func() (string, bool) {
-		_, err := publisher.JS().ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+	testwait.Until(t, "the CI intake to make its durable "+envoybustest.DispatchCIDurable, func() (string, bool) {
+		_, err := publisher.JS().ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
 		return fmt.Sprint(err), err == nil
 	})
-	route := webhook.GitHubHandler(ciLaneFedSecret, "@legion", "", publisher, ciLaneFedNoListenerRecord{},
-		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-		webhook.WithCICopies(true, func() int64 { return bus.StreamEpoch(copyInfo.Created) }, func(context.Context) {}),
-		webhook.WithStatusApp(ciLaneFedListenerApp))
+	route := webhooktest.GitHubHandler(ciLaneFedSecret, "@legion", "", publisher, ciLaneFedNoListenerRecord{},
+		webhooktest.WithCICopies(true, func() int64 { return envoybustest.StreamEpoch(copyInfo.Created) }, func(context.Context) {}),
+		webhooktest.WithStatusApp(ciLaneFedListenerApp))
 	return &ciLaneFedRig{t: t, pool: pool, publisher: publisher, route: route}
 }
 
@@ -144,7 +141,7 @@ func postSignedDelivery(t *testing.T, route http.Handler, secret, event, id stri
 func (r *ciLaneFedRig) settle(what string) {
 	r.t.Helper()
 	testwait.Until(r.t, "the CI intake to apply "+what, func() (string, bool) {
-		info, err := r.publisher.JS().ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+		info, err := r.publisher.JS().ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
 		if err != nil {
 			return err.Error(), false
 		}

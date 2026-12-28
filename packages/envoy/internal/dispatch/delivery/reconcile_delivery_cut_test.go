@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -353,7 +353,7 @@ func TestAMissedDeliveryIsStoredByTheRedeliverySweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	sweep := redeliver.Sweeper{GitHub: hookClient, Clock: c, Logger: slog.Default(),
-		Open: func(ctx context.Context) (bus.KeyValue, error) {
+		Open: func(ctx context.Context) (envoybustest.KeyValue, error) {
 			return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), 1)
 		},
 	}

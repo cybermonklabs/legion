@@ -19,11 +19,12 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type jobsFake struct {
@@ -110,7 +111,7 @@ func TestAJobOfATrackedDeployRunRecordsItsJobsWhileItRuns(t *testing.T) {
 		testwait.Receive(t, "the job intake's Run to return once its context ended", done)
 	})
 	waitFor(t, func() bool {
-		info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchJobDurable)
+		info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchJobDurable)
 		return err == nil && info.PushBound
 	}, func() string { return "the job intake never bound its durable" })
 
@@ -696,10 +697,10 @@ func TestAJobEventHandledAfterTheIntakeStoppedIsHandedBackToTheNextHolderAtOnce(
 
 	wanted := jobConsumerConfig(tuningFor(t))
 	wanted.AckWait = 24 * time.Hour
-	if err := natsClient.JS().DeleteConsumer(bus.Stream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+	if err := natsClient.JS().DeleteConsumer(testnatsstream.NotificationsStream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("delete the job durable: %v", err)
 	}
-	if _, err := natsClient.JS().AddConsumer(bus.Stream, &wanted); err != nil {
+	if _, err := natsClient.JS().AddConsumer(testnatsstream.NotificationsStream, &wanted); err != nil {
 		t.Fatalf("create the job durable: %v", err)
 	}
 	sub, err := jobs.subscribe(wanted.DeliverSubject)
@@ -709,7 +710,7 @@ func TestAJobEventHandledAfterTheIntakeStoppedIsHandedBackToTheNextHolderAtOnce(
 	t.Cleanup(func() { _, _ = natsClient.DrainSubscription(sub) })
 	delivery := delivering(&jobs.heldDurable)
 	consumer := func() *natsgo.ConsumerInfo {
-		info, err := natsClient.JS().ConsumerInfo(bus.Stream, wanted.Durable)
+		info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, wanted.Durable)
 		if err != nil {
 			t.Errorf("read the job durable: %v", err)
 			return &natsgo.ConsumerInfo{}

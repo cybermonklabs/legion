@@ -13,14 +13,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // A listener that answers delivers the mention to the session the comment's route or its author
@@ -130,22 +130,18 @@ func commentCreatedRow(t *testing.T, database *store.Store, commentID string) co
 
 type claimedRole struct{}
 
-func (claimedRole) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: "role-holder"}, nil
-}
-
-func (claimedRole) ReleaseExpiredRoleClaim(context.Context, string, string, time.Duration) (envoystore.ExpiredRoleClaimRelease, error) {
-	return envoystore.ExpiredRoleClaimSuperseded, nil
+func (claimedRole) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: "role-holder"}, nil
 }
 
 // Holder, EntryState and LastSeen are roles.SessionLookup: the holder is always a session that
 // registered just now, so every role route this fixture resolves reaches a live holder.
-func (claimedRole) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
+func (claimedRole) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
 }
 
-func (claimedRole) EntryState(entry session.SessionEntry) session.State {
-	return session.StateOf(entry, time.Now(), session.LiveWindow, session.GoneHorizon)
+func (claimedRole) EntryState(entry roleresolution.SessionEntry) listenerwire.SessionState {
+	return roleresolution.Windows{}.EntryState(entry)
 }
 
 func (claimedRole) LastSeen(string) int64 { return time.Now().UnixMilli() }
@@ -195,9 +191,9 @@ func (p *recordingOutboxPublisher) Connected() bool { return true }
 
 func (p *recordingOutboxPublisher) ConnectionChanged() <-chan struct{} { return nil }
 
-func (p *recordingOutboxPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p *recordingOutboxPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 
-func (p *recordingOutboxPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *recordingOutboxPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return p.PublishAsync(item)
 }
 

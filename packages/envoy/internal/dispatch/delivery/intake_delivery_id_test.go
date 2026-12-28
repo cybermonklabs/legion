@@ -12,13 +12,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func publishDelivery(t *testing.T, natsClient *bus.Client, topic, delivery string, fields map[string]string) {
+func publishDelivery(t *testing.T, natsClient *envoybustest.Client, topic, delivery string, fields map[string]string) {
 	t.Helper()
 	payload, err := json.Marshal(fields)
 	if err != nil {

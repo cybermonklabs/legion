@@ -7,8 +7,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestAForwardWaitsForTwoUnnamedMentionsPastTheirLease(t *testing.T) {
@@ -25,7 +25,7 @@ func TestAForwardWaitsForTwoUnnamedMentionsPastTheirLease(t *testing.T) {
 	rig := newRoleRig(t)
 	database, frozen := frozenDatabaseClock(t, rig.database)
 	rig.database = database
-	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, routed, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+routed)
 	recv := rig.receiver(t, holder)
 
@@ -96,7 +96,7 @@ func TestAForwardCarriesTheKeyOfAnUnnamedMentionPastItsLease(t *testing.T) {
 
 	rig := newRoleRig(t)
 	rig.database, _ = frozenDatabaseClock(t, rig.database)
-	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, routed, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+routed)
 	rig.silent(t, contracts.RoleTopicPrefix+mentioned)
 	recv := rig.receiver(t, holder)

@@ -13,20 +13,19 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var verifyWatchFilter = testnats.KVSubject(bus.CIStateBucket, "verify.*.*.*.*")
+var verifyWatchFilter = testnats.KVSubject(envoybustest.CIStateBucket, "verify.*.*.*.*")
 
 func (h *harness) followVerifyCreates() *testnats.ConsumerCreates {
 	h.t.Helper()
-	return testnats.FollowConsumerCreates(h.t, h.bus.Conn, "KV_"+bus.CIStateBucket)
+	return testnats.FollowConsumerCreates(h.t, h.bus.Conn, "KV_"+envoybustest.CIStateBucket)
 }
 
 func verifyCreatesOf(creates []testnats.ConsumerCreate) []testnats.ConsumerCreate {
@@ -37,7 +36,7 @@ func verifyCreatesOf(creates []testnats.ConsumerCreate) []testnats.ConsumerCreat
 
 func (h *harness) verifyWatchConsumer() string {
 	h.t.Helper()
-	infos, err := bus.ListConsumers(h.natsGiveUp, h.bus.Connection(), "KV_"+bus.CIStateBucket)
+	infos, err := envoybustest.ListConsumers(h.natsGiveUp, h.bus.Connection(), "KV_"+envoybustest.CIStateBucket)
 	if err != nil {
 		h.t.Fatalf("list the CI bucket's consumers: %v", err)
 	}
@@ -55,7 +54,7 @@ func (h *harness) verifyWatchConsumer() string {
 
 func (h *harness) ciBucket() nats.KeyValue {
 	h.t.Helper()
-	kv, err := h.bus.JS().KeyValue(bus.CIStateBucket)
+	kv, err := h.bus.JS().KeyValue(envoybustest.CIStateBucket)
 	if err != nil {
 		h.t.Fatalf("bind the CI bucket: %v", err)
 	}
@@ -64,7 +63,7 @@ func (h *harness) ciBucket() nats.KeyValue {
 
 func (h *harness) ciStreamInfo() *nats.StreamInfo {
 	h.t.Helper()
-	info, err := h.bus.JS().StreamInfo("KV_" + bus.CIStateBucket)
+	info, err := h.bus.JS().StreamInfo("KV_" + envoybustest.CIStateBucket)
 	if err != nil {
 		h.t.Fatalf("read the CI bucket's stream: %v", err)
 	}
@@ -72,7 +71,7 @@ func (h *harness) ciStreamInfo() *nats.StreamInfo {
 }
 
 func verifyRequestKey(head contracts.CIHead) string {
-	return "verify." + cistore.Key(head.Owner, head.Repo, head.Number, head.SHA)
+	return "verify." + cirecord.Key(head.Owner, head.Repo, head.Number, head.SHA)
 }
 
 func verifyRequestValue(t *testing.T, head contracts.CIHead, episode uint64) []byte {
@@ -199,14 +198,14 @@ func (w *watchWait) Stop() bool {
 	return !w.stopped.Swap(true)
 }
 
-func (w *watchWaits) options() []kvwatch.Option {
-	return []kvwatch.Option{
-		kvwatch.WithAfterFunc(w.after),
-		kvwatch.WithScanIdleAfterFunc(w.idleAfter),
+func (w *watchWaits) options() []cirecordtest.WatchOption {
+	return []cirecordtest.WatchOption{
+		cirecordtest.WithWatchAfterFunc(w.after),
+		cirecordtest.WithWatchScanIdleAfterFunc(w.idleAfter),
 	}
 }
 
-func (w *watchWaits) after(d time.Duration, fire func()) kvwatch.Timer {
+func (w *watchWaits) after(d time.Duration, fire func()) cirecordtest.WatchTimer {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	wait := &watchWait{delay: d, fire: fire}
@@ -214,7 +213,7 @@ func (w *watchWaits) after(d time.Duration, fire func()) kvwatch.Timer {
 	return wait
 }
 
-func (w *watchWaits) idleAfter(time.Duration, func()) kvwatch.Timer {
+func (w *watchWaits) idleAfter(time.Duration, func()) cirecordtest.WatchTimer {
 	return &watchWait{}
 }
 
@@ -254,8 +253,8 @@ func TestAfterTheCIBucketIsCreatedAgainTheVerifyListingIsTheNewBuckets(t *testin
 	stale := h.waitListed(old, h.mustPutVerifyRequest(h.ciBucket(), old, 1))
 
 	js := h.bus.JS()
-	bustest.RemoveBucket(t, js, bus.CIStateBucket)
-	testnats.RecreateKeyValue(t, js, &nats.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: nats.FileStorage, TTL: time.Hour})
+	envoybustest.RemoveBucket(t, js, envoybustest.CIStateBucket)
+	testnats.RecreateKeyValue(t, js, &nats.KeyValueConfig{Bucket: envoybustest.CIStateBucket, Replicas: 1, Storage: nats.FileStorage, TTL: time.Hour})
 	fresh := verifyHead(2)
 	revision := h.mustPutVerifyRequest(h.ciBucket(), fresh, 1)
 	stream := h.ciStreamInfo().Created.UnixNano()
@@ -290,14 +289,14 @@ const restartReconnectWait = 20 * time.Millisecond
 func TestAfterTheNATSServerRestartsTheVerifyWatchResumesWithNoNewWatch(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	h := newVerifyHarnessOn(t, verdictAppID, uri, bus.WithReconnectWait(restartReconnectWait))
+	h := newVerifyHarnessOn(t, verdictAppID, uri, envoybustest.WithReconnectWait(restartReconnectWait))
 	var waits watchWaits
 	h.reconciler.Open = h.openWriter(h.ciClock.Now, waits.options()...)
 	before := verifyHead(1)
 	h.waitListed(before, h.mustPutVerifyRequest(h.ciBucket(), before, 1))
 	creates := h.followVerifyCreates()
 	conn := h.bus.Connection()
-	gap := testnats.OrderedConsumerGap(t, conn, "KV_"+bus.CIStateBucket, h.verifyWatchConsumer())
+	gap := testnats.OrderedConsumerGap(t, conn, "KV_"+envoybustest.CIStateBucket, h.verifyWatchConsumer())
 	reconnected := conn.StatusChanged(nats.CONNECTED)
 
 	server.Stop(t)
@@ -307,7 +306,7 @@ func TestAfterTheNATSServerRestartsTheVerifyWatchResumesWithNoNewWatch(t *testin
 	gap.Send(t, conn)
 	after := verifyHead(2)
 	revision := testwait.Until(t, "a write of a verify request once the server is back", func() (uint64, bool) {
-		kv, err := h.bus.JS().KeyValue(bus.CIStateBucket)
+		kv, err := h.bus.JS().KeyValue(envoybustest.CIStateBucket)
 		if err != nil {
 			return 0, false
 		}
@@ -343,7 +342,7 @@ func TestARequestPurgedWithNoMarkerLeavesTheListingOnceItsDeleteFindsItGone(t *t
 	revision := h.mustPutVerifyRequest(h.ciBucket(), head, 1)
 	h.waitListed(head, revision)
 
-	if err := h.bus.JS().PurgeStream("KV_"+bus.CIStateBucket, &nats.StreamPurgeRequest{Subject: testnats.KVSubject(bus.CIStateBucket, verifyRequestKey(head))}); err != nil {
+	if err := h.bus.JS().PurgeStream("KV_"+envoybustest.CIStateBucket, &nats.StreamPurgeRequest{Subject: testnats.KVSubject(envoybustest.CIStateBucket, verifyRequestKey(head))}); err != nil {
 		t.Fatalf("purge the request's key: %v", err)
 	}
 	writer, err := h.reconciler.Open()
@@ -430,7 +429,7 @@ func TestVerifyRequestsReadsNoAnsweredRequestFromTheLeader(t *testing.T) {
 	futures := make([]nats.PubAckFuture, 0, 2*answered)
 	for i := range answered {
 		key, value, _ := request(i)
-		subject := testnats.KVSubject(bus.CIStateBucket, key)
+		subject := testnats.KVSubject(envoybustest.CIStateBucket, key)
 		put, err := js.PublishAsync(subject, value)
 		if err != nil {
 			t.Fatalf("publish the verify request %s: %v", key, err)
@@ -465,7 +464,7 @@ func TestVerifyRequestsReadsNoAnsweredRequestFromTheLeader(t *testing.T) {
 		t.Fatalf("open a writer: %v", err)
 	}
 	conn := h.bus.Conn
-	leaderReads, err := conn.SubscribeSync("$JS.API.STREAM.MSG.GET.KV_" + bus.CIStateBucket)
+	leaderReads, err := conn.SubscribeSync("$JS.API.STREAM.MSG.GET.KV_" + envoybustest.CIStateBucket)
 	if err != nil {
 		t.Fatalf("subscribe to the stream message gets of the CI bucket: %v", err)
 	}
@@ -476,7 +475,7 @@ func TestVerifyRequestsReadsNoAnsweredRequestFromTheLeader(t *testing.T) {
 		t.Fatalf("VerifyRequests: %v", err)
 	}
 	var read []string
-	for _, key := range testnats.LeaderReadsBefore(t, conn, leaderReads, bus.CIStateBucket) {
+	for _, key := range testnats.LeaderReadsBefore(t, conn, leaderReads, envoybustest.CIStateBucket) {
 		if answeredKeys[key] {
 			read = append(read, key)
 		}

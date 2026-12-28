@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -46,7 +46,7 @@ func (p *refusingPublisher) Publish(item contracts.Envelope) error {
 	switch item.Topic {
 	case p.refuse:
 		return fmt.Errorf("bus: %w: an envelope of %d bytes against the server's max payload of %d bytes",
-			bus.ErrTooLarge, len(item.Payload), refusedMaxPayload)
+			envoybustest.ErrTooLarge, len(item.Payload), refusedMaxPayload)
 	case p.fail:
 		return fmt.Errorf("bus: publish %q: %w", item.Topic, p.failure)
 	}
@@ -54,7 +54,7 @@ func (p *refusingPublisher) Publish(item contracts.Envelope) error {
 	return nil
 }
 
-func (p *refusingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *refusingPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -62,7 +62,7 @@ func (p *refusingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
-func (p *refusingPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *refusingPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(p.Publish(item))
 }
 
@@ -178,7 +178,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 			t.Errorf("published_destinations = %v, want the project subject and the role route", row.destinations)
 		}
 		reason, stored := row.refused[issueTopic]
-		if !stored || !strings.Contains(reason, bus.ErrTooLarge.Error()) || !strings.Contains(reason, "bytes") {
+		if !stored || !strings.Contains(reason, envoybustest.ErrTooLarge.Error()) || !strings.Contains(reason, "bytes") {
 			t.Errorf("refused_destinations = %v, want %s with the refusal naming the size", row.refused, issueTopic)
 		}
 		if len(row.refused) != 1 {
@@ -259,7 +259,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		broker := events.NewBroker()
 		seedIssue(t, database, "T-1", nil)
 		event := message(t, database, broker)
-		publisher := &refusingPublisher{fail: issueTopic, failure: bus.ErrStreamFull, attempts: map[string]int{}}
+		publisher := &refusingPublisher{fail: issueTopic, failure: envoybustest.ErrStreamFull, attempts: map[string]int{}}
 		shifted, _ := frozenDatabaseClock(t, database)
 		deps, registry := countingRefusals(withHeldRoles(Deps{Store: shifted, Publisher: publisher, Broker: broker}))
 
@@ -267,9 +267,9 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 
 		row := readRefusedRow(t, database, event.ID)
 		if row.publishedAt != nil || row.attempts != 1 || row.nextAttempt == nil || row.failure == nil ||
-			!strings.Contains(*row.failure, bus.ErrStreamFull.Error()) {
+			!strings.Contains(*row.failure, envoybustest.ErrStreamFull.Error()) {
 			t.Fatalf("the event has published_at %v, attempt_count %d, next_attempt_at %v and publish_error %s, want it backed off naming %v",
-				row.publishedAt, row.attempts, row.nextAttempt, publishFailure(row.failure), bus.ErrStreamFull)
+				row.publishedAt, row.attempts, row.nextAttempt, publishFailure(row.failure), envoybustest.ErrStreamFull)
 		}
 		if len(row.destinations) != 0 || len(row.refused) != 0 {
 			t.Errorf("published_destinations = %v and refused_destinations = %v, want neither to hold the full stream's topic",
@@ -360,7 +360,7 @@ type standInRecorder struct {
 	standIns map[[2]string][]contracts.Envelope
 }
 
-func (p *standInRecorder) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *standInRecorder) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -371,7 +371,7 @@ func (p *standInRecorder) PublishAsync(item contracts.Envelope) <-chan error {
 	if _, seen := p.refused[key]; !seen {
 		p.refused[key] = item
 		return answered(fmt.Errorf("bus: %w: an envelope of %d bytes against the server's max payload of %d bytes",
-			bus.ErrTooLarge, len(item.Payload), refusedMaxPayload))
+			envoybustest.ErrTooLarge, len(item.Payload), refusedMaxPayload))
 	}
 	p.standIns[key] = append(p.standIns[key], item)
 	return answered(nil)

@@ -11,12 +11,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func ciResultsEnvelope(t *testing.T, repo, path, action, attempt string) string {
@@ -144,7 +145,7 @@ func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *te
 	}
 }
 
-func acknowledgePastPageWaits(t *testing.T, natsClient *bus.Client, waits *clocktest.Fake) []time.Duration {
+func acknowledgePastPageWaits(t *testing.T, natsClient *envoybustest.Client, waits *clocktest.Fake) []time.Duration {
 	t.Helper()
 	last := streamLastSeq(t, natsClient)
 	var spans []time.Duration
@@ -152,7 +153,7 @@ func acknowledgePastPageWaits(t *testing.T, natsClient *bus.Client, waits *clock
 		next := waits.Now().Add(time.Duration(attempt) * githubPageRetryWait)
 		acknowledged := false
 		testwait.Until(t, "the intake to acknowledge the stream, or its read to arm its wait before asking a page again", func() (failureText, bool) {
-			info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+			info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
 			acknowledged = err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0
 			armed := waits.Armed()
 			return func() string {

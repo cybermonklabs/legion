@@ -15,13 +15,14 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/relaywire"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const delegationBaseListenerBearer = "base-delegation-listener-test-token"
@@ -34,7 +35,7 @@ type delegationBaseListener struct {
 
 func startDelegationBaseListener(t *testing.T, binary, natsURL, brokerURL, accountFile string) *delegationBaseListener {
 	t.Helper()
-	bustest.ProvisionURL(t, natsURL, 1)
+	envoybustest.ProvisionURL(t, natsURL, 1)
 	held := cmdtest.HoldPort(t)
 	home := t.TempDir()
 	cmd := exec.Command(binary)
@@ -156,8 +157,8 @@ func newDelegationBaseReceiver(t *testing.T, natsURL, session string) *delegatio
 		t.Fatal(err)
 	}
 	receiver := &delegationBaseReceiver{js: js, session: session, frames: make(chan delegationBaseFrame, 16)}
-	_, err = conn.Subscribe(bus.DeliverSubject(session), func(msg *natsgo.Msg) {
-		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
+	_, err = conn.Subscribe(relaywire.DeliverSubject(session), func(msg *natsgo.Msg) {
+		if msg.Header.Get(relaywire.ConnectionProbeHeader) == "1" {
 			if err := msg.Respond([]byte("done")); err != nil {
 				t.Errorf("answer the base listener's connection probe: %v", err)
 			}
@@ -206,12 +207,12 @@ type delegationBaseNATSState struct {
 func (r *delegationBaseReceiver) state(t *testing.T) delegationBaseNATSState {
 	t.Helper()
 	option := natsgo.Context(testwait.Context(t))
-	info, err := r.js.StreamInfo(bus.Stream, option)
+	info, err := r.js.StreamInfo(testnatsstream.NotificationsStream, option)
 	if err != nil {
 		t.Fatal(err)
 	}
 	state := delegationBaseNATSState{LastSequence: info.State.LastSeq, Messages: info.State.Msgs, Consumers: info.State.Consumers, Recipient: map[string]delegationBaseConsumerState{}}
-	for consumer := range r.js.ConsumersInfo(bus.Stream, option) {
+	for consumer := range r.js.ConsumersInfo(testnatsstream.NotificationsStream, option) {
 		if consumer.Config.FilterSubject == contracts.LegacyAgentSubject(r.session) || slices.Contains(consumer.Config.FilterSubjects, contracts.LegacyAgentSubject(r.session)) {
 			state.Recipient[consumer.Name] = delegationBaseConsumerState{
 				DeliveredConsumer: consumer.Delivered.Consumer, DeliveredStream: consumer.Delivered.Stream,

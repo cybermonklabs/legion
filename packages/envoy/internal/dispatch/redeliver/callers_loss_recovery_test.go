@@ -10,7 +10,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -21,14 +21,14 @@ type heldState struct {
 	h     *harness
 	hold  *testnats.ReplyHold
 	conn  *natsgo.Conn
-	state bus.KeyValue
+	state envoybustest.KeyValue
 }
 
 func newHeldState(t *testing.T, h *harness) *heldState {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	client, err := bus.Connect([]string{hold.URL()}, bus.WithReconnectWait(10*time.Millisecond))
+	client, err := envoybustest.Connect([]string{hold.URL()}, envoybustest.WithReconnectWait(10*time.Millisecond))
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
@@ -47,7 +47,7 @@ func newHeldState(t *testing.T, h *harness) *heldState {
 
 func (s *heldState) sweep() (redeliver.Report, error) {
 	sweeper := s.h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) { return s.state, nil }
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) { return s.state, nil }
 	return sweeper.Sweep(context.Background(), redeliver.Options{})
 }
 
@@ -82,10 +82,10 @@ func (s *heldState) losing(t *testing.T, prefix string) (redeliver.Report, error
 	return got.report, got.err
 }
 
-func stateWrite(key string) string { return "$KV." + bus.WebhookRedeliveryBucket + "." + key }
+func stateWrite(key string) string { return "$KV." + envoybustest.WebhookRedeliveryBucket + "." + key }
 
 func stateRead(key string) string {
-	return "$JS.API.DIRECT.GET.KV_" + bus.WebhookRedeliveryBucket + ".$KV." + bus.WebhookRedeliveryBucket + "." + key
+	return "$JS.API.DIRECT.GET.KV_" + envoybustest.WebhookRedeliveryBucket + ".$KV." + envoybustest.WebhookRedeliveryBucket + "." + key
 }
 
 func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *testing.T) {
@@ -96,19 +96,19 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 			t.Fatalf("the sweep once the connection was back answered %+v (%v), want a complete sweep", report, err)
 		}
 	}
-	lost := bus.ErrRequestLostWithConnection.Error()
+	lost := envoybustest.ErrRequestLostWithConnection.Error()
 	for _, row := range []struct {
 		name string
 		run  func(t *testing.T, s *heldState)
 	}{
 		{"the cursor read", func(t *testing.T, s *heldState) {
-			if _, err := s.losing(t, stateRead("cursor")); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+			if _, err := s.losing(t, stateRead("cursor")); !errors.Is(err, envoybustest.ErrRequestLostWithConnection) {
 				t.Fatalf("the sweep whose cursor read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
 			}
 			completes(t, s)
 		}},
 		{"the index marker read", func(t *testing.T, s *heldState) {
-			if _, err := s.losing(t, stateRead("index")); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+			if _, err := s.losing(t, stateRead("index")); !errors.Is(err, envoybustest.ErrRequestLostWithConnection) {
 				t.Fatalf("the sweep whose index marker read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
 			}
 			completes(t, s)

@@ -17,12 +17,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -686,7 +687,7 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 	})
 
 	subject := contracts.LegacyAgentSubject(session)
-	stored, err := js.GetMsg(bus.Stream, first.sequence)
+	stored, err := js.GetMsg(testnatsstream.NotificationsStream, first.sequence)
 	if err != nil {
 		t.Fatalf("read the send JetStream stored: %v", err)
 	}
@@ -758,7 +759,7 @@ func (l *storedTwoBuildListener) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		var ack *natsgo.PubAck
-		ack, err = l.js.Publish(item.Topic, data, natsgo.MsgId(bus.ForwardMsgID(item.DedupeKey, item.Topic)), natsgo.Context(r.Context()))
+		ack, err = l.js.Publish(item.Topic, data, natsgo.MsgId(envoybustest.ForwardMsgID(item.DedupeKey, item.Topic)), natsgo.Context(r.Context()))
 		if err == nil {
 			result.sequence, result.duplicate = ack.Sequence, ack.Duplicate
 		}
@@ -807,7 +808,7 @@ func (l *storedTwoBuildListener) nextSend(t *testing.T, parent context.Context, 
 
 func storedTwoBuildSubjectCount(t *testing.T, js natsgo.JetStreamContext, subject string) uint64 {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
 		t.Fatalf("read the stream's subject %s: %v", subject, err)
 	}
@@ -818,7 +819,7 @@ func storedTwoBuildOneCopy(count uint64, stored *natsgo.RawStreamMsg, subject, s
 	if count != 1 {
 		return fmt.Errorf("subject %s has %d copies, want one", subject, count)
 	}
-	wantID := bus.ForwardMsgID(contracts.AgentSendDedupeKey(session, key), subject)
+	wantID := envoybustest.ForwardMsgID(contracts.AgentSendDedupeKey(session, key), subject)
 	if stored.Subject != subject || stored.Header.Get(natsgo.MsgIdHdr) != wantID {
 		return fmt.Errorf("stored subject=%q message ID=%q, want %q and %q",
 			stored.Subject, stored.Header.Get(natsgo.MsgIdHdr), subject, wantID)
@@ -891,7 +892,7 @@ func storedTwoBuildHoldPeriods(t *testing.T, process *dispatchProcess) []storedT
 
 func controlStoredTwoBuildCopies(t *testing.T, js natsgo.JetStreamContext, sequence uint64, session, key string) {
 	t.Helper()
-	original, err := js.GetMsg(bus.Stream, sequence)
+	original, err := js.GetMsg(testnatsstream.NotificationsStream, sequence)
 	if err != nil {
 		t.Fatalf("read the old send for the copy-oracle control: %v", err)
 	}
@@ -909,14 +910,14 @@ func controlStoredTwoBuildCopies(t *testing.T, js natsgo.JetStreamContext, seque
 		if err != nil {
 			t.Fatalf("encode the copy-oracle control: %v", err)
 		}
-		ack, err := js.Publish(subject, data, natsgo.MsgId(bus.ForwardMsgID(item.DedupeKey, subject)), natsgo.Context(t.Context()))
+		ack, err := js.Publish(subject, data, natsgo.MsgId(envoybustest.ForwardMsgID(item.DedupeKey, subject)), natsgo.Context(t.Context()))
 		if err != nil || ack.Duplicate {
 			t.Fatalf("publish the copy-oracle control: ack=%+v error=%v; want a stored copy", ack, err)
 		}
 		return ack
 	}
 	first := publish()
-	stored, err := js.GetMsg(bus.Stream, first.Sequence)
+	stored, err := js.GetMsg(testnatsstream.NotificationsStream, first.Sequence)
 	if err != nil {
 		t.Fatalf("read the first copy-oracle control: %v", err)
 	}

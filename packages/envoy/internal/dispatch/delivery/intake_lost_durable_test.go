@@ -8,10 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -65,17 +66,17 @@ func loseDurableOutsideATakeOver(t *testing.T, fenced bool) {
 	taken, release := make(chan struct{}), make(chan struct{})
 	ran := make(chan bool, 1)
 	go func() {
-		ran <- duty.Exclusive(ctx, nil, leases, consumerLease(bus.DispatchDeliveryDurable), time.Time{}, 0, func(context.Context) {
+		ran <- duty.Exclusive(ctx, nil, leases, consumerLease(envoybustest.DispatchDeliveryDurable), time.Time{}, 0, func(context.Context) {
 			close(taken)
 			<-release
 		})
 	}()
 	releaseLease := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseLease)
-	testwait.Receive(t, fmt.Sprintf("the test to take the %s lease", consumerLease(bus.DispatchDeliveryDurable)), taken)
+	testwait.Receive(t, fmt.Sprintf("the test to take the %s lease", consumerLease(envoybustest.DispatchDeliveryDurable)), taken)
 
 	if fenced {
-		if _, err := duty.AdvanceGeneration(ctx, pool, intakeHoldName(bus.DispatchDeliveryDurable)); err != nil {
+		if _, err := duty.AdvanceGeneration(ctx, pool, intakeHoldName(envoybustest.DispatchDeliveryDurable)); err != nil {
 			t.Fatal(err)
 		}
 		intake.mu.Lock()
@@ -85,7 +86,7 @@ func loseDurableOutsideATakeOver(t *testing.T, fenced bool) {
 			t.Fatalf("control: a write of the handling after its generation moved answered %v, want its refusal to end the handling", err)
 		}
 	}
-	if err := natsClient.JS().DeleteConsumer(bus.Stream, bus.DispatchDeliveryDurable); err != nil {
+	if err := natsClient.JS().DeleteConsumer(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable); err != nil {
 		t.Fatalf("delete the delivery durable: %v", err)
 	}
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", firstAfter, openedForKey(firstAfter, key, "6103610361036103610361036103610361036103"))
@@ -93,7 +94,7 @@ func loseDurableOutsideATakeOver(t *testing.T, fenced bool) {
 
 	lost := func() bool {
 		for _, record := range logs() {
-			if record["level"] == "ERROR" && record["msg"] == durableLost && record["name"] == bus.DispatchDeliveryDurable {
+			if record["level"] == "ERROR" && record["msg"] == durableLost && record["name"] == envoybustest.DispatchDeliveryDurable {
 				return true
 			}
 		}
@@ -103,7 +104,7 @@ func loseDurableOutsideATakeOver(t *testing.T, fenced bool) {
 	if !lost() {
 		t.Fatalf("the intake's check of its deleted durable did not say at ERROR that it was lost: %v", logs())
 	}
-	holdName := intakeHoldName(bus.DispatchDeliveryDurable)
+	holdName := intakeHoldName(envoybustest.DispatchDeliveryDurable)
 	var token string
 	waitFor(t, func() bool {
 		read, _, err := duty.HoldToken(ctx, leases, holdName)
@@ -115,10 +116,10 @@ func loseDurableOutsideATakeOver(t *testing.T, fenced bool) {
 
 	releaseLease()
 	if held := testwait.Receive(t, "the test's duty.Exclusive to return once the lease was released", ran); !held {
-		t.Fatalf("the test never held the %s lease, so the durable could be created again before the publishes", consumerLease(bus.DispatchDeliveryDurable))
+		t.Fatalf("the test never held the %s lease, so the durable could be created again before the publishes", consumerLease(envoybustest.DispatchDeliveryDurable))
 	}
 	moveTicks(t, holdClock, durableBindInterval, func() bool {
-		info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && info.Config.DeliverSubject != bound.Config.DeliverSubject
 	}, func() string {
 		return fmt.Sprintf("the intake never created its lost durable again; its hold clock stands %s past its start: %s",

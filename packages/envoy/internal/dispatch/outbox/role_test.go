@@ -18,23 +18,21 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
+	"github.com/sjawhar/envoy/sessiontiming"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -45,21 +43,21 @@ const roleHolder = "role-holder"
 // is claimed by roleHolder, a live self-subscribed session, so a role route is forwarded to it with
 // a Request that the test publisher answers. It judges that session on the package's own windows,
 // as roles.Buckets does (roles.Windows).
-type heldRoles struct{ roles.Windows }
+type heldRoles struct{ roleresolution.Windows }
 
-func (heldRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: roleHolder}, nil
+func (heldRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: roleHolder}, nil
 }
 
-func (r heldRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
+func (r heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
 }
 
 func (heldRoles) LastSeen(string) int64 { return 0 }
 
 // withHeldRoles is deps whose role routes resolve to roleHolder (heldRoles).
 func withHeldRoles(deps Deps) Deps {
-	held := heldRoles{Windows: roles.Windows{Now: roleRigNow}}
+	held := heldRoles{Windows: roleresolution.Windows{Now: roleRigNow}}
 	deps.RoleClaims, deps.Sessions = held, held
 	return deps
 }
@@ -69,26 +67,21 @@ var errRoleBucketUnreachable = errors.New("the role bucket is unreachable")
 
 // unreadableRoleClaims is a role-claim store whose every read of a claim fails, the shape of a
 // role bucket the outbox cannot reach: the resolution answers a read error, and the role
-// destination it resolves stays pending with nothing sent (roles.ResolveHolder, forwardOf). The
-// release is never reached, a resolution that read no claim releasing none.
+// destination it resolves stays pending with nothing sent (roles.ResolveHolder, forwardOf).
 type unreadableRoleClaims struct{}
 
-func (unreadableRoleClaims) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{}, errRoleBucketUnreachable
-}
-
-func (unreadableRoleClaims) ReleaseExpiredRoleClaim(context.Context, string, string, time.Duration) (envoystore.ExpiredRoleClaimRelease, error) {
-	return envoystore.ExpiredRoleClaimMissing, nil
+func (unreadableRoleClaims) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{}, errRoleBucketUnreachable
 }
 
 // roleRig is a real NATS server whose stream captures agent subjects, the outbox's client on it,
 // the role and session registries a session plugin registers through, and a migrated database.
 type roleRig struct {
 	url      string
-	client   *bus.Client
+	client   *envoybustest.Client
 	conn     *natsgo.Conn
-	registry *envoystore.Registry
-	sessions *session.SessionRegistry
+	registry *roleresolutiontest.Registry
+	sessions *roleresolutiontest.SessionRegistry
 	database *store.Store
 	broker   *events.Broker
 }
@@ -103,16 +96,16 @@ func newRoleRig(t *testing.T) *roleRig {
 func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *roleRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	var clientOptions []bus.ConnectOption
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	var clientOptions []envoybustest.ConnectOption
 	if acknowledgement != nil {
-		clientOptions = append(clientOptions, bus.WithPublishAcknowledgementClock(acknowledgement))
+		clientOptions = append(clientOptions, envoybustest.WithPublishAcknowledgementClock(acknowledgement))
 	}
-	client, err := bus.Connect([]string{url}, clientOptions...)
+	client, err := envoybustest.Connect([]string{url}, clientOptions...)
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	return newRoleRigOn(t, url, client, testnats.Connect(t, url))
 }
 
@@ -140,11 +133,11 @@ func roleRigNow() time.Time { return fixtureTime }
 // newRoleRigOn is a roleRig on the server at url, with client as the outbox's client and conn as
 // the test's own connection, which the registries write through. conn is marked as a fixture's
 // (bustest.Fixture), so the registries create their buckets.
-func newRoleRigOn(t *testing.T, url string, client *bus.Client, conn *natsgo.Conn) *roleRig {
+func newRoleRigOn(t *testing.T, url string, client *envoybustest.Client, conn *natsgo.Conn) *roleRig {
 	t.Helper()
-	bustest.Fixture(conn)
-	registry := listenertest.OpenRoleRegistry(t, conn)
-	sessions := listenertest.OpenSessionRegistry(t, conn, session.WithSessionClock(roleRigNow))
+	envoybustest.Fixture(conn)
+	registry := roleresolutiontest.OpenRoleRegistry(t, conn)
+	sessions := roleresolutiontest.OpenSessionRegistry(t, conn, roleresolutiontest.WithSessionClock(roleRigNow))
 	return &roleRig{url: url, client: client, conn: conn, registry: registry, sessions: sessions,
 		database: storetest.Open(t), broker: events.NewBroker()}
 }
@@ -154,23 +147,23 @@ func newRoleRigOn(t *testing.T, url string, client *bus.Client, conn *natsgo.Con
 // fixed session clock. That client also reads a role's kept lane and its drain cursor, which a
 // keep's handover makes its pass over (Deps.KeptLanes).
 func (r *roleRig) deps() Deps {
-	return r.depsJudgedBy(roles.Windows{})
+	return r.depsJudgedBy(roleresolution.Windows{})
 }
 
 // depsJudgedBy is deps whose role-route holders are judged by windows, as cmd/dispatch judges
 // them by the two the deployment gave its listeners (roleHolderWindows, cmd/dispatch/boot_config_core.go).
-func (r *roleRig) depsJudgedBy(windows roles.Windows) Deps {
+func (r *roleRig) depsJudgedBy(windows roleresolution.Windows) Deps {
 	if windows.Now == nil {
 		windows.Now = roleRigNow
 	}
-	holders := roles.NewBuckets(r.client, windows)
+	holders := roleresolution.NewBuckets(r.client, windows)
 	return Deps{Store: r.database, Publisher: r.client, Broker: r.broker, RoleClaims: holders, Sessions: holders,
 		KeptLanes: r.client}
 }
 
 // claim makes holder role's holder, registered with entry, as a session plugin's registration
 // does (claimUnder), and fails the test when that did not come off.
-func (r *roleRig) claim(t *testing.T, role, holder string, entry session.SessionEntry) {
+func (r *roleRig) claim(t *testing.T, role, holder string, entry roleresolution.SessionEntry) {
 	t.Helper()
 	if err := r.claimUnder(role, holder, entry); err != nil {
 		t.Fatal(err)
@@ -187,7 +180,7 @@ func (r *roleRig) claimRegisteredAt(t *testing.T, role, holder string, age time.
 	if _, _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
-	record, err := json.Marshal(session.SessionEntry{SelfSubscribed: true, UpdatedAt: roleRigNow().Add(-age).UnixMilli()})
+	record, err := json.Marshal(roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: roleRigNow().Add(-age).UnixMilli()})
 	if err != nil {
 		t.Fatalf("encode the record of %s: %v", holder, err)
 	}
@@ -208,11 +201,11 @@ func (r *roleRig) sessionBucket(t *testing.T) (natsgo.KeyValue, error) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	return js.KeyValue(bus.SessionBucket)
+	return js.KeyValue(envoybustest.SessionBucket)
 }
 
 // roleClaim is role's claim as the role bucket holds it now.
-func (r *roleRig) roleClaim(t *testing.T, role string) envoystore.RoleClaim {
+func (r *roleRig) roleClaim(t *testing.T, role string) roleresolution.RoleClaim {
 	t.Helper()
 	claim, err := r.registry.RoleClaim(context.Background(), role)
 	if err != nil {
@@ -378,7 +371,7 @@ func (m *markers) took(msg *natsgo.Msg) bool {
 // the outbox sent twice or out of order included. The marker names a stream that does not exist
 // (Nats-Expected-Stream), so the stream, which captures the agent subjects, refuses to store it
 // and a read of the stream does not see it; the subscription is handed it all the same.
-func (m *markers) await(t *testing.T, client *bus.Client, subject string) {
+func (m *markers) await(t *testing.T, client *envoybustest.Client, subject string) {
 	t.Helper()
 	m.mu.Lock()
 	m.sent++
@@ -409,7 +402,7 @@ func (r *roleRig) narrowAgentCapture(t *testing.T, holders ...string) func() {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
@@ -419,8 +412,8 @@ func (r *roleRig) narrowAgentCapture(t *testing.T, holders ...string) func() {
 	for _, holder := range holders {
 		narrowed = append(narrowed, contracts.LegacyAgentSubject(holder))
 	}
-	capturing := bustest.SetStreamSubjects(t, js, narrowed)
-	restore := sync.OnceFunc(func() { bustest.SetStreamSubjects(t, js, capturing.Subjects) })
+	capturing := envoybustest.SetStreamSubjects(t, js, narrowed)
+	restore := sync.OnceFunc(func() { envoybustest.SetStreamSubjects(t, js, capturing.Subjects) })
 	t.Cleanup(restore)
 	return restore
 }
@@ -433,16 +426,16 @@ func (recv *receiver) received() []contracts.Envelope {
 
 // receivedNow is every copy recv has taken of what client sent its holder before the call
 // (markers.await).
-func (recv *receiver) receivedNow(t *testing.T, client *bus.Client) []contracts.Envelope {
+func (recv *receiver) receivedNow(t *testing.T, client *envoybustest.Client) []contracts.Envelope {
 	t.Helper()
 	recv.marks.await(t, client, recv.subject)
 	return recv.received()
 }
 
 // storedCopies is how many messages the stream holds on the subjects filter matches.
-func storedCopies(t *testing.T, client *bus.Client, filter string) uint64 {
+func storedCopies(t *testing.T, client *envoybustest.Client, filter string) uint64 {
 	t.Helper()
-	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: filter})
+	info, err := client.JS().StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: filter})
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
@@ -504,7 +497,7 @@ func TestARoleRouteIsForwardedToASelfSubscribedHolderAndPublishedOnTheStreamsAck
 	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_self_subscribed"
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	recv := rig.receiver(t, holder)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
@@ -540,7 +533,7 @@ func TestARoleRouteToAHolderWithAServingPortIsPublishedOnTheStreamsAcknowledgeme
 	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_serving"
-	rig.claim(t, role, holder, session.SessionEntry{Port: 40123})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{Port: 40123})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 
@@ -566,7 +559,7 @@ func TestARoleRouteToAHolderWithNoServingPortIsPublishedOnTheStreamsAcknowledgem
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_consumer_delivery"
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	rig.claim(t, role, holder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	first := rig.routedEvent(t, "T-1", role, alice)
 	second := rig.laterEvent(t, "T-1", alice)
@@ -641,7 +634,7 @@ func TestARoleRouteWhoseHolderIsGoneKeepsTheClaimAndIsPublished(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_gone"
-	rig.claimRegisteredAt(t, role, holder, session.GoneHorizon+time.Minute)
+	rig.claimRegisteredAt(t, role, holder, roleresolution.GoneHorizon+time.Minute)
 	claimedAt := rig.roleClaim(t, role).ClaimedAt
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.LegacyAgentSubject(holder))
@@ -677,7 +670,7 @@ func TestARoleRouteToAnUnresponsiveHolderStaysPending(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_stale"
-	rig.claimRegisteredAt(t, role, holder, session.LiveWindow+time.Minute)
+	rig.claimRegisteredAt(t, role, holder, sessiontiming.LiveWindow+time.Minute)
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.LegacyAgentSubject(holder))
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
@@ -717,16 +710,16 @@ func TestARoleRouteIsJudgedOnTheWindowsDispatchWasGiven(t *testing.T) {
 	rig := newRoleRig(t)
 	// Silent for longer than the compiled gone horizon, and well inside a horizon raised to
 	// three hours for a deployment whose sessions stall for longer than one.
-	const silence = session.GoneHorizon + 30*time.Minute
+	const silence = roleresolution.GoneHorizon + 30*time.Minute
 	for _, tc := range []struct {
 		name    string
 		role    string
 		holder  string
-		windows roles.Windows
+		windows roleresolution.Windows
 		pending bool
 	}{
-		{"the horizon the deployment raised", "reviewer", "ses_inside_raised_horizon", roles.Windows{Horizon: 3 * time.Hour}, true},
-		{"the compiled windows", "scribe", "ses_past_compiled_horizon", roles.Windows{}, false},
+		{"the horizon the deployment raised", "reviewer", "ses_inside_raised_horizon", roleresolution.Windows{Horizon: 3 * time.Hour}, true},
+		{"the compiled windows", "scribe", "ses_past_compiled_horizon", roleresolution.Windows{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig.claimRegisteredAt(t, tc.role, tc.holder, silence)
@@ -768,7 +761,7 @@ func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *t
 	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_expired"
-	rig.claimRegisteredAt(t, role, holder, session.LiveWindow+time.Minute)
+	rig.claimRegisteredAt(t, role, holder, sessiontiming.LiveWindow+time.Minute)
 	claimedAt := rig.roleClaim(t, role).ClaimedAt
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.LegacyAgentSubject(holder))
@@ -777,7 +770,7 @@ func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *t
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	kv, err := js.KeyValue(bus.SessionBucket)
+	kv, err := js.KeyValue(envoybustest.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}
@@ -785,8 +778,8 @@ func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *t
 		t.Fatalf("read the session record before expiry: %v", err)
 	}
 	// Expiry removes the record without leaving a delete marker.
-	if err := js.PurgeStream("KV_"+bus.SessionBucket, &natsgo.StreamPurgeRequest{
-		Subject: testnats.KVSubject(bus.SessionBucket, holder),
+	if err := js.PurgeStream("KV_"+envoybustest.SessionBucket, &natsgo.StreamPurgeRequest{
+		Subject: testnats.KVSubject(envoybustest.SessionBucket, holder),
 	}); err != nil {
 		t.Fatalf("remove the expired session record: %v", err)
 	}
@@ -819,7 +812,7 @@ func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T)
 	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_actor"
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.LegacyAgentSubject(holder))
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "session", ID: holder})
@@ -854,12 +847,12 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 	_, url := testnats.StartConfig(t, config, []string{"-js"}, false)
 	urls := []string{url}
 	environment := testnats.SeedOnly(seed)
-	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
-	client, err := bus.Connect(urls, bus.WithEnvironment(environment))
+	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
+	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	conn, err := testnats.AwaitConnectSeed(t, url, seed)
 	if err != nil {
 		t.Fatalf("connect the test's connection: %v", err)
@@ -867,7 +860,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 	t.Cleanup(conn.Close)
 	// The test's own server: seedRoleHolders' registries create the role and session buckets they
 	// find missing, as newRoleRigOn's do, since no listener creates a copied bucket.
-	bustest.Fixture(conn)
+	envoybustest.Fixture(conn)
 	rig := &roleRig{url: url, conn: conn, client: client, database: storetest.Open(t), broker: events.NewBroker()}
 	rig.silent(t, contracts.RoleTopicPrefix+">")
 	seedIssue(t, rig.database, "T-1", new("role:lane-00"))
@@ -903,7 +896,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 			// A slow scan may retry; every denied forward must count exactly one attempt.
 			denials := counter.forSubject(event.ID, contracts.RoleTopicPrefix+fmt.Sprintf("lane-%02d", index))
 			if publishedAt(t, rig.database, event.ID) != nil || denials == 0 || attempts != denials || failure == nil ||
-				!strings.Contains(*failure, bus.ErrPublishDenied.Error()) {
+				!strings.Contains(*failure, envoybustest.ErrPublishDenied.Error()) {
 				t.Fatalf("the denied holder's event: published %v, attempt_count %d, publish_error %q; want one attempt per denied send (%d)",
 					publishedAt(t, rig.database, event.ID) != nil, attempts, publishFailure(failure), denials)
 			}
@@ -927,7 +920,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 func TestAForwardHeldByItsHoldersResolutionIsAWaitNotAFailure(t *testing.T) {
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_stale_counted"
-	rig.claimRegisteredAt(t, role, holder, session.LiveWindow+time.Minute)
+	rig.claimRegisteredAt(t, role, holder, sessiontiming.LiveWindow+time.Minute)
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.LegacyAgentSubject(holder))
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
@@ -967,7 +960,7 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	ack := clocktest.New(time.Time{})
 	rig := newRoleRigWithAckClock(t, ack)
 	const role, holder = "reviewer", "ses_unacknowledged"
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.narrowAgentCapture(t)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
@@ -1016,12 +1009,12 @@ type topicAnswer struct {
 	err   error
 }
 
-func (p reportTopicAck) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p reportTopicAck) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return reportedTopicWindow{Sender: p.Publisher.WindowUntil(deadline), result: p.result}
 }
 
 type reportedTopicWindow struct {
-	bus.Sender
+	envoybustest.Sender
 	result chan<- topicAnswer
 }
 
@@ -1064,18 +1057,18 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 	t.Parallel()
 	const limit = 16 << 10
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{MaxBytes: limit})
-	client, err := bus.Connect([]string{url})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{MaxBytes: limit})
+	client, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	rig := newRoleRigOn(t, url, client, testnats.Connect(t, url))
 	const role, holder = "reviewer", "ses_stream_full"
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	deps, registry := rig.countingDeps(t)
-	bustest.FillStream(t, client)
+	envoybustest.FillStream(t, client)
 
 	holding(t, deps).scan(context.Background(), unfenced{})
 
@@ -1086,8 +1079,8 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 	if attempts != 1 {
 		t.Errorf("attempt_count = %d, want the refused attempt counted once so the event is retried", attempts)
 	}
-	if failure == nil || !strings.Contains(*failure, bus.ErrStreamFull.Error()) {
-		t.Errorf("publish_error = %v, want it naming %v", failure, bus.ErrStreamFull)
+	if failure == nil || !strings.Contains(*failure, envoybustest.ErrStreamFull.Error()) {
+		t.Errorf("publish_error = %v, want it naming %v", failure, envoybustest.ErrStreamFull)
 	}
 	body := failureReasons(t, registry)
 	// Both destinations of the event - the role forward and the issue topic - were refused by the
@@ -1101,7 +1094,7 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 
 	// With room on the stream again, the retry stores the copy the holder's consumer delivers and
 	// the event is published.
-	if err := client.JS().PurgeStream(bus.Stream); err != nil {
+	if err := client.JS().PurgeStream(testnatsstream.NotificationsStream); err != nil {
 		t.Fatalf("purge the stream: %v", err)
 	}
 	dueNow(t, rig.database, event.ID)
@@ -1125,7 +1118,7 @@ func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	ctx := testwait.Context(t)
 	rig := newRoleRigWithAckClock(t, clocktest.New(time.Time{}))
 	const role, holder = "reviewer", "ses_wrong_stream"
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	const topic = "notifications.dispatch.issue.T-1.message.created"
 	if _, err := rig.database.Pool.Exec(ctx,
@@ -1136,9 +1129,9 @@ func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
 
 	js := rig.client.JS()
 	subject := contracts.LegacyAgentSubject(holder)
-	bustest.RemoveStream(t, js)
+	envoybustest.RemoveStream(t, js)
 	const other = "OTHER_ROLE_FORWARDS"
-	bustest.TakeSubjectsInto(t, rig.client.Connection(), other, []string{subject})
+	envoybustest.TakeSubjectsInto(t, rig.client.Connection(), other, []string{subject})
 
 	deps := rig.deps()
 	instance := holding(t, deps).instance
@@ -1153,7 +1146,7 @@ func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	first := scan()
 	attempts, failure, destinations := eventState(t, rig.database, event.ID)
 	if first.sent != 1 || publishedAt(t, rig.database, event.ID) != nil || attempts != 1 ||
-		!strings.Contains(publishFailure(failure), fmt.Sprintf("expected stream %q", bus.Stream)) ||
+		!strings.Contains(publishFailure(failure), fmt.Sprintf("expected stream %q", testnatsstream.NotificationsStream)) ||
 		!slices.Equal(destinations, []string{topic}) {
 		t.Fatalf("after the wrong-stream forward: batch %+v, attempt_count %d, publish_error %q, published_destinations %v; want one attempted forward pending with the expected-stream refusal",
 			first, attempts, publishFailure(failure), destinations)
@@ -1166,16 +1159,16 @@ func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
 		t.Fatalf("%s stored %d messages after the refused forward, want none", other, info.State.Msgs)
 	}
 
-	bustest.RemoveStreamNamed(t, js, other)
-	bustest.ProvisionStream(t, []string{rig.url}, testnatsstream.Settings{})
+	envoybustest.RemoveStreamNamed(t, js, other)
+	envoybustest.ProvisionStream(t, []string{rig.url}, testnatsstream.Settings{})
 	dueNow(t, rig.database, event.ID)
 	if retry := scan(); retry.sent != 1 || publishedAt(t, rig.database, event.ID) == nil {
-		t.Fatalf("after restoring %s: batch %+v; want one forward and the event published", bus.Stream, retry)
+		t.Fatalf("after restoring %s: batch %+v; want one forward and the event published", testnatsstream.NotificationsStream, retry)
 	}
 	if count := storedCopies(t, rig.client, subject); count != 1 {
-		t.Fatalf("%s stores %d forwards on %s, want one", bus.Stream, count, subject)
+		t.Fatalf("%s stores %d forwards on %s, want one", testnatsstream.NotificationsStream, count, subject)
 	}
-	message, err := js.GetLastMsg(bus.Stream, subject)
+	message, err := js.GetLastMsg(testnatsstream.NotificationsStream, subject)
 	if err != nil {
 		t.Fatalf("read the stored forward on %s: %v", subject, err)
 	}
@@ -1324,11 +1317,11 @@ func TestAHeldCopyOfARoleRouteReachesTheRolesHolder(t *testing.T) {
 		if len(kept) != 1 {
 			t.Fatalf("the pass made %d kept publishes, want the one copy kept for %s's next holder: %+v", len(kept), role, kept)
 		}
-		if kept[0].subject != bus.KeptRoleSubject(role) || kept[0].item.Topic != roleTopic {
+		if kept[0].subject != envoybustest.KeptRoleSubject(role) || kept[0].item.Topic != roleTopic {
 			t.Fatalf("the keep went to %q with topic %q, want %q with the role's own topic",
-				kept[0].subject, kept[0].item.Topic, bus.KeptRoleSubject(role))
+				kept[0].subject, kept[0].item.Topic, envoybustest.KeptRoleSubject(role))
 		}
-		if want := bus.KeptMsgID(kept[0].item.DedupeKey, role); kept[0].msgID != want {
+		if want := envoybustest.KeptMsgID(kept[0].item.DedupeKey, role); kept[0].msgID != want {
 			t.Fatalf("the keep was made under %q, want %q, the id every writer of the lane keeps it under", kept[0].msgID, want)
 		}
 	})
@@ -1352,7 +1345,7 @@ func TestAFallbackPassForwardsARoleCopyToItsOwnMentionedHolderUnderTheMentionsKe
 	// s1 is the session seedHeldRoleFallbackCopy mentions and suppresses the route by, and it
 	// holds the role the route names.
 	const role, holder, target = "reviewer", "s1", "session:s1"
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	recv := rig.receiver(t, holder)
 	deps := rig.deps()
@@ -1407,7 +1400,7 @@ func TestAKeptFallbackCopyHandedToItsOwnMentionedHolderCarriesTheMentionsKey(t *
 	commentID := seedHeldRoleFallbackCopy(ctx, t, rig.deps(), role)
 	claimed := make(chan error, 1)
 	publisher := claimedUnderTheKeep(rig.client, func() {
-		claimed <- rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true})
+		claimed <- rig.claimUnder(role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	})
 
 	bareOutbox(rig.publisherOn(publisher), holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
@@ -1432,9 +1425,9 @@ func TestAKeptFallbackCopyHandedToItsOwnMentionedHolderCarriesTheMentionsKey(t *
 	}
 	subject := contracts.LegacyAgentSubject(holder)
 	stored := storedMsgIDs(t, rig.conn, subject)
-	if len(stored) != 1 || stored[0] != bus.ForwardMsgID(want, subject) {
+	if len(stored) != 1 || stored[0] != envoybustest.ForwardMsgID(want, subject) {
 		t.Fatalf("the stream holds %v on %s, want the handover's one copy under %q, the id a drain's forward of it would carry too",
-			stored, subject, bus.ForwardMsgID(want, subject))
+			stored, subject, envoybustest.ForwardMsgID(want, subject))
 	}
 }
 
@@ -1452,7 +1445,7 @@ func TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey(t *testi
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	rig := newRoleRig(t)
 	const role, holder, target = "reviewer", "s1", "session:s1"
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	recv := rig.receiver(t, holder)
 	deps := rig.deps()
@@ -1532,9 +1525,9 @@ func TestARoleCopyKeptForARoleNobodyHoldsCarriesTheFailedMentionsKey(t *testing.
 		t.Fatalf("the copy kept for %s's next holder is keyed %q, want the failed mention's own key %q, which the holder it names drops",
 			role, kept[0].item.DedupeKey, want)
 	}
-	if kept[0].msgID != bus.KeptMsgID(want, role) {
+	if kept[0].msgID != envoybustest.KeptMsgID(want, role) {
 		t.Fatalf("the keep was made under %q, want %q, the id every writer of the lane keeps that copy under",
-			kept[0].msgID, bus.KeptMsgID(want, role))
+			kept[0].msgID, envoybustest.KeptMsgID(want, role))
 	}
 }
 
@@ -1591,7 +1584,7 @@ func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *te
 	// it inside the window the keep's own race leaves open.
 	claimed := make(chan error, 1)
 	publisher := claimedUnderTheKeep(rig.client, func() {
-		claimed <- rig.claimUnder(role, second, session.SessionEntry{SelfSubscribed: true})
+		claimed <- rig.claimUnder(role, second, roleresolution.SessionEntry{SelfSubscribed: true})
 	})
 
 	holding(t, rig.publisherOn(publisher)).scan(ctx, unfenced{})
@@ -1616,9 +1609,9 @@ func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *te
 	}
 	subject := contracts.LegacyAgentSubject(second)
 	stored := storedMsgIDs(t, rig.conn, subject)
-	if len(stored) != 1 || stored[0] != bus.ForwardMsgID(want, subject) {
+	if len(stored) != 1 || stored[0] != envoybustest.ForwardMsgID(want, subject) {
 		t.Fatalf("the stream holds %v on %s, want the handover's one copy under %q, the id a drain's forward of it would carry too",
-			stored, subject, bus.ForwardMsgID(want, subject))
+			stored, subject, envoybustest.ForwardMsgID(want, subject))
 	}
 }
 
@@ -1670,7 +1663,7 @@ func TestAKeptCopyHandedToAHolderWhoseMentionLandedCarriesItsOwnMentionsKey(t *t
 	// open, so the handover behind the keep is what hands it the copy.
 	claimed := make(chan error, 1)
 	publisher := claimedUnderTheKeep(rig.client, func() {
-		claimed <- rig.claimUnder(role, second, session.SessionEntry{SelfSubscribed: true})
+		claimed <- rig.claimUnder(role, second, roleresolution.SessionEntry{SelfSubscribed: true})
 	})
 
 	holding(t, rig.publisherOn(publisher)).scan(ctx, unfenced{})
@@ -1695,9 +1688,9 @@ func TestAKeptCopyHandedToAHolderWhoseMentionLandedCarriesItsOwnMentionsKey(t *t
 	}
 	subject := contracts.LegacyAgentSubject(second)
 	stored := storedMsgIDs(t, rig.conn, subject)
-	if len(stored) != 1 || stored[0] != bus.ForwardMsgID(want, subject) {
+	if len(stored) != 1 || stored[0] != envoybustest.ForwardMsgID(want, subject) {
 		t.Fatalf("the stream holds %v on %s, want the handover's one copy under %q, the id a drain's forward of it would carry too",
-			stored, subject, bus.ForwardMsgID(want, subject))
+			stored, subject, envoybustest.ForwardMsgID(want, subject))
 	}
 }
 
@@ -1965,7 +1958,7 @@ func TestAForwardToALiveHolderWaitsForThatHoldersOwnMention(t *testing.T) {
 		if outcome == "resumed" {
 			rig.database, _ = frozenDatabaseClock(t, rig.database)
 		}
-		rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+		rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 		rig.silent(t, roleTopic)
 		recv := rig.receiver(t, holder)
 		commentID, event := roleRoutedMentioningComment(t, rig.database, rig.broker, role, outcome, holder)
@@ -2086,7 +2079,7 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	holderSubject := contracts.LegacyAgentSubject(holder)
 
 	rig := newRoleRig(t)
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, roleTopic)
 	recv := rig.receiver(t, holder)
 
@@ -2288,7 +2281,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 	) {
 		t.Helper()
 		rig = newRoleRig(t)
-		rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+		rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 		rig.silent(t, roleTopic)
 		pinned = rig.receiver(t, holder)
 		other = rig.receiver(t, bystander)
@@ -2441,7 +2434,7 @@ func TestAFallbackRoleCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey
 		rig := newRoleRig(t)
 		// The second mentioned session claimed the role between the comment's write and this
 		// pass, so the pass resolves it as the holder and forwards the held copy to it.
-		rig.claim(t, role, second, session.SessionEntry{SelfSubscribed: true})
+		rig.claim(t, role, second, roleresolution.SessionEntry{SelfSubscribed: true})
 		rig.silent(t, roleTopic)
 		recv := rig.receiver(t, second)
 		deps := rig.deps()
@@ -2480,7 +2473,7 @@ func TestAFallbackRoleCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey
 		commentID := seedHeldRoleFallbackCopyMentioningTwo(ctx, t, rig.deps(), role, first, second, "failed")
 		claimed := make(chan error, 1)
 		publisher := claimedUnderTheKeep(rig.client, func() {
-			claimed <- rig.claimUnder(role, second, session.SessionEntry{SelfSubscribed: true})
+			claimed <- rig.claimUnder(role, second, roleresolution.SessionEntry{SelfSubscribed: true})
 		})
 
 		bareOutbox(rig.publisherOn(publisher), holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
@@ -2505,9 +2498,9 @@ func TestAFallbackRoleCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey
 		}
 		subject := contracts.LegacyAgentSubject(second)
 		stored := storedMsgIDs(t, rig.conn, subject)
-		if len(stored) != 1 || stored[0] != bus.ForwardMsgID(want, subject) {
+		if len(stored) != 1 || stored[0] != envoybustest.ForwardMsgID(want, subject) {
 			t.Fatalf("the stream holds %v on %s, want the handover's one copy under %q, the id a drain's forward of it would carry too",
-				stored, subject, bus.ForwardMsgID(want, subject))
+				stored, subject, envoybustest.ForwardMsgID(want, subject))
 		}
 	})
 }
@@ -2670,7 +2663,7 @@ func TestAFallbackCopyForwardedToALiveHolderWaitsForThatHoldersOwnMention(t *tes
 		if outcome == "resumed" {
 			rig.database, _ = frozenDatabaseClock(t, rig.database)
 		}
-		rig.claim(t, role, second, session.SessionEntry{SelfSubscribed: true})
+		rig.claim(t, role, second, roleresolution.SessionEntry{SelfSubscribed: true})
 		rig.silent(t, roleTopic)
 		recv := rig.receiver(t, second)
 		deps := rig.deps()
@@ -2810,7 +2803,7 @@ func TestAFallbackCopyWhoseRoleHolderIsNotReachedStaysPendingUnderItsHolder(t *t
 		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		rig := newRoleRig(t)
 		const holder = "ses_stale_fallback"
-		rig.claimRegisteredAt(t, role, holder, session.LiveWindow+time.Minute)
+		rig.claimRegisteredAt(t, role, holder, sessiontiming.LiveWindow+time.Minute)
 		rig.silent(t, roleTopic)
 		rig.silent(t, contracts.AgentTopicPrefix+">")
 		deps, registry := rig.countingDeps(t)
@@ -2832,7 +2825,7 @@ func TestAFallbackCopyWhoseRoleHolderIsNotReachedStaysPendingUnderItsHolder(t *t
 		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		rig := newRoleRig(t)
 		const holder = "ses_unread_claim"
-		rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+		rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 		rig.silent(t, roleTopic)
 		rig.silent(t, contracts.AgentTopicPrefix+">")
 		deps, registry := rig.countingDeps(t)
@@ -2870,7 +2863,7 @@ func TestAFallbackCopyTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T
 	rig := newRoleRigWithAckClock(t, ack)
 	const role, holder = "reviewer", "ses_fallback_unacknowledged"
 	roleTopic := contracts.RoleTopicPrefix + role
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, roleTopic)
 	deps, registry := rig.countingDeps(t)
 	// The row is seeded while the stream still captures agent subjects, since the scan that
@@ -2911,12 +2904,12 @@ type unconfirmedForwardSender struct{ publishOnly }
 
 func (unconfirmedForwardSender) Publish(contracts.Envelope) error { return nil }
 
-func (p unconfirmedForwardSender) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p unconfirmedForwardSender) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 
 func (unconfirmedForwardSender) PublishAsync(contracts.Envelope) <-chan error { return answered(nil) }
 
-func (unconfirmedForwardSender) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
-	return answered(fmt.Errorf("bus: request to %q: %w: %w", subject, bus.ErrNotAcknowledged, bus.ErrPublishUnconfirmed))
+func (unconfirmedForwardSender) Request(subject string, _ contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
+	return answered(fmt.Errorf("bus: request to %q: %w: %w", subject, envoybustest.ErrNotAcknowledged, envoybustest.ErrPublishUnconfirmed))
 }
 
 // A forward whose publish the connection could not confirm is counted failed, not unanswered,
@@ -2931,7 +2924,7 @@ func TestAFallbackForwardWhosePublishWasNotConfirmedIsCountedFailed(t *testing.T
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_fallback_unconfirmed"
 	roleTopic := contracts.RoleTopicPrefix + role
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, roleTopic)
 	deps, registry := rig.countingDeps(t)
 	// The row is seeded through the rig's own publisher, which takes the comment's mention and

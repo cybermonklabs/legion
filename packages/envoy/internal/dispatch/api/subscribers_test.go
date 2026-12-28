@@ -23,9 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topicmatch"
 )
 
 func TestMatchingTopics(t *testing.T) {
@@ -142,7 +142,7 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 				if state.filterInterests {
 					matched := make([]string, 0, len(topics))
 					for _, topic := range topics {
-						if routing.Match(topic, r.URL.Query().Get("subject")) {
+						if topicmatch.Match(topic, r.URL.Query().Get("subject")) {
 							matched = append(matched, topic)
 						}
 					}

@@ -18,7 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -33,9 +33,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topicmatch"
 )
 
 const recipientPrefer = `return=representation; include="dispatch-recipients"`
@@ -71,7 +71,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 			f.subjects = append(f.subjects, subject)
 			rows := []map[string]any{}
 			for session, topics := range f.interests {
-				if slices.ContainsFunc(topics, func(topic string) bool { return routing.Match(topic, subject) }) {
+				if slices.ContainsFunc(topics, func(topic string) bool { return topicmatch.Match(topic, subject) }) {
 					rows = append(rows, map[string]any{"session_id": session, "topics": topics, "updated_at": time.Now().UnixMilli()})
 				}
 			}
@@ -473,10 +473,10 @@ type recipientPublisher struct {
 	changed  chan struct{}
 }
 
-func (p *recipientPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
-func (p *recipientPublisher) Connected() bool                         { return true }
-func (p *recipientPublisher) ConnectionChanged() <-chan struct{}      { return p.changed }
-func (p *recipientPublisher) Probe(time.Duration) error               { return nil }
+func (p *recipientPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
+func (p *recipientPublisher) Connected() bool                                  { return true }
+func (p *recipientPublisher) ConnectionChanged() <-chan struct{}               { return p.changed }
+func (p *recipientPublisher) Probe(time.Duration) error                        { return nil }
 func (p *recipientPublisher) record(subject string, item contracts.Envelope) <-chan error {
 	p.mu.Lock()
 	p.subjects[item.SourceEventID] = append(p.subjects[item.SourceEventID], subject)
@@ -492,7 +492,7 @@ func (p *recipientPublisher) PublishAsync(item contracts.Envelope) <-chan error 
 func (p *recipientPublisher) PublishStoredAsync(subject string, item contracts.Envelope, _ string) <-chan error {
 	return p.record(subject, item)
 }
-func (p *recipientPublisher) Request(subject string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *recipientPublisher) Request(subject string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return p.record(subject, item)
 }
 
@@ -541,7 +541,7 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 			}
 			for session, topics := range f.interests {
 				if session != publisher.actors[key] && slices.ContainsFunc(topics, func(topic string) bool {
-					return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
+					return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return topicmatch.Match(form, subject) })
 				}) {
 					received[session] = true
 				}

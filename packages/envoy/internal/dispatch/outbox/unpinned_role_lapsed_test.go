@@ -9,8 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type lapsedMention struct {
@@ -31,7 +31,7 @@ func unpinnedRoleMentionPastItsLease(ctx context.Context, t *testing.T) lapsedMe
 
 	rig := newRoleRig(t)
 	rig.database, _ = frozenDatabaseClock(t, rig.database)
-	rig.claim(t, mentioned, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, mentioned, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	claimant := rig.receiver(t, holder)
 	wrote := rig.receiver(t, author)
 

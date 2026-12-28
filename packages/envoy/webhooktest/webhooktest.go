@@ -8,6 +8,7 @@
 package webhooktest
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
@@ -22,8 +23,24 @@ type Publisher = webhook.Publisher
 // observation.
 type CIRecorder = webhook.CIRecorder
 
+// GitHubOption is internal/webhook.GitHubOption: an option of the GitHub handler.
+type GitHubOption = webhook.GitHubOption
+
+// WithCICopies forwards to internal/webhook.WithCICopies: on turns on the dedicated CI copy and
+// receipt streams, epoch reads their cached stream identity and refresh runs when a copy's publish
+// fails.
+func WithCICopies(on bool, epoch func() int64, refresh func(context.Context)) GitHubOption {
+	return webhook.WithCICopies(on, epoch, refresh)
+}
+
+// WithStatusApp forwards to internal/webhook.WithStatusApp: the App whose commit statuses the
+// handler records and copies.
+func WithStatusApp(appID string) GitHubOption {
+	return webhook.WithStatusApp(appID)
+}
+
 // GitHubHandler forwards to internal/webhook.GitHubHandler with a body budget of the size a
 // listener holds when its deployment sets none (bodybudget.DefaultBodyBudget).
-func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder) http.HandlerFunc {
-	return webhook.GitHubHandler(secret, mentionTrigger, verdictAppID, publisher, ci, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, opts ...GitHubOption) http.HandlerFunc {
+	return webhook.GitHubHandler(secret, mentionTrigger, verdictAppID, publisher, ci, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), opts...)
 }

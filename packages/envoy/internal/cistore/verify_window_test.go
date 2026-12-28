@@ -1,13 +1,12 @@
 package cistore
 
 import (
+	"crypto/rand"
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -30,14 +29,14 @@ func TestAVerifyRequestStoredAsTheReadStartsIsListedOnceTheReadCompletes(t *test
 	t.Cleanup(closeConn)
 	s := openStore(t, conn)
 	t.Cleanup(s.StopWatch)
-	waits := &kvwatchtest.ReadWait{}
+	waits := &envoybustest.ReadWait{}
 	requests := NewVerifyWatch(logging.New("dispatch"), waits.Option())
 	ended := testwait.Context(t)
 	t.Cleanup(func() { requests.End(ended) })
 
 	kv := s.watcher.KV()
-	window := kvwatchtest.NewWindowWatch(kv.WatchHandle())
-	handle := bus.NewKeyValue(kv.Legacy(), window, kv.Streams())
+	window := envoybustest.NewWindowWatch(kv.WatchHandle())
+	handle := envoybustest.NewKeyValue(kv.Legacy(), window, kv.Streams())
 	watcher, err := requests.watcherOn(handle)
 	if err != nil {
 		t.Fatalf("make the watch of the verify requests: %v", err)
@@ -45,12 +44,12 @@ func TestAVerifyRequestStoredAsTheReadStartsIsListedOnceTheReadCompletes(t *test
 	t.Cleanup(window.LetThrough)
 
 	testwait.Receive(t, "the read's consumer to be made", window.Made())
-	revision, err := s.requestVerify(t.Context(), head, 1, id.New())
+	revision, err := s.requestVerify(t.Context(), head, 1, rand.Text())
 	if err != nil {
 		t.Fatalf("write the head's verify request through the listener's store: %v", err)
 	}
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
-	kvwatchtest.FinishHeldRead(t, window, waits, watcher)
+	envoybustest.FinishHeldRead(t, window, waits, watcher)
 	listed, err := requests.list(testwait.Context(t), handle)
 	named := func(request contracts.CIVerifyRequest) bool {
 		return request.Head == head && request.Revision == revision
