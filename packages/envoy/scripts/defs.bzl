@@ -23,10 +23,15 @@ dispatch_release_build: builds the pinned source archive and frozen Bun install 
 bazel/dispatch_release_sources.bzl. The build uses only those files and the repository's
 verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network.
 
-dispatch_release_fetch: downloads the three as one published archive and checks its SHA-256. It is
-an action of its own, and the only one with the network. Its output stays packed, and an action that
-reads it unpacks it in its own work directory (UNPACK_RELEASE). So where the remote cache holds both
-actions, Bazel reads the archive's digest from it and writes neither the archive nor its files.
+dispatch_release_fetch: downloads the three as one published archive and checks its SHA-256. Its
+output stays packed, and an action that reads it unpacks it in its own work directory
+(UNPACK_RELEASE).
+
+dispatch_release_source: makes the three from the commit, the Bun registry and the Go proxy
+(release-source.sh), for a commit with no published archive.
+
+Those two are actions of their own, and the only ones with the network. Where the remote cache holds
+the build of what they fetch, Bazel reads their outputs' digests from it and writes none of the files.
 
 dispatch_tree_build: this tree's own build, laid out as build-dispatch-build.sh lays out an earlier
 one, from Bazel outputs of this tree (the server, the web app, the `dispatch` command bundle) and its
@@ -40,6 +45,7 @@ build the same app twice on every change to it.
 """
 
 load("@rules_go//go:def.bzl", "go_test_binary")
+load("//bazel:dispatch_inputs.bzl", "DISPATCH_RELEASE_RECIPE_FILES")
 load("//bazel/go:defs.bzl", "go_case_cap")
 load("//bazel/go:module_seed.bzl", "ZIG_ENVIRONMENT")
 load("//bazel/go:services.bzl", "go_program_inherit")
@@ -237,22 +243,70 @@ fi
 def _release_build_resources(_os, _inputs_size):
     return {"cpu": 1, "memory": 7200}
 
-def _dispatch_release_inputs_impl(ctx):
-    files = depset([ctx.file.archive, ctx.file.install] + ctx.files.proxy)
+def _release_source_resources(_os, _inputs_size):
+    return {"cpu": 1, "memory": 700}
+
+def _dispatch_release_source_impl(ctx):
+    for field in ["commit", "floor"]:
+        value = getattr(ctx.attr, field)
+        if not _is_commit(value):
+            fail("%s: %s must be a full sha of 40 lower-case hex, not %r" % (ctx.label, field, value))
+    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
+    archive = ctx.actions.declare_file(ctx.label.name + "/source.tar")
+    install = ctx.actions.declare_file(ctx.label.name + "/node_modules.tar")
+    proxy = ctx.actions.declare_directory(ctx.label.name + "/goproxy")
+    ctx.actions.run_shell(
+        command = "exec /bin/bash \"$@\"",
+        arguments = [
+            ctx.file._script.path,
+            "1200",
+            "480",
+            ctx.file._bun.path,
+            sdk.go.path,
+            ctx.file._git.path,
+            ctx.file._pinned.path,
+            ctx.file._downloader.path,
+            ctx.file._install_tar.path,
+            ctx.file._finalizer.path,
+            ctx.attr.remote,
+            ctx.attr.commit,
+            ctx.attr.floor,
+            str(ctx.attr.include_pi_shared),
+            archive.dirname,
+        ],
+        inputs = depset(
+            [ctx.file._bun, ctx.file._git, sdk.go, sdk.root_file, sdk.package_list] +
+            [getattr(ctx.file, "_" + name) for name in DISPATCH_RELEASE_RECIPE_FILES],
+            transitive = [ctx.attr._git[DefaultInfo].default_runfiles.files, sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+        ),
+        outputs = [archive, install, proxy],
+        env = {"PATH": "/usr/bin:/bin"},
+        execution_requirements = {"no-remote-exec": "1", "requires-network": "1"},
+        mnemonic = "DispatchReleaseSource",
+        resource_set = _release_source_resources,
+        progress_message = "Fetching Dispatch at %s from source for %%{label}" % ctx.attr.commit,
+    )
+    files = depset([archive, install, proxy])
     return [
         DefaultInfo(files = files),
-        DispatchReleaseSourceInfo(archive = ctx.file.archive, commit = ctx.attr.commit, files = files),
+        DispatchReleaseSourceInfo(archive = archive, commit = ctx.attr.commit, files = files),
     ]
 
-dispatch_release_inputs = rule(
-    implementation = _dispatch_release_inputs_impl,
+dispatch_release_source = rule(
+    implementation = _dispatch_release_source_impl,
     attrs = {
-        "archive": attr.label(allow_single_file = True, mandatory = True),
         "commit": attr.string(mandatory = True),
-        "install": attr.label(allow_single_file = True, mandatory = True),
-        "proxy": attr.label_list(allow_files = True, mandatory = True),
+        "floor": attr.string(mandatory = True),
+        "include_pi_shared": attr.bool(),
+        "remote": attr.string(mandatory = True),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_git": attr.label(default = "//bazel/tools:git", allow_single_file = True, cfg = "exec"),
+    } | {
+        "_" + name: attr.label(default = file, allow_single_file = True)
+        for name, file in DISPATCH_RELEASE_RECIPE_FILES.items()
     },
-    doc = "The files fetched by a Dispatch release source repository.",
+    toolchains = ["@rules_go//go:toolchain"],
+    doc = "A Dispatch commit's source.tar, node_modules.tar and goproxy/, fetched from their origins.",
 )
 
 _FETCH_COMMAND = """

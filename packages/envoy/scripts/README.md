@@ -2331,13 +2331,13 @@ first (`packages/dispatch/scripts/build-legacy-web-dist.sh`). A full build from 
 check, so the script refuses it as a usage error. `--archive <tar>` reads the commit's tree from
 that tar (`git archive`'s output) instead of a repository, for a build with no git at all:
 `--commit` then gives the sha `COMMIT` records, and the history checks are skipped as with `--repo`.
-The [Dispatch release repository](../../../bazel/dispatch_release_sources.bzl) makes the tar
+[`release-source.sh`](release-source.sh) makes the tar
 and checks the pin before installing dependencies: the pin must be a commit of main, and `FLOOR_COMMIT` of
 `dispatch-build-pins.txt`, the commit of `legion-envoy-v30.11.0`, must be its ancestor or the pin
 itself. `--node-modules <tar>`
 extracts that tar of the commit's install, every `node_modules` directory at its path from the root,
 into the archive in place of `bun install`, so the build reads no package registry
-(`node_modules.tar` from the same repository). `--gotags <tags>`, a comma-separated list, adds Go
+(`node_modules.tar` from the same script). `--gotags <tags>`, a comma-separated list, adds Go
 build tags to `testhooks`; it needs `--archive` and a full build. `go build` takes `GOTOOLCHAIN` from
 the caller, `auto` where it sets none. `--repo`, `--archive`, `--node-modules` or `--web-only` with
 `--resolve` is a usage error.
@@ -2410,13 +2410,16 @@ archive for each release: the commit's tree, its locked Bun dependencies and the
 `dispatch_release_build` unpacks it in its own work directory, then runs `build-dispatch-build.sh`
 with no registry or Git access. The action cache holds both results, so a runner that finds them
 there stores neither the archive nor the unpacked files.
-`cgo_gotags` of `dispatch_release_build` compiles the server with cgo and those Go build tags, through
-`bazel/tools/zig-cc.sh`; without it the server is compiled without cgo. The base release takes
-`pgquery_cgo`: its migration loader parses SQL with `go-pgquery`, which otherwise compiles the parser
-from WebAssembly at each start.
-For a commit with no published archive, the `dispatch_release_sources` repository fetches the
-commit, archives its tree, installs its locked Bun dependencies without lifecycle scripts, adds the
-cyclic bin links, and downloads its Go modules. The release targets
+`cgo_gotags` of `dispatch_release_build` compiles the server with cgo and those Go build tags,
+through `bazel/tools/zig-cc.sh`; without it the server is compiled without cgo. The base release
+takes `pgquery_cgo`: its migration loader parses SQL with `go-pgquery`, which otherwise compiles the
+parser from WebAssembly at each start.
+For a commit with no published archive, `dispatch_release_source` runs `release-source.sh` in a build
+action of its own. The script fetches the commit, archives its tree, installs its locked Bun
+dependencies without lifecycle scripts, adds the cyclic bin links, and downloads its Go modules. It
+tries each download at most three times. A try ends after eight minutes, because a transfer can stand
+still without an error, and no try starts after 20 minutes. Each failed try names its step and seconds.
+The release targets
 include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
 `:dispatch_rollback_floor_release` and `:dispatch_base_release`.
@@ -2448,7 +2451,7 @@ first-rollout build and the step rows against the pinned rollback floor. It,
 as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres server of their
 own, and are cacheable.
 On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in place of
-`PREVIOUS_RELEASE_COMMIT`. Bazel fetches that release in the repository phase, before the offline build.
+`PREVIOUS_RELEASE_COMMIT`. A build action fetches that release, before the offline build.
 
 ## capture-stored-formats.sh
 
