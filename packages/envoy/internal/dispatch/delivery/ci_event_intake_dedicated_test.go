@@ -139,6 +139,7 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	if hold == nil {
 		t.Fatalf("could not bind the provisioned copy durable: %s", r.logs.String())
 	}
+	intake.openHeads.running.Wait()
 	t.Cleanup(func() { intake.releaseNow(hold) })
 	var legacyHold, copyHold bool
 	if err := r.pool.QueryRow(ctx, `select

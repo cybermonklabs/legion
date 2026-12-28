@@ -117,6 +117,7 @@ type CIIntake struct {
 	backoff   time.Duration
 	working   sync.WaitGroup
 	open      ciOpenMessages
+	openHeads openHeadMarks
 
 	heldMu  sync.Mutex
 	held    map[uint64]bool
@@ -137,6 +138,7 @@ func newCILane(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, lea
 	intake := &CIIntake{
 		tuning: tuning, nats: client, pool: pool, leases: leases, registry: registry, holder: uuid.New(),
 		stream: stream, durable: durable, positionKey: positionKey, held: map[uint64]bool{}, pending: map[uint64][]func(cievents.HeldMessage){},
+		openHeads: openHeadMarks{pool: pool, log: tuning.log, durable: durable},
 	}
 	if durable == bus.DispatchCIDurable {
 		intake.replayer = cievents.NewReplayer(registry, intake.publishReplay)
@@ -152,8 +154,10 @@ func ciIntakeWindowFailures(met *metrics.Registry) *metrics.Counter {
 // Run binds the durable and delivers from it while this process holds its hold, until ctx ends: it
 // tries every bindEvery, waiting for a durable the hub does not hold yet, and stands by while
 // another process holds the hold. Once ctx ends it waits, up to the stop's budget, for the held
-// work it started, under the hold, before it releases it (awaitHeldWork).
+// work it started, under the hold, before it releases it (awaitHeldWork). It returns once the
+// marking its bind started has ended (openHeadMarks), so no marking outlives the caller's pool.
 func (c *CIIntake) Run(ctx context.Context) {
+	defer c.openHeads.running.Wait()
 	for {
 		hold := c.bind(ctx)
 		if hold == nil {
@@ -227,16 +231,6 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		c.releaseNow(hold)
 		return nil
 	}
-	if c.replayer != nil {
-		marking, cancelMark := context.WithTimeout(ctx, takeOverCallTimeout)
-		err = cievents.MarkOpenHeadsOwed(marking, c.pool)
-		cancelMark()
-		if err != nil {
-			c.tuning.log.Error("dispatch ci intake: mark the open heads owed", "error", err)
-			c.releaseNow(hold)
-			return nil
-		}
-	}
 	c.gone.Store(false)
 	if err := c.watch(ctx); err != nil {
 		c.tuning.log.Error("dispatch ci intake: the bind's watch", "error", err)
@@ -256,6 +250,7 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 	}
 	c.replaying = true
 	c.metrics.bound.Set(1)
+	c.openHeads.start(ctx, hold)
 	return hold
 }
 

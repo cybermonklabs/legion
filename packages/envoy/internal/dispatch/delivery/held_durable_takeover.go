@@ -68,9 +68,7 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		plan = takeOverStart(info, ends)
 		if plan.keep && !info.PushBound {
 			if kept, ok := keptConfig(info, wanted); ok {
-				if d.runBeforeTakeOver(ctx) {
-					d.keepDurable(kept, info, plan.start)
-				}
+				d.keepDurable(kept, info, plan.start)
 				return
 			}
 		}
@@ -86,24 +84,7 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		d.recorded = pending
 		deleteFirst = true
 	}
-	if !d.runBeforeTakeOver(ctx) {
-		return
-	}
 	d.finishTakeOver(create, deleteFirst, plan.pastEnd)
-}
-
-func (d *heldDurable) runBeforeTakeOver(ctx context.Context) bool {
-	if d.beforeTakeOver == nil {
-		return true
-	}
-	before, cancel := d.tuning.takeDeadline.WithTimeout(d.holdClock, ctx, takeOverCallTimeout)
-	err := d.beforeTakeOver(before)
-	cancel()
-	if err != nil {
-		d.tuning.log.Error("dispatch delivery: the step before the take-over failed; the next attempt takes the durable over", "name", d.name, "error", err)
-		return false
-	}
-	return true
 }
 
 const (

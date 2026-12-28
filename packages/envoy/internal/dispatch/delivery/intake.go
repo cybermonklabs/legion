@@ -90,6 +90,7 @@ type Intake struct {
 	attributor        *Attributor
 	ciResults         *CIResults
 	records           heldRecordWatch
+	openHeads         openHeadMarks
 	mergedHeadRecords CIRecords
 	heldDurable
 }
@@ -102,9 +103,12 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	}, in.deliver)
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
 	in.mergedHeadRecords = newMergedHeadRecords(natsClient, tuning.mergedHeadClock)
-	in.heldDurable.beforeTakeOver = func(ctx context.Context) error { return markOpenHeadsOwed(ctx, pool) }
 	in.heldDurable.fallback = deliveryFallbackConfig
-	in.heldDurable.bound = func() { in.records.start(in.hold) }
+	in.openHeads = openHeadMarks{pool: pool, log: tuning.log, durable: bus.DispatchDeliveryDurable}
+	in.bound = func() {
+		in.openHeads.start(in.records.ctx, in.hold)
+		in.records.start(in.hold)
+	}
 	in.heldDurable.createdAtTip = in.recordTipCreateGap
 	in.heldDurable.missed = in.recordMissedGap
 	return in
@@ -193,8 +197,9 @@ var errPushNotHandedOver = errors.New("the push of a branch was not handed to th
 // (readCIResultsRun).
 //
 // While it holds the durable's hold it also runs the CI record watch (heldRecordWatch), which each
-// take-over starts and which stops with the hold or with ctx; Run returns once that watch has
-// stopped, so the caller's stop closes neither the client nor the pool under it.
+// take-over starts and which stops with the hold or with ctx, and the marking each take-over starts
+// (openHeadMarks); Run returns once both have stopped, so the caller's stop closes neither the
+// client nor the pool under them.
 func (in *Intake) Run(ctx context.Context) {
 	if hook := in.tuning.awaitingSettings.Load(); hook != nil {
 		(*hook)()
@@ -206,6 +211,7 @@ func (in *Intake) Run(ctx context.Context) {
 	}
 	in.records.ctx = ctx
 	in.run(ctx)
+	in.openHeads.running.Wait()
 	in.records.running.Wait()
 }
 
@@ -582,29 +588,6 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 }
 
 var settledPullRequestOwed = recordedPullRequestOwed("true")
-
-func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
-	if _, err := pool.Exec(ctx, `
-		select check_states_owe(owed.issue_key)
-		from (
-		  select h.issue_key from pull_request_heads h
-		  where h.state = 'open' and h.issue_key is not null
-		  union
-		  select l.issue_key
-		  from (
-		    select issue_key, regexp_match(url, '`+pullRequestURLPattern+`') as part
-		    from issue_external_links
-		  ) l
-		  join pull_request_heads h
-		    on lower(h.repo) = any(check_states_repo_spellings(lower(l.part[1] || '/' || l.part[2])))
-		   and h.number = l.part[3]::integer and h.state = 'open'
-		  where l.part is not null and l.part[2] not in ('.', '..')
-		) owed
-		order by owed.issue_key`); err != nil {
-		return fmt.Errorf("mark the check states of every issue holding an open pull request owed: %w", err)
-	}
-	return nil
-}
 
 type pullRequestWriter struct {
 	pool              *store.Pool

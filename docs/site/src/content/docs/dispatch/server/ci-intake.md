@@ -12,10 +12,11 @@ Undecodable or poison messages are parked with their payload and error and are n
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
 So the check states settler reads that head's record again once the batch commits, and reads it committed;
 a batch that changes nothing a reader serves marks nothing.
-Three writes change what every open head reads with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`):
+Three events change what every open head reads with no fact of a head, and each marks every issue that holds an open pull request owed (`cievents.MarkOpenHeadsOwed`), the first two in their own transaction:
 a lane control that applies, since an activation or a suspension decides whether any head reads whole;
 a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
-and the intake's bind under its hold, before it applies a message, which covers a record write a build before made with no mark.
+and each bind of the intake, which covers a record write a build before made with no mark.
+The intake applies messages while that marking runs, and the marking runs again until it commits or the hold ends.
 After `envoy-dispatch ci-lane serve`, the results routes, the settler and the merge bot's gate read CI from this record instead of querying GitHub for check runs, suites or statuses,
 and the dashboard's GitHub proxy answers a commit's check runs and workflow runs from it where the record knows the head and reads it whole.
 Until the switch, or after `ci-lane legacy`, they keep their legacy readers.

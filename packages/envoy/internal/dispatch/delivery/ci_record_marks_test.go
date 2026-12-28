@@ -56,6 +56,7 @@ type recordWatchRig struct {
 	attaches atomic.Int64
 	barriers atomic.Uint64
 	between  atomic.Pointer[func()]
+	keyed    *Intake
 }
 
 func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
@@ -211,6 +212,9 @@ func (r *recordWatchRig) awaitAttaches(n int64) {
 	waitFor(r.t, func() bool { return r.attaches.Load() >= n }, func() string {
 		return fmt.Sprintf("the record watch attached %d times, want %d", r.attaches.Load(), n)
 	})
+	if r.keyed != nil {
+		r.keyed.openHeads.running.Wait()
+	}
 	r.barrier()
 }
 
@@ -246,8 +250,9 @@ func (r *recordWatchRig) startKeyedIntake() *bus.Client {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
 	r.t.Cleanup(client.Close)
-	startIntake(r.t, newIntake(tuningFor(r.t), client, r.pool, deliveryTestLeases(r.t, r.pool), newFakeGitHub(r.t).newTestClient(),
-		events.NewBroker(), loadedSettingsCache(r.t, r.ctx, r.pool), NewAttributor()))
+	r.keyed = newIntake(tuningFor(r.t), client, r.pool, deliveryTestLeases(r.t, r.pool), newFakeGitHub(r.t).newTestClient(),
+		events.NewBroker(), loadedSettingsCache(r.t, r.ctx, r.pool), NewAttributor())
+	startIntake(r.t, r.keyed)
 	return client
 }
 
@@ -349,8 +354,9 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		r := newRecordWatchRig(t, testnats.URL(t))
 		seedDeliverySettings(t, r.ctx, r.pool)
 		clearMarks(t, r.ctx, r.pool)
+		logs := captureIntakeLogs(t)
 		client := r.startKeyedIntake()
-		awaitBoundDurable(t, client)
+		awaitOpenHeadsMarked(t, logs, 1)
 		if marks := marksByIssue(t, r.ctx, r.pool); len(marks) != 3 || marks[marksIssue] != 1 || marks[marksLinked] != 1 || marks[watchSentinel] != 1 {
 			t.Fatalf("the take-over with no watch attached left the marks %v, want one of each issue holding an open head: ACME-1, ACME-2 and %s", marks, watchSentinel)
 		}
