@@ -3,6 +3,7 @@ package cireconcile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -351,7 +352,9 @@ func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unread
 	return row.repo == head.repo && row.state == "open" && row.sha == head.sha, nil
 }
 
-func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func()) (bool, error) {
+var errWriteMetConnectionDown = errors.New("ci reconcile: a write under a pull request's head lock met its NATS connection down")
+
+func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(locked context.Context) (down error)) (bool, error) {
 	tx, err := r.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -367,7 +370,11 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
 		hooks.headLocked(repo, number, sha)
 	}
-	write()
+	if down := write(underHeadLock(ctx)); down != nil {
+		r.Logger.Warn("ci reconcile ends its pass: a write under a pull request's head lock met its NATS connection down; the next pass reads the head again",
+			"repository", repo, "pr", number, "sha", sha, "error", down)
+		return true, fmt.Errorf("%w: %w", errWriteMetConnectionDown, down)
+	}
 	return true, nil
 }
 
@@ -488,14 +495,16 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	var rest []unreadHead
 	var where string
 	rest, at, where = r.takeUp(ctx, writer, heads, &c, headsUntil, expired)
-	if at == nil {
+	if at == nil && !c.disconnected {
 		at, where = r.readCIResultsRuns(ctx, &c)
 	}
 	if at == nil && len(rest) > 0 {
 		_, at, where = r.takeUp(ctx, writer, rest, &c, time.Time{}, expired)
 	}
-	for _, head := range expired {
-		r.leftUnstamped(ctx, writer, head, false)
+	if !c.disconnected {
+		for _, head := range expired {
+			r.leftUnstamped(ctx, writer, head, false)
+		}
 	}
 	if at != nil {
 		githubreads.NoteFailure(ctx, at.ended("at "+where))
@@ -639,10 +648,12 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	var changed, landed bool
 	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
 		return r.stillCurrent(ctx, tx, head)
-	}, func() {
-		changed, landed = r.record(ctx, writer, pull, answer)
+	}, func(locked context.Context) (down error) {
+		changed, landed, down = r.record(locked, writer, pull, answer)
+		return down
 	})
 	if err != nil {
+		c.disconnected = errors.Is(err, errWriteMetConnectionDown)
 		if !r.cutShort(ctx, c) {
 			c.failed++
 			retry := r.headFailed(head, r.clock())
@@ -827,11 +838,13 @@ func (r *Reconciler) takeUpWholeReadVia(ctx context.Context, writer Writer, head
 	var changed, landed bool
 	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
 		return r.stillCurrent(ctx, tx, head)
-	}, func() {
-		changed, landed = r.record(ctx, writer, pull, answer)
+	}, func(locked context.Context) (down error) {
+		changed, landed, down = r.record(locked, writer, pull, answer)
+		return down
 	})
 	switch {
 	case err != nil:
+		c.disconnected = errors.Is(err, errWriteMetConnectionDown)
 		if !r.cutShort(ctx, c) {
 			fail(err)
 		}
@@ -1106,6 +1119,9 @@ func (r *Reconciler) learnGitHubName(row string, suites []github.CheckSuite) (ow
 }
 
 func (r *Reconciler) cutShort(ctx context.Context, c *counts) bool {
+	if c.disconnected {
+		return true
+	}
 	if ctx.Err() == nil {
 		return false
 	}

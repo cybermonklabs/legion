@@ -39,11 +39,21 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 	fromLeader := false
 	for attempt := 0; ; attempt++ {
 		if retryErr != nil {
+			down := IsConnectionDown(retryErr)
+			if down && bus.LockHeld(ctx) {
+				return retryErr
+			}
 			if s.clock.Now().After(deadline) {
 				return spent(attempt, retryErr)
 			}
+			if down {
+				s.letRoleGo(key, b)
+			}
 			if !s.reconnected(ctx, deadline, retryErr) {
 				_ = s.clock.Sleep(context.Background(), casBackoff(attempt-1))
+			}
+			if down && !s.retakeRole(ctx, key, b) {
+				return spent(attempt, retryErr)
 			}
 		}
 		kv := s.kv()
@@ -125,6 +135,14 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			retryErr = err
 		}
 	}
+}
+
+// IsConnectionDown reports whether err is a call that met its NATS connection down: the
+// connection's loss took the call or its reply (bus.ErrRequestLostWithConnection), or nats.go
+// refused to send it while it reconnected (bus.ErrReconnecting). A write under a caller's lock
+// (bus.WithLockHeld) answers such an error at once.
+func IsConnectionDown(err error) bool {
+	return errors.Is(err, bus.ErrRequestLostWithConnection) || errors.Is(err, bus.ErrReconnecting)
 }
 
 func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
