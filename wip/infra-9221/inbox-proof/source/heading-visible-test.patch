@@ -1,0 +1,67 @@
+diff --git a/packages/dispatch/e2e/inbox-threads.e2e.ts b/packages/dispatch/e2e/inbox-threads.e2e.ts
+index e4e56d59c2c7..40c087db695e 100644
+--- a/packages/dispatch/e2e/inbox-threads.e2e.ts
++++ b/packages/dispatch/e2e/inbox-threads.e2e.ts
+@@ -135,6 +135,7 @@ test("an issue thread's expanded Inbox header can change its issue priority @pho
+   await setLiveSessions([THREAD_SESSION]);
+   await createProject({ key: "CORE", name: "Core" });
+   const issue = await createIssue({ priority: 3, project: "CORE", title: "Replay budget" });
++  await patchIssue(issue.key, { status: "in_progress" });
+   const thread = await seedCommentThread(issue.key, "What is the replay limit?", "Try the mirror.");
+   const id = replyRowId(thread);
+   for (const [width, previous, next, strip] of [
+@@ -147,20 +148,29 @@ test("an issue thread's expanded Inbox header can change its issue priority @pho
+     await expect(inboxRow(page, id)).toBeVisible();
+     await selectRow(page, id);
+     const pane = inboxPane(page);
+-    const scope = strip ? page.locator("[data-inbox-more-menu]") : pane;
++    const more = page
++      .locator("[data-inbox-reading-bar]")
++      .getByRole("button", { name: "More", exact: true });
++    if (strip) await expect(more).toHaveAttribute("aria-expanded", "false");
++    const owner = pane.getByRole("link", { name: `${issue.key} Replay budget`, exact: true });
++    await expect(owner, `visible issue heading at ${width} px`).toBeVisible();
++    const head = owner.locator("xpath=ancestor::header[1]");
++    const picker = listTrigger(head, `Priority of ${issue.key}`);
++    await expect(picker, `visible priority at ${width} px`).toBeVisible();
++    await expect(head.getByRole("img", { name: "In progress", exact: true })).toBeVisible();
++    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P${previous}`);
++    await pickFromList(picker, `P${next}`);
++    await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(next);
++    await expect(pane.getByText("Try the mirror.")).toBeVisible();
+     if (strip) {
+-      const more = page.locator("[data-inbox-reading-bar]").getByRole("button", { name: "More", exact: true });
+-      await expect(more).toHaveCount(1);
++      await expect(more).toHaveAttribute("aria-expanded", "false");
+       await more.click();
+-      const copy = scope.getByRole("button", { name: /^Copy reference / });
++      const menu = page.locator("[data-inbox-more-menu]");
++      const copy = menu.getByRole("button", { name: /^Copy reference / });
+       await expect(copy).toHaveCount(1);
+       await expect(copy).toBeVisible();
++      await expect(listTrigger(menu, `Priority of ${issue.key}`)).toHaveCount(0);
+     }
+-    const picker = listTrigger(scope, `Priority of ${issue.key}`);
+-    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P${previous}`);
+-    await pickFromList(picker, `P${next}`);
+-    await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(next);
+-    await expect(pane.getByText("Try the mirror.")).toBeVisible();
+   }
+ });
+ 
+@@ -467,12 +477,10 @@ test("the Inbox card head keeps the whole issue key and shortens its title at a
+   await page.goto("/");
+   await selectRow(page, ask.id);
+   const name = `${issue.key} ${title}`;
+-  const splitOwner = inboxPane(page).getByRole("link", { exact: true, name });
+-  await expectWordBoundaryTitle(splitOwner, issue.key, title);
+-  const stripOwner = page.locator("[data-inbox-reading-title]").getByRole("link", { exact: true, name });
+-  for (const width of [1024, 390]) {
++  const owner = inboxPane(page).getByRole("link", { exact: true, name });
++  for (const width of [1440, 1024, 390]) {
+     await page.setViewportSize({ height: 844, width });
+-    await expectWordBoundaryTitle(stripOwner, issue.key, title);
++    await expectWordBoundaryTitle(owner, issue.key, title);
+   }
+ });
+ 

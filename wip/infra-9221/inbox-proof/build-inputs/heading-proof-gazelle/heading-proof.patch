@@ -1,0 +1,1523 @@
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/InboxIssue.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/InboxIssue.json
+index b4f505d96f5a..74e9c4a543e1 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/InboxIssue.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/InboxIssue.json
+@@ -10,6 +10,9 @@
+     "key": {
+       "type": "string"
+     },
++    "status": {
++      "type": "string"
++    },
+     "title": {
+       "type": "string"
+     }
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/MyReplyRow.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/MyReplyRow.json
+index 4e7fbb5db5a1..91d9f5f4b2d1 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/MyReplyRow.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/MyReplyRow.json
+@@ -39,6 +39,9 @@
+     "issue": {
+       "$ref": "#/components/schemas/OpenAskIssue"
+     },
++    "issue_status": {
++      "type": "string"
++    },
+     "kind": {
+       "type": "string"
+     },
+diff --git a/packages/contracts/schemas/dispatch-openapi/components/schemas/InboxIssue.json b/packages/contracts/schemas/dispatch-openapi/components/schemas/InboxIssue.json
+index 52977b381334..918e5ffe11d5 100644
+--- a/packages/contracts/schemas/dispatch-openapi/components/schemas/InboxIssue.json
++++ b/packages/contracts/schemas/dispatch-openapi/components/schemas/InboxIssue.json
+@@ -9,6 +9,9 @@
+     "key": {
+       "type": "string"
+     },
++    "status": {
++      "type": "string"
++    },
+     "title": {
+       "type": "string"
+     }
+diff --git a/packages/contracts/schemas/dispatch-openapi/components/schemas/MyReplyRow.json b/packages/contracts/schemas/dispatch-openapi/components/schemas/MyReplyRow.json
+index 20b41b334e6c..f5501a5b5da8 100644
+--- a/packages/contracts/schemas/dispatch-openapi/components/schemas/MyReplyRow.json
++++ b/packages/contracts/schemas/dispatch-openapi/components/schemas/MyReplyRow.json
+@@ -38,6 +38,9 @@
+     "issue": {
+       "$ref": "#/components/schemas/OpenAskIssue"
+     },
++    "issue_status": {
++      "type": "string"
++    },
+     "kind": {
+       "type": "string"
+     },
+diff --git a/packages/design/src/compositions/CardHeader.tsx b/packages/design/src/compositions/CardHeader.tsx
+index 5bde99edf96e..ad48942e66b0 100644
+--- a/packages/design/src/compositions/CardHeader.tsx
++++ b/packages/design/src/compositions/CardHeader.tsx
+@@ -137,7 +137,7 @@ export interface CardHeaderProps {
+   readonly snooze?: CardHeaderSnooze;
+ }
+ 
+-function IssueTitle({ title }: { readonly title: string }) {
++export function CardHeaderIssueTitle({ title }: { readonly title: string }) {
+   const ref = useRef<HTMLSpanElement>(null);
+   const [shown, setShown] = useState(title);
+   useLayoutEffect(() => {
+@@ -211,7 +211,7 @@ export function CardHeaderIssueName({
+       ) : issue.itemKind === undefined ? null : (
+         <Kind value={issue.itemKind} />
+       )}
+-      <IssueTitle title={issue.title} />
++      <CardHeaderIssueTitle title={issue.title} />
+     </>
+   );
+   const face = `flex ${CONTROL_FACE} w-full min-w-0 items-center overflow-hidden rounded-sm text-sm`;
+diff --git a/packages/design/src/compositions/index.ts b/packages/design/src/compositions/index.ts
+index e0e79b5d116f..6a3d97ed0f28 100644
+--- a/packages/design/src/compositions/index.ts
++++ b/packages/design/src/compositions/index.ts
+@@ -4,6 +4,7 @@ export {
+   type CardHeaderAction,
+   type CardHeaderIssue,
+   CardHeaderIssueName,
++  CardHeaderIssueTitle,
+   type CardHeaderKind,
+   type CardHeaderPlace,
+   type CardHeaderPriorityWrite,
+diff --git a/packages/dispatch/e2e/inbox-threads.e2e.ts b/packages/dispatch/e2e/inbox-threads.e2e.ts
+index 021c9788f1dd..bb140a262dd6 100644
+--- a/packages/dispatch/e2e/inbox-threads.e2e.ts
++++ b/packages/dispatch/e2e/inbox-threads.e2e.ts
+@@ -1,10 +1,19 @@
+ /** @stack real the drawer's own bar is read after a navigation cancels the first agents read, which
+  *  a recording answers with the cancelled entry */
+ import { openAgents, setLiveSessions } from "./agents";
+-import { createIssue, createProject } from "./api";
+-import { openFilterPanel } from "./filters";
+-import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
+-import { replyRowId, seedCommentThread, seedThirteen, THREAD_SESSION } from "./inbox-threads";
++import { createAsk, createIssue, createProject, getIssue, patchIssue } from "./api";
++import { indexedBlockAsk } from "./editor";
++import { listTrigger, openFilterPanel, pickFromList } from "./filters";
++import { inboxPane, inboxRow, paneScroller, selectRow } from "./inbox-pane";
++import { decisionBlock } from "./inbox-reading-pane";
++import {
++  asSession,
++  replyRowId,
++  seedAskThread,
++  seedCommentThread,
++  seedThirteen,
++  THREAD_SESSION,
++} from "./inbox-threads";
+ import { pressOnceTheShellListens } from "./keyboard";
+ import { expect, type Locator, test } from "./test";
+ import { asUser } from "./users";
+@@ -120,3 +129,371 @@ async function expectWholeReply(body: Locator): Promise<void> {
+   await expect(last).toBeInViewport();
+   expect(await clampedParts(turn)).toEqual([]);
+ }
++
++// SLOW(>=2s): open a live issue thread, change its priority, then reload to check the persisted value.
++test("an issue thread's expanded Inbox header can change its issue priority @phone", async ({ page }) => {
++  await setLiveSessions([THREAD_SESSION]);
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ priority: 3, project: "CORE", title: "Replay budget" });
++  await patchIssue(issue.key, { status: "in_progress" });
++  const thread = await seedCommentThread(issue.key, "What is the replay limit?", "Try the mirror.");
++  const id = replyRowId(thread);
++  for (const [width, previous, next, strip] of [
++    [1440, 3, 1, false],
++    [1024, 1, 2, true],
++    [390, 2, 3, true],
++  ] as const) {
++    await page.setViewportSize({ height: 900, width });
++    await page.goto("/");
++    await expect(inboxRow(page, id)).toBeVisible();
++    await selectRow(page, id);
++    const pane = inboxPane(page);
++    const more = page
++      .locator("[data-inbox-reading-bar]")
++      .getByRole("button", { name: "More", exact: true });
++    if (strip) await expect(more).toHaveAttribute("aria-expanded", "false");
++    const head = pane
++      .locator("header")
++      .filter({ has: listTrigger(page, `Priority of ${issue.key}`) });
++    const owner = head.getByRole("link", { name: `${issue.key} Replay budget`, exact: true });
++    await expect(owner, `visible issue heading at ${width} px`).toBeVisible();
++    const picker = listTrigger(head, `Priority of ${issue.key}`);
++    await expect(picker, `visible priority at ${width} px`).toBeVisible();
++    await expect(head.getByRole("img", { name: "In progress", exact: true })).toBeVisible();
++    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P${previous}`);
++    await pickFromList(picker, `P${next}`);
++    await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(next);
++    await expect(pane.getByText("Try the mirror.")).toBeVisible();
++    if (strip) {
++      await expect(more).toHaveAttribute("aria-expanded", "false");
++      await more.click();
++      const menu = page.locator("[data-inbox-more-menu]");
++      const copy = menu.getByRole("button", { name: /^Copy reference / });
++      await expect(copy).toHaveCount(1);
++      await expect(copy).toBeVisible();
++      await expect(listTrigger(menu, `Priority of ${issue.key}`)).toHaveCount(0);
++    }
++  }
++});
++
++// SLOW(>=2s): the drawer loads a real issue thread and writes its new priority.
++test("an issue thread's Inbox drawer card can change its issue priority @phone", async ({ page }) => {
++  await setLiveSessions([THREAD_SESSION]);
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ priority: 0, project: "CORE", title: "Mirror lag" });
++  await patchIssue(issue.key, { status: "in_progress" });
++  const thread = await seedCommentThread(issue.key, "Does the mirror lag?", "Read the checkpoint.");
++  await page.setViewportSize({ width: 390, height: 844 });
++
++  await openAgents(page);
++  await pressOnceTheShellListens(page, "i");
++  const drawer = page.getByRole("dialog", { name: "Inbox" });
++  const card = drawer.locator(`[data-inbox-row="${replyRowId(thread)}"]`);
++  await expect(card.getByText("Read the checkpoint.")).toBeVisible();
++  const head = card.locator("header");
++  await expect(head.getByRole("img", { name: /^In progress$/i })).toBeVisible();
++  const picker = listTrigger(card, `Priority of ${issue.key}`);
++  await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P0`);
++  let refused = false;
++  await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
++    if (route.request().method() !== "PATCH" || refused) return route.fallback();
++    refused = true;
++    await route.fulfill({ status: 422, json: { error: "Priority unavailable" } });
++  });
++  await pickFromList(picker, "P2");
++  const retry = head.getByRole("button", { name: "Retry" });
++  await expect(retry).toBeVisible();
++  expect(refused).toBe(true);
++  expect((await getIssue(issue.key)).priority).toBe(0);
++  const headBox = await head.boundingBox();
++  if (headBox === null) throw new Error("The drawer card head has no box");
++  for (const element of [
++    head.getByRole("img", { name: /^In progress$/i }),
++    head.locator("[data-card-kind]"),
++    retry,
++  ]) {
++    const box = await element.boundingBox();
++    if (box === null) throw new Error("The status, kind or Retry has no box");
++    expect(box.x).toBeGreaterThanOrEqual(headBox.x);
++    expect(box.x + box.width).toBeLessThanOrEqual(Math.min(390, headBox.x + headBox.width));
++  }
++  await retry.click();
++  await expect(retry).toHaveCount(0);
++  await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(2);
++  await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P2`);
++  await pickFromList(picker, "P1");
++  await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(1);
++  await expect(card.getByText("Read the checkpoint.")).toBeVisible();
++  await drawer.getByRole("button", { name: "Close" }).click();
++  await expect(drawer).toHaveCount(0);
++  await expect(page).toHaveURL(/\/agents$/);
++});
++
++for (const host of ["split pane", "drawer"] as const) {
++  // SLOW(>=2s): a real issue and question, followed by opening and dismissing the card's More.
++  test(`an Inbox question in the ${host} has one More with Copy reference`, async ({ page }) => {
++    await setLiveSessions([THREAD_SESSION]);
++    await createProject({ key: "CORE", name: "Core" });
++    const block = "mirror-window";
++    const question = "Which checkpoint should we keep?";
++    const options = Array.from({ length: 9 }, (_, index) => `Window ${index + 1}`);
++    const issue = await createIssue({
++      project: "CORE",
++      spec: decisionBlock(block, question, options).join("\n"),
++      title: "Mirror plan",
++    });
++    const ask = await indexedBlockAsk(issue.key, block);
++    expect(ask.options).toHaveLength(9);
++    await page.setViewportSize({ height: 900, width: host === "split pane" ? 1440 : 1024 });
++    await createAsk(issue.key, { question: "What changed in the other reply?" }, asSession());
++    let card: Locator;
++    if (host === "split pane") {
++      await page.goto("/");
++      await selectRow(page, ask.id);
++      card = inboxPane(page);
++    } else {
++      await openAgents(page);
++      await pressOnceTheShellListens(page, "i");
++      card = page.getByRole("dialog", { name: "Inbox" }).locator(`[data-inbox-row="${ask.id}"]`);
++    }
++    await expect(card.getByText(question, { exact: true })).toBeVisible();
++    const more = card.getByRole("button", { exact: true, name: "More" });
++    await expect(more).toBeVisible();
++    const copy = card.getByRole("button", { name: /^Copy reference / });
++    await expect(copy).toHaveCount(0);
++    if (host === "split pane") await paneScroller(page).focus();
++    else await card.focus();
++    await more.evaluate((button) => (button as HTMLButtonElement).click());
++    await expect(more).toBeFocused();
++    const other = card.getByRole("radio", { name: "Other", exact: true });
++    await expect(other).not.toBeChecked();
++    await page.keyboard.press("0");
++    await expect.soft(other).not.toBeChecked();
++    await expect.soft(more).toBeFocused();
++    await expect(copy).toHaveCount(1);
++    await expect(copy).toBeVisible();
++    await copy.focus();
++    const openedAddress = page.url();
++    await page.keyboard.press("j");
++    await expect.soft(page).toHaveURL(openedAddress);
++    await page.keyboard.press("k");
++    await page.keyboard.press("x");
++    await expect.soft(page).toHaveURL(openedAddress);
++    await expect.soft(page.getByRole("toolbar", { name: "Selected rows" })).toHaveCount(0);
++    await expect.soft(copy).toBeFocused();
++    await page.keyboard.press("Escape");
++    await expect(copy).toHaveCount(0);
++    await expect(more).toBeFocused();
++    if (host === "split pane") await paneScroller(page).focus();
++    else await card.focus();
++    await page.keyboard.press("0");
++    await expect(other).toBeChecked();
++    await expect(card.locator("[data-ask-answer]")).toBeFocused();
++    if (host === "drawer") await page.setViewportSize({ height: 844, width: 390 });
++    await page.evaluate(() => {
++      navigator.clipboard.writeText = () => Promise.reject(new Error("Clipboard denied"));
++      document.execCommand = () => false;
++    });
++    if (host === "split pane") await paneScroller(page).focus();
++    else await card.focus();
++    await page.keyboard.press("y");
++    const failure = card.locator('[data-copy-status="failed"]');
++    await expect(failure).toBeVisible();
++    await expect(failure).toContainText(`dispatch://${issue.key}/ask/${ask.id}`);
++    await expect(more).toHaveAttribute("aria-expanded", "false");
++    await expectCopyFallbackFits(failure);
++    await more.click();
++    await expect(copy).toBeVisible();
++    await expectCopyFallbackFits(failure);
++    await page.evaluate(() => {
++      document.execCommand = () => {
++        document.body.toggleAttribute(
++          "data-test-copy-fallback-focused",
++          document.activeElement?.hasAttribute("data-copy-fallback") === true
++        );
++        return false;
++      };
++    });
++    await copy.click();
++    await expect(page.locator("body")).toHaveAttribute("data-test-copy-fallback-focused", "");
++    await expect(copy).toBeFocused();
++    await copy.focus();
++    await page.keyboard.press("Tab");
++    await expect(copy).toHaveCount(0);
++    await expect(more).not.toBeFocused();
++    await page.keyboard.press("Escape");
++    await expect(more).not.toBeFocused();
++    await expect(copy).toHaveCount(0);
++  });
++}
++
++// SLOW(>=2s): open a real question and refuse its Snooze write before using the menu.
++test("Copy reference fits inside a 390 px Inbox drawer after a Snooze refusal", async ({
++  context,
++  page,
++}) => {
++  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
++  await setLiveSessions([THREAD_SESSION]);
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ project: "CORE", title: "Mirror plan" });
++  const ask = await createAsk(issue.key, { question: "Which checkpoint?" }, asSession());
++  await page.setViewportSize({ height: 844, width: 390 });
++  await openAgents(page);
++  await pressOnceTheShellListens(page, "i");
++  const drawer = page.getByRole("dialog", { name: "Inbox" });
++  const card = drawer.locator(`[data-inbox-row="${ask.id}"]`);
++  await page.route(`**/api/v1/me/asks/${ask.id}/snooze`, async (route) => {
++    if (route.request().method() !== "PUT") return route.fallback();
++    await route.fulfill({ status: 422, json: { code: "INVALID_SNOOZE", error: "Snooze refused" } });
++  });
++  await pickFromList(listTrigger(card, /^Snooze /), "Tomorrow");
++  await expect(card.getByRole("alert")).toContainText("Snooze refused");
++  await card.getByRole("button", { exact: true, name: "More" }).click();
++  const copy = card.getByRole("button", { name: /^Copy reference / });
++  await expect(copy).toBeVisible();
++  const drawerBox = await drawer.boundingBox();
++  const copyBox = await copy.boundingBox();
++  if (drawerBox === null || copyBox === null) throw new Error("The drawer or Copy reference has no box");
++  expect(copyBox.x).toBeGreaterThanOrEqual(drawerBox.x);
++  expect(copyBox.x + copyBox.width).toBeLessThanOrEqual(Math.min(390, drawerBox.x + drawerBox.width));
++  await copy.click();
++  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(
++    `dispatch://${issue.key}/ask/${ask.id}`
++  );
++});
++
++async function expectCopyFallbackFits(failure: Locator): Promise<void> {
++  const fallback = failure.locator("code");
++  await expect(fallback).toBeVisible();
++  const visibleReference = await fallback.evaluate((element) => {
++    const frame = element.closest("header")?.getBoundingClientRect();
++    if (frame === undefined) throw new Error("Copy feedback is outside the card head");
++    const text = document.createRange();
++    text.selectNodeContents(element);
++    const lines = [...text.getClientRects()];
++    return (
++      getComputedStyle(element).userSelect === "all" &&
++      lines.length !== 0 &&
++      lines.every((line) => line.left >= frame.left && line.right <= Math.min(frame.right, innerWidth))
++    );
++  });
++  expect(visibleReference).toBe(true);
++}
++
++for (const host of ["split pane", "drawer"] as const) {
++  // SLOW(>=2s): seed a real issue and check the opened card's named controls and geometry.
++  test(`an Inbox card in the ${host} leads with issue, priority and status`, async ({ page }) => {
++    await setLiveSessions([THREAD_SESSION]);
++    await createProject({ key: "CORE", name: "Core" });
++    const issue = await createIssue({ priority: 1, project: "CORE", title: "Mirror plan" });
++    const ask = await createAsk(
++      issue.key,
++      { question: "Which checkpoint?", urgency: "high" },
++      asSession()
++    );
++    await page.setViewportSize({ height: 900, width: 1440 });
++    let card: Locator;
++    if (host === "split pane") {
++      await page.goto("/");
++      await selectRow(page, ask.id);
++      card = inboxPane(page);
++    } else {
++      await openAgents(page);
++      await pressOnceTheShellListens(page, "i");
++      card = page.getByRole("dialog", { name: "Inbox" }).locator(`[data-inbox-row="${ask.id}"]`);
++    }
++    const owner = card.getByRole("link", { exact: true, name: `${issue.key} Mirror plan` });
++    await expect(owner).toBeVisible();
++    const head = owner.locator("xpath=ancestor::header[1]");
++    const priority = head.getByRole("button", { name: `Priority of ${issue.key} P1` });
++    const status = head.getByRole("img", { exact: true, name: "Triage" });
++    const kind = head.locator("[data-card-kind]");
++    await expect(priority).toBeVisible();
++    const urgency = head.getByText("High", { exact: true });
++    await expect(urgency).toBeVisible();
++    const [priorityBox, urgencyBox] = await Promise.all([priority.boundingBox(), urgency.boundingBox()]);
++    if (priorityBox === null || urgencyBox === null) throw new Error("Priority or urgency has no box");
++    expect(urgencyBox.y).toBeLessThan(priorityBox.y + priorityBox.height);
++    expect(urgencyBox.y + urgencyBox.height).toBeGreaterThan(priorityBox.y);
++    expect(urgencyBox.x - (priorityBox.x + priorityBox.width)).toBeGreaterThanOrEqual(0);
++    expect(urgencyBox.x - (priorityBox.x + priorityBox.width)).toBeLessThanOrEqual(16);
++    await expect(status).toBeVisible();
++    await expect(kind).toHaveAccessibleName("Question");
++    const [headBox, markBox] = await Promise.all([head.boundingBox(), kind.boundingBox()]);
++    if (headBox === null || markBox === null) throw new Error("The card head or kind mark has no box");
++    const rightGap = headBox.x + headBox.width - (markBox.x + markBox.width);
++    const topGap = markBox.y - headBox.y;
++    expect(rightGap).toBeGreaterThanOrEqual(0);
++    expect(rightGap).toBeLessThanOrEqual(8);
++    expect(topGap).toBeGreaterThanOrEqual(0);
++    expect(topGap).toBeLessThanOrEqual(8);
++    const order = await head.evaluate((element) =>
++      Array.from(element.querySelectorAll("[data-inbox-owner], [data-issue-priority], [data-status-glyph]"))
++        .map((control) =>
++          control.hasAttribute("data-inbox-owner")
++            ? "issue"
++            : control.hasAttribute("data-issue-priority")
++              ? "priority"
++              : "status"
++        )
++    );
++    expect(order.slice(0, 3)).toEqual(["issue", "priority", "status"]);
++  });
++}
++
++// SLOW(>=2s): load an ask through its real reply-thread row.
++test("the opened reply to a question has one reference action", async ({ page }) => {
++  await setLiveSessions([THREAD_SESSION]);
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ project: "CORE", title: "Mirror plan" });
++  const question = "Which checkpoint should we keep?";
++  const askId = await seedAskThread(issue.key, question, "Keep the morning checkpoint.");
++  const name = `Copy reference dispatch://${issue.key}/ask/${askId}`;
++  for (const [width, strip] of [[1440, false], [1024, true]] as const) {
++    await page.setViewportSize({ height: 900, width });
++    await page.goto(`/?${new URLSearchParams({ item: replyRowId(askId) })}`);
++    const card = inboxPane(page);
++    await expect(card.getByText("Keep the morning checkpoint.")).toBeVisible();
++    const moreHost = strip ? page.locator("[data-inbox-reading-bar]") : card;
++    const menu = strip ? page.locator("[data-inbox-more-menu]") : card;
++    const copy = menu.getByRole("button", { exact: true, name });
++    await expect(copy).toHaveCount(0);
++    await moreHost.getByRole("button", { exact: true, name: "More" }).click();
++    await expect(copy).toHaveCount(1);
++    await expect(copy).toBeVisible();
++  }
++});
++
++// SLOW(>=2s): seed a long issue title and open its question in the split and phone layouts.
++test("the Inbox card head keeps the whole issue key and shortens its title at a word", async ({
++  page,
++}) => {
++  await setLiveSessions([THREAD_SESSION]);
++  await createProject({ key: "CORE", name: "Core" });
++  const title =
++    "Replay the corrected mirror checkpoint before the maintenance window so downstream readers can finish reconciling the archived records after the rollout";
++  const issue = await createIssue({ project: "CORE", title });
++  const question = "Which checkpoint should we keep?";
++  const ask = await createAsk(issue.key, { question }, asSession());
++  await page.setViewportSize({ height: 900, width: 1440 });
++  await page.goto("/");
++  await selectRow(page, ask.id);
++  const name = `${issue.key} ${title}`;
++  const owner = inboxPane(page).getByRole("link", { exact: true, name });
++  for (const width of [1440, 1024, 390]) {
++    await page.setViewportSize({ height: 844, width });
++    await expectWordBoundaryTitle(owner, issue.key, title);
++  }
++});
++
++async function expectWordBoundaryTitle(owner: Locator, issueKey: string, title: string) {
++  await expect(owner).toBeVisible();
++  const key = owner.getByText(issueKey, { exact: true });
++  await expect(key).toBeVisible();
++  const displayed = owner.locator("span").last();
++  await expect(displayed).toHaveText(/…$/);
++  const words = (await displayed.textContent())?.trim().slice(0, -1);
++  expect(words).toBeTruthy();
++  expect(title.startsWith(`${words} `)).toBe(true);
++  await expect(owner).toHaveAttribute("title", `${issueKey} ${title}`);
++}
+diff --git a/packages/dispatch/web/src/components/CopyButton.tsx b/packages/dispatch/web/src/components/CopyButton.tsx
+index 60244f1bf403..4ec5fef0660d 100644
+--- a/packages/dispatch/web/src/components/CopyButton.tsx
++++ b/packages/dispatch/web/src/components/CopyButton.tsx
+@@ -15,6 +15,7 @@ export function CopyButton({
+   copiedMark = false,
+   failureIn,
+   label,
++  statusIn,
+   value,
+   what,
+ }: {
+@@ -23,6 +24,7 @@ export function CopyButton({
+   copiedMark?: boolean;
+   failureIn?: Element | null;
+   label?: string;
++  statusIn?: Element | null;
+   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
+   what: string;
+ }): ReactNode {
+@@ -44,7 +46,7 @@ export function CopyButton({
+     children === undefined
+       ? copyIconBoxClassName
+       : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 font-mono text-xs font-medium select-text`;
+-  const failureHost = typeof status === "object" && failureIn ? failureIn : null;
++  const statusHost = statusIn ?? (typeof status === "object" ? failureIn : null);
+   const marked = copiedMark && status === "copied";
+   const tone =
+     status === "copied"
+@@ -59,7 +61,7 @@ export function CopyButton({
+       <span
+         aria-live="polite"
+         className={
+-          marked ? "sr-only" : `${failureHost === null ? "ml-1 " : ""}text-xs font-medium ${tone}`
++          marked ? "sr-only" : `${statusHost == null ? "ml-1 " : ""}text-xs font-medium ${tone}`
+         }
+         data-copy-status={status === "copied" ? "copied" : "failed"}
+       >
+@@ -71,7 +73,7 @@ export function CopyButton({
+           <>
+             Copy failed -{" "}
+             <code
+-              className={`select-all font-mono${tooltips ? "" : " max-w-full [overflow-wrap:anywhere]"}`}
++              className={`select-all font-mono${tooltips && statusIn == null ? "" : " max-w-full [overflow-wrap:anywhere]"}`}
+             >
+               {status.failed}
+             </code>
+@@ -142,7 +144,7 @@ export function CopyButton({
+           )}
+         </svg>
+       </button>
+-      {failureHost === null ? statusNote : createPortal(statusNote, failureHost)}
++      {statusHost == null ? statusNote : createPortal(statusNote, statusHost)}
+     </>
+   );
+ }
+diff --git a/packages/dispatch/web/src/components/list/priority.tsx b/packages/dispatch/web/src/components/list/priority.tsx
+index c6b34c24e924..9ea2017b4e5d 100644
+--- a/packages/dispatch/web/src/components/list/priority.tsx
++++ b/packages/dispatch/web/src/components/list/priority.tsx
+@@ -1,5 +1,6 @@
+ import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
+-import { type HTMLAttributes, type ReactNode, useId, useState } from "react";
++import { createContext, type HTMLAttributes, type ReactNode, useContext, useId, useState } from "react";
++import { createPortal } from "react-dom";
+ 
+ import type { IssuePriority } from "../../api/types";
+ import {
+@@ -35,6 +36,7 @@ const PRIORITY_OPTIONS: readonly string[] = [UNSET, "0", "1", "2", "3"];
+ 
+ const PRIORITY_TRIGGER_ATTRIBUTE = "data-issue-priority";
+ const PRIORITY_MARKS: ListMarks = { trigger: { [PRIORITY_TRIGGER_ATTRIBUTE]: "" } };
++export const PriorityErrorTarget = createContext<HTMLElement | null>(null);
+ export const PRIORITY_TRIGGER_SELECTOR = `[${PRIORITY_TRIGGER_ATTRIBUTE}]`;
+ 
+ export type PriorityUrgentMark = "square" | "bars";
+@@ -88,6 +90,7 @@ export function PriorityEditor({
+   write: IssuePriorityWrite;
+ }): ReactNode {
+   const page = usePageWords();
++  const errorTarget = useContext(PriorityErrorTarget);
+   const [open, setOpen] = useState(false);
+   const { from, level: priority, own } = write.shown;
+   const waitsForAnswer = write.pending && own === null;
+@@ -113,6 +116,13 @@ export function PriorityEditor({
+     from === null || priority === null
+       ? null
+       : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from);
++  const refusal = write.failed ? (
++    <QueryError
++      message={write.stopped ?? `Could not update the priority of ${issueKey}.`}
++      onRetry={write.retry}
++      retrying={write.pending}
++    />
++  ) : null;
+   return (
+     <>
+       <span
+@@ -191,13 +201,7 @@ export function PriorityEditor({
+           </span>
+         )}
+       </span>
+-      {write.failed ? (
+-        <QueryError
+-          message={write.stopped ?? `Could not update the priority of ${issueKey}.`}
+-          onRetry={write.retry}
+-          retrying={write.pending}
+-        />
+-      ) : null}
++      {errorTarget === null || refusal === null ? refusal : createPortal(refusal, errorTarget)}
+     </>
+   );
+ }
+diff --git a/packages/dispatch/web/src/features/ask-body/AskHeader.tsx b/packages/dispatch/web/src/features/ask-body/AskHeader.tsx
+index a94a9ff23ea7..72489444d2ae 100644
+--- a/packages/dispatch/web/src/features/ask-body/AskHeader.tsx
++++ b/packages/dispatch/web/src/features/ask-body/AskHeader.tsx
+@@ -21,7 +21,7 @@ import {
+ } from "../../theme/shell-classes";
+ import type { AgentNames } from "../conversation/CachedAuthor";
+ import { RewriteBadgeSizes } from "../inbox/RewriteBadge";
+-import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
++import { CardReferenceInHead, ReadingViewSlotsContext } from "../inbox/reading-view-slots";
+ import { AgentName, useAgentText } from "../refs/AgentName";
+ import { askResolutionBadge } from "../refs/actor";
+ import { CopyRefButton } from "../refs/CopyRefButton";
+@@ -128,20 +128,23 @@ interface AskHeaderFacts {
+ 
+ function askHeaderFacts(
+   { ask, block, carded = false, inBlock = false, marks, owner }: AskHeaderProps,
+-  asker: AskHeaderAsker | undefined
++  asker: AskHeaderAsker | undefined,
++  copyInHead: string | undefined
+ ): AskHeaderFacts {
+   const reference = ask === undefined ? undefined : itemRoute("ask", ask, owner);
+   const urgency = block?.urgency ?? ask?.urgency;
+   const state = block?.state ?? ask?.state;
+   const provenance = ask !== undefined && !carded;
+-  const copied = provenance ? reference : undefined;
++  const copied = provenance && ask?.id !== copyInHead ? reference : undefined;
+ 
+   const attributes: Record<string, string> = { "data-ask-header": "" };
+   if (urgency !== undefined) attributes["data-ask-urgency"] = urgency;
+   if (state !== undefined) attributes["data-ask-state"] = state;
+   if (provenance && ask !== undefined) attributes["data-ask-at"] = ask.created_at;
+   if (asker !== undefined) attributes["data-ask-asker"] = asker.label;
+-  if (copied !== undefined) attributes["data-ask-copy"] = buildDispatchReference(copied);
++  if (provenance && reference !== undefined) {
++    attributes["data-ask-copy"] = buildDispatchReference(reference);
++  }
+ 
+   const urgencyPill =
+     block === undefined ? null : block.malformed ? (
+@@ -192,7 +195,8 @@ type PlaceProps = AskHeaderProps & {
+ 
+ function DrawnAskHeader(props: AskHeaderProps & { asker: AskHeaderAsker | undefined }): ReactNode {
+   const tooltips = useTooltips();
+-  const facts = askHeaderFacts(props, props.asker);
++  const copyInHead = useContext(CardReferenceInHead);
++  const facts = askHeaderFacts(props, props.asker, copyInHead);
+   if (props.place === "block") {
+     return <BlockAskHeader {...props} facts={facts} tooltips={tooltips} />;
+   }
+diff --git a/packages/dispatch/web/src/features/inbox/AskOwnerLink.tsx b/packages/dispatch/web/src/features/inbox/AskOwnerLink.tsx
+index cbc3b40d0056..49377e11801b 100644
+--- a/packages/dispatch/web/src/features/inbox/AskOwnerLink.tsx
++++ b/packages/dispatch/web/src/features/inbox/AskOwnerLink.tsx
+@@ -1,4 +1,5 @@
+ import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
++import { CardHeaderIssueTitle } from "@legion/design/compositions";
+ import type { ReactNode } from "react";
+ import { Link } from "react-router-dom";
+ 
+@@ -20,6 +21,7 @@ import { threadOwner } from "./list-row";
+ 
+ export function AskOwnerLink({
+   askId,
++  cardTitle = false,
+   className = "",
+   elementTiming,
+   fitStrip = false,
+@@ -28,6 +30,7 @@ export function AskOwnerLink({
+   sizedByKey = false,
+ }: {
+   askId?: string;
++  cardTitle?: boolean;
+   className?: string;
+   elementTiming?: string | undefined;
+   fitStrip?: boolean;
+@@ -41,11 +44,13 @@ export function AskOwnerLink({
+   const issue = owner.issue;
+   if (issue !== undefined) {
+     const { key, title } = issue;
++    const name = `${key} ${title}`.trim();
+     const link = (
+       <Link
++        aria-label={cardTitle ? name : undefined}
+         className={`flex ${minWidth} items-baseline gap-2 text-sm ${linkText} ${linkHoverText} ${className}`}
+         data-inbox-owner={marker}
+-        title={fitStrip ? `${key} ${title}` : undefined}
++        title={fitStrip || cardTitle ? name : undefined}
+         to={buildIssuePath(
+           askId === undefined ? { key, kind: "issue" } : { id: askId, key, kind: "ask" }
+         )}
+@@ -56,14 +61,22 @@ export function AskOwnerLink({
+             <span className="max-w-full shrink-0 truncate font-semibold" {...timing}>
+               {key}
+             </span>
+-            {title === "" ? null : <StripText>{title}</StripText>}
++            {title === "" ? null : cardTitle ? (
++              <CardHeaderIssueTitle title={title} />
++            ) : (
++              <StripText>{title}</StripText>
++            )}
+           </span>
+         ) : (
+           <>
+             <span className="shrink-0 font-semibold" {...timing}>
+               {key}
+             </span>
+-            <TruncatedText className={sizedByKey ? "w-0 grow" : ""}>{title}</TruncatedText>
++            {cardTitle ? (
++              <CardHeaderIssueTitle title={title} />
++            ) : (
++              <TruncatedText className={sizedByKey ? "w-0 grow" : ""}>{title}</TruncatedText>
++            )}
+           </>
+         )}
+       </Link>
+@@ -97,12 +110,14 @@ export function AskOwnerLink({
+ 
+ export function InboxOwnerLink({
+   ask,
++  cardTitle,
+   elementTiming,
+   fitStrip,
+   rowOwner,
+   sizedByKey = false,
+ }: {
+   ask: InboxRow;
++  cardTitle?: boolean;
+   elementTiming?: string | undefined;
+   fitStrip?: boolean;
+   rowOwner: boolean;
+@@ -136,6 +151,7 @@ export function InboxOwnerLink({
+   return (
+     <AskOwnerLink
+       askId={ask.id}
++      cardTitle={cardTitle}
+       className={fitStrip ? undefined : "grow"}
+       elementTiming={elementTiming}
+       fitStrip={fitStrip}
+@@ -147,11 +163,13 @@ export function InboxOwnerLink({
+ }
+ 
+ export function ThreadOwnerLine({
++  cardTitle,
+   className,
+   elementTiming,
+   sizedByKey = false,
+   thread,
+ }: {
++  cardTitle?: boolean;
+   className: string;
+   elementTiming?: string | undefined;
+   sizedByKey?: boolean;
+@@ -168,6 +186,7 @@ export function ThreadOwnerLine({
+   const owner = threadOwner(thread);
+   return owner === null ? null : (
+     <AskOwnerLink
++      cardTitle={cardTitle}
+       className="grow"
+       elementTiming={elementTiming}
+       owner={owner}
+diff --git a/packages/dispatch/web/src/features/inbox/CardHeading.tsx b/packages/dispatch/web/src/features/inbox/CardHeading.tsx
+new file mode 100644
+index 000000000000..a948ed4423c1
+--- /dev/null
++++ b/packages/dispatch/web/src/features/inbox/CardHeading.tsx
+@@ -0,0 +1,37 @@
++import { type ReactNode, useState } from "react";
++
++import type { AskUrgency, InboxThreadType } from "../../api/types";
++import { PriorityErrorTarget } from "../../components/list/priority";
++import { StatusGlyph } from "../../components/list/status";
++import { UrgencyBadge } from "../../components/list/urgency";
++import { RowKindIcon } from "./RowMarks";
++
++export function CardHeading({
++  kind,
++  owner,
++  priority,
++  status,
++  urgency,
++}: {
++  kind: InboxThreadType;
++  owner: ReactNode;
++  priority: ReactNode;
++  status: string | undefined;
++  urgency?: AskUrgency;
++}): ReactNode {
++  const [priorityError, setPriorityError] = useState<HTMLDivElement | null>(null);
++  return (
++    <div className="min-w-0 grow basis-full">
++      <div className="flex min-w-0 items-center gap-2">
++        <div className="min-w-0 grow">{owner}</div>
++        <div className="inline-flex shrink-0 items-center gap-1">
++          <PriorityErrorTarget value={priorityError}>{priority}</PriorityErrorTarget>
++          <UrgencyBadge urgency={urgency ?? null} />
++        </div>
++        {status === undefined ? null : <StatusGlyph status={status} />}
++        <RowKindIcon inCard type={kind} />
++      </div>
++      <div className="min-w-0 [overflow-wrap:anywhere]" ref={setPriorityError} />
++    </div>
++  );
++}
+diff --git a/packages/dispatch/web/src/features/inbox/CardReferenceMenu.tsx b/packages/dispatch/web/src/features/inbox/CardReferenceMenu.tsx
+new file mode 100644
+index 000000000000..f63f27f92052
+--- /dev/null
++++ b/packages/dispatch/web/src/features/inbox/CardReferenceMenu.tsx
+@@ -0,0 +1,63 @@
++import { IconButton } from "@legion/design/ui";
++import { type ReactNode, useContext, useId, useRef, useState } from "react";
++
++import { usePanelDismiss } from "../../components/usePanelDismiss";
++import { COPY_FALLBACK_ATTRIBUTE } from "../../lib/clipboard";
++import { borderDefault, card } from "../../theme/shell-classes";
++import { CopyRefButton } from "../refs/CopyRefButton";
++import type { DispatchReferenceRoute } from "../refs/routes";
++import { ReadingViewSlotsContext } from "./reading-view-slots";
++
++export function CardReferenceMenu({ route }: { route: DispatchReferenceRoute }): ReactNode {
++  const reading = useContext(ReadingViewSlotsContext);
++  const [open, setOpen] = useState(false);
++  const [feedback, setFeedback] = useState<HTMLSpanElement | null>(null);
++  const id = useId();
++  const panelRef = useRef<HTMLDivElement>(null);
++  const triggerRef = useRef<HTMLButtonElement>(null);
++  usePanelDismiss({ onOpenChange: setOpen, open, panelRef, triggerRef });
++  if (reading !== null) return <CopyRefButton route={route} />;
++  return (
++    <div
++      className="inline-flex min-w-0 max-w-full items-start"
++      onBlur={({ currentTarget, relatedTarget }) => {
++        if (
++          currentTarget.contains(relatedTarget) ||
++          relatedTarget?.hasAttribute(COPY_FALLBACK_ATTRIBUTE) === true
++        ) {
++          return;
++        }
++        setOpen(false);
++      }}
++      onKeyDown={(event) => {
++        if (open && !event.altKey && !event.ctrlKey && !event.metaKey && /^.$/u.test(event.key)) {
++          event.stopPropagation();
++        }
++      }}
++      role="group"
++    >
++      <IconButton
++        aria-controls={id}
++        aria-expanded={open}
++        icon="more"
++        label="More"
++        onClick={(event) => {
++          if (!open) event.currentTarget.focus({ preventScroll: true });
++          setOpen(!open);
++        }}
++        ref={triggerRef}
++      />
++      <span className="min-w-0 max-w-48" ref={setFeedback} />
++      <div
++        className={`absolute end-0 top-full z-20 w-max max-w-full rounded-lg border p-2 shadow-lg ${borderDefault} ${card}`}
++        data-anchored-panel=""
++        data-design-focus=""
++        hidden={!open}
++        id={id}
++        ref={panelRef}
++      >
++        <CopyRefButton route={route} showLabel statusIn={feedback} />
++      </div>
++    </div>
++  );
++}
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+index 13594eb00528..5bf3f81f0288 100644
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -49,7 +49,6 @@ import {
+ } from "../../components/list/InboxRowFrame";
+ import { ListFrame } from "../../components/list/ListFrame";
+ import { PriorityControl } from "../../components/list/priority";
+-import { UrgencyBadge } from "../../components/list/urgency";
+ import { askUrgency } from "../../components/list/urgency-words";
+ import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
+ import { pillClassName } from "../../components/Pill";
+@@ -110,6 +109,7 @@ import {
+   type InboxGroupBy,
+   type InboxShow,
+   type InboxSort,
++  itemRoute,
+   NO_FILTER_VALUE,
+ } from "../refs/routes";
+ import { WHOLE_TEXT } from "../refs/task-comments";
+@@ -131,7 +131,7 @@ import {
+   roveFocus,
+   roveIndex,
+ } from "../shell/roving";
+-import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
++import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+ import { ViewportAnchor } from "../shell/ViewportAnchor";
+ import {
+   defineSelectionKey,
+@@ -159,6 +159,7 @@ import {
+   AssignToMe,
+   useAskAssign,
+ } from "./AssignToMe";
++import { CardReferenceMenu } from "./CardReferenceMenu";
+ import { answerChangeUnderWay, askMovedTo, changedAskOf, useAnswerChanges } from "./answer-changes";
+ import { answerFailure, clarificationFailure } from "./answer-failure";
+ import { focusAnswerField } from "./answer-place";
+@@ -256,6 +257,8 @@ import {
+   useAnswerFocusAcrossInboxSplit,
+   useReadingViewLanding,
+ } from "./ReadingView";
++import { CardHeading } from "./CardHeading";
++import { CardReferenceInHead } from "./reading-view-slots";
+ import { RowApprovalMark, RowKindIcon } from "./RowMarks";
+ import { RowsLeftContext } from "./rows-left";
+ import {
+@@ -982,6 +985,7 @@ const InboxCardRow = memo(function InboxCardRow({
+   // Assign to me while its write is out or refused as well: `Assigning…`, and a refusal with its
+   // Retry.
+   const assign = useAskAssign(ask.id);
++  const reference = itemRoute("ask", ask, ask.document);
+   return (
+     <InboxRowShell
+       group={groupKey}
+@@ -991,25 +995,28 @@ const InboxCardRow = memo(function InboxCardRow({
+       section={section}
+       selected={false}
+     >
+-      <div className="mb-1.5 flex flex-col gap-1">
++      <header className="relative mb-1.5 flex flex-col gap-1">
+         <div className="flex min-w-0 items-center gap-2" data-inbox-card-identity="">
+           {reads}
+           <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} />
+-          <RowKindIcon type={rowType(row)} />
+-          <div className="flex min-w-0 grow flex-wrap items-baseline gap-x-2 gap-y-1">
+-            <RowApprovalMark gate={rowApprovalGate(row)} />
+-            <InboxOwnerLink ask={ask} rowOwner sizedByKey />
+-            <InboxRowChip ask={ask} />
+-          </div>
++          <CardHeading
++            kind={rowType(row)}
++            owner={<InboxOwnerLink ask={ask} cardTitle rowOwner />}
++            priority={
++              ask.issue_key === null ? null : (
++                <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
++              )
++            }
++            status={ask.issue?.status}
++            urgency={askUrgency(ask.urgency)}
++          />
+         </div>
+         <div
+           className="flex min-w-0 max-w-full flex-wrap items-center gap-1 pl-6"
+           data-inbox-card-actions=""
+         >
+-          <UrgencyBadge urgency={askUrgency(ask.urgency)} />
+-          {ask.issue_key === null ? null : (
+-            <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
+-          )}
++          <RowApprovalMark gate={rowApprovalGate(row)} />
++          <InboxRowChip ask={ask} />
+           {ask.issue_key !== null && (isUnassigned(row) || assign.pending || assign.failed) ? (
+             <AssignToMe askId={ask.id} issueKey={ask.issue_key} viewer={viewer} />
+           ) : null}
+@@ -1018,14 +1025,17 @@ const InboxCardRow = memo(function InboxCardRow({
+             label={name}
+             snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
+           />
++          {reference === undefined ? null : <CardReferenceMenu route={reference} />}
+         </div>
+-      </div>
+-      <AskCard
+-        ask={ask}
+-        initialThread={{ ask, ...ask.thread }}
+-        initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
+-        onAnswered={onAnswered}
+-      />
++      </header>
++      <CardReferenceInHead value={reference === undefined ? undefined : ask.id}>
++        <AskCard
++          ask={ask}
++          initialThread={{ ask, ...ask.thread }}
++          initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
++          onAnswered={onAnswered}
++        />
++      </CardReferenceInHead>
+     </InboxRowShell>
+   );
+ });
+diff --git a/packages/dispatch/web/src/features/inbox/PhoneReadingView.tsx b/packages/dispatch/web/src/features/inbox/PhoneReadingView.tsx
+index ad900ebc3195..932ff3218ffe 100644
+--- a/packages/dispatch/web/src/features/inbox/PhoneReadingView.tsx
++++ b/packages/dispatch/web/src/features/inbox/PhoneReadingView.tsx
+@@ -40,15 +40,23 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
+       data-inbox-reading-title=""
+     >
+       {row.kind === "ask" ? (
+-        <InboxOwnerLink ask={row.ask} elementTiming="inbox-content" fitStrip rowOwner={false} />
++        <InboxOwnerLink
++          ask={row.ask}
++          cardTitle
++          elementTiming="inbox-content"
++          fitStrip
++          rowOwner={false}
++        />
+       ) : row.kind === "answered" ? (
+         <AskOwnerLink
++          cardTitle
+           elementTiming="inbox-content"
+           fitStrip
+           owner={row.answered.entries[0].owner}
+         />
+       ) : (
+         <ThreadOwnerLine
++          cardTitle
+           className="min-w-0 truncate text-sm font-semibold"
+           elementTiming="inbox-content"
+           thread={row.thread}
+diff --git a/packages/dispatch/web/src/features/inbox/ReadingPane.tsx b/packages/dispatch/web/src/features/inbox/ReadingPane.tsx
+index 5175d4f6c842..488d5ab0c20c 100644
+--- a/packages/dispatch/web/src/features/inbox/ReadingPane.tsx
++++ b/packages/dispatch/web/src/features/inbox/ReadingPane.tsx
+@@ -43,7 +43,7 @@ import { AskThread, askUploadOwner } from "./AskThread";
+ import { isDecisionAsk } from "./ask-decision";
+ import { AnsweredPane } from "./DonePane";
+ import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
+-import { type InboxListRow, rowId } from "./list-row";
++import { type InboxListRow, rowId, threadReferenceRoute } from "./list-row";
+ import {
+   artifactQueryOptions,
+   DocumentPane,
+@@ -52,7 +52,7 @@ import {
+ } from "./PaneDocument";
+ import { holdSection, type SectionHold } from "./pane-placement";
+ import { ReadingPaneHead } from "./ReadingPaneHead";
+-import { ReadingViewSlotsContext } from "./reading-view-slots";
++import { CardReferenceInHead, ReadingViewSlotsContext } from "./reading-view-slots";
+ import { ThreadPane } from "./ThreadPane";
+ import { useAskThreadRead } from "./useAskThreadRead";
+ 
+@@ -457,9 +457,15 @@ export const ReadingPane = memo(function ReadingPane({
+ }: ReadingPaneProps): ReactNode {
+   useInboxOpenResult(openTiming, row.kind === "ask" ? row.ask : undefined, rowId(row), "ask");
+   if (row.kind === "thread") {
++    const askId =
++      row.thread.kind === "ask" && threadReferenceRoute(row.thread) !== undefined
++        ? row.thread.thread_id
++        : undefined;
+     return (
+       <InboxOpenContext value={openTiming}>
+-        <ThreadPane thread={row.thread} />
++        <CardReferenceInHead value={askId}>
++          <ThreadPane thread={row.thread} />
++        </CardReferenceInHead>
+       </InboxOpenContext>
+     );
+   }
+@@ -469,11 +475,15 @@ export const ReadingPane = memo(function ReadingPane({
+   const ask = row.ask;
+   const subject = subjectOf(ask);
+   const flow = { ask, onAnswered, viewer };
+-  if (subject.kind === "approval") {
+-    return <ApprovalBody {...flow} approval={subject.approval} artifactId={subject.artifactId} />;
+-  }
+-  if (subject.kind === "decision") {
+-    return <DecisionBody {...flow} artifactId={subject.artifactId} blockId={subject.blockId} />;
+-  }
+-  return <CardBody {...flow} />;
++  return (
++    <CardReferenceInHead value={ask.id}>
++      {subject.kind === "approval" ? (
++        <ApprovalBody {...flow} approval={subject.approval} artifactId={subject.artifactId} />
++      ) : subject.kind === "decision" ? (
++        <DecisionBody {...flow} artifactId={subject.artifactId} blockId={subject.blockId} />
++      ) : (
++        <CardBody {...flow} />
++      )}
++    </CardReferenceInHead>
++  );
+ });
+diff --git a/packages/dispatch/web/src/features/inbox/ReadingPaneHead.tsx b/packages/dispatch/web/src/features/inbox/ReadingPaneHead.tsx
+index cb28a1c3e793..54610b5e47a5 100644
+--- a/packages/dispatch/web/src/features/inbox/ReadingPaneHead.tsx
++++ b/packages/dispatch/web/src/features/inbox/ReadingPaneHead.tsx
+@@ -9,6 +9,7 @@ import type {
+   MyReplyRow,
+ } from "../../api/types";
+ import { PriorityControl } from "../../components/list/priority";
++import { askUrgency } from "../../components/list/urgency-words";
+ import { approvalPillClassName } from "../../components/Pill";
+ import { issueProject } from "../../lib/issue-key";
+ import { textMutedOnCanvas } from "../../theme/classes";
+@@ -18,7 +19,6 @@ import { ApprovalChip } from "../doc/ApprovalChip";
+ import { gateStepLabel } from "../issue/gated-steps";
+ import { issuePriority } from "../issue/issue-priority";
+ import { blockFragment } from "../refs/block-reference";
+-import { CopyRefButton } from "../refs/CopyRefButton";
+ import { buildIssuePath } from "../refs/page-routes";
+ import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
+ import { WorkspaceLink } from "../refs/WorkspaceLink";
+@@ -29,12 +29,15 @@ import {
+ } from "./ApprovalRequestReview";
+ import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
+ import { AssignToMe, useAskAssign } from "./AssignToMe";
++import { CardReferenceMenu } from "./CardReferenceMenu";
+ import { askIssueKey } from "./ask-name";
+ import { DismissControl } from "./DismissControl";
+-import { rowApprovalGate, threadReferenceRoute } from "./list-row";
++import { rowApprovalGate, rowType, threadReferenceRoute } from "./list-row";
+ import { gateLineState, gateLineWords } from "./RowMarks";
++import { CardHeading } from "./CardHeading";
+ import { PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
+ import { SnoozeControl } from "./SnoozeControl";
++import { ThreadIssuePriority } from "./ThreadRowCard";
+ import { isUnassigned } from "./sections";
+ import { isSnoozed } from "./snooze";
+ import { useControlName } from "./useControlName";
+@@ -201,17 +204,26 @@ export function ReadingPaneHead({
+       : undefined;
+ 
+   return (
+-    <PaneHead>
+-      {}
+-      <InboxOwnerLink ask={ask} elementTiming="inbox-content" rowOwner />
++    <PaneHead
++      heading={
++        <CardHeading
++          kind={rowType({ ask, kind: "ask" })}
++          owner={<InboxOwnerLink ask={ask} cardTitle elementTiming="inbox-content" rowOwner />}
++          priority={
++            ask.issue_key === null ? null : (
++              <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
++            )
++          }
++          status={ask.issue?.status}
++          urgency={askUrgency(ask.urgency)}
++        />
++      }
++    >
+       {page === undefined ? null : (
+         <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>
+           Open page
+         </Link>
+       )}
+-      {ask.issue_key === null ? null : (
+-        <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
+-      )}
+       {ask.issue_key !== null &&
+       viewer !== undefined &&
+       (isUnassigned({ ask, kind: "ask" }) || assign.pending || assign.failed) ? (
+@@ -224,7 +236,7 @@ export function ReadingPaneHead({
+         label={name}
+         snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
+       />
+-      {reference === undefined ? null : <CopyRefButton route={reference} />}
++      {reference === undefined ? null : <CardReferenceMenu route={reference} />}
+       {onSkipToAnswer === undefined ? null : (
+         <button
+           className={secondaryButtonCompact}
+@@ -284,13 +296,24 @@ export function ThreadPaneHead({
+           sectionBlockId ?? questionDocument.blockId
+         );
+   return (
+-    <PaneHead key={thread.thread_id}>
+-      {}
+-      <ThreadOwnerLine
+-        className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
+-        elementTiming="inbox-content"
+-        thread={thread}
+-      />
++    <PaneHead
++      key={thread.thread_id}
++      heading={
++        <CardHeading
++          kind={rowType({ kind: "thread", thread })}
++          owner={
++            <ThreadOwnerLine
++              cardTitle
++              className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
++              elementTiming="inbox-content"
++              thread={thread}
++            />
++          }
++          priority={<ThreadIssuePriority thread={thread} />}
++          status={thread.kind === "agent" ? undefined : thread.issue_status}
++        />
++      }
++    >
+       <WorkspaceLink
+         className={`text-sm ${linkText} ${linkHoverText}`}
+         data-inbox-owner=""
+@@ -298,7 +321,7 @@ export function ThreadPaneHead({
+       >
+         Open page
+       </WorkspaceLink>
+-      {reference === undefined ? null : <CopyRefButton route={reference} />}
++      {reference === undefined ? null : <CardReferenceMenu route={reference} />}
+       <DismissControl shown thread={thread} />
+       <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
+     </PaneHead>
+diff --git a/packages/dispatch/web/src/features/inbox/RowMarks.tsx b/packages/dispatch/web/src/features/inbox/RowMarks.tsx
+index 3b5fc9a26889..7c89862e9895 100644
+--- a/packages/dispatch/web/src/features/inbox/RowMarks.tsx
++++ b/packages/dispatch/web/src/features/inbox/RowMarks.tsx
+@@ -17,11 +17,18 @@ const TYPE_GLYPHS: Record<InboxThreadType, string> = {
+   question: "?",
+ };
+ 
+-export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
++export function RowKindIcon({
++  inCard = false,
++  type,
++}: {
++  inCard?: boolean;
++  type: InboxThreadType;
++}): ReactNode {
+   return (
+     <span
+       aria-label={TYPE_LABELS[inboxFilterType(type)]}
+       className={`grid size-5 shrink-0 place-items-center rounded text-xs leading-none ${badgeMed.bg} ${badgeMed.text}`}
++      data-card-kind={inCard ? type : undefined}
+       data-inbox-kind={type}
+       role="img"
+     >
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadRowCard.tsx b/packages/dispatch/web/src/features/inbox/ThreadRowCard.tsx
+index d65595433308..4e1657977b0f 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadRowCard.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadRowCard.tsx
+@@ -7,17 +7,19 @@ import { myRepliesKey } from "../../api/queries";
+ import type { MyReplyRow, UserAgentState } from "../../api/types";
+ import { heldPress } from "../../components/held-press";
+ import { Timestamp } from "../../components/list/age";
+-import { PriorityTag } from "../../components/list/priority";
++import { PriorityControl } from "../../components/list/priority";
+ import { QueryError } from "../../components/QueryError";
+ import { textMutedOnCanvas } from "../../theme/classes";
+ import { borderDefault, card, linkHoverText, linkText } from "../../theme/shell-classes";
+ import { storeAgentState } from "../agents/unread";
++import { issuePriority } from "../issue/issue-priority";
+ import { WorkspaceLink } from "../refs/WorkspaceLink";
+ import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+ import { ThreadOwnerLine } from "./AskOwnerLink";
+ import { DismissControl } from "./DismissControl";
+-import { rowApprovalGate, rowPriority, rowType } from "./list-row";
+-import { RowApprovalMark, RowKindIcon } from "./RowMarks";
++import { rowApprovalGate, rowType } from "./list-row";
++import { CardHeading } from "./CardHeading";
++import { RowApprovalMark } from "./RowMarks";
+ import { RowsLeftContext } from "./rows-left";
+ import { ThreadBody } from "./ThreadBody";
+ import { ThreadTitle } from "./ThreadTitle";
+@@ -88,22 +90,38 @@ export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNod
+   );
+ }
+ 
++export function ThreadIssuePriority({ thread }: { thread: MyReplyRow }): ReactNode {
++  const row = inboxThreadRow(thread);
++  return row.kind === "agent" || row.issue === undefined ? null : (
++    <PriorityControl issueKey={row.issue.key} priority={issuePriority(row)} />
++  );
++}
++
+ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
+   const row = { kind: "thread", thread } as const;
+   return (
+     <div className={`rounded-xl border p-3 ${card} ${borderDefault}`} data-inbox-thread-card="">
+-      <div className="flex min-w-0 items-baseline gap-2">
+-        <RowKindIcon type={rowType(row)} />
+-        <ThreadTitle className="min-w-0 grow truncate text-sm" thread={thread} />
+-        <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
+-          <Timestamp at={thread.reply.created_at} />
+-        </span>
+-      </div>
+-      <div className="mt-1 flex min-w-0 flex-wrap items-baseline gap-2">
++      <header>
++        <CardHeading
++          kind={rowType(row)}
++          owner={
++            <ThreadOwnerLine
++              cardTitle
++              className={`truncate text-sm ${textMutedOnCanvas}`}
++              thread={thread}
++            />
++          }
++          priority={<ThreadIssuePriority thread={thread} />}
++          status={thread.kind === "agent" ? undefined : thread.issue_status}
++        />
++        <div className="mt-1 flex min-w-0 items-baseline gap-2">
++          <ThreadTitle className="min-w-0 grow truncate text-sm" thread={thread} />
++          <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
++            <Timestamp at={thread.reply.created_at} />
++          </span>
++        </div>
+         <RowApprovalMark gate={rowApprovalGate(row)} />
+-        <PriorityTag priority={rowPriority(row)} />
+-        <ThreadOwnerLine className={`truncate text-sm ${textMutedOnCanvas}`} thread={thread} />
+-      </div>
++      </header>
+       <ThreadBody quote thread={thread} />
+       <ThreadCardControls thread={thread} />
+     </div>
+diff --git a/packages/dispatch/web/src/features/inbox/reading-view-slots.tsx b/packages/dispatch/web/src/features/inbox/reading-view-slots.tsx
+index 162d8e52fe0d..bc7d90868644 100644
+--- a/packages/dispatch/web/src/features/inbox/reading-view-slots.tsx
++++ b/packages/dispatch/web/src/features/inbox/reading-view-slots.tsx
+@@ -11,6 +11,7 @@ export interface ReadingViewSlots {
+ }
+ 
+ export const ReadingViewSlotsContext = createContext<ReadingViewSlots | null>(null);
++export const CardReferenceInHead = createContext<string | undefined>(undefined);
+ 
+ export function StripMark({ children }: { children: ReactNode }): ReactNode {
+   const slots = useContext(ReadingViewSlotsContext);
+@@ -18,17 +19,33 @@ export function StripMark({ children }: { children: ReactNode }): ReactNode {
+   return createPortal(children, slots.mark);
+ }
+ 
+-export function PaneHead({ children }: { children: ReactNode }): ReactNode {
++export function PaneHead({
++  children,
++  heading,
++}: {
++  children: ReactNode;
++  heading?: ReactNode;
++}): ReactNode {
+   const slots = useContext(ReadingViewSlotsContext);
+   if (slots === null) {
+-    return <header className="flex flex-wrap items-center gap-x-2 gap-y-1">{children}</header>;
++    return (
++      <header className="relative flex flex-wrap items-center gap-x-2 gap-y-1">
++        {heading}
++        {children}
++      </header>
++    );
+   }
+-  return slots.menu === null
+-    ? null
+-    : createPortal(
+-        <EnclosingPanel.Provider value={slots.holdPanels}>
+-          <header className="flex flex-wrap items-center gap-x-3 gap-y-2">{children}</header>
+-        </EnclosingPanel.Provider>,
+-        slots.menu
+-      );
++  return (
++    <>
++      {heading === undefined ? null : <header className="relative min-w-0">{heading}</header>}
++      {slots.menu === null
++        ? null
++        : createPortal(
++            <EnclosingPanel.Provider value={slots.holdPanels}>
++              <header className="flex flex-wrap items-center gap-x-3 gap-y-2">{children}</header>
++            </EnclosingPanel.Provider>,
++            slots.menu
++          )}
++    </>
++  );
+ }
+diff --git a/packages/dispatch/web/src/features/refs/CopyRefButton.tsx b/packages/dispatch/web/src/features/refs/CopyRefButton.tsx
+index 52a65a02bd1b..903f07a1ca82 100644
+--- a/packages/dispatch/web/src/features/refs/CopyRefButton.tsx
++++ b/packages/dispatch/web/src/features/refs/CopyRefButton.tsx
+@@ -14,12 +14,16 @@ export function CopyRefButton({
+   failureIn,
+   primary,
+   route,
++  showLabel = false,
++  statusIn,
+ }: {
+   className?: string;
+   copiedMark?: boolean;
+   failureIn?: Element | null;
+   primary?: { label: string; value: string };
+   route: DispatchReferenceRoute;
++  showLabel?: boolean;
++  statusIn?: Element | null;
+ }): ReactNode {
+   const reference = buildDispatchReference(route);
+   return (
+@@ -33,13 +37,16 @@ export function CopyRefButton({
+             ? undefined
+             : `Copy ${primary.label} · ${MODIFIER}-click copies the reference`
+         }
++        statusIn={statusIn}
+         value={
+           primary === undefined
+             ? reference
+             : (event) => (event.metaKey || event.ctrlKey ? reference : primary.value)
+         }
+         what="reference"
+-      />
++      >
++        {showLabel ? "Copy reference" : undefined}
++      </CopyButton>
+     </span>
+   );
+ }
+diff --git a/packages/envoy/internal/dispatch/api/inbox.go b/packages/envoy/internal/dispatch/api/inbox.go
+index 6c11943868af..bf6466dc54c7 100644
+--- a/packages/envoy/internal/dispatch/api/inbox.go
++++ b/packages/envoy/internal/dispatch/api/inbox.go
+@@ -20,6 +20,7 @@ import (
+ type inboxIssue struct {
+ 	Key      string  `json:"key"`
+ 	Title    string  `json:"title"`
++	Status   *string `json:"status,omitempty"`
+ 	Assignee *string `json:"assignee"`
+ }
+ 
+@@ -159,7 +160,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
+ 			where `+listed+`
+ 		), `+refs.IssuePriorityTerms+`
+ 		select `+inboxsql.AskReadColumns+`,
+-		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
++		       i.key, i.title, i.status::text, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
+ 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`, `+scopeColumn+`
+ 		`+inboxsql.AskReadFrom+`
+ 		`+refs.IssuePriorityJoin+snoozeJoin+`
+@@ -233,9 +234,9 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
+ 
+ func scanInboxAsk(scanned pgx.Row, extra ...any) (inboxAsk, error) {
+ 	var ask inboxAsk
+-	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
++	var issueKey, issueTitle, issueStatus, issueAssignee, documentProject, documentSlug, documentName *string
+ 	var snoozedUntil *time.Time
+-	row, reply, err := scanAskRead(scanned, append([]any{&issueKey, &issueTitle, &issueAssignee, &ask.Priority,
++	row, reply, err := scanAskRead(scanned, append([]any{&issueKey, &issueTitle, &issueStatus, &issueAssignee, &ask.Priority,
+ 		&ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil}, extra...)...)
+ 	if err != nil {
+ 		return inboxAsk{}, err
+@@ -247,7 +248,7 @@ func scanInboxAsk(scanned pgx.Row, extra ...any) (inboxAsk, error) {
+ 		ask.SnoozedUntil = &stamp
+ 	}
+ 	if issueKey != nil {
+-		ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
++		ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Status: issueStatus, Assignee: issueAssignee}
+ 	}
+ 	if documentProject != nil {
+ 		ask.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
+diff --git a/packages/envoy/internal/dispatch/api/replies.go b/packages/envoy/internal/dispatch/api/replies.go
+index 7dcd251561d2..5ad010de44df 100644
+--- a/packages/envoy/internal/dispatch/api/replies.go
++++ b/packages/envoy/internal/dispatch/api/replies.go
+@@ -614,7 +614,7 @@ func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReply
+ 	var rootScope, replyScope *string
+ 	if err := scanned.Scan(
+ 		&row.ThreadID, &row.Kind, &row.Ref,
+-		&issueKey, &issueTitle, &project, &slug, &name,
++		&issueKey, &issueTitle, &row.IssueStatus, &project, &slug, &name,
+ 		&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
+ 		&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
+ 		&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
+diff --git a/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-inbox-trees.json b/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-inbox-trees.json
+index 23ddc6074453..b9e8f1b0b9be 100644
+--- a/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-inbox-trees.json
++++ b/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-inbox-trees.json
+@@ -1 +1 @@
+-[{"id":"<PREFIX_ASK_2>","issue_key":"<ISSUE>","artifact_id":null,"block_id":null,"author":{"kind":"user","id":"alice"},"kind":"question","question":"Ask candidate 2?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:47>","created_at":"<TIME>","referenced_by_count":0,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Ask candidate 2?"}]}]},"options":[],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<PREFIX_ASK_1>","issue_key":"<ISSUE>","artifact_id":null,"block_id":null,"author":{"kind":"user","id":"alice"},"kind":"question","question":"Ask candidate 1?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:46>","created_at":"<TIME>","referenced_by_count":0,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Ask candidate 1?"}]}]},"options":[],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<APPROVAL_ASK>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","block_id":null,"author":{"kind":"session","id":"session-0123456789abcdef"},"kind":"approval","question":"Approve Member ledger (version 1)?","multiple":false,"urgency":"high","anchor":null,"state":"open","opened_event_id":"<EVENT:36>","created_at":"<TIME>","referenced_by_count":0,"revision":1,"edited_at":null,"approval":{"artifact_id":"<PROJECT_DOCUMENT>","name":"Member ledger","version":1,"requested_version":1,"documents":[{"artifact_id":"<PROJECT_DOCUMENT>","name":"Member ledger","version":1,"requested_version":1}]},"approval_artifact":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger","primary":false},"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Approve Member ledger (version 1)?"}]}]},"options":[{"id":"b2","label":"Approve","description":"Approve this version of the document.","label_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Approve"}]}]},"description_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Approve this version of the document."}]}]}},{"id":"b3","label":"Request changes","description":"Say what must change before it can be approved.","label_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Request changes"}]}]},"description_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Say what must change before it can be approved."}]}]}}],"answer":null,"document":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[{"session_id":"session-0123456789abcdef","since":"<TIME>"}],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<UUID:1>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","block_id":"ledger-question","block_artifact":{"id":"<PROJECT_DOCUMENT>","slug":"member-ledger","primary":false},"author":{"kind":"user","id":"alice","proven":true},"kind":"question","question":"Which ledger?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:5>","created_at":"<TIME>","referenced_by_count":3,"revision":1,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Which ledger?"}]}]},"options":[],"answer":null,"document":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<BLOCK_ASK>","issue_key":"<ISSUE>","artifact_id":null,"block_id":"member-question","block_artifact":{"id":"<SPEC>","slug":"spec","primary":true},"author":{"kind":"user","id":"alice","proven":true},"kind":"question","question":"Which transport?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:3>","created_at":"<TIME>","referenced_by_count":4,"revision":1,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Which transport?"}]}]},"options":[{"id":"b2","label":"Yes","description":"Go.","label_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Yes"}]}]},"description_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Go."}]}]}},{"id":"b3","label":"No","description":"Hold.","label_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"No"}]}]},"description_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Hold."}]}]}}],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<ASK>","issue_key":"<ISSUE>","artifact_id":null,"block_id":null,"author":{"kind":"session","id":"session-0123456789abcdef"},"kind":"question","question":"Does #member-question still hold?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:6>","created_at":"<TIME>","referenced_by_count":0,"revision":2,"edited_at":"<TIME>","asked_of":"bob","asked_of_by":"alice","asked_of_at":"<TIME>","waiting_on":"agent","waiting_on_person":"bob","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Does #member-question still hold?"}]}]},"options":[],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":{"author":{"kind":"user","id":"alice","proven":true},"created_at":"<TIME>"},"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[{"id":"<ASK_REPLY>","issue_key":"<ISSUE>","artifact_id":null,"author":{"kind":"user","id":"alice","proven":true},"body":"A reply under #member-question.","anchor":null,"reply_to":null,"answers":null,"ask_id":"<ASK>","turn":"agent","resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"<TIME>","mentions":[],"deliveries":[],"body_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"A reply under #member-question."}]}]},"reply_block":null}],"edits":[{"edited_by":{"kind":"session","id":"session-0123456789abcdef"},"at":"<TIME>","previous":{"question":"Does #member-question hold?","multiple":false,"urgency":"med","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Does #member-question hold?"}]}]},"options":[]}}],"answers":[],"followers":[{"session_id":"session-0123456789abcdef","since":"<TIME>"}],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<DOCUMENT_ASK>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","block_id":null,"author":{"kind":"session","id":"session-0123456789abcdef"},"kind":"question","question":"Does #ledger-question hold?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:9>","created_at":"<TIME>","referenced_by_count":0,"revision":1,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"agent","waiting_on_person":"alice","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Does #ledger-question hold?"}]}]},"options":[],"answer":null,"document":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":{"author":{"kind":"user","id":"alice","proven":true},"created_at":"<TIME>"},"snoozed_until":null,"thread":{"replies":[{"id":"<DOCUMENT_ASK_REPLY>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","author":{"kind":"user","id":"alice","proven":true},"body":"An answer on #ledger-question.","anchor":null,"reply_to":null,"answers":null,"ask_id":"<DOCUMENT_ASK>","turn":"agent","resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"<TIME>","mentions":[],"deliveries":[],"body_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"An answer on #ledger-question."}]}]},"reply_block":null}],"edits":[],"answers":[],"followers":[{"session_id":"session-0123456789abcdef","since":"<TIME>"}],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}}]
++[{"id":"<PREFIX_ASK_2>","issue_key":"<ISSUE>","artifact_id":null,"block_id":null,"author":{"kind":"user","id":"alice"},"kind":"question","question":"Ask candidate 2?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:47>","created_at":"<TIME>","referenced_by_count":0,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Ask candidate 2?"}]}]},"options":[],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","status":"triage","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<PREFIX_ASK_1>","issue_key":"<ISSUE>","artifact_id":null,"block_id":null,"author":{"kind":"user","id":"alice"},"kind":"question","question":"Ask candidate 1?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:46>","created_at":"<TIME>","referenced_by_count":0,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Ask candidate 1?"}]}]},"options":[],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","status":"triage","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<APPROVAL_ASK>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","block_id":null,"author":{"kind":"session","id":"session-0123456789abcdef"},"kind":"approval","question":"Approve Member ledger (version 1)?","multiple":false,"urgency":"high","anchor":null,"state":"open","opened_event_id":"<EVENT:36>","created_at":"<TIME>","referenced_by_count":0,"revision":1,"edited_at":null,"approval":{"artifact_id":"<PROJECT_DOCUMENT>","name":"Member ledger","version":1,"requested_version":1,"documents":[{"artifact_id":"<PROJECT_DOCUMENT>","name":"Member ledger","version":1,"requested_version":1}]},"approval_artifact":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger","primary":false},"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Approve Member ledger (version 1)?"}]}]},"options":[{"id":"b2","label":"Approve","description":"Approve this version of the document.","label_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Approve"}]}]},"description_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Approve this version of the document."}]}]}},{"id":"b3","label":"Request changes","description":"Say what must change before it can be approved.","label_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Request changes"}]}]},"description_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Say what must change before it can be approved."}]}]}}],"answer":null,"document":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[{"session_id":"session-0123456789abcdef","since":"<TIME>"}],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<UUID:1>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","block_id":"ledger-question","block_artifact":{"id":"<PROJECT_DOCUMENT>","slug":"member-ledger","primary":false},"author":{"kind":"user","id":"alice","proven":true},"kind":"question","question":"Which ledger?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:5>","created_at":"<TIME>","referenced_by_count":3,"revision":1,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Which ledger?"}]}]},"options":[],"answer":null,"document":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<BLOCK_ASK>","issue_key":"<ISSUE>","artifact_id":null,"block_id":"member-question","block_artifact":{"id":"<SPEC>","slug":"spec","primary":true},"author":{"kind":"user","id":"alice","proven":true},"kind":"question","question":"Which transport?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:3>","created_at":"<TIME>","referenced_by_count":4,"revision":1,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Which transport?"}]}]},"options":[{"id":"b2","label":"Yes","description":"Go.","label_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Yes"}]}]},"description_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Go."}]}]}},{"id":"b3","label":"No","description":"Hold.","label_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"No"}]}]},"description_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Hold."}]}]}}],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","status":"triage","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<ASK>","issue_key":"<ISSUE>","artifact_id":null,"block_id":null,"author":{"kind":"session","id":"session-0123456789abcdef"},"kind":"question","question":"Does #member-question still hold?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:6>","created_at":"<TIME>","referenced_by_count":0,"revision":2,"edited_at":"<TIME>","asked_of":"bob","asked_of_by":"alice","asked_of_at":"<TIME>","waiting_on":"agent","waiting_on_person":"bob","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Does #member-question still hold?"}]}]},"options":[],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","status":"triage","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":{"author":{"kind":"user","id":"alice","proven":true},"created_at":"<TIME>"},"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[{"id":"<ASK_REPLY>","issue_key":"<ISSUE>","artifact_id":null,"author":{"kind":"user","id":"alice","proven":true},"body":"A reply under #member-question.","anchor":null,"reply_to":null,"answers":null,"ask_id":"<ASK>","turn":"agent","resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"<TIME>","mentions":[],"deliveries":[],"body_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"A reply under #member-question."}]}]},"reply_block":null}],"edits":[{"edited_by":{"kind":"session","id":"session-0123456789abcdef"},"at":"<TIME>","previous":{"question":"Does #member-question hold?","multiple":false,"urgency":"med","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Does #member-question hold?"}]}]},"options":[]}}],"answers":[],"followers":[{"session_id":"session-0123456789abcdef","since":"<TIME>"}],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<DOCUMENT_ASK>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","block_id":null,"author":{"kind":"session","id":"session-0123456789abcdef"},"kind":"question","question":"Does #ledger-question hold?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:9>","created_at":"<TIME>","referenced_by_count":0,"revision":1,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"agent","waiting_on_person":"alice","question_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Does #ledger-question hold?"}]}]},"options":[],"answer":null,"document":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":{"author":{"kind":"user","id":"alice","proven":true},"created_at":"<TIME>"},"snoozed_until":null,"thread":{"replies":[{"id":"<DOCUMENT_ASK_REPLY>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","author":{"kind":"user","id":"alice","proven":true},"body":"An answer on #ledger-question.","anchor":null,"reply_to":null,"answers":null,"ask_id":"<DOCUMENT_ASK>","turn":"agent","resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"<TIME>","mentions":[],"deliveries":[],"body_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"An answer on #ledger-question."}]}]},"reply_block":null}],"edits":[],"answers":[],"followers":[{"session_id":"session-0123456789abcdef","since":"<TIME>"}],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}}]
+diff --git a/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-inbox.json b/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-inbox.json
+index 5ab40faceddb..140ea8669482 100644
+--- a/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-inbox.json
++++ b/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-inbox.json
+@@ -1 +1 @@
+-[{"id":"<PREFIX_ASK_2>","issue_key":"<ISSUE>","artifact_id":null,"block_id":null,"author":{"kind":"user","id":"alice"},"kind":"question","question":"Ask candidate 2?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:47>","created_at":"<TIME>","referenced_by_count":0,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","options":[],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<PREFIX_ASK_1>","issue_key":"<ISSUE>","artifact_id":null,"block_id":null,"author":{"kind":"user","id":"alice"},"kind":"question","question":"Ask candidate 1?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:46>","created_at":"<TIME>","referenced_by_count":0,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","options":[],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<APPROVAL_ASK>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","block_id":null,"author":{"kind":"session","id":"session-0123456789abcdef"},"kind":"approval","question":"Approve Member ledger (version 1)?","multiple":false,"urgency":"high","anchor":null,"state":"open","opened_event_id":"<EVENT:36>","created_at":"<TIME>","referenced_by_count":0,"revision":1,"edited_at":null,"approval":{"artifact_id":"<PROJECT_DOCUMENT>","name":"Member ledger","version":1,"requested_version":1,"documents":[{"artifact_id":"<PROJECT_DOCUMENT>","name":"Member ledger","version":1,"requested_version":1}]},"approval_artifact":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger","primary":false},"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","options":[{"id":"b2","label":"Approve","description":"Approve this version of the document."},{"id":"b3","label":"Request changes","description":"Say what must change before it can be approved."}],"answer":null,"document":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[{"session_id":"session-0123456789abcdef","since":"<TIME>"}],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<UUID:1>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","block_id":"ledger-question","block_artifact":{"id":"<PROJECT_DOCUMENT>","slug":"member-ledger","primary":false},"author":{"kind":"user","id":"alice","proven":true},"kind":"question","question":"Which ledger?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:5>","created_at":"<TIME>","referenced_by_count":3,"revision":1,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","options":[],"answer":null,"document":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<BLOCK_ASK>","issue_key":"<ISSUE>","artifact_id":null,"block_id":"member-question","block_artifact":{"id":"<SPEC>","slug":"spec","primary":true},"author":{"kind":"user","id":"alice","proven":true},"kind":"question","question":"Which transport?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:3>","created_at":"<TIME>","referenced_by_count":4,"revision":1,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","options":[{"id":"b2","label":"Yes","description":"Go."},{"id":"b3","label":"No","description":"Hold."}],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<ASK>","issue_key":"<ISSUE>","artifact_id":null,"block_id":null,"author":{"kind":"session","id":"session-0123456789abcdef"},"kind":"question","question":"Does #member-question still hold?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:6>","created_at":"<TIME>","referenced_by_count":0,"revision":2,"edited_at":"<TIME>","asked_of":"bob","asked_of_by":"alice","asked_of_at":"<TIME>","waiting_on":"agent","waiting_on_person":"bob","options":[],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":{"author":{"kind":"user","id":"alice","proven":true},"created_at":"<TIME>"},"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[{"id":"<ASK_REPLY>","issue_key":"<ISSUE>","artifact_id":null,"author":{"kind":"user","id":"alice","proven":true},"body":"A reply under #member-question.","anchor":null,"reply_to":null,"answers":null,"ask_id":"<ASK>","turn":"agent","resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"<TIME>","mentions":[],"deliveries":[],"reply_block":null}],"edits":[{"edited_by":{"kind":"session","id":"session-0123456789abcdef"},"at":"<TIME>","previous":{"question":"Does #member-question hold?","multiple":false,"urgency":"med","options":[]}}],"answers":[],"followers":[{"session_id":"session-0123456789abcdef","since":"<TIME>"}],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<DOCUMENT_ASK>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","block_id":null,"author":{"kind":"session","id":"session-0123456789abcdef"},"kind":"question","question":"Does #ledger-question hold?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:9>","created_at":"<TIME>","referenced_by_count":0,"revision":1,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"agent","waiting_on_person":"alice","options":[],"answer":null,"document":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":{"author":{"kind":"user","id":"alice","proven":true},"created_at":"<TIME>"},"snoozed_until":null,"thread":{"replies":[{"id":"<DOCUMENT_ASK_REPLY>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","author":{"kind":"user","id":"alice","proven":true},"body":"An answer on #ledger-question.","anchor":null,"reply_to":null,"answers":null,"ask_id":"<DOCUMENT_ASK>","turn":"agent","resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"<TIME>","mentions":[],"deliveries":[],"reply_block":null}],"edits":[],"answers":[],"followers":[{"session_id":"session-0123456789abcdef","since":"<TIME>"}],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}}]
++[{"id":"<PREFIX_ASK_2>","issue_key":"<ISSUE>","artifact_id":null,"block_id":null,"author":{"kind":"user","id":"alice"},"kind":"question","question":"Ask candidate 2?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:47>","created_at":"<TIME>","referenced_by_count":0,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","options":[],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","status":"triage","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<PREFIX_ASK_1>","issue_key":"<ISSUE>","artifact_id":null,"block_id":null,"author":{"kind":"user","id":"alice"},"kind":"question","question":"Ask candidate 1?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:46>","created_at":"<TIME>","referenced_by_count":0,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","options":[],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","status":"triage","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<APPROVAL_ASK>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","block_id":null,"author":{"kind":"session","id":"session-0123456789abcdef"},"kind":"approval","question":"Approve Member ledger (version 1)?","multiple":false,"urgency":"high","anchor":null,"state":"open","opened_event_id":"<EVENT:36>","created_at":"<TIME>","referenced_by_count":0,"revision":1,"edited_at":null,"approval":{"artifact_id":"<PROJECT_DOCUMENT>","name":"Member ledger","version":1,"requested_version":1,"documents":[{"artifact_id":"<PROJECT_DOCUMENT>","name":"Member ledger","version":1,"requested_version":1}]},"approval_artifact":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger","primary":false},"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","options":[{"id":"b2","label":"Approve","description":"Approve this version of the document."},{"id":"b3","label":"Request changes","description":"Say what must change before it can be approved."}],"answer":null,"document":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[{"session_id":"session-0123456789abcdef","since":"<TIME>"}],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<UUID:1>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","block_id":"ledger-question","block_artifact":{"id":"<PROJECT_DOCUMENT>","slug":"member-ledger","primary":false},"author":{"kind":"user","id":"alice","proven":true},"kind":"question","question":"Which ledger?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:5>","created_at":"<TIME>","referenced_by_count":3,"revision":1,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","options":[],"answer":null,"document":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<BLOCK_ASK>","issue_key":"<ISSUE>","artifact_id":null,"block_id":"member-question","block_artifact":{"id":"<SPEC>","slug":"spec","primary":true},"author":{"kind":"user","id":"alice","proven":true},"kind":"question","question":"Which transport?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:3>","created_at":"<TIME>","referenced_by_count":4,"revision":1,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"human","waiting_on_person":"alice","options":[{"id":"b2","label":"Yes","description":"Go."},{"id":"b3","label":"No","description":"Hold."}],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","status":"triage","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":null,"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[],"edits":[],"answers":[],"followers":[],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<ASK>","issue_key":"<ISSUE>","artifact_id":null,"block_id":null,"author":{"kind":"session","id":"session-0123456789abcdef"},"kind":"question","question":"Does #member-question still hold?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:6>","created_at":"<TIME>","referenced_by_count":0,"revision":2,"edited_at":"<TIME>","asked_of":"bob","asked_of_by":"alice","asked_of_at":"<TIME>","waiting_on":"agent","waiting_on_person":"bob","options":[],"answer":null,"issue":{"key":"<ISSUE>","title":"Every retained answer byte","status":"triage","assignee":"alice"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":{"author":{"kind":"user","id":"alice","proven":true},"created_at":"<TIME>"},"approval_gate":[{"artifact_id":"<SPEC>","approval":{"state":"draft","latest_version":2,"carries_version":null}}],"snoozed_until":null,"thread":{"replies":[{"id":"<ASK_REPLY>","issue_key":"<ISSUE>","artifact_id":null,"author":{"kind":"user","id":"alice","proven":true},"body":"A reply under #member-question.","anchor":null,"reply_to":null,"answers":null,"ask_id":"<ASK>","turn":"agent","resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"<TIME>","mentions":[],"deliveries":[],"reply_block":null}],"edits":[{"edited_by":{"kind":"session","id":"session-0123456789abcdef"},"at":"<TIME>","previous":{"question":"Does #member-question hold?","multiple":false,"urgency":"med","options":[]}}],"answers":[],"followers":[{"session_id":"session-0123456789abcdef","since":"<TIME>"}],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}},{"id":"<DOCUMENT_ASK>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","block_id":null,"author":{"kind":"session","id":"session-0123456789abcdef"},"kind":"question","question":"Does #ledger-question hold?","multiple":false,"urgency":"med","anchor":null,"state":"open","opened_event_id":"<EVENT:9>","created_at":"<TIME>","referenced_by_count":0,"revision":1,"edited_at":null,"asked_of":null,"asked_of_by":null,"asked_of_at":null,"waiting_on":"agent","waiting_on_person":"alice","options":[],"answer":null,"document":{"project":"V1MEM","slug":"member-ledger","name":"Member ledger"},"priority":null,"resolved_priority":null,"priority_from":null,"last_reply":{"author":{"kind":"user","id":"alice","proven":true},"created_at":"<TIME>"},"snoozed_until":null,"thread":{"replies":[{"id":"<DOCUMENT_ASK_REPLY>","issue_key":null,"artifact_id":"<PROJECT_DOCUMENT>","author":{"kind":"user","id":"alice","proven":true},"body":"An answer on #ledger-question.","anchor":null,"reply_to":null,"answers":null,"ask_id":"<DOCUMENT_ASK>","turn":"agent","resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"<TIME>","mentions":[],"deliveries":[],"reply_block":null}],"edits":[],"answers":[],"followers":[{"session_id":"session-0123456789abcdef","since":"<TIME>"}],"claimant":null,"route":null,"route_status":null,"route_holder":null,"route_status_reason":null}}]
+diff --git a/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-my-replies-trees.json b/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-my-replies-trees.json
+index 4cd3f5b769d4..7acf9d04150f 100644
+--- a/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-my-replies-trees.json
++++ b/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-my-replies-trees.json
+@@ -1 +1 @@
+-{"rows":[{"thread_id":"<CALLBACK_MESSAGE>","kind":"message","ref":"/issues/<ISSUE>/messages/<CALLBACK_MESSAGE>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"A message callback question.","subject_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"A message callback question."}]}]},"reply":{"id":"<CALLBACK_MESSAGE_REPLY>","kind":"reply","author":{"kind":"session","id":"v1-member-session"},"first_line":"The message callback answer.","first_line_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"The message callback answer."}]}]},"created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1},{"thread_id":"<CALLBACK_COMMENT>","kind":"comment","ref":"/issues/<ISSUE>/comments/<CALLBACK_COMMENT>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"A delivery callback question.","subject_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"A delivery callback question."}]}]},"reply":{"id":"<CALLBACK_COMMENT_REPLY>","kind":"reply","author":{"kind":"session","id":"v1-member-session"},"first_line":"The comment callback answer.","first_line_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"The comment callback answer."}]}]},"created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1},{"thread_id":"<MESSAGE>","kind":"message","ref":"/issues/<ISSUE>/messages/<MESSAGE>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"Keep #member-question.","subject_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Keep #member-question."}]}]},"reply":{"id":"<MESSAGE_REPLY>","kind":"reply","author":{"kind":"user","id":"bob","proven":true},"first_line":"The message's block holds.","first_line_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"The message's block holds."}]}]},"created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1},{"thread_id":"<COMMENT>","kind":"comment","ref":"/issues/<ISSUE>/comments/<COMMENT>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"quillwortbyteproof still asks about #member-question.","subject_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"quillwortbyteproof still asks about #member-question."}]}]},"edited_at":"<TIME>","reply":{"id":"<COMMENT_REPLY>","kind":"reply","author":{"kind":"user","id":"bob","proven":true},"first_line":"The block holds.","first_line_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"The block holds."}]}]},"created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1}],"total":4,"limit":0,"offset":0,"as_of":"<TIME>"}
++{"rows":[{"thread_id":"<CALLBACK_MESSAGE>","kind":"message","ref":"/issues/<ISSUE>/messages/<CALLBACK_MESSAGE>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"issue_status":"triage","resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"A message callback question.","subject_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"A message callback question."}]}]},"reply":{"id":"<CALLBACK_MESSAGE_REPLY>","kind":"reply","author":{"kind":"session","id":"v1-member-session"},"first_line":"The message callback answer.","first_line_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"The message callback answer."}]}]},"created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1},{"thread_id":"<CALLBACK_COMMENT>","kind":"comment","ref":"/issues/<ISSUE>/comments/<CALLBACK_COMMENT>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"issue_status":"triage","resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"A delivery callback question.","subject_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"A delivery callback question."}]}]},"reply":{"id":"<CALLBACK_COMMENT_REPLY>","kind":"reply","author":{"kind":"session","id":"v1-member-session"},"first_line":"The comment callback answer.","first_line_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"The comment callback answer."}]}]},"created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1},{"thread_id":"<MESSAGE>","kind":"message","ref":"/issues/<ISSUE>/messages/<MESSAGE>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"issue_status":"triage","resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"Keep #member-question.","subject_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Keep #member-question."}]}]},"reply":{"id":"<MESSAGE_REPLY>","kind":"reply","author":{"kind":"user","id":"bob","proven":true},"first_line":"The message's block holds.","first_line_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"The message's block holds."}]}]},"created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1},{"thread_id":"<COMMENT>","kind":"comment","ref":"/issues/<ISSUE>/comments/<COMMENT>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"issue_status":"triage","resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"quillwortbyteproof still asks about #member-question.","subject_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"quillwortbyteproof still asks about #member-question."}]}]},"edited_at":"<TIME>","reply":{"id":"<COMMENT_REPLY>","kind":"reply","author":{"kind":"user","id":"bob","proven":true},"first_line":"The block holds.","first_line_tree":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"The block holds."}]}]},"created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1}],"total":4,"limit":0,"offset":0,"as_of":"<TIME>"}
+diff --git a/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-my-replies.json b/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-my-replies.json
+index a2702b0ac913..88a8e6f4746b 100644
+--- a/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-my-replies.json
++++ b/packages/envoy/internal/dispatch/api/testdata/v1-member-bytes/read-my-replies.json
+@@ -1 +1 @@
+-{"rows":[{"thread_id":"<CALLBACK_MESSAGE>","kind":"message","ref":"/issues/<ISSUE>/messages/<CALLBACK_MESSAGE>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"A message callback question.","reply":{"id":"<CALLBACK_MESSAGE_REPLY>","kind":"reply","author":{"kind":"session","id":"v1-member-session"},"first_line":"The message callback answer.","created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1},{"thread_id":"<CALLBACK_COMMENT>","kind":"comment","ref":"/issues/<ISSUE>/comments/<CALLBACK_COMMENT>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"A delivery callback question.","reply":{"id":"<CALLBACK_COMMENT_REPLY>","kind":"reply","author":{"kind":"session","id":"v1-member-session"},"first_line":"The comment callback answer.","created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1},{"thread_id":"<MESSAGE>","kind":"message","ref":"/issues/<ISSUE>/messages/<MESSAGE>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"Keep #member-question.","reply":{"id":"<MESSAGE_REPLY>","kind":"reply","author":{"kind":"user","id":"bob","proven":true},"first_line":"The message's block holds.","created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1},{"thread_id":"<COMMENT>","kind":"comment","ref":"/issues/<ISSUE>/comments/<COMMENT>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"quillwortbyteproof still asks about #member-question.","edited_at":"<TIME>","reply":{"id":"<COMMENT_REPLY>","kind":"reply","author":{"kind":"user","id":"bob","proven":true},"first_line":"The block holds.","created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1}],"total":4,"limit":0,"offset":0,"as_of":"<TIME>"}
++{"rows":[{"thread_id":"<CALLBACK_MESSAGE>","kind":"message","ref":"/issues/<ISSUE>/messages/<CALLBACK_MESSAGE>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"issue_status":"triage","resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"A message callback question.","reply":{"id":"<CALLBACK_MESSAGE_REPLY>","kind":"reply","author":{"kind":"session","id":"v1-member-session"},"first_line":"The message callback answer.","created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1},{"thread_id":"<CALLBACK_COMMENT>","kind":"comment","ref":"/issues/<ISSUE>/comments/<CALLBACK_COMMENT>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"issue_status":"triage","resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"A delivery callback question.","reply":{"id":"<CALLBACK_COMMENT_REPLY>","kind":"reply","author":{"kind":"session","id":"v1-member-session"},"first_line":"The comment callback answer.","created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1},{"thread_id":"<MESSAGE>","kind":"message","ref":"/issues/<ISSUE>/messages/<MESSAGE>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"issue_status":"triage","resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"Keep #member-question.","reply":{"id":"<MESSAGE_REPLY>","kind":"reply","author":{"kind":"user","id":"bob","proven":true},"first_line":"The message's block holds.","created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1},{"thread_id":"<COMMENT>","kind":"comment","ref":"/issues/<ISSUE>/comments/<COMMENT>","issue":{"key":"<ISSUE>","title":"Every retained answer byte"},"issue_status":"triage","resolved_priority":null,"priority_from":null,"project":"V1MEM","subject":"quillwortbyteproof still asks about #member-question.","edited_at":"<TIME>","reply":{"id":"<COMMENT_REPLY>","kind":"reply","author":{"kind":"user","id":"bob","proven":true},"first_line":"The block holds.","created_at":"<TIME>"},"root_author":{"kind":"user","id":"alice","proven":true},"read_through":"<TIME>","unread":true,"unread_count":1,"version":1}],"total":4,"limit":0,"offset":0,"as_of":"<TIME>"}
+diff --git a/packages/envoy/internal/dispatch/displaymodel/my_replies.go b/packages/envoy/internal/dispatch/displaymodel/my_replies.go
+index 77daf9bfb7e5..59a495e3c3da 100644
+--- a/packages/envoy/internal/dispatch/displaymodel/my_replies.go
++++ b/packages/envoy/internal/dispatch/displaymodel/my_replies.go
+@@ -12,6 +12,7 @@ type MyReplyRow struct {
+ 	AskType          string                 `json:"ask_type,omitempty" enum:"question,decision,approval"`
+ 	Ref              string                 `json:"ref"`
+ 	Issue            *model.OpenAskIssue    `json:"issue,omitempty"`
++	IssueStatus      *string                `json:"issue_status,omitempty"`
+ 	Document         *model.OpenAskDocument `json:"document,omitempty"`
+ 	ApprovalGate     []ApprovalGateLine     `json:"approval_gate,omitempty"`
+ 	Priority         *int                   `json:"priority,omitempty"`
+diff --git a/packages/envoy/internal/dispatch/inbox/inboxsql/threads.go b/packages/envoy/internal/dispatch/inbox/inboxsql/threads.go
+index 992995f99b56..1c71bc7bfba5 100644
+--- a/packages/envoy/internal/dispatch/inbox/inboxsql/threads.go
++++ b/packages/envoy/internal/dispatch/inbox/inboxsql/threads.go
+@@ -88,7 +88,7 @@ func MyRepliesPageRestFor(param string) string {
+ 	         end
+ 	         else '/issues/' || i.key || '/messages/' || p.thread_id::text
+ 	       end,
+-	       i.key, i.title, ar.project_key, ar.slug, ar.name,
++	       i.key, i.title, i.status::text, ar.project_key, ar.slug, ar.name,
+ 	       coalesce(a.question, root.body, mroot.body, ''),
+ 	       coalesce(root.edited_at, mroot.edited_at),
+ 	       coalesce(root.deleted_at, mroot.deleted_at), coalesce(root.deleted_by, mroot.deleted_by),
+diff --git a/packages/envoy/internal/dispatch/inbox/statement.go b/packages/envoy/internal/dispatch/inbox/statement.go
+index dc37280f5d3e..33963866ceea 100644
+--- a/packages/envoy/internal/dispatch/inbox/statement.go
++++ b/packages/envoy/internal/dispatch/inbox/statement.go
+@@ -543,7 +543,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
+ 				where a.id = any(` + pageAsks + `)
+ 			), ` + refs.IssuePriorityTerms + `
+ 			select ` + inboxsql.AskReadColumns + `,
+-			       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
++			       i.key, i.title, i.status::text, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
+ 			       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `,
+ 			       ` + events.AskOpenedEventIDSQL(ctx) + `, ` + rankColumns(atCut) + `,
+ 			       ` + refs.ScopeColumn("ask", "a.id", visibility) + `
