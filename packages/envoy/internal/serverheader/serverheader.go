@@ -2,8 +2,10 @@
 // message that carries one: no other header's key, and no header's value, may hold the name of one.
 //
 // The list is every header that nats-server v2.15.4 acts on in a message that a client publishes and
-// that the client can set. Another version of the server is read for its own before the list serves
-// it, so the list's test names the version.
+// that the client can set, but for two. The server itself refuses a message with Nats-Stream-Source and
+// stores nothing of it. And traceparent, in upper or lower case, acts only in an account that has a
+// trace destination, which none of Envoy's has. Another version of the server is read for its own
+// before the list serves it, so the list's test names the version.
 package serverheader
 
 import (

@@ -10,6 +10,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/serverheader",
+        "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nuid//:nuid",

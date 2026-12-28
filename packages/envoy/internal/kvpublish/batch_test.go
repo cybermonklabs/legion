@@ -285,7 +285,7 @@ func TestABatchThatCanNeverBeStoredIsRefusedBeforeAnythingIsSent(t *testing.T) {
 	for _, ttl := range []time.Duration{-time.Second, time.Nanosecond, 999 * time.Millisecond, 1900 * time.Millisecond} {
 		rows = append(rows, row{"a TTL of " + ttl.String(), []kvpublish.Message{{Subject: "mail.a.left", TTL: ttl}}, nil})
 	}
-	for _, subject := range []string{"", "mail.s. *", "mail.s.*\r\nmail", "mail.s\t.*", "mail..*", ".mail.*", "mail.*.", "mail.>.left"} {
+	for _, subject := range []string{"", "mail.s. *", "mail.s.*\r\nmail", "mail.s\t.*", "mail..*", ".mail.*", "mail.*.", "mail.>.left", "mail.s\x7f.*", "mail.s*.*"} {
 		impossible := mail("a", "left", &kvpublish.Condition{Subject: subject})
 		rows = append(rows,
 			row{fmt.Sprintf("a condition on %q", subject), []kvpublish.Message{impossible}, natsgo.ErrBadSubject},
@@ -389,8 +389,13 @@ func TestAMessageThatCannotBeSentIsRefusedBeforeTheFirstOfItsBatchIsSent(t *test
 		{"a tab in the subject", kvpublish.Message{Subject: second + "\t"}, natsgo.ErrBadSubject, []string{`"mail.second.right\t"`}},
 		{"a carriage return in the subject", kvpublish.Message{Subject: second + "\r"}, natsgo.ErrBadSubject, []string{`"mail.second.right\r"`}},
 		{"a line feed in the subject", kvpublish.Message{Subject: second + "\n"}, natsgo.ErrBadSubject, []string{`"mail.second.right\n"`}},
+		{"a form feed in the subject", kvpublish.Message{Subject: second + "\f"}, natsgo.ErrBadSubject, []string{`"mail.second.right\f"`}},
+		{"the byte 127 in the subject", kvpublish.Message{Subject: second + "\x7f"}, natsgo.ErrBadSubject, []string{`"mail.second.right\x7f"`}},
+		{"no UTF-8 in the subject", kvpublish.Message{Subject: second + "\xff"}, natsgo.ErrBadSubject, []string{`"mail.second.right\xff"`}},
+		{"a condition on > alone", kvpublish.Message{Subject: second, Condition: &kvpublish.Condition{Subject: ">"}}, natsgo.ErrBadSubject, []string{second, `">"`, `"<prefix>.>"`}},
 		{"an empty token in the subject", kvpublish.Message{Subject: "mail..right"}, natsgo.ErrBadSubject, []string{`"mail..right"`}},
 		{"a wildcard token in the subject", kvpublish.Message{Subject: "mail.*.right"}, natsgo.ErrBadSubject, []string{`"mail.*.right"`}},
+		{"a wildcard in a longer token of the subject", kvpublish.Message{Subject: "mail.second.r*"}, natsgo.ErrBadSubject, []string{`"mail.second.r*"`}},
 		{"a wildcard at the subject's end", kvpublish.Message{Subject: "mail.second.*"}, natsgo.ErrBadSubject, []string{`"mail.second.*"`}},
 		{"a wildcard for the rest of the subject", kvpublish.Message{Subject: "mail.>"}, natsgo.ErrBadSubject, []string{`"mail.>"`}},
 	} {
@@ -498,6 +503,9 @@ func TestWhatTheServerAnswersAConditionalWrite(t *testing.T) {
 			return errors.As(err, &api) && api.ErrorCode == 10210 && !kvpublish.IsOutage(err)
 		}},
 		{"an answer that is no JSON", []string{"stored"}, 1, unreadable},
+		{"an error that says nothing", []string{`{"error":{}}`}, 1, unreadable},
+		{"an error that says nothing beside a sequence", []string{`{"stream":"MAIL","seq":4,"error":{}}`}, 1, unreadable},
+		{"an error without the server's own code", []string{`{"error":{"code":400,"description":"wrong last sequence: 12"}}`}, 1, unreadable},
 		{"an acknowledgement without a sequence", []string{`{"stream":"MAIL"}`}, 1, unreadable},
 		{"an acknowledgement without a stream", []string{`{"seq":9}`}, 1, unreadable},
 		{"an acknowledgement of another batch", []string{"", `{"stream":"MAIL","seq":9,"batch":"another","count":3}`}, 3, unreadable},
@@ -725,13 +733,18 @@ func TestAPurgeInABatchLeavesOnlyItsMarkerOfTheKey(t *testing.T) {
 		t.Run(strconv.Itoa(replicas)+" copies", func(t *testing.T) {
 			t.Parallel()
 			var url string
+			var cluster *testnats.Cluster
 			if replicas == 1 {
 				url = testnats.URL(t)
 			} else {
-				url = testnats.StartCluster(t, replicas).URL()
+				cluster = testnats.StartCluster(t, replicas)
+				url = cluster.URL()
 			}
 			conn := connect(t, url)
 			stream, bucket := createState(t, conn, replicas)
+			if cluster != nil {
+				cluster.AwaitBucket(t, "STATE")
+			}
 			ctx := testwait.Context(t)
 			owner := func(last uint64) *kvpublish.Condition {
 				return &kvpublish.Condition{Subject: "$KV.STATE.owner", Last: last}
@@ -763,9 +776,6 @@ func TestAPurgeInABatchLeavesOnlyItsMarkerOfTheKey(t *testing.T) {
 				t.Errorf("a purge of old.* = %v, want nats.ErrBadSubject and no outage", err)
 			}
 			requireValue(t, bucket, "old.c", "kept")
-			before := lastSequence(t, stream)
-			last, err = kvpublish.Batch(ctx, conn, purge("old.a*", owner(1)))
-			requireStored(t, "a purge of a key with a * inside a longer token", last, err, before+1)
 			requireValue(t, bucket, "old.ab", "kept")
 			requireValue(t, bucket, "owner", "first")
 		})

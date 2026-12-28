@@ -9,8 +9,9 @@
 // that it does not take, and to no others that are not empty. It knows the server's payload limit only
 // once it has reached a server, and a write before that is not held to it.
 //
-// A message is stored under one subject, so no token of it is a wildcard. The server takes the subject
-// of a purge as a filter, and stores no message whose subject has an empty token.
+// A message is stored under one subject, so no token of it is a wildcard: the server takes the subject
+// of a purge as a filter. Each token is a native.ValidSubjectToken, which holds no byte 0x7F: the
+// server stores a message on a subject with that byte, and does not find it again.
 //
 // What has left the process may be stored. So a write is an outage (IsOutage) unless the server's
 // answer says what became of it, and an answer that cannot be read does not say it. The first message
@@ -31,6 +32,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/serverheader"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -101,13 +103,10 @@ func checkSend(conn *nats.Conn, msgs ...*nats.Msg) error {
 }
 
 func validSubject(subject string, wildcards bool) bool {
-	if strings.ContainsAny(subject, " \t\r\n") {
-		return false
-	}
 	ended := false
 	for token := range strings.SplitSeq(subject, ".") {
-		wildcard := token == "*" || token == ">"
-		if ended || token == "" || (wildcard && !wildcards) {
+		wildcard := wildcards && (token == "*" || token == ">")
+		if ended || (!wildcard && !native.ValidSubjectToken(token)) {
 			return false
 		}
 		ended = token == ">"
@@ -151,6 +150,8 @@ func acknowledged(subject string, data []byte, batch string, count int) (uint64,
 		return 0, unreadable(subject, data)
 	}
 	switch {
+	case ack.Error != nil && ack.Error.ErrorCode == 0:
+		return 0, unreadable(subject, data)
 	case ack.Error != nil && wrongLastSequence(ack.Error.ErrorCode):
 		return 0, wrongLast(subject, ack.Error)
 	case ack.Error != nil && Unavailable(uint16(ack.Error.ErrorCode)):

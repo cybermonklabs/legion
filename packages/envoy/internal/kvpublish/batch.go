@@ -40,6 +40,10 @@ var ErrBatchTooLarge = errors.New("the batch is too large")
 // stream than the message's own. The server holds a write back for one that is under way only where
 // both name the same Subject, so every writer of a session names the same wildcard. The server does not
 // say when Subject is outside the stream: no message is there, so a Condition with Last 0 always holds.
+//
+// Subject is not > alone. For it the server looks at the stream's last number and at no other, so it
+// finds no message once that one is gone. <prefix>.>, with the prefix of the stream's subjects, says
+// the same and is right.
 type Condition struct {
 	Subject string
 	Last    uint64
@@ -55,7 +59,9 @@ type Condition struct {
 // KeyValue.Purge does. It takes no Data, and no earlier message of the batch is on Subject.
 //
 // TTL is how long the stream keeps the message, in whole seconds from one on, and 0 is for as long as
-// it keeps any. A stream that does not allow a TTL or a purge refuses the whole write.
+// it keeps any. A stream that does not allow a TTL or a purge refuses the whole write. One that keeps
+// more than one message for each subject and has a TTL for its markers (SubjectDeleteMarkerTTL, a
+// bucket's LimitMarkerTTL) raises a shorter TTL to that one.
 type Message struct {
 	Subject   string
 	Header    nats.Header
@@ -76,6 +82,9 @@ func (m Message) headers() (nats.Header, error) {
 		header = nats.Header{}
 	}
 	if m.Condition != nil {
+		if m.Condition.Subject == ">" {
+			return nil, fmt.Errorf("its condition is on %q: %w: name the prefix of the stream's subjects, as in %q", ">", nats.ErrBadSubject, "<prefix>.>")
+		}
 		if !validSubject(m.Condition.Subject, true) {
 			return nil, fmt.Errorf("its condition is on %q: %w", m.Condition.Subject, nats.ErrBadSubject)
 		}
@@ -100,8 +109,9 @@ func (m Message) headers() (nats.Header, error) {
 
 // Batch stores messages on their one stream, all of them or none, and answers the sequence of the
 // last. One message alone is an ordinary write. The stream allows atomic publishing
-// (AllowAtomicPublish). A batch past MaxBatchMessages or MaxBatchBytes is refused and not cut, since
-// only the caller knows which of its messages belong together.
+// (AllowAtomicPublish) and keeps by limits: one that keeps by interest answers a sequence for a message
+// that no consumer wants, and stores nothing. A batch past MaxBatchMessages or MaxBatchBytes is refused
+// and not cut, since only the caller knows which of its messages belong together.
 //
 // The server lets go of a Condition once it has stored the last message that carries it, so a writer
 // that lets no other in names its Condition on the first message and on the last. That Condition is
@@ -119,8 +129,9 @@ func (m Message) headers() (nats.Header, error) {
 //     nats.ErrBadHeaderMsg for a header's key that the client does not take, or a nats.ErrMaxPayload
 //     for headers and data past the server's payload limit.
 //
-// A subject is a nats.ErrBadSubject where it is empty, has an empty token or holds a space, a tab or a
-// line break. A Condition's may have wildcards as tokens, > at its end alone, and a message's has none.
+// A subject is a nats.ErrBadSubject unless each of its tokens is a native.ValidSubjectToken: not empty,
+// and without white space, a wildcard, a control character (the byte 0x7F is one) or invalid UTF-8. A
+// Condition's may also have wildcards as whole tokens, with > at its end only and not alone.
 func Batch(ctx context.Context, conn *nats.Conn, messages ...Message) (uint64, error) {
 	if len(messages) == 0 {
 		return 0, errors.New("a batch of no messages")
