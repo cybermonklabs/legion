@@ -115,7 +115,7 @@ A file that uses a hook in most of its lines keeps its name under the tag instea
 
 Bazel runs `go vet`'s passes beside each compile of a package in this module (`//bazel/go:nogo`).
 The package's result includes its declared files even if the build leaves them out.
-`//packages/envoy:go_vet_linux` fails on findings with no build tag and under the Linux tag sets, and `//packages/envoy:go_vet_linux_tag_sets` checks those sets against the source build constraints.
+`//packages/envoy:code_rules_vet` fails on `go vet`'s findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those sets against the source build constraints.
 Bazel's Bun dependency install keeps the caller's `BUN_INSTALL_CACHE_DIR` when set and uses its private cache when unset.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
@@ -524,6 +524,7 @@ A token sees no private project unless it names it, whatever its project scope.
   A publish to the lane of a role whose holder the rule hides is still forwarded to that holder, and its answer names no holder, as the edge's answer names none it does not show;
   one handed to a stopped Legion agent names that agent as `recipient` only where the rule shows it.
   While the rule may hide anything from the token, a read of a holder's session that did not answer is the `503` in the listener's own words, naming no holder, since that read is the one that would tell whether the token may see it.
+  A role effect that states `holder_epochs` counts such a holder as hidden and gets the effect's own checks, with no `503`, and so does one whose read of the holder does not answer within `roleHolderReadTimeout`, so a stated epoch tells nothing of a holder the token may not see.
   A role claim writes its credential only once it lands - a hard claim taken, a soft or conditional claim granted - and a refused claim (`409`) leaves the session's credential as it was.
   A claim that lands with a broker token writes that token's projects and broker-token mark on the session's entry, and its projects on the session's known-session record, so a session that stops is judged by the broker token that last registered or claimed;
   a claim made with no broker token keeps the entry's own credential and the record's scope, so it neither widens a broker token's session to a service's nor drops the projects the edge shows the session by.
@@ -606,6 +607,7 @@ The topology provisioner creates `envoy_private_projects` (`bus.PrivateProjectsB
 The listener reads the bucket once before `/v1` serves and then every 2 seconds, and lists its keys again only when the stream moved.
 Before its first synced listing, a listener treats a missing or unsynced bucket as absent: it reads no project as private, reports `envoy_private_projects_absent 1` and logs `listener finds no synced list of private projects` at WARN once on each change into that state.
 Before Dispatch writes a complete list there is no list to enforce, so exposure equals what the listener allowed before.
+With `ENVOY_STREAMS_OPERATOR_MADE=1` a listener has no absent state: the hub's operator makes the bucket, so a missing or unsynced one leaves no list the listener may act on from its first read.
 After the first synced listing, a missing, unsynced or refused bucket leaves no list the listener may act on until another synced listing.
 A refused read is unknown even before the first synced listing, since the refusal does not say whether the bucket exists.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private; a refused reader asks again a minute later or on a new connection.
