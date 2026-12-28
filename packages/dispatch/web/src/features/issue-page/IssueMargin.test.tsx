@@ -2919,7 +2919,10 @@ test("the Labels row says a person's Legion label on a triage issue whose last s
       line: STATE_LINES.legion_label_unknown,
     },
   ];
-  const lines = [STATE_LINES.legion_status_move_unknown, STATE_LINES.legion_label_unknown];
+  const lines: readonly string[] = [
+    STATE_LINES.legion_status_move_unknown,
+    STATE_LINES.legion_label_unknown,
+  ];
   try {
     for (const { name, status, labels, statusSeq, by, line } of cases) {
       getIssue.mockResolvedValue({

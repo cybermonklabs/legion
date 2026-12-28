@@ -93,7 +93,7 @@ export const PARENT_ERROR_ID = "issue-parent-error";
 export const LEGION_LABEL_BY_UNKNOWN = "unknown";
 
 function legionLabelLine(
-  issue: Pick<IssueDetails, "status" | "labels" | "status_seq" | "legion_label_by">,
+  issue: Pick<IssueDetails, "status" | "labels" | "status_seq" | "legion_label_by">
 ): string | null {
   if (issue.legion_label_by === LEGION_LABEL_BY_UNKNOWN) {
     return STATE_LINES.legion_label_unknown;
