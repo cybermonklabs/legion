@@ -361,36 +361,56 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		checkTrips(t, before, []string{"begin read only"}, []string{first, readOnly}, []string{"rollback"})
 	})
 	t.Run("large arguments through release", func(t *testing.T) {
-		const overwrite = "select cardinality(array[$1::int])"
 		ids := make([]string, 2000)
 		for i := range ids {
 			ids[i] = fmt.Sprintf("00000000-0000-0000-0000-%012d", i)
 		}
+		count := func(row pgx.Row) error {
+			var got int
+			if err := row.Scan(&got); err != nil {
+				return err
+			}
+			if got != len(ids) {
+				return fmt.Errorf("got %d ids, want %d", got, len(ids))
+			}
+			return nil
+		}
+		batched := func(send sendBatch) func(context.Context) error {
+			return func(ctx context.Context) error {
+				var batch pgx.Batch
+				batch.Queue(largeSelect, ids).QueryRow(count)
+				return send(ctx, &batch).Close()
+			}
+		}
+		inTransaction := func(ctx context.Context) error {
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			return batched(func(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+				return pool.SendTxBatchInOneTrip(ctx, tx, batch)
+			})(ctx)
+		}
 		for _, tc := range []struct {
 			name string
 			ctx  context.Context
-			send sendBatch
+			read func(context.Context) error
 			want [][]string
 		}{
-			{"present", ctx, pool.SendBatchInOneTrip, [][]string{{largeSelect}}},
-			{"at a cut", atCut, pool.SendBatchInOneTrip, [][]string{{"begin read only"}, {largeSelect}, {"rollback"}}},
-			{"ordinary batch", ctx, pool.SendBatch, [][]string{{}, {largeSelect}, {overwrite}}},
-			{"ordinary batch at a cut", atCut, pool.SendBatch, [][]string{{"begin read only"}, {largeSelect}, {"rollback"}, {overwrite}}},
+			{"present, which prepares the text", ctx, batched(pool.SendBatchInOneTrip), [][]string{{}, {largeSelect}}},
+			{"present, on the text it prepared", ctx, batched(pool.SendBatchInOneTrip), [][]string{{largeSelect}}},
+			{"in a transaction", ctx, inTransaction, [][]string{{"begin"}, {largeSelect}, {"rollback"}}},
+			{"at a cut", atCut, batched(pool.SendBatchInOneTrip), [][]string{{"begin read only"}, {largeSelect}, {"rollback"}}},
+			{"ordinary batch", ctx, batched(pool.SendBatch), [][]string{{largeSelect}}},
+			{"ordinary batch at a cut", atCut, batched(pool.SendBatch), [][]string{{"begin read only"}, {largeSelect}, {"rollback"}}},
+			{"one statement", ctx, func(ctx context.Context) error { return count(pool.QueryRow(ctx, largeSelect, ids)) }, [][]string{{largeSelect}}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				before := at()
-				var batch pgx.Batch
-				batch.Queue(largeSelect, ids).QueryRow(func(row pgx.Row) error {
-					var got int
-					if err := row.Scan(&got); err != nil {
-						return err
-					}
-					if got != len(ids) {
-						return fmt.Errorf("got %d ids, want %d", got, len(ids))
-					}
-					return nil
-				})
-				mustClose(t, tc.send(tc.ctx, &batch))
+				if err := tc.read(tc.ctx); err != nil {
+					t.Fatal(err)
+				}
 				checkTrips(t, before, tc.want...)
 			})
 		}
@@ -433,8 +453,8 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 						want = [][]string{{"begin"}, {first, textLength}, {"rollback"}}
 					}
 					trip := checkTrips(t, before, want...)[len(want)/2]
-					if unnamed := len(trip.Prepared) != 0; unnamed != (size > store.LargeArgumentBytesForTest) {
-						t.Fatalf("the batch prepared %q in its exchange, want that past the limit only", trip.Prepared)
+					if len(trip.Prepared) != 0 {
+						t.Fatalf("the warm batch prepared %q again in its exchange", trip.Prepared)
 					}
 				})
 			}
@@ -463,6 +483,47 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		wrapped := struct{ pgx.Tx }{tx}
 		if err := pool.SendTxBatchInOneTrip(ctx, wrapped, &batch).Close(); err == nil {
 			t.Fatal("sent a batch on the connection under a transaction that wraps another")
+		}
+		checkTrips(t, before)
+	})
+	t.Run("a callback's own error at the present leaves the texts prepared", func(t *testing.T) {
+		const empty = "select $1::int where false"
+		send := func() {
+			t.Helper()
+			var batch pgx.Batch
+			batch.Queue(first, 1)
+			batch.Queue(empty, 1).QueryRow(func(row pgx.Row) error {
+				var got int
+				return row.Scan(&got)
+			})
+			batch.Queue(first, 2).Exec(func(pgconn.CommandTag) error {
+				t.Error("ran a callback after one that failed")
+				return nil
+			})
+			if err := pool.SendBatchInOneTrip(ctx, &batch).Close(); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("Close = %v, want %v", err, pgx.ErrNoRows)
+			}
+		}
+		send()
+		before := at()
+		send()
+		if trip := checkTrips(t, before, []string{first, empty, first})[0]; len(trip.Prepared) != 0 {
+			t.Fatalf("the second send prepared %q again", trip.Prepared)
+		}
+	})
+	t.Run("a transaction opened at a cut is refused once it is closed", func(t *testing.T) {
+		tx, err := pool.BeginTx(atCut, pgx.TxOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		before := at()
+		var batch pgx.Batch
+		batch.Queue(first, 1)
+		if err := pool.SendTxBatchInOneTrip(ctx, tx, &batch).Close(); !errors.Is(err, pgx.ErrTxClosed) {
+			t.Fatalf("send after rollback: got %v, want %v", err, pgx.ErrTxClosed)
 		}
 		checkTrips(t, before)
 	})

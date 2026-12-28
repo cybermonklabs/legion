@@ -10,17 +10,28 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const (
+	twoTexts     = "select length($1::text) + length($2::text) + $3::int"
+	textAndArray = "select length($1::text) + cardinality($2::text[]) + $3::int"
+)
+
+func oneText(text string) any { return text }
+
+func pointersToTexts(text string) any { return []*string{&text, nil} }
+
 var largeArgumentRows = []struct {
 	name      string
 	statement string
 	argument  func(text string) any
-	batched   bool
+	last      any
+	run       statementRun
 }{
-	{"a string", "select length($1::text) + length($2::text) + $3::int", func(text string) any { return text }, false},
-	{"a slice of pointers to strings", "select length($1::text) + cardinality($2::text[]) + $3::int",
-		func(text string) any { return []*string{&text, nil} }, false},
-	{"a slice of pointers to strings, last in a batch", "select length($1::text) + cardinality($2::text[]) + $3::int",
-		func(text string) any { return []*string{&text, nil} }, true},
+	{"a string", twoTexts, oneText, 0, runAlone},
+	{"a string before an argument that does not encode", twoTexts, oneText, struct{}{}, runAlone},
+	{"a slice of pointers to strings", textAndArray, pointersToTexts, 0, runAlone},
+	{"a slice of pointers to strings, last in a batch", textAndArray, pointersToTexts, 0, runInABatch},
+	{"a slice of pointers to strings, last in a one-trip batch", textAndArray, pointersToTexts, 0, runInOneTrip},
+	{"a slice of pointers to strings, last in a transaction's one-trip batch", textAndArray, pointersToTexts, 0, runInOneTripOfATransaction},
 }
 
 //nolint:paralleltest // it holds the process's live heap (liveHeap, runtime.ReadMemStats) to 2 MiB of growth, which the parallel tests' allocations would move.
@@ -35,13 +46,13 @@ func TestAReleasedConnectionKeepsNoLargeArguments(t *testing.T) {
 			if size := pool.Config().MaxConns; size != 1 {
 				t.Fatalf("the health probe's pool holds %d connections, want the one this test reads", size)
 			}
-			if err := runStatement(ctx, pool, row.batched, row.statement, "a", row.argument("b"), 0); err != nil {
+			if err := row.run(ctx, pool, row.statement, "a", row.argument("b"), 0); err != nil {
 				t.Fatalf("run the statement with small arguments: %v", err)
 			}
 			made := pool.Stat().NewConnsCount()
 
 			before := liveHeap()
-			runWithLargeArgument(ctx, t, pool, row.batched, row.statement, row.argument)
+			runWithLargeArgument(ctx, t, pool, row.run, row.statement, row.argument, row.last)
 			after := liveHeap()
 
 			if stat := pool.Stat(); stat.IdleConns() != 1 || stat.NewConnsCount() != made {
@@ -56,21 +67,43 @@ func TestAReleasedConnectionKeepsNoLargeArguments(t *testing.T) {
 	}
 }
 
-func runStatement(ctx context.Context, pool *pgxpool.Pool, batched bool, statement string, args ...any) error {
-	if !batched {
-		_, err := pool.Exec(ctx, statement, args...)
-		return err
-	}
-	var batch pgx.Batch
-	batch.Queue("select $1::int", 1)
-	batch.Queue(statement, args...)
-	return pool.SendBatch(ctx, &batch).Close()
+type statementRun func(ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) error
+
+func runAlone(ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) error {
+	_, err := pool.Exec(ctx, statement, args...)
+	return err
 }
 
-func runWithLargeArgument(ctx context.Context, t *testing.T, pool *pgxpool.Pool, batched bool, statement string, argument func(text string) any) {
+func lastInABatch(statement string, args []any) *pgx.Batch {
+	batch := &pgx.Batch{}
+	batch.Queue("select $1::int", 1)
+	batch.Queue(statement, args...)
+	return batch
+}
+
+func runInABatch(ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) error {
+	return pool.SendBatch(ctx, lastInABatch(statement, args)).Close()
+}
+
+func runInOneTrip(ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) error {
+	return NewPool(pool).SendBatchInOneTrip(ctx, lastInABatch(statement, args)).Close()
+}
+
+func runInOneTripOfATransaction(ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) error {
+	wrapped := NewPool(pool)
+	tx, err := wrapped.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	return wrapped.SendTxBatchInOneTrip(ctx, tx, lastInABatch(statement, args)).Close()
+}
+
+func runWithLargeArgument(ctx context.Context, t *testing.T, pool *pgxpool.Pool, run statementRun, statement string, argument func(text string) any, last any) {
 	t.Helper()
-	if err := runStatement(ctx, pool, batched, statement, "a", argument(strings.Repeat("x", 8<<20)), 0); err != nil {
-		t.Fatalf("run the statement with an 8 MiB argument: %v", err)
+	err := run(ctx, pool, statement, "a", argument(strings.Repeat("x", 8<<20)), last)
+	if _, encodes := last.(int); encodes != (err == nil) {
+		t.Fatalf("run the statement with an 8 MiB argument and %#v after it: %v", last, err)
 	}
 }
 

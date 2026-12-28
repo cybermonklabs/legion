@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,11 +12,10 @@ import (
 )
 
 // SendBatchInOneTrip sends the batch in one exchange once its connection has prepared the batch's
-// texts, whatever the size of its arguments, and in one exchange under a cut too. A statement whose
-// arguments lead with an option of pgx's is refused. Close the results to finish the batch and
-// release its connection. An error that a callback makes itself, such as a missing row, ends the
-// callbacks and is Close's answer; pgx never sees it, because pgx drops each prepared statement of a
-// batch whose callback fails.
+// texts, and in one exchange under a cut too. A statement whose arguments lead with an option of
+// pgx's is refused. Close the results to finish the batch and release its connection. An error that
+// a callback makes itself, such as a missing row, ends the callbacks and is Close's answer; pgx never
+// sees it, because pgx drops each prepared statement of a batch whose callback fails.
 func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
 		return errBatchResults{err: err}
@@ -29,16 +27,9 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 }
 
 func (c baseConn) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	if !queuesLargeArguments(batch) {
-		results, prepared := keepOwnErrors(batch)
-		results.BatchResults = c.SendBatch(ctx, prepared)
-		return results
-	}
-	pooled, err := c.p.pgxFor(ctx).Acquire(ctx)
-	if err != nil {
-		return errBatchResults{err: err}
-	}
-	return sendUnnamed(ctx, batch, c.p.batchTracer, pooled.Conn(), pooled.Release)
+	results, prepared := keepOwnErrors(batch)
+	results.BatchResults = c.SendBatch(ctx, prepared)
+	return results
 }
 
 // SendTxBatchInOneTrip sends the batch as SendBatchInOneTrip does, on a transaction opened on this
@@ -53,9 +44,6 @@ func (p *Pool) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.B
 }
 
 func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
-	if queuesLargeArguments(batch) {
-		return c.SendTxBatchUnnamed(ctx, tx, batch)
-	}
 	tx, err := pooledTx(tx)
 	if err != nil {
 		return errBatchResults{err: err}
@@ -76,7 +64,7 @@ func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.
 	if batch.Len() == 0 {
 		return &unnamedResults{}
 	}
-	return sendUnnamed(ctx, batch, c.p.batchTracer, tx.Conn(), nil)
+	return sendUnnamed(ctx, batch, c.p.batchTracer, tx.Conn())
 }
 
 type preparedResults struct {
@@ -130,10 +118,6 @@ func pooledTx(tx pgx.Tx) (pgx.Tx, error) {
 	return tx, nil
 }
 
-func queuesLargeArguments(batch *pgx.Batch) bool {
-	return slices.ContainsFunc(batch.QueuedQueries, func(queued *pgx.QueuedQuery) bool { return largeArguments(queued.Arguments) })
-}
-
 func refuseOneTripOptions(batch *pgx.Batch) error {
 	for _, queued := range batch.QueuedQueries {
 		if len(queued.Arguments) == 0 {
@@ -147,8 +131,8 @@ func refuseOneTripOptions(batch *pgx.Batch) error {
 	return nil
 }
 
-func sendUnnamed(ctx context.Context, batch *pgx.Batch, tracer pgx.BatchTracer, conn *pgx.Conn, release func()) pgx.BatchResults {
-	results := &unnamedResults{ctx: ctx, conn: conn, release: release, tracer: tracer, queued: batch.QueuedQueries}
+func sendUnnamed(ctx context.Context, batch *pgx.Batch, tracer pgx.BatchTracer, conn *pgx.Conn) pgx.BatchResults {
+	results := &unnamedResults{ctx: ctx, conn: conn, tracer: tracer, queued: batch.QueuedQueries}
 	if tracer != nil {
 		queries := make([]pgx.QueuedQuery, batch.Len())
 		traced := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, batch.Len())}
@@ -173,16 +157,15 @@ func sendUnnamed(ctx context.Context, batch *pgx.Batch, tracer pgx.BatchTracer, 
 }
 
 type unnamedResults struct {
-	ctx     context.Context
-	conn    *pgx.Conn
-	release func()
-	tracer  pgx.BatchTracer
-	multi   *pgconn.MultiResultReader
-	queued  []*pgx.QueuedQuery
-	next    int
-	rows    *unnamedRows
-	err     error
-	closed  bool
+	ctx    context.Context
+	conn   *pgx.Conn
+	tracer pgx.BatchTracer
+	multi  *pgconn.MultiResultReader
+	queued []*pgx.QueuedQuery
+	next   int
+	rows   *unnamedRows
+	err    error
+	closed bool
 }
 
 func (r *unnamedResults) result(started time.Time) (*pgx.QueuedQuery, *pgconn.ResultReader, error) {
@@ -263,9 +246,6 @@ func (r *unnamedResults) Close() error {
 	}
 	if r.tracer != nil {
 		r.tracer.TraceBatchEnd(r.ctx, r.conn, pgx.TraceBatchEndData{Err: r.err})
-	}
-	if r.release != nil {
-		r.release()
 	}
 	return r.err
 }

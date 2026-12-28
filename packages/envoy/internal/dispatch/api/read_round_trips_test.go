@@ -84,7 +84,6 @@ func (r roundTripRoute) target(c threadCorpus) string {
 	return target
 }
 
-// route the hidden-target check (withinSeenTarget) makes that read and the gate carries it. These
 var sightGateStages = []readStage{{"access.VisibleProjectsSQL"}}
 
 var (
@@ -270,10 +269,6 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	add(clockRead, selectNowQuery)
 	for _, sql := range []string{beginRead, beginSnapshot, commitRead, rollbackRead} {
 		add(sql, sql)
-	}
-	for slots := 1; slots <= 64; slots++ {
-		sql, _ := store.OverwriteArguments(slots)
-		add("store.OverwriteArguments", sql)
 	}
 	add("openAsksStatement", openAsksStatement(false))
 	add("openAsksStatement", openAsksStatement(true))
