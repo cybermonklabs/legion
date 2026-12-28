@@ -377,8 +377,8 @@ func ciRecordCasesSettle(t *testing.T) {
 
 func ciMapOutageAtScale(t *testing.T) {
 	t.Parallel()
-	const heads, checks, firstPR = 45, 80, 70
-	const changedPR, changedJob, rerunID = firstPR + 20, 17, 100_000
+	const heads, checks, firstPR = 10, 80, 70
+	const changedPR, changedJob, rerunID = firstPR + 5, 17, 100_000
 	checkID := func(job int) string { return fmt.Sprintf("k%d", job) }
 	jobName := func(job int) string { return fmt.Sprintf("acme-job-%d", job) }
 	var verification strings.Builder

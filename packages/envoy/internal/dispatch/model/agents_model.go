@@ -74,7 +74,7 @@ func CommandHeadSQL(body string) string {
 		then substring(` + body + ` from U&'^(/[^` + JavaScriptWhitespaceSQL + `]*|!)') end`
 }
 
-// SessionAnswer is one thing a person wrote to a session, delivered or stopped as a command, on
+// SessionAnswer is one thing a person wrote that Dispatch addressed to a session, on
 // GET /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike: an
 // ask's current answer, a comment at its current body, a message, or a person's decline of an ask,
 // each (Kind, ID) once. Author is always a user. Text is the person's own words in full ("" for an
@@ -104,7 +104,7 @@ type SessionAnswer struct {
 	Ref            *string                     `json:"ref"`
 	Href           string                      `json:"href"`
 	CommandOutcome SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
-	Targeted       bool                        `json:"targeted,omitempty" description:"True on a message the session's own delivery reached, whatever its target names: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy, each delivered to the session by an attempt of its own. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
+	Targeted       bool                        `json:"targeted,omitempty" description:"True on a message that has a target, whatever the target names, which reaches a session only through a delivery to it: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
 }
 
 // SessionAnswerRef names one item of a session's answers by its kind and id, as a SessionAnswer

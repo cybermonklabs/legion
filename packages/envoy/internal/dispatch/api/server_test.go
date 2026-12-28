@@ -258,6 +258,7 @@ type testServerOptions struct {
 	liveSocketPingClock          clock.Clock
 	goingStreamPollClock         clock.Clock
 	bodyDrainClock               clock.Clock
+	horizonClock                 clock.Clock
 	liveKinds                    map[string]liveKind
 	dashboardEntry               string
 	rewriteDefine                *RewriteDefine
@@ -280,6 +281,7 @@ type testServerOptions struct {
 	afterIssueLoad               func(ctx context.Context, key string)
 	relatedBound                 time.Duration
 	metrics                      *metrics.Registry
+	documentRoomIdle             time.Duration
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
@@ -474,8 +476,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 		ShutdownLeavesOwedSettlements: leaveOwed,
-		NoCompactionQueue:             options.noCompactionQueue,
-		SafeDeleteHooks:               safeDeleteHooks, TestHooks: options.documentTestHooks,
+		NoCompactionQueue:             options.noCompactionQueue, Metrics: options.metrics, RoomIdleTimeout: options.documentRoomIdle,
+		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
 		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
@@ -588,6 +590,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.HorizonClock = options.horizonClock
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.relay && options.notices == nil
 	var notices *noticeHub
@@ -915,10 +918,11 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 			rows = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
 				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e) t`
 		case "comment_deliveries", "message_deliveries":
-			rows = `(select to_jsonb(d) - 'claimed_at' as written from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
+			rows = `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
+				from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
 		case "delivery_intents":
-			rows = `(select to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
-				'next_attempt_at'] as written from delivery_intents i) t`
+			rows = `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
+				'next_attempt_at'] else to_jsonb(i) end as written from delivery_intents i) t`
 		}
 		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
 	}
@@ -2952,6 +2956,12 @@ func relayBesideOnce(t *testing.T, database *store.Store) {
 	if held {
 		return
 	}
+	ensureRelayBeside(t, database)
+}
+
+func ensureRelayBeside(t *testing.T, database *store.Store) {
+	t.Helper()
+	name := database.Pool.Config().ConnConfig.Database
 	quietServers.Lock()
 	servers := quietServers.byDatabase[name]
 	if len(servers) == 0 {

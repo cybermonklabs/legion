@@ -316,11 +316,16 @@ _FORCED_ORDER_V2_10_29_SOURCES = [
 ]
 
 # keep
-harness_test(
+tool_harness_test(
     name = "forced_order_prepare_test",
     size = "small",
     src = "forced-order-prepare.test.sh",
     data = ["forced-order.sh"],
+    tags = ["block-network"],
+    tools = [
+        "go",
+        "jq",
+    ],
 )
 
 # keep
@@ -804,19 +809,6 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
-filegroup(
-    name = "dispatch_build_prepare",
-    srcs = [
-        "build-dispatch-build.sh",
-        "dispatch-build-pins.txt",
-        "dispatch-build-prepare.sh",
-        "newest-public-release.sh",
-    ],
-    visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
-    ],
-)
-
 exports_files(
     ["dispatch-build-test.sh"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
@@ -870,11 +862,7 @@ filegroup(
     )
     for build, pin in [
         ("base", "BASE_COMMIT"),
-        ("first_rollout", "FIRST_ROLLOUT_COMMIT"),
-        ("include_parent", "INCLUDE_PARENT_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
-        ("rank_first", "RANK_FIRST_COMMIT"),
-        ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
 ]

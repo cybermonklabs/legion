@@ -734,10 +734,7 @@ func placedDerived(result displaymodel.CheckResult) displaymodel.CheckResult {
 }
 
 func verificationOf(ctx context.Context, q queryer, issue string) (model.Artifact, bool, error) {
-	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+`
-		where issue_key = $1 and `+verificationRolePredicate+`
-		limit 1`, issue))
+	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, verificationDocumentQuery, issue, ""))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, nil
 	}

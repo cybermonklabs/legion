@@ -138,7 +138,7 @@ GROUPS = [
         "TestAPublishToALapsedClaimIsKeptAndTheClaimStands",
         "TestAPublishToAnUnheldRoleIsKeptAndAnsweredWithItsReason",
         "TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing",
-        "TestAPublishWhoseKeepFailedIsAnsweredAsAtMain",
+        "TestAPublishWhoseKeepFailedSaysWhetherItMayBeStored",
         "TestAPublishWithASourceSessionToARoleWithNoLiveHolderIsStillKept",
         "TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing",
         "TestAPublishWithNoSourceSessionToAHeldRoleIsDelivered",

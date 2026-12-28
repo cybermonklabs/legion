@@ -34,7 +34,7 @@ If a sign-in logs that it replaced a refresh token the pool did not revoke, have
 Rotate `DISPATCH_SIGNING_KEY` in three steps, rolling each to every process before the next:
 (a) add the new key second; (b) move it first; (c) remove the old key no sooner than the session cookie's lifetime after (b), as given by `auth.SessionMaxAgeSeconds`; a GitHub account linked before (b) whose tokens Dispatch did not refresh after it must then be linked again, and shows as connected, so tell its owner.
 This overlap lets a process accept cookies from peers still on the preceding step.
-Do not first rotate in the release that introduces key sets, or roll back to a release that reads the set as one key while several keys are configured: that signs people out.
+Do not first rotate in the release that introduces key sets: that signs people out.
 Removing a signing key revokes no refresh token at the issuer.
 After a key leak, do step (c) as soon as (b) has rolled, because until then the key's holder can sign a session cookie for any person.
 Then revoke every personal token created since the leak (`agent_tokens`, `agent_read_tokens`), delete every push subscription (`delete from push_subscriptions`), and have each person revoke any machine login that they did not make.

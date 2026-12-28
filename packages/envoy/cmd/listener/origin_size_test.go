@@ -276,6 +276,11 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 				if err := json.Unmarshal(raw.Data, &item); err != nil || item.Payload != payload {
 					t.Fatalf("%s is stored with a payload of %d bytes (%v), want it whole at %d", what, len(item.Payload), err, len(payload))
 				}
+				if role, forward := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); forward && strings.HasPrefix(on, contracts.AgentTopicPrefix) {
+					requireFrameEpoch(t, what, raw.Data, epochLeaderClaim(t, harness.registry, role).HolderEpoch())
+				} else if item.HolderEpoch != nil {
+					t.Fatalf("%s on %s names holder epoch %d, want none: only a role's forward to its holder names one", what, on, *item.HolderEpoch)
+				}
 				var want []string
 				if header {
 					want = []string{origin}

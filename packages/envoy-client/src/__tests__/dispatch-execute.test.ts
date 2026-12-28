@@ -20583,16 +20583,21 @@ describe("executeDispatchTool", () => {
       }
       if (target.pathname === "/api/v1/issues/DSP-42/references") {
         referencesRequested = true;
-        return {
-          ok: false,
-          status: 404,
-          statusText: "Not Found",
-          headers: new Headers({ "Content-Type": "application/json" }),
-          text: async () => {
-            referenceResponseRead.resolve();
-            return JSON.stringify({ error: "missing reference", code: "NOT_FOUND" });
+        const missing = JSON.stringify({ error: "missing reference", code: "NOT_FOUND" });
+        const body = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              controller.enqueue(new TextEncoder().encode(missing));
+              controller.close();
+              referenceResponseRead.resolve();
+            },
           },
-        } as unknown as Response;
+          { highWaterMark: 0 }
+        );
+        return new Response(body, {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/events") {
         return new Response(JSON.stringify({ error: "event read failed", code: "EVENTS_FAILED" }), {

@@ -124,12 +124,14 @@ pinned_go_module_proxy(
     ],
 )
 
+pmdoc_module_pins = [
+    "//packages/envoy:go.mod",
+    "//packages/envoy:go.sum",
+]
+
 pinned_go_module_proxy(
     name = "pmdoc_head_proxy",
-    srcs = [
-        "//packages/envoy:go.mod",
-        "//packages/envoy:go.sum",
-    ],
+    srcs = pmdoc_module_pins,
 )
 
 baseline_history_repository = use_repo_rule(
@@ -217,7 +219,6 @@ use_repo(
     "com_github_coreos_go_oidc_v3",
     "com_github_distribution_reference",
     "com_github_docker_docker",
-    "com_github_docker_go_connections",
     "com_github_go_jose_go_jose_v4",
     "com_github_go_logr_logr",
     "com_github_go_logr_stdr",
@@ -496,6 +497,7 @@ change_base(
     names = ["*.up.sql"],
     paths = [
         "packages/envoy/internal/broker/store/migrations/",
+        "packages/envoy/internal/cipher/logindb/migrations/",
         "packages/envoy/internal/cipher/store/migrations/",
         "packages/envoy/internal/dispatch/store/migrations/",
         "packages/envoy/internal/dispatch/telemetry/schema/",
@@ -680,3 +682,11 @@ vet_tags_repository(name = "legion_vet_tags")
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 
 owner_order(name = "owner_order")
+
+pmdoc_comparison_proxy = use_repo_rule("//packages/envoy/internal/dispatch/pmdoc/gen:differential.bzl", "pmdoc_comparison_proxy")
+
+pmdoc_comparison_proxy(
+    name = "pmdoc_comparison_proxy",
+    base_state = "@pmdoc_base_modules//:state",
+    head_pins = pmdoc_module_pins,
+)

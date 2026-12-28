@@ -56,6 +56,7 @@ Each worker’s Tailscale workload identity must trust the serving account and a
 The node joins as ephemeral and pre-authorized.
 `tailnet-join.sh` selects the configured client ID for the exact token issuer and passes the token to `tailscale up` as a file.
 The join refuses a missing or unknown issuer before `tailscale up`.
+The manifest contains no Tailscale key or token value.
 
 The deployment’s tailnet policy lets members’ devices alone reach the preview tag on port 443, and the tag
 reaches nothing but DNS. `preview-proxy.ts` answers only a member's own device, which `tailscale
@@ -70,7 +71,8 @@ policy grants such users (`autogroup:shared`) no reach to the preview tag.
 The copy reaches the harness by `kubectl port-forward` to local port 8766, past the proxy: the
 server answers only its own `Host`, `127.0.0.1:8766`, so any other local port is answered 421
 `HOST_MISMATCH`. The operator needs permission to port-forward in the configured namespace.
-Check with `kubectl auth can-i create pods --subresource=portforward -n "$PREVIEW_NAMESPACE"`.
+On a worker's context, check with
+`kubectl auth can-i create pods --subresource=portforward -n "$PREVIEW_NAMESPACE"`.
 
 ## What you need
 
