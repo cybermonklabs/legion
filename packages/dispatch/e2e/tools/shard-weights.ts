@@ -1,4 +1,5 @@
 import { type SpawnSyncReturns, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,56 +10,72 @@ import { median, type ShardWeights } from "../shard-split";
 
 const usage =
   "usage: bun e2e/tools/shard-weights.ts --main <count> [--run <id>]... [--cache <dir>]\n" +
-  "  --main   how many of the newest merged reports of main's full-lane runs to read\n" +
-  "  --run    the id of a full-lane run whose merged report to read as well, repeatable: one\n" +
-  "           on a pull request's branch, so the files it adds or grows are placed by their\n" +
-  "           measured time before main's reports hold them; a run on another branch is read\n" +
-  "           only when named\n" +
-  "  --cache  a directory that keeps each report as <run id>.json between runs";
+  "  --main   how many of Main cache's newest runs on main whose Bazel results hold a browser\n" +
+  "           shard's report to read\n" +
+  "  --run    the id of a run whose Bazel results to read as well, repeatable: one on a pull\n" +
+  "           request's branch, so the rows it adds or slows are placed by their measured time\n" +
+  "           before main's runs hold them; a run on another branch is read only when named\n" +
+  "  --cache  a directory that keeps each artifact's rows as <artifact id>.json between runs\n" +
+  "A project's file that no report read holds keeps its rows from the table this one replaces.";
 
-const artifactName = "dispatch-browser-report-1";
+// ci.yaml's job uploads its Bazel results as bazel-bep, and main-cache.yaml's part that tests
+// packages/dispatch as bazel-bep-web. Each holds the JUnit report Playwright wrote for each browser
+// shard it ran, under test-reports/packages/dispatch/e2e_full_shard_<n>/test.xml.
+const ciArtifact = "bazel-bep";
+const mainCacheArtifact = "bazel-bep-web";
+const shardReport = /^test-reports\/packages\/dispatch\/e2e_full_shard_\d+\/test\.xml$/;
 
-interface ReportSuite {
-  readonly title?: string;
-  readonly specs?: readonly ReportSpec[];
-  readonly suites?: readonly ReportSuite[];
+const entities: Readonly<Record<string, string>> = {
+  amp: "&",
+  apos: "'",
+  gt: ">",
+  lt: "<",
+  quot: '"',
+};
+
+function attributes(tag: string): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const [, name = "", value = ""] of tag.matchAll(/(\w+)="([^"]*)"/g)) {
+    found.set(
+      name,
+      value.replace(/&(amp|apos|gt|lt|quot);/g, (_, entity: string) => entities[entity] ?? "")
+    );
+  }
+  return found;
 }
 
-interface ReportSpec {
-  readonly file?: string;
-  readonly title?: string;
-  readonly tests?: readonly {
-    readonly projectName?: string;
-    readonly results?: readonly { readonly duration?: number; readonly status?: string }[];
-  }[];
-}
-
-export function rowTimes(report: {
-  readonly suites?: readonly ReportSuite[];
-}): Map<string, number> {
+// Playwright's JUnit reporter writes one testsuite per project and file (hostname is the project,
+// name the file) and one testcase per row: its name is "[project] " and the row's titles joined by
+// titleSeparator, and its time the seconds of every attempt the row ran, summed. A skipped row has
+// no time. Text is CDATA, which the scan drops first, so a row's output cannot read as a tag.
+export function junitRows(xml: string): Map<string, number> {
   const rows = new Map<string, number>();
-  const walk = (suite: ReportSuite, path: readonly string[]): void => {
-    for (const spec of suite.specs ?? []) {
-      for (const test of spec.tests ?? []) {
-        const ran = (test.results ?? []).filter((result) => result.status !== "skipped");
-        if (ran.length === 0) continue;
-        const seconds = ran.reduce((sum, result) => sum + (result.duration ?? 0), 0) / 1000;
-        rows.set(
-          JSON.stringify([test.projectName ?? "", spec.file ?? "", ...path, spec.title ?? ""]),
-          seconds
-        );
-      }
+  let project: string | undefined;
+  const tags = xml.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "");
+  for (const [, element, tag = ""] of tags.matchAll(/<(testsuite|testcase)\s([^>]*)>/g)) {
+    const found = attributes(tag);
+    if (element === "testsuite") {
+      project = found.get("hostname");
+      continue;
     }
-    for (const child of suite.suites ?? []) {
-      walk(child, child.title ? [...path, child.title] : path);
+    const name = found.get("name");
+    const file = found.get("classname");
+    const time = found.get("time");
+    if (project === undefined || name === undefined || file === undefined || time === undefined) {
+      continue;
     }
-  };
-  for (const file of report.suites ?? []) walk(file, []);
+    const prefix = `[${project}] `;
+    const title = name.startsWith(prefix) ? name.slice(prefix.length) : name;
+    rows.set(JSON.stringify([project, file, title]), Number(time));
+  }
   return rows;
 }
 
+type Report = { readonly run: number; readonly commit: string; readonly rows: Map<string, number> };
+
 export function weightsOf(
-  reports: readonly { run: number; commit: string; rows: Map<string, number> }[],
+  previous: ShardWeights,
+  reports: readonly Report[],
   read: string,
   command: string
 ): ShardWeights {
@@ -78,6 +95,16 @@ export function weightsOf(
     const ofFile = files.get(file) ?? new Map<string, number>();
     files.set(file, ofFile);
     ofFile.set(titles.join(titleSeparator), median(times));
+  }
+  let carried = false;
+  for (const [project, fileRows] of Object.entries(previous.rows)) {
+    const files = medians.get(project) ?? new Map<string, Map<string, number>>();
+    medians.set(project, files);
+    for (const [file, titles] of Object.entries(fileRows)) {
+      if (files.has(file)) continue;
+      files.set(file, new Map(Object.entries(titles)));
+      carried = true;
+    }
   }
   const hundredths = (seconds: number) => Math.round(seconds * 100) / 100;
   const sortedEntries = <V>(map: ReadonlyMap<string, V>) =>
@@ -99,16 +126,11 @@ export function weightsOf(
     files[project] = perFile;
     rows[project] = perRow;
   }
-  return {
-    files,
-    projects,
-    rows,
-    source: {
-      command,
-      read,
-      runs: reports.map(({ commit, run }) => ({ commit, run })),
-    },
-  };
+  const runs = reports.map(({ commit, run }) => ({ commit, run }));
+  if (carried) {
+    runs.push(...previous.source.runs.filter(({ run }) => !runs.some((kept) => kept.run === run)));
+  }
+  return { files, projects, rows, source: { command, read, runs } };
 }
 
 class Stop extends Error {
@@ -142,6 +164,7 @@ function gh(reach: Reach, args: readonly string[]): Buffer {
 
 type Artifact = {
   readonly id: number;
+  readonly name: string;
   readonly expired: boolean;
   readonly workflow_run?: {
     readonly id: number;
@@ -154,100 +177,112 @@ const pagesAtMost = 10;
 
 type RunArtifact = { readonly commit: string; readonly id: number; readonly run: number };
 
-function mainArtifacts(count: number, reach: Reach): RunArtifact[] {
-  const runs: Artifact[] = [];
-  for (let page = 1; page <= pagesAtMost && runs.length < count; page += 1) {
+// main-cache.yaml's runs of pushes to main, the newest first.
+function mainArtifacts(reach: Reach): RunArtifact[] {
+  const kept: Artifact[] = [];
+  for (let page = 1; page <= pagesAtMost; page += 1) {
     const listed = JSON.parse(
       gh(reach, [
         "api",
-        `repos/{owner}/{repo}/actions/artifacts?name=${artifactName}&per_page=100&page=${page}`,
+        `repos/{owner}/{repo}/actions/artifacts?name=${mainCacheArtifact}&per_page=100&page=${page}`,
       ]).toString()
     ) as { artifacts: readonly Artifact[] };
-    runs.push(
+    kept.push(
       ...listed.artifacts.filter(
         (artifact) =>
           !artifact.expired &&
           artifact.workflow_run != null &&
-          (artifact.workflow_run.head_branch === "main" ||
-            artifact.workflow_run.head_branch.startsWith("gh-readonly-queue/main/"))
+          artifact.workflow_run.head_branch === "main"
       )
     );
     if (listed.artifacts.length < 100) break;
   }
-  if (runs.length < count) {
-    throw new Stop(
-      `the newest ${pagesAtMost * 100} ${artifactName} artifacts hold ${runs.length} of main's ` +
-        `full-lane runs, fewer than the ${count} asked for: ask for fewer`,
-      1
-    );
-  }
-  return runs.slice(0, count).map((artifact) => {
+  return kept.map((artifact) => {
     const run = artifact.workflow_run as NonNullable<Artifact["workflow_run"]>;
     return { commit: run.head_sha, id: artifact.id, run: run.id };
   });
 }
 
-export function namedArtifactOf(
-  run: number,
-  { artifacts }: { readonly artifacts: readonly Artifact[] },
-  runAnswer: () => { readonly head_sha: string }
-): RunArtifact | { readonly refusal: string } {
-  const artifact = artifacts.find((listed) => !listed.expired);
+function namedArtifact(run: number, reach: Reach): RunArtifact {
+  const { artifacts } = JSON.parse(
+    gh(reach, ["api", `repos/{owner}/{repo}/actions/runs/${run}/artifacts?per_page=100`]).toString()
+  ) as { readonly artifacts: readonly Artifact[] };
+  const named = artifacts.filter(
+    (artifact) => artifact.name === ciArtifact || artifact.name === mainCacheArtifact
+  );
+  const artifact = named.find((listed) => !listed.expired);
   if (artifact === undefined) {
-    return {
-      refusal:
-        artifacts.length === 0
-          ? `run ${run} has no ${artifactName} artifact: name a full-lane run whose first attempt ` +
-            "uploaded its merged report"
-          : `run ${run}'s ${artifactName} artifact has expired: name a newer full-lane run`,
-    };
+    throw new Stop(
+      named.length === 0
+        ? `run ${run} has no ${ciArtifact} or ${mainCacheArtifact} artifact: name a run of ci or ` +
+            "of Main cache"
+        : `run ${run}'s Bazel results have expired: name a newer run`,
+      1
+    );
   }
   if (artifact.workflow_run) {
     return { commit: artifact.workflow_run.head_sha, id: artifact.id, run };
   }
-  return { commit: runAnswer().head_sha, id: artifact.id, run };
+  const answer = JSON.parse(
+    gh(reach, ["api", `repos/{owner}/{repo}/actions/runs/${run}`]).toString()
+  ) as { readonly head_sha: string };
+  return { commit: answer.head_sha, id: artifact.id, run };
 }
 
-function namedArtifact(run: number, reach: Reach): RunArtifact {
-  const chosen = namedArtifactOf(
-    run,
-    JSON.parse(
-      gh(reach, [
-        "api",
-        `repos/{owner}/{repo}/actions/runs/${run}/artifacts?name=${artifactName}`,
-      ]).toString()
-    ) as { artifacts: readonly Artifact[] },
-    () =>
-      JSON.parse(gh(reach, ["api", `repos/{owner}/{repo}/actions/runs/${run}`]).toString()) as {
-        head_sha: string;
-      }
-  );
-  if ("refusal" in chosen) throw new Stop(chosen.refusal, 1);
-  return chosen;
-}
+type ShardRows = { readonly digest: string; readonly rows: [string, number][] };
 
-function readReport(
-  { commit, id, run }: RunArtifact,
-  cache: string,
-  reach: Reach
-): Parameters<typeof weightsOf>[0][number] {
-  const file = join(cache, `${run}.json`);
-  const zip = join(cache, `${run}.zip`);
-  try {
-    if (!existsSync(file)) {
-      writeFileSync(zip, gh(reach, ["api", `repos/{owner}/{repo}/actions/artifacts/${id}/zip`]));
-      const unzip = spawnSync("unzip", ["-p", zip, "report.json"], { maxBuffer: 1 << 30 });
-      if (unzip.status !== 0) {
-        throw new Stop(`unzip -p ${zip} report.json exited ${unzip.status}:\n${unzip.stderr}`, 1);
-      }
-      writeFileSync(file, unzip.stdout);
-    }
-  } finally {
-    rmSync(zip, { force: true });
+function unzip(args: readonly string[]): string {
+  const result = spawnSync("unzip", args, { maxBuffer: 1 << 30 });
+  if (result.status !== 0) {
+    throw new Stop(`unzip ${args.join(" ")} exited ${result.status}:\n${result.stderr}`, 1);
   }
-  const rows = rowTimes(JSON.parse(readFileSync(file, "utf8")));
-  console.error(`run ${run} at ${commit.slice(0, 10)}: ${rows.size} rows`);
-  return { commit, rows, run };
+  return result.stdout.toString();
+}
+
+function shardRowsOf({ id }: RunArtifact, cache: string, reach: Reach): ShardRows[] {
+  const file = join(cache, `${id}.json`);
+  if (!existsSync(file)) {
+    const zip = join(cache, `${id}.zip`);
+    try {
+      writeFileSync(zip, gh(reach, ["api", `repos/{owner}/{repo}/actions/artifacts/${id}/zip`]));
+      const shards = unzip(["-Z1", zip])
+        .split("\n")
+        .filter((name) => shardReport.test(name))
+        .map((name) => {
+          const xml = unzip(["-p", zip, name]);
+          return {
+            digest: createHash("sha256").update(xml).digest("hex"),
+            rows: [...junitRows(xml)],
+          };
+        });
+      writeFileSync(file, `${JSON.stringify(shards)}\n`);
+    } finally {
+      rmSync(zip, { force: true });
+    }
+  }
+  return JSON.parse(readFileSync(file, "utf8")) as ShardRows[];
+}
+
+// A shard whose result Bazel took from its cache reports the run that measured it, byte for byte,
+// so a report read once is not counted again.
+function reportOf(
+  artifact: RunArtifact,
+  cache: string,
+  reach: Reach,
+  read: Set<string>
+): Report | undefined {
+  const fresh = shardRowsOf(artifact, cache, reach).filter(({ digest }) => !read.has(digest));
+  if (fresh.length === 0) return undefined;
+  const rows = new Map<string, number>();
+  for (const { digest, rows: shardRows } of fresh) {
+    read.add(digest);
+    for (const [row, seconds] of shardRows) rows.set(row, seconds);
+  }
+  console.error(
+    `run ${artifact.run} at ${artifact.commit.slice(0, 10)}: ${rows.size} rows from ` +
+      `${fresh.length} shard reports`
+  );
+  return { commit: artifact.commit, rows, run: artifact.run };
 }
 
 function parseArguments(args: readonly string[]): {
@@ -288,26 +323,57 @@ export function shardWeights(args: readonly string[], reach: Reach = hostReach):
       cache = named;
       mkdirSync(cache, { recursive: true });
     }
-    const artifacts = mainArtifacts(count, reach);
+    const previous = JSON.parse(readFileSync(reach.table, "utf8")) as ShardWeights;
+    const read = new Set<string>();
+    const reports: Report[] = [];
+    const candidates = mainArtifacts(reach);
+    for (const artifact of candidates) {
+      if (reports.length === count) break;
+      const report = reportOf(artifact, cache, reach, read);
+      if (report) reports.push(report);
+    }
+    if (reports.length < count) {
+      throw new Stop(
+        `${reports.length} of Main cache's ${candidates.length} runs on main with Bazel results ` +
+          `hold a browser shard's report, fewer than the ${count} asked for: ask for fewer`,
+        1
+      );
+    }
     for (const run of runs) {
-      if (!artifacts.some((artifact) => artifact.run === run)) {
-        artifacts.push(namedArtifact(run, reach));
+      if (reports.some((report) => report.run === run)) continue;
+      const report = reportOf(namedArtifact(run, reach), cache, reach, read);
+      if (report === undefined) {
+        throw new Stop(
+          `run ${run}'s Bazel results hold no browser shard's report, or only reports another ` +
+            "run read already gave",
+          1
+        );
       }
+      reports.push(report);
     }
     const weights = weightsOf(
-      artifacts.map((artifact) => readReport(artifact, cache, reach)),
+      previous,
+      reports,
       new Date().toISOString(),
       `bun e2e/tools/shard-weights.ts --main ${count}${runs.map((run) => ` --run ${run}`).join("")}`
     );
     const out = reach.table;
     writeFileSync(out, `${JSON.stringify(weights, null, 2)}\n`);
+    const measured = new Set<string>();
+    for (const report of reports) {
+      for (const row of report.rows.keys()) {
+        const [project, file] = JSON.parse(row) as string[];
+        measured.add(JSON.stringify([project, file]));
+      }
+    }
     const files = Object.values(weights.files).reduce(
       (sum, perFile) => sum + Object.keys(perFile).length,
       0
     );
     console.error(
       `wrote ${out instanceof URL ? out.pathname : out}: ` +
-        `${Object.keys(weights.projects).length} projects, ${files} files`
+        `${Object.keys(weights.projects).length} projects, ${files} files, ` +
+        `${measured.size} of them measured by the runs read and the rest kept from the table`
     );
     return 0;
   } catch (error) {
