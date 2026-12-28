@@ -173,11 +173,10 @@ export function VersionView({
     mount().catch((error: unknown) => {
       handle?.destroy();
       handle = undefined;
+      if (!mounted) return;
       setEditorHandle(undefined);
       setDrawnText(undefined);
-      if (mounted) {
-        setRenderError(error instanceof Error ? error.message : String(error));
-      }
+      setRenderError(error instanceof Error ? error.message : String(error));
     });
 
     return () => {

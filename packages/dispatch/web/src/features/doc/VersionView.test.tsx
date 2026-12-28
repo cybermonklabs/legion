@@ -25,7 +25,7 @@ import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import type { CreateEditor, EditorHandle } from "./editor";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema } from "./schema";
-import { VersionView } from "./VersionView";
+import { VersionView, type VersionTextState } from "./VersionView";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -46,6 +46,7 @@ function renderVersionView({
   highlight,
   markdown,
   markdownTree,
+  onText,
   whoAmI = signedIn,
 }: {
   changeBaseline?: ChangeBaseline;
@@ -54,6 +55,7 @@ function renderVersionView({
   highlight: { by: string; id: string; quote: string } | undefined;
   markdown: string;
   markdownTree?: DisplayTree | null;
+  onText?: (version: number, state: VersionTextState) => void;
   whoAmI?: AuthenticatedUser | null;
 }) {
   const runtime = fakeDocumentRuntime();
@@ -89,6 +91,7 @@ function renderVersionView({
             highlight={shown}
             issueKey="CORE-1"
             keyScope="document"
+            {...(onText === undefined ? {} : { onText })}
             owner={undefined}
             version={1}
           />
@@ -338,6 +341,33 @@ test("VersionView shows what refused the version instead of an empty document", 
     );
     expect(editors[0]?.destroyed).toBe(true);
     expect(within(view.container).getByRole("heading").textContent).toMatch(/^Version 1 · /);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("VersionView keeps saying that its text is drawn when an earlier draw of it, given up since, fails late", async () => {
+  const given = Promise.withResolvers<never>();
+  const said: VersionTextState[] = [];
+  let draws = 0;
+  const { editors, rerender, view } = renderVersionView({
+    createEditor: (inner) => (root, options) =>
+      ++draws === 1 ? given.promise : inner(root, options),
+    highlight: undefined,
+    markdown: "Read the older note.",
+    onText: (_version, state) => said.push(state),
+  });
+
+  try {
+    await waitFor(() => expect(draws).toBe(1));
+    expect(said.at(-1)).toBe("loading");
+    rerender({ by: "user:bob", id: "comment-2", quote: "older" });
+    await waitFor(() => expect(editors).toHaveLength(1));
+    await waitFor(() => expect(said.at(-1)).toBe("drawn"));
+
+    await act(async () => given.reject(new Error("given up")));
+    expect(said.at(-1)).toBe("drawn");
+    expect(within(view.container).queryByRole("alert")).toBeNull();
   } finally {
     view.unmount();
   }
