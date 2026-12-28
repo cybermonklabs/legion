@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { goOutput, goOutputSync } from "@legion/test-fixtures/go-command";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
 
 const makeDirectory = temporaryDirectories("go-command");
 
@@ -89,6 +90,26 @@ test(
     } finally {
       restore();
     }
+  },
+  20_000
+);
+
+test(
+  "goOutput interrupts a go it is told to stop with SIGINT, as go build expects",
+  async () => {
+    // The stand-in polls with a real 0.1 s sleep, so it runs its SIGINT trap within one poll.
+    const command = standInGo(
+      "trap 'echo > interrupted; exit 7' INT\necho > started\nwhile :; do sleep 0.1; done"
+    );
+    const stop = new AbortController();
+    const ended = goOutput(["version"], { ...command, signal: stop.signal }).then(
+      () => "resolved",
+      (error: Error) => error.message
+    );
+    await until("the stand-in go to start", () => existsSync(join(command.cwd, "started")));
+    stop.abort();
+    expect(await ended).toStartWith(`go version in ${command.cwd} exited 7:\n`);
+    expect(existsSync(join(command.cwd, "interrupted"))).toBe(true);
   },
   20_000
 );
