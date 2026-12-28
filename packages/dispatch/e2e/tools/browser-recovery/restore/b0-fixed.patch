@@ -1,0 +1,4676 @@
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2F_test%2Fdatabase%2Fforget.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2F_test%2Fdatabase%2Fforget.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d47bb6accfc634e766e54e24ad94a6dceaeb0ab
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2F_test%2Fdatabase%2Fforget.json
+@@ -0,0 +1,41 @@
++{
++  "post": {
++    "description": "Test hook: every process forgets the answers it kept from the database, keyed by its ids and counts, and keeps its pools.",
++    "operationId": "postApiV2TestDatabaseForget",
++    "parameters": [
++      {
++        "name": "session",
++        "in": "query",
++        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
++        "schema": {
++          "type": "string"
++        }
++      }
++    ],
++    "responses": {
++      "default": {
++        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
++        "content": {
++          "application/json": {
++            "schema": {
++              "$ref": "#/components/schemas/ErrorBody"
++            }
++          }
++        }
++      },
++      "200": {
++        "description": "OK",
++        "content": {
++          "application/json": {
++            "schema": {
++              "$ref": "#/components/schemas/TestHookOK"
++            }
++          }
++        }
++      }
++    },
++    "x-auth": "any",
++    "x-test-hook": true,
++    "x-write-scope": "deployment"
++  }
++}
+diff --git a/packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fdatabase%2F_test%2Fforget.json b/packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fdatabase%2F_test%2Fforget.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..8f1b4a3102bb5bb89362ebdbd2227e9daada2d8f
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fdatabase%2F_test%2Fforget.json
+@@ -0,0 +1,41 @@
++{
++  "post": {
++    "description": "Test hook: every process forgets the answers it kept from the database, keyed by its ids and counts, and keeps its pools.",
++    "operationId": "postApiV1DatabaseTestForget",
++    "parameters": [
++      {
++        "name": "session",
++        "in": "query",
++        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
++        "schema": {
++          "type": "string"
++        }
++      }
++    ],
++    "responses": {
++      "default": {
++        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
++        "content": {
++          "application/json": {
++            "schema": {
++              "$ref": "#/components/schemas/ErrorBody"
++            }
++          }
++        }
++      },
++      "200": {
++        "description": "OK",
++        "content": {
++          "application/json": {
++            "schema": {
++              "$ref": "#/components/schemas/TestHookOK"
++            }
++          }
++        }
++      }
++    },
++    "x-auth": "any",
++    "x-test-hook": true,
++    "x-write-scope": "deployment"
++  }
++}
+diff --git a/packages/dispatch/BUILD.bazel b/packages/dispatch/BUILD.bazel
+index 585c01c6084cf5a24d89e08dfae0d49d2b6664c2..5ea72e6bcc0968dc7d9a8749bf9d52ec9a6d374d 100644
+--- a/packages/dispatch/BUILD.bazel
++++ b/packages/dispatch/BUILD.bazel
+@@ -229,6 +229,30 @@ bun_test(
+     script = "test:harness",
+ )
+ 
++_BROWSER_COST_TESTS = [
++    "e2e/__tests__/check-slow-rows.test.ts",
++    "e2e/__tests__/lane-cost.test.ts",
++]
++
++bun_test(
++    name = "browser_cost_tools_test",
++    size = "small",
++    srcs = _BROWSER_COST_TESTS,
++    bun_args = _BROWSER_COST_TESTS,
++    data = [
++        "e2e/configurations.ts",
++        "e2e/playwright-argv.ts",
++        "e2e/tools/bep.ts",
++        "e2e/tools/check-slow-rows.ts",
++        "e2e/tools/lane-cost.ts",
++        "e2e/tools/population-index.ts",
++        "e2e/tools/row-identity.ts",
++        "web/src/__tests__/strip-comments.ts",
++        "//packages/test-fixtures:srcs",
++    ],
++    script = "test:harness",
++)
++
+ _TYPECHECK_DATA = _LANE_DATA + glob([
+     "**/*.test.ts",
+     "**/*.test.tsx",
+@@ -717,9 +741,17 @@ _REAL_BROWSER_SPECS = [
+     if not spec.endswith(".stub.e2e.ts") and spec not in BROWSER_SPLIT_SPECS
+ ]
+ 
++_REAL_BROWSER_GROUPS = BROWSER_REAL_GROUPS + [
++    {
++        "seconds": 30,
++        "size": "small",
++        "specs": ["e2e/block-state.e2e.ts"],
++    },
++]
++
+ _REAL_GROUP_OF = {
+     spec: index
+-    for index, group in enumerate(BROWSER_REAL_GROUPS)
++    for index, group in enumerate(_REAL_BROWSER_GROUPS)
+     for spec in group["specs"]
+ }
+ 
+@@ -735,6 +767,7 @@ _BROWSER_GROUPS = [
+         "mode": "real",
+         "number": 1001 + index,
+         "seconds": group["seconds"],
++        "size": group.get("size", "medium"),
+         "specs": [
+             spec
+             for spec in _REAL_BROWSER_SPECS
+@@ -745,7 +778,7 @@ _BROWSER_GROUPS = [
+         ],
+         "split": None,
+     }
+-    for index, group in enumerate(BROWSER_REAL_GROUPS)
++    for index, group in enumerate(_REAL_BROWSER_GROUPS)
+ ] + [
+     {
+         "id": "stub_%d" % (3001 + index),
+diff --git a/packages/dispatch/e2e/README.md b/packages/dispatch/e2e/README.md
+index 4b251ac6001897e8e790ed92967b16060731e0df..50ebd41038bcd759ca5856b475712bc383121100 100644
+--- a/packages/dispatch/e2e/README.md
++++ b/packages/dispatch/e2e/README.md
+@@ -178,6 +178,16 @@ fails the row. `e2e/accessibility.e2e.ts` deals its reading rows into four such
+ each worker of its target. Each row of these two kinds opens a browser context of its own.
+ `e2e/task-form.e2e.ts`'s rows are four groups, as its section below says.
+ 
++Rows that share a seed and write to the database can use `test.use({ seededByBlock: true })` and call `blockState(seed)` before using the seed.
++The fixture copies the seeded tables and sequence values into a snapshot schema in the worker's database.
++Before each later row, it quiesces live document work, restores those tables in place, and clears server caches that depend on the restored data.
++Each row uses its own browser context and replays any fake service state declared by the seed.
++
++To seed once across workers, export `runSeeds` from a `<spec>.seeds.ts` module that the spec imports.
++The runner distributes those snapshots to the worker databases when it has the stacks' PostgreSQL client binaries.
++In that case every row restores the snapshot, including the first.
++`foot-sweep.e2e.ts` uses run-wide seeds, and `block-state.e2e.ts` checks the restore lifecycle.
++
+ Run the local harness with its isolated database available:
+ 
+ ```bash
+@@ -398,6 +408,9 @@ commit waits for the disk: a database you name in `DATABASE_URL` keeps its
+ own settings, and where its commits wait for a disk that stalls, a write a
+ closed page left in flight can hold a table past the reset's 5 s.
+ 
++Postgres clusters that the harness starts with `pg_ctl` use memory-mapped files in each cluster's data directory for dynamic shared memory.
++Concurrent snapshot copies and search indexing then do not compete for the host's `/dev/shm`.
++
+ A Firefox that a worker launches makes its profile on `/dev/shm` where that is
+ a writable tmpfs with 256 MiB free, else in `$TMPDIR` as before, for the same
+ disk (e2e/browser-profiles.ts says why).
+diff --git a/packages/dispatch/e2e/__tests__/block-state.test.ts b/packages/dispatch/e2e/__tests__/block-state.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f8ea7294368e460a253ce16afe81eb5540cebbea
+--- /dev/null
++++ b/packages/dispatch/e2e/__tests__/block-state.test.ts
+@@ -0,0 +1,278 @@
++import { afterAll, beforeAll, expect, test } from "bun:test";
++import { randomUUID } from "node:crypto";
++import { captureEnvironment } from "@legion/test-fixtures/environment";
++import { hostTool } from "@legion/test-fixtures/host-tools";
++
++import * as api from "../api";
++import {
++  interleavedWriter,
++  snapshotBlock,
++  snapshotDifference,
++  snapshotRowCount,
++} from "../harness-postgres";
++import { dropDatabase, resetSession, sql, sqlAt } from "../psql";
++import {
++  askRunStates,
++  type BlockSeed,
++  type BlockStateHarness,
++  blockKey,
++  blockStates,
++  restoreBlock,
++  type SeededIds,
++} from "../reset";
++import { answerWorkers, type StacksFree } from "../run-block-states";
++
++const server = process.env.LEGION_TEST_PG_DSN ?? "";
++const missing = [
++  ...(hostTool("psql") === null ? ["psql on this host's PATH"] : []),
++  ...(server === ""
++    ? ["LEGION_TEST_PG_DSN, naming a server this run may create a database on"]
++    : []),
++];
++const live = missing.length === 0;
++if (!live) {
++  console.warn(
++    `Skipped the tests in ${import.meta.path} that need a database. This run does not have: ` +
++      `${missing.join("; ")}. Supply what is missing and run the tests again.`
++  );
++}
++
++const database = `dispatch_block_state_${randomUUID().replaceAll("-", "_")}`;
++let restoreNames: (() => void) | undefined;
++
++beforeAll(async () => {
++  if (!live) return;
++  await sqlAt(server, [`create database ${database}`]);
++  restoreNames = captureEnvironment([
++    "DATABASE_URL",
++    "PLAYWRIGHT_BASE_URL",
++    "PLAYWRIGHT_DATABASE_URL",
++  ]);
++  const url = new URL(server);
++  url.pathname = `/${database}`;
++  process.env.DATABASE_URL = url.href;
++  delete process.env.PLAYWRIGHT_BASE_URL;
++  delete process.env.PLAYWRIGHT_DATABASE_URL;
++});
++
++afterAll(async () => {
++  restoreNames?.();
++  resetSession();
++  if (live) await dropDatabase(server, database);
++});
++
++function seedOf(name: string, params: Record<string, unknown>, calls: string[]): BlockSeed {
++  return {
++    fakes: async () => {
++      calls.push(`${name} fakes`);
++    },
++    name,
++    params,
++    run: async () => {
++      calls.push(`${name} run`);
++      return { issue: `${name}-1` };
++    },
++  };
++}
++
++function recording(calls: string[], overrides: Partial<BlockStateHarness> = {}): BlockStateHarness {
++  return {
++    afterRestore: async () => {
++      calls.push("afterRestore");
++    },
++    api,
++    drop: async (schemas) => {
++      calls.push(`drop ${schemas.join(" ")}`);
++    },
++    forget: async () => calls.push("forget"),
++    quiesce: async () => calls.push("quiesce"),
++    reset: async () => {
++      calls.push("reset");
++    },
++    restore: async (schema) => {
++      calls.push(`restore ${schema}`);
++    },
++    snapshot: async (schema) => {
++      calls.push(`snapshot ${schema}`);
++    },
++    step: async (title, body) => {
++      calls.push(`step ${title.replace(/ [0-9a-f]{16}$/u, "")}`);
++      return body();
++    },
++    ...overrides,
++  };
++}
++
++test("a block's first row seeds and snapshots it, and each later row restores it in place", async () => {
++  const calls: string[] = [];
++  const states = blockStates(recording(calls));
++  const seed = seedOf("corpus", { size: 2 }, calls);
++  const { schema } = blockKey(seed);
++  expect(await states.state(seed)).toEqual({ issue: "corpus-1" });
++  expect(calls).toEqual([
++    "step blockState seed corpus",
++    "reset",
++    "corpus run",
++    "step quiesce",
++    "quiesce",
++    "step snapshot",
++    `snapshot ${schema}`,
++    "step fakes",
++    "corpus fakes",
++  ]);
++  calls.length = 0;
++  expect(await states.state(seed)).toEqual({ issue: "corpus-1" });
++  expect(calls).toEqual([
++    "step blockState restore corpus",
++    "step quiesce",
++    "quiesce",
++    "step restore",
++    `restore ${schema}`,
++    "step forget",
++    "forget",
++    "step fakes",
++    "afterRestore",
++    "corpus fakes",
++  ]);
++  calls.length = 0;
++  await states.dispose();
++  expect(calls).toEqual([`drop ${schema}`]);
++});
++
++test("the same name with other parameters is another block, with a snapshot of its own", async () => {
++  const calls: string[] = [];
++  const states = blockStates(recording(calls));
++  const one = seedOf("corpus", { size: 2 }, calls);
++  const two = seedOf("corpus", { size: 3 }, calls);
++  await states.state(one);
++  await states.state(two);
++  expect(blockKey(one).schema).not.toBe(blockKey(two).schema);
++  expect(calls.filter((call) => call.startsWith("snapshot "))).toEqual([
++    `snapshot ${blockKey(one).schema}`,
++    `snapshot ${blockKey(two).schema}`,
++  ]);
++  expect(blockKey({ name: "corpus", params: { a: 1, b: 2 } }).schema).toBe(
++    blockKey({ name: "corpus", params: { b: 2, a: 1 } }).schema
++  );
++});
++
++test("a state the run seeded is restored for every row, the first included, and never dropped", async () => {
++  const calls: string[] = [];
++  const seed = seedOf("run state", {}, calls);
++  const { schema } = blockKey(seed);
++  const states = blockStates(
++    recording(calls, { adopted: async () => new Map([[schema, { issue: "seeded" }]]) })
++  );
++  expect(await states.state(seed)).toEqual({ issue: "seeded" });
++  expect(calls).not.toContain("run state run");
++  expect(calls).toContain(`restore ${schema}`);
++  calls.length = 0;
++  await states.dispose();
++  expect(calls).toEqual(["drop "]);
++});
++
++test("a worker asks the run for its stack's states and gets the run's failure where it failed", async () => {
++  const states = { e2e_block_0123456789abcdef: { issue: "A-1" } };
++  const ok = Promise.withResolvers<Readonly<Record<string, SeededIds>>>();
++  const failed = Promise.withResolvers<Readonly<Record<string, SeededIds>>>();
++  const free: StacksFree = new Map([
++    [0, ok],
++    [1, failed],
++  ]);
++  const answering = await answerWorkers(free);
++  try {
++    ok.resolve(states);
++    failed.promise.catch(() => undefined);
++    failed.reject(new Error("the seed of stack 1 failed"));
++    expect(Object.fromEntries(await askRunStates(answering.address, 0))).toEqual(states);
++    await expect(askRunStates(answering.address, 1)).rejects.toThrow("the seed of stack 1 failed");
++  } finally {
++    answering.close();
++  }
++});
++
++const toySet = `SELECT c.oid::regclass AS rel, c.relname = 'vectors' AS row_locked,
++    CASE WHEN c.relname = 'nodes' THEN 'NOT (kind = ''schema'')' END AS scenario
++  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
++  WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
++    AND c.relname NOT IN ('kept_server', 'schema_migrations')`;
++
++test.skipIf(!live)(
++  "the restore puts every table of the snapshot back, cycles, generated and identity columns and sequences included, and leaves the rest",
++  async () => {
++    await sql(
++      "create table schema_migrations (version bigint primary key)",
++      "create table asks (id int primary key, reply_id int)",
++      "create table comments (id int primary key, ask_id int references asks (id), body text not null)",
++      "alter table asks add foreign key (reply_id) references comments (id)",
++      "create table threads (id int primary key, read int not null, unread boolean generated always as (read = 0) stored)",
++      "create table steps (id bigint generated always as identity primary key, note text)",
++      "create table events (id bigserial primary key, note text)",
++      "create table counts (n int not null)",
++      "create table kept_server (beat int not null)",
++      "create function count_comment() returns trigger language plpgsql as $$ begin update counts set n = n + 1; return new; end $$",
++      "create trigger comment_counted after insert on comments for each row execute function count_comment()",
++      "insert into counts values (0), (0)",
++      "begin",
++      "set constraints all deferred",
++      "insert into asks values (1, null)",
++      "insert into comments values (10, 1, 'reply')",
++      "update asks set reply_id = 10",
++      "commit",
++      "insert into threads (id, read) values (1, 0)",
++      "insert into steps (note) values ('seeded')",
++      "insert into events (note) values ('first')",
++      "insert into kept_server values (1)",
++      "create table nodes (kind text not null, id int primary key)",
++      "insert into nodes values ('schema', 1), ('scenario', 2)"
++    );
++    const schema = "e2e_block_00000000000000aa";
++    await snapshotBlock(schema, toySet);
++    expect(await snapshotRowCount(schema, "steps")).toBe(1);
++    expect(await snapshotRowCount(schema, "nodes")).toBe(1);
++    await sql(
++      "insert into comments values (11, 1, 'row')",
++      "update comments set body = 'edited' where id = 10",
++      "update asks set reply_id = null where id = 1",
++      "update threads set read = 1",
++      "delete from steps where note = 'seeded'",
++      "insert into steps (note) values ('row')",
++      "insert into events (note) values ('row')",
++      "update kept_server set beat = 2",
++      "insert into nodes values ('scenario', 3)"
++    );
++    await restoreBlock(schema);
++    for (const table of ["asks", "comments", "threads", "steps", "events", "counts", "nodes"]) {
++      expect(`${table}: ${(await snapshotDifference(schema, table)).join("; ")}`).toBe(
++        `${table}: `
++      );
++    }
++    expect(await sql("select unread from threads")).toBe("t");
++    expect(
++      await sql(
++        "with added as (insert into events (note) values ('next') returning id) select id from added"
++      )
++    ).toBe("2");
++    expect(
++      await sql(
++        "with added as (insert into steps (note) values ('next') returning id) select id from added"
++      )
++    ).toBe("2");
++    expect(await sql("select beat from kept_server")).toBe("2");
++    expect(await sql("select string_agg(kind || id, ' ' order by id) from nodes")).toBe(
++      "schema1 scenario2"
++    );
++
++    const writer = await interleavedWriter("dispatch-e2e-block-writer");
++    try {
++      await writer.run("BEGIN", "SELECT pg_current_xact_id()");
++      await restoreBlock(schema);
++      await writer.run("UPDATE comments SET body = 'older' WHERE id = 10", "COMMIT");
++      expect(await sql("select body from comments where id = 10")).toBe("older");
++      await restoreBlock(schema);
++      expect(await sql("select body from comments where id = 10")).toBe("reply");
++    } finally {
++      writer.close();
++    }
++  }
++);
+diff --git a/packages/dispatch/e2e/__tests__/check-slow-rows.test.ts b/packages/dispatch/e2e/__tests__/check-slow-rows.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..039e0be661e1f1fd2f3b330d9a830773add57b0a
+--- /dev/null
++++ b/packages/dispatch/e2e/__tests__/check-slow-rows.test.ts
+@@ -0,0 +1,71 @@
++import { expect, test } from "bun:test";
++import { writeFileSync } from "node:fs";
++import { join } from "node:path";
++import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
++
++const temp = temporaryDirectories("slow-rows-");
++
++function checkSeed(seedPhaseMs: number, blockState: boolean) {
++  const dir = temp();
++  const report = join(dir, "report.json");
++  const cost = join(dir, "cost.json");
++  const file = "work.e2e.ts";
++  writeFileSync(
++    join(dir, file),
++    '// SLOW(>=2s): checks the two callers\ntest("work", async () => {});\n'
++  );
++  writeFileSync(
++    report,
++    JSON.stringify({
++      suites: [
++        {
++          specs: [
++            {
++              file,
++              line: 2,
++              title: "work",
++              tests: [{ projectName: "chromium", results: [{ duration: 4000, status: "passed" }] }],
++            },
++          ],
++        },
++      ],
++    })
++  );
++  writeFileSync(
++    cost,
++    JSON.stringify({
++      seed: {
++        attempts: [
++          {
++            blockState,
++            identity: "chromium | e2e/work.e2e.ts | work",
++            retry: 0,
++            seedPhaseMs,
++          },
++        ],
++      },
++    })
++  );
++  return Bun.spawnSync([
++    process.execPath,
++    join(import.meta.dir, "../tools/check-slow-rows.ts"),
++    report,
++    "--dir",
++    dir,
++    "--seed-cost",
++    cost,
++  ]);
++}
++
++test("a marked row with more than two seconds of unshared seeding fails", () => {
++  const result = checkSeed(2001, false);
++  expect(result.stderr.toString()).toContain("2001 ms");
++  expect(result.stderr.toString()).toContain("work.e2e.ts");
++  expect(result.exitCode).toBe(1);
++});
++
++test("the seed guard allows the two-second boundary and rows that use blockState", () => {
++  for (const result of [checkSeed(2000, false), checkSeed(2001, true)]) {
++    expect(result.exitCode, result.stderr.toString()).toBe(0);
++  }
++});
+diff --git a/packages/dispatch/e2e/__tests__/lane-cost.test.ts b/packages/dispatch/e2e/__tests__/lane-cost.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6aad30ac51168620b287118a73491633e61d85bc
+--- /dev/null
++++ b/packages/dispatch/e2e/__tests__/lane-cost.test.ts
+@@ -0,0 +1,197 @@
++import { expect, test } from "bun:test";
++import { mkdirSync, writeFileSync } from "node:fs";
++import { join } from "node:path";
++import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
++import { laneCost } from "../tools/lane-cost";
++
++const temp = temporaryDirectories("lane-cost-");
++const start = Date.parse("2026-01-01T00:00:00Z");
++const label = "//packages/dispatch:e2e_restore";
++
++function zipReport(text: string): Buffer {
++  const name = Buffer.from("report.jsonl");
++  const data = Buffer.from(text);
++  const local = Buffer.alloc(30);
++  local.writeUInt32LE(0x04034b50);
++  local.writeUInt16LE(20, 4);
++  local.writeUInt32LE(Bun.hash.crc32(data), 14);
++  local.writeUInt32LE(data.length, 18);
++  local.writeUInt32LE(data.length, 22);
++  local.writeUInt16LE(name.length, 26);
++  const central = Buffer.alloc(46);
++  central.writeUInt32LE(0x02014b50);
++  central.writeUInt16LE(20, 4);
++  local.copy(central, 6, 4, 28);
++  const end = Buffer.alloc(22);
++  end.writeUInt32LE(0x06054b50);
++  end.writeUInt16LE(1, 8);
++  end.writeUInt16LE(1, 10);
++  end.writeUInt32LE(central.length + name.length, 12);
++  end.writeUInt32LE(local.length + name.length + data.length, 16);
++  return Buffer.concat([local, name, data, central, name, end]);
++}
++
++function records(restore: boolean): string {
++  const root = temp();
++  const output = join(root, "testlogs", "packages", "dispatch", "e2e_restore", "test.outputs");
++  const blobs = join(output, "blob-report");
++  const worker = join(output, "dispatch-e2e-record", "workers", "worker-0");
++  mkdirSync(blobs, { recursive: true });
++  mkdirSync(worker, { recursive: true });
++  writeFileSync(
++    join(root, "bep.json"),
++    JSON.stringify({
++      id: { testResult: { label } },
++      testResult: {
++        status: "PASSED",
++        testAttemptDurationMillis: 6000,
++        testAttemptStartMillisEpoch: start,
++      },
++    })
++  );
++
++  const ids = ["first", "second"];
++  const events = [
++    { method: "onConfigure", params: { config: { rootDir: "/checkout/packages/dispatch" } } },
++    {
++      method: "onProject",
++      params: {
++        project: {
++          name: "chromium",
++          suites: [
++            {
++              entries: ids.map((id) => ({
++                location: { file: "e2e/restore.e2e.ts" },
++                testId: id,
++                title: id,
++              })),
++            },
++          ],
++        },
++      },
++    },
++  ];
++  const lines: string[] = [];
++  const emit = (method: string, params: object) => lines.push(JSON.stringify({ method, params }));
++  for (const event of events) emit(event.method, event.params);
++  const requests: string[] = [];
++  for (const [index, id] of ids.entries()) {
++    const rowStart = start + index * 3000;
++    const restoreAfterHooks = restore && index === 1;
++    const restoreStart = restoreAfterHooks ? 200 : 100;
++    const step = (
++      stepID: string,
++      title: string,
++      offset: number,
++      duration: number,
++      parentStepId?: string
++    ) => {
++      emit("onStepBegin", {
++        resultId: id,
++        step: {
++          id: stepID,
++          parentStepId,
++          startTime: rowStart + offset,
++          title,
++          subtitle: "http://dispatch/inbox",
++        },
++      });
++      emit("onStepEnd", { resultId: id, step: { duration, id: stepID } });
++    };
++    emit("onTestBegin", { result: { id, parallelIndex: 0, startTime: rowStart }, testId: id });
++    emit("onStepBegin", {
++      resultId: id,
++      step: { id: `${id}-before`, startTime: rowStart, title: "Before Hooks" },
++    });
++    if (restoreAfterHooks) {
++      emit("onStepEnd", { resultId: id, step: { duration: 200, id: `${id}-before` } });
++    }
++    if (restore) {
++      emit("onStepBegin", {
++        resultId: id,
++        step: {
++          id: `${id}-restore`,
++          parentStepId: restoreAfterHooks ? undefined : `${id}-before`,
++          startTime: rowStart + restoreStart,
++          title: "blockState restore inbox 7e4c0b03983a1adc",
++        },
++      });
++      step(`${id}-fakes`, "fakes", restoreStart + 140, 160, `${id}-restore`);
++      emit("onStepEnd", { resultId: id, step: { duration: 300, id: `${id}-restore` } });
++    }
++    if (!restoreAfterHooks) {
++      emit("onStepEnd", { resultId: id, step: { duration: 500, id: `${id}-before` } });
++    }
++    step(`${id}-navigation`, "Navigate", 700, 100);
++    emit("onTestEnd", { result: { duration: 2000, id, status: "passed" } });
++    for (const [offset, route] of [
++      "artifacts/_test/quiesce",
++      "database/_test/forget",
++      "agents/_test/publish",
++    ].entries()) {
++      const sent = rowStart + (restore ? restoreStart + 150 : 550) + offset * 10;
++      const started = new Date(sent).toISOString();
++      const when = new Date(
++        restore && offset === 2 ? rowStart + restoreStart + 305 : sent + 1
++      ).toISOString();
++      requests.push(
++        `time=${when} level=INFO msg="dispatch: request" method=POST route=/api/v1/${route} user_agent=node status=200 elapsed_ms=1 bytes=2 request_started_at=${started}`
++      );
++    }
++  }
++  writeFileSync(join(blobs, "report.zip"), zipReport(lines.join("\n")));
++  writeFileSync(join(worker, "dispatch.log"), requests.join("\n"));
++  return root;
++}
++
++function measure(restore: boolean) {
++  const stdout: string[] = [];
++  const stderr: string[] = [];
++  const status = laneCost(
++    [
++      "--requests",
++      records(restore),
++      "--seed-requests",
++      "2",
++      "--no-duplicate-seeds",
++      "--seed-share",
++      "0.2",
++      "--json",
++    ],
++    { err: (line) => stderr.push(line), out: (line) => stdout.push(line) }
++  );
++  expect(stdout, stderr.join("\n")).toHaveLength(1);
++  return { result: JSON.parse(stdout[0]), status };
++}
++
++test("restore calls stay in server totals and seed time, outside both seed request gates", () => {
++  const control = measure(false);
++  expect(control.status).toBe(1);
++  expect(
++    control.result.budgets.map(({ flag, verdict }: { flag: string; verdict: string }) => [
++      flag,
++      verdict,
++    ])
++  ).toEqual([
++    ["--seed-share", "met"],
++    ["--seed-requests", "passed"],
++    ["--no-duplicate-seeds", "passed"],
++  ]);
++  expect(control.result.seed.duplicateRows).toBe(2);
++
++  const restored = measure(true);
++  expect(restored.status).toBe(1);
++  expect(restored.result.budgets.map(({ verdict }: { verdict: string }) => verdict)).toEqual([
++    "passed",
++    "met",
++    "met",
++  ]);
++  expect(restored.result.seed.share).toBe(0.25);
++  expect(restored.result.seed.duplicateRows).toBe(0);
++  for (const attempt of restored.result.seed.attempts) {
++    expect(attempt.blockState).toBe(true);
++    expect(attempt.seedPhaseMs).toBe(500);
++    expect(attempt.seedRequests).toBe(0);
++    expect(attempt.served.nodeCount).toBe(3);
++  }
++});
+diff --git a/packages/dispatch/e2e/api.ts b/packages/dispatch/e2e/api.ts
+index 905ec2f97b6a80680d6a1c08bd4c6a98ef59632a..51a61ab0df10e7e7877ac46d7d835f5301093a89 100644
+--- a/packages/dispatch/e2e/api.ts
++++ b/packages/dispatch/e2e/api.ts
+@@ -22,7 +22,7 @@ import {
+   routeUrl,
+ } from "../web/src/api/paths";
+ import type { Actor, GatedStep } from "../web/src/api/types";
+-import { baseUrlOf } from "./harness-ports";
++import { baseUrlOf, stackValue } from "./harness-ports";
+ import { type DispatchProcess, pinnedTo } from "./harness-processes";
+ import { harnessSignIn } from "./harness-signin";
+ import { ONE_PIXEL_PNG } from "./one-pixel-png";
+@@ -116,7 +116,38 @@ interface CachedSession {
+   atGenerationZero: boolean;
+ }
+ 
++function namesGenerationZero(cookie: Cookie): boolean {
++  return cookie.value.split(".")[2] === "0";
++}
++
++export async function mintSessionCookie(
++  login: string,
++  base: string,
++  headers: Readonly<Record<string, string>> = {}
++): Promise<Cookie> {
++  const mint = new URL(devSignInPath(login), base);
++  const response = await fetch(mint, { headers, redirect: "manual" });
++  const cookie = sessionCookieOf(response, mint);
++  if (response.status !== 302 || cookie === undefined) {
++    throw devSignInError(login, response.status, await response.text());
++  }
++  return cookie;
++}
++
++export const sessionCookiesVariable = "DISPATCH_E2E_SESSION_COOKIES";
++
+ const sessionCookies = new Map<string, CachedSession>();
++const handedCookies = stackValue(process.env, sessionCookiesVariable);
++if (handedCookies) {
++  const cookies = JSON.parse(handedCookies) as Record<string, Cookie>;
++  for (const [login, cookie] of Object.entries(cookies)) {
++    sessionCookies.set(` ${login}`, {
++      atGenerationZero: namesGenerationZero(cookie),
++      cookie: Promise.resolve(cookie),
++      login,
++    });
++  }
++}
+ 
+ export function sessionCookie(login: string, target?: DispatchProcess): Promise<Cookie> {
+   const key = `${target ?? ""} ${login}`;
+@@ -124,20 +155,14 @@ export function sessionCookie(login: string, target?: DispatchProcess): Promise<
+   if (cached !== undefined) {
+     return cached.cookie;
+   }
+-  const mint = new URL(devSignInPath(login), baseUrl);
+   const session: CachedSession = {
+     atGenerationZero: false,
+-    cookie: fetch(mint, {
+-      headers: target === undefined ? {} : pinnedTo(target),
+-      redirect: "manual",
+-    }).then(async (response) => {
+-      const cookie = sessionCookieOf(response, mint);
+-      if (response.status !== 302 || cookie === undefined) {
+-        throw devSignInError(login, response.status, await response.text());
++    cookie: mintSessionCookie(login, baseUrl, target === undefined ? {} : pinnedTo(target)).then(
++      (cookie) => {
++        session.atGenerationZero = namesGenerationZero(cookie);
++        return cookie;
+       }
+-      session.atGenerationZero = cookie.value.split(".")[2] === "0";
+-      return cookie;
+-    }),
++    ),
+     login,
+   };
+   sessionCookies.set(key, session);
+@@ -1211,6 +1236,10 @@ export function quiesceDocuments(options: ApiOptions = {}) {
+   return post("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
+ }
+ 
++export function forgetDatabase(options: ApiOptions = {}) {
++  return post("/api/v1/database/_test/forget", {}, { as: "agent", ...options });
++}
++
+ export function injectEmptiedTask(id: string, options: ApiOptions = {}) {
+   return post("/api/v1/artifacts/{id}/_test/emptied-task", { params: { id } }, options);
+ }
+diff --git a/packages/dispatch/e2e/block-state.e2e.ts b/packages/dispatch/e2e/block-state.e2e.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d67d5c81051b87f88cfd535d7a55582ef92eb64b
+--- /dev/null
++++ b/packages/dispatch/e2e/block-state.e2e.ts
+@@ -0,0 +1,302 @@
++/** @stack real restores the migrated PostgreSQL schema and checks the server's answers. */
++import {
++  baseUrl,
++  changeIssueStatus,
++  createComment,
++  createIssue,
++  createProject,
++  getAsk,
++  getIssue,
++  getIssueEvents,
++  listMyReplies,
++  markThreadRead,
++  patchIssue,
++  requestApproval,
++  userHeaders,
++  withOpenedAsk,
++} from "./api";
++import {
++  interleavedWriter,
++  type KeptClass,
++  keptClasses,
++  keptTableClasses,
++  snapshotDifference,
++  snapshotRowCount,
++} from "./harness-postgres";
++import { sql } from "./psql";
++import { type BlockSeed, blockKey, keptTables, restoreBlock, snapshotSetQuery } from "./reset";
++import { expect, test } from "./test";
++
++test.describe.configure({ mode: "serial" });
++test.use({ seededByBlock: true });
++
++const PROJECT = "BLKS";
++const SEEDED_TITLE = "Seeded title";
++const session = {
++  actor: {
++    kind: "session" as const,
++    id: "e2e-block-session",
++    origin: { session_title: "architect" },
++  },
++  as: "agent" as const,
++};
++const STATUS_KEY = "block-state-seed-status";
++
++function stateSeed(at: number): BlockSeed<{
++  readonly ask: string;
++  readonly issue: string;
++  readonly other: string;
++  readonly status: string;
++}> {
++  return {
++    name: "block-state spec",
++    params: { at },
++    run: async () => {
++      await createProject({ key: PROJECT, name: "Block state" });
++      const issue = await createIssue({ project: PROJECT, spec: "The plan.", title: SEEDED_TITLE });
++      const other = await createIssue({ project: PROJECT, title: "Second issue" });
++      const asked = withOpenedAsk(
++        await requestApproval(
++          issue.primary_artifact_id,
++          { summary: "The seeded request." },
++          session
++        )
++      );
++      await createComment(
++        issue.key,
++        { ask_id: asked.ask.id, body: "Bob writes in the thread." },
++        { login: "bob" }
++      );
++      await createComment(
++        issue.key,
++        { ask_id: asked.ask.id, body: "Please clarify the rollout." },
++        { login: "alice" }
++      );
++      withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, session));
++      const status = await changeIssueStatus(
++        other.key,
++        { status: "in_progress" },
++        { idempotencyKey: STATUS_KEY }
++      );
++      return {
++        ask: asked.ask.id,
++        issue: issue.key,
++        other: other.key,
++        status: JSON.stringify(status),
++      };
++    },
++  };
++}
++
++async function coverage(): Promise<string> {
++  const response = await fetch(new URL("/api/v1/search/coverage", baseUrl), {
++    headers: await userHeaders("alice"),
++  });
++  const body = await response.text();
++  expect(response.status, `GET /api/v1/search/coverage answered ${body}`).toBe(200);
++  const { kinds, total } = JSON.parse(body) as { total: unknown; kinds: { issue: unknown } };
++  return JSON.stringify({ issue: kinds.issue, total }, (key, value: unknown) =>
++    key.endsWith("_seconds") ? undefined : value
++  );
++}
++
++async function bobReplies(): Promise<string> {
++  const { as_of: _readAt, ...replies } = await listMyReplies({}, { login: "bob" });
++  return JSON.stringify(replies);
++}
++
++const first: {
++  coverage?: string;
++  created?: string;
++  eventId?: number;
++  replies?: string;
++  ask?: string;
++} = {};
++
++async function newestEvent(key: string): Promise<{ id: number; feed: string }> {
++  const events = await getIssueEvents(key);
++  const ids = events.map((event) => Number(event.id));
++  return { feed: JSON.stringify(events), id: Math.max(...ids) };
++}
++
++test("the first row seeds the block, and the kept tables' classes are the catalog's", async ({
++  blockState,
++}) => {
++  const { ask, issue, other } = await blockState(stateSeed(1));
++  const { schema } = blockKey(stateSeed(1));
++
++  const reading = await keptTableClasses(snapshotSetQuery());
++  const faults: string[] = [];
++  for (const table of keptTables) {
++    const declared = keptClasses[table];
++    const writers = reading.written.get(table);
++    const ordinary = writers?.enabled.includes("O") ?? false;
++    const firing = /[AR]/u.test(writers?.enabled ?? "");
++    const read: KeptClass = ordinary ? "restored" : firing ? "fires" : "server";
++    if (declared === undefined) faults.push(`${table} has no class (catalog: ${read})`);
++    else if (declared !== read) {
++      faults.push(`${table} is declared ${declared}, the catalog's is ${read} (${writers?.by})`);
++    }
++    if (ordinary && firing) {
++      faults.push(`${table} is written by ordinary and by always triggers (${writers?.by})`);
++    }
++  }
++  for (const [table, writers] of reading.written) {
++    if (reading.members.has(table) && /[AR]/u.test(writers.enabled)) {
++      faults.push(`${table}, a table of the snapshot set, is written by ${writers.by}`);
++    }
++  }
++  expect(faults, "the kept tables' classes differ from the catalog's").toEqual([]);
++
++  const thin: string[] = [];
++  for (const [table, least] of [
++    ["asks", 1],
++    ["comments", 2],
++    ["user_threads", 1],
++    ["request_key_steps", 1],
++    ["issues", 2],
++  ] as const) {
++    const rows = await snapshotRowCount(schema, table);
++    if (rows < least) thin.push(`${table} holds ${rows} rows, fewer than ${least}`);
++  }
++  expect(thin, "the snapshot holds too few rows for the restore's cases").toEqual([]);
++
++  first.ask = JSON.stringify(await getAsk(ask));
++  first.replies = await bobReplies();
++  first.coverage = await coverage();
++
++  await patchIssue(issue, { title: "Title of the first row" });
++  const read = await newestEvent(issue);
++  expect(read.feed).toContain("Title of the first row");
++  first.eventId = read.id;
++
++  const created = await createIssue({ project: PROJECT, title: "Counted by the first row" });
++  first.created = created.key;
++  const after = await coverage();
++  expect(after, "an issue created moved no coverage count").not.toEqual(first.coverage);
++
++  await markThreadRead(ask, new Date().toISOString(), { login: "bob" });
++  expect(await bobReplies(), "bob's read changed nothing his replies show").not.toBe(first.replies);
++
++  await changeIssueStatus(
++    other,
++    { status: "backlog" },
++    { idempotencyKey: "block-state-first-row" }
++  );
++
++  expect(
++    await sql(
++      `WITH gone AS (DELETE FROM request_key_steps WHERE idempotency_key = '${STATUS_KEY}' RETURNING 1)
++       SELECT count(*) FROM gone`
++    ),
++    "the seed's keyed status change left no request_key_steps row to delete"
++  ).not.toBe("0");
++});
++
++test("the next row reads the seed as the snapshot holds it, with the server's kept answers forgotten", async ({
++  blockState,
++}) => {
++  const { ask, issue, other, status } = await blockState(stateSeed(1));
++
++  expect((await getIssue(issue)).title).toBe(SEEDED_TITLE);
++  await expect(getIssue(first.created ?? "")).rejects.toThrow(/404|not found/iu);
++
++  expect(await coverage(), "the coverage counts still hold the first row's issue").toEqual(
++    first.coverage
++  );
++
++  expect(JSON.stringify(await getAsk(ask))).toBe(first.ask);
++  expect(await bobReplies(), "bob's replies are not the snapshot's").toBe(first.replies);
++
++  await patchIssue(issue, { title: "Title of the second row" });
++  const read = await newestEvent(issue);
++  expect(read.feed, "the feed is the bytes the server kept for the row before").toContain(
++    "Title of the second row"
++  );
++  expect(read.feed).not.toContain("Title of the first row");
++  expect(read.id, "the event id sequence was not set back").toBe(first.eventId);
++
++  expect((await createIssue({ project: PROJECT, title: "Counted again" })).key).toBe(first.created);
++
++  expect(
++    JSON.stringify(
++      await changeIssueStatus(other, { status: "in_progress" }, { idempotencyKey: STATUS_KEY })
++    )
++  ).toBe(status);
++});
++
++test("a restore waits for a writer that holds a table of the set, and takes its row", async ({
++  blockState,
++}) => {
++  await blockState(stateSeed(1));
++  const { schema } = blockKey(stateSeed(1));
++  const writer = await interleavedWriter("dispatch-e2e-block-writer");
++  try {
++    await writer.run(
++      "BEGIN",
++      "SET LOCAL session_replication_role = replica",
++      `INSERT INTO request_key_steps (login, idempotency_key, entry, moved)
++         SELECT login, idempotency_key, entry, moved FROM request_key_steps LIMIT 1`
++    );
++    const warnings: string[] = [];
++    let ended = false;
++    const restoring = restoreBlock(schema, (line) => warnings.push(line)).finally(() => {
++      ended = true;
++    });
++    restoring.catch(() => undefined);
++    await expect
++      .poll(
++        () =>
++          ended ||
++          warnings.some(
++            (line) =>
++              line.includes("restore: waiting for request_key_steps") &&
++              line.includes(`pid ${writer.pid}`)
++          ),
++        { message: "the restore neither ended nor waited for the writer's request_key_steps" }
++      )
++      .toBe(true);
++    await writer.run("COMMIT");
++    await restoring;
++    expect(
++      await snapshotDifference(schema, "request_key_steps"),
++      "the writer's row outlived the restore"
++    ).toEqual([]);
++  } finally {
++    writer.close();
++  }
++});
++
++test("a restore puts back a row an older transaction replaced in place", async ({ blockState }) => {
++  const { issue, other } = await blockState(stateSeed(1));
++  const { schema } = blockKey(stateSeed(1));
++  await patchIssue(issue, { title: "Changed by the row" });
++  await patchIssue(other, { title: "Other changed by the row" });
++  const writer = await interleavedWriter("dispatch-e2e-block-writer");
++  try {
++    await writer.run("BEGIN", "SELECT pg_current_xact_id()");
++    await restoreBlock(schema);
++    await writer.run(
++      `UPDATE issues SET title = 'Replaced by an older transaction' WHERE key = '${issue}'`,
++      "COMMIT"
++    );
++    expect(await sql(`SELECT count(*) FROM issues`)).toBe(
++      String(await snapshotRowCount(schema, "issues"))
++    );
++    await restoreBlock(schema);
++    expect((await getIssue(issue)).title).toBe(SEEDED_TITLE);
++  } finally {
++    writer.close();
++  }
++});
++
++test("a block of the same name with other parameters gets a snapshot of its own", async ({
++  blockState,
++}) => {
++  await blockState(stateSeed(2));
++  const one = blockKey(stateSeed(1)).schema;
++  const two = blockKey(stateSeed(2)).schema;
++  expect(two).not.toBe(one);
++  expect(await snapshotRowCount(two, "issues")).toBeGreaterThanOrEqual(2);
++  expect(await snapshotRowCount(one, "issues")).toBeGreaterThanOrEqual(2);
++});
+diff --git a/packages/dispatch/e2e/foot-sweep.e2e.ts b/packages/dispatch/e2e/foot-sweep.e2e.ts
+index 75695a21c41073228a8bb44cd8300cca2626584e..fe92d45622960d9c0571387d32efe2938b99b2dd 100644
+--- a/packages/dispatch/e2e/foot-sweep.e2e.ts
++++ b/packages/dispatch/e2e/foot-sweep.e2e.ts
+@@ -1,21 +1,6 @@
+ /** @stack real the floats are a write Dispatch refuses and the builds every live process serves,
+  *  and each page's scrollers reach the foot only with what the server holds: the review corpus, a
+  *  margin of asks, a transcript the relay replays and a long Inbox document */
+-import {
+-  type FakeSession,
+-  listedSession,
+-  seedUnreadReply,
+-  setLiveSessions,
+-  setSessionLive,
+-} from "./agents";
+-import {
+-  createAsk,
+-  createIssue,
+-  createMessage,
+-  listIssues,
+-  seedAgentStreamConversations,
+-} from "./api";
+-import { expectTimeout } from "./expect-timeout";
+ import {
+   discardPending,
+   dismissBanner,
+@@ -23,8 +8,6 @@ import {
+   refuseChanges,
+   reloadWithBanner,
+   routeFloats,
+-  seedFillers,
+-  seedRefusedMove,
+   updateBanner,
+ } from "./foot-floats";
+ import {
+@@ -39,17 +22,33 @@ import {
+   type SidewaysReading,
+   sampleFootRest,
+ } from "./foot-probe";
++import {
++  AFTER_CODE,
++  AGENT_TITLES,
++  agentsSeed,
++  CODE_LINES,
++  CONVERSATION_MESSAGES,
++  inboxSeed,
++  LIVE_SESSION,
++  listsSeed,
++  liveSeed,
++  MARGIN_WORDS,
++  marginSeed,
++  reviewCorpus,
++  stickySeed,
++} from "./foot-sweep.seeds";
+ import { inboxPane, selectedRow } from "./inbox-pane";
+-import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
++import { APPROVAL_FOOT, inboxAt } from "./inbox-pane-scroll";
+ import { withIssuePage } from "./issue-page-option";
+ import { pendingWrites } from "./keyed-writes";
+ import { expectConversationInFront } from "./live-view-cost";
+ import { listedRequests, routeRows, waitForRouteSettled } from "./review-routes";
+-import { seedReviewRoutes } from "./review-seed";
+ import { settledValue } from "./settled";
+-import { type Browser, expect, type Page, test } from "./test";
++import { type Browser, expect, NO_SERVER_STATE, type Page, test } from "./test";
+ import { asUser } from "./users";
+ 
++test.use({ seededByBlock: true });
++
+ type Size = { readonly width: number; readonly height: number };
+ 
+ const ROUTE_SIZES: readonly Size[] = [
+@@ -140,24 +139,21 @@ async function readEverySize(
+ 
+ const ROUTES_PER_ROW = 2;
+ 
+-const REFUSED_TITLE = "Snooze an Inbox row until tomorrow";
+-
+ for (const routes of routeRows(ROUTES_PER_ROW)) {
+   const names = routes.map((route) => route.name).join(", ");
+   // If this test fails because it is brittle, delete it.
+   test(`both floats leave the foot clear on ${names} at desktop endpoints, and no end room once closed @foot`, async ({
++    blockState,
+     browser,
+   }) => {
+-    const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+-    const refused = (await listIssues("CORE")).find((issue) => issue.title === REFUSED_TITLE);
+-    if (refused === undefined) throw new Error(`The review corpus holds no "${REFUSED_TITLE}"`);
++    const { refused, review } = await blockState(reviewCorpus);
+     const context = await asUser(browser, "alice");
+     try {
+       const page = await context.newPage();
+-      await routeFloats(page, refused.key);
++      await routeFloats(page, refused);
+       for (const route of routes) {
+         await page.setViewportSize(ROUTE_SIZES[0]);
+-        await openWithFloats(page, refused.key, route.path(seed));
++        await openWithFloats(page, refused, route.path(review));
+         for (const size of ROUTE_SIZES) {
+           await page.setViewportSize(size);
+           await waitForRouteSettled(page, route, listedRequests(page));
+@@ -195,48 +191,6 @@ async function sweepSurface(page: Page, refusedKey: string, surface: Surface): P
+   await readEverySize(page, surface.name, [], { sizes });
+ }
+ 
+-const agent = {
+-  actor: { id: "e2e-foot-sweep", kind: "session" as const },
+-  as: "agent" as const,
+-};
+-
+-const MARGIN_WORDS = [
+-  "alpha",
+-  "bravo",
+-  "charlie",
+-  "delta",
+-  "echo",
+-  "foxtrot",
+-  "golf",
+-  "hotel",
+-  "india",
+-  "juliet",
+-  "kilo",
+-  "lima",
+-];
+-
+-async function seedMarginIssue(): Promise<string> {
+-  const issue = await createIssue({
+-    project: "CORE",
+-    spec: `${MARGIN_WORDS.map(
+-      (word) => `The ${word} part holds one line of the review, long enough to wrap on a phone.`
+-    ).join("\n\n")}\n`,
+-    title: "Margin review",
+-  });
+-  for (const word of MARGIN_WORDS) {
+-    await createAsk(
+-      issue.key,
+-      {
+-        anchor: { artifact: "spec", quote: word },
+-        options: [{ label: "Keep" }, { label: "Drop" }],
+-        question: `Keep ${word}?`,
+-      },
+-      agent
+-    );
+-  }
+-  return issue.key;
+-}
+-
+ function tableControls(page: Page) {
+   return {
+     select: (key: string) => page.getByRole("checkbox", { name: `Select ${key}`, exact: true }),
+@@ -252,27 +206,26 @@ function tableControls(page: Page) {
+ 
+ async function withTable(
+   browser: Browser,
++  { refused, other }: { readonly refused: string; readonly other: string },
+   read: (page: Page, refused: string, other: string) => Promise<void>
+ ): Promise<void> {
+-  const refused = await seedRefusedMove();
+-  const other = await createIssue({ project: "CORE", title: "Ship the parser" });
+-  await seedFillers();
+   const context = await asUser(browser, "alice");
+   try {
+     const page = await context.newPage();
+-    await routeFloats(page, refused.key);
++    await routeFloats(page, refused);
+     await page.goto("/projects/CORE/issues");
+     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+-    await read(page, refused.key, other.key);
++    await read(page, refused, other);
+   } finally {
+     await context.close();
+   }
+ }
+ 
+ test("the floats leave the foot of the issues table clear with the selection bar hidden @foot", async ({
++  blockState,
+   browser,
+ }) => {
+-  await withTable(browser, async (page, refused) => {
++  await withTable(browser, await blockState(listsSeed), async (page, refused) => {
+     const { select, toolbar, toStart } = tableControls(page);
+     await readEverySize(page, "issues-table", ["banner"]);
+     await toStart();
+@@ -290,9 +243,10 @@ test("the floats leave the foot of the issues table clear with the selection bar
+ });
+ 
+ test("the floats leave the foot of the issues table clear with the selection bar and the update banner shown @foot", async ({
++  blockState,
+   browser,
+ }) => {
+-  await withTable(browser, async (page, refused, other) => {
++  await withTable(browser, await blockState(listsSeed), async (page, refused, other) => {
+     const { select, toolbar, toStart } = tableControls(page);
+     await select(refused).check();
+     await readEverySize(page, "issues-table", ["banner", "bar"]);
+@@ -306,9 +260,10 @@ test("the floats leave the foot of the issues table clear with the selection bar
+ });
+ 
+ test("the floats leave the foot of the issues table clear with the selection bar shown and the update banner dismissed @foot", async ({
++  blockState,
+   browser,
+ }) => {
+-  await withTable(browser, async (page, refused, other) => {
++  await withTable(browser, await blockState(listsSeed), async (page, refused, other) => {
+     const { select, toolbar } = tableControls(page);
+     await dismissBanner(page);
+     await select(refused).check();
+@@ -323,15 +278,15 @@ test("the floats leave the foot of the issues table clear with the selection bar
+ });
+ 
+ test("both floats leave the foot of the Board clear on a phone and wide desktop @foot", async ({
++  blockState,
+   browser,
+ }) => {
+-  const refused = await seedRefusedMove();
+-  await seedFillers();
++  const { refused } = await blockState(listsSeed);
+   const context = await asUser(browser, "alice");
+   try {
+     const page = await context.newPage();
+     const board = page.getByRole("region", { name: "Project board" });
+-    await sweepSurface(page, refused.key, {
++    await sweepSurface(page, refused, {
+       name: "board",
+       path: "/projects/CORE/issues",
+       ready: async () => {
+@@ -353,41 +308,22 @@ test("both floats leave the foot of the Board clear on a phone and wide desktop
+ });
+ 
+ test("both floats leave the foot of the Agents page clear on a phone and wide desktop @foot", async ({
++  blockState,
+   browser,
+ }) => {
+-  const titles = Array.from(
+-    { length: 14 },
+-    (_, index) => `Agent ${String(index + 1).padStart(2, "0")}`
+-  );
+-  const endedSession = "01a04731-0c07-7000-8000-000000000400";
+-  const [, refused] = await Promise.all([
+-    (async () => {
+-      await setLiveSessions([
+-        ...titles.map((title, index) =>
+-          listedSession(
+-            `01a04731-0c07-7000-8000-0000000004${String(index + 1).padStart(2, "0")}`,
+-            title
+-          )
+-        ),
+-        listedSession(endedSession, "Ended"),
+-      ]);
+-      await seedUnreadReply(endedSession);
+-      await setSessionLive(endedSession, false);
+-    })(),
+-    seedRefusedMove(),
+-  ]);
++  const { refused } = await blockState(agentsSeed);
+   const context = await asUser(browser, "alice");
+   try {
+     const page = await context.newPage();
+     const broadcast = page.getByRole("region", { name: "Broadcast" });
+-    await sweepSurface(page, refused.key, {
++    await sweepSurface(page, refused, {
+       name: "agents",
+       path: "/agents",
+       ready: async () => {
+         await expect(
+           page.getByRole("region", { name: "Replied, no longer connected" })
+         ).toBeVisible();
+-        for (const title of titles.slice(0, 3)) {
++        for (const title of AGENT_TITLES.slice(0, 3)) {
+           await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
+         }
+         await expect(
+@@ -401,14 +337,14 @@ test("both floats leave the foot of the Agents page clear on a phone and wide de
+ });
+ 
+ test("both floats leave the foot of the issue page clear on a phone and wide desktop @foot", async ({
++  blockState,
+   browser,
+ }) => {
+-  const refused = await seedRefusedMove();
+-  const reviewed = await seedMarginIssue();
++  const { refused, reviewed } = await blockState(marginSeed);
+   const context = await asUser(browser, "alice");
+   try {
+     const page = await context.newPage();
+-    await sweepSurface(page, refused.key, {
++    await sweepSurface(page, refused, {
+       name: "issue-page",
+       path: `/issues/${reviewed}/spec`,
+       ready: async () => {
+@@ -421,15 +357,15 @@ test("both floats leave the foot of the issue page clear on a phone and wide des
+ });
+ 
+ test("both floats leave the foot of the new issue page's frame clear on a phone and wide desktop @foot", async ({
++  blockState,
+   browser,
+ }) => {
+-  const refused = await seedRefusedMove();
+-  const reviewed = await seedMarginIssue();
++  const { refused, reviewed } = await blockState(marginSeed);
+   const context = await asUser(browser, "alice");
+   try {
+     await withIssuePage(context, "alice");
+     const page = await context.newPage();
+-    await sweepSurface(page, refused.key, {
++    await sweepSurface(page, refused, {
+       name: "issue-frame",
+       path: `/issues/${reviewed}/conversation`,
+       ready: async () => {
+@@ -444,17 +380,18 @@ test("both floats leave the foot of the new issue page's frame clear on a phone
+ });
+ 
+ test("both floats leave the foot of the Inbox clear on a phone and wide desktop @foot", async ({
++  blockState,
+   browser,
+ }) => {
+-  const [refused, approval] = await Promise.all([seedRefusedMove(), seedApprovalPlace()]);
++  const { approvalAskId, refused } = await blockState(inboxSeed);
+   const context = await asUser(browser, "alice");
+   try {
+     const page = await context.newPage();
+-    await sweepSurface(page, refused.key, {
++    await sweepSurface(page, refused, {
+       name: "inbox",
+-      path: inboxAt(approval.approvalAskId),
++      path: inboxAt(approvalAskId),
+       ready: async () => {
+-        await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", approval.approvalAskId);
++        await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", approvalAskId);
+         await expect(inboxPane(page)).toContainText(APPROVAL_FOOT);
+       },
+     });
+@@ -463,30 +400,18 @@ test("both floats leave the foot of the Inbox clear on a phone and wide desktop
+   }
+ });
+ 
+-async function sweepLiveView(browser: Browser, sizes: readonly Size[]): Promise<void> {
+-  const live: FakeSession = {
+-    capabilities: ["aside", "btw", "steer"],
+-    dir: "/workspaces/foot-sweep",
+-    last_seen: Date.now() - 5_000,
+-    machine_id: "foot-sweep-host",
+-    roles: [],
+-    session_id: "01a04731-0c07-7000-8000-000000000500",
+-    title: "Sweep",
+-  };
+-  const [refused] = await Promise.all([
+-    seedRefusedMove(),
+-    (async () => {
+-      await setLiveSessions([live]);
+-      await seedAgentStreamConversations([live.session_id]);
+-    })(),
+-  ]);
++async function sweepLiveView(
++  browser: Browser,
++  refused: string,
++  sizes: readonly Size[]
++): Promise<void> {
+   const context = await asUser(browser, "alice");
+   try {
+     const page = await context.newPage();
+-    await sweepSurface(page, refused.key, {
++    await sweepSurface(page, refused, {
+       name: "live-view",
+-      path: `/agents/${live.session_id}/live`,
+-      ready: () => expectConversationInFront(page, live.session_id),
++      path: `/agents/${LIVE_SESSION}/live`,
++      ready: () => expectConversationInFront(page, LIVE_SESSION),
+       sizes,
+     });
+   } finally {
+@@ -495,30 +420,22 @@ async function sweepLiveView(browser: Browser, sizes: readonly Size[]): Promise<
+ }
+ 
+ test("both floats leave the foot of an agent's live view clear on a phone and wide desktop @foot", async ({
++  blockState,
+   browser,
+ }) => {
+-  await sweepLiveView(browser, SURFACE_SIZES);
++  const { refused } = await blockState(liveSeed);
++  await sweepLiveView(browser, refused, SURFACE_SIZES);
+ });
+ 
+-const CONVERSATION_MESSAGES = 40;
+-
+-async function seedLongConversation(): Promise<string> {
+-  const issue = await createIssue({ project: "CORE", title: "A long conversation" });
+-  for (let index = 1; index <= CONVERSATION_MESSAGES; index += 1) {
+-    await createMessage(issue.key, { body: `Conversation message ${index}` }, agent);
+-  }
+-  return issue.key;
+-}
+-
+ test("both floats leave the foot of an issue's Conversation clear on a phone and wide desktop @foot", async ({
++  blockState,
+   browser,
+ }) => {
+-  const refused = await seedRefusedMove();
+-  const conversation = await seedLongConversation();
++  const { conversation, refused } = await blockState(listsSeed);
+   const context = await asUser(browser, "alice");
+   try {
+     const page = await context.newPage();
+-    await sweepSurface(page, refused.key, {
++    await sweepSurface(page, refused, {
+       name: "conversation",
+       path: `/issues/${conversation}/conversation`,
+       ready: async () => {
+@@ -532,26 +449,6 @@ test("both floats leave the foot of an issue's Conversation clear on a phone and
+   }
+ });
+ 
+-const CODE_LINES = [
+-  "const sideways = 'a line of code far wider than the column that holds the document, so the block scrolls sideways';",
+-  "const under = 'the update banner lies over this block while the step reads its height';",
+-];
+-
+-const AFTER_CODE = "The paragraph after the code block stays where it stands.";
+-
+-const CODE_SPEC = [
+-  ...Array.from(
+-    { length: 24 },
+-    (_, index) => `Lead paragraph ${index + 1} holds a sentence of the spec before the code.`
+-  ),
+-  ["```ts", ...CODE_LINES, "```"].join("\n"),
+-  AFTER_CODE,
+-  ...Array.from(
+-    { length: 24 },
+-    (_, index) => `Trailing paragraph ${index + 1} holds a sentence of the spec after the code.`
+-  ),
+-].join("\n\n");
+-
+ const BANNER_OVER_MARGIN_PX = 48;
+ 
+ async function widenMarginUnderBanner(page: Page): Promise<void> {
+@@ -668,21 +565,19 @@ function readSideways(page: Page, toBanner: boolean): Promise<SidewaysReading> {
+   return page.evaluate(readSidewaysBox, { after: AFTER_CODE, code: CODE_LINES[0], toBanner });
+ }
+ 
+-// SLOW(>=2s): an issue page read at three sizes at the end of every scroll, and a code block read
+ // If this test fails because it is brittle, delete it.
+ test("a float over a sticky column leaves body without end room and the Navigation on the screen, and a box that scrolls only sideways keeps its height under a float @foot", async ({
++  blockState,
+   browser,
+ }) => {
+-  const refused = await seedRefusedMove();
+-  const plain = await createIssue({ project: "CORE", title: "Ship the parser" });
+-  const coded = await createIssue({ project: "CORE", spec: CODE_SPEC, title: "Sideways code" });
++  const { coded, plain, refused } = await blockState(stickySeed);
+   const context = await asUser(browser, "alice");
+   try {
+     const page = await context.newPage();
+-    await routeFloats(page, refused.key);
++    await routeFloats(page, refused);
+ 
+     await page.setViewportSize(STICKY_SIZES[0]);
+-    await openWithFloats(page, refused.key, `/issues/${plain.key}`);
++    await openWithFloats(page, refused, `/issues/${plain}`);
+     await expect(page.getByRole("heading", { name: "Ship the parser" })).toBeVisible();
+     for (const size of STICKY_SIZES) {
+       await page.setViewportSize(size);
+@@ -691,7 +586,7 @@ test("a float over a sticky column leaves body without end room and the Navigati
+     }
+     await page.getByRole("separator", { name: "Resize margin" }).dblclick();
+ 
+-    await reloadWithBanner(page, refused.key, `/issues/${coded.key}/spec`);
++    await reloadWithBanner(page, refused, `/issues/${coded}/spec`);
+     await discardPending(page);
+     await page.setViewportSize(SIDEWAYS_SIZE);
+     const at = `${SIDEWAYS_SIZE.width}x${SIDEWAYS_SIZE.height}`;
+@@ -975,23 +870,23 @@ async function expectStillWhenItGoes(
+   expect(problems, `${cell}: the content at the end of the scroll moved`).toEqual([]);
+ }
+ 
+-// SLOW(>=2s): forty issues and forty messages seeded, and at two sizes five readings, each from a
+ // If this test fails because it is brittle, delete it.
+-test("a float that shows for a moment moves no content when it goes @foot", async ({ browser }) => {
+-  const refused = await seedRefusedMove();
+-  await seedFillers();
+-  const conversation = await seedLongConversation();
++test("a float that shows for a moment moves no content when it goes @foot", async ({
++  blockState,
++  browser,
++}) => {
++  const { conversation, refused } = await blockState(listsSeed);
+   const context = await asUser(browser, "alice");
+   try {
+     const page = await context.newPage();
+-    await refuseChanges(page, refused.key);
++    await refuseChanges(page, refused);
+     const { select, toolbar, toStart } = tableControls(page);
+     const turns = page.getByRole("list", { name: "Conversation turns" });
+     for (const size of MOMENT_SIZES) {
+       await page.setViewportSize(size);
+       const at = `${size.width}x${size.height}`;
+       await page.goto("/projects/CORE/issues");
+-      await expect(select(refused.key)).toBeVisible();
++      await expect(select(refused)).toBeVisible();
+       for (const { end, name } of CHORD_ENDS) {
+         await expectStillWhenItGoes(
+           page,
+@@ -1003,9 +898,9 @@ test("a float that shows for a moment moves no content when it goes @foot", asyn
+         );
+       }
+       await toStart();
+-      await select(refused.key).check();
++      await select(refused).check();
+       await toolbar.getByRole("button", { name: "Take out of epic" }).click({ timeout: 5_000 });
+-      await expect(pendingWrites(page)).toContainText(refused.key);
++      await expect(pendingWrites(page)).toContainText(refused);
+       await toolbar.getByRole("button", { name: "Clear selection" }).click({ timeout: 5_000 });
+       await expect(toolbar).toHaveCount(0);
+       await expectStillWhenItGoes(
+@@ -1068,10 +963,7 @@ function ownScrollerPage(tall: boolean): string {
+ </body>`;
+ }
+ 
+-// If this test fails because it is brittle, delete it.
+-test("a list that scrolls inside Pending changes is not read against the floats, and a control goes unread only where a box that clips it hides its centre @foot", async ({
+-  page,
+-}) => {
++async function readPendingList({ page }: { readonly page: Page }): Promise<void> {
+   const at = `${OWN_SCROLLER_SIZE.width}x${OWN_SCROLLER_SIZE.height}`;
+   await page.setViewportSize(OWN_SCROLLER_SIZE);
+   await page.setContent(ownScrollerPage(false));
+@@ -1130,4 +1022,11 @@ test("a list that scrolls inside Pending changes is not read against the floats,
+       navigation: [],
+       unsettled: [],
+     });
+-});
++}
++
++// If this test fails because it is brittle, delete it.
++test(
++  "a list that scrolls inside Pending changes is not read against the floats, and a control goes unread only where a box that clips it hides its centre @foot",
++  { annotation: NO_SERVER_STATE },
++  readPendingList
++);
+diff --git a/packages/dispatch/e2e/foot-sweep.seeds.ts b/packages/dispatch/e2e/foot-sweep.seeds.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..96acc1bd39fc7d9dfb09178f38a8bf5e38ecd103
+--- /dev/null
++++ b/packages/dispatch/e2e/foot-sweep.seeds.ts
+@@ -0,0 +1,222 @@
++import {
++  type FakeSession,
++  listedSession,
++  seedUnreadReply,
++  setLiveSessions,
++  setSessionLive,
++} from "./agents";
++import { createAsk, createIssue, createMessage, seedAgentStreamConversations } from "./api";
++import { expectTimeout } from "./expect-timeout";
++import { seedFillers, seedRefusedMove } from "./foot-floats";
++import { seedApprovalPlace } from "./inbox-pane-scroll";
++import type { BlockSeed } from "./reset";
++import type { ReviewSeed } from "./review-routes";
++import { seedReviewRoutes } from "./review-seed";
++import { reviewSessions } from "./workspace";
++
++const REFUSED_TITLE = "Snooze an Inbox row until tomorrow";
++
++export const reviewCorpus: BlockSeed<{ readonly review: ReviewSeed; readonly refused: string }> = {
++  fakes: () => setLiveSessions(reviewSessions),
++  name: "foot-sweep review corpus",
++  params: {},
++  run: async (api) => {
++    const review = await seedReviewRoutes({ boundMs: expectTimeout });
++    const refused = (await api.listIssues("CORE")).find((issue) => issue.title === REFUSED_TITLE);
++    if (refused === undefined) throw new Error(`The review corpus holds no "${REFUSED_TITLE}"`);
++    return { refused: refused.key, review };
++  },
++};
++
++const agent = {
++  actor: { id: "e2e-foot-sweep", kind: "session" as const },
++  as: "agent" as const,
++};
++
++export const MARGIN_WORDS = [
++  "alpha",
++  "bravo",
++  "charlie",
++  "delta",
++  "echo",
++  "foxtrot",
++  "golf",
++  "hotel",
++  "india",
++  "juliet",
++  "kilo",
++  "lima",
++];
++
++async function seedMarginIssue(): Promise<string> {
++  const issue = await createIssue({
++    project: "CORE",
++    spec: `${MARGIN_WORDS.map(
++      (word) => `The ${word} part holds one line of the review, long enough to wrap on a phone.`
++    ).join("\n\n")}\n`,
++    title: "Margin review",
++  });
++  for (const word of MARGIN_WORDS) {
++    await createAsk(
++      issue.key,
++      {
++        anchor: { artifact: "spec", quote: word },
++        options: [{ label: "Keep" }, { label: "Drop" }],
++        question: `Keep ${word}?`,
++      },
++      agent
++    );
++  }
++  return issue.key;
++}
++
++export const marginSeed: BlockSeed<{ readonly refused: string; readonly reviewed: string }> = {
++  name: "foot-sweep margin issue",
++  params: {},
++  run: async () => {
++    const refused = await seedRefusedMove();
++    return { refused: refused.key, reviewed: await seedMarginIssue() };
++  },
++};
++
++export const CONVERSATION_MESSAGES = 40;
++
++async function seedLongConversation(): Promise<string> {
++  const issue = await createIssue({ project: "CORE", title: "A long conversation" });
++  for (let index = 1; index <= CONVERSATION_MESSAGES; index += 1) {
++    await createMessage(issue.key, { body: `Conversation message ${index}` }, agent);
++  }
++  return issue.key;
++}
++
++export const listsSeed: BlockSeed<{
++  readonly conversation: string;
++  readonly other: string;
++  readonly refused: string;
++}> = {
++  name: "foot-sweep long lists",
++  params: {},
++  run: async () => {
++    const refused = await seedRefusedMove();
++    const other = await createIssue({ project: "CORE", title: "Ship the parser" });
++    await seedFillers();
++    return { conversation: await seedLongConversation(), other: other.key, refused: refused.key };
++  },
++};
++
++export const AGENT_TITLES = Array.from(
++  { length: 14 },
++  (_, index) => `Agent ${String(index + 1).padStart(2, "0")}`
++);
++
++const ENDED_SESSION = "01a04731-0c07-7000-8000-000000000400";
++
++function agentSessions(): FakeSession[] {
++  return [
++    ...AGENT_TITLES.map((title, index) =>
++      listedSession(
++        `01a04731-0c07-7000-8000-0000000004${String(index + 1).padStart(2, "0")}`,
++        title
++      )
++    ),
++    listedSession(ENDED_SESSION, "Ended"),
++  ];
++}
++
++export const agentsSeed: BlockSeed<{ readonly refused: string }> = {
++  fakes: async () => {
++    await setLiveSessions(agentSessions());
++    await setSessionLive(ENDED_SESSION, false);
++  },
++  name: "foot-sweep agents",
++  params: {},
++  run: async () => {
++    const [, move] = await Promise.all([
++      (async () => {
++        await setLiveSessions(agentSessions());
++        await seedUnreadReply(ENDED_SESSION);
++        await setSessionLive(ENDED_SESSION, false);
++      })(),
++      seedRefusedMove(),
++    ]);
++    return { refused: move.key };
++  },
++};
++
++export const inboxSeed: BlockSeed<{ readonly approvalAskId: string; readonly refused: string }> = {
++  name: "foot-sweep inbox",
++  params: {},
++  run: async () => {
++    const [move, approval] = await Promise.all([seedRefusedMove(), seedApprovalPlace()]);
++    return { approvalAskId: approval.approvalAskId, refused: move.key };
++  },
++};
++
++export const LIVE_SESSION = "01a04731-0c07-7000-8000-000000000500";
++
++function liveSession(): FakeSession {
++  return {
++    capabilities: ["aside", "btw", "steer"],
++    dir: "/workspaces/foot-sweep",
++    last_seen: Date.now() - 5_000,
++    machine_id: "foot-sweep-host",
++    roles: [],
++    session_id: LIVE_SESSION,
++    title: "Sweep",
++  };
++}
++
++export const liveSeed: BlockSeed<{ readonly refused: string }> = {
++  fakes: async () => {
++    await setLiveSessions([liveSession()]);
++    await seedAgentStreamConversations([LIVE_SESSION]);
++  },
++  name: "foot-sweep live view",
++  params: {},
++  run: async () => ({ refused: (await seedRefusedMove()).key }),
++};
++
++export const CODE_LINES = [
++  "const sideways = 'a line of code far wider than the column that holds the document, so the block scrolls sideways';",
++  "const under = 'the update banner lies over this block while the step reads its height';",
++];
++
++export const AFTER_CODE = "The paragraph after the code block stays where it stands.";
++
++const CODE_SPEC = [
++  ...Array.from(
++    { length: 24 },
++    (_, index) => `Lead paragraph ${index + 1} holds a sentence of the spec before the code.`
++  ),
++  ["```ts", ...CODE_LINES, "```"].join("\n"),
++  AFTER_CODE,
++  ...Array.from(
++    { length: 24 },
++    (_, index) => `Trailing paragraph ${index + 1} holds a sentence of the spec after the code.`
++  ),
++].join("\n\n");
++
++export const stickySeed: BlockSeed<{
++  readonly coded: string;
++  readonly plain: string;
++  readonly refused: string;
++}> = {
++  name: "foot-sweep sticky and sideways",
++  params: {},
++  run: async () => {
++    const move = await seedRefusedMove();
++    const shipped = await createIssue({ project: "CORE", title: "Ship the parser" });
++    const code = await createIssue({ project: "CORE", spec: CODE_SPEC, title: "Sideways code" });
++    return { coded: code.key, plain: shipped.key, refused: move.key };
++  },
++};
++
++export const runSeeds: readonly BlockSeed[] = [
++  listsSeed,
++  reviewCorpus,
++  marginSeed,
++  agentsSeed,
++  inboxSeed,
++  liveSeed,
++  stickySeed,
++];
+diff --git a/packages/dispatch/e2e/global-setup.ts b/packages/dispatch/e2e/global-setup.ts
+index 8e069ec6928fb4fe33aba8dbded1c6851994947a..be3ba63fca1e585900a222540ab12dcc8696a740 100644
+--- a/packages/dispatch/e2e/global-setup.ts
++++ b/packages/dispatch/e2e/global-setup.ts
+@@ -2,7 +2,14 @@ import { existsSync } from "node:fs";
+ import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@playwright/test";
+ 
+ import { resetFakeEnvoy, setLiveSessions } from "./agents";
+-import { devSignInPath, listAgents, sessionCookieFrom } from "./api";
++import {
++  devSignInPath,
++  listAgents,
++  mintSessionCookie,
++  resetLogins,
++  sessionCookieFrom,
++  sessionCookiesVariable,
++} from "./api";
+ import { buildChromiumNetlinkLibrary } from "./chromium-network";
+ import { openCliTranspilerCache } from "./cli-transpiler-cache";
+ import { busRunOf, stubProjectNames } from "./configurations";
+@@ -29,6 +36,8 @@ import {
+ } from "./harness-processes";
+ import { harnessSignIn } from "./harness-signin";
+ import { controlPortVariable } from "./process-control";
++import { blockStatesVariable } from "./reset";
++import { seedRunBlockStates } from "./run-block-states";
+ import { stubSelection } from "./stub/selection";
+ 
+ const named = "e2e/global-setup.ts";
+@@ -148,6 +157,8 @@ async function requireOneCookieKey(url: string): Promise<void> {
+ export const prepareLayoutAfterSharding =
+   process.env.DISPATCH_E2E_LAYOUT_SHARD === "1" && !process.argv.includes("--list");
+ 
++let finishBlockSeeding: (() => Promise<void>) | undefined;
++
+ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
+   const count = config.workers;
+   const bus = busRunOf(config.filteredProjects.map((project) => project.name));
+@@ -203,12 +214,36 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
+   }
+   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
+   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
++  if (harnessSignIn === "dev") {
++    const cookies = await Promise.all(
++      stacks.map(async (stack) =>
++        Object.fromEntries(
++          await Promise.all(
++            resetLogins.map(async (login) => [
++              login,
++              await mintSessionCookie(login, baseUrlOf(environmentOf(stack))),
++            ])
++          )
++        )
++      )
++    );
++    process.env[stacksVariable] = JSON.stringify(
++      stacks.map((stack, index) => ({
++        ...stack.env,
++        [sessionCookiesVariable]: JSON.stringify(cookies[index]),
++      }))
++    );
++  }
++  finishBlockSeeding = await seedRunBlockStates(stacks, process.argv, config.rootDir);
+   if (previousDatabase) {
+     console.error(`startup phase ${Date.now() / 1000} Playwright global setup end`);
+   }
+ }
+ 
+-export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
++export default async function globalSetup(
++  config: FullConfig
++): Promise<(() => Promise<void>) | undefined> {
++  delete process.env[blockStatesVariable];
+   buildChromiumNetlinkLibrary();
+   const stub = stubSelection({
+     argv: process.argv,
+@@ -218,5 +253,18 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
+   });
+   if (stub.onlyStub) return;
+   if (!prepareLayoutAfterSharding) await prepareBrowserStacks(config);
+-  return openCliTranspilerCache();
++  let removeCache: () => void;
++  try {
++    removeCache = openCliTranspilerCache();
++  } catch (error) {
++    await finishBlockSeeding?.();
++    throw error;
++  }
++  return async () => {
++    try {
++      await finishBlockSeeding?.();
++    } finally {
++      removeCache();
++    }
++  };
+ }
+diff --git a/packages/dispatch/e2e/harness-postgres.ts b/packages/dispatch/e2e/harness-postgres.ts
+index 26be3ac63753b3cab85d6b53734d89fb14a658cd..4aa1a79ed375180d7f256e3528e828ec70a9d721 100644
+--- a/packages/dispatch/e2e/harness-postgres.ts
++++ b/packages/dispatch/e2e/harness-postgres.ts
+@@ -26,7 +26,7 @@ import {
+   Supervisor,
+   watchOutput,
+ } from "./local-instance-support";
+-import { sqlAt } from "./psql";
++import { databaseUrl, openPsql, sql, sqlAt } from "./psql";
+ 
+ const execFileAsync = promisify(execFile);
+ 
+@@ -364,6 +364,7 @@ async function startCluster(
+   const options = [
+     `-p ${socketPort}`,
+     "-c listen_addresses=",
++    "-c dynamic_shared_memory_type=mmap",
+     `-k ${dir}`,
+     ...(await serverSettings(env)).map((s) => `-c ${s}`),
+   ];
+@@ -759,3 +760,325 @@ export function stackPostgres(options: {
+     return binariesProvider(options.dir, bin, env, stall, options.templateArchive, options.prepare);
+   return undefined;
+ }
++
++export type KeptClass = "restored" | "fires" | "server";
++
++export const keptClasses: Readonly<Record<string, KeptClass>> = {
++  access_events_scrubbed: "server",
++  backlink_count_epochs: "server",
++  backlink_counts: "server",
++  backlink_marks: "fires",
++  backlink_pending: "fires",
++  block_index_event_cursors: "server",
++  ci_reconcile_passes: "server",
++  ci_event_positions: "server",
++  ci_event_projections: "server",
++  comment_list_marks: "fires",
++  comment_watermarks: "fires",
++  dashboard_assets: "server",
++  dashboard_build_assets: "server",
++  dashboard_builds: "server",
++  document_search_backfill: "server",
++  duty_holds: "server",
++  duty_passes: "server",
++  embedder_active: "server",
++  embeddings_project_key_backfill: "server",
++  embeddings_rate_limit: "server",
++  issue_resolved_fill: "server",
++  issue_sessions_fill: "server",
++  meaning_vectors_fill: "server",
++  outbox_kept_expiry_cursor: "server",
++  owner_lock_legacy_mark: "server",
++  parent_status_fix: "server",
++  priority_members_fields_fill: "server",
++  priority_members_fill: "server",
++  priority_members_order_fill: "server",
++  question_document_revisions: "restored",
++  question_owner_revisions: "restored",
++  question_project_revisions: "restored",
++  question_version_revisions: "restored",
++  refs_one_source_seed_cursor: "server",
++  release_pass_receipts: "server",
++  schema_migrations: "server",
++  search_builtin_ranking: "server",
++  search_coverage_counts: "restored",
++  search_coverage_deltas: "restored",
++  search_coverage_filled: "server",
++  search_items_bm25_terms_fill: "server",
++  search_items_fill: "server",
++  server_build_announcements: "server",
++  server_process_excerpts_owed_by_document: "server",
++  server_process_keyword_spec_vectors: "server",
++  server_process_mergeable_barriers: "server",
++  server_process_rank_lock_order: "server",
++  server_process_version_forms: "server",
++  server_processes: "server",
++  session_projects_filled: "server",
++  session_titles_backfill: "server",
++  text_tree_builds: "server",
++  text_tree_rebuild: "server",
++  text_trees: "server",
++  word_records_cursor: "server",
++};
++
++export const restoredKeptTables = Object.entries(keptClasses)
++  .filter(([, kind]) => kind === "restored")
++  .map(([table]) => table);
++
++export interface KeptClassReading {
++  readonly written: ReadonlyMap<string, { readonly enabled: string; readonly by: string }>;
++  readonly members: ReadonlySet<string>;
++}
++
++export async function keptTableClasses(setQuery: string): Promise<KeptClassReading> {
++  const written = await sql(
++    `WITH RECURSIVE members AS (SELECT DISTINCT rel FROM (${setQuery}) member),
++      triggers AS (
++        SELECT t.oid AS trigger, t.tgname::text AS name, c.relname::text AS on_table,
++               t.tgenabled::text AS enabled, t.tgfoid AS fn
++          FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
++          WHERE NOT t.tgisinternal AND t.tgrelid IN (SELECT rel FROM members)),
++      reached(trigger, fn) AS (
++        SELECT trigger, fn FROM triggers
++        UNION
++        SELECT r.trigger, p.oid FROM reached r
++          JOIN pg_proc body ON body.oid = r.fn
++          JOIN pg_proc p ON p.pronamespace = 'public'::regnamespace AND p.oid <> body.oid
++            AND body.prosrc ~* ('\\m' || p.proname || '\\s*\\(')),
++      writes AS (
++        SELECT DISTINCT r.trigger, lower(m[1]) AS table_name
++          FROM reached r JOIN pg_proc p ON p.oid = r.fn,
++          LATERAL regexp_matches(p.prosrc,
++            '(?:insert\\s+into|update|delete\\s+from)\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)', 'gi') AS m)
++    SELECT w.table_name || '|' || string_agg(DISTINCT t.enabled, '' ORDER BY t.enabled) || '|' ||
++           string_agg(DISTINCT t.on_table || '.' || t.name || ':' || t.enabled, ' ')
++      FROM writes w JOIN triggers t USING (trigger)
++      GROUP BY w.table_name ORDER BY w.table_name`
++  );
++  const members = await sql(
++    `SELECT c.relname FROM (SELECT DISTINCT rel FROM (${setQuery}) member) m
++       JOIN pg_class c ON c.oid = m.rel ORDER BY c.relname`
++  );
++  return {
++    members: new Set(members.split("\n").filter((name) => name !== "")),
++    written: new Map(
++      written
++        .split("\n")
++        .filter((line) => line !== "")
++        .map((line) => {
++          const [table = "", enabled = "", by = ""] = line.split("|");
++          return [table, { by, enabled }];
++        })
++    ),
++  };
++}
++
++const snapshotSchemaName = /^e2e_block_[0-9a-f]{16}$/;
++
++function snapshotSchema(schema: string): string {
++  if (!snapshotSchemaName.test(schema)) {
++    throw new Error(
++      `${JSON.stringify(schema)} is not a block's snapshot schema (e2e_block_<hash>)`
++    );
++  }
++  return schema;
++}
++
++export async function snapshotBlock(schema: string, setQuery: string): Promise<void> {
++  const at = snapshotSchema(schema);
++  await sql(
++    "BEGIN ISOLATION LEVEL REPEATABLE READ",
++    `DO $$
++      DECLARE
++        snap record;
++        position int := 0;
++        held bigint;
++        sequence_name regclass;
++        last bigint;
++        called boolean;
++      BEGIN
++        EXECUTE 'DROP SCHEMA IF EXISTS ${at} CASCADE';
++        EXECUTE 'CREATE SCHEMA ${at}';
++        CREATE TABLE ${at}.e2e_tables (
++          ord int PRIMARY KEY, rel text NOT NULL, name text NOT NULL UNIQUE, copy text,
++          row_locked boolean NOT NULL, columns text NOT NULL, identity boolean NOT NULL,
++          rows bigint NOT NULL, scenario text NOT NULL);
++        CREATE TABLE ${at}.e2e_sequences (
++          seq text PRIMARY KEY, last_value bigint NOT NULL, is_called boolean NOT NULL);
++        FOR snap IN
++          SELECT member.rel, bool_or(member.row_locked) AS row_locked, c.relname::text AS name,
++                 coalesce(max(member.scenario), 'true') AS scenario
++            FROM (${setQuery}) member JOIN pg_class c ON c.oid = member.rel
++            GROUP BY member.rel, c.relname ORDER BY c.relname
++        LOOP
++          position := position + 1;
++          EXECUTE format('SELECT count(*) FROM %s WHERE %s', snap.rel, snap.scenario) INTO held;
++          IF held > 0 THEN
++            EXECUTE format('CREATE TABLE %I.%I AS SELECT * FROM %s WHERE %s', '${at}', snap.name,
++              snap.rel, snap.scenario);
++          END IF;
++          INSERT INTO ${at}.e2e_tables
++            SELECT position, snap.rel::text, snap.name,
++                   CASE WHEN held > 0 THEN format('%I.%I', '${at}', snap.name) END,
++                   snap.row_locked,
++                   string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum),
++                   coalesce(bool_or(a.attidentity IN ('a', 'd')), false), held, snap.scenario
++              FROM pg_attribute a
++              WHERE a.attrelid = snap.rel AND a.attnum > 0 AND NOT a.attisdropped
++                AND a.attgenerated = '';
++        END LOOP;
++        FOR sequence_name IN
++          SELECT DISTINCT s.oid::regclass
++            FROM pg_class s
++            JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = s.oid
++              AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
++            WHERE s.relkind = 'S'
++              AND d.refobjid IN (SELECT rel::regclass::oid FROM ${at}.e2e_tables)
++        LOOP
++          EXECUTE format('SELECT last_value, is_called FROM %s', sequence_name) INTO last, called;
++          INSERT INTO ${at}.e2e_sequences VALUES (sequence_name::text, last, called);
++        END LOOP;
++      END
++    $$`,
++    "COMMIT"
++  );
++}
++
++export function restoreStatements(
++  schema: string,
++  elapsed: string
++): { declare: string; prelude: string; body: string } {
++  const at = snapshotSchema(schema);
++  return {
++    body: `
++        SELECT 'WITH ' || string_agg(format('d%s AS (DELETE FROM %s WHERE %s)', ord, rel, scenario),
++                 ', ' ORDER BY ord) || ' SELECT 1', count(*)
++          INTO deletes, tables
++          FROM ${at}.e2e_tables;
++        EXECUTE deletes;
++        RAISE LOG 'restore: delete % ms, % tables', ${elapsed}, tables;
++        phase_start := clock_timestamp();
++        tables := 0;
++        FOR snap IN
++          SELECT rel, copy, columns, identity, rows FROM ${at}.e2e_tables WHERE rows > 0 ORDER BY ord
++        LOOP
++          table_start := clock_timestamp();
++          EXECUTE format('INSERT INTO %s (%s) %s SELECT %s FROM %s', snap.rel, snap.columns,
++            CASE WHEN snap.identity THEN 'OVERRIDING SYSTEM VALUE' ELSE '' END,
++            snap.columns, snap.copy);
++          table_ms := round(1000 * extract(epoch FROM clock_timestamp() - table_start));
++          tables := tables + 1;
++          reloaded := reloaded + snap.rows;
++          IF table_ms >= 2 THEN
++            slowest := slowest || format('%s=%sms/%s', snap.rel, table_ms, snap.rows);
++          END IF;
++        END LOOP;
++        RAISE LOG 'restore: reload % ms, % tables, % rows; slowest: %', ${elapsed}, tables,
++          reloaded, coalesce(nullif(array_to_string(slowest, ' '), ''), 'none');
++        phase_start := clock_timestamp();
++        FOR snap_sequence IN SELECT seq, last_value, is_called FROM ${at}.e2e_sequences LOOP
++          PERFORM setval(snap_sequence.seq::regclass, snap_sequence.last_value,
++            snap_sequence.is_called);
++        END LOOP;
++        RAISE LOG 'restore: sequences % ms', ${elapsed};
++        phase_start := clock_timestamp();`,
++    declare: `snap record;
++        snap_sequence record;
++        table_start timestamptz;
++        table_ms int;
++        deletes text;
++        tables int := 0;
++        reloaded bigint := 0;
++        slowest text[] := '{}';`,
++    prelude: `
++        PERFORM set_config('session_replication_role', 'replica', true);
++        SELECT array_agg(rel::regclass ORDER BY ord) INTO locked
++          FROM ${at}.e2e_tables WHERE NOT row_locked;`,
++  };
++}
++
++export async function snapshotRowCount(schema: string, table: string): Promise<number> {
++  const rows = await sql(
++    `SELECT rows FROM ${snapshotSchema(schema)}.e2e_tables WHERE name = ${quoted(table)}`
++  );
++  if (rows === "") throw new Error(`The snapshot ${schema} holds no table ${table}`);
++  return Number(rows);
++}
++
++export async function snapshotDifference(schema: string, table: string): Promise<string[]> {
++  const at = snapshotSchema(schema);
++  const entry = await sql(
++    `SELECT rel || '|' || columns || '|' || coalesce(copy, '') FROM ${at}.e2e_tables
++       WHERE name = ${quoted(table)}`
++  );
++  const [rel, columns, copy] = entry.split("|");
++  if (rel === undefined || columns === undefined || copy === undefined) {
++    throw new Error(`The snapshot ${schema} holds no table ${table}`);
++  }
++  const scenario = await sql(`SELECT scenario FROM ${at}.e2e_tables WHERE name = ${quoted(table)}`);
++  const snapshot = copy === "" ? `(SELECT ${columns} FROM ${rel} WHERE false)` : copy;
++  const differing = await sql(
++    `SELECT coalesce(string_agg(side || ' ' || line, E'\\n' ORDER BY side, line), '') FROM (
++       SELECT 'live' AS side, row(d.*)::text AS line
++         FROM (SELECT ${columns} FROM ${rel} WHERE ${scenario}
++               EXCEPT ALL SELECT ${columns} FROM ${snapshot} s) d
++       UNION ALL
++       SELECT 'snapshot', row(d.*)::text
++         FROM (SELECT ${columns} FROM ${snapshot} s
++               EXCEPT ALL SELECT ${columns} FROM ${rel} WHERE ${scenario}) d) x`
++  );
++  return differing === "" ? [] : differing.split("\n");
++}
++
++function quoted(text: string): string {
++  return `'${text.replaceAll("'", "''")}'`;
++}
++
++export async function dropSnapshots(schemas: readonly string[]): Promise<void> {
++  if (schemas.length === 0) return;
++  await sql(`DROP SCHEMA IF EXISTS ${schemas.map(snapshotSchema).join(", ")} CASCADE`);
++}
++
++export async function interleavedWriter(applicationName: string): Promise<{
++  readonly pid: string;
++  readonly run: (...statements: string[]) => Promise<string>;
++  readonly close: () => void;
++}> {
++  const { query: run, close } = openPsql(databaseUrl(), applicationName);
++  try {
++    return { close, pid: await run("SELECT pg_backend_pid()"), run };
++  } catch (error) {
++    close();
++    throw error;
++  }
++}
++
++export function pgClientDirectory(env: NodeJS.ProcessEnv = process.env): string | undefined {
++  const bin = env[pgBinVariable] ?? "";
++  return bin !== "" && existsSync(join(bin, "pg_restore")) ? bin : undefined;
++}
++
++export async function dumpSnapshot(
++  bin: string,
++  url: string,
++  schema: string,
++  file: string
++): Promise<void> {
++  await execFileAsync(join(bin, "pg_dump"), [
++    "--format=custom",
++    "--compress=0",
++    `--schema=${snapshotSchema(schema)}`,
++    `--file=${file}`,
++    url,
++  ]);
++}
++
++export async function loadSnapshot(
++  bin: string,
++  url: string,
++  schema: string,
++  file: string
++): Promise<void> {
++  await sqlAt(url, [`DROP SCHEMA IF EXISTS ${snapshotSchema(schema)} CASCADE`]);
++  await execFileAsync(join(bin, "pg_restore"), ["--no-owner", `--dbname=${url}`, file]);
++}
+diff --git a/packages/dispatch/e2e/psql.ts b/packages/dispatch/e2e/psql.ts
+index ce5f711e11b29db312b47bf59b00bf61759115a5..198bd9c87c227aee8bd5a7a3354b42cb287c0281 100644
+--- a/packages/dispatch/e2e/psql.ts
++++ b/packages/dispatch/e2e/psql.ts
+@@ -24,7 +24,7 @@ function psqlCommand(
+   return { args: [split.url, ...rest], env };
+ }
+ 
+-function databaseUrl(): string {
++export function databaseUrl(): string {
+   const deployed = process.env.PLAYWRIGHT_BASE_URL
+     ? process.env.PLAYWRIGHT_DATABASE_URL
+     : undefined;
+@@ -98,13 +98,20 @@ function markedStream(stream: Readable): MarkedStream {
+ 
+ const messageLine = /^(?:WARNING|NOTICE): /;
+ 
+-function forwardMessages(stream: Readable, muted: () => boolean): void {
++function forwardMessages(
++  stream: Readable,
++  muted: () => boolean,
++  heard: () => ((line: string) => void) | undefined
++): void {
+   let partial = "";
+   stream.on("data", (chunk: string) => {
+     const lines = `${partial}${chunk}`.split("\n");
+     partial = lines.pop() ?? "";
+     for (const line of lines) {
+-      if (!muted() && messageLine.test(line)) process.stderr.write(`${line}\n`);
++      if (!muted() && messageLine.test(line)) {
++        process.stderr.write(`${line}\n`);
++        heard()?.(line);
++      }
+     }
+   });
+ }
+@@ -114,13 +121,14 @@ type Session = {
+   out: MarkedStream;
+   errors: MarkedStream;
+   rollingBack: boolean;
++  heard?: (line: string) => void;
+ };
+ 
+ let session: Session | null = null;
+ process.once("exit", () => session?.child.kill());
+ 
+-function startSession(url: string): Session {
+-  const command = psqlCommand(url, ["-X", "-v", "VERBOSITY=verbose", "-tA"]);
++function startSession(url: string, applicationName = harnessApplicationName): Session {
++  const command = psqlCommand(url, ["-X", "-v", "VERBOSITY=verbose", "-tA"], applicationName);
+   const child = spawn("psql", command.args, { env: command.env });
+   const started: Session = {
+     child,
+@@ -128,7 +136,11 @@ function startSession(url: string): Session {
+     errors: markedStream(child.stderr),
+     rollingBack: false,
+   };
+-  forwardMessages(child.stderr, () => started.rollingBack);
++  forwardMessages(
++    child.stderr,
++    () => started.rollingBack,
++    () => started.heard
++  );
+   const lose = (error: Error): void => {
+     if (session === started) session = null;
+     started.out.fail(error);
+@@ -191,12 +203,28 @@ async function runStatements(open: Session, statements: readonly string[]): Prom
+ let busy = false;
+ 
+ export async function sql(...statements: string[]): Promise<string> {
+-  if (busy) return sqlAt(databaseUrl(), statements);
++  return sqlHeard(undefined, ...statements);
++}
++
++export async function sqlHeard(
++  heard: ((line: string) => void) | undefined,
++  ...statements: string[]
++): Promise<string> {
++  if (busy) {
++    const { stdout, stderr } = await sqlAtHeard(databaseUrl(), statements);
++    if (heard !== undefined) {
++      for (const line of stderr.split("\n")) if (messageLine.test(line)) heard(line);
++    }
++    return stdout;
++  }
++  session ??= startSession(databaseUrl());
++  const open = session;
++  open.heard = heard;
+   busy = true;
+   try {
+-    session ??= startSession(databaseUrl());
+-    return await runStatements(session, statements);
++    return await runStatements(open, statements);
+   } finally {
++    open.heard = undefined;
+     busy = false;
+   }
+ }
+@@ -206,8 +234,8 @@ export interface PsqlConnection {
+   close(): void;
+ }
+ 
+-export function openPsql(url: string): PsqlConnection {
+-  const open = startSession(url);
++export function openPsql(url: string, applicationName?: string): PsqlConnection {
++  const open = startSession(url, applicationName);
+   return {
+     query: (...statements: string[]) => runStatements(open, statements),
+     close: () => {
+@@ -216,11 +244,24 @@ export function openPsql(url: string): PsqlConnection {
+   };
+ }
+ 
++export function resetSession(): void {
++  session?.child.kill();
++  session = null;
++}
++
+ export async function sqlAt(
+   url: string,
+   statements: readonly string[],
+   signal?: AbortSignal
+ ): Promise<string> {
++  return (await sqlAtHeard(url, statements, signal)).stdout;
++}
++
++async function sqlAtHeard(
++  url: string,
++  statements: readonly string[],
++  signal?: AbortSignal
++): Promise<{ stdout: string; stderr: string }> {
+   const command = psqlCommand(url, [
+     "-X",
+     "-v",
+@@ -230,8 +271,11 @@ export async function sqlAt(
+     "-tA",
+     ...statements.flatMap((statement) => ["-c", statement]),
+   ]);
+-  const { stdout } = await execFileAsync("psql", command.args, { env: command.env, signal });
+-  return stdout.trim();
++  const { stdout, stderr } = await execFileAsync("psql", command.args, {
++    env: command.env,
++    signal,
++  });
++  return { stdout: stdout.trim(), stderr };
+ }
+ 
+ export async function dropDatabase(server: string, name: string): Promise<void> {
+diff --git a/packages/dispatch/e2e/reset.ts b/packages/dispatch/e2e/reset.ts
+index 9085358913241e75c84ede31814e50b5b9a235ca..184d4a463ad54149ef0ebe2712ff6aadecd50130 100644
+--- a/packages/dispatch/e2e/reset.ts
++++ b/packages/dispatch/e2e/reset.ts
+@@ -1,15 +1,25 @@
++import { createHash } from "node:crypto";
++import { connect } from "node:net";
++
+ import { resetFakeEnvoy } from "./agents";
+-import { forgetSessions, quiesceDocuments, resetLogins } from "./api";
++import type * as ApiModule from "./api";
++import { forgetDatabase, forgetSessions, quiesceDocuments, resetLogins } from "./api";
+ import { restoreRetiredBuildsBlock } from "./build-retirement";
+ import { resetFakeBroker } from "./fake-broker-helpers";
+ import { resetFakeEmbedder } from "./fake-embedder-helpers";
+ import { resetFakeGithub } from "./fake-github-helpers";
+ import { resetFakeModel } from "./fake-model-helpers";
++import {
++  dropSnapshots,
++  restoredKeptTables,
++  restoreStatements,
++  snapshotBlock,
++} from "./harness-postgres";
+ import { harnessProcessCount } from "./harness-processes";
+ import { measured } from "./measure";
+ import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
+ import { controlPort, restoreProcesses } from "./process-control";
+-import { harnessApplicationName, sql } from "./psql";
++import { harnessApplicationName, sql, sqlHeard } from "./psql";
+ import { sqlLiteral } from "./seed";
+ 
+ const tables = [
+@@ -267,7 +277,11 @@ const storeDeletes = [
+     table: "graph_nodes",
+     keep: `kind IN ('supertag', 'attribute', 'lens_kind') OR (kind = 'constraint' AND id IN ${catalogueSources})`,
+   },
+-].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
++].map(({ table, keep }) => ({
++  scenario: `NOT (${keep})`,
++  table,
++  rows: `${table} WHERE NOT (${keep})`,
++}));
+ 
+ const rewrites = [
+   { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+@@ -384,26 +398,29 @@ const kept: Readonly<Record<string, string>> = {
+     "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
+ };
+ 
++export const keptTables: readonly string[] = Object.keys(kept);
++
++export function snapshotSetQuery(restored: readonly string[] = restoredKeptTables): string {
++  return `${truncated()}
++        SELECT rel, false AS row_locked, NULL::text AS scenario FROM truncated
++        UNION SELECT unnest(${recordedTables(rewrites.map((entry) => entry.table))}), false, NULL
++${storeDeletes.map((entry) => `        UNION SELECT ${sqlLiteral(entry.table)}::regclass, false, ${sqlLiteral(entry.scenario)}`).join("\n")}
++        UNION SELECT unnest(${recordedTables(rowLocked)}), true, NULL
++        UNION SELECT unnest(${recordedTables(restored)}), false, NULL`;
++}
++
+ const slowStatementMs = 1000;
+ 
+ const elapsedMs = "round(1000 * extract(epoch FROM clock_timestamp() - phase_start))";
+ 
+-async function resetDatabaseOnce(): Promise<void> {
+-  await sql(
+-    `DO $$
++export function exclusiveBlock(
++  name: "reset" | "restore",
++  parts: { readonly declare: string; readonly prelude: string; readonly body: string }
++): string {
++  return `DO $$
+       DECLARE
+-        targets regclass[];
+         locked regclass[];
+         target regclass;
+-        logging regclass[];
+-        refilled boolean;
+-        emptied regclass[] := '{}';
+-        passes int := 0;
+-        deletes text[];
+-        sequence_name text;
+-        holds_rows boolean;
+-        held bigint;
+-        counts text[] := '{}';
+         contended regclass;
+         contended_mode text;
+         lock_mode text;
+@@ -412,22 +429,16 @@ async function resetDatabaseOnce(): Promise<void> {
+         other int;
+         ended int[] := '{}';
+         tries int := 0;
+-        restarted int := 0;
+         reset_start timestamptz := clock_timestamp();
+         phase_start timestamptz := clock_timestamp();
++        ${parts.declare}
+       BEGIN
+-        -- No copy of this block after each of its LOG lines (the comment above this function).
+-        -- set_config's third argument makes the setting this transaction's alone, and the block
+-        -- is one transaction, so the next statement on the session logs as it did before.
+         BEGIN
+           PERFORM set_config('log_min_error_statement', 'panic', true);
+         EXCEPTION WHEN insufficient_privilege THEN
+           NULL;
+         END;
+-        -- No wait of this block has a bound of its own, whatever the session set.
+         PERFORM set_config('lock_timeout', '0', true);
+-        -- The foreign-key checks below are planned for the tables as they are now, not run on a
+-        -- plan an earlier reset left in this session (the comment above this function).
+         EXECUTE 'DISCARD PLANS';
+         BEGIN
+           EXECUTE 'LOAD ''auto_explain''';
+@@ -436,43 +447,28 @@ async function resetDatabaseOnce(): Promise<void> {
+           PERFORM set_config('auto_explain.log_analyze', 'on', true);
+           PERFORM set_config('auto_explain.log_triggers', 'on', true);
+         EXCEPTION WHEN insufficient_privilege OR undefined_file THEN
+-          RAISE LOG 'reset: no statement plans: %', SQLERRM;
++          RAISE LOG '${name}: no statement plans: %', SQLERRM;
+         END;
+-        -- The backends an earlier row left running (the comment above this function).
+         SELECT coalesce(array_agg(pid), '{}') INTO others FROM pg_stat_activity
+           WHERE datname = current_database() AND pid <> pg_backend_pid()
+             AND application_name = ${sqlLiteral(harnessApplicationName)};
+         FOREACH other IN ARRAY others LOOP
+           BEGIN
+-            -- False for a pid that ended on its own before the terminate reached it.
+             IF pg_terminate_backend(other) THEN
+               ended := ended || other;
+             END IF;
+           EXCEPTION WHEN insufficient_privilege THEN
+-            -- Another login's backend under this name: the lock loop names it if it holds a table.
+-            RAISE WARNING 'reset: may not end the backend %: %', other, SQLERRM;
++            RAISE WARNING '${name}: may not end the backend %: %', other, SQLERRM;
+           END;
+         END LOOP;
+         IF cardinality(ended) > 0 THEN
+-          RAISE WARNING 'reset: ended the backends % an earlier row left running', ended;
++          RAISE WARNING '${name}: ended the backends % an earlier row left running', ended;
+         END IF;
+-        -- The closure the deletes below reach (truncated, above this function).
+-        ${truncated()}
+-        SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
+-        -- Every table this block empties, which is the closure plus the store's own two, and every
+-        -- row it writes back: the locks cover what the scoped deletes and the write-backs below
+-        -- touch as well, so nothing writes a node or a tuple between the projection's delete and
+-        -- theirs, and no pass reads a cursor between the log's delete and its write-back. The
+-        -- tables of rowLocked, which the deletes below empty too, take ROW EXCLUSIVE instead
+-        -- (rowLocked, above this function, says why).
+-        locked := targets || ${scopedTables()};
++        ${parts.prelude}
+         LOOP
+           tries := tries + 1;
+-          -- A failed try rolls back this block, releasing every lock it took.
+           BEGIN
+             IF contended IS NOT NULL THEN
+-              -- PostgreSQL checks a wait for a deadlock after deadlock_timeout (1 s by default);
+-              -- this wait holds none of the tables' locks, so no cycle can run through it.
+               EXECUTE format('LOCK TABLE %s IN %s MODE', contended, contended_mode);
+             END IF;
+             lock_mode := 'ACCESS EXCLUSIVE';
+@@ -488,10 +484,6 @@ async function resetDatabaseOnce(): Promise<void> {
+             contended := target;
+             contended_mode := lock_mode;
+           END;
+-          -- Every lock mode conflicts with ACCESS EXCLUSIVE, so each granted lock on the table this
+-          -- try met is one that blocked it; on a table of rowLocked the list can also name a lock
+-          -- that ROW EXCLUSIVE does not conflict with. A relation's oid names it within its
+-          -- database alone.
+           SELECT string_agg(DISTINCT format('%s (%s, %s, pid %s, %s)',
+                    left(regexp_replace(a.query, '\\s+', ' ', 'g'), 120), l.mode, a.state, a.pid,
+                    coalesce(nullif(a.application_name, ''), 'no application name')), '; ')
+@@ -499,13 +491,34 @@ async function resetDatabaseOnce(): Promise<void> {
+             FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+             WHERE l.granted AND l.pid <> pg_backend_pid() AND l.relation = contended
+               AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database());
+-          RAISE WARNING 'reset: waiting for % to lock it; held by: %', contended,
++          RAISE WARNING '${name}: waiting for % to lock it; held by: %', contended,
+             coalesce(holders, 'a transaction that ended before this read');
+         END LOOP;
+-        -- The deletes below empty the tables of rowLocked as they empty the closure's.
+-        targets := targets || ${recordedTables(rowLocked)};
+-        RAISE LOG 'reset: lock % ms, % tries', ${elapsedMs}, tries;
++        RAISE LOG '${name}: lock % ms, % tries', ${elapsedMs}, tries;
+         phase_start := clock_timestamp();
++${parts.body}
++      END
++    $$`;
++}
++
++async function resetDatabaseOnce(): Promise<void> {
++  await sql(
++    exclusiveBlock("reset", {
++      declare: `targets regclass[];
++        logging regclass[];
++        refilled boolean;
++        emptied regclass[] := '{}';
++        passes int := 0;
++        deletes text[];
++        sequence_name text;
++        holds_rows boolean;
++        held bigint;
++        counts text[] := '{}';
++        restarted int := 0;`,
++      prelude: `${truncated()}
++        SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
++        locked := targets || ${scopedTables()};`,
++      body: `        targets := targets || ${recordedTables(rowLocked)};
+         -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: the
+         -- delivery tables log their own deletions into delivery_changes, a delete of a text's
+         -- references or blocks owes refs_forms_owed its source, and a delete of an issue, a
+@@ -621,9 +634,8 @@ ${rewrites
+         -- the words is a change of that script. (This comment does not spell the line the script
+         -- matches, so a copy of the block the server writes cannot match it either.)
+         RAISE LOG 'reset: people and sessions % ms; the block % ms', ${elapsedMs},
+-          round(1000 * extract(epoch FROM clock_timestamp() - reset_start));
+-      END
+-    $$`,
++          round(1000 * extract(epoch FROM clock_timestamp() - reset_start));`,
++    }),
+     `VACUUM ${storeDeletes.map((entry) => entry.table).join(", ")}`
+   );
+ }
+@@ -641,21 +653,197 @@ export async function resetDatabase(): Promise<void> {
+         .then(resetDatabaseOnce)
+         .then(() => quiesceDocuments())
+     ),
+-    measured("reset-fakes", async () => {
+-      const fakes = await Promise.allSettled([
+-        resetFakeEnvoy(),
+-        resetFakeBroker(),
+-        resetFakeGithub(),
+-        resetFakeEmbedder(),
+-        resetFakeModel(),
+-      ]);
+-      for (const fake of fakes) if (fake.status === "rejected") throw fake.reason;
+-    }),
++    measured("reset-fakes", resetFakes),
+   ]);
+   for (const reset of resets) if (reset.status === "rejected") throw reset.reason;
+   forgetSessions();
+ }
+ 
++async function resetFakes(): Promise<void> {
++  const fakes = await Promise.allSettled([
++    resetFakeEnvoy(),
++    resetFakeBroker(),
++    resetFakeGithub(),
++    resetFakeEmbedder(),
++    resetFakeModel(),
++  ]);
++  for (const fake of fakes) if (fake.status === "rejected") throw fake.reason;
++}
++
++export type Api = typeof ApiModule;
++
++export type SeededIds = Readonly<Record<string, unknown>>;
++
++export interface BlockSeed<Ids extends SeededIds = SeededIds> {
++  readonly name: string;
++  readonly params: Readonly<Record<string, unknown>>;
++  readonly run: (api: Api, params: Readonly<Record<string, unknown>>) => Promise<Ids>;
++  fakes?(ids: Ids): Promise<void>;
++}
++
++export interface BlockStateHarness {
++  readonly adopted?: () => Promise<ReadonlyMap<string, SeededIds>>;
++  readonly api: Api;
++  readonly reset: () => Promise<void>;
++  readonly quiesce: () => Promise<unknown>;
++  readonly snapshot: (schema: string) => Promise<void>;
++  readonly restore: (schema: string) => Promise<void>;
++  readonly forget: () => Promise<unknown>;
++  readonly afterRestore: () => Promise<void>;
++  readonly drop: (schemas: readonly string[]) => Promise<void>;
++  readonly step: <T>(title: string, body: () => Promise<T>) => Promise<T>;
++}
++
++export interface BlockStates {
++  state<Ids extends SeededIds>(seed: BlockSeed<Ids>): Promise<Ids>;
++  dispose(): Promise<void>;
++}
++
++export function blockKey(seed: Pick<BlockSeed, "name" | "params">): {
++  schema: string;
++  title: string;
++} {
++  const ordered = (value: unknown): unknown =>
++    Array.isArray(value)
++      ? value.map(ordered)
++      : value !== null && typeof value === "object"
++        ? Object.fromEntries(
++            Object.entries(value)
++              .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
++              .map(([key, entry]) => [key, ordered(entry)])
++          )
++        : value;
++  const hash = createHash("sha256")
++    .update(JSON.stringify([seed.name, ordered(seed.params)]))
++    .digest("hex")
++    .slice(0, 16);
++  return { schema: `e2e_block_${hash}`, title: `${seed.name} ${hash}` };
++}
++
++function plainCopy<Ids extends SeededIds>(seed: BlockSeed<Ids>, ids: Ids): Ids {
++  const copy = JSON.parse(JSON.stringify(ids)) as Ids;
++  if (JSON.stringify(copy) !== JSON.stringify(ids) || Array.isArray(copy) || copy === null) {
++    throw new Error(
++      `The seed ${JSON.stringify(seed.name)} returned ids that are not a plain object of ` +
++        "strings, numbers, booleans, arrays and plain objects, so no row can be given a copy."
++    );
++  }
++  return copy;
++}
++
++export function blockStates(harness: BlockStateHarness): BlockStates {
++  const seeded = new Map<string, SeededIds>();
++  const made = new Set<string>();
++  let run: ReadonlyMap<string, SeededIds> | undefined;
++  return {
++    async state<Ids extends SeededIds>(seed: BlockSeed<Ids>): Promise<Ids> {
++      const { schema, title } = blockKey(seed);
++      if (run === undefined && harness.adopted !== undefined) {
++        run = await harness.step("blockState wait for the run's states", harness.adopted);
++      }
++      const adopted = run?.get(schema);
++      if (!seeded.has(schema) && adopted !== undefined) seeded.set(schema, adopted);
++      if (!seeded.has(schema)) {
++        await harness.step(`blockState seed ${title}`, async () => {
++          await harness.reset();
++          const ids = plainCopy(seed, await seed.run(harness.api, seed.params));
++          await harness.step("quiesce", harness.quiesce);
++          await harness.step("snapshot", () => harness.snapshot(schema));
++          made.add(schema);
++          seeded.set(schema, ids);
++          await harness.step("fakes", async () => seed.fakes?.(ids));
++        });
++        return plainCopy(seed, seeded.get(schema) as Ids);
++      }
++      const ids = seeded.get(schema) as Ids;
++      await harness.step(`blockState restore ${title}`, async () => {
++        await harness.step("quiesce", harness.quiesce);
++        await harness.step("restore", () => harness.restore(schema));
++        await harness.step("forget", harness.forget);
++        await harness.step("fakes", async () => {
++          await harness.afterRestore();
++          await seed.fakes?.(ids);
++        });
++      });
++      return plainCopy(seed, ids);
++    },
++    async dispose(): Promise<void> {
++      seeded.clear();
++      const schemas = [...made];
++      made.clear();
++      await harness.drop(schemas);
++    },
++  };
++}
++
++export async function restoreBlock(schema: string, heard?: (line: string) => void): Promise<void> {
++  const parts = restoreStatements(schema, elapsedMs);
++  await sqlHeard(
++    heard,
++    exclusiveBlock("restore", {
++      ...parts,
++      body: `${parts.body}
++        RAISE LOG 'restore: the block % ms',
++          round(1000 * extract(epoch FROM clock_timestamp() - reset_start));`,
++    })
++  );
++}
++
++export function stackBlockStates(api: Api, step: BlockStateHarness["step"]): BlockStates {
++  return blockStates({
++    adopted: process.env[blockStatesVariable] ? runBlockStates : undefined,
++    afterRestore: async () => {
++      await measured("reset-fakes", resetFakes);
++      forgetSessions();
++    },
++    api,
++    drop: dropSnapshots,
++    forget: forgetDatabase,
++    quiesce: quiesceDocuments,
++    reset: resetDatabase,
++    restore: (schema) => restoreBlock(schema),
++    snapshot: (schema) => snapshotBlock(schema, snapshotSetQuery()),
++    step,
++  });
++}
++
++export const blockStatesVariable = "DISPATCH_E2E_BLOCK_STATES";
++
++export type RunStatesAnswer =
++  | { readonly states: Readonly<Record<string, SeededIds>> }
++  | { readonly error: string };
++
++let runStates: Promise<ReadonlyMap<string, SeededIds>> | undefined;
++
++export function runBlockStates(): Promise<ReadonlyMap<string, SeededIds>> {
++  const address = process.env[blockStatesVariable] ?? "";
++  if (address === "") return Promise.resolve(new Map());
++  runStates ??= askRunStates(address, Number(process.env.TEST_PARALLEL_INDEX ?? "0"));
++  return runStates;
++}
++
++export async function askRunStates(
++  address: string,
++  stack: number
++): Promise<ReadonlyMap<string, SeededIds>> {
++  const at = /^(.+):([0-9]+)$/u.exec(address);
++  if (at === null) throw new Error(`${blockStatesVariable} must be <host>:<port>, not ${address}`);
++  const refusal = `The run's block states could not be asked for at ${address} for stack ${stack}`;
++  let text = "";
++  try {
++    const socket = connect({ host: at[1], port: Number(at[2]) });
++    socket.setEncoding("utf8");
++    socket.write(`${stack}\n`);
++    for await (const chunk of socket) text += chunk;
++  } catch (error) {
++    throw new Error(`${refusal}: ${error instanceof Error ? error.message : String(error)}`);
++  }
++  if (text.trim() === "") throw new Error(`${refusal}: the run closed the connection unanswered`);
++  const answer = JSON.parse(text) as RunStatesAnswer;
++  if ("error" in answer) throw new Error(`The run's block states failed: ${answer.error}`);
++  return new Map(Object.entries(answer.states));
++}
++
+ export async function tablesTheResetMisses(): Promise<string[]> {
+   const emptiedParents = recordedTables(rowLocked);
+   const keptTables = recordedTables(Object.keys(kept));
+diff --git a/packages/dispatch/e2e/run-block-states.ts b/packages/dispatch/e2e/run-block-states.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5ad5055582562158f2379d43b6475046823d7108
+--- /dev/null
++++ b/packages/dispatch/e2e/run-block-states.ts
+@@ -0,0 +1,366 @@
++import { spawn } from "node:child_process";
++import {
++  existsSync,
++  mkdtempSync,
++  readdirSync,
++  readFileSync,
++  rmSync,
++  writeFileSync,
++  writeSync,
++} from "node:fs";
++import { createRequire } from "node:module";
++import { createServer } from "node:net";
++import { tmpdir } from "node:os";
++import { join, resolve } from "node:path";
++import { createInterface } from "node:readline";
++import { fileURLToPath } from "node:url";
++
++import * as api from "./api";
++import type { Stack } from "./harness-pool";
++import { dumpSnapshot, loadSnapshot, pgClientDirectory } from "./harness-postgres";
++import { harnessProcessCount } from "./harness-processes";
++import { databaseUrl } from "./psql";
++import {
++  type BlockSeed,
++  blockKey,
++  blockStatesVariable,
++  type RunStatesAnswer,
++  type SeededIds,
++  stackBlockStates,
++} from "./reset";
++
++type RunStates = Readonly<Record<string, SeededIds>>;
++
++export type StacksFree = ReadonlyMap<
++  number,
++  {
++    readonly promise: Promise<RunStates>;
++    readonly resolve: (states: RunStates) => void;
++    readonly reject: (reason: unknown) => void;
++  }
++>;
++
++const self = fileURLToPath(import.meta.url);
++const named = "e2e/run-block-states.ts";
++const loadSeedModule = createRequire(import.meta.url);
++
++const seedingVariable = "DISPATCH_E2E_SEEDING_BLOCK_STATES";
++
++const lastSeedBegun = "last seed begun";
++
++interface Seeded {
++  readonly stack: number;
++  readonly ids: SeededIds;
++}
++
++function seedModules(argv: readonly string[], testDir: string): string[] {
++  const filters = argv
++    .filter((word) => word.replaceAll("\\", "").replace(/\$$/u, "").endsWith(".e2e.ts"))
++    .map((word) => new RegExp(word, "u"));
++  return readdirSync(testDir)
++    .filter((name) => name.endsWith(".seeds.ts"))
++    .map((name) => resolve(testDir, name))
++    .filter((path) => {
++      const spec = path.replace(/\.seeds\.ts$/u, ".e2e.ts");
++      return (
++        existsSync(spec) && (filters.length === 0 || filters.some((filter) => filter.test(spec)))
++      );
++    })
++    .sort();
++}
++
++export async function seedRunBlockStates(
++  stacks: readonly Stack[],
++  argv: readonly string[],
++  testDir: string
++): Promise<(() => Promise<void>) | undefined> {
++  delete process.env[blockStatesVariable];
++  const bin = pgClientDirectory();
++  const modules = seedModules(argv, testDir);
++  if (bin === undefined || modules.length === 0 || stacks.length === 0 || harnessProcessCount === 2)
++    return undefined;
++  const out = mkdtempSync(join(tmpdir(), "dispatch-e2e-block-states-"));
++  const free: StacksFree = new Map(
++    stacks.map((stack) => [
++      stack.index,
++      Promise.withResolvers<Readonly<Record<string, SeededIds>>>(),
++    ])
++  );
++  for (const stack of free.values()) stack.promise.catch(() => undefined);
++  const lastBegun = new Map(stacks.map((stack) => [stack.index, Promise.withResolvers<void>()]));
++  const began = Date.now();
++  const seeding = seedAndLoad(stacks, bin, modules, out, free, lastBegun).catch(
++    (error: unknown) => {
++      for (const stack of free.values()) stack.reject(error);
++      throw error;
++    }
++  );
++  seeding
++    .finally(() => {
++      for (const stack of lastBegun.values()) stack.resolve();
++    })
++    .catch(() => undefined);
++  let answering: Answering;
++  try {
++    answering = await answerWorkers(free);
++  } catch (error) {
++    await seeding.catch(() => undefined);
++    rmSync(out, { force: true, recursive: true });
++    throw error;
++  }
++  process.env[blockStatesVariable] = answering.address;
++  await Promise.all([...lastBegun.values()].map((stack) => stack.promise));
++  console.error(
++    `${named}: the setup returns ${Date.now() - began} ms after the seeding began, each stack's last seed begun`
++  );
++  return async () => {
++    answering.close();
++    try {
++      await seeding;
++    } finally {
++      rmSync(out, { force: true, recursive: true });
++    }
++  };
++}
++
++export interface Answering {
++  readonly address: string;
++  readonly close: () => void;
++}
++
++export async function answerWorkers(free: StacksFree): Promise<Answering> {
++  const server = createServer((socket) => {
++    socket.setEncoding("utf8");
++    socket.on("error", () => undefined);
++    let asked = "";
++    const ask = (chunk: string): void => {
++      asked += chunk;
++      const end = asked.indexOf("\n");
++      if (end < 0) return;
++      socket.off("data", ask);
++      const stack = asked.slice(0, end);
++      const states = /^(0|[1-9][0-9]*)$/u.test(stack) ? free.get(Number(stack)) : undefined;
++      (states?.promise ?? Promise.reject(new Error(`${named}: the run has no stack ${stack}`)))
++        .then(
++          (each): RunStatesAnswer => ({ states: each }),
++          (error: unknown): RunStatesAnswer => ({
++            error: error instanceof Error ? (error.stack ?? error.message) : String(error),
++          })
++        )
++        .then((answer) => socket.end(`${JSON.stringify(answer)}\n`));
++    };
++    socket.on("data", ask);
++  });
++  server.unref();
++  const { promise, reject, resolve } = Promise.withResolvers<void>();
++  server.once("error", reject);
++  server.listen(0, "127.0.0.1", () => resolve());
++  await promise;
++  const bound = server.address();
++  if (bound === null || typeof bound === "string") {
++    server.close();
++    throw new Error(`${named}: the server for the workers is bound to ${String(bound)}, no port`);
++  }
++  return { address: `127.0.0.1:${bound.port}`, close: () => server.close() };
++}
++
++interface Loaded {
++  readonly began: number;
++  readonly took: number;
++}
++
++async function seedAndLoad(
++  stacks: readonly Stack[],
++  bin: string,
++  modules: readonly string[],
++  out: string,
++  free: StacksFree,
++  lastBegun: ReadonlyMap<number, { readonly resolve: () => void }>
++): Promise<void> {
++  const started = Date.now();
++  const urlOf = (stack: Stack): string => {
++    const url = stack.env.DATABASE_URL;
++    if (url === undefined) throw new Error(`${named}: stack ${stack.index} has no DATABASE_URL`);
++    return url;
++  };
++  const manifest: Record<string, SeededIds> = {};
++  const loads: { readonly into: number; readonly loaded: Promise<Loaded> }[] = [];
++  const load = (schema: string): void => {
++    if (schema in manifest) return;
++    const { ids, stack } = JSON.parse(readFileSync(join(out, `${schema}.json`), "utf8")) as Seeded;
++    manifest[schema] = ids;
++    for (const other of stacks) {
++      if (other.index === stack) continue;
++      const began = Date.now();
++      loads.push({
++        into: other.index,
++        loaded: loadSnapshot(bin, urlOf(other), schema, join(out, `${schema}.dump`)).then(() => ({
++          began: began - started,
++          took: Date.now() - began,
++        })),
++      });
++    }
++  };
++  const said: string[] = [];
++  const seeding = await Promise.allSettled(
++    stacks.map((stack, share) =>
++      seedOneShare(stack, share, stacks.length, modules, out, said, (schema) => {
++        if (schema === lastSeedBegun) lastBegun.get(stack.index)?.resolve();
++        else load(schema);
++      })
++    )
++  );
++  for (const stack of lastBegun.values()) stack.resolve();
++  const seededAt = Date.now();
++  const unfinished = stacks.filter((_, share) => !existsSync(join(out, `share-${share}.done`)));
++  const refused = seeding.find((result) => result.status === "rejected");
++  if (refused !== undefined || unfinished.length > 0) {
++    await Promise.allSettled(loads.map((each) => each.loaded));
++    if (refused !== undefined) throw (refused as PromiseRejectedResult).reason;
++    throw new Error(
++      `${named}: the seeding process of stack ${unfinished.map((stack) => stack.index).join(", ")} exited 0 before it finished its share of ${modules.join(", ")}; the seeding processes wrote:\n${said.join("\n") || "nothing"}`
++    );
++  }
++  for (const file of readdirSync(out).filter((name) => name.endsWith(".json"))) {
++    load(file.slice(0, -".json".length));
++  }
++  if (Object.keys(manifest).length === 0) {
++    for (const line of said) console.error(line);
++    throw new Error(
++      `${named}: the stacks seeded no state of ${modules.join(", ")}${said.length === 0 ? ", and no seeding process wrote to stderr" : ""}`
++    );
++  }
++  const freeAt: number[] = [];
++  const freeing = stacks.map((stack) =>
++    Promise.all(loads.filter((each) => each.into === stack.index).map((each) => each.loaded)).then(
++      () => {
++        freeAt.push(Date.now() - started);
++        free.get(stack.index)?.resolve(manifest);
++      },
++      (error: unknown) => free.get(stack.index)?.reject(error)
++    )
++  );
++  const settled = await Promise.allSettled(loads.map((each) => each.loaded));
++  await Promise.all(freeing);
++  const failed = settled.find((result) => result.status === "rejected");
++  if (failed !== undefined) throw (failed as PromiseRejectedResult).reason;
++  for (const line of said) console.error(line);
++  const done = settled.map((result) => (result as PromiseFulfilledResult<Loaded>).value);
++  const range = (values: readonly number[]): string =>
++    values.length === 0 ? "none" : `${Math.min(...values)} to ${Math.max(...values)} ms`;
++  console.error(
++    `${named}: seeded ${Object.keys(manifest).length} block states once (${modules.length} spec seed modules) in ${seededAt - started} ms, and loaded each into ${stacks.length - 1} other stacks by ${Date.now() - started} ms (${done.length} loads, begun from ${range(done.map((each) => each.began))} after the seeding began, ${range(done.map((each) => each.took))} each); each stack free from ${range(freeAt)} after the seeding began`
++  );
++}
++
++function seedOneShare(
++  stack: Stack,
++  share: number,
++  shares: number,
++  modules: readonly string[],
++  out: string,
++  said: string[],
++  heard: (database: string) => void
++): Promise<void> {
++  const command = [self, out, String(share), String(shares), ...modules];
++  const { promise, reject, resolve } = Promise.withResolvers<void>();
++  const child = spawn("bun", command, {
++    env: {
++      ...process.env,
++      [blockStatesVariable]: "",
++      [seedingVariable]: "1",
++      TEST_PARALLEL_INDEX: String(stack.index),
++    },
++    stdio: ["ignore", "pipe", "pipe"],
++  });
++  let stderr = "";
++  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
++    stderr += chunk;
++  });
++  let refused: unknown;
++  createInterface({ input: child.stdout }).on("line", (database) => {
++    try {
++      heard(database);
++    } catch (error) {
++      refused ??= error;
++      child.kill();
++    }
++  });
++  child.on("error", reject);
++  child.on("close", (code, signal) => {
++    if (stderr.trim() !== "") said.push(stderr.trim());
++    if (refused !== undefined) reject(refused);
++    else if (code === 0) resolve();
++    else {
++      reject(
++        new Error(
++          `${named}: stack ${stack.index} could not seed its share of ${modules.join(", ")} (bun ${command.join(" ")} exited ${code ?? signal}): ${stderr}`
++        )
++      );
++    }
++  });
++  return promise;
++}
++
++function importRunSeeds(path: string): readonly BlockSeed[] {
++  const { runSeeds } = loadSeedModule(path) as { runSeeds?: readonly BlockSeed[] };
++  if (!Array.isArray(runSeeds)) throw new Error(`${path} exports no runSeeds list`);
++  return runSeeds;
++}
++
++function ownShare(seeds: readonly BlockSeed[], share: number, shares: number): BlockSeed[] {
++  const distinct = new Map(seeds.map((seed) => [blockKey(seed).schema, seed]));
++  return [...distinct.values()].filter((_, at) => at % shares === share);
++}
++
++async function seedInThisStack(
++  out: string,
++  share: number,
++  shares: number,
++  modules: readonly string[]
++): Promise<void> {
++  const bin = pgClientDirectory();
++  if (bin === undefined) throw new Error(`${named}: no Postgres binaries to dump a snapshot with`);
++  const stack = Number(process.env.TEST_PARALLEL_INDEX ?? "0");
++  const seeds: BlockSeed[] = [];
++  for (const path of modules) seeds.push(...importRunSeeds(path));
++  const own = ownShare(seeds, share, shares);
++  if (own.length === 0) {
++    console.error(
++      `${named}: stack ${stack} has no state to seed: its share ${share} of ${shares} of ${seeds.length} seeds; started as ${process.argv[1]}, this module ${self}, modules ${modules.join(", ")}`
++    );
++    writeSync(1, `${lastSeedBegun}\n`);
++  }
++  const states = stackBlockStates(api, (_title, body) => body());
++  const dumps: Promise<void>[] = [];
++  for (const [at, seed] of own.entries()) {
++    const { schema, title } = blockKey(seed);
++    const begun = Date.now();
++    if (at === own.length - 1) writeSync(1, `${lastSeedBegun}\n`);
++    const ids = await states.state(seed);
++    console.error(`${named}: stack ${stack} seeded ${title} in ${Date.now() - begun} ms`);
++    const dumped = (async () => {
++      const begun = Date.now();
++      await dumpSnapshot(bin, databaseUrl(), schema, join(out, `${schema}.dump`));
++      writeFileSync(join(out, `${schema}.json`), JSON.stringify({ ids, stack } satisfies Seeded));
++      console.error(`${named}: stack ${stack} dumped ${schema} in ${Date.now() - begun} ms`);
++      writeSync(1, `${schema}\n`);
++    })();
++    dumped.catch(() => undefined);
++    dumps.push(dumped);
++  }
++  await Promise.all(dumps);
++  writeFileSync(join(out, `share-${share}.done`), `${dumps.length}\n`);
++}
++
++if (process.env[seedingVariable] === "1") {
++  const [out, share, shares, ...modules] = process.argv.slice(2);
++  setInterval(() => {}, 60_000);
++  seedInThisStack(out, Number(share), Number(shares), modules).then(
++    () => process.exit(0),
++    (error: unknown) => {
++      console.error(error);
++      process.exit(1);
++    }
++  );
++}
+diff --git a/packages/dispatch/e2e/test.ts b/packages/dispatch/e2e/test.ts
+index 1edac9c3c1d62c4c8a0231db4706adcb652670c7..d0bab1a5b43e7fbc890340816c42b793ea7d6dae 100644
+--- a/packages/dispatch/e2e/test.ts
++++ b/packages/dispatch/e2e/test.ts
+@@ -1,24 +1,77 @@
+ import { test as base } from "@playwright/test";
+ 
++import * as api from "./api";
+ import { launchFirefoxInMemory } from "./browser-profiles";
+-import { resetDatabase } from "./reset";
++import {
++  type BlockSeed,
++  resetDatabase,
++  runBlockStates,
++  type SeededIds,
++  stackBlockStates,
++} from "./reset";
+ import { signIn } from "./users";
+ 
++export type { BlockSeed, SeededIds } from "./reset";
++
++let blockStateCalls = 0;
++
++export const NO_SERVER_STATE = {
++  description: "the row writes its page itself",
++  type: "no-server-state",
++};
++
+ type DispatchOptions = {
+   signedIn: string | false;
++  seededByBlock: boolean;
+ };
+ 
+ type DispatchFixtures = {
+   freshDatabase: undefined;
+ };
+ 
+-export const test = base.extend<DispatchOptions & DispatchFixtures>({
++type DispatchWorkerFixtures = {
++  blockState: <Ids extends SeededIds>(seed: BlockSeed<Ids>) => Promise<Ids>;
++};
++
++export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWorkerFixtures>({
+   signedIn: ["alice", { option: true }],
+-  freshDatabase: [
+-    // biome-ignore lint/correctness/noEmptyPattern: the reset takes no other fixture.
++  seededByBlock: [false, { option: true }],
++  blockState: [
++    // biome-ignore lint/correctness/noEmptyPattern: the worker's states take no other fixture.
+     async ({}, use) => {
+-      await resetDatabase();
++      const states = stackBlockStates(api, (title, body) => base.step(title, body));
++      try {
++        await use((seed) => {
++          blockStateCalls += 1;
++          return states.state(seed);
++        });
++      } finally {
++        await states.dispose();
++      }
++    },
++    { scope: "worker" },
++  ],
++  freshDatabase: [
++    async ({ seededByBlock }, use, testInfo) => {
++      if (!seededByBlock) await runBlockStates();
++      if (testInfo.annotations.some(({ type }) => type === NO_SERVER_STATE.type)) {
++        await use(undefined);
++        return;
++      }
++      const before = blockStateCalls;
++      if (!seededByBlock) await resetDatabase();
+       await use(undefined);
++      if (testInfo.status !== testInfo.expectedStatus) return;
++      if (seededByBlock && blockStateCalls === before) {
++        throw new Error(
++          "This row declares test.use({ seededByBlock: true }) but never calls blockState."
++        );
++      }
++      if (!seededByBlock && blockStateCalls !== before) {
++        throw new Error(
++          "This row calls blockState. Set test.use({ seededByBlock: true }) in its describe block."
++        );
++      }
+     },
+     { auto: true },
+   ],
+diff --git a/packages/dispatch/e2e/tools/check-slow-rows.ts b/packages/dispatch/e2e/tools/check-slow-rows.ts
+index efa594b313f4a7757d214c641f4df8c6d12338eb..9ddee1324dbe766cba832e7a32cbd8a73af6bbd0 100644
+--- a/packages/dispatch/e2e/tools/check-slow-rows.ts
++++ b/packages/dispatch/e2e/tools/check-slow-rows.ts
+@@ -5,16 +5,18 @@ import { parseArgs } from "node:util";
+ import { stripComments } from "../../web/src/__tests__/strip-comments";
+ 
+ const usage =
+-  "usage: bun e2e/tools/check-slow-rows.ts <report.json> [--slow-ms <n>] [--dir <e2e>]\n" +
++  "usage: bun e2e/tools/check-slow-rows.ts <report.json> [--slow-ms <n>] [--dir <e2e>] [--seed-cost <json>]\n" +
+   "  <report.json>  a Playwright JSON report (--reporter=json, PLAYWRIGHT_JSON_OUTPUT_NAME)\n" +
+   "  --slow-ms      the threshold a row carries a marker for (default 2000)\n" +
+-  "  --dir          the directory whose *.e2e.ts hold the markers (default e2e)";
++  "  --dir          the directory whose *.e2e.ts hold the markers (default e2e)\n" +
++  "  --seed-cost    lane-cost.ts --requests <dir> --json output for the same run";
+ 
+ const markerPattern = /^\s*\/\/\s*SLOW\(>=2s\):\s*(?<reason>.+?)\s*$/u;
+ const describePattern = /^(?<indent>\s*)test\.describe[.(]/u;
+ const testPattern = /^\s*test[.(]/u;
+ const titlePattern = /^\s*test(?:\.[A-Za-z]+)*\(\s*(?<title>"(?:[^"\\]|\\.)*")/u;
+ const aliasPattern = /^\s*const\s+(?<name>\w+)\s*=\s*(?:test\.extend|stubbed)\s*[<(]/u;
++const seedLimitMs = 2000;
+ const calleePattern = /^\s*(?<name>\w+)[.(]/u;
+ 
+ export interface Row {
+@@ -166,11 +168,43 @@ export function judge(rows: readonly Row[], markers: readonly Marker[], slowMs:
+   };
+ }
+ 
+-function readArguments(): { report: string; slowMs: number; dir: string } {
++interface SeedAttempt {
++  readonly identity: string;
++  readonly retry: number;
++  readonly seedPhaseMs: number;
++  readonly blockState: boolean;
++}
++
++function readSeedAttempts(path: string): readonly SeedAttempt[] {
++  const { seed } = JSON.parse(readFileSync(path, "utf8")) as {
++    seed?: { attempts?: SeedAttempt[] };
++  };
++  const attempts = seed?.attempts;
++  if (
++    !Array.isArray(attempts) ||
++    attempts.length === 0 ||
++    attempts.some(
++      (attempt) =>
++        typeof attempt?.identity !== "string" ||
++        !Number.isFinite(attempt.retry) ||
++        !Number.isFinite(attempt.seedPhaseMs) ||
++        typeof attempt.blockState !== "boolean"
++    )
++  ) {
++    throw new Error(`${path} has no seed-phase evidence with blockState steps`);
++  }
++  return attempts;
++}
++
++function readArguments(): { report: string; slowMs: number; dir: string; seedCost?: string } {
+   try {
+     const { positionals, values } = parseArgs({
+       allowPositionals: true,
+-      options: { dir: { type: "string" }, "slow-ms": { type: "string" } },
++      options: {
++        dir: { type: "string" },
++        "seed-cost": { type: "string" },
++        "slow-ms": { type: "string" },
++      },
+       strict: true,
+     });
+     const slowMs = Number(values["slow-ms"] ?? 2000);
+@@ -178,7 +212,7 @@ function readArguments(): { report: string; slowMs: number; dir: string } {
+     if (positionals.length !== 1 || !Number.isFinite(slowMs) || slowMs <= 0 || dir === "") {
+       throw new Error(usage);
+     }
+-    return { dir, report: positionals[0], slowMs };
++    return { dir, report: positionals[0], seedCost: values["seed-cost"], slowMs };
+   } catch {
+     console.error(usage);
+     process.exit(2);
+@@ -186,13 +220,30 @@ function readArguments(): { report: string; slowMs: number; dir: string } {
+ }
+ 
+ if (import.meta.main) {
+-  const { dir, report, slowMs } = readArguments();
++  const { dir, report, seedCost, slowMs } = readArguments();
+   const rows = reportRows(JSON.parse(readFileSync(report, "utf8")));
+   const markers = readdirSync(dir)
+     .filter((name) => name.endsWith(".e2e.ts"))
+     .sort()
+     .flatMap((name) => markersIn(name, readFileSync(join(dir, name), "utf8")));
+   const verdict = judge(rows, markers, slowMs);
++  let slowSeeds: readonly SeedAttempt[] = [];
++  if (seedCost !== undefined) {
++    try {
++      slowSeeds = readSeedAttempts(seedCost).filter(
++        ({ blockState, seedPhaseMs }) => !blockState && seedPhaseMs > seedLimitMs
++      );
++    } catch (error) {
++      console.error(error instanceof Error ? error.message : error);
++      process.exit(2);
++    }
++  }
++  if (slowSeeds.length > 0) {
++    console.error(`rows over ${seedLimitMs} ms of seeding without blockState:`);
++    for (const { identity, retry, seedPhaseMs } of slowSeeds) {
++      console.error(`  ${identity} (attempt ${retry + 1}, ${seedPhaseMs} ms)`);
++    }
++  }
+ 
+   if (verdict.unmarked.length > 0) {
+     console.error(`rows at or above ${slowMs} ms with no // SLOW(>=2s) comment:`);
+@@ -213,5 +264,6 @@ if (import.meta.main) {
+       `not run), markers earned ${verdict.markersUsed} (${verdict.markersInBand} by a row inside ` +
+       `the band below ${slowMs} ms rather than at or over it)`
+   );
+-  if (verdict.unmarked.length > 0 || verdict.stale.length > 0) process.exit(1);
++  if (verdict.unmarked.length > 0 || verdict.stale.length > 0 || slowSeeds.length > 0)
++    process.exit(1);
+ }
+diff --git a/packages/dispatch/e2e/tools/lane-cost.ts b/packages/dispatch/e2e/tools/lane-cost.ts
+index 4e23828a5f6c40c1e7db83a4a0f91684422ffb51..e25dbcf31a1a04cbfb6a0b4b4faa561aabca7ae4 100644
+--- a/packages/dispatch/e2e/tools/lane-cost.ts
++++ b/packages/dispatch/e2e/tools/lane-cost.ts
+@@ -57,10 +57,17 @@ interface TargetRecord {
+   readonly bep: string;
+ }
+ 
++interface TimedStep {
++  readonly startMs: number;
++  durationMs: number;
++}
++
+ interface BlobAttempt extends Attempt {
+   readonly record: TargetRecord;
+   readonly parallelIndex: number;
+   readonly hooksEndMs: number;
++  readonly blockState: boolean;
++  readonly restores: readonly TimedStep[];
+   readonly nav: { readonly startMs: number; readonly address: string } | undefined;
+ }
+ 
+@@ -87,6 +94,7 @@ interface Group {
+ 
+ interface Request {
+   readonly whenMs: number;
++  readonly startMs: number;
+   readonly route: string;
+   readonly status: number;
+   readonly elapsedMs: number;
+@@ -324,7 +332,10 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
+     string,
+     { testId: string; retry: number; parallelIndex: number; startMs: number }
+   >();
+-  const hooks = new Map<string, { resultId: string; startMs: number; durationMs: number }>();
++  const hooks = new Map<string, TimedStep & { resultId: string }>();
++  const restores = new Map<string, TimedStep>();
++  const restoresByResult = new Map<string, TimedStep[]>();
++  const blockState = new Set<string>();
+   const navs = new Map<string, { startMs: number; address: string }[]>();
+   const ends: { resultId: string; durationMs: number; status: string }[] = [];
+   const project = (
+@@ -398,8 +409,18 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
+             typeof step.startTime !== "number"
+           )
+             break;
++          const key = `${params.resultId}\u0000${step.id}`;
++          if (step.title?.startsWith("blockState seed ")) blockState.add(params.resultId);
++          if (step.title?.startsWith("blockState restore ")) {
++            blockState.add(params.resultId);
++            const span = { durationMs: 0, startMs: step.startTime };
++            restores.set(key, span);
++            const list = restoresByResult.get(params.resultId) ?? [];
++            list.push(span);
++            restoresByResult.set(params.resultId, list);
++          }
+           if (step.title === "Before Hooks" && step.parentStepId === undefined) {
+-            hooks.set(step.id, {
++            hooks.set(key, {
+               durationMs: 0,
+               resultId: params.resultId,
+               startMs: step.startTime,
+@@ -412,8 +433,10 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
+           break;
+         }
+         case "onStepEnd": {
+-          const hook = params?.step?.id === undefined ? undefined : hooks.get(params.step.id);
+-          if (hook) hook.durationMs = params?.step?.duration ?? 0;
++          if (params?.resultId === undefined || params.step?.id === undefined) break;
++          const key = `${params.resultId}\u0000${params.step.id}`;
++          const span = hooks.get(key) ?? restores.get(key);
++          if (span) span.durationMs = Math.max(0, params.step.duration ?? 0);
+           break;
+         }
+         case "onTestEnd": {
+@@ -454,6 +477,7 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
+       }
+     }
+     return {
++      blockState: blockState.has(end.resultId),
+       durationMs: end.durationMs,
+       hooksEndMs,
+       identity: test.identity,
+@@ -462,6 +486,7 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
+       project: test.project,
+       record,
+       retry: begin.retry,
++      restores: restoresByResult.get(end.resultId) ?? [],
+       spec: test.spec,
+       startMs: begin.startMs,
+       status: end.status,
+@@ -506,13 +531,17 @@ function serverLog(path: string): ServerLog {
+   for (const line of readFileSync(path, "utf8").split("\n")) {
+     const match = REQUEST_LINE.exec(line);
+     if (!match) continue;
++    const whenMs = epochMs(match[1] ?? "");
++    const elapsedMs = Number(match[5]);
++    const started = / request_started_at=(\S+)/u.exec(line)?.[1];
+     requests.push({
+       dbMs: Number(match[6] ?? 0),
+-      elapsedMs: Number(match[5]),
++      elapsedMs,
+       node: line.includes("user_agent=node "),
+       route: match[3] ?? "",
++      startMs: started === undefined ? whenMs - elapsedMs : epochMs(started),
+       status: Number(match[4]),
+-      whenMs: epochMs(match[1] ?? ""),
++      whenMs,
+     });
+   }
+   if (requests.length === 0) return "empty";
+@@ -549,7 +578,7 @@ function readBepFile(path: string): Map<string, TestAttempt[]> | undefined {
+   return attempts;
+ }
+ 
+-function coveredMs(attempts: readonly Attempt[]): number {
++function coveredMs(attempts: readonly TimedStep[]): number {
+   const spans = attempts
+     .map((attempt) => [attempt.startMs, attempt.startMs + attempt.durationMs] as const)
+     .sort((a, b) => a[0] - b[0]);
+@@ -1008,7 +1037,14 @@ function seedMeasures(
+         a.identity.localeCompare(b.identity)
+     )
+     .map((attempt): SeedRow => {
+-      const seedPhaseMs = attempt.nav === undefined ? 0 : attempt.nav.startMs - attempt.hooksEndMs;
++      const seedPhaseMs = coveredMs([
++        ...attempt.restores,
++        ...(attempt.nav === undefined
++          ? []
++          : [
++              { durationMs: attempt.nav.startMs - attempt.hooksEndMs, startMs: attempt.hooksEndMs },
++            ]),
++      ]);
+       const firstPage =
+         attempt.nav === undefined ? "" : attempt.nav.address.replace(ADDRESS_ID, ":id");
+       if (stackOf(attempt.record.label) === "stub") {
+@@ -1045,8 +1081,16 @@ function seedMeasures(
+       for (let index = firstAt(log, attempt.startMs); index < log.length; index++) {
+         const request = log[index];
+         if (request === undefined || request.whenMs > Math.max(seedEnd, rowEnd)) break;
+-        if (request.node && request.whenMs <= seedEnd)
++        if (
++          request.node &&
++          request.whenMs <= seedEnd &&
++          !attempt.restores.some(
++            ({ startMs, durationMs }) =>
++              request.startMs >= startMs && request.startMs < startMs + durationMs
++          )
++        ) {
+           seed.set(request.route, (seed.get(request.route) ?? 0) + 1);
++        }
+         if (request.whenMs <= rowEnd && request.status !== 101) {
+           served.count += 1;
+           served.ms += request.elapsedMs;
+@@ -1070,6 +1114,7 @@ function seedMeasures(
+   const groups = new Map<string, SeedGroup>();
+   for (const row of known) {
+     const calls = [...(row.seed ?? [])].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
++    if (calls.length === 0) continue;
+     const key = JSON.stringify([row.attempt.spec, row.attempt.project, calls, row.firstPage]);
+     const entry = groups.get(key) ?? {
+       firstPage: row.firstPage,
+@@ -1470,6 +1515,7 @@ function jsonDocument(
+           ? null
+           : {
+               attempts: seed.rows.map((row) => ({
++                blockState: row.attempt.blockState,
+                 firstPage: row.firstPage,
+                 identity: row.attempt.identity,
+                 retry: row.attempt.retry,
+diff --git a/packages/envoy/cmd/dispatch/multiprocess_test.go b/packages/envoy/cmd/dispatch/multiprocess_test.go
+index d54c7119b696cfe13f1923298c1910e0c051c2ac..36705da32c8a990af32f38138a4259549833df0e 100644
+--- a/packages/envoy/cmd/dispatch/multiprocess_test.go
++++ b/packages/envoy/cmd/dispatch/multiprocess_test.go
+@@ -7137,6 +7137,60 @@ func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
+ 	})
+ }
+ 
++func TestTheForgetHookReadsAgainOnBothProcessesAndKeepsTheirConnections(t *testing.T) {
++	t.Parallel()
++	dispatchSlots.reserve(t, 2)
++	pair := &dispatchPair{database: storetest.Open(t)}
++	options := dispatchOptions{SigningKey: multiprocessSigningKey}
++	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), options)
++	pair.b = startDispatchProcessWith(t, pair.databaseURL(t), options)
++	pair.a.waitHealthy(t)
++	pair.b.waitHealthy(t)
++	ctx := context.Background()
++	project := uniqueProjectKey(t, "FGT")
++	pair.a.createProject(t, project, "Forget")
++	key, _ := pair.a.createIssueIn(t, project, "Kept feed", "before")
++	feed := "/api/v1/issues/" + key + "/events"
++	kept := string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK))
++	if again := string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK)); again != kept {
++		t.Fatalf("B's feed of %s changed between two reads before any rewrite, so the kept answer cannot be told apart:\n%s\n%s", key, kept, again)
++	}
++	const rewritten = "2001-02-03T04:05:06"
++	if moved, err := pair.database.Pool.Exec(ctx, `update events set created_at = $2::timestamptz where issue_key = $1`, key, rewritten+"Z"); err != nil || moved.RowsAffected() == 0 {
++		t.Fatalf("rewrite the times of %s's events: %v (%d rows)", key, err, moved.RowsAffected())
++	}
++	if control := string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK)); control != kept {
++		t.Fatalf("before the hook, B answered %s from the database, not from the bytes it kept, so the hook's effect cannot show:\n%s", feed, control)
++	}
++	reader, err := pair.database.Pool.Acquire(ctx)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer reader.Release()
++	backends := func(when string) string {
++		t.Helper()
++		var listed string
++		if err := reader.QueryRow(ctx, `select coalesce(string_agg(pid::text || '@' || backend_start::text, ',' order by pid), '')
++			from pg_stat_activity where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()`).Scan(&listed); err != nil {
++			t.Fatalf("list the backends %s: %v", when, err)
++		}
++		if listed == "" {
++			t.Fatalf("no backend of either process is on the database %s, so a count of them shows nothing", when)
++		}
++		return listed
++	}
++	pair.a.call(t, http.MethodPost, "/api/v1/database/_test/forget", "", http.StatusOK)
++	kept = string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK))
++	if !strings.Contains(kept, rewritten) {
++		t.Fatalf("after the forget hook was called on A, B still answered %s without the rewritten times %s:\n%s", feed, rewritten, kept)
++	}
++	before := backends("before the hook")
++	pair.a.call(t, http.MethodPost, "/api/v1/database/_test/forget", "", http.StatusOK)
++	if after := backends("after the hook"); after != before {
++		t.Fatalf("the forget hook changed the processes' connections:\nbefore %s\nafter  %s", before, after)
++	}
++}
++
+ type dashboardBuild struct {
+ 	dir    string
+ 	assets map[string][]byte
+diff --git a/packages/envoy/cmd/dispatch/startup_application.go b/packages/envoy/cmd/dispatch/startup_application.go
+index 4d019497161246bc8379ba7d9c8b744304994d5a..7479410020797772015159941cf6f349c7aa3503 100644
+--- a/packages/envoy/cmd/dispatch/startup_application.go
++++ b/packages/envoy/cmd/dispatch/startup_application.go
+@@ -38,6 +38,14 @@ func (startup *startupState) buildAppContext() bool {
+ 	}
+ 	built.ParentStatusRule = parentStatusRule
+ 	built.StagedCI = true
++	if boot.TestHooksEnabled {
++		built.TestHookProcessID = func() string {
++			if registration := startup.registered.Load(); registration != nil {
++				return registration.ID
++			}
++			return ""
++		}
++	}
+ 	recipientDeps := startup.roleHolderDeps(database)
+ 	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+ 		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
+diff --git a/packages/envoy/internal/dispatch/api/broker_token.go b/packages/envoy/internal/dispatch/api/broker_token.go
+index 4eef9e65a3063312707dbbe3288550fe1cc0cd55..333b275ffe9827316e544e9c0b5cedb7537adab6 100644
+--- a/packages/envoy/internal/dispatch/api/broker_token.go
++++ b/packages/envoy/internal/dispatch/api/broker_token.go
+@@ -297,9 +297,18 @@ type sessionRecord struct {
+ }
+ 
+ type sessionRecords struct {
+-	mu    sync.Mutex
+-	order list.List
+-	items map[string]*list.Element
++	mu         sync.Mutex
++	order      list.List
++	items      map[string]*list.Element
++	generation uint64
++}
++
++func (records *sessionRecords) clear() {
++	records.mu.Lock()
++	defer records.mu.Unlock()
++	records.generation++
++	clear(records.items)
++	records.order.Init()
+ }
+ 
+ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
+@@ -309,6 +318,7 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
+ 	session, person := caller.Session, caller.Person
+ 	records := &s.sessionRecords
+ 	records.mu.Lock()
++	generation := records.generation
+ 	var tied string
+ 	if element, held := records.items[session]; held {
+ 		records.order.MoveToFront(element)
+@@ -323,7 +333,9 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
+ 	}
+ 	records.mu.Lock()
+ 	defer records.mu.Unlock()
+-	records.remember(session).person = person
++	if records.generation == generation {
++		records.remember(session).person = person
++	}
+ 	return nil
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/api/database_test_hooks.go b/packages/envoy/internal/dispatch/api/database_test_hooks.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..7c8fa73cf59eef8d2f17b4323565c1f6b2f2e99d
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/database_test_hooks.go
+@@ -0,0 +1,39 @@
++package api
++
++import (
++	"container/list"
++	"net/http"
++	"time"
++)
++
++func (s *server) forgetDatabase(w http.ResponseWriter, r *http.Request) {
++	if !s.requireAuthenticated(w, r) {
++		return
++	}
++	s.runTestHookEverywhere(w, r, testHookCall{Hook: hookForgetDatabase})
++}
++
++func (s *server) forgetDatabaseReads() {
++	s.deps.IdentityCache.ForgetAll()
++	if s.listAnswers != nil {
++		s.listAnswers.DeleteFunc(func(listAnswerKey) bool { return true })
++	}
++	if lists := s.commentLists; lists != nil {
++		lists.mu.Lock()
++		lists.items = map[commentListKey]*list.Element{}
++		lists.order = list.New()
++		lists.held, lists.evicted = 0, 0
++		lists.mu.Unlock()
++	}
++	if s.questionBlocksCache != nil {
++		s.questionBlocksCache.Clear()
++	}
++	s.owedVersionTexts.Clear()
++	s.sessionRecords.clear()
++	if docs, ok := s.deps.Docs.(interface{ ForgetColdReads() }); ok {
++		docs.ForgetColdReads()
++	}
++	s.rosters.mu.Lock()
++	s.rosters.built, s.rosters.builtSent = routeRoster{}, time.Time{}
++	s.rosters.mu.Unlock()
++}
+diff --git a/packages/envoy/internal/dispatch/api/database_test_hooks_test.go b/packages/envoy/internal/dispatch/api/database_test_hooks_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..e7e0be3e76f98d5058ac0424e3899be2d85214cc
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/database_test_hooks_test.go
+@@ -0,0 +1,257 @@
++package api
++
++import (
++	"context"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/jackc/pgx/v5"
++
++	"github.com/sjawhar/envoy/internal/ciphertoken"
++	"github.com/sjawhar/envoy/internal/dispatch/processes"
++	"github.com/sjawhar/envoy/internal/dispatch/store"
++	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
++	"github.com/sjawhar/envoy/internal/testwait"
++)
++
++func TestForgetDropsTheAnswersKeptFromTheDatabase(t *testing.T) {
++	t.Parallel()
++	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
++	_, comments, feed := listTargets(t, handler, "FORGT", 3)
++	targets := []string{comments, feed}
++	for _, target := range targets {
++		listRead(t, handler, target, listReadOptions{trees: true})
++	}
++	readAgain := func(target string) uint64 {
++		answered := served.listAnswers.answered()
++		listRead(t, handler, target, listReadOptions{trees: true})
++		return served.listAnswers.answered() - answered
++	}
++	keptLists := func() int {
++		served.commentLists.mu.Lock()
++		defer served.commentLists.mu.Unlock()
++		return len(served.commentLists.items)
++	}
++	for _, target := range targets {
++		if written := readAgain(target); written != 1 {
++			t.Fatalf("before the hook, a second read of %s wrote %d kept answers, want 1", target, written)
++		}
++	}
++	if kept := keptLists(); kept == 0 {
++		t.Fatal("before the hook, the comment lists kept no list, so their forgetting shows nothing")
++	}
++
++	if status, body := served.runTestHook(t.Context(), testHookCall{Hook: hookForgetDatabase}); status != http.StatusOK {
++		t.Fatalf("the forget hook answered %d %s, want 200", status, body)
++	}
++
++	if kept := keptLists(); kept != 0 {
++		t.Errorf("after the hook, the comment lists keep %d lists from before it", kept)
++	}
++	for _, target := range targets {
++		if written := readAgain(target); written != 0 {
++			t.Errorf("after the hook, a read of %s wrote %d answers kept from before it, want 0", target, written)
++		}
++	}
++}
++
++func TestForgetReadsTheRestoredArtifactVersionText(t *testing.T) {
++	t.Parallel()
++	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
++	ctx := t.Context()
++	const old = "Text from the previous row."
++	const restored = "Text from the seed."
++	markdown := func(text string) string { return ":::requirement{#r1}\n" + text + "\n:::\n" }
++	createReferenceAPIProject(t, handler, "FGT")
++	issue := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
++		"project": "FGT", "title": "Document", "spec": markdown(old),
++	}))
++	read := func(want string) {
++		t.Helper()
++		text, held, err := served.owedBlockText(ctx, issue.PrimaryArtifactID, 1, "r1")
++		if err != nil || !held || !strings.Contains(text, want) {
++			t.Fatalf("version 1 block text = %q, held = %t, err = %v, want %q", text, held, err, want)
++		}
++	}
++	read(old)
++	tag, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`,
++		issue.PrimaryArtifactID, markdown(restored))
++	if err != nil || tag.RowsAffected() != 1 {
++		t.Fatalf("restore version 1 text: %d rows, %v", tag.RowsAffected(), err)
++	}
++	read(old)
++	forget := dispatchRequest(t, handler, http.MethodPost, "/api/v1/database/_test/forget", nil, "alice")
++	if forget.Code != http.StatusOK {
++		t.Fatalf("forget answered %d %s", forget.Code, forget.Body)
++	}
++	read(restored)
++}
++
++func TestForgetRecordsTheSessionOwnerAgain(t *testing.T) {
++	t.Parallel()
++	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
++	ctx := t.Context()
++	caller := ciphertoken.Caller{Session: "ses_forget", Person: "alice@example.com"}
++	record := func() {
++		t.Helper()
++		if err := served.recordSessionToken(ctx, caller); err != nil {
++			t.Fatal(err)
++		}
++	}
++	ownerExists := func(want bool) {
++		t.Helper()
++		var exists bool
++		if err := database.Pool.QueryRow(ctx, `select exists (
++			select 1 from session_owners where session_id = $1 and login = $2
++		)`, caller.Session, caller.Person).Scan(&exists); err != nil || exists != want {
++			t.Fatalf("owner row exists = %t, err = %v, want %t", exists, err, want)
++		}
++	}
++	record()
++	ownerExists(true)
++	tag, err := database.Pool.Exec(ctx, `delete from session_owners where session_id = $1 and login = $2`, caller.Session, caller.Person)
++	if err != nil || tag.RowsAffected() != 1 {
++		t.Fatalf("restore session owners: %d deleted, %v", tag.RowsAffected(), err)
++	}
++	record()
++	ownerExists(false)
++	forget := dispatchRequest(t, handler, http.MethodPost, "/api/v1/database/_test/forget", nil, "alice")
++	if forget.Code != http.StatusOK {
++		t.Fatalf("forget answered %d %s", forget.Code, forget.Body)
++	}
++	record()
++	ownerExists(true)
++}
++
++func TestForgetSucceedsWhenAPeerDeregistersAfterTheSnapshot(t *testing.T) {
++	t.Parallel()
++	const first = "00000000-0000-4000-8000-000000000011"
++	gate := storetest.NewStatementGate()
++	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
++		testHooks: true, testHookProcessID: func() string { return first }, tracer: gate,
++	})
++	ctx := testwait.Context(t)
++	if _, err := database.Pool.Exec(ctx, `insert into server_processes (instance, signing_keys, owner_lock_protocol)
++		values ($1, '{test}', $2)`, first, store.OwnerLockProtocol); err != nil {
++		t.Fatalf("register the process answering the hook: %v", err)
++	}
++	registration, err := processes.Register(ctx, database.Pool, processes.Instance{SigningKeys: []string{"test"}}, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	deregistered := false
++	t.Cleanup(func() {
++		if !deregistered {
++			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++			defer cancel()
++			if err := registration.Deregister(cleanup); err != nil {
++				t.Error(err)
++			}
++		}
++	})
++	peerHandler, _, _, peer := newRegisteredTestServer(t, testServerOptions{
++		store: database, testHookProcessID: func() string { return registration.ID },
++	})
++	peerHTTP := httptest.NewServer(peerHandler)
++	defer peerHTTP.Close()
++	lifetime, stop := context.WithCancel(t.Context())
++	listener := startTestHookFanout(peer, lifetime)
++	t.Cleanup(func() { stop(); listener.wait() })
++	testwait.Eventually(t, "both test-hook listeners to hold their locks", func() bool {
++		keys, err := served.testHooks.heldKeys(ctx)
++		return err == nil && len(keys) == 2
++	})
++
++	gate.Arm(func(query pgx.TraceQueryStartData) bool {
++		return query.SQL == `select pg_notify($1, $2)` && query.Args[0] == testHooksChannel
++	}, func(context.Context, *pgx.Conn) {
++		stop()
++		listener.wait()
++		peerHTTP.Close()
++		deregistered = true
++		if err := registration.Deregister(ctx); err != nil {
++			t.Fatalf("deregister the drained peer: %v", err)
++		}
++	})
++	call, cancel := context.WithTimeout(ctx, 2*time.Second)
++	defer cancel()
++	response := httptest.NewRecorder()
++	handler.ServeHTTP(response, newDispatchRequest(t, http.MethodPost, "/api/v1/database/_test/forget", nil, "alice").WithContext(call))
++	if !deregistered {
++		t.Fatal("the peer did not deregister before the hook notification")
++	}
++	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"ok":true}` {
++		t.Fatalf("with the peer %s drained and deregistered, forget answered %d %s", registration.ID, response.Code, response.Body)
++	}
++}
++
++func TestForgetFailsWhenARegisteredPeerLosesItsListener(t *testing.T) {
++	t.Parallel()
++	const first = "00000000-0000-4000-8000-000000000011"
++	const second = "00000000-0000-4000-8000-000000000012"
++	gate := storetest.NewStatementGate()
++	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
++		testHooks: true, testHookProcessID: func() string { return first }, tracer: gate,
++	})
++	peerHTTP, _, _, peer := newRegisteredTestServer(t, testServerOptions{
++		store: database, testHookProcessID: func() string { return second },
++	})
++	ctx := testwait.Context(t)
++	for _, id := range []string{first, second} {
++		if _, err := database.Pool.Exec(ctx, `insert into server_processes (instance, signing_keys, owner_lock_protocol)
++			values ($1, '{test}', $2)`, id, store.OwnerLockProtocol); err != nil {
++			t.Fatalf("register process %s: %v", id, err)
++		}
++	}
++	lifetime, stop := context.WithCancel(t.Context())
++	listener := startTestHookFanout(peer, lifetime)
++	t.Cleanup(func() { stop(); listener.wait() })
++	testwait.Eventually(t, "both test-hook listeners to hold their locks", func() bool {
++		keys, err := served.testHooks.heldKeys(ctx)
++		return err == nil && len(keys) == 2
++	})
++	const path = "/api/v1/database/_test/forget"
++	if ok := dispatchRequest(t, handler, http.MethodPost, path, nil, "alice"); ok.Code != http.StatusOK {
++		t.Fatalf("with both listeners, forget answered %d %s", ok.Code, ok.Body)
++	}
++	stop()
++	listener.wait()
++	testwait.Eventually(t, "the peer's test-hook lock to disappear", func() bool {
++		keys, err := served.testHooks.heldKeys(ctx)
++		return err == nil && len(keys) == 1
++	})
++	if ok := dispatchRequest(t, peerHTTP, http.MethodGet, "/api/v1/whoami", nil, "alice"); ok.Code != http.StatusOK {
++		t.Fatalf("the peer stopped serving HTTP with its listener: %d %s", ok.Code, ok.Body)
++	}
++	expectTimeout := func() {
++		t.Helper()
++		call, cancel := context.WithTimeout(ctx, 2*time.Second)
++		defer cancel()
++		response := httptest.NewRecorder()
++		handler.ServeHTTP(response, newDispatchRequest(t, http.MethodPost, path, nil, "alice").WithContext(call))
++		if response.Code != http.StatusGatewayTimeout || !strings.Contains(response.Body.String(), second) {
++			t.Fatalf("with a peer still serving HTTP without its listener, forget answered %d %s", response.Code, response.Body)
++		}
++	}
++	expectTimeout()
++
++	gate.Arm(func(query pgx.TraceQueryStartData) bool {
++		return query.SQL == `select pg_notify($1, $2)` && query.Args[0] == testHooksChannel
++	}, func(context.Context, *pgx.Conn) {
++		tag, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, second)
++		if err != nil || tag.RowsAffected() != 1 {
++			t.Fatalf("prune the silent peer: %d rows, %v", tag.RowsAffected(), err)
++		}
++	})
++	expectTimeout()
++	if ok := dispatchRequest(t, peerHTTP, http.MethodGet, "/api/v1/whoami", nil, "alice"); ok.Code != http.StatusOK {
++		t.Fatalf("the peer stopped serving HTTP after its registration was pruned: %d %s", ok.Code, ok.Body)
++	}
++	var registered bool
++	if err := database.Pool.QueryRow(ctx, `select exists (select from server_processes where instance = $1)`, second).Scan(&registered); err != nil || registered {
++		t.Fatalf("the silent peer is still registered or could not be read: registered = %t, err = %v", registered, err)
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/api/every_create_stores_its_node_test.go b/packages/envoy/internal/dispatch/api/every_create_stores_its_node_test.go
+index 1c7135b0573378013c498337cbb1ca3c5d31a23d..b9947ce8651b28ad15fc80ac03930c2889847eef 100644
+--- a/packages/envoy/internal/dispatch/api/every_create_stores_its_node_test.go
++++ b/packages/envoy/internal/dispatch/api/every_create_stores_its_node_test.go
+@@ -360,6 +360,7 @@ var postCalls = map[string]postCall{
+ 	"POST /api/v1/live/_test/disconnect":                                   noObject,
+ 	"POST /api/v1/live/_test/rotate":                                       noObject,
+ 	"POST /api/v1/artifacts/_test/quiesce":                                 noObject,
++	"POST /api/v1/database/_test/forget":                                   noObject,
+ 	"POST /api/v1/issues/{key}/_test/ask-repair":                           noObject,
+ 	"POST /api/v1/issues/{key}/_test/events":                               noObject,
+ 	"POST /api/v1/settings/new-issue/_test":                                noObject,
+diff --git a/packages/envoy/internal/dispatch/api/route_api_v1_database_~test_forget+post.go b/packages/envoy/internal/dispatch/api/route_api_v1_database_~test_forget+post.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd10ef72ce9d435c3c46afcb7df24a7ef7de8c80
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/route_api_v1_database_~test_forget+post.go
+@@ -0,0 +1,17 @@
++package api
++
++import (
++	"net/http"
++)
++
++var _ = declareRoute(routeDecl{
++	Method:      http.MethodPost,
++	Pattern:     "/api/v1/database/_test/forget",
++	Auth:        authAny,
++	Sight:       sightDeployment,
++	Description: "Test hook: every process forgets the answers it kept from the database, keyed by its ids and counts, and keeps its pools.",
++	Handler:     (*server).forgetDatabase,
++	TestHook:    true,
++	WriteClass:  scopeDeployment,
++	Shape:       routeShape{Status: http.StatusOK, Response: testHookOK{}},
++})
+diff --git a/packages/envoy/internal/dispatch/api/routes_test_hooks_test.go b/packages/envoy/internal/dispatch/api/routes_test_hooks_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0c3927b960ad368579eb5a9bb0904a1da04a759
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/routes_test_hooks_test.go
+@@ -0,0 +1,23 @@
++package api
++
++import (
++	"net/http"
++	"testing"
++)
++
++func TestDatabaseForgetIsAuthenticatedAndTestOnly(t *testing.T) {
++	t.Parallel()
++	disabled, _, _ := newTestServer(t, testServerOptions{})
++	enabled, _, _ := newTestServer(t, testServerOptions{testHooks: true})
++	for _, path := range []string{"/api/v1/database/_test/forget", "/api/v2/_test/database/forget"} {
++		if got := dispatchRequest(t, disabled, http.MethodPost, path, nil, "alice"); got.Code != http.StatusNotFound {
++			t.Errorf("disabled %s returned %d: %s", path, got.Code, got.Body)
++		}
++		if got := dispatchRequest(t, enabled, http.MethodPost, path, nil, ""); got.Code != http.StatusUnauthorized {
++			t.Errorf("unauthenticated %s returned %d: %s", path, got.Code, got.Body)
++		}
++		if got := dispatchRequest(t, enabled, http.MethodPost, path, nil, "alice"); got.Code != http.StatusOK {
++			t.Errorf("enabled %s returned %d: %s", path, got.Code, got.Body)
++		}
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/api/server.go b/packages/envoy/internal/dispatch/api/server.go
+index f03548ad148faa020605c1fb270eb6ecca93c799..f0988cebc38e97aef879bdf5aca7502b22efba91 100644
+--- a/packages/envoy/internal/dispatch/api/server.go
++++ b/packages/envoy/internal/dispatch/api/server.go
+@@ -297,6 +297,8 @@ type Deps struct {
+ 	// (uploadTooLarge). Empty is a deployment that names none.
+ 	LargeFileStorage string
+ 	TestHooksEnabled bool
++	// TestHookProcessID returns the process's serving registry ID.
++	TestHookProcessID func() string
+ 	// SafeDeleteHooks are the test switches shared with the document service.
+ 	SafeDeleteHooks *safedeletehooks.Switches
+ 	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
+@@ -714,8 +716,9 @@ type DepsInput struct {
+ 
+ 	PodView PodReader
+ 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
+-	LargeFileStorage string
+-	TestHooksEnabled bool
++	LargeFileStorage  string
++	TestHooksEnabled  bool
++	TestHookProcessID func() string
+ 	// SafeDeleteHooks are the safe delete's test switches; see Deps.SafeDeleteHooks.
+ 	SafeDeleteHooks *safedeletehooks.Switches
+ 	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
+@@ -931,6 +934,7 @@ func NewDeps(input DepsInput) (Deps, error) {
+ 		PodView:                      input.PodView,
+ 		LargeFileStorage:             input.LargeFileStorage,
+ 		TestHooksEnabled:             input.TestHooksEnabled,
++		TestHookProcessID:            input.TestHookProcessID,
+ 		SafeDeleteHooks:              input.SafeDeleteHooks,
+ 		BeforeDeliveryCommit:         input.BeforeDeliveryCommit,
+ 		Notices:                      input.Notices,
+diff --git a/packages/envoy/internal/dispatch/api/server_test.go b/packages/envoy/internal/dispatch/api/server_test.go
+index ecd76d0aab732263809004913dd044bbfaea62d3..0a19cab34c512c45fc37948f17dd48d720a835b0 100644
+--- a/packages/envoy/internal/dispatch/api/server_test.go
++++ b/packages/envoy/internal/dispatch/api/server_test.go
+@@ -189,6 +189,7 @@ type testServerOptions struct {
+ 	newIssueSession          string
+ 	specRoots                string
+ 	testHooks                bool
++	testHookProcessID        func() string
+ 	documentTestHooks        bool
+ 	searchItemsWorkerRuns    bool
+ 	servedOrigins            []string
+@@ -483,6 +484,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
+ 		GitHubTokenKeys:          testSigningKey,
+ 		GitHubOAuth:              options.githubOAuth,
+ 		TestHooksEnabled:         options.testHooks,
++		TestHookProcessID:        options.testHookProcessID,
+ 		CredentialCheck:          options.credentialCheck,
+ 		EnvoyURL:                 options.envoyURL,
+ 		EnvoyTimeout:             options.envoyTimeout,
+diff --git a/packages/envoy/internal/dispatch/api/test_hooks_fanout.go b/packages/envoy/internal/dispatch/api/test_hooks_fanout.go
+index 3236d19769b645c9417481ab2237ca2d12a82e4b..634935631ded2aaaaf8c2570257f5e45d1bb654e 100644
+--- a/packages/envoy/internal/dispatch/api/test_hooks_fanout.go
++++ b/packages/envoy/internal/dispatch/api/test_hooks_fanout.go
+@@ -21,6 +21,7 @@ import (
+ 	"github.com/sjawhar/envoy/clock"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
++	"github.com/sjawhar/envoy/internal/dispatch/processes"
+ 	"github.com/sjawhar/envoy/internal/pglisten"
+ )
+ 
+@@ -40,6 +41,7 @@ const (
+ 	hookRotateSockets     = "live.rotate"
+ 	hookQuiesceDocuments  = "artifacts.quiesce"
+ 	hookPublishFrame      = "agents.publish"
++	hookForgetDatabase    = "database.forget"
+ )
+ 
+ type testHookCall struct {
+@@ -52,10 +54,11 @@ type testHookCall struct {
+ }
+ 
+ type testHookAck struct {
+-	ID     string          `json:"id"`
+-	Key    int32           `json:"key"`
+-	Status int             `json:"status"`
+-	Body   json.RawMessage `json:"body,omitempty"`
++	ID      string          `json:"id"`
++	Key     int32           `json:"key"`
++	Process string          `json:"process,omitempty"`
++	Status  int             `json:"status"`
++	Body    json.RawMessage `json:"body,omitempty"`
+ }
+ 
+ type testHookFanout struct {
+@@ -75,8 +78,9 @@ type testHookParts struct {
+ }
+ 
+ type testHookWait struct {
+-	acks    map[int32]testHookAck
+-	arrived chan struct{}
++	acks      map[string]testHookAck
++	byProcess bool
++	arrived   chan struct{}
+ }
+ 
+ func startTestHookFanout(s *server, lifetime context.Context) *testHookFanout {
+@@ -89,7 +93,7 @@ func startTestHookFanout(s *server, lifetime context.Context) *testHookFanout {
+ 	listener := &pglisten.Listener{
+ 		Owner:    "dispatch",
+ 		Dial:     fanout.dial,
+-		Channels: []string{testHooksChannel, testHookAcksChannel},
++		Channels: []string{testHooksChannel, testHookAcksChannel, processes.DeregisteredChannel},
+ 		OnNotify: fanout.onNotify,
+ 	}
+ 	fanout.running.Add(1)
+@@ -112,7 +116,7 @@ func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
+ 	defer cancel()
+ 	key := int32(conn.PgConn().PID())
+ 	var held bool
+-	if _, err = conn.Exec(ctx, "listen "+testHooksChannel+"; listen "+testHookAcksChannel); err == nil {
++	if _, err = conn.Exec(ctx, "listen "+testHooksChannel+"; listen "+testHookAcksChannel+"; listen "+processes.DeregisteredChannel); err == nil {
+ 		err = conn.QueryRow(ctx, `select pg_try_advisory_lock($1, $2)`, testHookLockNamespace, key).Scan(&held)
+ 	}
+ 	if err == nil && !held {
+@@ -136,6 +140,8 @@ func (f *testHookFanout) onNotify(channel, payload string) {
+ 		f.heard(payload)
+ 	case testHookAcksChannel:
+ 		f.acknowledged(payload)
++	case processes.DeregisteredChannel:
++		f.processDeregistered(payload)
+ 	}
+ }
+ 
+@@ -178,6 +184,9 @@ func (f *testHookFanout) heard(payload string) {
+ 	if err := json.Unmarshal([]byte(strings.Join(partial.pieces, "")), &call); err != nil {
+ 		ack.Status, ack.Body = testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED", "process "+strconv.Itoa(int(key))+" could not read the call: "+err.Error())
+ 	} else {
++		if call.Hook == hookForgetDatabase && f.server.deps.TestHookProcessID != nil {
++			ack.Process = f.server.deps.TestHookProcessID()
++		}
+ 		ctx, cancel := context.WithTimeout(f.lifetime, testHookTimeout)
+ 		ack.Status, ack.Body = f.server.runTestHook(ctx, call)
+ 		cancel()
+@@ -212,11 +221,29 @@ func (f *testHookFanout) acknowledged(payload string) {
+ 	f.mu.Lock()
+ 	defer f.mu.Unlock()
+ 	if wait := f.waiting[ack.ID]; wait != nil {
+-		wait.acks[ack.Key] = ack
++		key := strconv.Itoa(int(ack.Key))
++		if wait.byProcess {
++			key = ack.Process
++		}
++		wait.acks[key] = ack
+ 		signal(wait.arrived)
+ 	}
+ }
+ 
++func (f *testHookFanout) processDeregistered(id string) {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	for _, wait := range f.waiting {
++		if !wait.byProcess {
++			continue
++		}
++		if _, acked := wait.acks[id]; !acked {
++			wait.acks[id] = testHookAck{Status: http.StatusOK}
++			signal(wait.arrived)
++		}
++	}
++}
++
+ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []byte) {
+ 	encoded, err := json.Marshal(call)
+ 	if err != nil {
+@@ -227,7 +254,11 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
+ 	ctx, cancel := f.server.clock().WithTimeout(ctx, testHookTimeout)
+ 	defer cancel()
+ 
+-	wait := &testHookWait{acks: map[int32]testHookAck{}, arrived: make(chan struct{}, 1)}
++	forget := call.Hook == hookForgetDatabase
++	wait := &testHookWait{
++		acks: map[string]testHookAck{}, arrived: make(chan struct{}, 1),
++		byProcess: forget && f.server.deps.TestHookProcessID != nil,
++	}
+ 	f.mu.Lock()
+ 	f.waiting[id] = wait
+ 	f.mu.Unlock()
+@@ -241,6 +272,18 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
+ 	if err != nil {
+ 		return f.unanswered(ctx, err, "this process's test-hook listener did not take its lock")
+ 	}
++	participant := "listener backend PID"
++	if wait.byProcess {
++		participant = "registration ID"
++		awaited, err = f.registeredProcesses(ctx)
++		if err != nil {
++			return f.unanswered(ctx, err, "the test-hook processes could not be read from the registry")
++		}
++		if !slices.Contains(awaited, f.server.deps.TestHookProcessID()) {
++			return testHookFailure(http.StatusServiceUnavailable, "TEST_HOOK_UNAVAILABLE",
++				"the process answering the forget hook is absent from the serving registry")
++		}
++	}
+ 	if err := pgx.BeginFunc(ctx, f.server.deps.Store.Pool, func(tx pgx.Tx) error {
+ 		for _, part := range parts {
+ 			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, testHooksChannel, part); err != nil {
+@@ -252,17 +295,26 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
+ 		return f.unanswered(ctx, err, "the call could not be sent")
+ 	}
+ 
+-	timedOut := func(missing []int32) (int, []byte) {
++	timedOut := func(missing []string) (int, []byte) {
++		if !forget {
++			return testHookFailure(http.StatusGatewayTimeout, "TEST_HOOK_TIMEOUT",
++				fmt.Sprintf("no acknowledgement within %v from the test-hook process(es) holding lock key %s (each key is the backend pid of that process's listening connection)",
++					testHookTimeout, strings.Join(missing, ", ")))
++		}
+ 		return testHookFailure(http.StatusGatewayTimeout, "TEST_HOOK_TIMEOUT",
+-			fmt.Sprintf("no acknowledgement within %v from the test-hook process(es) holding lock key %s (each key is the backend pid of that process's listening connection)",
+-				testHookTimeout, joinKeys(missing)))
++			fmt.Sprintf("no acknowledgement from test-hook process(es) by %s: %s", participant, strings.Join(missing, ", ")))
++	}
++	var poll *clock.Ticker
++	var pollC <-chan time.Time
++	if !forget {
++		poll = clock.NewTicker(f.server.clock(), testHookPoll, false)
++		defer poll.Stop()
++		pollC = poll.C()
+ 	}
+-	poll := clock.NewTicker(f.server.clock(), testHookPoll, false)
+-	defer poll.Stop()
+ 	polled := false
+ 	for {
+ 		f.mu.Lock()
+-		var missing []int32
++		var missing []string
+ 		var failed *testHookAck
+ 		for _, key := range awaited {
+ 			ack, acked := wait.acks[key]
+@@ -286,7 +338,7 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
+ 		}
+ 		select {
+ 		case <-wait.arrived:
+-		case <-poll.C():
++		case <-pollC:
+ 			poll.Took()
+ 			held, err := f.heldKeys(ctx)
+ 			if err != nil {
+@@ -295,7 +347,7 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
+ 				}
+ 				return f.unanswered(ctx, err, "the processes holding a test-hook lock could not be read")
+ 			}
+-			awaited = slices.DeleteFunc(awaited, func(key int32) bool { return !slices.Contains(held, key) })
++			awaited = slices.DeleteFunc(awaited, func(key string) bool { return !slices.Contains(held, key) })
+ 			polled = true
+ 		case <-ctx.Done():
+ 			return timedOut(missing)
+@@ -303,7 +355,7 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
+ 	}
+ }
+ 
+-func (f *testHookFanout) awaitOwnLock(ctx context.Context) ([]int32, error) {
++func (f *testHookFanout) awaitOwnLock(ctx context.Context) ([]string, error) {
+ 	for {
+ 		held, err := f.heldKeys(ctx)
+ 		if err != nil {
+@@ -312,7 +364,7 @@ func (f *testHookFanout) awaitOwnLock(ctx context.Context) ([]int32, error) {
+ 		f.mu.Lock()
+ 		own := f.key
+ 		f.mu.Unlock()
+-		if own != 0 && slices.Contains(held, own) {
++		if own != 0 && slices.Contains(held, strconv.Itoa(int(own))) {
+ 			return held, nil
+ 		}
+ 		select {
+@@ -323,9 +375,9 @@ func (f *testHookFanout) awaitOwnLock(ctx context.Context) ([]int32, error) {
+ 	}
+ }
+ 
+-func (f *testHookFanout) heldKeys(ctx context.Context) ([]int32, error) {
++func (f *testHookFanout) heldKeys(ctx context.Context) ([]string, error) {
+ 	rows, err := f.server.deps.Store.Pool.Query(ctx, `
+-		select objid::bigint
++		select objid::text
+ 		from pg_locks
+ 		where locktype = 'advisory' and objsubid = 2 and granted
+ 		  and classid::bigint = $1
+@@ -334,15 +386,15 @@ func (f *testHookFanout) heldKeys(ctx context.Context) ([]int32, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (int32, error) {
+-		var key int64
+-		err := row.Scan(&key)
+-		return int32(key), err
+-	})
++	return pgx.CollectRows(rows, pgx.RowTo[string])
++}
++
++func (f *testHookFanout) registeredProcesses(ctx context.Context) ([]string, error) {
++	rows, err := f.server.deps.Store.Pool.Query(ctx, `select instance::text from server_processes order by instance`)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	return keys, nil
++	return pgx.CollectRows(rows, pgx.RowTo[string])
+ }
+ 
+ func (f *testHookFanout) unanswered(ctx context.Context, err error, what string) (int, []byte) {
+@@ -393,6 +445,8 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
+ 			memory.ResetAnswers()
+ 		}
+ 		s.deps.IdentityCache.ForgetAll()
++	case hookForgetDatabase:
++		s.forgetDatabaseReads()
+ 	case hookPublishFrame:
+ 		memory, ok := s.deps.AgentStream.(*agentstream.Memory)
+ 		if !ok {
+@@ -452,11 +506,3 @@ func parseTestHookPart(payload string) (id string, part, parts int, piece string
+ 	}
+ 	return fields[0], part, parts, fields[3], true
+ }
+-
+-func joinKeys(keys []int32) string {
+-	named := make([]string, len(keys))
+-	for index, key := range keys {
+-		named[index] = strconv.Itoa(int(key))
+-	}
+-	return strings.Join(named, ", ")
+-}
+diff --git a/packages/envoy/internal/dispatch/docs/read_cache.go b/packages/envoy/internal/dispatch/docs/read_cache.go
+index a6b026c1fb426707f43e8008b63fb3252c90c695..b897a6727deaad1313c6d0c61c581898bfbdc54c 100644
+--- a/packages/envoy/internal/dispatch/docs/read_cache.go
++++ b/packages/envoy/internal/dispatch/docs/read_cache.go
+@@ -130,6 +130,19 @@ func (r *documentReads) removeLocked(element *list.Element) {
+ 	r.bytes -= read.weight
+ }
+ 
++// ForgetColdReads clears renderings whose document stamps can recur after a test restore.
++func (s *Service) ForgetColdReads() {
++	r := s.reads
++	if r == nil {
++		return
++	}
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	r.entries = make(map[string]*list.Element)
++	r.order = list.New()
++	r.bytes = 0
++}
++
+ const (
+ 	readEntryOverhead = int64(unsafe.Sizeof(documentRead{})) + 128
+ 	readPathOverhead  = (int64(unsafe.Sizeof("")+unsafe.Sizeof(pmdoc.BlockPath{})) + 1) * 16 / 7
+diff --git a/packages/envoy/internal/dispatch/processes/processes.go b/packages/envoy/internal/dispatch/processes/processes.go
+index 2a012a7926138ecce86c98968c845bfb511d88ff..2100b1fbb26103c597e0b2ff5e5d955446f47369 100644
+--- a/packages/envoy/internal/dispatch/processes/processes.go
++++ b/packages/envoy/internal/dispatch/processes/processes.go
+@@ -101,6 +101,9 @@ const pruneLease = "server-processes"
+ // that reads who the members are (internal/dispatch/startup's announcer).
+ const MembershipChannel = "dispatch_server_processes"
+ 
++// DeregisteredChannel carries the registration ID after the process drains, even if pruning removed its row earlier.
++const DeregisteredChannel = "dispatch_server_deregistered"
++
+ // ErrKeySetMismatch is Register refusing to start a process beside a live process whose signing
+ // key set does not share this process's both ways, or a heartbeat refusing to count a process that
+ // had dropped out of Live as live again beside one (Registration.Lost). The error wraps it and
+@@ -779,7 +782,13 @@ func (r *Registration) Deregister(ctx context.Context) error {
+ 	r.stop()
+ 	<-r.stopped
+ 	defer r.pool.Close()
+-	if err := deregister(ctx, r.pool, r.ID); err != nil {
++	if err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
++		if err := deregister(ctx, tx, r.ID); err != nil {
++			return err
++		}
++		_, err := tx.Exec(ctx, `select pg_notify($1, $2)`, DeregisteredChannel, r.ID)
++		return err
++	}); err != nil {
+ 		return fmt.Errorf("deregister server process %s: %w", r.ID, err)
+ 	}
+ 	return nil
+diff --git a/packages/envoy/internal/dispatch/refs/question_blocks_cache.go b/packages/envoy/internal/dispatch/refs/question_blocks_cache.go
+index f3b9f6939331d866ece0902c4ac32ca42a5b430d..d9eccb9a091c9cf5f2b6cafc97b8c37606a7c57d 100644
+--- a/packages/envoy/internal/dispatch/refs/question_blocks_cache.go
++++ b/packages/envoy/internal/dispatch/refs/question_blocks_cache.go
+@@ -155,6 +155,14 @@ func (c *QuestionBlocksCache) dropDocument(doc string) {
+ 	delete(c.docs, doc)
+ }
+ 
++// Clear removes cached blocks whose document versions can recur after a test restore.
++func (c *QuestionBlocksCache) Clear() {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	c.docs = map[string]map[int32]cachedVersionBlocks{}
++	c.entries, c.approxBytes = 0, 0
++}
++
+ func estimateQuestionBlocksBytes(blocks []pmdoc.QuestionBlock) int64 {
+ 	total := int64(cachedEntryBaseBytes)
+ 	for _, block := range blocks {
+diff --git a/packages/envoy/internal/dispatch/refs/version_texts.go b/packages/envoy/internal/dispatch/refs/version_texts.go
+index 3c499dd9003e47d3e192f1fd6d23fe42780dd433..8092a18f81bead9629e2147892759a650e525697 100644
+--- a/packages/envoy/internal/dispatch/refs/version_texts.go
++++ b/packages/envoy/internal/dispatch/refs/version_texts.go
+@@ -21,6 +21,7 @@ type versionKey struct {
+ 	artifactID string
+ 	version    int
+ 	schema     int
++	generation uint64
+ }
+ 
+ type versionEntry struct {
+@@ -29,15 +30,16 @@ type versionEntry struct {
+ }
+ 
+ type VersionTexts struct {
+-	mu      sync.Mutex
+-	entries map[versionKey]*list.Element
+-	order   list.List
+-	parsing singleflight.Group
+-	parses  atomic.Uint64
++	mu         sync.Mutex
++	entries    map[versionKey]*list.Element
++	order      list.List
++	parsing    singleflight.Group
++	parses     atomic.Uint64
++	generation atomic.Uint64
+ }
+ 
+ func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
+-	key := versionKey{artifactID: artifactID, version: version, schema: pmdoc.SchemaVersion()}
++	key := versionKey{artifactID: artifactID, version: version, schema: pmdoc.SchemaVersion(), generation: c.generation.Load()}
+ 	texts, found := c.get(key)
+ 	if !found {
+ 		stored, err := versions.Text(ctx, q, artifactID, version)
+@@ -54,8 +56,18 @@ func (c *VersionTexts) Parses() uint64 {
+ 	return c.parses.Load()
+ }
+ 
++// Clear forgets version text and prevents reads already in progress from putting it back.
++func (c *VersionTexts) Clear() {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	c.generation.Add(1)
++	clear(c.entries)
++	c.order.Init()
++}
++
+ func (c *VersionTexts) parse(key versionKey, stored versions.Stored) map[string]string {
+-	parsed, _, _ := c.parsing.Do(key.artifactID+"@"+strconv.Itoa(key.version)+"/"+strconv.Itoa(key.schema), func() (any, error) {
++	flight := key.artifactID + "@" + strconv.Itoa(key.version) + "/" + strconv.Itoa(key.schema) + "/" + strconv.FormatUint(key.generation, 10)
++	parsed, _, _ := c.parsing.Do(flight, func() (any, error) {
+ 		if texts, found := c.get(key); found {
+ 			return texts, nil
+ 		}
+@@ -81,6 +93,9 @@ func (c *VersionTexts) get(key versionKey) (map[string]string, bool) {
+ func (c *VersionTexts) put(key versionKey, texts map[string]string) {
+ 	c.mu.Lock()
+ 	defer c.mu.Unlock()
++	if key.generation != c.generation.Load() {
++		return
++	}
+ 	if c.entries == nil {
+ 		c.entries = make(map[versionKey]*list.Element, versionTextsHeld+1)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/routes/router.go b/packages/envoy/internal/dispatch/routes/router.go
+index e110f797d0dfff775d5106cb3e1897733a07a74a..6726e58dd20a6c854d77c6cfe2981aa05cd6bb00 100644
+--- a/packages/envoy/internal/dispatch/routes/router.go
++++ b/packages/envoy/internal/dispatch/routes/router.go
+@@ -164,6 +164,7 @@ type AppContextOptions struct {
+ 	PodView                      api.PodReader
+ 	LargeFileStorage             string
+ 	TestHooksEnabled             bool
++	TestHookProcessID            func() string
+ 	BeforeDeliveryCommit         func(ctx context.Context, postKind, postID string) error
+ 	RouteRosterTTL               time.Duration
+ 	CredentialCheck              time.Duration
+@@ -301,6 +302,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
+ 		PodView:                      opts.PodView,
+ 		LargeFileStorage:             opts.LargeFileStorage,
+ 		TestHooksEnabled:             opts.TestHooksEnabled,
++		TestHookProcessID:            opts.TestHookProcessID,
+ 		BeforeDeliveryCommit:         opts.BeforeDeliveryCommit,
+ 		RouteRosterTTL:               opts.RouteRosterTTL,
+ 		CredentialCheck:              opts.CredentialCheck,

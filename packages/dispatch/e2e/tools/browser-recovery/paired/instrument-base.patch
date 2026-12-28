@@ -1,0 +1,69 @@
+--- a/packages/dispatch/e2e/test.ts
++++ b/packages/dispatch/e2e/test.ts
+@@ -1,4 +1,4 @@
+-import { test as base } from "@playwright/test";
++import { evidenceTest as base } from "./first-page-evidence";
+ 
+ import { launchFirefoxInMemory } from "./browser-profiles";
+ import { resetDatabase } from "./reset";
+--- a/packages/dispatch/e2e/foot-sweep.e2e.ts
++++ b/packages/dispatch/e2e/foot-sweep.e2e.ts
+@@ -160,7 +160,9 @@
+         await openWithFloats(page, refused.key, route.path(seed));
+         for (const size of ROUTE_SIZES) {
+           await page.setViewportSize(size);
+-          await waitForRouteSettled(page, route, listedRequests(page));
++          await test.step(`pilot route ready ${route.name}`, () =>
++            waitForRouteSettled(page, route, listedRequests(page))
++          );
+           await expectFootClear(page, cellName(route.name, size, ["pending", "banner"]));
+         }
+         await dismissBanner(page);
+--- a/packages/dispatch/e2e/users.ts
++++ b/packages/dispatch/e2e/users.ts
+@@ -29,6 +29,45 @@
+   options: BrowserContextOptions = {}
+ ): Promise<BrowserContext> {
+   const context = await browser.newContext(options);
++  context.on("console", (message) => {
++    if (message.text().startsWith("PILOT_BROWSER ")) console.log(message.text());
++  });
++  await context.addInitScript(() => {
++    if (window !== window.top || !location.protocol.startsWith("http")) return;
++    const note = (what: string) => console.log(`PILOT_BROWSER ${what} ${Date.now()} ${Math.round(performance.timeOrigin)}`);
++    note("document");
++    const selector = '[aria-label="Document editor"], [contenteditable="true"][role="textbox"], .ProseMirror';
++    function matches(node: Node) {
++      return node instanceof Element && (node.matches(selector) || node.querySelector(selector));
++    }
++    const detached = document.createElement("div");
++    if (!matches(detached)) {
++      const child = document.createElement("section");
++      child.setAttribute("aria-label", "Document editor");
++      detached.append(child);
++      if (matches(detached)) note("editor_control");
++    }
++    let seen = false;
++    const watch = new MutationObserver((changes) => {
++      for (const change of changes) {
++        for (const node of change.addedNodes) {
++          if (matches(node)) {
++            seen = true;
++            note("editor");
++            watch.disconnect();
++            return;
++          }
++        }
++      }
++    });
++    watch.observe(document, { subtree: true, childList: true });
++    window.addEventListener("load", () => {
++      if (document.querySelector(selector)) seen = true;
++      if (performance.getEntriesByType("resource").some((entry) => /editor|prosemirror/i.test(entry.name))) note("editor_resource");
++      note(seen ? "loaded_with_editor" : "loaded_without_editor");
++      window.setTimeout(() => watch.disconnect(), 1500);
++    }, {once: true});
++  });
+   await signIn(context, login);
+   return context;
+ }

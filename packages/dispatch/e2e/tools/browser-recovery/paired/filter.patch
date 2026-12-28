@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/run-block-states.ts
++++ b/packages/dispatch/e2e/run-block-states.ts
+@@ -46,7 +46,7 @@
+ 
+ const seedingVariable = "DISPATCH_E2E_SEEDING_BLOCK_STATES";
+ 
+-const filterUnused = false;
++const filterUnused = true;
+ const lastSeedBegun = "last seed begun";
+ 
+ interface Seeded {

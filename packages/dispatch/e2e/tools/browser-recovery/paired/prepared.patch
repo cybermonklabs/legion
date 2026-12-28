@@ -1,0 +1,177 @@
+--- a/packages/dispatch/e2e/foot-sweep.e2e.ts
++++ b/packages/dispatch/e2e/foot-sweep.e2e.ts
+@@ -142,7 +142,7 @@
+ for (const routes of routeRows(ROUTES_PER_ROW)) {
+   const names = routes.map((route) => route.name).join(", ");
+   // If this test fails because it is brittle, delete it.
+-  test(`both floats leave the foot clear on ${names} at desktop endpoints, and no end room once closed @foot`, async ({
++  test(`both floats leave the foot clear on ${names} at desktop endpoints, and no end room once closed @foot`, { annotation: { type: "pilot-seed", description: reviewCorpus.name } }, async ({
+     blockState,
+     browser,
+   }) => {
+@@ -223,7 +223,7 @@
+   }
+ }
+ 
+-test("the floats leave the foot of the issues table clear with the selection bar hidden @foot", async ({
++test("the floats leave the foot of the issues table clear with the selection bar hidden @foot", { annotation: { type: "pilot-seed", description: listsSeed.name } }, async ({
+   blockState,
+   browser,
+ }) => {
+@@ -244,7 +244,7 @@
+   });
+ });
+ 
+-test("the floats leave the foot of the issues table clear with the selection bar and the update banner shown @foot", async ({
++test("the floats leave the foot of the issues table clear with the selection bar and the update banner shown @foot", { annotation: { type: "pilot-seed", description: listsSeed.name } }, async ({
+   blockState,
+   browser,
+ }) => {
+@@ -261,7 +261,7 @@
+   });
+ });
+ 
+-test("the floats leave the foot of the issues table clear with the selection bar shown and the update banner dismissed @foot", async ({
++test("the floats leave the foot of the issues table clear with the selection bar shown and the update banner dismissed @foot", { annotation: { type: "pilot-seed", description: listsSeed.name } }, async ({
+   blockState,
+   browser,
+ }) => {
+@@ -279,7 +279,7 @@
+   });
+ });
+ 
+-test("both floats leave the foot of the Board clear on a phone and wide desktop @foot", async ({
++test("both floats leave the foot of the Board clear on a phone and wide desktop @foot", { annotation: { type: "pilot-seed", description: listsSeed.name } }, async ({
+   blockState,
+   browser,
+ }) => {
+@@ -309,7 +309,7 @@
+   }
+ });
+ 
+-test("both floats leave the foot of the Agents page clear on a phone and wide desktop @foot", async ({
++test("both floats leave the foot of the Agents page clear on a phone and wide desktop @foot", { annotation: { type: "pilot-seed", description: agentsSeed.name } }, async ({
+   blockState,
+   browser,
+ }) => {
+@@ -338,7 +338,7 @@
+   }
+ });
+ 
+-test("both floats leave the foot of the issue page clear on a phone and wide desktop @foot", async ({
++test("both floats leave the foot of the issue page clear on a phone and wide desktop @foot", { annotation: { type: "pilot-seed", description: marginSeed.name } }, async ({
+   blockState,
+   browser,
+ }) => {
+@@ -358,7 +358,7 @@
+   }
+ });
+ 
+-test("both floats leave the foot of the new issue page's frame clear on a phone and wide desktop @foot", async ({
++test("both floats leave the foot of the new issue page's frame clear on a phone and wide desktop @foot", { annotation: { type: "pilot-seed", description: marginSeed.name } }, async ({
+   blockState,
+   browser,
+ }) => {
+@@ -381,7 +381,7 @@
+   }
+ });
+ 
+-test("both floats leave the foot of the Inbox clear on a phone and wide desktop @foot", async ({
++test("both floats leave the foot of the Inbox clear on a phone and wide desktop @foot", { annotation: { type: "pilot-seed", description: inboxSeed.name } }, async ({
+   blockState,
+   browser,
+ }) => {
+@@ -421,7 +421,7 @@
+   }
+ }
+ 
+-test("both floats leave the foot of an agent's live view clear on a phone and wide desktop @foot", async ({
++test("both floats leave the foot of an agent's live view clear on a phone and wide desktop @foot", { annotation: { type: "pilot-seed", description: liveSeed.name } }, async ({
+   blockState,
+   browser,
+ }) => {
+@@ -429,7 +429,7 @@
+   await sweepLiveView(browser, refused, SURFACE_SIZES);
+ });
+ 
+-test("both floats leave the foot of an issue's Conversation clear on a phone and wide desktop @foot", async ({
++test("both floats leave the foot of an issue's Conversation clear on a phone and wide desktop @foot", { annotation: { type: "pilot-seed", description: listsSeed.name } }, async ({
+   blockState,
+   browser,
+ }) => {
+@@ -568,7 +568,7 @@
+ }
+ 
+ // If this test fails because it is brittle, delete it.
+-test("a float over a sticky column leaves body without end room and the Navigation on the screen, and a box that scrolls only sideways keeps its height under a float @foot", async ({
++test("a float over a sticky column leaves body without end room and the Navigation on the screen, and a box that scrolls only sideways keeps its height under a float @foot", { annotation: { type: "pilot-seed", description: stickySeed.name } }, async ({
+   blockState,
+   browser,
+ }) => {
+@@ -873,7 +873,7 @@
+ }
+ 
+ // If this test fails because it is brittle, delete it.
+-test("a float that shows for a moment moves no content when it goes @foot", async ({
++test("a float that shows for a moment moves no content when it goes @foot", { annotation: { type: "pilot-seed", description: listsSeed.name } }, async ({
+   blockState,
+   browser,
+ }) => {
+--- a/packages/dispatch/e2e/global-setup.ts
++++ b/packages/dispatch/e2e/global-setup.ts
+@@ -252,7 +252,7 @@
+     projects: stubProjectNames,
+   });
+   if (stub.onlyStub) return;
+-  if (!prepareLayoutAfterSharding) await prepareBrowserStacks(config);
++  if (!config.shard) throw new Error("pilot requires a shard");
+   let removeCache: () => void;
+   try {
+     removeCache = openCliTranspilerCache();
+--- a/packages/dispatch/e2e/shard-reporter.ts
++++ b/packages/dispatch/e2e/shard-reporter.ts
+@@ -160,6 +160,15 @@
+     const { loads, placed } = placeUnits(placementUnits(suite, setups), weights, shard.total);
+     const mine = placed.filter((unit) => unit.shard === shard.current);
+     const kept = new Set(mine.flatMap((unit) => unit.tests));
++    const names = new Set<string>();
++    for (const row of kept) {
++      const name = row.annotations.find((a) => a.type === "pilot-seed")?.description;
++      if (!name) throw new Error(`missing pilot seed for ${row.title}`);
++      names.add(name);
++    }
++    if (!names.size) throw new Error("zero pilot seeds");
++    console.error(`PILOT_KEYS ${JSON.stringify([...names])}`);
++    process.env.PILOT_REQUIRED_SEEDS = JSON.stringify([...names]);
+     const isMine = (test: TestCase) => kept.has(test);
+     const keepMine = (entry: Suite | TestCase): void => {
+       if (entry.type === "test") {
+@@ -191,6 +200,7 @@
+       }
+     }
+     await this.prepareLayout(config, suite);
++    await prepareBrowserStacks(config);
+   }
+ 
+   private async prepareLayout(config: FullConfig, suite: Suite): Promise<void> {
+--- a/packages/dispatch/e2e/run-block-states.ts
++++ b/packages/dispatch/e2e/run-block-states.ts
+@@ -46,6 +46,7 @@
+ 
+ const seedingVariable = "DISPATCH_E2E_SEEDING_BLOCK_STATES";
+ 
++const filterUnused = false;
+ const lastSeedBegun = "last seed begun";
+ 
+ interface Seeded {
+@@ -324,7 +325,9 @@
+   const stack = Number(process.env.TEST_PARALLEL_INDEX ?? "0");
+   const seeds: BlockSeed[] = [];
+   for (const path of modules) seeds.push(...importRunSeeds(path));
+-  const own = ownShare(seeds, share, shares);
++  const required = new Set<string>(JSON.parse(process.env.PILOT_REQUIRED_SEEDS ?? "[]"));
++  if (!required.size || [...required].some((name) => !seeds.some((seed) => seed.name === name))) throw new Error("unknown pilot seed");
++  const own = ownShare(seeds, share, shares).filter((seed) => !filterUnused || required.has(seed.name));
+   if (own.length === 0) {
+     console.error(
+       `${named}: stack ${stack} has no state to seed: its share ${share} of ${shares} of ${seeds.length} seeds; started as ${process.argv[1]}, this module ${self}, modules ${modules.join(", ")}`
