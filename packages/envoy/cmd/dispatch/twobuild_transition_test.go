@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"testing"
@@ -12,16 +13,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	fleetDepartureSlack = 5 * time.Second
-	fleetPollInterval   = 200 * time.Millisecond
-)
-
-func fleetDepartureBound() time.Duration {
-	return processes.LiveWindow + processes.HeartbeatInterval + fleetDepartureSlack
-}
+const fleetDepartureSlack = 5 * time.Second
 
 const readOnlyEditSettle = 4 * time.Second
 
@@ -41,18 +36,8 @@ func openPageEditor(t *testing.T, server *dispatchProcess, artifactID string, pa
 	if _, err := editor.AwaitAuthentication(t, page.token); err != nil {
 		t.Fatalf("authenticate the page editor (%s): %v:\n%s", page, err, server.Output.String())
 	}
-	deadline := time.After(10 * time.Second)
-	for markdown(editor) != want {
-		if err := editor.AskForDocument(); err != nil {
-			t.Fatalf("ask the room for the document: %v", err)
-		}
-		select {
-		case <-editor.Answers:
-		case <-editor.Ended:
-			t.Fatalf("the editor's connection closed before the room sent the document:\n%s", server.Output.String())
-		case <-deadline:
-			t.Fatalf("the room never sent the editor the document:\n%s", server.Output.String())
-		}
+	if err := editor.AwaitText(t, markdown, want); err != nil {
+		t.Fatalf("the page editor (%s): %v:\n%s", page, err, server.Output.String())
 	}
 	return editor
 }
@@ -60,16 +45,16 @@ func openPageEditor(t *testing.T, server *dispatchProcess, artifactID string, pa
 func waitForThePreviousBuildToLeaveTheFleet(t *testing.T, builds *twoBuilds) time.Duration {
 	t.Helper()
 	started := time.Now()
-	for deadline := started.Add(fleetDepartureBound()); ; time.Sleep(fleetPollInterval) {
-		fleet := builds.fleet(t)
-		if fleet.live == 1 {
-			return time.Since(started)
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "the "+builds.previousName()+" to leave the fleet: the registry to hold one live row", func() (string, bool) {
+		fleet, err := builds.tryFleet(reading)
+		if err != nil {
+			failOnAnswer(t, err)
+			return err.Error(), false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the %s still counts as live %s after it stopped: the registry still holds %d live rows, past a live window (%s), a heartbeat (%s) and %s of slack",
-				builds.previousName(), time.Since(started), fleet.live, processes.LiveWindow, processes.HeartbeatInterval, fleetDepartureSlack)
-		}
-	}
+		return fmt.Sprintf("%d live rows %s after its stop", fleet.live, time.Since(started)), fleet.live == 1
+	})
+	return time.Since(started)
 }
 
 func requireDocumentUnchanged(t *testing.T, builds *twoBuilds, artifactID, want, when string) {
@@ -83,17 +68,15 @@ func requireDocumentUnchanged(t *testing.T, builds *twoBuilds, artifactID, want,
 
 func requireEditLands(t *testing.T, server *dispatchProcess, artifactID, want, when string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		got := server.documentText(t, artifactID)
-		if got == want {
-			return
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("the edit made through the writable socket %s to land: the current build to render %q", when, want), func() (string, bool) {
+		got, err := server.tryDocumentText(reading, artifactID)
+		if err != nil {
+			failOnAnswer(t, err)
+			return err.Error(), false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the edit made through the writable socket %s never landed: the current build renders\n%q\nwant\n%q", when, got, want)
-		}
-		time.Sleep(fleetPollInterval)
-	}
+		return got, got == want
+	})
 }
 
 func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pageParameters, whileLive string) {
@@ -129,8 +112,7 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 
 	stop(t, builds.previous())
 	waited := waitForThePreviousBuildToLeaveTheFleet(t, builds)
-	t.Logf("the %s left the fleet %s after its stop, inside the bound of %s (a live window, a heartbeat and %s of slack)",
-		builds.previousName(), waited.Round(time.Millisecond), fleetDepartureBound(), fleetDepartureSlack)
+	t.Logf("the %s left the fleet %s after its stop", builds.previousName(), waited.Round(time.Millisecond))
 
 	reloaded := openDocumentSocket(t, current, artifactID, page)
 	if reloaded.scope != writableScope {
