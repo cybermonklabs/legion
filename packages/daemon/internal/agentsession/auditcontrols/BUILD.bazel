@@ -252,14 +252,36 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             _HARNESS + "toolwrap",
             "legion_harness_config",
             "TestHarnessToolUserRefusesRoot",
-            "a uid-0 tool user was accepted",
+            [
+                "TestHarnessToolUserRefusesRoot/%s/%s\ta uid-0 tool user was accepted" % (mode, account)
+                for mode in [
+                    "run",
+                    "driver",
+                    "executor",
+                ]
+                for account in [
+                    "root",
+                    "legion-test-root-alias",
+                ]
+            ],
         ),
         (
             "allow-root-group-tool-user",
             _HARNESS + "toolwrap",
             "legion_harness_config",
             "TestHarnessToolUserRefusesRootGroup",
-            "a root-group tool user was accepted",
+            [
+                "TestHarnessToolUserRefusesRootGroup/%s/%s\ta root-group tool user was accepted" % (mode, account)
+                for mode in [
+                    "run",
+                    "driver",
+                    "executor",
+                ]
+                for account in [
+                    "legion-test-root-gid",
+                    "legion-test-root-group",
+                ]
+            ],
         ),
         (
             "cancel-fallback-skip-on-arrival",
