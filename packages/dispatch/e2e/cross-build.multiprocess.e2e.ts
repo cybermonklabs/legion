@@ -1129,6 +1129,7 @@ test("a document holding newer content shows that state and no replace drop zone
     const context = await splitContext(browser, target, target);
     try {
       const page = await context.newPage();
+      if (target === "a") await pinContext(context, "b", target);
       await auditedLoad(page, target, target, () => page.goto(`/issues/${issue.key}/spec`));
       const editor = page.getByRole("region", { name: "Document editor" });
       await expect(
