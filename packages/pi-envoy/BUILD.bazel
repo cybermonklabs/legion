@@ -105,7 +105,10 @@ bun_test(
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = None,
-    tags = ["x86_64"],
+    tags = [
+        "cpu:4",
+        "x86_64",
+    ],
     tools = ["omp"],
 )
 
@@ -310,6 +313,15 @@ filegroup(
 )
 
 filegroup(
+    name = "dispatch_broker_proof",
+    srcs = [
+        "package.json",
+        "src/dispatch-session.ts",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "reads_scripts_e2e_lib_shell",
     srcs = ["scripts/role-takeover/clients.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
@@ -358,7 +370,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 all_files()

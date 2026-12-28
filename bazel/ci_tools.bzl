@@ -10,7 +10,8 @@ ci_tools_archive: a row's asset, from each source the row names, in the row's or
   of 504s on GitHub's release assets otherwise holds every merge. An archive is extracted (tar.gz,
   tgz, tar.xz, tar.zst or zip); a single-file asset, or the member of an archive a row's digest is
   of (jj), is written as one executable. An archive a member is taken out of is first held to the
-  row's `primary_digest`, so no unverified archive is extracted.
+  row's `primary_digest` or `second_digest`, by the source that served it, so no unverified archive
+  is extracted.
 pinned_release_archive: an asset that a pin file of its own names and a Dockerfile ARG holds the
   digest of (Oh My Pi: .omp-pin and ARG OMP_SHA256), whose one source is the release.
 npm_pinned_tarball: an npm package at the version a pin file names (Claude Code's .claude-code-pin,
@@ -135,7 +136,10 @@ def _row_sides(row, name, registry):
         ))
     elif second in _URL_SOURCES:
         second_url = row.get("second_url", "")
-        sides.append(struct(word = second, url = second_url, member = row.get("second_member", ""), served_digest = "", file = _base_name(second_url), token = ""))
+        member = row.get("second_member", "")
+        if member and not row.get("second_digest"):
+            fail("ci_tools_archive: the row %s of .github/ci-tools.yaml takes %s out of %s and pins no second_digest for that archive, which would be extracted unverified" % (name, member, second_url))
+        sides.append(struct(word = second, url = second_url, member = member, served_digest = row.get("second_digest", ""), file = _base_name(second_url), token = ""))
     else:
         fail("ci_tools_archive: the row %s of .github/ci-tools.yaml reads its second source with %r, and this rule reads ghcr-mirror or %s" % (name, second, ", ".join(_URL_SOURCES)))
     return sides
@@ -217,6 +221,11 @@ def _ci_tools_archive_impl(rctx):
         _fetch_row(rctx, row, name, held, not archive, ci_tools_registry(text))
     if archive:
         rctx.extract(archive = held, output = _expand(rctx.attr.output, version), strip_prefix = _expand(rctx.attr.strip_prefix, version))
+        if rctx.attr.read_only_executable:
+            path = _expand(rctx.attr.read_only_executable, version)
+            result = rctx.execute(["chmod", "0555", rctx.path(path)])
+            if result.return_code:
+                fail("ci_tools_archive: cannot set the mode of %s: %s" % (path, result.stderr))
     _finish(rctx, "%s %s %s" % (name, version, digest), version)
 
 ci_tools_archive = repository_rule(
@@ -228,6 +237,7 @@ ci_tools_archive = repository_rule(
         "output": attr.string(doc = "For an archive: the directory of the repository it is extracted into, the root by default; each {version} is the row's version."),
         "pin_file": attr.label(allow_single_file = True, doc = "A file of this repository that also names the row's release, which must hold pin_prefix and the row's version and nothing else."),
         "pin_prefix": attr.string(doc = "What pin_file holds before the version."),
+        "read_only_executable": attr.string(doc = "An extracted member to give Bazel's read-only output mode (0555) before exposing it through a symlink; each {version} is the row's version."),
         "row": attr.string(mandatory = True, doc = "The name of that row."),
         "strip_prefix": attr.string(doc = "For an archive: the directory of it whose contents are extracted, none by default; each {version} is the row's version."),
     },

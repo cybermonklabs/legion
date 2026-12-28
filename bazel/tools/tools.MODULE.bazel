@@ -33,6 +33,7 @@ ci_tools_archive(
     build_file_content = 'filegroup(name = "dist", srcs = glob(["apalache-dist-{version}/**"]), visibility = ["//visibility:public"])',
     ci_tools = "//:.github/ci-tools.yaml",
     output = "apalache-dist-{version}",
+    read_only_executable = "apalache-dist-{version}/apalache/lib/apalache.jar",
     row = "apalache",
 )
 
@@ -41,6 +42,7 @@ ci_tools_archive(
     build_file_content = 'filegroup(name = "dist", srcs = glob(["apalache-dist-{version}/**"]), visibility = ["//visibility:public"])',
     ci_tools = "//:.github/ci-tools.yaml",
     output = "apalache-dist-{version}",
+    read_only_executable = "apalache-dist-{version}/apalache/lib/apalache.jar",
     row = "apalache",
 )
 
@@ -146,6 +148,22 @@ ci_tools_archive(
     ci_tools = "//:.github/ci-tools.yaml",
     executable = "docker-compose",
     row = "docker-compose-2.12.2-aarch64",
+)
+
+ci_tools_archive(
+    name = "duckdb_linux_amd64",
+    build_file_content = 'exports_files(["duckdb"])',
+    ci_tools = "//bazel/tools:pins.yaml",
+    executable = "duckdb",
+    row = "duckdb",
+)
+
+ci_tools_archive(
+    name = "duckdb_linux_arm64",
+    build_file_content = 'exports_files(["duckdb"])',
+    ci_tools = "//bazel/tools:pins.yaml",
+    executable = "duckdb",
+    row = "duckdb-aarch64",
 )
 
 ci_tools_archive(

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ -z ${LEGION_PROOF_DEADLINE_MS:-} ]]; then
+  LEGION_PROOF_DEADLINE_MS=$(($(date +%s%3N) + 600000))
+fi
+export LEGION_PROOF_DEADLINE_MS
+
 root=$(cd "$(dirname "$0")/../.." && pwd)
 for tool in bun git flock; do
   if ! command -v "$tool" >/dev/null; then

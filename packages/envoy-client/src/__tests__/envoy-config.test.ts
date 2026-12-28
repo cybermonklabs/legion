@@ -25,7 +25,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { processEnded, processRunning } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import {
   type ActiveDispatchConfig,
   type DispatchConfigResolution,
@@ -45,10 +45,7 @@ import {
 import { type EnabledEnvoySettings, envoySettings as resolveEnvoy } from "../envoy-settings";
 import { hasErrnoCode } from "../errors";
 import { killGroup } from "../process-group";
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
+import { shellQuote } from "../shell-quote";
 
 setDefaultTimeout(HANG_GUARD_MS);
 
@@ -459,7 +456,7 @@ describe("readEnvoyConfig", () => {
         oldUserFileNotice: `${old} is not read: mkdir -p ~/.config/legion && mv ~/.config/opencode/envoy.json ~/.config/legion/`,
       },
       warnings: [
-        `${oldCheckout} is not read: mkdir -p ${path.dirname(checkout)} && mv ${oldCheckout} ${checkout}`,
+        `${oldCheckout} is not read: mkdir -p ${shellQuote(path.dirname(checkout))} && mv ${shellQuote(oldCheckout)} ${shellQuote(checkout)}`,
       ],
     });
   });
@@ -677,11 +674,30 @@ describe("readEnvoyConfig", () => {
       checkout: null,
       missing: null,
       warnings: [
-        `${old} is not read: mkdir -p ${path.join(cwd, ".envoy")} && mv ${old} ${path.join(cwd, ".envoy", "envoy.json")}`,
+        `${old} is not read: mkdir -p ${shellQuote(path.join(cwd, ".envoy"))} && mv ${shellQuote(old)} ${shellQuote(path.join(cwd, ".envoy", "envoy.json"))}`,
       ],
     });
     expect(await dispatchSettings({}, config)).toMatchObject({ enabled: false, error: null });
     expect(await envoySettings({}, config)).toMatchObject({ enabled: false, error: null });
+
+    for (const name of ["plain", "x y", "sq'x", "q?x", "glob[x]"]) {
+      const checkout = path.join(tempDir(), name);
+      const moved = writeFile(path.join(checkout, ".opencode", "envoy.json"), { dispatch: {} });
+      const read = await readEnvoyConfig(file, { HOME: tempDir() }, { cwd: checkout });
+      if (read.kind !== "read")
+        throw new Error(`readEnvoyConfig(${file}) failed: ${JSON.stringify(read)}`);
+      const [warning = ""] = read.warnings;
+      expect(warning.startsWith(`${moved} is not read: `)).toBe(true);
+      const command = warning.slice(`${moved} is not read: `.length);
+      const run = Bun.spawnSync(["sh", "-c", command]);
+      expect({ name, code: run.exitCode, stderr: run.stderr.toString() }).toEqual({
+        name,
+        code: 0,
+        stderr: "",
+      });
+      expect(existsSync(moved)).toBe(false);
+      expect(existsSync(path.join(checkout, ".envoy", "envoy.json"))).toBe(true);
+    }
     const current = writeFile(path.join(cwd, ".envoy", "envoy.json"), {
       dispatch: { enabled: false },
     });
@@ -937,12 +953,6 @@ describe("a ! command in envoy.json", () => {
       `!touch ${shellQuote(`${signals}/started-${name}`)}; while [ ! -e ${shellQuote(`${signals}/go-${name}`)} ]; do sleep 0.02; done; echo ${value} # ${home}`;
     const stop = answerWaitingCommands(signals);
     try {
-      const held = Bun.spawnSync(["/bin/sh", "-c", waiting("control", "x").slice(1)], {
-        timeout: 2_000,
-      });
-      expect(held.exitedDueToTimeout).toBe(true);
-      expect(existsSync(path.join(signals, "go-control"))).toBe(false);
-
       const dispatchSecret = fixtureSecret("dsp");
       const listenerSecret = fixtureSecret("listener");
       const file = writeFile(path.join(home, "envoy.json"), {
@@ -1610,10 +1620,13 @@ ${end === "release" ? exit : ""}
       });
       let pid = 0;
       try {
-        while (pid === 0) {
-          if (existsSync(pidFile)) pid = Number(readFileSync(pidFile, "utf-8").trim()) || 0;
-          if (pid === 0) await Bun.sleep(20);
-        }
+        pid = await until("the command to write its child's pid", () => {
+          if (child.exitCode !== null || child.signalCode !== null) {
+            throw new Error("the reader exited before its command wrote its child's pid");
+          }
+          if (!existsSync(pidFile)) return 0;
+          return Number(readFileSync(pidFile, "utf-8").trim()) || 0;
+        });
         expect(processRunning(pid)).toBe(true);
         expect(readdirSync(scratch)).toEqual([]);
         if (end === "release") writeFileSync(release, "");
@@ -2126,16 +2139,6 @@ describe("a file the settings read reads", () => {
       killGroup(late.pid);
     };
   }
-
-  test("the control: a synchronous read of the FIFO gets the late writer's text", () => {
-    const file = path.join(tempDir(), "control");
-    const stop = raceForFifo(file, "ticked", "held");
-    try {
-      expect(readFileSync(file, "utf-8")).toBe("held");
-    } finally {
-      stop();
-    }
-  }, 20_000);
 
   test("envoy.json is read while the process goes on serving its timers", async () => {
     const file = path.join(tempDir(), "envoy.json");

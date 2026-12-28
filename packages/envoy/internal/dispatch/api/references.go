@@ -50,12 +50,16 @@ func (s *server) queueAskParts(
 const referencesSinceWait = time.Second
 
 func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
-	values := r.URL.Query()
+	values, undecodable := url.ParseQuery(r.URL.RawQuery)
+	if undecodable != nil && queryNames(r.URL.RawQuery, "dependency_kind") {
+		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery,
+			"dependency_kind: the query names dependency_kind and does not decode (%v): send a query in which each pair decodes", undecodable))
+		return
+	}
 	query, ref, unknownKinds, err := parseReferencesQuery(values, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -164,7 +168,7 @@ func (s *server) readReferences(
 	}
 	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
-		safe, err := s.sinceHorizon(r.Context())
+		safe, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
@@ -373,7 +377,7 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 		s.writeHandlerError(w, r, err)
 		return ref, false
 	}
-	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects}
+	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects, Documents: true}
 	whole, err := s.wholeID(r.Context(), kind, scope, written, who, viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
@@ -408,9 +412,8 @@ const sourceQuestionsCacheControl = "private, max-age=60"
 const sourceQuestionsVary = "Cookie"
 
 func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	who := actor.Recorded()
@@ -501,7 +504,7 @@ func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller
 		s.writeHandlerError(w, r, err)
 		return "", false
 	}
-	whole, err := s.wholeID(r.Context(), kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects})
+	whole, err := s.wholeID(r.Context(), kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects, Documents: true})
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return "", false
@@ -648,10 +651,10 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 	return state
 }
 
-func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
-	wait, cancel := s.clock().WithTimeout(ctx, referencesSinceWait)
+func (s *server) sinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
+	bound, cancel := s.clock().WithTimeout(ctx, wait)
 	defer cancel()
-	return s.horizon().AwaitWithin(ctx, wait)
+	return s.horizon().AwaitWithin(ctx, bound)
 }
 
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {

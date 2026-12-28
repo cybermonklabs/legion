@@ -134,6 +134,7 @@ func TestAMicroVMRolesOrphanIsReapedByRoleInit(t *testing.T) {
 func TestAMicroVMGenerationKilledAtTheEndOfTheGraceEndsItsSurvivors(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
+	requireNamespaceParents(t)
 	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "hang", IgnoreTerm: true, Launcher: true, Grace: time.Second}})
 	requireRoleEnded(t, report, output)
 	requireReadings(t, report, output, []reading{
@@ -152,6 +153,7 @@ func TestAMicroVMGenerationKilledAtTheEndOfTheGraceEndsItsSurvivors(t *testing.T
 func TestAMicroVMRoleInitKilledByARoleProcessLeavesNothingOfTheRole(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
+	requireNamespaceParents(t)
 	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "kill-init", IgnoreTerm: true, Launcher: true}})
 	requireRoleEnded(t, report, output)
 	requireReadings(t, report, output, []reading{
@@ -495,7 +497,7 @@ func (s *microVMStage) watchRoleA(ready map[string]int, roleInit int) (pidfdWatc
 func (s *microVMStage) state() error {
 	row := s.plan.Row
 	if row.DrainBound > 0 {
-		roleInitLaunch = roleInitHelperLaunch(s.t, stageSelf, roleDrainBoundEnv+"="+row.DrainBound.String())
+		s.launch = roleInitHelperLaunch(s.t, stageSelf, roleDrainBoundEnv+"="+row.DrainBound.String())
 	}
 	sentinel, err := s.startSentinel()
 	if err != nil {
@@ -565,7 +567,6 @@ func (s *microVMStage) state() error {
 
 func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 	row := s.plan.Row
-	roleHome, roleHomeMounts, roleFixedRoot = s.cover.Home, s.cover.HomeMounts, s.cover.FixedRoot
 	if err := os.Chdir(s.plan.Mount); err != nil {
 		return err
 	}
@@ -594,6 +595,8 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 			Connect: "tcp://" + listener.Addr().String(), Sandbox: "legion-legion-legion-208", PodUID: "pod-1",
 			RolesDir: s.cover.RolesDir, Roles: []string{"a", "b"}, Stdout: os.Stdout, Stderr: os.Stdout,
 			StopGrace: 5 * time.Second, MicroVM: true,
+			roleHome: s.cover.Home, roleHomeMounts: s.cover.HomeMounts, roleFixedRoot: s.cover.FixedRoot,
+			roleInitLaunch: s.launch,
 		})
 		listener.codeReturned(err)
 		result <- err
@@ -757,7 +760,7 @@ func (s *microVMStage) startShim(role string, generation uint64, argv, env []str
 func (s *microVMStage) startShimInPod(role string, generation uint64, argv, env []string, adminDir string) (*roleProcess, error) {
 	cover := s.cover
 	cover.AdminDir = adminDir
-	process, err := newRoleProcess(RoleInitConfig{RoleCover: cover, Role: role, Generation: generation, MicroVM: true, Argv: argv},
+	process, err := newRoleProcess(RoleInitConfig{RoleCover: cover, Role: role, Generation: generation, MicroVM: true, Argv: argv, launch: s.launch},
 		append(os.Environ(), env...), os.Stdout, os.Stderr)
 	if err != nil {
 		return nil, err

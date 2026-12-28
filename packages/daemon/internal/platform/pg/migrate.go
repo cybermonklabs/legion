@@ -110,7 +110,7 @@ func (t *MigrationTx) QueryRow(ctx context.Context, sql string, args ...any) pgx
 
 func (s *Session) Migrate(ctx context.Context, fn func(ctx context.Context, tx *MigrationTx) error) error {
 	s.reset = true
-	return pgx.BeginFunc(ctx, s.conn, func(tx pgx.Tx) error {
+	return pgx.BeginTxFunc(ctx, s.conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := TakeLock(ctx, tx, KeyMigrate); err != nil {
 			return fmt.Errorf("lock the schema: %w", err)
 		}
@@ -119,9 +119,13 @@ func (s *Session) Migrate(ctx context.Context, fn func(ctx context.Context, tx *
 }
 
 func widenSchemaVersion(ctx context.Context, tx *MigrationTx) error {
+	schema, table, exists, err := schemaVersionSchema(ctx, tx)
+	if err != nil || !exists || !table {
+		return err
+	}
 	var dataType string
-	err := tx.QueryRow(ctx, `select data_type from information_schema.columns
-		where table_schema = current_schema() and table_name = 'schema_version' and column_name = 'version'`).Scan(&dataType)
+	err = tx.QueryRow(ctx, `select data_type from information_schema.columns
+		where table_schema = $1 and table_name = 'schema_version' and column_name = 'version'`, schema).Scan(&dataType)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -131,7 +135,7 @@ func widenSchemaVersion(ctx context.Context, tx *MigrationTx) error {
 	if dataType != "integer" {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
+	if _, err := tx.Exec(ctx, "alter table "+pgx.Identifier{schema, "schema_version"}.Sanitize()+" alter column version type bigint"); err != nil {
 		return fmt.Errorf("widen schema_version.version to bigint: %w", err)
 	}
 	return nil
@@ -149,12 +153,30 @@ func versionRecorded(ctx context.Context, tx *MigrationTx, version int) (bool, e
 	return recorded, nil
 }
 
-func SchemaVersionExists(ctx context.Context, q interface {
+// SchemaVersionExists answers whether a relation named schema_version is in a schema of the search
+// path, where an unqualified schema_version resolves. It reads pg_catalog.pg_class, which a
+// statement at read committed reads afresh, so under the migration lock it sees a schema_version
+// that another process committed while this one waited; to_regclass can answer from this backend's
+// catalog cache, which waiting on an advisory lock does not refresh.
+func SchemaVersionExists(ctx context.Context, q rowQuerier) (bool, error) {
+	_, _, exists, err := schemaVersionSchema(ctx, q)
+	return exists, err
+}
+
+type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}) (bool, error) {
-	var exists bool
-	if err := q.QueryRow(ctx, "select to_regclass('schema_version') is not null").Scan(&exists); err != nil {
-		return false, fmt.Errorf("look for schema_version: %w", err)
+}
+
+func schemaVersionSchema(ctx context.Context, q rowQuerier) (schema string, table, exists bool, err error) {
+	err = q.QueryRow(ctx, `select n.nspname::text, c.relkind in ('r', 'p') from pg_catalog.pg_class c
+		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		where c.relname = 'schema_version' and n.nspname = any (current_schemas(true))
+		order by array_position(current_schemas(true), n.nspname) limit 1`).Scan(&schema, &table)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, false, nil
 	}
-	return exists, nil
+	if err != nil {
+		return "", false, false, fmt.Errorf("look for schema_version: %w", err)
+	}
+	return schema, table, true, nil
 }

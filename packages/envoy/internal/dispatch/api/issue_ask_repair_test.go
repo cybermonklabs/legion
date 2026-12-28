@@ -246,7 +246,7 @@ func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) 
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		RunIssueAskRepair(ctx, f.deps, leases, time.Minute)
+		RunIssueAskRepair(ctx, f.deps, leases, time.Minute, 0)
 	}()
 	testwait.Eventually(t, "the first pass to take the issue ask repair lease", func() bool {
 		held, err := duty.LeaseHeld(ctx, f.database.Pool, IssueAskRepairLease)
@@ -646,6 +646,7 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 	}
 	closer := repairActor("session-older-closer")
 	closeWithoutWithdrawing(t, f, older.Key, &closer, time.Now().Add(-time.Hour))
+	peer.awaitLetGo(t)
 
 	if first := repairNow(t, f); first.Withdrawn != 1 || first.Swept != 1 || first.Restored != 0 {
 		t.Fatalf("first repair = %+v, want the plain ask withdrawn and the unindexed block swept", first)
@@ -922,7 +923,7 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 	loopDone := make(chan struct{})
 	go func() {
 		defer close(loopDone)
-		f.documents.RunBlockIndexReconciliation(loopCtx, leases)
+		f.documents.RunBlockIndexReconciliation(loopCtx, leases, 0)
 	}()
 	defer func() {
 		stopLoop()

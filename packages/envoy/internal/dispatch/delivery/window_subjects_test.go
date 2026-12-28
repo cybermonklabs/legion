@@ -149,7 +149,7 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 			t.Fatalf("the pass's line %q: %v", lines[0], err)
 		}
 		if logged.OpenPages != 2 {
-			t.Errorf("the pass logged %d pages of the open pull request list, want 2: #1 to #100, then #101 and #102\n%s", logged.OpenPages, lines[0])
+			t.Errorf("the legacy pass logged %d pages of the open pull request list, want 2: #1 to #100, then #101 and #102\n%s", logged.OpenPages, lines[0])
 		}
 	})
 }
