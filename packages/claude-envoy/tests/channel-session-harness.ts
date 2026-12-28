@@ -445,6 +445,30 @@ export function useScratchState(): TemporaryDirectoryMaker {
   return temporaryDirectories("claude-envoy-state")
 }
 
+export function storeCalls() {
+  let open = 0
+  const during = async <T>(call: Promise<T>): Promise<T> => {
+    open += 1
+    try {
+      return await call
+    } finally {
+      open -= 1
+    }
+  }
+  return {
+    areOver: () => open === 0,
+    during,
+    of<Records extends object>(records: Records): Records {
+      return Object.fromEntries(
+        Object.entries(records).map(([name, member]) => [
+          name,
+          typeof member === "function" ? (...args: unknown[]) => during(member(...args)) : member,
+        ]),
+      )
+    },
+  }
+}
+
 export function shellQuote(path: string): string {
   return `'${path.replaceAll("'", "'\\''")}'`
 }

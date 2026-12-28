@@ -31,6 +31,7 @@ import {
   FakeNats,
   optionsWithoutRecords,
   sessionOptions,
+  storeCalls,
   useScratchState,
 } from "./channel-session-harness"
 import { inputRows, writeRollout } from "./codex-record-fixture"
@@ -79,14 +80,16 @@ export function useAnsweringSessions() {
   const realFetch = globalThis.fetch
   const stops: (() => Promise<void> | void)[] = []
   const sending = new Set<() => boolean>()
-  const allAtDispatch = () => [...sending].every((isAtDispatch) => isAtDispatch())
+  const stored = storeCalls()
+  const clockMayMove = () =>
+    stored.areOver() && [...sending].every((isAtDispatch) => isAtDispatch())
 
   async function pass(ms: number): Promise<void> {
     for (let left = ms; left > 0; left -= 1_000) {
       second()
       await settle()
-      if (allAtDispatch()) continue
-      await turnsUntil("each answer that is being sent to reach Dispatch", allAtDispatch)
+      if (clockMayMove()) continue
+      await turnsUntil("each answer to reach Dispatch, and the store to answer", clockMayMove)
       await settle()
     }
   }
@@ -94,7 +97,7 @@ export function useAnsweringSessions() {
   const passUntil = (what: string, done: () => boolean): Promise<void> =>
     turnsUntil(what, done, {
       each: () => {
-        if (allAtDispatch()) second()
+        if (clockMayMove()) second()
       },
     })
 
@@ -131,17 +134,23 @@ export function useAnsweringSessions() {
   async function machineOf(host: Host): Promise<Machine> {
     const directory = scratchState()
     const home = join(directory, "home")
-    const guarded = <Records extends DeliveryRecords>(records: Records): Records => ({
-      ...records,
-      append: async (...args: Parameters<DeliveryRecords["append"]>) => {
-        const refuses = machine.refusesCompletion
-        if (refuses === undefined || !JSON.stringify(args).includes('"kind":"completion"')) {
-          return await records.append(...args)
-        }
-        refuses()
-        return { kind: "unavailable", reason: "the process was killed before this record" } as const
-      },
-    })
+    const guarded = <Records extends DeliveryRecords>(records: Records): Records => {
+      const store = stored.of(records)
+      return {
+        ...store,
+        append: async (...args: Parameters<DeliveryRecords["append"]>) => {
+          const refuses = machine.refusesCompletion
+          if (refuses === undefined || !JSON.stringify(args).includes('"kind":"completion"')) {
+            return await store.append(...args)
+          }
+          refuses()
+          return {
+            kind: "unavailable",
+            reason: "the process was killed before this record",
+          } as const
+        },
+      }
+    }
     const parts = await (host === "Codex" ? codexParts : claudeParts)(directory, home, guarded)
     const machine: Machine = {
       host,

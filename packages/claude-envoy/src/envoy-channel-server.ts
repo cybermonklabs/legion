@@ -56,6 +56,7 @@ import {
 } from "@legion/envoy-client/errors"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
+import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
 import {
   inboundRestoredNoticeText,
@@ -3433,21 +3434,27 @@ function installRecordRestore(
       "open" in config
         ? config.open
         : openClaudeRecords(config, options.stateDirectory, (reason) => later.replaced(reason))
+    const store = createStoreHold({
+      awaitRetry: (reason) => Promise.reject(new Error(reason)),
+      refused: ({ reason }) => outage.openRefused({ kind: "unavailable", reason }, file),
+    })
     const open = async () => {
-      const found = await openRecords({
-        binding,
-        listenerTopics: async () =>
-          (await options.client.getInterest(sessionId).catch(undefinedOnNotFound))?.topics,
-        steps: recordSteps,
-      })
-      if (found.kind === "found") return found.value
-      throw new Error(
-        found.kind === "unavailable" ? found.reason : "the records did not initialize",
+      const found = await store.ask(
+        () =>
+          openRecords({
+            binding,
+            listenerTopics: async () =>
+              (await options.client.getInterest(sessionId).catch(undefinedOnNotFound))?.topics,
+            steps: recordSteps,
+          }),
+        (work) => untilAborted(work, recordsEnd.signal),
       )
+      if (found.kind === "found") return found.value
+      throw new Error("the records did not initialize")
     }
     let opened: Awaited<ReturnType<typeof open>>
     try {
-      opened = await untilAborted(open(), recordsEnd.signal)
+      opened = await open()
     } catch (error) {
       const reason = messageFor(error)
       if (recordsFailure !== reason) {

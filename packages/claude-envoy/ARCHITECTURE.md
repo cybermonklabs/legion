@@ -52,6 +52,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   That end answers no open message `done`, and it leaves the registration, the consumer and the role, since they belong to the replacement.
   Only the log says so, since that process goes with its pod.
   The agent is told that its records do not answer only once that costs it something: after a message, or a start that cannot open the records, has waited more than a minute.
+  A store that leaves a call open counts like one that refuses it, also while the records open, since a lock that another process keeps and a sync that hangs give no answer at all.
   That line goes round the records, since they are what fails.
   A pod's keeper pads the host-record file with bare newlines (`packages/daemon/ARCHITECTURE.md`), so each reader of that file skips an empty line.
   A record file that is missing, or holds no whole record, where a record was before is unavailable until an explicit whole-history recovery succeeds; a failed read is never evidence of absence.

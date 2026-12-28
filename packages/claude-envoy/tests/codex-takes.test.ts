@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test"
+import { expect, jest, spyOn, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -268,6 +268,53 @@ test("a queue run waits while another call of its session gets no answer from th
   } finally {
     answers = true
     retry.resolve()
+    await records.close()
+  }
+})
+
+test("a store whose every save comes too late for a queue run is refused as an outage, and the run goes on once a save is in time", async () => {
+  const directory = scratch()
+  const thread = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+  const told: string[] = []
+  const steps = hostFileSteps()
+  const records = createCodexHostRecords({
+    binding: { sessionId: thread, journalId: thread },
+    codexHome: directory,
+    stateDirectory: directory,
+    steps: {
+      ...steps,
+      async run(step) {
+        const done = await steps.run(step)
+        if (told.length < 6) jest.advanceTimersByTime(11_000)
+        return done
+      },
+    },
+  })
+  const hold = createStoreHold({
+    awaitRetry: () => Promise.reject(new Error("the save was refused")),
+    refused: ({ reason }) => told.push(reason),
+    answered: () => told.push("answered"),
+  })
+  const person = {
+    resource: "message",
+    id: "message-1",
+    attempt: 1,
+    mode: "steer",
+    target: `session:${thread}`,
+  } as const
+  jest.useFakeTimers()
+  try {
+    const saved = await hold.ask(
+      () => records.recordRun({ sessionId: thread, source: "dispatch", person }, "words", undefined),
+      (work) => work,
+    )
+    expect(saved.kind).toBe("found")
+    expect(told).toEqual([
+      ...[5, 10, 15, 20, 25, 30].map((s) => `the store has not answered for ${s} seconds`),
+      "answered",
+    ])
+  } finally {
+    jest.useRealTimers()
     await records.close()
   }
 })

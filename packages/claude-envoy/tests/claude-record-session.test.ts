@@ -19,6 +19,7 @@ import {
   type ChannelNotification,
   type ChannelSessionOptions,
   claudeTurnStopParts,
+  type OpenHostRecords,
   startChannelSession,
 } from "../src/envoy-channel-server"
 import { ModRequestNotSentError } from "../src/mod-link"
@@ -38,6 +39,7 @@ import {
   recordingClient,
   sessionOptions,
   settled,
+  storeCalls,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
@@ -778,6 +780,34 @@ async function removeRecords(file: string): Promise<() => Promise<void>> {
 const outageLines = (shown: readonly ChannelNotification[]): readonly ChannelNotification[] =>
   shown.filter(({ content }) => content.includes("Envoy inbound unavailable"))
 
+function recordsBesideClock(configDir: string, stateDirectory: string, keeper: ClaudeKeeper) {
+  const store = storeCalls()
+  const openRecords: OpenHostRecords = async ({ binding, listenerTopics, steps }) => {
+    const records = createClaudeHostRecords({ binding, configDir, steps, keeper })
+    const view = await takeOverClaudeRecords({
+      binding,
+      records,
+      stateDirectory,
+      keeper,
+      listenerTopics,
+    })
+    return view.kind === "found"
+      ? { kind: "found", value: { records: store.of(records), view: view.value } }
+      : view
+  }
+  return {
+    hostRecords: {
+      file: (sessionId: string) => claudeHostRecordsFile(configDir, sessionId),
+      open: (request: Parameters<OpenHostRecords>[0]) => store.during(openRecords(request)),
+    },
+    step: {
+      each: () => {
+        if (store.areOver()) jest.advanceTimersByTime(1_000)
+      },
+    },
+  }
+}
+
 test.each([
   {
     records: "are in a store that does not answer",
@@ -808,6 +838,8 @@ test.each([
       capability: async () => (isDown ? down : await pod.keeper.capability()),
       save: async (request) => (isDown ? down : await pod.keeper.save(request)),
     }
+    const stateDirectory = scratch()
+    const { hostRecords, step } = recordsBesideClock(pod.configDir, stateDirectory, keeper)
     const recordsFile = claudeHostRecordsFile(pod.configDir, FIRST)
     const nats = new FakeNats()
     const log = linesOnStderr("durable delivery waits")
@@ -815,10 +847,10 @@ test.each([
     const session = await settledInRealTime(
       "the session to start",
       startChannelSession(
-        sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+        sessionOptions(new SessionIdentity(FIRST, "/tmp"), stateDirectory, {
           connection: nats,
           notifier: pod.notifier,
-          hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper },
+          hostRecords,
         }),
       ),
     )
@@ -826,21 +858,21 @@ test.each([
       isDown = outage === undefined
       const repair = await outage?.(recordsFile)
       const following = session.follow(["notifications.team.idle"]).catch(() => undefined)
-      await turnsUntil("a save that gets no answer", () => log.lines.length > 0, OUTAGE_STEP)
+      await turnsUntil("a save that gets no answer", () => log.lines.length > 0, step)
       const idleFrom = Date.now()
       await turnsUntil(
         "ten minutes without a message",
         () => Date.now() - idleFrom > TEN_MINUTES_MS,
-        OUTAGE_STEP,
+        step,
       )
       expect(pod.shown).toEqual([])
 
       const sentAt = Date.now()
       nats.emitRelay(FIRST, { ...peerMail("evt-wait", "through the wait"), reply: "_INBOX.wait" })
-      await turnsUntil("the line", () => outageLines(pod.shown).length > 0, OUTAGE_STEP)
+      await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step)
       const toldAt = Date.now()
       expect(toldAt - sentAt).toBeGreaterThan(60_000)
-      await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, OUTAGE_STEP)
+      await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step)
       expect(pod.shown).toEqual([{ content: expect.stringContaining(reason), status: true }])
       expect(contents(pod.shown)[0]).toContain(recordsFile)
       expect(contents(pod.shown)[0]?.includes("restart")).toBe(isRestartNamed)
@@ -852,7 +884,7 @@ test.each([
       await turnsUntil(
         "the message to be answered",
         () => answersOn(nats, "_INBOX.wait").length > 0,
-        OUTAGE_STEP,
+        step,
       )
       await settledInRealTime("the follow", following)
       expect(answersOn(nats, "_INBOX.wait")).toEqual(["done"])
@@ -871,6 +903,7 @@ test.each([
 test("a start whose record file is damaged says so after a minute, and takes its mail once the file is whole", async () => {
   const pod = await launcherPod()
   const stateDirectory = scratch()
+  const { hostRecords, step } = recordsBesideClock(pod.configDir, stateDirectory, pod.keeper)
   const recordsFile = claudeHostRecordsFile(pod.configDir, FIRST)
   const calls: string[] = []
   const start = (connection: FakeNats) =>
@@ -880,7 +913,7 @@ test("a start whose record file is damaged says so after a minute, and takes its
         client: recordingClient(calls),
         heartbeatMs: 10_000,
         notifier: pod.notifier,
-        hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper: pod.keeper },
+        hostRecords,
       }),
     )
   const registrations = (): readonly string[] =>
@@ -893,10 +926,10 @@ test("a start whose record file is damaged says so after a minute, and takes its
   const startedAt = Date.now()
   const session = await settledInRealTime("the session to start", start(nats))
   try {
-    await turnsUntil("the line", () => outageLines(pod.shown).length > 0, OUTAGE_STEP)
+    await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step)
     const toldAt = Date.now()
     expect(toldAt - startedAt).toBeGreaterThan(60_000)
-    await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, OUTAGE_STEP)
+    await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step)
     expect(pod.shown).toEqual([
       { content: expect.stringContaining("Invalid complete host record JSON"), status: true },
     ])
@@ -904,12 +937,12 @@ test("a start whose record file is damaged says so after a minute, and takes its
     expect(registrations()).toEqual([])
 
     await repair()
-    await turnsUntil("the registration", () => registrations().length > 0, OUTAGE_STEP)
+    await turnsUntil("the registration", () => registrations().length > 0, step)
     nats.emitRelay(FIRST, { ...peerMail("evt-late", "after the start"), reply: "_INBOX.late" })
     await turnsUntil(
       "the message to be answered",
       () => answersOn(nats, "_INBOX.late").length > 0,
-      OUTAGE_STEP,
+      step,
     )
     expect(answersOn(nats, "_INBOX.late")).toEqual(["done"])
     expect(contents(pod.shown).slice(1)).toEqual([
@@ -919,6 +952,56 @@ test("a start whose record file is damaged says so after a minute, and takes its
   } finally {
     jest.useRealTimers()
     await session.shutdown()
+  }
+})
+
+test("a start whose store never answers says so after a minute, and takes its mail once it answers", async () => {
+  const pod = await launcherPod()
+  const opening = Promise.withResolvers<void>()
+  const keeper: ClaudeKeeper = {
+    ...pod.keeper,
+    async capability() {
+      await opening.promise
+      return await pod.keeper.capability()
+    },
+  }
+  const nats = new FakeNats()
+  jest.useFakeTimers()
+  const startedAt = Date.now()
+  const starting = startChannelSession(
+    sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+      connection: nats,
+      notifier: pod.notifier,
+      hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper },
+    }),
+  )
+  try {
+    await turnsUntil("the line", () => outageLines(pod.shown).length > 0, OUTAGE_STEP)
+    const toldAt = Date.now()
+    expect(toldAt - startedAt).toBeGreaterThan(60_000)
+    await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, OUTAGE_STEP)
+    expect(pod.shown).toEqual([
+      { content: expect.stringContaining("the store has not answered for"), status: true },
+    ])
+    expect(contents(pod.shown)[0]).toContain(claudeHostRecordsFile(pod.configDir, FIRST))
+
+    opening.resolve()
+    await settledInRealTime("the session to start", starting)
+    nats.emitRelay(FIRST, { ...peerMail("evt-late", "after the start"), reply: "_INBOX.late" })
+    await turnsUntil(
+      "the message to be answered",
+      () => answersOn(nats, "_INBOX.late").length > 0,
+      eachMs,
+    )
+    expect(answersOn(nats, "_INBOX.late")).toEqual(["done"])
+    expect(contents(pod.shown).slice(1)).toEqual([
+      expect.stringContaining("Envoy inbound restored"),
+      expect.stringContaining("after the start"),
+    ])
+  } finally {
+    opening.resolve()
+    jest.useRealTimers()
+    await (await starting).shutdown()
   }
 })
 
