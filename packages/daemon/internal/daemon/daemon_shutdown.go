@@ -95,6 +95,9 @@ func (s *supervision) halt(cause error) {
 	s.haltOnce.Do(func() {
 		now := time.Now()
 		s.stopBy, s.drainBy = now.Add(s.plan.stopBudget), now.Add(drainOf(s.plan.stopBudget))
+		if s.plan.stopBegan != nil {
+			s.plan.stopBegan()
+		}
 		if s.plan.projectHold != nil {
 			s.plan.projectHold.stopCheck("stop")
 		}
