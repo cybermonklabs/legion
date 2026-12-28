@@ -128,6 +128,10 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.PodReplacements(ctx, "legion")
 			return err
 		}},
+		{name: "FinishedPodReplacements", run: func(ctx context.Context, s *Store) error {
+			_, err := s.FinishedPodReplacements(ctx, "legion")
+			return err
+		}},
 		{name: "ProjectReleaseStopSet", run: func(ctx context.Context, s *Store) error {
 			_, err := s.ProjectReleaseStopSet(ctx, "legion")
 			return err

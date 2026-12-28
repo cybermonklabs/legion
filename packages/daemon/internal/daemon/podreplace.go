@@ -81,12 +81,17 @@ func (s *supervision) forgetReplacement(ctx context.Context, recorded store.PodR
 }
 
 func (s *supervision) finishReplacement(ctx context.Context, recorded store.PodReplacement, yield bool) (store.PodReplacementFinish, error) {
-	finish, err := s.supervisor.store.FinishPodReplacement(ctx, s.plan.project, recorded.Issue, recorded.Operation, yield)
+	finish, err := s.supervisor.store.FinishPodReplacement(ctx, s.plan.project, recorded.Issue, recorded.Operation, yield, recordsARound)
 	if err != nil && ctx.Err() == nil {
 		s.log.Error("supervise: cannot finish the pod replacement record; a later sweep will try again",
 			"issue", recorded.Issue, "pod", recorded.PodUID, "operation", recorded.Operation, "error", err)
 	}
 	return finish, err
+}
+
+func recordsARound(r store.PodReplacement) bool {
+	var rec replacementRecord
+	return json.Unmarshal(r.Record, &rec) == nil && rec.Round != ""
 }
 
 func (s *supervision) recordLaunchTakes(ctx context.Context, taken runtime.TakenPod) error {
@@ -140,11 +145,14 @@ func (s *supervision) endTakenRound(group []supervise.Claim, r store.PodReplacem
 		return
 	}
 	s.log.Info("supervise: a launch removed the pod of this update round; the round is over",
-		append(attrs, "unansweredMembers", namesOf(unansweredRoundWorkers(group, rec.Round)))...)
+		append(attrs, "reasons", rec.Reasons, "unansweredMembers", namesOf(unansweredRoundWorkers(group, rec.Round)))...)
 	s.endPodUpdates(r.Issue, group, rec.Round)
 }
 
 func (s *supervision) finishReplacements(ctx context.Context, claims []supervise.Claim) (map[string]bool, error) {
+	if err := s.settleFinishedRounds(ctx, claims); err != nil {
+		return nil, err
+	}
 	standing, err := s.supervisor.store.PodReplacements(ctx, s.plan.project)
 	if err != nil {
 		return nil, err
@@ -221,6 +229,48 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 		}
 	}
 	return held, nil
+}
+
+const finishedRoundEndLine = "supervise: the replacement of this update round's pod is finished, and claims of the round have not taken its end; they leave the round with the reasons the round ended with, and nobody is told again"
+
+const lateMembersEndLine = "supervise: the replacement of this update round's pod is finished and the round is over, and claims of the round saved it after its end; each is sent the end again"
+
+func (s *supervision) settleFinishedRounds(ctx context.Context, claims []supervise.Claim) error {
+	finished, err := s.supervisor.store.FinishedPodReplacements(ctx, s.plan.project)
+	if err != nil {
+		return err
+	}
+	for _, r := range finished {
+		attrs := []any{"issue", r.Issue, "pod", r.PodUID, "operation", r.Operation}
+		var rec replacementRecord
+		if err := json.Unmarshal(r.Record, &rec); err != nil {
+			s.log.Error("supervise: the finished record of an update round's replacement is one this daemon cannot read; it stands",
+				append(attrs, "error", err)...)
+			continue
+		}
+		attrs = append(attrs, "round", rec.Round)
+		group := claimsOf(claims, r.Issue)
+		switch {
+		case rec.Round == "" || !recordsRound(group, rec.Round):
+			if err := s.supervisor.store.ForgetFinishedPodReplacement(ctx, s.plan.project, r.Issue, r.Operation); err != nil && ctx.Err() == nil {
+				s.log.Error("supervise: forget the finished record of an update round's replacement, whose round no claim holds; it stands for a later sweep",
+					append(attrs, "error", err)...)
+			}
+		case s.roundOver(r.Issue, group, rec.Round):
+			var late []supervise.Claim
+			for _, c := range group {
+				if memberOf(c, rec.Round) {
+					late = append(late, c)
+				}
+			}
+			s.log.Info(lateMembersEndLine, append(attrs, "claims", namesOf(late))...)
+			s.endPodUpdates(r.Issue, group, rec.Round)
+		default:
+			s.log.Info(finishedRoundEndLine, append(attrs, "reasons", rec.Reasons)...)
+			s.endPodUpdates(r.Issue, group, rec.Round)
+		}
+	}
+	return nil
 }
 
 func sweepOrder(standing []store.PodReplacement) []store.PodReplacement {

@@ -64,28 +64,41 @@ func scanReplacements(rows pgx.Rows) ([]PodReplacement, error) {
 }
 
 func (s *Store) PodReplacements(ctx context.Context, project string) ([]PodReplacement, error) {
-	var standing []PodReplacement
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelock.ProjectRead(ctx); err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, `select `+replacementColumns+`
-			from pod_replacements where project = $1 order by written_at, operation`, project)
-		if err != nil {
-			return err
-		}
-		standing, err = scanReplacements(rows)
-		return err
-	})
+	standing, err := s.podReplacements(ctx, project, false)
 	if err != nil {
 		return nil, fmt.Errorf("read the records of %s's pod replacements: %w", project, err)
 	}
 	return standing, nil
 }
 
+func (s *Store) FinishedPodReplacements(ctx context.Context, project string) ([]PodReplacement, error) {
+	finished, err := s.podReplacements(ctx, project, true)
+	if err != nil {
+		return nil, fmt.Errorf("read the finished records of %s's pod replacements: %w", project, err)
+	}
+	return finished, nil
+}
+
+func (s *Store) podReplacements(ctx context.Context, project string, finished bool) ([]PodReplacement, error) {
+	var read []PodReplacement
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `select `+replacementColumns+`
+			from pod_replacements where project = $1 and (record->'finished' is not null) = $2 order by written_at, operation`, project, finished)
+		if err != nil {
+			return err
+		}
+		read, err = scanReplacements(rows)
+		return err
+	})
+	return read, err
+}
+
 func (s *Store) PodReplacementStands(ctx context.Context, project, issue string) (bool, error) {
 	var stands bool
-	if err := s.pool.QueryRow(ctx, `select exists (select 1 from pod_replacements where project = $1 and issue = $2)`,
+	if err := s.pool.QueryRow(ctx, `select exists (select 1 from pod_replacements where project = $1 and issue = $2 and record->'finished' is null)`,
 		project, issue).Scan(&stands); err != nil {
 		return false, fmt.Errorf("read whether a record of %s's pod replacement stands: %w", issue, err)
 	}
@@ -102,7 +115,7 @@ type PodReplacementFinish struct {
 // deadlock while deciding which records share a target.
 // A call that did not reach the final fence yields to a recorded Sandbox
 // deletion that owns its pod, leaving that deletion for its own confirmation.
-func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operation string, yield bool) (PodReplacementFinish, error) {
+func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operation string, yield bool, keep func(PodReplacement) bool) (PodReplacementFinish, error) {
 	var finish PodReplacementFinish
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		finish = PodReplacementFinish{}
@@ -110,7 +123,8 @@ func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operat
 			return err
 		}
 		rows, err := tx.Query(ctx, `select `+replacementColumns+`
-			from pod_replacements where project = $1 and issue = $2 order by written_at, operation for update`, project, issue)
+			from pod_replacements where project = $1 and issue = $2 and record->'finished' is null
+			order by written_at, operation for update`, project, issue)
 		if err != nil {
 			return err
 		}
@@ -125,20 +139,14 @@ func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operat
 		finish.Found = true
 		finished := standing[at]
 		if yield && coveredByAnotherAct(finished, standing) {
-			if _, err := tx.Exec(ctx, `delete from pod_replacements where project = $1 and issue = $2 and operation = $3`,
-				project, issue, operation); err != nil {
+			if err := retireReplacements(ctx, tx, project, issue, []PodReplacement{finished}, keep); err != nil {
 				return err
 			}
 			finish.Yielded = true
 			return nil
 		}
 		took := takenWith(finished, standing)
-		operations := make([]string, 0, len(took))
-		for _, r := range took {
-			operations = append(operations, r.Operation)
-		}
-		if _, err := tx.Exec(ctx, `delete from pod_replacements where project = $1 and issue = $2 and operation = any($3)`,
-			project, issue, operations); err != nil {
+		if err := retireReplacements(ctx, tx, project, issue, took, keep); err != nil {
 			return err
 		}
 		finish.Took = took
@@ -148,6 +156,30 @@ func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operat
 		return PodReplacementFinish{}, fmt.Errorf("finish the replacement %s of %s's pod: %w", operation, issue, err)
 	}
 	return finish, nil
+}
+
+func retireReplacements(ctx context.Context, tx pgx.Tx, project, issue string, records []PodReplacement, keep func(PodReplacement) bool) error {
+	var kept, gone []string
+	for _, r := range records {
+		if keep != nil && keep(r) {
+			kept = append(kept, r.Operation)
+		} else {
+			gone = append(gone, r.Operation)
+		}
+	}
+	if len(kept) > 0 {
+		if _, err := tx.Exec(ctx, `update pod_replacements set record = record || jsonb_build_object('finished', now())
+			where project = $1 and issue = $2 and operation = any($3)`, project, issue, kept); err != nil {
+			return err
+		}
+	}
+	if len(gone) > 0 {
+		if _, err := tx.Exec(ctx, `delete from pod_replacements where project = $1 and issue = $2 and operation = any($3)`,
+			project, issue, gone); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func takenWith(finished PodReplacement, standing []PodReplacement) []PodReplacement {
@@ -189,6 +221,17 @@ func (s *Store) ForgetPodReplacement(ctx context.Context, project, issue, operat
 		return err
 	}); err != nil {
 		return fmt.Errorf("forget the replacement %s of %s's pod: %w", operation, issue, err)
+	}
+	return nil
+}
+
+func (s *Store) ForgetFinishedPodReplacement(ctx context.Context, project, issue, operation string) error {
+	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from pod_replacements where project = $1 and issue = $2 and operation = $3 and record->'finished' is not null`,
+			project, issue, operation)
+		return err
+	}); err != nil {
+		return fmt.Errorf("forget the finished replacement %s of %s's pod: %w", operation, issue, err)
 	}
 	return nil
 }

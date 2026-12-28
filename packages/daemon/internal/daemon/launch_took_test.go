@@ -50,11 +50,7 @@ func TestALaunchRecordsItsReplacementBeforeActingAndSettlesItAfterward(t *testin
 
 func (r *podUpdateRig) replacementRecords() int {
 	r.t.Helper()
-	var n int
-	if err := r.pool.QueryRow(r.ctx, `select count(*) from pod_replacements`).Scan(&n); err != nil {
-		r.t.Fatalf("count the records of pod replacements: %v", err)
-	}
-	return n
+	return r.replacementRows(`record->'finished' is null`)
 }
 
 func movedFacetTaken(r *podUpdateRig, operation string) runtime.TakenPod {

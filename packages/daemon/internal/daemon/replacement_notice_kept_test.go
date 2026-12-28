@@ -20,7 +20,7 @@ func (r *podUpdateRig) refuseReplacementFinish() func() {
 		begin
 			raise exception 'test refuses deletion of a pending replacement';
 		end $$`,
-		`create trigger refuse_replacement_finish before delete on pod_replacements for each row execute function refuse_replacement_finish()`,
+		`create trigger refuse_replacement_finish before update or delete on pod_replacements for each row execute function refuse_replacement_finish()`,
 	} {
 		if _, err := r.pool.Exec(r.ctx, statement); err != nil {
 			r.t.Fatal(err)

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,19 +31,19 @@ func TestTheFinishOfAnActFinishesEveryRecordOfItsTarget(t *testing.T) {
 		}
 	}
 
-	finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-1", false)
+	finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-1", false, nil)
 	if err != nil || !finish.Found || len(finish.Took) != 2 {
 		t.Fatalf("finish of launch-1 = %+v, %v, want both records of pod-a", finish, err)
 	}
 	if standing := operationsStanding(t, st); !slices.Equal(standing, []string{"launch-2", "launch-3"}) {
 		t.Errorf("records standing once launch-1's act on pod-a is finished = %v, want the two records of the Sandbox's volume: round-1's record of pod-a goes with launch-1's", standing)
 	}
-	finish, err = st.FinishPodReplacement(ctx, "legion", rootIssue, "round-1", false)
+	finish, err = st.FinishPodReplacement(ctx, "legion", rootIssue, "round-1", false, nil)
 	if err != nil || finish.Found || len(finish.Took) != 0 {
 		t.Errorf("second finish = %+v, %v, want no record found", finish, err)
 	}
 
-	finish, err = st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-2", false)
+	finish, err = st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-2", false, nil)
 	if err != nil || !finish.Found || len(finish.Took) != 2 {
 		t.Fatalf("finish of launch-2 = %+v, %v, want both records of the volume", finish, err)
 	}
@@ -74,7 +75,7 @@ func TestTheFinishOfAVolumeActWithItsPodFinishesThatPodsRecords(t *testing.T) {
 					t.Fatalf("record %s: %v", r.Operation, err)
 				}
 			}
-			if finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-volume", false); err != nil || !finish.Found {
+			if finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-volume", false, nil); err != nil || !finish.Found {
 				t.Fatalf("the finish of launch-volume = %+v, %v; want its record finished", finish, err)
 			}
 			if standing := operationsStanding(t, st); !slices.Equal(standing, tc.standing) {
@@ -116,7 +117,7 @@ func TestTheFinishOfAnActTakesTheRecordsOfEveryTargetItTook(t *testing.T) {
 					t.Fatalf("record %s: %v", r.Operation, err)
 				}
 			}
-			finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, tc.operation, tc.yield)
+			finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, tc.operation, tc.yield, nil)
 			if err != nil || !finish.Found {
 				t.Fatalf("the finish of %s = %+v, %v; want its record found", tc.operation, finish, err)
 			}
@@ -132,6 +133,67 @@ func TestTheFinishOfAnActTakesTheRecordsOfEveryTargetItTook(t *testing.T) {
 				t.Errorf("records standing once %s is finished = %v, want %v", tc.operation, standing, tc.standing)
 			}
 		})
+	}
+}
+
+func TestAFinishKeepsTheRecordsItNamesFinishedAndNoLaterFinishTakesThem(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	openRunningTree(t, st)
+	const roundRecord = `{"round": "pod:pod-a", "reasons": "[breaks the pod] image v1, now v2", "sandbox": "sandbox-a"}`
+	for _, r := range []PodReplacement{
+		{Operation: "round-a", Issue: rootIssue, PodUID: "pod-a", Act: runtime.PodAct("pod-a"), Record: []byte(roundRecord)},
+		{Operation: "launch-a", Issue: rootIssue, PodUID: "pod-a", Act: runtime.PodAct("pod-a"), Record: []byte(`{}`)},
+		{Operation: "round-b", Issue: rootIssue, PodUID: "pod-b", Act: runtime.PodAct("pod-b"), Record: []byte(roundRecord)},
+		{Operation: "launch-volume", Issue: rootIssue, PodUID: "pod-b", Act: runtime.VolumeAct("uid-sandbox"), WithPod: true, Record: []byte(`{}`)},
+	} {
+		if err := st.RecordPodReplacement(ctx, "legion", r); err != nil {
+			t.Fatalf("record %s: %v", r.Operation, err)
+		}
+	}
+	keep := func(r PodReplacement) bool { return strings.HasPrefix(r.Operation, "round-") }
+
+	finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-a", false, keep)
+	if err != nil || !finish.Found || len(finish.Took) != 2 {
+		t.Fatalf("the finish of launch-a = %+v, %v; want it to take round-a's record with its own", finish, err)
+	}
+	if finish, err = st.FinishPodReplacement(ctx, "legion", rootIssue, "round-b", true, keep); err != nil || !finish.Yielded {
+		t.Fatalf("the finish of round-b = %+v, %v; want it to yield to launch-volume", finish, err)
+	}
+	if standing := operationsStanding(t, st); !slices.Equal(standing, []string{"launch-volume"}) {
+		t.Errorf("records standing = %v, want launch-volume's alone: the finishes settled round-a, launch-a and round-b", standing)
+	}
+	if finished := operationsFinished(t, st); !slices.Equal(finished, []string{"round-a", "round-b"}) {
+		t.Errorf("finished records = %v, want round-a and round-b, the records keep names, and not launch-a", finished)
+	}
+	var reasons, sandbox string
+	var marked bool
+	if err := st.Pool().QueryRow(ctx, `select record->>'reasons', record->>'sandbox', record->'finished' is not null
+		from pod_replacements where operation = 'round-a'`).Scan(&reasons, &sandbox, &marked); err != nil ||
+		reasons != "[breaks the pod] image v1, now v2" || sandbox != "sandbox-a" || !marked {
+		t.Errorf("round-a's record reads reasons %q, sandbox %q, finished %t, %v; want every key it was written with, marked finished", reasons, sandbox, marked, err)
+	}
+
+	if finish, err = st.FinishPodReplacement(ctx, "legion", rootIssue, "round-a", false, keep); err != nil || finish.Found {
+		t.Errorf("a second finish of round-a = %+v, %v; want no record found: a finished record is settled", finish, err)
+	}
+	if finish, err = st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-volume", false, keep); err != nil ||
+		len(finish.Took) != 1 || finish.Took[0].Operation != "launch-volume" {
+		t.Errorf("the finish of launch-volume = %+v, %v; want it to take its own record alone, and not round-b's, which is finished", finish, err)
+	}
+
+	if err := st.RecordPodReplacement(ctx, "legion", PodReplacement{Operation: "round-c", Issue: rootIssue, PodUID: "pod-c",
+		Act: runtime.PodAct("pod-c"), Record: []byte(roundRecord)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, operation := range []string{"round-a", "round-c"} {
+		if err := st.ForgetFinishedPodReplacement(ctx, "legion", rootIssue, operation); err != nil {
+			t.Fatalf("forget the finished record %s: %v", operation, err)
+		}
+	}
+	if finished, standing := operationsFinished(t, st), operationsStanding(t, st); !slices.Equal(finished, []string{"round-b"}) || !slices.Equal(standing, []string{"round-c"}) {
+		t.Errorf("after the forget of round-a and round-c, finished = %v and standing = %v; want round-b finished and round-c standing: the forget deletes only a finished record", finished, standing)
 	}
 }
 
@@ -167,7 +229,7 @@ func TestTwoFinishesOfOneIssueAtOnceBothCommit(t *testing.T) {
 	}
 	finished := make(chan result, 1)
 	go func() {
-		finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "round-b", false)
+		finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "round-b", false, nil)
 		finished <- result{finish, err}
 	}()
 	awaitLockWait(t, st)
@@ -220,6 +282,19 @@ func operationsStanding(t *testing.T, st *Store) []string {
 	}
 	operations := make([]string, 0, len(standing))
 	for _, r := range standing {
+		operations = append(operations, r.Operation)
+	}
+	return operations
+}
+
+func operationsFinished(t *testing.T, st *Store) []string {
+	t.Helper()
+	finished, err := st.FinishedPodReplacements(context.Background(), "legion")
+	if err != nil {
+		t.Fatal(err)
+	}
+	operations := make([]string, 0, len(finished))
+	for _, r := range finished {
 		operations = append(operations, r.Operation)
 	}
 	return operations
