@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -33,7 +34,7 @@ func markAs(t *testing.T, r settleRig, as sender, status int, code string) {
 
 func TestTheMarkWaitsForEveryBuildToHoldTheHeadLock(t *testing.T) {
 	t.Parallel()
-	r := newSettleRig(t)
+	r := guardedSpecRig(t)
 	path := "/api/v1/issues/" + r.issue.Key
 	verification := uploadDocument(t, r.handler, path, "verification.md", "Do not lose the verification.\n")
 	plan := uploadDocument(t, r.handler, path, "plan.md", "Do not lose the plan.\n")
@@ -72,7 +73,7 @@ func TestTheMarkWaitsForEveryBuildToHoldTheHeadLock(t *testing.T) {
 
 func TestOnlyAPersonMarksAnIssueWithNoBlocks(t *testing.T) {
 	t.Parallel()
-	r := newSettleRig(t)
+	r := guardedSpecRig(t)
 	announceSpecWriter(t, r, "new")
 	addSpecWriter(t, r, "new", true)
 	markAs(t, r, r.asFirst, http.StatusForbidden, "")
@@ -85,7 +86,7 @@ func TestOnlyAPersonMarksAnIssueWithNoBlocks(t *testing.T) {
 
 func TestANewRequirementOrCheckBlockIsRefusedOnAMarkedIssue(t *testing.T) {
 	t.Parallel()
-	r := newSettleRig(t)
+	r := guardedSpecRig(t)
 	announceSpecWriter(t, r, "new")
 	addSpecWriter(t, r, "new", true)
 	markAs(t, r, r.asAlice, http.StatusOK, `"requirements_as_nodes":true`)
@@ -113,7 +114,7 @@ func announceSpecWriter(t *testing.T, r settleRig, build string) {
 func TestAnnouncementsAloneCannotProveAgreement(t *testing.T) {
 	t.Parallel()
 	for _, historical := range []bool{false, true} {
-		r := newSettleRig(t)
+		r := guardedSpecRig(t)
 		if historical {
 			announceSpecWriter(t, r, "old")
 		}
@@ -144,7 +145,7 @@ func TestMarkRefusesAnIncompleteOrStaleFleet(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"missing census", "no agreement", "missing capability", "stale census", "stale peer", "unstamped", "mixed capable", "outdated agreement"} {
 		t.Run(kind, func(t *testing.T) {
-			r := newSettleRig(t)
+			r := guardedSpecRig(t)
 			if kind != "no agreement" {
 				announceSpecWriter(t, r, "new")
 			}
@@ -175,7 +176,7 @@ func TestMarkRefusesAnIncompleteOrStaleFleet(t *testing.T) {
 
 func TestARegistrationRacingTheMarkCannotBypassAgreement(t *testing.T) {
 	t.Parallel()
-	r := newSettleRig(t)
+	r := guardedSpecRig(t)
 	ctx := t.Context()
 	announceSpecWriter(t, r, "new")
 	registration, err := processes.Register(ctx, r.database.Pool, processes.Instance{Commit: "new", SigningKeys: []string{"fingerprint"}}, nil)
@@ -233,7 +234,7 @@ func TestARegistrationRacingTheMarkCannotBypassAgreement(t *testing.T) {
 
 func markedSpecRig(t *testing.T) settleRig {
 	t.Helper()
-	r := newSettleRig(t)
+	r := guardedSpecRig(t)
 	announceSpecWriter(t, r, "new")
 	addSpecWriter(t, r, "new", true)
 	markAs(t, r, r.asAlice, http.StatusOK, `"requirements_as_nodes":true`)
@@ -376,7 +377,7 @@ func TestAnApprovalOnAMarkedIssueStandsByDigestNotVersion(t *testing.T) {
 
 func TestAnUnregisteredWriterCannotChangeAMarkedRequirement(t *testing.T) {
 	t.Parallel()
-	r := newSettleRig(t)
+	r := guardedSpecRig(t)
 	ctx := t.Context()
 	announceSpecWriter(t, r, "new")
 	addSpecWriter(t, r, "new", true)
@@ -420,7 +421,7 @@ func TestAnUnregisteredWriterCannotChangeAMarkedRequirement(t *testing.T) {
 
 func TestTheFirstMarkFencesAnOldWriterJoiningBeforeCommit(t *testing.T) {
 	t.Parallel()
-	r := newSettleRig(t)
+	r := guardedSpecRig(t)
 	ctx := t.Context()
 	announceSpecWriter(t, r, "new")
 	addSpecWriter(t, r, "new", true)
@@ -462,3 +463,211 @@ func TestTheFirstMarkFencesAnOldWriterJoiningBeforeCommit(t *testing.T) {
 		t.Fatalf("old admission after the first mark committed: %v", err)
 	}
 }
+
+func TestMarkRequiresProtectionOnTheWritingConnection(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	announceSpecWriter(t, r, "new")
+	addSpecWriter(t, r, "new", true)
+	markAs(t, r, r.asAlice, http.StatusServiceUnavailable, "BUILDS_ROLLING")
+	var fenced bool
+	if err := r.database.Pool.QueryRow(t.Context(), `select exists(select from spec_query_writer_fence)`).Scan(&fenced); err != nil || fenced {
+		t.Fatalf("failed mark left its fence: %v %v", err, fenced)
+	}
+}
+
+func TestPrunedOldWriterCannotResumeOnItsOriginalConnection(t *testing.T) {
+	t.Parallel()
+	r := guardedSpecRig(t)
+	ctx := t.Context()
+	announceSpecWriter(t, r, "new")
+	addSpecWriter(t, r, "new", true)
+	node := createConversationNode(t, r, r.asAlice, requirementFrom(conversationSource(t, r, true))).Nodes[0]
+	id := strings.TrimPrefix(node.Address, "dispatch://requirement/")
+	conn, err := r.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	var instance string
+	if err := conn.QueryRow(ctx, `insert into server_processes(instance,commit,owner_lock_protocol,signing_keys)
+		values(gen_random_uuid(),'old',$1,'{fingerprint}') returning instance::text`, store.OwnerLockProtocol).Scan(&instance); err != nil {
+		t.Fatal(err)
+	}
+	const legacy = `insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
+		values ('requirement',$1,'text','value',$2,clock_timestamp(),'{"kind":"user","id":"alice"}',0,true)`
+	if _, err := conn.Exec(ctx, legacy, id, "From the old process"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `update server_processes set heartbeat_at=now()-interval '1 day' where instance=$1`, instance); err != nil {
+		t.Fatal(err)
+	}
+	markAs(t, r, r.asAlice, http.StatusServiceUnavailable, "BUILDS_ROLLING")
+	if pruned, err := processes.PruneExpired(ctx, r.database.Pool); err != nil || pruned != 1 {
+		t.Fatalf("prune the stale registration: %d %v", pruned, err)
+	}
+	if _, err := conn.Exec(ctx, legacy, id, "Still compatible until the mark"); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stale.Rollback(ctx)
+	if _, err := stale.Exec(ctx, `set transaction isolation level repeatable read`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stale.Exec(ctx, `select pg_current_snapshot()`); err != nil {
+		t.Fatal(err)
+	}
+	markAs(t, r, r.asAlice, http.StatusOK, `"requirements_as_nodes":true`)
+	before := takeSpecSnapshot(t, r)
+	if _, err := stale.Exec(ctx, legacy, id, "Snapshot predating the mark"); err != nil {
+		t.Fatal(err)
+	}
+	var refusal *pgconn.PgError
+	if err := stale.Commit(ctx); !errors.As(err, &refusal) || refusal.Code != "40001" {
+		t.Errorf("stale transaction survived the mark: %v", err)
+	}
+	for _, apply := range []func() error{
+		func() error { _, err := conn.Exec(ctx, legacy, id, "Reappeared"); return err },
+		func() error { _, err := conn.Exec(ctx, `update graph_nodes set state='gone' where kind='requirement' and id=$1`, id); return err },
+		func() error {
+			_, err := conn.Exec(ctx, `insert into server_processes(instance,commit,owner_lock_protocol,signing_keys)
+				values($1,'old',$2,'{fingerprint}')`, instance, store.OwnerLockProtocol)
+			return err
+		},
+	} {
+		if err := apply(); !errors.As(err, &refusal) || refusal.Code != "23514" || !strings.Contains(refusal.Message, "spec-query-heads") {
+			t.Errorf("a pruned writer resumed: %v", err)
+		}
+	}
+	if after := currentSpecification(t, r); after.Digest != before.Digest || after.Revision != before.Revision || len(after.Requirements) != 1 || after.Requirements[0].Text != "Still compatible until the mark" {
+		t.Fatalf("pruned connection changed the marked answer: %+v", after)
+	}
+	createConversationNode(t, r, r.asAlice, map[string]any{"op":"text", "node":node.Address, "text":"Capable edit"})
+	if next := currentSpecification(t, r); next.Digest == before.Digest || next.Revision <= before.Revision {
+		t.Fatal("a capable writer could not advance the head")
+	}
+}
+
+func TestSpecGuardInstallationRefusesBusyTables(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	ctx := t.Context()
+	for _, table := range []string{"graph_nodes", "graph_tuples"} {
+		hold, err := r.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hold.Rollback(ctx)
+		if _, err := hold.Exec(ctx, `lock table `+table+` in row exclusive mode`); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		_, err = r.database.Pool.Exec(ctx, specGuardFixture)
+		var conflict *pgconn.PgError
+		if !errors.As(err, &conflict) || conflict.Code != "55P03" {
+			t.Fatalf("installation with a writer on %s: %v", table, err)
+		}
+		t.Logf("busy %s refused with %s in %s", table, conflict.Code, time.Since(start))
+		if err := hold.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	seedExec(t, r.database, "install after the writer drains", specGuardFixture)
+	t.Logf("idle acquisition and installation took %s", time.Since(start))
+}
+
+func guardedSpecRig(t *testing.T) settleRig {
+	t.Helper()
+	r := newSettleRig(t)
+	seedExec(t, r.database, "protect the disposable graph store", specGuardFixture)
+	return r
+}
+
+// The production migration cannot take either graph table's writer lock.
+// Only the disposable database exercises this proposed installation.
+const specGuardFixture = `
+lock table public.graph_nodes, public.graph_tuples in share row exclusive mode nowait;
+create table public.spec_query_guard_epoch (singleton boolean primary key check (singleton));
+insert into public.spec_query_guard_epoch values (true);
+create function public.bump_spec_query_guard_epoch() returns trigger language plpgsql as $$
+begin
+    update public.spec_query_guard_epoch set singleton=true;
+    return null;
+end $$;
+create trigger spec_guard_mark after insert on public.spec_query_writer_fence
+    for each statement execute function public.bump_spec_query_guard_epoch();
+alter table public.spec_query_writer_fence enable always trigger spec_guard_mark;
+
+create function public.check_spec_head_write() returns trigger language plpgsql as $$
+declare
+    k text;
+    node_id text;
+    prior_issue text;
+    issue text;
+begin
+    if tg_table_name='graph_tuples' then
+        if tg_op='UPDATE' and (old.from_kind,old.from_id) is distinct from (new.from_kind,new.from_id) then
+            raise exception using errcode='23514', message='spec-query-heads: changing a tuple owner is not supported';
+        end if;
+        if tg_op<>'INSERT' and old.kind='of_issue' and old.to_kind='issue' then
+            prior_issue := old.to_id;
+        end if;
+        k := coalesce(new.from_kind,old.from_kind);
+        node_id := coalesce(new.from_id,old.from_id);
+    else
+        if tg_op='UPDATE' and (old.kind,old.id) is distinct from (new.kind,new.id) then
+            raise exception using errcode='23514', message='spec-query-heads: changing a node identity is not supported';
+        end if;
+        k := coalesce(new.kind,old.kind);
+        node_id := coalesce(new.id,old.id);
+    end if;
+    for issue in select t.to_id from public.graph_tuples t
+            where t.from_kind=k and t.from_id=node_id and t.kind='of_issue' and t.to_kind='issue' and t.asserted
+            union select prior_issue where prior_issue is not null loop
+        if exists (select from public.spec_query_heads h where h.issue_key=issue
+            and h.xmin=pg_current_xact_id()::xid) then
+            continue;
+        end if;
+        if not pg_try_advisory_xact_lock_shared(4922524893101311303) then
+            raise exception using errcode='GX012', message='the server registry is changing';
+        end if;
+        perform singleton from public.spec_query_guard_epoch for share;
+        if not found then
+            raise exception using errcode='40001', message='transaction predates spec-query-heads';
+        end if;
+        if exists (select from public.graph_tuples m where m.from_kind='issue' and m.from_id=issue
+            and m.kind='requirements_as_nodes' and m.to_kind='value' and m.to_id='true' and m.asserted) then
+            raise exception using errcode='23514', message='a marked specification requires spec-query-heads';
+        end if;
+    end loop;
+    return null;
+end $$;
+create constraint trigger spec_guard_graph_tuples_insert after insert on public.graph_tuples
+    deferrable initially deferred for each row when (new.from_kind in ('requirement','check'))
+    execute function public.check_spec_head_write();
+alter table public.graph_tuples enable always trigger spec_guard_graph_tuples_insert;
+create constraint trigger spec_guard_graph_tuples_update after update on public.graph_tuples
+    deferrable initially deferred for each row when (old.from_kind in ('requirement','check') or new.from_kind in ('requirement','check'))
+    execute function public.check_spec_head_write();
+alter table public.graph_tuples enable always trigger spec_guard_graph_tuples_update;
+create constraint trigger spec_guard_graph_tuples_delete after delete on public.graph_tuples
+    deferrable initially deferred for each row when (old.from_kind in ('requirement','check'))
+    execute function public.check_spec_head_write();
+alter table public.graph_tuples enable always trigger spec_guard_graph_tuples_delete;
+create constraint trigger spec_guard_graph_nodes_insert after insert on public.graph_nodes
+    deferrable initially deferred for each row when (new.kind in ('requirement','check'))
+    execute function public.check_spec_head_write();
+alter table public.graph_nodes enable always trigger spec_guard_graph_nodes_insert;
+create constraint trigger spec_guard_graph_nodes_update after update on public.graph_nodes
+    deferrable initially deferred for each row when (old.kind in ('requirement','check') or new.kind in ('requirement','check'))
+    execute function public.check_spec_head_write();
+alter table public.graph_nodes enable always trigger spec_guard_graph_nodes_update;
+create constraint trigger spec_guard_graph_nodes_delete after delete on public.graph_nodes
+    deferrable initially deferred for each row when (old.kind in ('requirement','check'))
+    execute function public.check_spec_head_write();
+alter table public.graph_nodes enable always trigger spec_guard_graph_nodes_delete;
+`

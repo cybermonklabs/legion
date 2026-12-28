@@ -887,7 +887,7 @@ func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 
 func runPruneOn(ctx context.Context, pool *store.Pool, leases duty.Leases, clk clock.Clock) {
 	duty.RunLeasedOn(ctx, clk, nil, leases, pruneLease, PruneInterval, duty.TickAfterInterval, func(ctx context.Context) {
-		pruned, err := prune(ctx, pool)
+		pruned, err := PruneExpired(ctx, pool)
 		if err != nil {
 			slog.Warn("dispatch: prune the server process registry", "error", err)
 		} else if pruned > 0 {
@@ -917,7 +917,7 @@ const pruneStatement = `
 	)
 	select count(*) from pruned`
 
-func prune(ctx context.Context, db store.Queryer) (int64, error) {
+func PruneExpired(ctx context.Context, db store.Queryer) (int64, error) {
 	var pruned int64
 	if err := db.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {
 		return 0, err
