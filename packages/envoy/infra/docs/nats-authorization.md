@@ -178,9 +178,8 @@ command runs while the client's event loop goes on serving (`runCommand` in
 `packages/envoy-client/src/envoy-config.ts`). A client that sends nothing for
 a whole 20 s interval while the server's queue to it takes more than about 40 to 60 s to drain is
 closed as stale 40 to 60 s in, where under the defaults the server kept it 4 to 6 minutes; no hub
-client is known to read that slowly. All in-cluster sessions reach
-the hub through one bridge pod, so a stall of that pod longer than 40 s closes every idle session
-at once. Each reconnects. Core messages published in the gap are lost. The relay redelivers from
+client is known to read that slowly. Where sessions reach the hub through one proxy or bridge, a
+stall of it longer than 40 s closes every idle session behind it at once. Each reconnects. Core messages published in the gap are lost. The relay redelivers from
 its acknowledgement floor. While a session is away, a `connected_only` send is refused with 409.
 
 Three clients ping the server every 1 s: the Legion daemon, on every connection its `Connect` opens
