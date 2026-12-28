@@ -2,8 +2,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { errorSchema } from "../shared/contract";
+import { summarySchema } from "../shared/timeline";
 import { start } from "./index";
-import { refreshOperations } from "./model";
 import { serviceEntry, serviceSettings } from "./service.fixture";
 import { withReplicaFixture } from "./sources/store.fixture";
 
@@ -60,10 +60,10 @@ const state = (body: unknown) => (body as { state?: unknown } | null)?.state;
 const error = (body: unknown) => errorSchema.safeParse(body).data?.error;
 
 test("while the first refresh runs, health and data reads say warming with the writer's stage", async () => {
-  const step = `Step ${refreshOperations.indexOf("reading project visibility") + 1} of ${refreshOperations.length}: reading project visibility.`;
+  const step = /Step [1-9]\d* of [1-9]\d*: reading project visibility\./;
   const warming = await until("health to name the writer's stage", async () => {
     const answer = await health();
-    return detail(answer.body).includes(step) && answer;
+    return step.test(detail(answer.body)) && answer;
   });
   expect([warming.status, state(warming.body)]).toEqual([503, "warming"]);
   expect(detail(warming.body)).toStartWith("Activity is preparing its first data set. ");
@@ -104,5 +104,10 @@ test("once the first generation is published, health says ready and data reads a
     return answer.status === 200 && answer;
   });
   expect(ready.body).toEqual({ state: "ready" });
-  expect((await read()).status).toBe(200);
+  const data = await read();
+  expect(data.status).toBe(200);
+  const { receipt } = summarySchema.parse(data.body);
+  expect(receipt.refreshError).toBeNull();
+  expect(Date.parse(receipt.window.to) - Date.parse(receipt.window.from)).toBe(24 * 60 * 60_000);
+  expect(Date.parse(receipt.publishedAt)).toBeGreaterThanOrEqual(Date.parse(receipt.window.to));
 });
