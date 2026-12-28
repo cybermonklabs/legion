@@ -87,19 +87,36 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	for id := 1; id <= eventstore.KeeperReplicas; id++ {
 		startKeeper(t, binary, filepath.Join(stores, eventstoretest.KeeperDir(id)), id)
 	}
-	// The production wait starts with the Keepers and has two minutes, as at main, while the
-	// independent source starts beside it.
+	// Both Keeper checks start with the Keepers and share two minutes, as main's wait did, while the
+	// independent source starts beside them. The store's wait takes the answer of any Keeper at the
+	// addresses; each must also be the Keeper this test started there, not one of another run.
 	quorumCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	type waited struct {
-		out []byte
-		err error
+		out           []byte
+		err, identity error
 	}
 	keeperWaited := make(chan waited, 1)
 	go func() {
 		keeperWait := eventstore.KeeperWaitCommand(eventstoretest.KeeperHosts)
 		out, err := exec.CommandContext(quorumCtx, keeperWait[0], keeperWait[1:]...).CombinedOutput()
-		keeperWaited <- waited{out, err}
+		if err != nil {
+			keeperWaited <- waited{out: out, err: err}
+			return
+		}
+		for {
+			quorum, err := eventstoretest.InQuorum(quorumCtx, stores)
+			if quorum || err != nil {
+				keeperWaited <- waited{out: out, identity: err}
+				return
+			}
+			select {
+			case <-quorumCtx.Done():
+				keeperWaited <- waited{out: out, identity: quorumCtx.Err()}
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
 	}()
 	source := launchServer(t, binary, filepath.Join(stores, eventstoretest.SourceDir), onStores(eventstoretest.SourceFiles(backup, backupUsers)))
 	source.ready(t)
@@ -107,14 +124,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	caughtUp(t, source)
 	keeperWait := <-keeperWaited
 	require.NoError(t, keeperWait.err, "a member of the ensemble joins its quorum: %s", keeperWait.out)
-	// The store's wait takes the answer of any Keeper at the addresses; each must also be the Keeper
-	// this test started there, not one of another run.
-	testwait.Until(t, "each Keeper address to answer as the Keeper this test started there", func() (struct{}, bool) {
-		require.NoError(t, quorumCtx.Err(), "the ensemble this test started answers within two minutes")
-		quorum, err := eventstoretest.InQuorum(quorumCtx, stores)
-		require.NoError(t, err)
-		return struct{}{}, quorum
-	})
+	require.NoError(t, keeperWait.identity, "each Keeper address answers as the Keeper this test started there, within two minutes")
 	// A replica's server exits when no Keeper answers it at start (its replicated access storage), so
 	// each replica starts after the quorum.
 	writer := launchServer(t, binary, filepath.Join(stores, eventstoretest.ReplicaDir(1)), onStores(eventstoretest.ReplicaFiles(1, backup, backupUsers)))
