@@ -185,9 +185,11 @@ while a new pod is refused, and the apply fails at its wait.
 At one replica, or with `replaceUnderHold: true`, the app is `Recreate`: the earlier pod is gone
 before the new one starts, so no probe can hold such a release back, and the hub must serve
 Dispatch's grant with that row before a release that takes it rolls out; until it does, the new
-pod is not ready, which leaves the app's Service with no endpoint where the app runs without `roles`.
+pod is not ready. Where that pod also runs `api`, as it does without `roles`, the app's Service then
+has no endpoint.
 A pod of `roles` without `worker` opens no connection for the outbox, so a refused inbox does not
-hold it back.
+make it unready. The Deployment of the entry that runs `api` still waits for each other entry's, so
+without `replaceUnderHold` a refused `worker` pod fails the apply before the `api` entry rolls.
 Liveness stays on `/livez`, so a refused inbox restarts no pod.
 A NATS outage does not make the app unready in either mode.
 `envoy-listener` is ready while `curl -fsS` of its `/healthz` succeeds every 5 seconds, two
