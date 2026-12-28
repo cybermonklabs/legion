@@ -300,15 +300,15 @@ const followsEachChangeSettled = 16
 // last step's end, made: the case's Dispatch events (numbered from 96001) and pull request 9's
 // GitHub deliveries.
 var followsEachChangeWrites = map[int]struct{ events, deliveries int }{
-	4: {3, 4}, 7: {6, 4}, 9: {8, 4}, 12: {10, 4}, 16: {15, 4}, 18: {16, 4}, 19: {17, 4},
+	3: {1, 4}, 6: {5, 4}, 9: {8, 4}, 12: {10, 4}, 16: {15, 4}, 18: {16, 4}, 19: {17, 4},
 }
 
 // followsEachChangeParts are the parts' first steps and ends in followsEachChangeSteps, by the
 // part's test name. TestFollowsEachChangePartsTileTheSteps checks that they run each step once.
 var followsEachChangeParts = map[string]struct{ first, end int }{
-	"TestTheStoredTimelineFollowsEachChangeOfACredit":          {0, 4},
-	"TestTheStoredTimelineFollowsEachChangeOfAMoveBack":        {4, 7},
-	"TestTheStoredTimelineFollowsEachChangeOfADeletion":        {7, 9},
+	"TestTheStoredTimelineFollowsEachChangeOfACredit":          {0, 3},
+	"TestTheStoredTimelineFollowsEachChangeOfAMoveBack":        {3, 6},
+	"TestTheStoredTimelineFollowsEachChangeOfADeletion":        {6, 9},
 	"TestTheStoredTimelineFollowsEachChangeOfADefault":         {9, 12},
 	"TestTheStoredTimelineFollowsEachChangeOfAsksAndAnOpenEnd": {12, 16},
 	"TestTheStoredTimelineFollowsEachChangeBehindItsMark":      {16, 18},
@@ -323,9 +323,9 @@ func TestFollowsEachChangePartsTileTheSteps(t *testing.T) {
 		t.Error(problem)
 	}
 	gap := maps.Clone(followsEachChangeParts)
-	gap["TestTheStoredTimelineFollowsEachChangeOfAMoveBack"] = struct{ first, end int }{5, 7}
+	gap["TestTheStoredTimelineFollowsEachChangeOfAMoveBack"] = struct{ first, end int }{4, 6}
 	if followsEachChangeTiling(gap, len(followsEachChangeSteps)) == "" {
-		t.Error("control: parts that skip step 4 tile the steps")
+		t.Error("control: parts that skip step 3 tile the steps")
 	}
 }
 
@@ -438,8 +438,8 @@ func (c *followsEachChange) boundaryChecks(first int) {
 		t.Errorf("after the replay of the steps before step %d, TL's stored visits and segments differ from the live views':\nstored %s\n  live %s", first, stored, live)
 	}
 	switch first {
-	case 4:
-		c.checkTheMove()
+	case 3:
+		c.checkTheLateDeliveries()
 	case 12:
 		c.checkTheDefault()
 	case 16:
@@ -528,9 +528,13 @@ func (c *followsEachChange) lateDeliveries() {
 		c.f.pullRequest(9, "enqueued", day("12", "20:02"), day("12", "11:01"), nil, false)
 		c.f.pullRequest(9, "dequeued", day("12", "20:08"), day("12", "11:01"), map[string]any{"reason": "REMOVED"}, false)
 	})
-	if c.replay {
-		return
+	if !c.replay {
+		c.checkTheLateDeliveries()
 	}
+}
+
+func (c *followsEachChange) checkTheLateDeliveries() {
+	c.t.Helper()
 	if got := c.queueStays("TL-6"); got != "1" {
 		c.t.Errorf("TL-6 has %s merge-queue segments after pull request 9's stays, want its 1 (11:02 to 11:08)", got)
 	}
