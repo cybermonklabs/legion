@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
@@ -494,7 +496,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	t.Parallel()
 	st := openEmptyTestStore(t)
-	migrateAbove(t, st, 0, readerGrantVersion)
+	applyTheFilesThrough(t, st, readerGrantVersion)
 	columns := []string{"version", "applied_at", "name", "checksum", "applied_checksum"}
 	tx := readerTx(t, st)
 	role := readerProbeRole(t, tx)
@@ -527,6 +529,43 @@ func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	}
 	if wide := readText(t, st, readerWideGrants); wide != "" {
 		t.Errorf("after the runner's grant, dispatch_reader holds %s", wide)
+	}
+}
+
+func applyTheFilesThrough(t *testing.T, st *Store, version int) {
+	t.Helper()
+	ctx := t.Context()
+	migrations := shippedMigrations(t)
+	run := st.locking.ForRun()
+	recorded, err := st.prepareVersionTableWith(ctx, run, migrations)
+	if err != nil {
+		t.Fatalf("prepare the version table: %v", err)
+	}
+	plan := pgmigrate.PlanRun(migrations, recorded, pgmigrate.Through(version))
+	if plan.Baseline == nil {
+		t.Fatalf("the runner's plan through %d on an empty database starts from no baseline", version)
+	}
+	rewritten, covered, err := st.executeBaselineWith(ctx, run, migrations, *plan.Baseline)
+	if err != nil {
+		t.Fatalf("apply %s: %v", plan.Baseline.Name, err)
+	}
+	if len(covered) == 0 {
+		t.Fatalf("%s recorded no version", plan.Baseline.Name)
+	}
+	if err := st.vacuumRewritten(ctx, run, *plan.Baseline, rewritten); err != nil {
+		t.Fatalf("vacuum the tables %s rewrote: %v", plan.Baseline.Name, err)
+	}
+	if recorded, err = st.prepareVersionTableWith(ctx, run, migrations); err != nil {
+		t.Fatalf("read the versions %s recorded: %v", plan.Baseline.Name, err)
+	}
+	plan = pgmigrate.PlanRun(migrations, recorded, pgmigrate.Through(version))
+	if plan.Baseline != nil {
+		t.Fatalf("after the baseline recorded %d versions, the runner's plan starts from %s again", len(covered), plan.Baseline.Name)
+	}
+	for _, migration := range plan.Steps {
+		if err := st.applyMigration(ctx, migrations, migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
 	}
 }
 
