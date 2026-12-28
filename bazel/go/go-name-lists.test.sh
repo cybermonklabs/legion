@@ -205,8 +205,8 @@ for line in sys.stdin:
     if race != "-":
         attributes.append({"name": "race", "stringValue": race})
     if env:
-        key, _, value = env.partition("=")
-        attributes.append({"name": "env", "stringDictValue": [{"key": key, "value": value}]})
+        entries = [entry.partition("=") for entry in env.split("\x1e")]
+        attributes.append({"name": "env", "stringDictValue": [{"key": key, "value": value} for key, _, value in entries]})
     for name, text in (("test", test), ("service", service)):
         if text:
             attributes.append({"name": name, "stringValue": text})
@@ -1476,6 +1476,287 @@ norace_run="'^TestPlainOnly\$\$'"
 service_run="'^TestD\$\$'"
 run_check quoted_plain_and_service
 check "quoted plain go_test and service_test selectors pass" "$(is "$status:$out" '0:')"
+
+echo "case: a Lean model's leg test runs what the model manifest gives its leg"
+defaults
+other=packages/daemon/internal/other
+mkdir -p "$root/$other"
+printf 'package other\n\nimport "testing"\n\nfunc TestA(t *testing.T) {}\n' > "$root/$other/other_test.go"
+model_manifest() {
+  python3 - "$dir" "$root/tests/models/manifest.json" "${1-}" <<'PY'
+import json
+import sys
+
+module, path, change = sys.argv[1:]
+
+
+def go_tests(**runs):
+    return [{"name": name, "module": module, "package": ".", "run": run} for name, run in runs.items()]
+
+
+def holds(**tests):
+    return [{"name": name, "kind": "hold", "go_test": test} for name, test in tests.items()]
+
+
+def legs(**tests):
+    return {"ci": {"legs": [{"name": name, "stages": ["go-tests"], "go_tests": names} for name, names in tests.items()]}}
+
+
+demo = {"id": "demo", "kind": "lean",
+        "properties": [{"name": "proved", "kind": "hold", "theorem": "Demo.proved"},
+                       *holds(agrees="comparison", seedsAgree="seeds", deepAgrees="deep", nightlyAgrees="nightly")],
+        "go_tests": go_tests(comparison="^TestA$", seeds="^TestC$", deep="^TestE$", nightly="^TestB$"),
+        "faults": [{"name": name, "patch": f"faults/{name}.patch", "violates": violates} for name, violates in
+                   (("wrong-proof", "proved"), ("wrong-answer", "agrees"), ("stale-input", "deepAgrees"))],
+        "depths": legs(compare=["comparison"], seeds=["seeds"], both=["seeds", "comparison"])}
+demo["properties"][-2:] = [dict(prop, depths=["deep"]) for prop in demo["properties"][-2:]]
+demo["depths"]["ci"]["legs"].append({"name": "proofs", "stages": ["build", "axioms"]})
+other = {"id": "other", "kind": "lean", "properties": holds(agrees="comparison", seedsAgree="seeds"),
+         "go_tests": go_tests(comparison="^TestA$", seeds="^TestC$"),
+         "depths": legs(compare=["comparison"], seeds=["seeds"])}
+other["go_tests"][0]["module"] = "packages/daemon/internal/other"
+machine = {"id": "machine", "kind": "quint", "properties": holds(agrees="comparison"),
+           "go_tests": go_tests(comparison="^TestA$"), "depths": legs(compare=["comparison"])}
+exec(change)
+with open(path, "w") as manifest:
+    json.dump({"schema": 1, "models": [other, demo, machine]}, manifest)
+PY
+}
+model_manifest
+leg_rule() {
+  python3 - "$pkg" "$@" <<'PY'
+import json
+import sys
+
+package, name, leg, change = sys.argv[1:]
+go_test, fault = "$(rlocationpath :daemon_group1_test_inner)", "$(rlocationpath :daemon_tools_test_inner)"
+go_tests = {name: {"binary": go_test, "import_path": "example.com/daemon"} for name in ("comparison", "seeds", "deep")}
+go_faults = {
+    "wrong-answer": {"binary": fault, "patch": "faults/wrong-answer.patch", "baseline": "comparison"},
+    "stale-input": {"binary": go_test, "patch": "faults/stale-input.patch", "baseline": "deep",
+                    "files": {"input.txt": "$(rlocationpath :stale_input)"}},
+}
+declared = {"model": "demo", "lean_verdicts": ["_main/library.json"], "test2json": "$(rlocationpath //bazel/go:test2json)",
+            "go_tests": go_tests, "go_faults": go_faults}
+source = "//bazel/tools:with-tools.sh"
+args = ["--", "bash", "tests/models/matrix-leg.sh", "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)", f"demo/{leg}", "ci"]
+data = [f"{package}:daemon_group1_test_inner", f"{package}:daemon_tools_test_inner", f"{package}:stale_input",
+        "//bazel/go:test2json"]
+env, tags, run = {"LEGION_WRAPPED_TEST": "$(rlocationpath //bazel/sh:checkout.sh)"}, ["block-network"], None
+if leg != "proofs":
+    run = {"binary": go_test, "run": {"seeds": "^TestC$$", "both": "^TestA$$|^TestC$$"}.get(leg, "^TestA$$")}
+    env["LEGION_MODELS_GO_EXEC"] = "$(rlocationpath //bazel/go:wrapper.sh)"
+    data.append("//bazel/go:wrapper.sh")
+    tags.append("go-case-cap")
+exec(change)
+if declared is not None:
+    env["MODELS_DECLARED"] = json.dumps(declared)
+if run is not None:
+    env["MODELS_LEG_GO_RUN"] = json.dumps(run)
+print(source, "\x1e".join("=".join(entry) for entry in env.items()), *[""] * 7, f"{package}:demo_{name}", "sh_test", "-",
+      ",".join(tags), ",".join(data), *args, sep="\t")
+PY
+}
+accepted() {
+  extra="$(leg_rule leg "$2" "${3-}")"$'\n'
+  run_check model_leg_accepted
+  check "$1 is accepted" "$(is "$status:$out" '0:')"
+  [ -z "$out" ] || printf '    %s\n' "$out"
+}
+descriptions=() findings=()
+refused() {
+  descriptions+=("$1")
+  findings+=("$pkg:demo_${#descriptions[@]}: $3")
+  extra+="$(leg_rule "${#descriptions[@]}" "$2" "$4")"$'\n'
+}
+accepted "a leg that runs one Go test and holds the binaries of the whole model" compare
+accepted "a leg that runs another Go test of the same binary" seeds
+accepted "a leg that runs two Go tests of one binary" both
+accepted "a leg that runs no Go test" proofs
+accepted "a control that expects its leg to fail" proofs 'args[1:1] = ["bash", "bazel/lean/expect-failure.sh"]'
+
+extra=
+no_leg='sets MODELS_DECLARED and runs no leg of a model as lean_model_tests does'
+refused "an ordinary Go test wrapper with a model's declaration" compare "$no_leg" \
+  'source, args = "//bazel/go:wrapper.sh", ["$(rootpath :daemon_group1_test_inner)", "-test.run", "^TestA$$"]'
+refused "an ordinary Go test wrapper with a model's declaration and a leg's command" compare "$no_leg" \
+  'source = "//bazel/go:wrapper.sh"'
+refused "a tools test that runs an inner test with a model's declaration" compare "$no_leg" \
+  'env["LEGION_WRAPPED_TEST"] = "$(rlocationpath :daemon_group1_test_inner)"'
+refused "a leg's command that wraps no script" compare "$no_leg" 'del env["LEGION_WRAPPED_TEST"]'
+refused "a leg's command with another word ahead of it" compare "$no_leg" 'args[1:1] = ["true"]'
+refused "a leg's command with another program at the end of the models path" compare "$no_leg" \
+  'args[-3] = "wrong/$(rootpath //tools/models/cmd/models)"'
+refused "a leg's command with another verb than run" compare "$no_leg" 'args[-4] = "validate"'
+refused "a leg's command at another depth than ci" compare "$no_leg" 'args[-1] = "deep"'
+refused "a leg that also declares a Go test binary as the models of main do" compare "$no_leg" \
+  'env["MODELS_GO_TEST_BINARY"] = json.dumps({"model": "demo", "module": package[2:], "package": ".", **go_tests["comparison"], "test2json": declared["test2json"]}); data.remove(f"{package}:daemon_tools_test_inner")'
+refused "a leg the manifest does not give the model" fuzz \
+  'runs demo/fuzz, which is no ci leg that the model manifest gives the Lean model demo' ''
+refused "a leg of another model than the declaration's, which has a leg of that name too" compare \
+  'runs demo/compare, which is no ci leg that the model manifest gives the Lean model other' 'declared["model"] = "other"'
+refused "a leg of a model that is no Lean model, for which the models command reads no declaration" compare \
+  'runs machine/compare, which is no ci leg that the model manifest gives the Lean model machine' \
+  'declared["model"], args[-2] = "machine", "machine/compare"'
+
+unread='its MODELS_DECLARED or MODELS_LEG_GO_RUN cannot be read'
+refused "an empty declaration" compare "$unread" 'declared = {}'
+refused "a declaration that is no JSON" compare "$unread" 'env["MODELS_DECLARED"], declared = "{", None'
+refused "a declaration with a list of Go tests" compare "$unread" 'declared["go_tests"] = []'
+refused "a Go test with an empty output" compare "$unread" 'go_tests["seeds"]["binary"] = ""'
+refused "a declaration with an empty converter" compare "$unread" 'declared["test2json"] = ""'
+refused "a Go fault with an empty output" compare "$unread" 'go_faults["wrong-answer"]["binary"] = ""'
+refused "a Go fault with no output" compare "$unread" 'del go_faults["wrong-answer"]["binary"]'
+refused "a Go fault with no patch" compare "$unread" 'del go_faults["wrong-answer"]["patch"]'
+refused "a Go fault with no baseline" compare "$unread" 'del go_faults["wrong-answer"]["baseline"]'
+refused "an empty declaration of the leg's Go run" compare "$unread" 'run = {}'
+
+refused "a declaration of no Go test" compare 'MODELS_DECLARED names the Go tests none, and' 'go_tests.clear()'
+refused "a declaration that lacks a Go test which only another leg runs" compare \
+  'MODELS_DECLARED names the Go tests comparison, deep, and' 'del go_tests["seeds"]'
+refused "a declaration that lacks a Go test which only a planted fault needs" compare \
+  'MODELS_DECLARED names the Go tests comparison, seeds, and' 'del go_tests["deep"]'
+refused "a declaration with a Go test that no ci leg and no planted fault needs" compare \
+  'MODELS_DECLARED names the Go tests comparison, deep, nightly, seeds, and' 'go_tests["nightly"] = go_tests["seeds"]'
+
+differs='MODELS_DECLARED and the model manifest differ in the Go faults'
+refused "a Go fault with the patch of another fault" compare "$differs wrong-answer:" \
+  'go_faults["wrong-answer"]["patch"] = "faults/stale-input.patch"'
+refused "a Go fault with the baseline of another fault" compare "$differs wrong-answer:" \
+  'go_faults["wrong-answer"]["baseline"] = "seeds"'
+refused "a declaration that lacks a Go fault" compare "$differs wrong-answer:" 'del go_faults["wrong-answer"]'
+refused "a Go fault the manifest does not have" compare "$differs unknown:" 'go_faults["unknown"] = go_faults["wrong-answer"]'
+refused "a Lean fault as a Go fault" compare "$differs wrong-proof:" \
+  'go_faults["wrong-proof"] = dict(go_faults["wrong-answer"], patch="faults/wrong-proof.patch")'
+
+refused "a compiled fault with the output of its own baseline" compare \
+  "MODELS_DECLARED gives Go fault wrong-answer the output $pkg:daemon_group1_test_inner, which another fault or Go test" \
+  'go_faults["wrong-answer"]["binary"] = go_test; data.remove(f"{package}:daemon_tools_test_inner")'
+refused "two compiled faults with one output" compare \
+  "MODELS_DECLARED gives Go fault stale-input the output $pkg:daemon_tools_test_inner, which another fault or Go test" \
+  'go_faults["stale-input"] = dict(go_faults["wrong-answer"], patch="faults/stale-input.patch", baseline="deep")'
+refused "a compiled fault with the output of another Go test" compare \
+  "MODELS_DECLARED gives Go fault wrong-answer the output $pkg:daemon_tools_test_inner, which another fault or Go test" \
+  'go_tests["seeds"]["binary"] = fault'
+refused "a file fault with another binary than its Go test's" compare \
+  'Go fault stale-input patches only files, so it runs the binary of its go_test' 'go_faults["stale-input"]["binary"] = fault'
+refused "a patched copy that is a test binary" compare "MODELS_DECLARED gives $pkg:daemon_group1_test_inner more than one use" \
+  'go_faults["stale-input"]["files"] = {"input.txt": go_test}'
+refused "two file faults with one patched copy" compare "MODELS_DECLARED gives $pkg:stale_input more than one use" \
+  'go_faults["wrong-answer"].update(binary=go_test, files=go_faults["stale-input"]["files"]); data.remove(f"{package}:daemon_tools_test_inner")'
+
+refused "an inner test in data that the declaration does not name" compare \
+  "its data and MODELS_DECLARED differ in the inner tests $pkg:daemon_plugin_pack_test_inner" \
+  'data.append(f"{package}:daemon_plugin_pack_test_inner")'
+refused "a declared output that data does not hold" compare \
+  "its data and MODELS_DECLARED differ in the inner tests $pkg:daemon_tools_test_inner" \
+  'data.remove(f"{package}:daemon_tools_test_inner")'
+refused "a converter that data does not hold" compare \
+  "MODELS_DECLARED names //bazel/go:test2json, which its data does not hold" 'data.remove("//bazel/go:test2json")'
+refused "a patched copy that data does not hold" compare "MODELS_DECLARED names $pkg:stale_input, which its data does not hold" \
+  'data.remove(f"{package}:stale_input")'
+refused "a Go test in the binary of another package, which another Go test of the model shares" compare \
+  "MODELS_DECLARED runs the go_test comparison of packages/daemon/internal/other in $pkg:daemon_group1_test_inner" \
+  'declared["model"], args[-2] = "other", "other/compare"; go_faults.clear(); del go_tests["deep"]; data.remove(f"{package}:daemon_tools_test_inner")'
+
+run_differs='its go_runs differ from the Go tests the model manifest gives its leg'
+refused "a leg that runs a Go test and does not declare it" compare "$run_differs" 'run = None'
+refused "a leg that declares the pattern of another leg" compare "$run_differs" 'run["run"] = "^TestC$$"'
+refused "a leg that declares a wider pattern than its own" compare "$run_differs" 'run["run"] = "^TestA$$|^TestC$$"'
+refused "a leg that declares a fault's binary as its own" compare "$run_differs" 'run["binary"] = fault'
+refused "a leg that runs two Go tests of two binaries" both "$run_differs" \
+  'go_tests["seeds"]["binary"] = "$(rlocationpath :daemon_plugin_pack_test_inner)"; data.append(f"{package}:daemon_plugin_pack_test_inner")'
+refused "a leg that runs no Go test and declares one" proofs "$run_differs" 'run = {"binary": go_test, "run": "^TestA$$"}'
+
+no_cap='its leg runs Go tests without //bazel/go:wrapper.sh and the tag go-case-cap'
+refused "a leg without the tag that has the case cap checked" compare "$no_cap" 'tags.remove("go-case-cap")'
+refused "a leg that does not run its Go tests under the case wrapper" compare "$no_cap" 'del env["LEGION_MODELS_GO_EXEC"]'
+refused "a leg that runs its Go tests under another program" compare "$no_cap" \
+  'env["LEGION_MODELS_GO_EXEC"] = "$(rlocationpath //bazel/go:test2json)"'
+refused "a leg that does not hold the case wrapper" compare "$no_cap" 'data.remove("//bazel/go:wrapper.sh")'
+
+refused "the same test without a declaration" compare \
+  "its data holds the inner test $pkg:daemon_group1_test_inner, $pkg:daemon_tools_test_inner, and its args name it in no" \
+  'declared = run = None'
+
+extra+="$(leg_rule accepted compare '')"$'\n'
+run_check model_legs_refused
+for at in "${!findings[@]}"; do
+  found=$(grep -F "$pkg:demo_$((at + 1)): " <<<"$out" || true)
+  check "${descriptions[at]} is refused, with one finding" \
+    "$(is "$(wc -l <<<"$found"):${found:0:${#findings[at]}}" "1:${findings[at]}")"
+  [[ $found == "${findings[at]}"* ]] || printf '    %s\n' "${found:-no finding}"
+done
+check "each of them is a finding of its own, and the accepted leg beside them has none" \
+  "$(is "$status:$(wc -l <<<"$out")" "1:${#findings[@]}")"
+
+extra="$(leg_rule manifest compare '')"$'\n'
+group1_run='^(TestA|TestRenamed)$$'
+manifest_refused() {
+  model_manifest "$2"
+  run_check model_leg_manifest
+  check "$1 is refused, with that finding once" "$(is "$status:$(grep -c "^$pkg:demo_manifest: $3" <<<"$out")" 1:1)"
+  check "and the finding of another target beside it stays" \
+    "$(contains "$out" "^$pkg:daemon_group1_test: its -test.run names TestRenamed, which no _test.go file of $dir")"
+}
+manifest_refused "a manifest whose leg names a Go test that it does not hold" 'del demo["go_tests"][1]' \
+  'the model manifest names the Go tests seeds in a ci leg'
+manifest_refused "a manifest with no list of legs" 'demo["depths"]["ci"]["legs"] = None' \
+  'this check cannot read what the model manifest gives demo'
+manifest_refused "a manifest with a Go fault that has no patch" 'del demo["faults"][1]["patch"]' \
+  'this check cannot read what the model manifest gives demo'
+manifest_refused "a manifest whose leg holds a Go test that is no name" 'demo["depths"]["ci"]["legs"][0]["go_tests"].append(None)' \
+  'this check cannot read what the model manifest gives demo'
+extra="$(leg_rule manifest compare 'declared["model"], args[-2] = "other", "other/compare"; del go_faults["stale-input"], go_tests["deep"]')"$'\n'
+manifest_refused "a compiled fault in a binary of another package" \
+  'other["faults"] = [{"name": "wrong-answer", "patch": "faults/wrong-answer.patch", "violates": "agrees"}]' \
+  "MODELS_DECLARED runs the go_test comparison of $other in $pkg:daemon_tools_test_inner"
+rm -r "${root:?}/$other"
+printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
+
+echo "case: a test that compares the binaries of planted faults names each inner test it holds once"
+defaults
+baseline='$(rootpath :daemon_group1_test_inner)' fault='$(rootpath :daemon_tools_test_inner)'
+other_fault='$(rootpath :daemon_plugin_pack_test_inner)' converter='$(rootpath //bazel/go:test2json)'
+two="$pkg:daemon_group1_test_inner,$pkg:daemon_tools_test_inner"
+faults_check() {
+  local source=$1 data=$2
+  shift 2
+  extra="$(RULE_SRCS="$source" rule "$pkg:demo_faults" sh_test - - "$data,//bazel/go:test2json" \
+    --test2json "$converter" --import-path example.com/daemon --run '^TestA$$' "$@")"$'\n'
+  run_check fault_binaries
+}
+command=//tools/models/cmd/faultbinaries:faultbinaries
+unnamed="$pkg:demo_faults: its args do not name a baseline and then each other inner test it holds once"
+faults_refused() {
+  local description=$1
+  shift
+  faults_check "$command" "$@"
+  check "$description is refused, with one finding" "$(is "$status:$(wc -l <<<"$out"):${out:0:${#unnamed}}" "1:1:$unnamed")"
+  [[ $out == "$unnamed"* ]] || printf '    %s\n' "${out:-no finding}"
+}
+faults_check "$command" "$two,$pkg:daemon_plugin_pack_test_inner" --baseline "$baseline" "$other_fault" "$fault"
+check "a baseline and the binaries of two faults are accepted" "$(is "$status:$out" '0:')"
+[ -z "$out" ] || printf '    %s\n' "$out"
+faults_check "$command" "$two" --baseline "$baseline" "$fault"
+check "a baseline and the binary of one fault are accepted" "$(is "$status:$out" '0:')"
+[ -z "$out" ] || printf '    %s\n' "$out"
+faults_refused "a held binary that the args do not name" "$two" --baseline "$baseline"
+faults_refused "another flag in the place of --baseline" "$two" --wrong "$baseline" "$fault"
+converter=$baseline faults_refused "a held binary as the converter" "$two" --baseline "$baseline" "$fault"
+faults_refused "a binary ahead of --baseline, where the program stops reading flags" "$two" "$baseline" --baseline "$baseline" "$fault"
+faults_refused "a -- ahead of --baseline, where the program stops reading flags" "$two" -- --baseline "$baseline" "$fault"
+faults_refused "a baseline with no fault" "$pkg:daemon_group1_test_inner" --baseline "$baseline"
+faults_refused "a binary named twice" "$two" --baseline "$baseline" "$fault" "$fault"
+faults_refused "the baseline as its own fault" "$two" --baseline "$baseline" "$baseline"
+faults_refused "a binary that data does not hold" "$pkg:daemon_group1_test_inner" --baseline "$baseline" "$fault"
+faults_refused "two binaries of which none is the baseline" "$two" "$baseline" "$fault"
+faults_refused "two labels that Bazel makes no path of" "$two" --baseline "$pkg:daemon_group1_test_inner" "$pkg:daemon_tools_test_inner"
+faults_check //bazel/go:wrapper.sh "$two" --baseline "$baseline" "$fault"
+check "an ordinary wrapper that names two inner tests is still refused" \
+  "$(contains "$status:$out" "^1:$pkg:demo_faults: .* and its args name it in more than one \$(rootpath ...)")"
+extra=
 
 fi
 
