@@ -457,7 +457,7 @@ func TestACarryCannotCopyAHiddenSourceResult(t *testing.T) {
 	requireTaken(t, "copy the same source with access to its recording project", control, http.StatusCreated)
 }
 
-func TestACarriedPassRequiresItsRecordedSourceProjectAfterItBecomesPrivate(t *testing.T) {
+func TestACarriedPassKeepsItsSourcesProject(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
@@ -508,7 +508,7 @@ func TestACarriedPassRequiresItsRecordedSourceProjectAfterItBecomesPrivate(t *te
 				select (select count(*) from check_results where id=$1),
 				       (select count(*) from check_results where id=$2)
 			`, sourceID, carryID).Scan(&sourceCount, &count); err != nil || sourceCount != 0 || count != 0 {
-				t.Fatalf("after the source project becomes private: source=%d carry=%d error=%v, want source=0 carry=0", sourceCount, count, err)
+				t.Fatalf("once the source's project is private: source=%d carry=%d error=%v, want neither", sourceCount, count, err)
 			}
 			readPath := "/api/v1/issues/" + checkIssue + "/results?at=" + formerB
 			if version == "v2" {
@@ -530,7 +530,7 @@ func TestACarriedPassRequiresItsRecordedSourceProjectAfterItBecomesPrivate(t *te
 			for _, check := range checksOf(read) {
 				for _, result := range check.Results {
 					if result.ID == carryID {
-						t.Fatalf("results returned the copy without its recorded source project: %+v", result)
+						t.Fatalf("results returned the copy of a result of a hidden project: %+v", result)
 					}
 				}
 			}

@@ -412,6 +412,23 @@ func TestOnlyACopiedEventRunsTheRepositoryFunctions(t *testing.T) {
 	}
 }
 
+// copiedStatements is a transaction in which CopyKeys finds every row current, so it writes none and goes no further
+// down. sent holds what it asked.
+type copiedStatements struct {
+	pgx.Tx
+	sent []copiedStatement
+}
+
+type copiedStatement struct {
+	sql  string
+	args []any
+}
+
+func (s *copiedStatements) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	s.sent = append(s.sent, copiedStatement{sql, args})
+	return s.Tx.QueryRow(ctx, "select 0::bigint")
+}
+
 func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
 	t.Parallel()
 	database := openRepositories(t)
@@ -482,22 +499,26 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
 		{"pull_request_heads", map[string]any{"repo": "acme/free", "number": 1500}},
 		{"deploys", map[string]any{"id": 1500, "repo": "acme/free", "program": "web", "commit_sha": fmt.Sprintf("%040x", 1500)}},
 	} {
+		asked := &copiedStatements{}
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			asked.Tx = tx
+			return RowSecurityClasses.copyKeysInTx(t.Context(), asked, copied.table, copied.row)
+		}); err != nil {
+			t.Fatal(err)
+		}
 		searched := false
-		if err := RowSecurityClasses.copyKeysBelow(copied.table, copied.row, func(child, statement string, identity []byte) (bool, error) {
-			if child != "events" {
-				return false, nil
+		for _, statement := range asked.sent {
+			if !strings.Contains(statement.sql, "update public.events held set") {
+				continue
 			}
 			searched = true
-			plan := explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, statement, []string{"set local enable_seqscan = off"}, "(0,0)", "(4294967295,0)", identity)
+			plan := explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, statement.sql, []string{"set local enable_seqscan = off"}, statement.args...)
 			for _, node := range explaintest.Nodes(t, plan) {
 				whole := strings.HasPrefix(node.Index, "events_") && node.IndexCond == ""
 				if whole || node.Relation == "events" && (node.Type == "Seq Scan" || node.Type == "Tid Range Scan") {
 					t.Errorf("CopyKeys of %s reads events that do not copy the row:\n%s", copied.table, explaintest.Outline(t, plan))
 				}
 			}
-			return false, nil
-		}); err != nil {
-			t.Fatal(err)
 		}
 		if !searched {
 			t.Errorf("CopyKeys of %s passes nothing to the events", copied.table)

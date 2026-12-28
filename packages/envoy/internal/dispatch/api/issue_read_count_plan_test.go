@@ -130,7 +130,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		}
 		return bytes.Clone(response.Body.Bytes()), count
 	}
-	controlContext := refs.WithCountStatement(ctx, refstest.Main1c54deaeStatement(t))
+	controlContext := rewrittenCounts(ctx, refstest.Main1c54deaeStatement(t))
 	first, control := readCount("pre-change control", controlContext)
 	t.Logf("pre-change control: issue backlink count touched %.0f shared buffers", control.buffers)
 	if control.buffers <= 1500 {

@@ -96,8 +96,6 @@ func objectNodeSteps(object, table, insert string) []storeStep {
 	}
 }
 
-// messageSteps takes the message's row before its node. No column of messages names the node, so the row can stand
-// first and give the node its keys.
 func messageSteps(object string) []storeStep {
 	steps := objectNodeSteps(object, "messages", "insert into messages (")
 	node, row := steps[0], steps[1]

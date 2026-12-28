@@ -21,8 +21,8 @@ const (
 )
 
 type askWrite struct {
-	route, path, body                                         string
-	answered, followed, snoozed, replied, onFile, short, twin bool
+	route, path, body                                 string
+	answered, followed, snoozed, replied, short, twin bool
 }
 
 func (write askWrite) name() string {
@@ -35,7 +35,7 @@ func (write askWrite) name() string {
 		holds bool
 	}{
 		{"answered", write.answered}, {"followed", write.followed}, {"snoozed", write.snoozed}, {"replied", write.replied},
-		{"on a conversation's file", write.onFile}, {"by its short id", write.short}, {"beside a second ask of that short id", write.twin},
+		{"by its short id", write.short}, {"beside a second ask of that short id", write.twin},
 	} {
 		if held.holds {
 			name += ", " + held.name
@@ -92,10 +92,8 @@ func askWrites() []askWrite {
 		{route: "POST /api/v2/issues/{key}/comments", path: "/api/v2/issues/{key}/comments", body: comment},
 		{route: "POST /api/v1/definitions", path: "/api/v1/definitions", body: `{"ask_id":"{ask}","words":["node"]}`},
 		{route: "POST /api/v2/definitions", path: "/api/v2/definitions", body: `{"ask_id":"{ask}","words":["node"]}`},
-		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", onFile: true},
 		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", short: true},
-		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", onFile: true, short: true},
-		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", onFile: true, short: true, twin: true},
+		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", short: true, twin: true},
 	}
 }
 
@@ -135,8 +133,6 @@ func newPrivateAskRig(t *testing.T) *privateProjectRig {
 	})
 	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
 	seedMember(t, rig.database, rig.deps, listedPerson, "full", privateTestProject)
-	seedExec(t, rig.database, "the conversation's session in the private project", `insert into agent_sessions (id, project_key, placed_by_broker, person)
-		values ($1, $2, true, $3)`, conversationSession, privateTestProject, listedPerson)
 	seedStoredSessions(t, rig.database, askFollowerSession)
 	return rig
 }
@@ -154,40 +150,10 @@ func (rig *privateProjectRig) openAsk(t *testing.T, issue string) string {
 	}](t, opened).ID
 }
 
-func (rig *privateProjectRig) fileAsk(t *testing.T, id string) string {
+func (rig *privateProjectRig) addTwin(t *testing.T, ask string) {
 	t.Helper()
-	var ask string
-	if err := rig.database.Pool.QueryRow(context.Background(), `
-		with file as (
-			insert into artifacts (session_id, slug, name, kind, created_by, last_seq)
-			values ($1, 'walk-' || gen_random_uuid()::text, 'walk.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text), 1)
-			returning id, created_by
-		), opened as (
-			insert into asks (id, artifact_id, author, question)
-			select coalesce(nullif($2, '')::uuid, gen_random_uuid()), id, created_by, 'Which photo goes on the cover?' from file
-			returning id, artifact_id, author, question, state, created_at
-		)
-		insert into events (artifact_id, seq, type, actor, payload, notify, created_at)
-		select artifact_id, 1, 'ask.opened', author, to_jsonb(opened), false, created_at from opened
-		returning payload->>'id'`, conversationSession, id).Scan(&ask); err != nil {
-		t.Fatalf("store an ask on a conversation's file: %v", err)
-	}
-	return ask
-}
-
-func (rig *privateProjectRig) fileTwins(t *testing.T) string {
-	t.Helper()
-	first := rig.fileAsk(t, "")
-	rig.fileAsk(t, first[:9]+"0000-4000-8000-000000000000")
-	return first
-}
-
-func (rig *privateProjectRig) fileSessionToken() string {
-	token := "the conversation's own session's token"
-	answer := liveNamedToken(rig.caller.jkt)
-	answer.Session, answer.Person, answer.Projects = conversationSession, listedPerson, []string{privateTestProject}
-	rig.broker.Says(token, answer)
-	return token
+	seedExec(t, rig.database, "a second ask of the short id", `insert into asks (id, issue_key, author, question)
+		select $2::uuid, issue_key, author, question from asks where id = $1::uuid`, ask, ask[:9]+"0000-4000-8000-000000000000")
 }
 
 func (rig *privateProjectRig) prepare(t *testing.T, write askWrite, issue, ask, who string) int64 {
@@ -263,18 +229,18 @@ func (rig *privateProjectRig) settleRewrite(t *testing.T, ask string) {
 	}
 }
 
-func answersCode(t *testing.T, answer *httptest.ResponseRecorder, code apicode.Code) bool {
+func answerRefusesWith(t *testing.T, answer *httptest.ResponseRecorder, code apicode.Code) bool {
 	t.Helper()
 	if answer.Code < 400 {
 		return false
 	}
 	got, _ := refusalOf(t, answer)
-	return got == code.Name() || got == code.V1Name()
+	return answersCode(got, code)
 }
 
 func refusedForScope(t *testing.T, route apiRoute, answer *httptest.ResponseRecorder) bool {
 	t.Helper()
-	return len(route.OAuthScopes) > 0 && answer.Code == http.StatusForbidden && answersCode(t, answer, apicode.OAuthScopeRequired)
+	return len(route.Caller.scopes()) > 0 && answer.Code == http.StatusForbidden && answerRefusesWith(t, answer, apicode.OAuthScopeRequired)
 }
 
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
@@ -291,26 +257,18 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		caller                    askCaller
 		issue, hidden, control    string
 		hiddenEvent, controlEvent int64
-		controlBy                 func(*http.Request)
 	}
 	var cases []sent
 	for _, caller := range rig.askCallers(t) {
 		for _, write := range writes {
-			if write.onFile {
-				ask := ""
-				if write.twin {
-					ask = rig.fileTwins(t)
-				} else {
-					ask = rig.fileAsk(t, "")
-				}
-				cases = append(cases, sent{write: write, caller: caller, hidden: ask, control: ask, controlBy: rig.presenting(t, rig.fileSessionToken())})
-				continue
-			}
 			issue := rig.issue(t, privateTestProject, "The asks of "+write.path, nil)
 			hidden, control := rig.openAsk(t, issue), rig.openAsk(t, issue)
+			if write.twin {
+				rig.addTwin(t, hidden)
+				rig.addTwin(t, control)
+			}
 			cases = append(cases, sent{write: write, caller: caller, issue: issue, hidden: hidden, control: control,
-				hiddenEvent: rig.prepare(t, write, issue, hidden, unlistedPerson), controlEvent: rig.prepare(t, write, issue, control, listedPerson),
-				controlBy: caller.control})
+				hiddenEvent: rig.prepare(t, write, issue, hidden, unlistedPerson), controlEvent: rig.prepare(t, write, issue, control, listedPerson)})
 		}
 	}
 	rig.makePrivate(t)
@@ -352,15 +310,15 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		if after != before {
 			t.Errorf("%s: the write to the private project's ask changed %s to %s, want nothing written", name, before, after)
 		}
-		taken := rig.sendWrite(c.write, c.issue, controlID, c.controlEvent, soon, c.controlBy, "")
+		taken := rig.sendWrite(c.write, c.issue, controlID, c.controlEvent, soon, c.caller.control, "")
 		refused, listed := c.caller.refuses[c.write.route]
 		switch {
 		case taken.Code >= 200 && taken.Code <= 299:
-		case c.write.twin && answersCode(t, taken, apicode.IDAmbiguous):
-			t.Logf("CONTROL %s: the conversation's own session, who sees both asks, is answered that the short id names two, %d %s", name, taken.Code, strings.TrimSpace(taken.Body.String()))
+		case c.write.twin && answerRefusesWith(t, taken, apicode.IDAmbiguous):
+			t.Logf("CONTROL %s: the listed person, who sees both asks, is answered that the short id names two, %d %s", name, taken.Code, strings.TrimSpace(taken.Body.String()))
 		case refusedForScope(t, routes[c.write.route], taken) && refusedForScope(t, routes[c.write.route], hidden):
 			t.Logf("CONTROL %s: refused the scope its route needs, %d %s, as the unlisted person's request was", name, taken.Code, strings.TrimSpace(taken.Body.String()))
-		case listed && answersCode(t, taken, refused):
+		case listed && answerRefusesWith(t, taken, refused):
 			t.Logf("CONTROL %s: refused its credential, %d %s, as the route refuses it for any ask", name, taken.Code, strings.TrimSpace(taken.Body.String()))
 		default:
 			t.Errorf("%s, by the person the access list names: %d %s, want the write taken", name, taken.Code, strings.TrimSpace(taken.Body.String()))

@@ -1255,9 +1255,9 @@ func (s *server) resolveRosterForListing(w http.ResponseWriter, r *http.Request,
 
 func (s *server) readListingRoster(ctx context.Context, routeStatus string) (routeRoster, error) {
 	if routeStatus != "" && routeStatus != model.RouteUnknown {
-		return s.readRouteRoster(ctx)
+		return s.readShownRoster(ctx)
 	}
-	return s.routeRosterOrUnknown(ctx), nil
+	return s.shownRosterOrUnknown(ctx), nil
 }
 
 func listingRosterJudges(roster routeRoster, err error, routeStatus string) bool {

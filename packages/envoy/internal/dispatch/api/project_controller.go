@@ -109,9 +109,8 @@ func queryProjectControllerMatch(ctx context.Context, q queryer, statement, proj
 }
 
 func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	pool, err := s.readyPool()
@@ -141,8 +140,65 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := tx.Commit(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	record := state.projectControllerRecord
+	sessions := [...]**string{&record.Session, &record.StatusSession}
+	var ids []string
+	for _, session := range sessions {
+		if *session != nil {
+			ids = append(ids, **session)
+		}
+	}
+	shown, err := s.shownSessions(ctx, ids)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	for _, session := range sessions {
+		if *session != nil && !shown(**session) {
+			*session = nil
+		}
+	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	WriteJSON(w, http.StatusOK, state.projectControllerRecord)
+	WriteJSON(w, http.StatusOK, record)
+}
+
+const controllerPublicationRefusal = "only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status"
+
+func controllerSessions(r *http.Request, input projectControllerInput) (session, statusSession *string, invalid string) {
+	session, valid := controllerSessionInput(r, "session", input.Session)
+	if !valid {
+		return nil, nil, "session must be a non-empty session ID or null"
+	}
+	statusSession = session
+	if len(input.StatusSession) != 0 {
+		if statusSession, valid = controllerSessionInput(r, "status_session", input.StatusSession); !valid {
+			return nil, nil, "status_session must be a non-empty session ID or null"
+		}
+	}
+	if session != nil && statusSession != nil && *session != *statusSession {
+		return nil, nil, "session and status_session must name the same controller when both are non-null"
+	}
+	return session, statusSession, ""
+}
+
+func controllerClears(r *http.Request, input projectControllerInput) bool {
+	session, statusSession, invalid := controllerSessions(r, input)
+	return invalid == "" && session == nil && statusSession == nil
+}
+
+func refuseControllerWriter(_ *server, w http.ResponseWriter, r *http.Request, rule callerRule) {
+	message := controllerPublicationRefusal
+	if decoded, ok := decodedV2(r); ok && decoded.bodyRead {
+		if input, ok := decoded.body.(projectControllerInput); ok && controllerClears(r, input) {
+			message = "only this project's Legion daemon, with its own broker credential holding legion-status, or a person, with a credential holding the " +
+				model.ScopePerson + " scope, can clear its controller"
+		}
+	}
+	writeError(w, r, rule.refusalCode(), message)
 }
 
 func controllerSessionInput(r *http.Request, field string, raw json.RawMessage) (*string, bool) {
@@ -164,25 +220,13 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[projectControllerInput](r)
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 
-	session, valid := controllerSessionInput(r, "session", input.Session)
-	if !valid {
-		writeError(w, r, apicode.InvalidProject, "session must be a non-empty session ID or null")
-		return
-	}
-	statusSession := session
-	if len(input.StatusSession) != 0 {
-		statusSession, valid = controllerSessionInput(r, "status_session", input.StatusSession)
-		if !valid {
-			writeError(w, r, apicode.InvalidProject, "status_session must be a non-empty session ID or null")
-			return
-		}
-	}
-	if session != nil && statusSession != nil && *session != *statusSession {
-		writeError(w, r, apicode.InvalidProject, "session and status_session must name the same controller when both are non-null")
+	session, statusSession, invalid := controllerSessions(r, input)
+	if invalid != "" {
+		writeError(w, r, apicode.InvalidProject, invalid)
 		return
 	}
 
@@ -190,14 +234,7 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	daemon := writer.provesProjectDaemon(key)
 	bindsController := session != nil || statusSession != nil
 	if bindsController && !daemon {
-		writeError(w, r, apicode.RoleHolderForbidden,
-			"only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status")
-		return
-	}
-	if !bindsController && !daemon && !writer.credential.Holds(model.ScopePerson) {
-		writeError(w, r, apicode.RoleHolderForbidden,
-			"only this project's Legion daemon, with its own broker credential holding legion-status, or a person, with a credential holding the "+
-				model.ScopePerson+" scope, can clear its controller")
+		writeError(w, r, apicode.RoleHolderForbidden, controllerPublicationRefusal)
 		return
 	}
 	var revision *int64

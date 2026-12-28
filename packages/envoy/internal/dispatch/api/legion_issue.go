@@ -62,9 +62,6 @@ type legionIssueRead struct {
 }
 
 func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	answer, err := s.readLegionIssue(r.Context(), r.PathValue("key"), nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/search-results", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/search-results", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight:       sightFiltered,
 		OwnerRules:  []store.OwnerRule{store.OwnerReadsSearchCandidates},
 		Read:        declaredRead("GET /api/v1/search/results"),

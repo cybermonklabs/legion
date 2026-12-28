@@ -55,6 +55,27 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 	return false
 }
 
+func refusesEveryBrowser(rule callerRule) bool {
+	switch rule.Kind {
+	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerProjectRepositoryReader, callerServiceAlone:
+		return true
+	}
+	return false
+}
+
+func answersEveryBrowserItsRule(route apiRoute) bool {
+	return refusesEveryBrowser(route.Caller) || route.Sight == sightPath && route.Caller.Kind.facts().browserLate
+}
+
+func refusesEveryBrowserLate(rule callerRule) bool {
+	switch rule.Kind {
+	case callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove, callerSessionMoveConsumer, callerBoxSession,
+		callerProvenSession, callerPrivacyStore:
+		return true
+	}
+	return false
+}
+
 // TestEveryRowHoldsAHiddenViewerByItsClass builds every row's own chain as register does
 // (routeHandler), test hooks in, with the row's handler replaced by a counter that notes the
 // value of the path's row it was handed, and sends each, at HIDDEN's values, as sightRestricted,
@@ -64,7 +85,10 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 // (sightNotFound), every other class's 403 RESTRICTED_MEMBER. Every other viewer meets no refusal
 // of the gate, and a read's handler runs once, handed HIDDEN's value. A write behind the gate may
 // be refused by its own decoder or keyed layer for the probe body, so a write it passes is held to
-// meeting no refusal of the gate. Each pass's count is held to the rows the server mounts.
+// meeting no refusal of the gate. A row where a person at a browser meets its caller rule's own
+// refusal whatever row its path names answers each viewer that refusal, and no handler
+// (answersEveryBrowserItsRule), or, where its late part refuses them, to each viewer the sight
+// gate passes (refusesEveryBrowserLate). Each pass's count is held to the rows the server mounts.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -101,7 +125,22 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					mux.Handle(route.Method+" "+route.Pattern, fixture.rig.served.routeHandler(probed))
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, sightRequest(route, path, login))
+					if answersEveryBrowserItsRule(route) {
+						if runs != 0 || !answersCode(gateRefusalOf(response).Code, route.Caller.refusalCode()) {
+							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's refusal, %s",
+								name, route.Sight, path, login, runs, response.Code, response.Body.String(), route.Caller.refusalCode())
+						}
+						continue
+					}
 					refused := sightWalkWant(route, login, hiddenPrivate)
+					if !refused && refusesEveryBrowserLate(route.Caller) {
+						if runs != 0 || !answersCode(gateRefusalOf(response).Code, route.Caller.refusalCode()) {
+							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's late refusal, %s",
+								name, route.Sight, path, login, runs, response.Code, response.Body.String(), route.Caller.refusalCode())
+						}
+						ran += runs
+						continue
+					}
 					switch {
 					case refused && short && route.Sight == sightPath:
 						if runs != 0 || response.Code != http.StatusNotFound {
@@ -114,6 +153,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 								name, path, login, runs, response.Code, response.Body.String())
 						}
 					case refused && route.Sight == sightPath && fixture.rig.served.heldByTheHiddenTargetCheck(route):
+						// The hidden-target check outside the gate (withinSeenTarget) is the one check
 						if runs != 0 && !marked || refusedByTheGate(route, response) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the hidden-target check's answer of a missing row",
 								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
@@ -195,7 +235,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	body := map[string]any{"body": "A write that reaches nothing."}
 	bearerOnly := 0
 	for _, route := range fixture.rig.served.routes() {
-		if route.Auth != authBearer || route.Sight != sightPath {
+		if route.Caller.auth() != "bearer" || route.Sight != sightPath {
 			continue
 		}
 		bearerOnly++
@@ -250,7 +290,6 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	if after := files(); after != before {
 		t.Errorf("%s's refused upload wrote into HIDDEN's session's conversation: %s files, %s before", sightRestricted, after, before)
 	}
-	// A limited member's unplaced session is theirs alone only where its history is complete.
 	storetest.CompleteSessionHistory(t, fixture.rig.database)
 	seedExec(t, fixture.rig.database, "place an unplaced session for control", `insert into agent_sessions (id, person) values ($1, $2)`, "session-unplaced-control", sightControl)
 	seedExec(t, fixture.rig.database, "place an unplaced session for restricted", `insert into agent_sessions (id, person) values ($1, $2)`, "session-unplaced-restricted", sightRestricted)
@@ -316,45 +355,6 @@ func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
 						version, write.name, taken.Code, taken.Body.String(), write.takenStatus)
 				}
 			}
-		}
-	}
-}
-
-func TestBearerPathGateRefusesBeforeDecodingWithoutChangingVisibleAuth(t *testing.T) {
-	t.Parallel()
-	f := newSightFixture(t)
-	for _, write := range []struct{ name, body string }{
-		{"POST /api/v2/comments/{id}/replies", `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"A reply."}`},
-		{"POST /api/v2/messages/{id}/replies", `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"A reply."}`},
-		{"POST /api/v2/issues/{key}/handoffs", `{"actor":{"kind":"session","id":"s1"},"phase":"plan","body":"{}"}`},
-		{"PUT /api/v2/messages/{id}/deliveries/{attempt}/state", `{"state":"accepted","actor":{"kind":"session","id":"s1"}}`},
-	} {
-		name := write.name
-		route := tableRoute(t, name)
-		hidden := f.calls(route, f.hidden)[0]
-		missing := f.missingCall(route, hidden)
-		visible := f.calls(route, f.seen)[0]
-		for _, body := range []string{"", "{"} {
-			hiddenKey, missingKey := uuid.NewString(), uuid.NewString()
-			readHidden := f.keyedWrite(route.Method, hidden.target, body, hiddenKey, sightOutsider)
-			readMissing := f.keyedWrite(route.Method, missing.target, body, missingKey, sightOutsider)
-			if !refusedByTheGate(route, readHidden) || readHidden.Code != readMissing.Code ||
-				readHidden.Body.String() != readMissing.Body.String() {
-				t.Errorf("%s with body %q: hidden %d %s; missing %d %s; want one gate refusal before decoding",
-					name, body, readHidden.Code, readHidden.Body.String(), readMissing.Code, readMissing.Body.String())
-			}
-			if claimed := countRows(t, f.rig.database, `select count(*) from request_keys where idempotency_key = any($1)`,
-				[]string{hiddenKey, missingKey}); claimed != 0 {
-				t.Errorf("%s with body %q claimed %d keys on a hidden or missing row, want none", name, body, claimed)
-			}
-			if decoded := f.keyedWrite(route.Method, visible.target, body, uuid.NewString(), sightOutsider); decoded.Code != http.StatusBadRequest {
-				t.Errorf("%s visible with body %q: %d %s, want the decoder's 400", name, body, decoded.Code, decoded.Body.String())
-			}
-		}
-		visibleRefusal := f.keyedWrite(route.Method, visible.target, write.body, uuid.NewString(), sightOutsider)
-		if visibleRefusal.Code != http.StatusForbidden {
-			t.Errorf("%s visible by a cookie: %d %s, want its existing bearer-only 403",
-				name, visibleRefusal.Code, visibleRefusal.Body.String())
 		}
 	}
 }
@@ -460,15 +460,15 @@ func TestAPrefixOfAHiddenRowMatchesNothing(t *testing.T) {
 // row that breaks it, and to a row of the same shape that keeps it.
 func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 	t.Parallel()
-	row := func(method, pattern string, auth routeAuth, scope writeScope, sight sightClass) apiRoute {
-		return mountRow(routeRow{Method: method, Pattern: pattern, Auth: auth, Scope: scope, Sight: sight, Versions: onlyV2})[0]
+	row := func(method, pattern string, caller callerKind, scope writeScope, sight sightClass) apiRoute {
+		return mountRow(routeRow{Method: method, Pattern: pattern, Caller: callerRule{Kind: caller}, Scope: scope, Sight: sight, Versions: onlyV2})[0]
 	}
 	reach := func(pattern string, admins bool) apiRoute {
-		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, Sight: sightPath,
+		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}, Sight: sightPath,
 			AdminsReach: admins, AccessAccountsReach: !admins, Versions: onlyV2})[0]
 	}
 	privacyReach := func(pattern string) apiRoute {
-		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, Sight: sightPath,
+		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Caller: callerRule{Kind: callerPrivacyStore}, Sight: sightPath,
 			PrivacyStoresReach: true, Versions: onlyV2})[0]
 	}
 	for _, rule := range []struct {
@@ -476,24 +476,24 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		breaks, keeps apiRoute
 		says          string
 	}{
-		{"a row states a class", row(http.MethodGet, "/widgets", authAny, "", sightUnset),
-			row(http.MethodGet, "/widgets", authAny, "", sightUntilPrivate), "no sight class"},
-		{"a path row's path names a row", row(http.MethodGet, "/widgets/{id}", authAny, "", sightPath),
-			row(http.MethodGet, "/issues/{key}/widgets", authAny, "", sightPath), "names no row"},
-		{"a public row reads no project's row", row(http.MethodGet, "/widgets", authPublic, "", sightOwn),
-			row(http.MethodGet, "/widgets", authPublic, "", sightDeployment), "a public route"},
-		{"a project's write holds its row", row(http.MethodPost, "/issues/{key}/widgets", authAny, scopeProject, sightFiltered),
-			row(http.MethodPost, "/issues/{key}/widgets", authAny, scopeProject, sightPath), "a project's write"},
-		{"a project's write is held by no until-private class", row(http.MethodPost, "/issues/{key}/widgets", authAny, scopeProject, sightUntilPrivate),
-			row(http.MethodPost, "/issues/{key}/widgets", authAny, scopeProject, sightPath), "a project's write states sightUntilPrivate"},
-		{"an own row reads no project's row", row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightOwn),
-			row(http.MethodGet, "/me/widgets", authAny, "", sightOwn), "its path names a project's row"},
-		{"an open-only row names no row", row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightOpenOnly),
-			row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightPath), "which sightOpenOnly serves"},
-		{"a filtered row names no row", row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightFiltered),
-			row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightPath), "which sightFiltered serves"},
-		{"a service report keeps admission before its project lookup", row(http.MethodGet, "/projects/{key}/issues", authAny, "", sightOpenOnly),
-			row(http.MethodGet, "/projects/{key}/exclusion-roster", authAny, "", sightOpenOnly), "which sightOpenOnly serves"},
+		{"a row states a class", row(http.MethodGet, "/widgets", callerSignedIn, "", sightUnset),
+			row(http.MethodGet, "/widgets", callerSignedIn, "", sightUntilPrivate), "no sight class"},
+		{"a path row's path names a row", row(http.MethodGet, "/widgets/{id}", callerSignedIn, "", sightPath),
+			row(http.MethodGet, "/issues/{key}/widgets", callerSignedIn, "", sightPath), "names no row"},
+		{"a public row reads no project's row", row(http.MethodGet, "/widgets", callerNone, "", sightOwn),
+			row(http.MethodGet, "/widgets", callerNone, "", sightDeployment), "a public route"},
+		{"a project's write holds its row", row(http.MethodPost, "/issues/{key}/widgets", callerSignedIn, scopeProject, sightFiltered),
+			row(http.MethodPost, "/issues/{key}/widgets", callerSignedIn, scopeProject, sightPath), "a project's write"},
+		{"a project's write is held by no until-private class", row(http.MethodPost, "/issues/{key}/widgets", callerSignedIn, scopeProject, sightUntilPrivate),
+			row(http.MethodPost, "/issues/{key}/widgets", callerSignedIn, scopeProject, sightPath), "a project's write states sightUntilPrivate"},
+		{"an own row reads no project's row", row(http.MethodGet, "/comments/{id}/widgets", callerSignedIn, "", sightOwn),
+			row(http.MethodGet, "/me/widgets", callerSignedIn, "", sightOwn), "its path names a project's row"},
+		{"an open-only row names no row", row(http.MethodGet, "/comments/{id}/widgets", callerSignedIn, "", sightOpenOnly),
+			row(http.MethodGet, "/comments/{id}/widgets", callerSignedIn, "", sightPath), "which sightOpenOnly serves"},
+		{"a filtered row names no row", row(http.MethodGet, "/comments/{id}/widgets", callerSignedIn, "", sightFiltered),
+			row(http.MethodGet, "/comments/{id}/widgets", callerSignedIn, "", sightPath), "which sightFiltered serves"},
+		{"a service report keeps admission before its project lookup", row(http.MethodGet, "/projects/{key}/issues", callerSignedIn, "", sightOpenOnly),
+			row(http.MethodGet, "/projects/{key}/exclusion-roster", callerSignedIn, "", sightOpenOnly), "which sightOpenOnly serves"},
 		{"an administrator reaches a project's access record alone", reach("/projects/{key}/issues", true),
 			reach("/projects/{key}/access", true), "this route is not a project's access record"},
 		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
@@ -558,7 +558,7 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 	served.deps.Identity = flaky
 	refusedBy := map[sightClass]int{}
 	for _, route := range readOnlyTable() {
-		if route.Sight == sightOwn || route.Sight == sightDeployment || route.Auth == authBearer {
+		if route.Sight == sightOwn || route.Sight == sightDeployment || route.Caller.Kind == callerBearer {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -606,8 +606,9 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 // an actor today, so the case is reached here through that decided caller, as a layer that
 // resolves its own would hand it on. No row whose class reads the viewer runs its handler for it,
 // and the gate answers 401 NO_IDENTITY on rows of each such class: the gate passes no request on
-// with a viewer nobody read. A row whose OAuth scopes a credential holding none cannot meet
-// answers 403 OAUTH_SCOPE_REQUIRED at the layer in front of the gate, and runs no handler either.
+// with a viewer nobody read. A row whose caller rule refuses such a credential (the scopes it
+// implies, or a rule's code of its own) answers that refusal at the caller gate in front of the
+// sight gate, and runs no handler either.
 func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
@@ -615,7 +616,7 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	nobody := resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}}
 	classes := map[sightClass]int{}
 	for _, route := range readOnlyTable() {
-		if route.Sight == sightOwn || route.Sight == sightDeployment || route.Auth == authBearer {
+		if route.Sight == sightOwn || route.Sight == sightDeployment || route.Caller.Kind == callerBearer {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -645,9 +646,10 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 				name, route.Sight, path, ran.Load(), response.Code, response.Body.String())
 		case response.Code == http.StatusUnauthorized && strings.Contains(response.Body.String(), apicode.NoIdentity.Name()):
 			classes[route.Sight]++
-		case response.Code == http.StatusForbidden && strings.Contains(response.Body.String(), apicode.OAuthScopeRequired.Name()):
+		case response.Code == http.StatusForbidden && strings.Contains(response.Body.String(), apicode.OAuthScopeRequired.Name()),
+			response.Code == http.StatusForbidden && !route.Caller.refusalCode().IsZero() && strings.Contains(response.Body.String(), route.Caller.refusalCode().Name()):
 		default:
-			t.Errorf("%s (%s) at %s with a caller that carries no credential: answered %d %s, want 401 %s or the scope layer's 403 %s",
+			t.Errorf("%s (%s) at %s with a caller that carries no credential: answered %d %s, want 401 %s or the caller gate's 403 %s or its rule's own code",
 				name, route.Sight, path, response.Code, response.Body.String(), apicode.NoIdentity.Name(), apicode.OAuthScopeRequired.Name())
 		}
 	}

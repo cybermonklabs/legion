@@ -183,6 +183,21 @@ func ViewerProjects(viewerParam string) string {
 		store.EveryProjectTarget, ViewerFlag(viewerParam, "every_project"), viewerParam)
 }
 
+// StoredRowReadable is the rule of the row policy of table, as the row aliased alias holds its keys, for the viewer that
+// viewerParam binds and not for the viewer of the connection. It does not pass the server's own viewer (all), and it can
+// be null, so it stands only where a null keeps the row out.
+func StoredRowReadable(table, alias, viewerParam string) string {
+	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
+		Projects: ViewerProjects(viewerParam),
+		Open:     ViewerFlag(viewerParam, "open"),
+		Parties:  "array_remove(array['person:' || " + ViewerPerson(viewerParam) + "], null)",
+	})
+	if err != nil {
+		panic(err)
+	}
+	return predicate
+}
+
 // visibilityArgument is the visibility argument's shape: an empty person or session is null, so
 // a comparison with it is null and passes no row, and sees and lists are never null.
 type visibilityArgument struct {
@@ -307,9 +322,11 @@ func sessionClauseFunctionBody() string {
 }
 
 // SessionContentClause passes a complete transcript only when the viewer covers every project
-// any credential used with it could read. A limited viewer must also be the person that the
+// any credential used with it could read. A name that no project has counts from the moment on
+// which a project takes it. A limited viewer must also be the person that the
 // session's complete history names as its only one. Proof of the session itself opens no content,
-// because another person can have used it.
+// because another person can have used it. The function that decides runs as the tables' owner: to
+// the caller, a hidden project would look like a name that no project has.
 func SessionContentClause(sessionExpr, viewerParam string) string {
 	return clause("SessionContentClause", fmt.Sprintf(`(%[3]s or (%[4]s and not %[5]s)
 		or public.session_content_visible((%[1]s), %[2]s::jsonb))`,
@@ -317,6 +334,15 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "private")))
 }
 
+// sessionContentFunctionBody is the body of session_content_visible(session_id text, viewer
+// jsonb), the migration's function: SessionContentClause's decision for the session $1 and the
+// visibility argument $2 for every viewer the clause's own SQL does not answer first, the rule
+// SessionContentClause's comment states. It is written here, beside the clause whose rule it is,
+// and the migration holds it as this text renders it, as the
+// function's SQL-standard body (`begin atomic … end`), which PostgreSQL stores parsed:
+// TestTheContentFunctionIsTheBodyGoRenders fails while the function a migrated database holds
+// differs from it, so a change of the rule here ships with a migration that replaces the
+// function.
 func sessionContentFunctionBody() string {
 	return `select coalesce((
 		select (coalesce(($2->>'open')::boolean, false)
@@ -324,7 +350,8 @@ func sessionContentFunctionBody() string {
 			and (held.project_key is null or ($2->'sees') ? held.project_key)
 			and not exists (
 				select from unnest(held.target_project_keys) project(key)
-				where not coalesce(($2->'sees') ? project.key, false))
+				where not coalesce(($2->'sees') ? project.key, false)
+					and exists (select from public.projects known where known.key = project.key offset 0))
 		from public.agent_sessions held where held.id = $1
 	), false)`
 }

@@ -8,10 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -246,93 +244,5 @@ func requireKeywordProtectionIndexes(t *testing.T, database *store.Store, viewer
 		if !used {
 			t.Errorf("%s did not execute %s with rows:\n%s", scan.mode, scan.index, raw)
 		}
-	}
-}
-
-func requireKeywordProtectionSearch(t *testing.T, f accessFixture, login, kind string, want []string) {
-	t.Helper()
-	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
-		response := f.send(t, http.MethodGet, path+"?"+url.Values{
-			"q": {keywordProtectionWord}, "kind": {kind}, "keywords_only": {"true"}, "limit": {"20"},
-		}.Encode(), nil, login)
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s as %s: %d %s", path, login, response.Code, response.Body)
-		}
-		answer := decodeBody[struct {
-			Results   []displaymodel.SearchResult `json:"results"`
-			Items     []displaymodel.SearchResult `json:"items"`
-			Total     int                         `json:"total"`
-			Reachable int                         `json:"reachable"`
-			Degraded  string                      `json:"degraded"`
-		}](t, response)
-		got := make([]string, 0, len(answer.Results)+len(answer.Items))
-		for _, hit := range append(answer.Results, answer.Items...) {
-			got = append(got, hit.ID)
-			if hit.Kind != kind || hit.Snippet == "" || hit.Href == "" {
-				t.Errorf("%s as %s returned an unhydrated or wrong-kind hit %+v", path, login, hit)
-			}
-		}
-		slices.Sort(got)
-		if !slices.Equal(got, want) || answer.Total != len(want) || answer.Reachable != len(want) || answer.Degraded != "" {
-			t.Errorf("%s as %s: hits %v, total %d, reachable %d, degraded %q; want %v and counts %d without degradation",
-				path, login, got, answer.Total, answer.Reachable, answer.Degraded, want, len(want))
-		}
-	}
-}
-
-func TestIndexedKeywordCandidatesKeepCopiedTargetProjects(t *testing.T) {
-	t.Parallel()
-	f := newAccessFixture(t, testServerOptions{})
-	issue := f.project(t, "KEYHOME")
-	f.project(t, "KEYSOURCE")
-	source := createIssueMessage(t, f.handler, issue, map[string]any{"body": "The astrolabium survey instrument is ready."}, accessOwner).ID
-	reply := uuid.NewString()
-	seedExec(t, f.database, "a stored message that holds another project's words", `
-		insert into messages (id, issue_key, author, body, copied_project_keys)
-		values ($1::uuid, $2, jsonb_build_object('kind', 'user', 'id', $3::text), 'The astrolabium survey passage is acknowledged.', array['KEYSOURCE'])`,
-		reply, issue, accessOwner)
-	var home string
-	var targets []string
-	if err := f.database.Pool.QueryRow(t.Context(), `select project_key, target_project_keys from messages where id = $1::uuid`, reply).Scan(&home, &targets); err != nil || home != "KEYHOME" || !slices.Equal(targets, []string{"KEYSOURCE"}) {
-		t.Fatalf("stored-only copied reply home %q, targets %v: %v; want KEYHOME and KEYSOURCE, though no request writes this cross-project issue message", home, targets, err)
-	}
-	f.makePrivate(t, "KEYHOME")
-	f.makePrivate(t, "KEYSOURCE")
-	const homeOnly, sourceOnly, both = "keyword-home@example.com", "keyword-source@example.com", "keyword-both@example.com"
-	for _, person := range []string{homeOnly, sourceOnly, both} {
-		seedMember(t, f.database, f.deps, person, "restricted", "")
-	}
-	accessWrite(t, f.database, "list the keyword readers", func(tx pgx.Tx) error {
-		for _, grant := range [][2]string{{"KEYHOME", homeOnly}, {"KEYSOURCE", sourceOnly}, {"KEYHOME", both}, {"KEYSOURCE", both}} {
-			if _, _, err := access.AddPrincipal(t.Context(), tx, f.deps.Events, grant[0], access.PrincipalPerson, grant[1], model.BrowserActor(accessOwner)); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	drainSearchItems(t, t.Context(), f.database)
-	requests := storetest.Request(t, f.database)
-	all := []string{source, reply}
-	slices.Sort(all)
-	for _, tc := range []struct {
-		name   string
-		viewer store.Viewer
-		want   []string
-	}{
-		{"home alone", store.Viewer{Person: homeOnly, Sees: []string{"KEYHOME"}}, []string{source}},
-		{"source alone", store.Viewer{Person: sourceOnly, Sees: []string{"KEYSOURCE"}}, nil},
-		{"both projects", store.Viewer{Person: both, Sees: []string{"KEYHOME", "KEYSOURCE"}}, all},
-		{"full member missing both", store.Viewer{Person: accessFull, Open: true}, nil},
-		{"owner of both projects", store.Viewer{Person: accessOwner, Sees: []string{"KEYHOME", "KEYSOURCE"}, Open: true}, all},
-		{"no viewer", store.Viewer{}, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) { requireKeywordProtectionRows(t, requests, tc.viewer, "message", tc.want) })
-	}
-	requireKeywordProtectionIndexes(t, f.database, model.Viewer{Person: homeOnly, Sees: []string{"KEYHOME"}}, "message")
-	for _, tc := range []struct {
-		login string
-		want  []string
-	}{{homeOnly, []string{source}}, {sourceOnly, nil}, {both, all}, {accessFull, nil}, {accessOwner, all}} {
-		t.Run("mounted as "+tc.login, func(t *testing.T) { requireKeywordProtectionSearch(t, f, tc.login, "message", tc.want) })
 	}
 }

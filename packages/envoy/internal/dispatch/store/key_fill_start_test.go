@@ -261,6 +261,29 @@ func TestAKeyFillThatFindsItsMarkWaitsAgain(t *testing.T) {
 	}
 }
 
+func TestAKeyFillWaitsForNoTransactionOfAnotherDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, classes := openFillStartStore(t, true)
+	neighbour, _ := beginRowSecurityTransaction(t, ctx, openTestStore(t), pgx.TxOptions{})
+	var older string
+	if err := neighbour.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&older); err != nil {
+		t.Fatal(err)
+	}
+	run := startKeyFill(t, ctx, database, classes, fillStartChild)
+	if run.waits(t) {
+		t.Fatal("the fill waits while a transaction of another database is the only one that is open")
+	}
+	run.finish(t)
+	var open bool
+	if err := database.Pool.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot()) <= $1::text::xid8`, older).Scan(&open); err != nil || !open {
+		t.Errorf("the other database's transaction was open until the fill ended: %t (%v), want true", open, err)
+	}
+	if record := readKeyFill(t, database, fillStartChild); !record.done {
+		t.Errorf("the fill reads %+v, want done", record)
+	}
+}
+
 func TestASourcesFirstKeyReachesATableWhoseFillIsDone(t *testing.T) {
 	t.Parallel()
 	for _, progress := range []string{"", "fill_start_alias"} {

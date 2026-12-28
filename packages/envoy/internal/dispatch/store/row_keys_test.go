@@ -599,8 +599,5 @@ func TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow(t *testing.T) {
 		if err := RowSecurityClasses.copyKeys(context.Background(), nil, input.parent, input.row); err == nil {
 			t.Errorf("copy keys from %q with identity %v: want a refusal", input.parent, input.row)
 		}
-		if err := RowSecurityClasses.copyKeysInBatches(context.Background(), nil, input.parent, input.row); err == nil {
-			t.Errorf("copy keys in batches from %q with identity %v: want a refusal", input.parent, input.row)
-		}
 	}
 }

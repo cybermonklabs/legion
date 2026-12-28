@@ -197,7 +197,7 @@ func TestRequestRoleTop20ReadLatency(t *testing.T) {
 	for _, arm := range arms {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/whoami", nil)
 		request.AddCookie(cookie)
-		_, actual, resolved, err := arm.server.served.requestViewerOf(request)
+		_, actual, resolved, err := arm.server.served.requestViewerOf(withAdmittedCaller(t, arm.server.served, request))
 		if err != nil || !resolved || actual.Person != requestRolePerson || !actual.Open || actual.All ||
 			!slices.Equal(actual.Sees, projects) || actual.AnyPrivate != (mode == "content") {
 			t.Fatalf("%s signed caller's resolved viewer=%+v resolved=%t error=%v", arm.name, actual, resolved, err)

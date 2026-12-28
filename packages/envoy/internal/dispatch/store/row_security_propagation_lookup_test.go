@@ -69,9 +69,8 @@ func plantTuples(t *testing.T, database *Store) {
 
 type propagationLookup struct {
 	source, child, alias, row, sql string
-	// upper is the table whose rows the statement takes before any update, through the rows of child that name them.
-	upper          string
-	insert, update bool
+	upper                          string
+	insert, update                 bool
 }
 
 var (
@@ -266,6 +265,8 @@ func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias
 	return problems
 }
 
+// TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow plants rows in the graph's tables: with few rows, an index
+// on the kind alone costs the planner no more than the index on the owner.
 func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 	t.Parallel()
 	for _, registry := range []struct {
@@ -280,7 +281,6 @@ func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
 			installPropagation(t, database, registry.classes, registry.tables...)
-			// On a table with few rows, an index on the kind alone costs the planner no more than the index on the owner.
 			if registry.name == "graph" {
 				plantTuples(t, database)
 				changeRow(t, database, `alter table graph_nodes disable trigger user;

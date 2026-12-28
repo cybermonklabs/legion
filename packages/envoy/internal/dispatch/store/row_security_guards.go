@@ -6,10 +6,6 @@ import (
 	"strings"
 )
 
-func (l RowSecurityList) ownerGuardRows(name string, copied bool) (string, error) {
-	return l.ownerGuardRowsFrom(name, copied, nil)
-}
-
 func (l RowSecurityList) ownerGuardRowsFrom(name string, copied bool, read *stampSourceCache) (string, error) {
 	table := l[name]
 	var rows []string

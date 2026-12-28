@@ -52,7 +52,6 @@ func openTargetOnlyStore(t *testing.T) (*Store, RowSecurityList) {
 	return database, classes
 }
 
-// targetOnlySource answers each row without the columns that a target-only table keeps.
 func targetOnlySource(t *testing.T, q Queryer, classes RowSecurityList, name string) string {
 	t.Helper()
 	var kept []string
@@ -66,7 +65,6 @@ func targetOnlySource(t *testing.T, q Queryer, classes RowSecurityList, name str
 	return held
 }
 
-// targetOnlyProblems compares the stored targets with the expected ones, and every other column with what before holds.
 func targetOnlyProblems(t *testing.T, q Queryer, classes RowSecurityList, before map[string]string, project string) []string {
 	t.Helper()
 	var problems []string

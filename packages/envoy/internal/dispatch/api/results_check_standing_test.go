@@ -105,7 +105,7 @@ func (f standingFixture) judge(
 		t.Fatal(err)
 	}
 	checks[0].Results = recorded[checks[0].BlockID]
-	reader := newComparisonReader(ctx, served, noCommitNamed, map[string]repositoryAnswer{})
+	reader := newComparisonReader(served, noCommitNamed, false, map[string]repositoryAnswer{})
 	reader.captureItemIdentities = true
 	prepare(ctx, reader, checks[0])
 	reader.learn(ctx, checks)

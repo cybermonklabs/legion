@@ -9,8 +9,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesCheckStanding, store.OwnerJudgesSpecForm, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps, store.OwnerRecordsIssueWrites, store.OwnerRepairsIssueTree, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
-		Method:     http.MethodPost, Pattern: "/projects/{key}/legion-outages", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerRecordsIssueWrites, store.OwnerRepairsIssueTree, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph, store.OwnerJudgesCheckStanding, store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps},
+		Method:     http.MethodPost, Pattern: "/projects/{key}/legion-outages", Caller: callerRule{Kind: callerProjectDaemon}, Versions: onlyV2,
 		Sight:    sightPath,
 		Resource: "legion-outages", Kind: kindComputation,
 		Description: "Join or end the project's Legion outage. Only its own proven daemon may call this route. The server chooses the outage's assignee and issue; each effect is idempotent. A join while another item's outage is open, and an end of an item whose join has not opened its issue, are 503 OUTAGE_NOT_READY and write nothing: each lands when the same write is sent again, under its own key, once the other has. " +

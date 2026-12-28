@@ -72,7 +72,7 @@ func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call issueWriteCall) {
 	writer, err := s.requestWriter(r, call.fields.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if call.fields.Labels != nil {
@@ -327,7 +327,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			if err != nil {
 				return issueWriteResult{}, err
 			}
-			read, err := s.readCloseChecks(ctx, key, edit)
+			read, err := s.readCloseChecks(ctx, key, edit, false)
 			if err != nil {
 				return issueWriteResult{}, err
 			}
@@ -1416,8 +1416,6 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 	if err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
 		write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
 		if len(links) > 0 {
-			// Another issue can take a URL after refuseTakenExternalLinks read them. The statement reads which one,
-			// since PostgreSQL leaves the key out of a unique violation where the role is under row security.
 			write.Queue("", `
 				with written as (
 					insert into issue_external_links (issue_key, url, kind)

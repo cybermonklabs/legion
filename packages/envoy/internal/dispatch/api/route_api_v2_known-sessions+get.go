@@ -9,13 +9,13 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/known-sessions", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/known-sessions", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightFiltered,
 		Read:  declaredRead("GET /api/v1/agents/known"),
 		Description: fmt.Sprintf("Which of the sessions the repeated id parameter names (1 to %d session ids) "+
 			"Dispatch holds a visible record of, in the order asked and each once. Hidden and missing sessions "+
 			"are omitted. For a caller who does not see every project, so is a session whose use Dispatch has not "+
-			"recorded, unless the listener lists it. "+
+			"recorded, unless GET /api/v2/agents lists it for them. "+
 			"Identity follows the immutable initial project, not later work. A title follows its "+
 			"last writer's protection: a hidden stored title is null and never falls back to an older listener "+
 			"title. A listener title with no stored title requires complete-transcript access. "+

@@ -237,8 +237,6 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 		})
 	}
 
-	// A test budget still refuses the parameter, naming its selected request and system ceilings
-	// rather than production's sizes.
 	budget := MinBudget()
 	scaled, err := ScaledPoolSizes(budget)
 	if err != nil {

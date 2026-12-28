@@ -13,7 +13,6 @@ import (
 func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 	database := seedAccess(t)
 	ctx := t.Context()
-	// The unplaced session is its person's own only while its history is complete.
 	storetest.CompleteSessionHistory(t, database)
 	if _, err := database.Pool.Exec(ctx, `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values
 		('public', 'PUB', true, $1, array['PUB','PRIV']),

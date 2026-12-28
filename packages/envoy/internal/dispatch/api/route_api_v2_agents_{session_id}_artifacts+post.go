@@ -9,8 +9,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerAllocatesArtifactAddress, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerNumbersArtifactVersion, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
-		Method:     http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerAllocatesArtifactAddress, store.OwnerNumbersArtifactVersion, store.OwnerStatesDerivedGraph},
+		Method:     http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Caller: callerRule{Kind: callerOwnSession}, Versions: onlyV2,
 		Sight: sightFiltered,
 		Description: "Upload a file or image to an agent's conversation: ref_key agent/<session_id>/<slug>, addressed " +
 			"dispatch://agent/<session_id>/artifact/<slug>. " + artifactUploadText + " A conversation holds files and " +

@@ -231,11 +231,11 @@ type accumulatedCopy struct{ name, accumulated string }
 func (l RowSecurityList) accumulatedCopies(name string) ([]accumulatedCopy, error) {
 	var copies []accumulatedCopy
 	if l[name].HasTargets() {
-		targets, err := l.targetRows(name, true)
+		targets, err := l.targetRowsFrom(name, true, nil)
 		if err != nil {
 			return nil, err
 		}
-		owners, err := l.ownerGuardRows(name, true)
+		owners, err := l.ownerGuardRowsFrom(name, true, nil)
 		if err != nil {
 			return nil, err
 		}

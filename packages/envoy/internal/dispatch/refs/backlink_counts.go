@@ -252,17 +252,21 @@ type backlinkTarget struct {
 
 // read is how an arm whose rows point at the address toID is written for the target: the address
 // the arm counts, the join that reaches it, the predicate that keys the arm on the addresses
-// bound as $1, and the expression the arm's own test of the address is written over. An arm over
-// an item's blocks is keyed on the item's id and reaches the block by its node id, the two
-// columns the blocks table is indexed on, so the pair is one lookup each way whichever end the
-// planner starts from; its test of the address is written over the blocks table's own node id,
-// the same value, which leaves the arm's other relation keyed on the join alone.
+// bound as $1, with the ` and ` after it, and the expression the arm's own test of the address is
+// written over. An arm over an item's blocks reads the item's current blocks first, in a subquery
+// that nothing outside can key (`offset 0`), and reaches its rows by the blocks' node ids: were
+// both ends open, the planner could start from every row that points at a block of the kind, and
+// a row policy on the blocks table, which adds to that table's cost, could change which end it
+// takes. So the join keys the arm and it has no predicate of its own. Its test of the address is
+// written over the block's node id, the same value, which leaves the arm's other relation keyed
+// on the join alone.
 func (t backlinkTarget) read(toID string) (counted, join, keyed, address string) {
 	if t.blocks == "" {
-		return toID, "", toID + t.addressed(), toID
+		return toID, "", toID + t.addressed() + ` and `, toID
 	}
-	counted, keyed = t.currentBlockOfItem()
-	return counted, ` join ` + t.blocks + ` part on part.node_id = ` + toID, keyed, `part.node_id`
+	counted, current := t.currentBlockOfItem()
+	return counted, ` join (select part.` + t.item + `, part.node_id from ` + t.blocks + ` part where ` + current +
+		` offset 0) part on part.node_id = ` + toID, "", `part.node_id`
 }
 
 // readOnce is an arm whose rows a subquery of its own reads, as the target counts it: the whole
@@ -284,11 +288,10 @@ func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) 
 
 // currentBlockOfItem is the view's rule for a current block of the item, written over its blocks
 // table aliased part: counted is the address an arm over those blocks counts, the item's id as
-// text, and keyed the predicate that keys the arm on the uuids of the addresses bound as $1, since
-// row security keeps a condition on the id's text out of an index search, and keeps a block
-// only while it has a position, which a block its item removed has not (itemBlockCurrent). read
-// and readOnce both key their arms by it, so the two ways an arm is read count the same blocks
-// under the same item.
+// text, and keyed the predicate that keys the arm on the uuids of the addresses bound as $1 and
+// keeps a block only while it has a position, which a block its item removed has not
+// (itemBlockCurrent). read and readOnce both key their arms by it, so the two ways an arm is read
+// count the same blocks under the same item.
 //
 // keyed compares the item's id as a uuid: a row policy keeps a cast of the column from its index,
 // because the cast is no leakproof function.
@@ -563,7 +566,7 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 		where += ` and `
 	}
 	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed +
-		` and ` + unreservedKind(a.fromKind, a.fromID, backlinkSeen)
+		unreservedKind(a.fromKind, a.fromID, backlinkSeen)
 	if a.tupleKind == "" {
 		return read
 	}
@@ -665,8 +668,9 @@ var backlinkArms = map[string][]backlinkArm{
 		// issues_parent_key, partial on parent_key is not null.
 		{kind: "child_of", from: `issues i`, where: `i.parent_key is not null`, toID: `i.parent_key`,
 			fromKind: "issue", fromID: `i.key`},
-		// issue_links_target (target_key, kind).
-		{kind: "blocked_by", from: `issue_links l`, where: `l.kind = 'blocked_by'`, toID: `l.target_key`,
+		// issue_links_target (target_key, kind), joined to issues, whose policy hides an issue that waits
+		// from a reader who may not see it.
+		{kind: "blocked_by", from: `issue_links l join issues i on i.key = l.issue_key`, where: `l.kind = 'blocked_by'`, toID: `l.target_key`,
 			fromKind: "issue", fromID: `l.issue_key`},
 		// artifacts_issue_key, partial on issue_key is not null.
 		{kind: "attached_to", from: `artifacts a`, where: `a.issue_key is not null`, toID: `a.issue_key`,

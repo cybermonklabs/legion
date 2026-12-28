@@ -94,7 +94,7 @@ func init() {
 		RowSecurityClasses[name] = table
 	}
 	messages := RowSecurityClasses["messages"]
-	messages.Changes = append(messages.Changes, rowOf("messages", "p.in_reply_to = t.id"))
+	messages.Changes = append(messages.Changes, rowOf("messages", "p.in_reply_to = t.id and p.project_key is null"))
 	RowSecurityClasses["messages"] = messages
 	for _, name := range []string{"user_agent_state", "user_agent_read", "user_agent_pin", "user_agent_reply_read"} {
 		table := RowSecurityClasses[name]
@@ -333,8 +333,6 @@ func visibleToWriter(column string) string {
 	return "(" + viewerAbsent + " or " + column + " = any((select public.dispatch_viewer_projects())::text[]))"
 }
 
-// Where a row's keys are empty, or were taken from a source whose keys are, nobody can tell whom it is
-// hidden from. So only a reader from whom no project is hidden passes.
 const fullMemberOfEveryProject = `((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project()))`
 
 func goingEvidenceReadPolicy(name string) (RowSecurityPolicy, bool) {
@@ -372,8 +370,9 @@ func goingEvidenceSourcePresent(classes RowSecurityList, name string, read *stam
 }
 
 func goingEvidenceReaderPolicy(name string) RowSecurityPolicy {
-	using := `(select not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
-		and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false))`
+	using := `(select coalesce(pg_has_role(current_user, to_regrole('dispatch_dump_reader')::oid, 'USAGE'), false)
+		or (not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
+			and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false)))`
 	if name == "going_events" {
 		using = `"name" <> 'item' or ` + using
 	}

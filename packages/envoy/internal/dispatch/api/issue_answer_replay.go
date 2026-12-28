@@ -102,8 +102,6 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	return answer, true, err
 }
 
-// readsEveryIssue reports whether each key is an issue that viewer can read, so a key that no issue
-// holds answers as a hidden one does.
 func readsEveryIssue(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) (bool, error) {
 	if len(keys) == 0 {
 		return true, nil

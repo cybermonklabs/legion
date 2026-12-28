@@ -68,8 +68,6 @@ func TestALimitedMembersWordsStayInTheirProjectAfterAColleagueUsesTheSession(t *
 	}
 }
 
-// requireHiddenFromBob checks a reply that another credential wrote as the session that bob, a limited member, uses too:
-// neither bob nor his credential for that session reads it, and a full member does.
 func requireHiddenFromBob(t *testing.T, rig *privateProjectRig, reply, words string, wantParties ...string) {
 	t.Helper()
 	var project *string

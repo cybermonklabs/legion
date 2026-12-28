@@ -21,6 +21,7 @@ grant execute on function public.dispatch_privacy_active() to dispatch_app;
 -- Missing transaction-local viewer settings admit no project or unscoped row.
 -- The server skips its hidden-row checks for an open viewer while privacy is not active, so that viewer's
 -- projects are then every project of the statement's snapshot, one made after its grants were read included.
+-- The anti-join reads each of the two lists once, where <> all compares each project with each installed key.
 create function public.dispatch_viewer_projects() returns text[]
 language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
@@ -28,7 +29,9 @@ as $$
   select case
     when current_setting('dispatch.viewer_open', true) = 'true'
       and not public.dispatch_privacy_active()
-      then installed.keys || array(select key from public.projects where key <> all(installed.keys))
+      then installed.keys || array(
+        select p.key from public.projects p
+        where not exists (select from unnest(installed.keys) installed_key where installed_key = p.key))
     else installed.keys
   end
   from (select coalesce(string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ','), '{}'::text[]) as keys) installed

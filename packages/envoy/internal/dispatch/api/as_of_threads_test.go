@@ -1415,3 +1415,45 @@ func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenAsksAtACutLeaveOutAQuestionBeforeItsIssue: an issue without a state event at the cut does not exist there. A
+// session's open questions at that cut neither list nor count its question on that issue, and keep the one on a document.
+func TestOpenAsksAtACutLeaveOutAQuestionBeforeItsIssue(t *testing.T) {
+	t.Parallel()
+	const project = "ASOB"
+	world, takeCut := newAsOfThreadWorld(t, project)
+	document := createProjectDocument(t, world.handler, project, "Runbook", "# Runbook\n")
+	ask := func(owner string) string {
+		t.Helper()
+		return decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost, owner+"/asks", map[string]any{"question": "Which way?"})).ID
+	}
+	onDocument := ask("/api/v1/artifacts/" + document.ID)
+	target := "/api/v1/asks/open?author_session=" + asOfAgentSession + "&since=" + url.QueryEscape(takeCut().Time().Format(time.RFC3339Nano))
+	onIssue := ask("/api/v1/issues/" + world.issue)
+	cut := takeCut()
+	seedExec(t, world.served.deps.System, "date the issue's states after the cut", `
+		update events set created_at = clock_timestamp() where issue_key = $1 and type = any($2)`, world.issue, asof.IssueStateTypes())
+
+	for _, read := range []struct {
+		when, target string
+		want         []string
+		openedSince  bool
+	}{
+		{"now", target, []string{onDocument, onIssue}, true},
+		{"at the cut", withAsOf(t, target, cut), []string{onDocument}, false},
+	} {
+		response := sessionRequest(t, world.handler, http.MethodGet, read.target, nil)
+		requireTaken(t, "list the session's open questions "+read.when, response, http.StatusOK)
+		open := decodeBody[openAsksRead](t, response)
+		var listed []string
+		for _, ask := range open.Asks {
+			listed = append(listed, ask.ID)
+		}
+		slices.Sort(listed)
+		slices.Sort(read.want)
+		if !slices.Equal(listed, read.want) || open.Count != len(read.want) || open.OpenedSince != read.openedSince {
+			t.Errorf("%s the session's open questions are %v, count %d, opened since the first %t; want %v and %t",
+				read.when, listed, open.Count, open.OpenedSince, read.want, read.openedSince)
+		}
+	}
+}

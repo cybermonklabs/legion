@@ -35,7 +35,6 @@ type orderAnswer struct {
 	text string
 }
 
-// orderSide is one build on a database of its own, and the table with the ids of that database.
 type orderSide struct {
 	process *dispatchProcess
 	cases   []apitest.CheckOrderCase
@@ -97,9 +96,6 @@ func (side orderSide) answers(t *testing.T, c apitest.CheckOrderCase) []orderAns
 	return answers
 }
 
-// text is the whole answer, with a placeholder where two databases that the same requests filled differ by nature: the
-// ids that each made for itself, the times, and the length of a body that holds them. An id that the request names
-// stays. ids holds the placeholders of the case's answers so far, so that one id reads alike in all of them.
 func (side orderSide) text(sent apitest.CheckOrderRequest, got httpAnswer, ids map[string]string) string {
 	header := got.header.Clone()
 	header.Del("Date")
@@ -128,8 +124,6 @@ type orderRow struct {
 	previous, current []orderAnswer
 }
 
-// faults names each request that the previous build answers otherwise than the table states, and each that the current
-// build answers otherwise than the previous one.
 func (row orderRow) faults() []string {
 	var faults []string
 	for index, sent := range row.stated.Requests {

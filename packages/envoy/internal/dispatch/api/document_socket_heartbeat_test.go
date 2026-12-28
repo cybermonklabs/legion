@@ -466,7 +466,9 @@ func TestADocumentSocketHeartbeatRefusesABrokerTokenNoAdmissionRecorded(t *testi
 // (VisibleProjectsSQL) behind a lock the row holds on the projects table, while the server's clock
 // moves a heartbeat at a time past roomReadInterval: each heartbeat finds the token live, and no
 // project read starts. Let go, the admission admits the socket, which syncs its document, and the
-// socket stays open through two heartbeats after that and still serves. Controls, each a planted
+// socket stays open through two heartbeats after that and still serves. The session's first use is
+// recorded before the lock: that write reads the projects too, and an upgrade that makes it has no
+// heartbeat yet. Controls, each a planted
 // edit: documentSocketStillResolves answering errSocketNotAdmitted for a broker token whatever its
 // decided caller refuses the slow admission at its first heartbeat, which arms no heartbeat after
 // it, and the row fails at its wait for the next; whileCallerResolves arming the project read's
@@ -484,6 +486,9 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 	rig.broker.Says(token, answer)
 	rig.createSpec(t)
+	recorded := httptest.NewRecorder()
+	rig.api.ServeHTTP(recorded, caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	requireTaken(t, "record the first use of the token's session", recorded, http.StatusOK)
 
 	lock, err := rig.database.Pool.Begin(t.Context())
 	if err != nil {
@@ -525,9 +530,8 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 		default:
 		}
 	})
-	// The upgrade waits first where a session's first use reads whether every project is public.
-	const projectRead = "%public.project_privacy_preparations%"
-	testwait.Until(t, "the upgrade's admission to wait on the projects lock", func() (int, bool) {
+	const projectRead = "%/* project access: VisibleProjectsSQL */%"
+	testwait.Until(t, "the upgrade's sight gate to wait on the projects lock", func() (int, bool) {
 		select {
 		case got := <-answered:
 			t.Fatalf("the upgrade answered (%v) before its admission waited on the lock, so this row proves nothing", got.err)

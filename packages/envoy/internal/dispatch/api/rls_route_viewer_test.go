@@ -58,7 +58,6 @@ func (routeViewerTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	}
 	begin, _, _ := strings.Cut(data.SQL, ";")
 	begin = strings.Join(strings.Fields(strings.ToLower(begin)), " ")
-	// A transaction that imports a snapshot takes the viewer of the transaction that exported it, so it resolves none.
 	if strings.HasPrefix(begin, "begin ") && !strings.Contains(data.SQL, "set transaction snapshot") &&
 		(strings.Contains(begin, string(pgx.RepeatableRead)) || strings.Contains(begin, string(pgx.Serializable))) &&
 		conn.Config().RuntimeParams["role"] == store.RequestRole {
@@ -194,7 +193,7 @@ func TestEveryRouteResolvesItsViewer(t *testing.T) {
 			resolved += snapshot
 		}
 		wantPerson, wantResolved := model.CanonicalLogin(caller), 1
-		if route.Auth == authPublic {
+		if route.Caller.Kind.facts().noCredential {
 			wantPerson, wantResolved = "", 0
 		}
 		switch {

@@ -56,8 +56,6 @@ func AskScopeJoin(ask, spec string) string {
 	return issueSpecJoin("left join", spec, ask)
 }
 
-// issueSpecJoin joins the id and ref_key of the spec of holder's issue as spec. The limit keeps one search by issue for
-// each row of holder: a plain join may instead read every spec there is.
 func issueSpecJoin(join, spec, holder string) string {
 	return join + ` lateral (
 		select issue_spec.id, issue_spec.ref_key from artifacts issue_spec

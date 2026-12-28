@@ -4,24 +4,18 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 )
 
-var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
-
 func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	viewer, err := s.callerViewer(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var everyProject bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject); err != nil {
+	everyProject, err := s.seesEveryProject(r.Context(), viewer)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

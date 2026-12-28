@@ -1,6 +1,10 @@
 package refs
 
-import "context"
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
 
 type Pending interface {
 	PendingIssue(key string) bool
@@ -30,4 +34,17 @@ func WithPending(ctx context.Context, pending Pending) context.Context {
 func pendingOf(ctx context.Context) Pending {
 	pending, _ := ctx.Value(pendingContextKey{}).(Pending)
 	return pending
+}
+
+type writersContextKey struct{}
+
+// WithWriters names the writers of the text whose references a transaction counts as the server itself, which sees
+// every item (CountedChanges). A request's own role shows it only what its caller may see, and it needs none.
+func WithWriters(ctx context.Context, writers []model.Actor) context.Context {
+	return context.WithValue(ctx, writersContextKey{}, writers)
+}
+
+func writersOf(ctx context.Context) []model.Actor {
+	writers, _ := ctx.Value(writersContextKey{}).([]model.Actor)
+	return writers
 }

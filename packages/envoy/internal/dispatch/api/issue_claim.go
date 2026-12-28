@@ -106,8 +106,6 @@ func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err err
 	s.writeHandlerError(w, r, err)
 }
 
-// namedClaimConflict is conflict with its holder, and the title of that session, as the refusal's text
-// may name them to its reader.
 func (s *server) namedClaimConflict(ctx context.Context, conflict claimConflict) (claimConflict, error) {
 	conflict.claim.Actor = namedActor(ctx, conflict.claim.Actor)
 	session := issueClaimSession(&conflict.claim)
@@ -145,7 +143,6 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
-			// The client's text holds the route it read, and so the session's id.
 			if named := namedActor(ctx, holder.Actor); !named.SameAs(holder.Actor) {
 				return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
 					"Envoy did not answer, so Dispatch cannot tell whether %s is still working", claimHolder(named, ""))
@@ -562,9 +559,8 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 }
 
 func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if !human {
@@ -573,8 +569,8 @@ func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		actor, err = s.bearerSessionActor(r, actor, input.Actor)
-		if err != nil {
+		var err error
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

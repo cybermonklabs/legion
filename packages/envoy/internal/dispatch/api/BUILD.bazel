@@ -1,9 +1,16 @@
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
+load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 workspace_sources(name = "tree")
+
+# keep
+exports_files(
+    ["artifact_upload_multipart_LICENSE"],
+    visibility = ["//packages/envoy:__pkg__"],
+)
 
 # gazelle:build_tags basebuild
 # gazelle:build_tags requestroletiming
@@ -153,8 +160,6 @@ go_library(
 
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
-# Put one empty file named for each top-level Go test in test_membership/<group>/.
-# The shard exclusions and dedicated parts use the same names.
 _TEST_MEMBERSHIP = {
     group: [
         path.removeprefix("test_membership/" + group + "/")
@@ -248,6 +253,10 @@ ISSUE_SURFACE_GROUPS = {
     "api_issue_hidden_values_filled_test": ["TestV1ReadsKeepValuesBelowAHiddenParentAfterTheFills"],
     "api_issue_v2_hidden_values_test": ["TestV2ReadsKeepValuesBelowAHiddenParentBeforeTheFills"],
     "api_issue_v2_hidden_values_filled_test": ["TestV2ReadsKeepValuesBelowAHiddenParentAfterTheFills"],
+    "api_issue_snapshot_loss_test": ["TestEveryV1ReadGoesByTheGrantsOfItsSnapshot"],
+    "api_issue_snapshot_loss_own_test": ["TestEveryV1ReadOfALostProjectGoesByTheGrantsOfItsSnapshot"],
+    "api_issue_v2_snapshot_loss_test": ["TestEveryV2ReadGoesByTheGrantsOfItsSnapshot"],
+    "api_issue_v2_snapshot_loss_own_test": ["TestEveryV2ReadOfALostProjectGoesByTheGrantsOfItsSnapshot"],
     "api_issue_index_test": ["TestRequestStatementsSearchIssuesByIndexUnderRLS"],
     "api_issue_kept_relationships_test": ["TestKeptIssueRepliesFilterRelationshipsMadePrivate"],
     "api_issue_kept_projection_test": [
@@ -255,6 +264,7 @@ ISSUE_SURFACE_GROUPS = {
         "TestKeptStatusChangeRepliesOmitChildrenMadePrivate",
     ],
     "api_issue_going_priority_test": [
+        "TestAReviewJudgesATokensPlanByWhatTheRunSees",
         "TestGoingPlanKeepsInheritedPriorityWithoutItsHiddenSource",
         "TestGoingPriorityWalkRequiresItsDeclaredOwnerRule",
         "TestInheritedPriorityApprovalKeepsTheOriginalTokenLifetime",
@@ -266,6 +276,7 @@ ISSUE_SURFACE_GROUPS = {
         "TestIssueTreeChildHelperRequiresReadableRootWithoutSightGate",
         "TestIssueTreeContentSnapshotsRequireReadableRoots",
         "TestIssueTreeCursorStillRefusesChangedSnapshotViewer",
+        "TestTheTreeOfAMissingIssueAnswersEachFormInItsOwnWords",
     ],
     "api_issue_kept_refusals_test": [
         "TestAKeptRefusalIsReplayedOnlyWhereEachIssueInItIsReadable",
@@ -708,6 +719,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion",
+        "//packages/envoy/internal/dispatch/draftstream",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/embed",
@@ -1345,18 +1357,36 @@ go_test_part(
 go_srcs(
     name = "counted_go_srcs",
     testonly = True,
-    deps = [":api_issue_list_filters_test"],
+    deps = [
+        ":api",
+        "//packages/envoy/internal/testcleanup",
+    ],
+)
+
+go_module_seed(
+    name = "counted_walk_seed",
+    testonly = True,
+    flags = [
+        "-trimpath",
+        "-vet=off",
+        "-covermode=atomic",
+        "-coverpkg=" + ",".join([package for package in COUNTED_WALK_PACKAGES if "." not in package]),
+    ],
+    module = "packages/envoy",
+    deps = [":api"],
 )
 
 go_coverage_test_binary(
     name = "api_counted_walk_binary",
     testonly = True,
     srcs = [
+        "spec_form_counted_walk_test.go",
         ":counted_go_srcs",
         "//:go_work",
     ],
     coverpkg = COUNTED_WALK_PACKAGES,
-    memory = 8500,
+    memory = 3000,
+    seed = ":counted_walk_seed",
 )
 
 # keep

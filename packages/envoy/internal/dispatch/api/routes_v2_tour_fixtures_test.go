@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -84,7 +85,7 @@ func newRouteTour(t *testing.T) *routeTour {
 func newRouteTourOn(t *testing.T, options testServerOptions) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
-	listenerURL := tourDeliveryListener(t, fakeURL)
+	listenerURL := tourDeliveryListener(t, fakeURL, listener)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
 	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.serve})
 	secrets := newTourSecretsBroker(t)
@@ -259,7 +260,18 @@ func (tour *routeTour) eventsBesideReceipts(t *testing.T) int {
 
 const tourRecipient = "session-tour-recipient"
 
-func tourDeliveryListener(t *testing.T, upstream string) string {
+func (f *fakeListener) registration(id string) map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, session := range f.sessions {
+		if session["session_id"] == id && session["capabilities"] != nil {
+			return maps.Clone(session)
+		}
+	}
+	return nil
+}
+
+func tourDeliveryListener(t *testing.T, upstream string, listener *fakeListener) string {
 	t.Helper()
 	target, err := url.Parse(upstream)
 	if err != nil {
@@ -271,7 +283,12 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			writeSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			id := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
+			if session := listener.registration(id); session != nil {
+				WriteJSON(w, http.StatusOK, session)
+				return
+			}
+			writeSessionRecord(t, w, recipients, id)
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": tourRecipient})
 		default:

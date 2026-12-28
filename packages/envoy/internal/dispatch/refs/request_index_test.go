@@ -411,25 +411,8 @@ func TestEdgeReadsKeepTheKeysOfTheNodeTheyRead(t *testing.T) {
 	t.Parallel()
 	request := storetest.Request(t, storetest.Open(t))
 	viewer := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
-	lost := func(queries []Query, allowed func(storetest.IndexFault) bool) {
-		ctx, sent := storetest.WithOwnRequestStatements(viewer)
-		for _, query := range queries {
-			if _, err := readEdgeRows(ctx, request.Pool, model.BrowserActor("alice"), query); err != nil {
-				t.Fatalf("read the edges %s of the %s: %v", query.Direction, query.Kind, err)
-			}
-		}
-		for _, fault := range sent.LostIndexes(t) {
-			if fault.Function == "" && !allowed(fault) {
-				t.Errorf("the reads %+v: %s", queries, fault)
-			}
-		}
-	}
-	// An anchor has no plain column. The two arms over anchors answer only the rows that name no node, which
-	// the request finds by node_kind.
-	lost([]Query{{Direction: "in", Kind: "artifact", ID: "CORE-1/spec"}}, func(fault storetest.IndexFault) bool {
-		return slices.Contains([]string{"asks", "comments"}, fault.Table) && slices.Contains(fault.Without, "anchor")
-	})
-	lost([]Query{
+	queries := []Query{
+		{Direction: "in", Kind: "artifact", ID: "CORE-1/spec"},
 		{Direction: "in", Kind: "ask", ID: uuid.NewString()},
 		{Direction: "in", Kind: "comment", ID: uuid.NewString()},
 		{Direction: "in", Kind: "message", ID: uuid.NewString()},
@@ -439,7 +422,18 @@ func TestEdgeReadsKeepTheKeysOfTheNodeTheyRead(t *testing.T) {
 		{Direction: "out", Kind: "comment", ID: uuid.NewString()},
 		{Direction: "out", Kind: "message", ID: uuid.NewString()},
 		{Direction: "out", Kind: "component", ID: "CORE/api"},
-	}, func(storetest.IndexFault) bool { return false })
+	}
+	ctx, sent := storetest.WithOwnRequestStatements(viewer)
+	for _, query := range queries {
+		if _, err := readEdgeRows(ctx, request.Pool, model.BrowserActor("alice"), query); err != nil {
+			t.Fatalf("read the edges %s of the %s: %v", query.Direction, query.Kind, err)
+		}
+	}
+	for _, fault := range sent.LostIndexes(t) {
+		if fault.Function == "" {
+			t.Errorf("the reads %+v: %s", queries, fault)
+		}
+	}
 }
 
 // Each read of a node's edges answers the rows that the same statement answers where graph_edges alone
@@ -500,8 +494,8 @@ func TestPlainKeyEdgesAnswerWhatTheViewAnswers(t *testing.T) {
 				t.Errorf("%s: the read %s of the %s %s answered other dependency kinds than the view", rowsState, query.Direction, query.Kind, query.ID)
 			}
 		}
-		if len(found) != 25 {
-			t.Errorf("%s: the reads served %d kinds of edges, want 25: %v", rowsState, len(found), found)
+		if len(found) != 27 {
+			t.Errorf("%s: the reads served %d kinds of edges, want 27: %v", rowsState, len(found), found)
 		}
 		for edge, count := range found {
 			if count == 0 {

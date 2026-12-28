@@ -105,7 +105,8 @@ func WithoutInsertStepForTest(table string) string {
 		execute function public.` + table + `_row_security_propagate()`
 }
 
-// RequestViewerStateForTest is the database role and viewer for one request operation.
+// RequestViewerStateForTest is what the database held for one request operation: the role it ran
+// as and the viewer its settings carried. SQL is the caller's statement, or a transaction's begin.
 type RequestViewerStateForTest struct {
 	SQL     string
 	Role    string
@@ -115,8 +116,9 @@ type RequestViewerStateForTest struct {
 
 type requestViewerObserverKey struct{}
 
-// WithRequestViewerObserverForTest reports the database state of each request statement and transaction.
-// A batched statement is sent with the state read, so observe records and cannot stop it.
+// WithRequestViewerObserverForTest returns ctx under which each request statement and transaction
+// reports the database state it runs with to observe. A batched statement is sent with the read of
+// that state, so observe records and cannot stop it.
 func WithRequestViewerObserverForTest(ctx context.Context, observe func(context.Context, RequestViewerStateForTest)) context.Context {
 	return context.WithValue(ctx, requestViewerObserverKey{}, observe)
 }
@@ -154,7 +156,9 @@ func observeRequestViewer(ctx context.Context, q Queryer, sql string) error {
 	return nil
 }
 
-// AcquireAllIdleForTest permits inspection of a request pool's prepared statements without exposing a production raw handle.
+// AcquireAllIdleForTest returns the request pool's idle connections for a timing test's inspection
+// of the statements prepared on the connections its requests used. It returns nil for a system
+// pool, whose ordinary AcquireAllIdle already permits that inspection.
 func (p *Pool) AcquireAllIdleForTest(ctx context.Context) []*pgxpool.Conn {
 	if p.request == nil {
 		return nil

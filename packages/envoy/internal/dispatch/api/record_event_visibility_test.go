@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -12,37 +13,32 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+func eventAfter(t *testing.T, database *store.Store, head int64, eventType string) int64 {
+	t.Helper()
+	var id int64
+	if err := database.Pool.QueryRow(t.Context(), `select id from events where id > $1 and type = $2 order by id limit 1`, head, eventType).Scan(&id); err != nil {
+		t.Fatalf("read the event %s that the write made: %v", eventType, err)
+	}
+	return id
+}
+
+// TestStepAndPlanRecordedEventsFollowTheirIssue: each kind of writer that the route of a step or of a plan admits writes
+// one event of an issue, whose project then turns private. Only a reader of the issue reads it. In the control the event
+// has no issue to follow, so the writer's own place decides, and a reader outside gets the events of two writers.
 func TestStepAndPlanRecordedEventsFollowTheirIssue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 
-	type rowCase struct {
-		name              string
-		eventType         string
-		writer            store.Viewer
-		actor             model.Actor
-		wantStoredProject string
-		wantOutsiderSees  bool
-		controlProject    string
-		controlOutsider   bool
-	}
-
 	runTable := func(t *testing.T, controlWithoutParent bool) {
 		t.Helper()
 		rig := newPrivateProjectRig(t, testServerOptions{})
-		privateIssue := rig.issue(t, privateTestProject, "Private workflow record subject", nil)
+		privateIssue := rig.issue(t, privateTestProject, "Private workflow record subject", map[string]any{"assignee": brokerTestPerson})
 		seedMember(t, rig.database, rig.deps, "bob", "full", "")
-
-		seedExec(t, rig.database, "agent sessions for record writers", `
-			insert into agent_sessions (id, project_key, placed_by_broker)
-			values ('private-session', $1, true),
-			       ('other-session', $2, true),
-			       ('projectless-session', null, false)
-		`, privateTestProject, brokerTestProject)
 
 		if controlWithoutParent {
 			classes := maps.Clone(store.RowSecurityClasses)
@@ -69,174 +65,91 @@ func TestStepAndPlanRecordedEventsFollowTheirIssue(t *testing.T) {
 				startMarker+body+endMarker)
 		}
 
+		const ownDaemon, otherDaemon = "a-token-of-the-issues-daemon", "a-token-of-another-projects-daemon"
+		rig.broker.Says(ownDaemon, liveDaemonTokenOf(rig.caller.jkt, privateTestProject))
+		rig.broker.Says(otherDaemon, liveDaemonTokenOf(rig.caller.jkt, brokerTestProject))
+		type put func(path string, body map[string]any) *httptest.ResponseRecorder
+		under := func(token string) put {
+			return func(path string, body map[string]any) *httptest.ResponseRecorder {
+				return rig.send(t, token, http.MethodPut, path, body)
+			}
+		}
+		withoutProject := func(path string, body map[string]any) *httptest.ResponseRecorder {
+			return sessionRequest(t, rig.handler, http.MethodPut, path, body)
+		}
+		person := func(path string, body map[string]any) *httptest.ResponseRecorder {
+			return rig.asPerson(t, http.MethodPut, path, body)
+		}
+		step := func(actor map[string]any) map[string]any {
+			return map[string]any{"actor": actor, "task": "default", "step": 1, "kind": "step", "role": "implementer", "generation": 1}
+		}
+		agent := map[string]any{"kind": "session", "id": brokerTestSession}
+
 		after := eventHead(t, rig.database)
-
-		cases := []rowCase{
-			{
-				name:              "step_private_credential",
-				eventType:         model.StepRecordedEventType,
-				writer:            store.Viewer{Sees: []string{privateTestProject}, HeldTo: privateTestProject, Session: "private-session", Open: true},
-				actor:             model.Actor{Kind: "session", ID: "private-session", Project: new(privateTestProject)},
-				wantStoredProject: privateTestProject,
-				wantOutsiderSees:  false,
-				controlProject:    privateTestProject,
-				controlOutsider:   false,
-			},
-			{
-				name:              "plan_private_credential",
-				eventType:         model.PlanRecordedEventType,
-				writer:            store.Viewer{Sees: []string{privateTestProject}, HeldTo: privateTestProject, Session: "private-session", Open: true},
-				actor:             model.Actor{Kind: "session", ID: "private-session", Project: new(privateTestProject)},
-				wantStoredProject: privateTestProject,
-				wantOutsiderSees:  false,
-				controlProject:    privateTestProject,
-				controlOutsider:   false,
-			},
-			{
-				name:              "step_other_project_credential",
-				eventType:         model.StepRecordedEventType,
-				writer:            store.Viewer{Sees: []string{brokerTestProject}, HeldTo: brokerTestProject, Session: "other-session", Open: true},
-				actor:             model.Actor{Kind: "session", ID: "other-session", Project: new(brokerTestProject)},
-				wantStoredProject: privateTestProject,
-				wantOutsiderSees:  false,
-				controlProject:    brokerTestProject,
-				controlOutsider:   true,
-			},
-			{
-				name:              "plan_other_project_credential",
-				eventType:         model.PlanRecordedEventType,
-				writer:            store.Viewer{Sees: []string{brokerTestProject}, HeldTo: brokerTestProject, Session: "other-session", Open: true},
-				actor:             model.Actor{Kind: "session", ID: "other-session", Project: new(brokerTestProject)},
-				wantStoredProject: privateTestProject,
-				wantOutsiderSees:  false,
-				controlProject:    brokerTestProject,
-				controlOutsider:   true,
-			},
-			{
-				name:              "step_projectless_agent",
-				eventType:         model.StepRecordedEventType,
-				writer:            store.Viewer{Sees: []string{brokerTestProject, privateTestProject}, Session: "projectless-session", Open: true},
-				actor:             model.Actor{Kind: "session", ID: "projectless-session"},
-				wantStoredProject: privateTestProject,
-				wantOutsiderSees:  false,
-				controlProject:    "",
-				controlOutsider:   true,
-			},
-			{
-				name:              "plan_projectless_agent",
-				eventType:         model.PlanRecordedEventType,
-				writer:            store.Viewer{Sees: []string{brokerTestProject, privateTestProject}, Session: "projectless-session", Open: true},
-				actor:             model.Actor{Kind: "session", ID: "projectless-session"},
-				wantStoredProject: privateTestProject,
-				wantOutsiderSees:  false,
-				controlProject:    "",
-				controlOutsider:   true,
-			},
-			{
-				name:              "step_person",
-				eventType:         model.StepRecordedEventType,
-				writer:            store.Viewer{Sees: []string{brokerTestProject, privateTestProject}, Person: brokerTestPerson, Open: true},
-				actor:             model.BrowserActor(brokerTestPerson),
-				wantStoredProject: privateTestProject,
-				wantOutsiderSees:  false,
-				controlProject:    "",
-				controlOutsider:   true,
-			},
-			{
-				name:              "plan_person",
-				eventType:         model.PlanRecordedEventType,
-				writer:            store.Viewer{Sees: []string{brokerTestProject, privateTestProject}, Person: brokerTestPerson, Open: true},
-				actor:             model.BrowserActor(brokerTestPerson),
-				wantStoredProject: privateTestProject,
-				wantOutsiderSees:  false,
-				controlProject:    "",
-				controlOutsider:   true,
-			},
-			{
-				name:              "issue_updated_comparison",
-				eventType:         "issue.updated",
-				writer:            store.Viewer{Sees: []string{brokerTestProject, privateTestProject}, Person: brokerTestPerson, Open: true},
-				actor:             model.BrowserActor(brokerTestPerson),
-				wantStoredProject: privateTestProject,
-				wantOutsiderSees:  false,
-				controlProject:    privateTestProject,
-				controlOutsider:   false,
-			},
+		type written struct {
+			name     string
+			id       int64
+			byWriter *string
 		}
-
-		ids := make([]int64, len(cases))
-		for index, tc := range cases {
-			var payload any
-			var issueKey *string
-			switch tc.eventType {
-			case model.StepRecordedEventType:
-				payload = model.StepRecordedEventPayload{
-					StepRecord: model.StepRecord{
-						ID:         uuid.NewString(),
-						Issue:      privateIssue,
-						Task:       "default",
-						Step:       1,
-						Kind:       "step",
-						Role:       "implementer",
-						Agent:      "legion-" + strings.ToLower(privateIssue) + "-implementer",
-						Session:    tc.actor.ID,
-						Generation: 1,
-						Attempt:    1,
-					},
-					Changed: []string{"issue", "role"},
+		var events []written
+		for _, write := range []struct {
+			name, records string
+			put           put
+			body          map[string]any
+			refused       bool
+			byWriter      *string
+		}{
+			{name: "a step of an agent without a project", records: "steps", put: withoutProject, body: step(daemonSessionOf(privateTestProject))},
+			{name: "a plan of an agent without a project", records: "plans", put: withoutProject, body: defaultPlanBody(daemonSessionOf(privateTestProject), 1)},
+			{name: "a step of the issue's daemon", records: "steps", put: under(ownDaemon), body: step(daemonSessionOf(privateTestProject))},
+			{name: "a plan of the issue's daemon", records: "plans", put: under(ownDaemon), body: defaultPlanBody(daemonSessionOf(privateTestProject), 1)},
+			{name: "a step of another project's daemon", records: "steps", put: under(otherDaemon), body: step(daemonSessionOf(brokerTestProject)), byWriter: new(brokerTestProject)},
+			{name: "a plan of another project's daemon", records: "plans", put: under(otherDaemon), body: defaultPlanBody(daemonSessionOf(brokerTestProject), 1), byWriter: new(brokerTestProject)},
+			{name: "the assignee's acceptance", records: "steps", put: person, body: acceptanceBody(), byWriter: new("")},
+			{name: "a plan of a person", records: "plans", put: person, body: defaultPlanBody(nil, 1), refused: true},
+			{name: "a step of an agent that is no daemon", records: "steps", put: under(namingToken), body: step(agent), refused: true},
+			{name: "a plan of an agent that is no daemon", records: "plans", put: under(namingToken), body: defaultPlanBody(agent, 1), refused: true},
+		} {
+			head := eventHead(t, rig.database)
+			response := write.put("/api/v1/issues/"+privateIssue+"/"+write.records+"/"+uuid.NewString(), write.body)
+			if write.refused {
+				recorded := countRows(t, rig.database, `select count(*) from events where id > $1 and type like '%.recorded'`, head)
+				if response.Code != http.StatusForbidden || responseCode(t, response) != apicode.StepWriter.V1Name() || recorded != 0 {
+					t.Errorf("%s: %d %s with %d events, want 403 %s and none", write.name, response.Code, response.Body, recorded, apicode.StepWriter.V1Name())
 				}
-			case model.PlanRecordedEventType:
-				payload = model.PlanRecordedEventPayload{
-					PlanRecord: model.PlanRecord{
-						ID:         uuid.NewString(),
-						Issue:      privateIssue,
-						Generation: 1,
-						Source:     "default",
-					},
-					Changed: []string{"issue", "generation", "source"},
-				}
-			default:
-				issueKey = &privateIssue
-				payload = map[string]any{"key": privateIssue, "title": "Private workflow record subject"}
+				continue
 			}
-
-			var written model.Event
-			err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
-				if err := store.SetViewer(ctx, tx, tc.writer); err != nil {
-					return err
-				}
-				var appendErr error
-				written, appendErr = rig.deps.Events.Append(ctx, tx, model.Event{
-					IssueKey: issueKey,
-					Type:     tc.eventType,
-					Actor:    tc.actor,
-					Payload:  payload,
-				})
-				return appendErr
-			})
-			if err != nil {
-				t.Fatalf("append %s: %v", tc.name, err)
+			requireTaken(t, write.name, response, http.StatusOK)
+			eventType := model.StepRecordedEventType
+			if write.records == "plans" {
+				eventType = model.PlanRecordedEventType
 			}
-			ids[index] = written.ID
+			events = append(events, written{write.name, eventAfter(t, rig.database, head, eventType), write.byWriter})
 		}
+		head := eventHead(t, rig.database)
+		requireTaken(t, "edit the issue", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+privateIssue,
+			map[string]any{"title": "Private workflow record subject, edited"}), http.StatusOK)
+		events = append(events, written{name: "an edit of the issue", id: eventAfter(t, rig.database, head, "issue.updated")})
 
 		rig.makePrivate(t)
 		settleServed(t, rig.served)
 
-		outsiderResp := dispatchRequest(t, rig.handler, http.MethodGet, fmt.Sprintf("/api/v1/events/log?after=%d&limit=1000", after), nil, "bob")
-		requireTaken(t, "read events log as full outsider", outsiderResp, http.StatusOK)
-		outsiderHTTP := map[int64]bool{}
-		for _, row := range decodeBody[[]eventLogRow](t, outsiderResp) {
-			outsiderHTTP[row.ID] = true
+		logged := func(login string) map[int64]bool {
+			t.Helper()
+			response := dispatchRequest(t, rig.handler, http.MethodGet, fmt.Sprintf("/api/v1/events/log?after=%d&limit=1000", after), nil, login)
+			requireTaken(t, "read the event log as "+login, response, http.StatusOK)
+			seen := map[int64]bool{}
+			for _, row := range decodeBody[[]eventLogRow](t, response) {
+				seen[row.ID] = true
+			}
+			return seen
 		}
+		outsiderHTTP, ownerHTTP := logged("bob"), logged(brokerTestPerson)
 
-		ownerResp := rig.asPerson(t, http.MethodGet, fmt.Sprintf("/api/v1/events/log?after=%d&limit=1000", after), nil)
-		requireTaken(t, "read events log as project owner", ownerResp, http.StatusOK)
-		ownerHTTP := map[int64]bool{}
-		for _, row := range decodeBody[[]eventLogRow](t, ownerResp) {
-			ownerHTTP[row.ID] = true
+		ids := make([]int64, len(events))
+		for index, event := range events {
+			ids[index] = event.id
 		}
-
 		outsiderSQL := map[int64]bool{}
 		if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
@@ -262,34 +175,26 @@ func TestStepAndPlanRecordedEventsFollowTheirIssue(t *testing.T) {
 			t.Fatalf("read events as dispatch_app outsider: %v", err)
 		}
 
-		for index, tc := range cases {
-			id := ids[index]
-			var storedProject *string
-			if err := rig.database.Pool.QueryRow(ctx, `select subject_project from events where id = $1`, id).Scan(&storedProject); err != nil {
-				t.Fatalf("read subject_project of %s (%d): %v", tc.name, id, err)
+		for _, event := range events {
+			var stored string
+			if err := rig.database.Pool.QueryRow(ctx, `select coalesce(subject_project, '') from events where id = $1`, event.id).Scan(&stored); err != nil {
+				t.Fatalf("read the project of %s: %v", event.name, err)
 			}
-			gotProject := ""
-			if storedProject != nil {
-				gotProject = *storedProject
+			if outsiderHTTP[event.id] {
+				t.Errorf("%s: a reader outside gets the event in /api/v1/events/log", event.name)
 			}
-			wantProject := tc.wantStoredProject
-			wantOutsider := tc.wantOutsiderSees
+			if !ownerHTTP[event.id] {
+				t.Errorf("%s: the project's owner does not get the event", event.name)
+			}
+			want, outside := privateTestProject, false
 			if controlWithoutParent {
-				wantProject = tc.controlProject
-				wantOutsider = tc.controlOutsider
+				if event.byWriter == nil {
+					continue
+				}
+				want, outside = *event.byWriter, true
 			}
-			if gotProject != wantProject {
-				t.Errorf("%s: subject_project = %q, want %q", tc.name, gotProject, wantProject)
-			}
-			// The log also asks for the issue that a record names, so the lost parent shows in SQL alone.
-			if outsiderHTTP[id] != tc.wantOutsiderSees {
-				t.Errorf("%s: /api/v1/events/log outsider visible = %t, want %t", tc.name, outsiderHTTP[id], tc.wantOutsiderSees)
-			}
-			if outsiderSQL[id] != wantOutsider {
-				t.Errorf("%s: dispatch_app SQL outsider visible = %t, want %t", tc.name, outsiderSQL[id], wantOutsider)
-			}
-			if !ownerHTTP[id] {
-				t.Errorf("%s: project owner lost visibility of %d", tc.name, id)
+			if stored != want || outsiderSQL[event.id] != outside {
+				t.Errorf("%s: stored in project %q, and a reader outside reads it by SQL: %t; want %q and %t", event.name, stored, outsiderSQL[event.id], want, outside)
 			}
 		}
 	}
@@ -318,42 +223,22 @@ func TestStepRecordedBlanksUnreadablePullRequest(t *testing.T) {
 	`)
 
 	after := eventHead(t, rig.database)
-	appendStep := func(t *testing.T, repo *string, pr *int) int64 {
+	recordStep := func(t *testing.T, repo string, pullRequest int) int64 {
 		t.Helper()
-		var written model.Event
-		err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
-			var appendErr error
-			written, appendErr = rig.deps.Events.Append(ctx, tx, model.Event{
-				Type:  model.StepRecordedEventType,
-				Actor: model.Actor{Kind: "session", ID: legionDaemonSessionOf(publicIssue)},
-				Payload: model.StepRecordedEventPayload{
-					StepRecord: model.StepRecord{
-						ID:          uuid.NewString(),
-						Issue:       publicIssue,
-						Task:        "default",
-						Step:        1,
-						Kind:        "step",
-						Role:        "implementer",
-						Generation:  1,
-						Attempt:     1,
-						Repo:        repo,
-						PullRequest: pr,
-					},
-					Changed: []string{"issue", "repo", "pull_request"},
-				},
-			})
-			return appendErr
-		})
-		if err != nil {
-			t.Fatalf("append step.recorded: %v", err)
+		body := map[string]any{"actor": daemonSessionOf(brokerTestProject), "task": "default", "step": 1, "kind": "step", "role": "implementer", "generation": 1}
+		if repo != "" {
+			body["repo"], body["pull_request"] = repo, pullRequest
 		}
-		return written.ID
+		head := eventHead(t, rig.database)
+		requireTaken(t, "record a step", sessionRequest(t, rig.handler, http.MethodPut,
+			"/api/v1/issues/"+publicIssue+"/steps/"+uuid.NewString(), body), http.StatusOK)
+		return eventAfter(t, rig.database, head, model.StepRecordedEventType)
 	}
 
-	storedPRID := appendStep(t, new("acme/widgets"), new(42))
-	mixedCasePRID := appendStep(t, new("ACME/Widgets"), new(42))
-	unstoredPRID := appendStep(t, new("acme/widgets"), new(99))
-	noPRID := appendStep(t, nil, nil)
+	storedPRID := recordStep(t, "acme/widgets", 42)
+	mixedCasePRID := recordStep(t, "ACME/Widgets", 42)
+	unstoredPRID := recordStep(t, "acme/widgets", 99)
+	noPRID := recordStep(t, "", 0)
 	settleServed(t, rig.served)
 
 	readStepFields := func(t *testing.T, login string) map[int64]map[string]any {

@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences},
-		Method:     http.MethodGet, Pattern: "/merge-window/decisions", Auth: authAny, Versions: onlyV2,
+		Method:     http.MethodGet, Pattern: "/merge-window/decisions", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight:    sightUntilPrivate,
 		Resource: "decisions", Kind: kindReport, Read: readNoHistory,
 		Description: "The merge window's decision journal for repo (owner/name, read in lower case) on day (YYYY-MM-DD, UTC): " +

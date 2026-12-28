@@ -59,7 +59,6 @@ func conditionWordsPlan(tb testing.TB, ctx context.Context, database *store.Stor
 	if err := tx.QueryRow(ctx, `explain (format json) execute condition_scan('', `+store.QuoteLiteral(conditionWordsQuery)+`::tsquery, '{}', '{}', '', '', null, null, null, null, null, `+fmt.Sprint(most)+`)`).Scan(&raw); err != nil {
 		tb.Fatalf("explain the words function's statement: %v", err)
 	}
-	// A prepared statement outlives its transaction, and the pool hands this connection to the next plan.
 	if _, err := tx.Exec(ctx, `deallocate condition_scan`); err != nil {
 		tb.Fatalf("deallocate the words function's statement: %v", err)
 	}

@@ -201,12 +201,8 @@ func ownEvents(keys, ids, types string) string {
 			where e.type in ` + types
 }
 
-// itemID is the SQL array of the one id that the expression id gives.
 func itemID(id string) string { return "array[" + id + "::text]" }
 
-// postStates is where a comment's or a message's own events are found: keys is the function that finds
-// them, states the types whose payload is the whole post, and rewrites its edit and delete types
-// (SQL lists).
 type postStates struct{ keys, states, rewrites string }
 
 func (own postStates) events(ids string) string { return ownEvents(own.keys, ids, own.states) }

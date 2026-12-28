@@ -107,6 +107,8 @@ const viewerProjectsReads = 2
 
 var viewerProjectsPlan = regexp.MustCompile(`(?:= ANY \(|<@ )\((InitPlan \d+)\)\.col1`)
 
+var initPlanName = regexp.MustCompile(`InitPlan \d+`)
+
 type relationShape struct {
 	full   int
 	walks  []string
@@ -211,10 +213,14 @@ func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[st
 		}
 	}
 	tableOf := c.indexTables(t, indexes)
-	viewerProjects := map[string]bool{}
+	viewerProjects, initPlans := map[string]bool{}, map[string]float64{}
+	conditions := func(node analyzedNode) string { return node.Filter + " " + node.IndexCond + " " + node.OneTimeFilter }
 	for _, node := range reading.top.everyNode() {
-		for _, named := range viewerProjectsPlan.FindAllStringSubmatch(node.Filter+" "+node.IndexCond+" "+node.OneTimeFilter, -1) {
+		for _, named := range viewerProjectsPlan.FindAllStringSubmatch(conditions(node), -1) {
 			viewerProjects[named[1]] = true
+		}
+		if name := initPlanName.FindString(node.SubplanName); name != "" {
+			initPlans[name] = node.SharedHitBlocks + node.SharedReadBlocks
 		}
 	}
 	for _, node := range reading.top.everyNode() {
@@ -228,9 +234,12 @@ func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[st
 		if table == "" {
 			continue
 		}
-		own := node.SharedHitBlocks + node.SharedReadBlocks
-		for _, child := range node.Plans {
-			own -= child.SharedHitBlocks + child.SharedReadBlocks
+		own := ownBuffers(node)
+		for _, name := range initPlanName.FindAllString(conditions(node), -1) {
+			if !slices.ContainsFunc(node.Plans, func(child analyzedNode) bool { return child.SubplanName == name }) {
+				own -= initPlans[name]
+				delete(initPlans, name)
+			}
 		}
 		touched[table] += own
 		scanned += own

@@ -28,7 +28,7 @@ func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
 	return openRequestPool(ctx, system, asRequestRole, system.sizes.Request)
 }
 
-// OpenRequestStore is system on a request pool of its own (OpenRequestPool, RequestStore).
+// OpenRequestStore copies system with a request pool in place of its owner-authorized pool.
 func OpenRequestStore(ctx context.Context, system *Store) (*Store, error) {
 	pool, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
@@ -37,15 +37,12 @@ func OpenRequestStore(ctx context.Context, system *Store) (*Store, error) {
 	return system.RequestStore(pool), nil
 }
 
-// OpenRequestPoolForTest is OpenRequestPool with at most the connections that system itself may
-// hold, for a test that pins its store to fewer connections than production's.
+// OpenRequestPoolForTest bounds the request pool by the test's own system pool ceiling.
 func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
 	return openRequestPool(ctx, system, asRequestRole, min(system.sizes.Request, system.pool.Config().MaxConns))
 }
 
-// OpenRequestPoolAsOwnerForTest is OpenRequestPoolForTest on connections that run as the tables'
-// owner. They carry the same viewer settings and meet no policy, so a test reads what a request
-// answers without row security.
+// OpenRequestPoolAsOwnerForTest carries viewer settings without changing to RequestRole.
 func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool) (*Pool, error) {
 	return openRequestPool(ctx, system, asOwnerForTest, min(system.sizes.Request, system.pool.Config().MaxConns))
 }
@@ -154,7 +151,7 @@ func checkRequestRole(ctx context.Context, q Queryer) error {
 	return fmt.Errorf("store: requests would run as the role %q, which %s, so row security would not hold them", role, strings.Join(faults, " and "))
 }
 
-// IsRequest reports whether p is a request pool (OpenRequestPool).
+// IsRequest reports whether p enforces request-local viewer state.
 func (p *Pool) IsRequest() bool { return p.request != nil }
 
 func (p *Pool) adopt(request *Pool) error {
@@ -214,8 +211,7 @@ func beginOn(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, set
 	return tx, nil
 }
 
-// CallersStatements answers the statements of batch that its sender queued, without each one that
-// this package adds to carry a request's viewer or role, and whether it added any.
+// CallersStatements excludes SQL that the store adds for viewer installation and owner-role switching.
 func CallersStatements(batch *pgx.Batch) ([]*pgx.QueuedQuery, bool) {
 	added := func(query *pgx.QueuedQuery) bool { return slices.Contains(roleStatements, query.SQL) }
 	if !slices.ContainsFunc(batch.QueuedQueries, added) {
@@ -337,8 +333,7 @@ type txStatement struct {
 	args []any
 }
 
-func (s txStatement) Query() (pgx.Rows, error) { return s.tx.Query(s.ctx, s.sql, s.args...) }
-
+func (s txStatement) Query() (pgx.Rows, error)         { return s.tx.Query(s.ctx, s.sql, s.args...) }
 func (s txStatement) Exec() (pgconn.CommandTag, error) { return s.tx.Exec(s.ctx, s.sql, s.args...) }
 
 const statementCommitTimeout = 5 * time.Second
@@ -383,9 +378,7 @@ func (r *viewedRows) finish() {
 	r.release()
 	r.err = r.end(r.Rows.Err())
 }
-
 func (r *viewedRows) Close() { r.finish() }
-
 func (r *viewedRows) Next() bool {
 	if r.Rows.Next() {
 		return true
@@ -393,7 +386,6 @@ func (r *viewedRows) Next() bool {
 	r.finish()
 	return false
 }
-
 func (r *viewedRows) Scan(dest ...any) error {
 	err := r.Rows.Scan(dest...)
 	if err != nil {
@@ -401,7 +393,6 @@ func (r *viewedRows) Scan(dest ...any) error {
 	}
 	return err
 }
-
 func (r *viewedRows) Values() ([]any, error) {
 	values, err := r.Rows.Values()
 	if err != nil {
@@ -409,7 +400,6 @@ func (r *viewedRows) Values() ([]any, error) {
 	}
 	return values, err
 }
-
 func (r *viewedRows) Err() error {
 	if err := r.Rows.Err(); err != nil {
 		return err

@@ -229,6 +229,9 @@ func TestTheJoinedFillsKeepRestrictionsBeforeAnySourceWidens(t *testing.T) {
 	place := map[string]int{}
 	for index, fill := range rowSecurityKeyFills() {
 		place[cmp.Or(fill.progress, fill.table)] = index
+		if (isJoinedFill(fill) || strings.HasSuffix(fill.progress, "_undelivered_copies")) && !fill.last {
+			t.Errorf("%s does not wait while a table is left out", fill.progress)
+		}
 	}
 	for _, order := range [][2]string{
 		{"graph_tuples" + joinedRetentionSuffix, "graph_nodes" + joinedRetentionSuffix},

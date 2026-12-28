@@ -665,8 +665,6 @@ type projectEventRow struct {
 
 type projectEventFixture struct{ accessFixture }
 
-// newProjectEventFixture is a public project whose items name its owner alone, a limited member on
-// its access list, and a private project that only the owner sees.
 func newProjectEventFixture(t *testing.T, tracer pgx.QueryTracer) (projectEventFixture, string) {
 	t.Helper()
 	const project = "SHOWN"

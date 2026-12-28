@@ -97,8 +97,6 @@ func sessionOwnerRows(t *testing.T, database *store.Store) map[string]bool {
 	return held
 }
 
-// otherAgentSessions is agent_sessions' fingerprint without the session that tie names: the server
-// records a proven session's use with its tie, before the request is read.
 func otherAgentSessions(t *testing.T, database *store.Store, tie string) string {
 	t.Helper()
 	session, _, _ := strings.Cut(tie, " ")

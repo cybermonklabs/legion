@@ -9,6 +9,8 @@ ISOLATED = {
 
 # keep
 ISSUE_POLICY = [
+    "TestARequestIsRefusedWhereItsRoleCannotBeTaken",
+    "TestARequestWorksAsTheRequestRoleWhereTheDatabaseNamesNone",
     "TestAStatementUnderAViewerCostsOneRoundTrip",
     "TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate",
     "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
@@ -110,6 +112,9 @@ go_library(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
     ],
 )
 
@@ -145,6 +150,7 @@ go_test(
         "postgresql_server",
     ],  # keep
     deps = [
+        "//packages/envoy/attributiontext",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
@@ -180,7 +186,9 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/metrics",
+        "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",

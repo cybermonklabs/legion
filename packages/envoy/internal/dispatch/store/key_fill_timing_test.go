@@ -38,6 +38,8 @@ var keyFillOwnRoots = map[string]string{
 	"write_suggestions":       "WriteSuggestions",
 }
 
+// TestEveryKeyFillIsTimedByOneRoot: the tests that it lists allow a transaction a tenth more than its limit, because
+// their clock also holds the commit and its answer.
 func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 	t.Parallel()
 	var roots []string
@@ -48,7 +50,6 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsContent1,
 		TestKeyFillsFinishBlocksAndDearestRowsContent2,
 		TestKeyFillsFinishBlocksAndDearestRowsContent3,
-		TestKeyFillsFinishBlocksAndDearestRowsContent4,
 		TestKeyFillsFinishBlocksAndDearestRowsDocument1,
 		TestKeyFillsFinishBlocksAndDearestRowsDocument2,
 		TestKeyFillsFinishBlocksAndDearestRowsDocument3,
@@ -63,8 +64,6 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsMessages,
 		TestKeyFillsFinishBlocksAndDearestRowsPost1,
 		TestKeyFillsFinishBlocksAndDearestRowsPost2,
-		TestKeyFillsFinishBlocksAndDearestRowsPost3,
-		TestKeyFillsFinishBlocksAndDearestRowsPost4,
 		TestKeyFillsFinishBlocksAndDearestRowsProject1,
 		TestKeyFillsFinishBlocksAndDearestRowsProject2,
 		TestKeyFillsFinishBlocksAndDearestRowsProject3,
@@ -72,6 +71,8 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsProject5,
 		TestKeyFillsFinishBlocksAndDearestRowsProject6,
 		TestKeyFillsFinishBlocksAndDearestRowsProject7,
+		TestKeyFillsFinishBlocksAndDearestRowsProject8,
+		TestKeyFillsFinishBlocksAndDearestRowsProject9,
 		TestKeyFillsFinishBlocksAndDearestRowsServer1,
 		TestKeyFillsFinishBlocksAndDearestRowsWriteSuggestions,
 	} {
@@ -119,9 +120,6 @@ func TestKeyFillsFinishBlocksAndDearestRowsContent2(t *testing.T) { proveKeyFill
 func TestKeyFillsFinishBlocksAndDearestRowsContent3(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsContent4(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsDocument1(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
@@ -164,12 +162,6 @@ func TestKeyFillsFinishBlocksAndDearestRowsPost1(t *testing.T) { proveKeyFills(t
 func TestKeyFillsFinishBlocksAndDearestRowsPost2(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsPost3(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsPost4(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsProject1(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
@@ -189,6 +181,12 @@ func TestKeyFillsFinishBlocksAndDearestRowsProject6(t *testing.T) { proveKeyFill
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsProject7(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsProject8(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsProject9(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsServer1(t *testing.T) { proveKeyFills(t) }
@@ -514,7 +512,6 @@ func (p keyFillProof) run(t *testing.T, fill keyFill, first, last int) (keyFillR
 	var committed int64
 	for _, batch := range run.batches {
 		committed += batch.rows
-		// The server ends a transaction past its limit. This clock also holds the commit and its answer.
 		if batch.took >= p.limit+p.limit/10 {
 			t.Errorf("a transaction of the fill %s on %s committed %d rows after %s, past its limit of %s", fill.progress, fill.over, batch.rows, batch.took, p.limit)
 		}

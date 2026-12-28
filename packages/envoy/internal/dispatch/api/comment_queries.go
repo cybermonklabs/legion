@@ -74,6 +74,11 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 		}
 		if page == nil {
 			answer, err := s.commentListAnswer(r.Context(), who, owner, artifactFilter, name, trees, basis)
+			var moved commentListMoved
+			if errors.As(err, &moved) {
+				s.answerCommentListAgain(w, r.WithContext(moved.ctx), who, owner, artifactFilter, name)
+				return
+			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -112,6 +117,17 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 		return
 	}
 	s.writeListAnswer(w, key, encoded, basis.keeps())
+}
+
+func (s *server) answerCommentListAgain(w http.ResponseWriter, r *http.Request, who model.Actor, owner owner, artifactFilter, name string) {
+	w.Header().Del("ETag")
+	again := func(w http.ResponseWriter, r *http.Request) {
+		s.answerCommentList(w, r, who, owner, artifactFilter, name)
+	}
+	if route, mounted := mountedRoute(r.Context()); mounted {
+		again = s.holdToSight(*route, again)
+	}
+	again(w, r)
 }
 
 type commentListBasis struct {
@@ -263,7 +279,7 @@ type commentReadQuery struct {
 }
 
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	who, ok := s.actingReader(w, r)
@@ -275,7 +291,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, read.Comment)
+	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, who, read.Comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -283,7 +299,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComment) (string, error) {
+func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment shapedComment) (string, error) {
 	if r.URL.RawQuery == "" {
 		return "", nil
 	}
@@ -300,45 +316,65 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComme
 	if err != nil || route.Kind != "role" {
 		return "", nil
 	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil || !actor.Proven || actor.Kind != "session" || actor.ID != session {
+	if !caller.Proven || caller.Kind != "session" || caller.ID != session {
+		return "", nil
+	}
+	principal, err := s.callerPrincipal(r)
+	if err != nil {
 		return "", err
 	}
-	principal := s.callerPrincipal(r)
 	if principal == "" {
 		return "", nil
 	}
-	for _, delivery := range comment.Deliveries {
-		old := delivery.SessionID
-		if delivery.Target != target || delivery.Attempt != attempt {
-			continue
-		}
-		if delivery.State == model.DeliveryStatePending {
-			return "", errorf(apicode.EnvoyUnavailable, "Dispatch is still recording delivery attempt %d", attempt)
-		}
-		if old == nil || *old == session || !model.DeliveryTaken(delivery.State) {
-			return "", nil
-		}
-		holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, actor, principal)
-		if err != nil {
-			return "", err
-		}
-		if !holder.allows(target) {
-			return "", errorf(apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder")
-		}
-		successors, err := s.deps.Envoy.Successors(r.Context(), *old)
-		if errors.Is(err, dispatchenvoy.ErrUnavailable) || successors.ReadPending {
-			return "", errorf(apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover")
-		}
-		if err != nil || (successors.Principal != "" && successors.Principal != principal) {
-			return "", nil
-		}
-		if !slices.Contains(successors.Successors, session) || successors.Principal == "" {
-			return "", errorf(apicode.EnvoyUnavailable, "the listener has not confirmed the role delivery handover")
-		}
-		return *old, nil
+	at := slices.IndexFunc(comment.Deliveries, func(delivery model.CommentDelivery) bool {
+		return delivery.Target == target && delivery.Attempt == attempt
+	})
+	if at < 0 {
+		return "", nil
 	}
-	return "", nil
+	shown := &comment.Deliveries[at]
+	// The answer can leave out a holder whom the caller may not see, and the listener is asked about that one too.
+	delivery, err := loadCommentDelivery(r.Context(), s.deps.Store.Pool, comment.ID, target, attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read who received delivery attempt %d of comment %s: %w", attempt, comment.ID, err)
+	}
+	old := delivery.SessionID
+	if shown.State == model.DeliveryStatePending || delivery.State == model.DeliveryStatePending {
+		return "", errorf(apicode.EnvoyUnavailable, "Dispatch is still recording delivery attempt %d", attempt)
+	}
+	if old == nil || *old == session || !model.DeliveryTaken(delivery.State) {
+		return "", nil
+	}
+	holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, caller, principal)
+	if err != nil {
+		return "", err
+	}
+	if !holder.allows(target) {
+		return "", errorf(apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder")
+	}
+	successors, err := s.deps.Envoy.Successors(r.Context(), *old)
+	if errors.Is(err, dispatchenvoy.ErrUnavailable) || successors.ReadPending {
+		return "", errorf(apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover")
+	}
+	if err != nil || (successors.Principal != "" && successors.Principal != principal) {
+		return "", nil
+	}
+	if !slices.Contains(successors.Successors, session) || successors.Principal == "" {
+		return "", errorf(apicode.EnvoyUnavailable, "the listener has not confirmed the role delivery handover")
+	}
+	return replacedHolder(shown), nil
+}
+
+// replacedHolder names the session that an attempt went to for the one that took its role over. The new holder's
+// plugin answers the attempt where both name the same, so a holder left out of the attempt gets one word in both.
+func replacedHolder(shown *model.CommentDelivery) string {
+	if shown.SessionID == nil {
+		shown.SessionID = new(contracts.DispatchHiddenWorkflowActorID)
+	}
+	return *shown.SessionID
 }
 
 func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, error) {
@@ -354,10 +390,10 @@ func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Acto
 	var replies []model.Comment
 	var blocks displaymodel.ItemBlocks
 	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if _, err := conversationVisibility(ctx, tx); err != nil {
+		var err error
+		if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
 			return err
 		}
-		var err error
 		if comment, replies, err = s.readCommentThreadRows(ctx, tx, who, id); err != nil {
 			return err
 		}

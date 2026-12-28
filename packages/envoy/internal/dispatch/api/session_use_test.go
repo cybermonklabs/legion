@@ -169,7 +169,6 @@ func TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject(t *testing.T
 	presentWhoami(t, rig, caller, "daves-broker-token")
 	wantSessionUse(t, rig.database, "ses_broker_of_dave", "SOLO", "broker", "dave", "SOLO")
 
-	// The token places a session that was used before only where its complete history names dave alone.
 	storetest.CompleteSessionHistory(t, rig.database)
 	comment("ses_of_dave_before_limit", dave)
 	wantSessionUse(t, rig.database, "ses_of_dave_before_limit", brokerTestProject, "personal", "dave", brokerTestProject)

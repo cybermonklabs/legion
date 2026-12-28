@@ -40,7 +40,8 @@ It preserves the sequence numbers on other graph facts, including findings that 
 A failure reports the whole migration set's schema difference or the first differing row of each differing table.
 For a schema comparison, a replay whose prefixes leave different schemas applies the remaining migrations in the same order to both databases.
 The test names the pair if the resulting schema dumps match the corresponding whole-set dumps.
-This attributes the schema difference alone. When the schemas differ, the test does not compare row contents.
+This attributes the schema difference alone.
+When the schemas differ, the test does not compare row contents.
 A difference that depends on a third migration can remain unattributed.
 For example, a later `CREATE TABLE u (LIKE t)` can copy a different column type if the added migration changes `t` before the copy.
 For a row comparison, the shorter replay must match both digests of every differing table.
@@ -309,6 +310,7 @@ Get the column on that list before the release reaches production, since a deplo
 
 Schema producers grant `dispatch_reader` only their named safe columns, and only when that deployment-owned role exists.
 They neither create the role nor grant table-wide or default privileges; a later column stays unreadable until its producer grants it.
+A login that dumps the database with `pg_dump --enable-row-security` needs the role `dispatch_dump_reader`, which no migration makes: with `dispatch_row_limited` or `dispatch_reader` alone, its dump leaves out rows of `going_request_posts`, `going_request_sources` and `going_events` without an error.
 
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
@@ -380,6 +382,13 @@ A migration that makes such a table writes the policy and the revoke together.
 A view without `security_invoker` reads its tables as its owner, past every policy, so each view sets it, also one that a later migration replaces.
 A `security definer` function reads past every policy too, and Postgres lets `PUBLIC` run each new function.
 So a migration that makes one revokes `EXECUTE` from `PUBLIC`, grants it only where required (`dispatch_app`), and pins `search_path` to `pg_catalog, public, pg_temp`.
+
+**A trigger function that touches a table with row security runs as its owner.**
+The rows that a trigger derives follow from the row being saved, and not from what its writer can see.
+With the caller's rights a derived row lacks what the writer cannot see, and each statement of the function asks again what the writer sees.
+So the function is `security definer`, writes only rows that follow from the saved row, and names no other row in an error, because its error reaches the writer.
+A function that keeps the caller's rights stands in `callersTriggers` (`storetest/trigger_owners_test.go`) with the reason.
+`create or replace function` takes away `security definer` and the pinned `search_path`, so a migration that replaces such a function states both again.
 
 **A request finds `events` by what they hold through an owner-run function.**
 The operators that read inside an event's `payload`, `actor` or `published_destinations` are not leakproof, so the policy keeps a request's own condition on them out of the indexes of `events`.
@@ -477,6 +486,7 @@ Migration `20261227153000_issue_list_and_run_columns` adds it to `issues_never_a
 The trigger functions that keep the three tables of the lists run as the tables' owner, since the newest event of an issue can be one that its writer may not see.
 `TestIssueListAndRunRowsShowNoHiddenIssue` reads the six tables as `dispatch_app` beside a hidden issue.
 `search_builtin_ranking` is closed to requests: the server reads and writes it on its system pool.
+`search_word_counts` and `search_word_projects` are closed too: the walk and the triggers of `search_items` write them as the tables' owner.
 
 **One partial index finds the issues under a hidden parent.**
 Migration `20261224142603_issues_cross_parents` builds `issues_cross_parents` on `issues (parent_key) include (key, project_key) where split_part(parent_key, '-', 1) <> project_key`, concurrently: every issue whose parent is in another project, the parent's project taken from its key, which no write changes.
@@ -687,9 +697,24 @@ A statement that queued a row notifies `dispatch_events` with the empty payload 
 The worker's batch (`Store.DrainSearchItemsQueue`) takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more, so an item's row follows its write within a second or two.
 The fill (`Store.FillSearchItems`) writes the rows of the items stored before those triggers, once: it walks the five kinds in key order in committed batches, resumes from the cursor in `search_items_fill`, and records the fill done with `completed_at` after the message kind.
 The migration records the fill done itself on a database that holds no searchable item.
-Both writers take one transaction-scoped advisory lock before they read, so a row written from an older read never lands over one written from a newer read.
+Every writer of the table, the worker's batch, a search's own drain and the fill, takes one transaction-scoped advisory lock before it reads (`lockSearchItemsQuery`), so a row written from an older read never lands over one written from a newer read, and none runs in a person's or an agent's write (the code-rule analyzer `searchitemswriters` holds the Go code to that).
 A fill batch reads at most `SearchItemsFillBatch` items: a pass starts at one item and each kind at one item again, and the size doubles after a batch that held that lock under half of `SearchItemsFillBatchTarget` and scales down by the target over the time held after a batch past it, since a worker batch waits behind the fill batch that holds it.
 [Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md) says how a search of the present reads the table through its bm25, GIN and btree indexes (`../api/search_bm25.go`), when it refuses until the fill is recorded done, and what it answers while any of those indexes is still being built.
+
+**The search word counts keep, per project, each word's count of its rows of `search_items`.**
+Migration `20261219040000_search_word_counts` creates `search_word_counts`, each project's count of the rows whose stored vector (`search`) holds each word, noise words too, and `search_word_projects`, each project's count of its rows that hold a word (`items`) and whether it is on the list the walk has not filled yet (`listed`), with the last key of `search_items` the walk has counted for it (`cursor_kind`, `cursor_id`, both `''` for the start of the table).
+A row of no project and a row with no word count nowhere, and a count of 0 is deleted, so a reader reads a missing row as 0.
+Three statement triggers on `search_items` with transition tables, one each for insert, update and delete (`search_items_word_counts_insert`, `_update`, `_delete`), keep them in the transaction of each statement that writes the table; the update trigger pairs its old and new rows by key and counts only the rows whose `search` or `project_key` changed.
+They count every row of a project off the list, and of a listed project only the rows at or before its cursor in `(kind, id)` order (`search_word_counts_hold`, the one copy of that rule), and apply each statement's changes with one ordered `merge` into each table (`search_word_counts_add`): an `insert … on conflict` cannot carry a negative change, since Postgres checks the proposed row's `check (items >= 0)` before it finds the conflict.
+The migration takes the search items lock, creates the triggers and lists every project of `projects` with its cursor at the start in one transaction, and reads no row of `search_items`; a project created later has no row of `search_word_projects`, so it is off the list and kept from its first row.
+The walk (`Store.FillSearchWordCounts`) fills the listed projects in one pass over `search_items` in key order, by keyset, in batches sized as the search items fill's are (`NextTimedBatch`, at most `SearchWordCountsFillBatch` rows, and one row where a batch starts the table or a kind), but against a shorter hold of the lock, `SearchWordCountsFillBatchTarget` (150 ms), so that its holds stay within 250 ms at p95, each under the search items lock: a batch starts after the smallest listed cursor, adds each row to its own project's counts where that project is listed and the row lies past its cursor, moves every listed cursor behind the batch's end to it, and takes every project off the list once no row lies past the smallest cursor.
+So a row is counted once, by the walk or by a trigger.
+`Store.RecountSearchWordCounts` lists a project again under the lock, its word counts deleted, its item count 0 and its cursor at the start, and the next walk fills it, also while a walk of another project is partway: the route for counts a write made without the triggers left wrong.
+A statement whose changes would take a project's item count or one of its word counts below zero takes that route itself and does not fail: `search_word_counts_add` lists the project the same way in the statement's transaction, which holds the search items lock, applies none of the statement's changes to it, applies them to its other projects, records the relist on the project's row (`relists` one more, `relisted_word` the word it found wrong, or `''` for the item count) and raises a warning in Postgres's own log naming the project and the count, so a wrong count never stops the worker, and the `check` stays as the backstop.
+A recount by hand leaves `relists` and `relisted_word` as they are, so they count the projects that a statement relisted, since a warning in a log is no count a reader of the deployment can rely on.
+The walk names each such project it fills, with both: at WARN, in one line `dispatch: the search word counts walk recounts a project that a statement listed again for a count it found wrong` as it begins or, for a relist while it runs, after its next batch, once for each growth of `relists` that the process has seen; and at its end in its `dispatch: the search word counts walk finished` line, as `relisted`.
+`api.RunSearchWordCountsFill` walks under the lease `search-word-counts-fill` whenever a project is listed and the search items fill is done, looking every minute.
+On its first look that finds no project listed, at its start and again after each look that found one listed, it logs `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` with `relists`, the sum of every project's `relists`, read in one statement with the list (`Store.SearchWordCountsOwed`), so that one line says both that every project is filled and whether a statement has ever relisted one.
 
 **The file text table holds the text of each uploaded file's latest version.**
 Migration `20261224024523_file_text` creates `file_text`, one row for each artifact of kind `file` that an issue or a project owns and that has a version, keyed by the artifact with a foreign key that its delete cascades to.

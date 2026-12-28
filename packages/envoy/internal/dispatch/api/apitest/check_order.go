@@ -50,6 +50,11 @@ func (r CheckOrderRequest) underAMalformedKey() CheckOrderRequest {
 	return r.answers(http.StatusBadRequest, "KEY_INVALID")
 }
 
+func (r CheckOrderRequest) underAnIgnoredKey(key string) CheckOrderRequest {
+	r.Key = key
+	return r
+}
+
 func (r CheckOrderRequest) repeated() CheckOrderRequest {
 	r.Replayed = true
 	return r
@@ -98,12 +103,16 @@ func CheckOrderCases(rows CheckOrderFixture) []CheckOrderCase {
 	removal := send(http.MethodDelete, "/api/v2/artifacts/"+rows.Removable, "").under("check-order-removal").answers(http.StatusNoContent, "")
 	add("a repeated delete of a removed document", removal, removal.repeated())
 
-	for _, version := range []string{"v1", "v2"} {
-		kept := send(http.MethodDelete, "/api/"+version+"/artifacts/"+rows.Document, "")
-		add(version+": a delete of a project's document under a malformed key", kept.underAMalformedKey())
-		refusal := kept.under("check-order-project-document-"+version).answers(http.StatusBadRequest, "ARTIFACT_PROJECT_DOCUMENT")
-		add(version+": a repeated delete of a project's document that a person has read", refusal, refusal.repeated())
+	kept := func(version string) CheckOrderRequest {
+		return send(http.MethodDelete, "/api/"+version+"/artifacts/"+rows.Document, "").answers(http.StatusBadRequest, "ARTIFACT_PROJECT_DOCUMENT")
+	}
+	add("v1: a delete of a project's document under a key that the route does not take",
+		kept("v1").underAnIgnoredKey("a key that holds spaces"), kept("v1").underAnIgnoredKey("check-order-project-document-v1"))
+	add("v2: a delete of a project's document under a malformed key", kept("v2").underAMalformedKey())
+	refusal := kept("v2").under("check-order-project-document-v2")
+	add("v2: a repeated delete of a project's document that a person has read", refusal, refusal.repeated())
 
+	for _, version := range []string{"v1", "v2"} {
 		opened := func(search string) CheckOrderRequest {
 			return send(http.MethodPost, "/api/"+version+"/search-records/"+search+"/opened-hits", `{"kind":"issue","id":"NONE-1","rank":1}`)
 		}
@@ -168,7 +177,7 @@ func CheckOrderCases(rows CheckOrderFixture) []CheckOrderCase {
 				follower(parent, "").answers(http.StatusNotFound, "NOT_FOUND"))
 		}
 		add(method+" of a follower of a missing row, /api/v2/asks/",
-			follower("/api/v2/asks/", `{"actor":`+agent+`}`).as("").answers(http.StatusNotFound, "ASK_NOT_FOUND"),
+			follower("/api/v2/asks/", `{"actor":`+agent+`}`).as("").answers(http.StatusForbidden, "FOLLOWER_FORBIDDEN"),
 			follower("/api/v2/asks/", "").answers(http.StatusNotFound, "ASK_NOT_FOUND"))
 	}
 	return cases

@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// runTimeSQLRead is each statement of a migration that runs SQL made at run time and that review read in the guard's
-// place: its migration, the words that name it, and why that SQL draws no event id.
 var runTimeSQLRead = []struct{ migration, names, reason string }{
 	{"20261225193617_search_items_candidates.up.sql", "create function public.dispatch_search_items(",
 		"runs the SELECT of dispatch_search_items_statement, made of string constants that the guard reads and index names from a closed list"},
@@ -37,8 +35,7 @@ func runTimeSQLReadAs(path string, finding eventidtest.Finding) string {
 // migration and the line of the call, or of the statement that holds it (a routine's body, an
 // EXECUTE the parser reads), with that statement's text. A sequence call that draws no event id
 // (eventidtest.Finding.Safe: store.LatestEventID's pg_catalog.currval read, a nextval or setval of
-// one plain literal naming another sequence) is no offence. Run-time SQL that runTimeSQLRead names is
-// none either, and listed holds the names of each such statement.
+// one plain literal naming another sequence) is no offence.
 func migrationEventIDOffences(path, sql string) (offences, listed []string) {
 	analysis, err := eventidtest.Analyze(sql)
 	if err != nil {

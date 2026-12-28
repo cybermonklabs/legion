@@ -45,7 +45,6 @@ func seedRacedChildren(t *testing.T, database *Store) {
 
 type racedWrite struct{ name, table, statement, move string }
 
-// reference_excerpt_freshness has no foreign key to its document, so its stamp alone takes the lock on it.
 var racedWrites = []racedWrite{
 	{"new content", "artifacts", `update artifacts set name = 'Renamed' where id = '` + racedFile + `'`, racedVersion},
 	{"another parent", "reference_excerpt_freshness", `update reference_excerpt_freshness set artifact_id = '` + racedOtherFile + `'`, racedOtherVersion},
@@ -87,6 +86,8 @@ func raceChildWithMove(t *testing.T, database *Store, write racedWrite, childFir
 	return !early
 }
 
+// TestAChildAndItsParentsKeyMoveAgreeInBothOrders: reference_excerpt_freshness has no foreign key to its document, so
+// there the stamp alone takes the lock on it.
 func TestAChildAndItsParentsKeyMoveAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
 	for _, write := range racedWrites {

@@ -16,9 +16,8 @@ var (
 // ObserveRequestStatementsForTest gives observe each statement that a request pool opened after this call sends as
 // RequestRole, just before it is sent: each member of a batch and each statement of a transaction, with its text as it
 // goes to the database and its arguments. It leaves out what runs as the owner and the SQL that the store adds itself.
-// The arguments are the caller's data: the test index checker may keep them in private evidence files when
-// TEST_INDEX_EVIDENCE_DIR is set. A test process calls this once, before it opens a pool. With no observer a pool sends
-// its statements unwrapped.
+// The arguments are the caller's data; an observer decides whether and where to retain them.
+// A test process calls it once, before it opens a pool. With no observer a pool sends its statements unwrapped.
 func ObserveRequestStatementsForTest(observe func(ctx context.Context, sql string, args []any)) {
 	observeRequestStatement = observe
 }

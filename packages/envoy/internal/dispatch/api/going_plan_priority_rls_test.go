@@ -190,6 +190,51 @@ func testGoingPriorityReview(t *testing.T, operation string) {
 	}
 }
 
+func TestAReviewJudgesATokensPlanByWhatTheRunSees(t *testing.T) {
+	t.Parallel()
+	for _, member := range []string{"needs_add", "parent"} {
+		t.Run(member, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			blocker := createTestIssue(t, w.alice, "VAULT", "A private blocker")
+			target := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry timetable")
+			file := func(project, title string) string {
+				t.Helper()
+				filed := dispatchRequest(t, w.alice, http.MethodPost, "/api/v2/issues", map[string]any{"project": project, "title": title, "force": true}, "")
+				requireCommandStatus(t, "file "+title, filed, http.StatusCreated)
+				return decodeBody[model.Issue](t, filed).Key
+			}
+			parent, more := file("VAULT", "A private parent"), file(commandWitnessProject, "Another ferry's timetable")
+			requireCommandStatus(t, "put the target below and behind the private issue", dispatchRequest(t, w.alice, http.MethodPatch,
+				"/api/v2/issues/"+target, map[string]any{"parent": parent, "blocked_by": []string{blocker}, "priority": 2}, ""), http.StatusOK)
+			seedExec(t, w.db, "make the blocker's project private", `update projects set owner=$1, visibility='private' where key='VAULT'`, commandWitnessBob)
+			seedMember(t, w.db, w.server.deps, commandWitnessAlice, "full", "VAULT")
+			token := mintPersonalToken(t, w.alice, "", "planner", []string{model.ScopePerson})
+			tool, arguments := "dispatch_issue_blocker_add", map[string]any{"issue": target, "blocked_by": []string{more}}
+			if member == "parent" {
+				tool, arguments = "dispatch_issue_update", map[string]any{"issue": target, "parent": more}
+			}
+			path, client := startGoingPriorityPlan(t, w, token, agentwire.PlanChange{Tool: tool, Arguments: commandJSON(t, arguments)})
+			plan := w.readPlan(t, path)
+			reviewed := w.review(t, path, plan, commandTick{Row: 0, Tick: true})
+			requireCommandStatus(t, "approve the plan", reviewed, http.StatusOK)
+			if approved := decodeBody[goingplan.Plan](t, reviewed); approved.State != "approved" {
+				t.Fatalf("the first review leaves the plan %s: %s", approved.State, reviewed.Body)
+			}
+			applyCommandRows(t, client, plan.Run, []int{0})
+			kept, err := goingplan.PlanOf(t.Context(), w.db.Pool, plan.Run, commandWitnessAlice)
+			if err != nil || kept == nil || kept.State != "done" {
+				t.Fatalf("the applied plan = %+v, %v", kept, err)
+			}
+			for _, private := range []string{blocker, parent} {
+				if stored := string(commandJSON(t, kept)); strings.Contains(stored, private) {
+					t.Errorf("the stored plan names %s, which the run does not see: %s", private, stored)
+				}
+			}
+		})
+	}
+}
+
 func TestTokenStartedGoingChildReviewChecksInheritedPriority(t *testing.T) {
 	t.Parallel()
 	testGoingPriorityReview(t, "create")

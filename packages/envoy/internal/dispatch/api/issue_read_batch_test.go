@@ -588,10 +588,9 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
 	trips, batched := counter.takeBatched()
-	const settings = "select set_config('role', 'dispatch_app', true), " +
-		"set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_person', $2, true), " +
+	const settings = "select set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_person', $2, true), " +
 		"set_config('dispatch.viewer_session', $3, true), set_config('dispatch.viewer_project', $4, true), " +
-		"set_config('dispatch.viewer_open', $5, true)"
+		"set_config('dispatch.viewer_open', $5, true), set_config('role', coalesce(public.dispatch_role_for_build(2), 'dispatch_app'), true)"
 	if want := []string{access.VisibleProjectsSQL, "batch of 2 statements"}; !slices.Equal(trips, want) {
 		t.Errorf("row read round trips = %v; want its grant read and one batch of its two statements", issueReadStatementNames(trips))
 	}

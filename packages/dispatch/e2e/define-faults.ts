@@ -371,7 +371,8 @@ async function installTrigger(
         execute format('create sequence ${SCHEMA}.pid_%s minvalue 0 start 0', n);
       end loop;
     end $$`,
-    `create function ${SCHEMA}.fault() returns trigger language plpgsql as $$
+    // A request's insert fires it as dispatch_app, which has no right in this schema.
+    `create function ${SCHEMA}.fault() returns trigger language plpgsql security definer as $$
       declare n bigint;
       begin
         if ${condition} then

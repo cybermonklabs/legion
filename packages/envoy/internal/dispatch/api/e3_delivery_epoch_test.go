@@ -155,11 +155,9 @@ func nextTimelineDelta(t *testing.T, client *socketClient, sub string) DeliveryL
 	}
 }
 
-// TestADeliveryViewHidesTheTitleOfAHiddenIssue: a timeline holds one pull request on a public issue
-// and one on an issue of VAULT, a private project. Bob, a full member outside VAULT, is sent the
-// public issue's title and not the hidden one's; Carol, whom VAULT's access list names, is sent both.
-// Control: take readerContext out of deliveryHub.read, so the server's own work reads the view, and
-// Bob is sent the hidden title.
+// TestADeliveryViewHidesTheTitleOfAHiddenIssue: a full member outside a private project is sent a timeline without the
+// title of its issue, and a member on its access list is sent it. Control: take readerContext out of deliveryHub.read, so
+// the server's own work reads the view, and the outsider is sent the title.
 func TestADeliveryViewHidesTheTitleOfAHiddenIssue(t *testing.T) {
 	t.Parallel()
 	const bob, carol = "bob@example.com", "carol@example.com"
@@ -197,10 +195,9 @@ func TestADeliveryViewHidesTheTitleOfAHiddenIssue(t *testing.T) {
 	}
 }
 
-// TestASharedDeliveryViewSplitsWhenAProjectTurnsPrivate: while every project is public, alice's and
-// Bob's pages share one view, which is read as one of them. VAULT turns private under alice, and
-// Bob's page loses the title of its issue while alice's still follows it. Control: take
-// refreshSocketReaders out of the hub's worker and Bob's page is never sent the title's removal.
+// TestASharedDeliveryViewSplitsWhenAProjectTurnsPrivate: two people share one view while every project is public. Once a
+// project turns private under one of them, the other's page loses the title of its issue. Control: take
+// refreshSocketReaders out of the hub's worker, and that page is never sent the title's removal.
 func TestASharedDeliveryViewSplitsWhenAProjectTurnsPrivate(t *testing.T) {
 	t.Parallel()
 	const alice, bob = "alice", "bob@example.com"
@@ -228,8 +225,8 @@ func TestASharedDeliveryViewSplitsWhenAProjectTurnsPrivate(t *testing.T) {
 		if !strings.Contains(string(opened[login].Body), title) {
 			t.Fatalf("%s's timeline lacks the title while VAULT is public: %s", login, opened[login].Body)
 		}
+		hub.settlePastQuiet(t)
 	}
-	hub.settle(t)
 
 	epoch := rig.served.socketAccess.Epoch()
 	makeMessageProjectPrivate(t, rig.served.deps)
@@ -243,6 +240,100 @@ func TestASharedDeliveryViewSplitsWhenAProjectTurnsPrivate(t *testing.T) {
 	hub.passQuiet(t)
 	for held = opened[alice].Body; !strings.Contains(string(held), renamed); {
 		held = applyLiveDelta(t, deliveryLiveTimeline, held, nextTimelineDelta(t, clients[alice], "timeline"))
+	}
+}
+
+// TestAPublicPageGetsTheReadThatAnAccessChangeOvertook: while a view is read for a page, an access change ends the page's
+// epoch and a change marks the view again. The page is sent that read at once. Control: let renewReaderLocked answer from
+// an unmarked view alone, and the page gets no snapshot.
+func TestAPublicPageGetsTheReadThatAnAccessChangeOvertook(t *testing.T) {
+	t.Parallel()
+	const alice = "alice"
+	database := storetest.Open(t)
+	seedPeople(t, database, alice)
+	gate := storetest.NewStatementGate()
+	database = tracePublicSocketStore(t, database, gate)
+	now := time.Now().UTC()
+	clock := clocktest.New(now)
+	rig := newLiveSocketRig(t, testServerOptions{store: database, clock: clock}, nil)
+	hub := rig.hubOnClock(clock).hub
+	createPlainIssue(t, rig.handler, "OPEN")
+	seedHubSettings(t, database)
+	upsertPR(t, database, hubPR(1, now.Add(-time.Hour)))
+
+	overtaken := make(chan struct{})
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return strings.Contains(query.SQL, "pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)")
+	}, func(context.Context, *pgx.Conn) {
+		rig.served.socketAccess.Invalidate()
+		hub.mu.Lock()
+		hub.dirtyAllLocked(hub.generation, now, deliveryMarkFeed)
+		hub.mu.Unlock()
+		close(overtaken)
+	})
+	client := rig.dialBuild(t, "dev", asUser(alice))
+	client.send(t, deliverySubscribe("timeline", timelineRange(now.Add(-48*time.Hour), now, "")))
+	client.snapshot(t, "timeline")
+	select {
+	case <-overtaken:
+	default:
+		t.Fatal("the page was sent its snapshot before the access change, so this proves nothing")
+	}
+}
+
+// TestAPublicPageThatWaitsForAFreshReadIsSentNoOlderOne: a page opens a view that a change has marked, and an access change
+// comes before the view is read again. The page's first answer is the fresh read. Control: let renewReaderLocked answer
+// a page from which nothing was withheld, and its first answer holds the old title.
+func TestAPublicPageThatWaitsForAFreshReadIsSentNoOlderOne(t *testing.T) {
+	t.Parallel()
+	const alice, bob = "alice", "bob@example.com"
+	const title, renamed = "The first name of the issue", "The issue under its second name"
+	database := storetest.Open(t)
+	seedPeople(t, database, alice, bob)
+	now := time.Now().UTC()
+	clock := clocktest.New(now)
+	rig := newLiveSocketRig(t, testServerOptions{store: database, clock: clock}, nil)
+	hub := rig.hubOnClock(clock)
+	issue := createPlainIssue(t, rig.handler, "OPEN")
+	patchHubIssue(t, rig.handler, issue, map[string]any{"title": title})
+	seedHubSettings(t, database)
+	upsertPR(t, database, prNaming(1, now.Add(-time.Hour), issue))
+	open := func(login string) *socketClient {
+		t.Helper()
+		client := rig.dialBuild(t, "dev", asUser(login))
+		client.send(t, deliverySubscribe("timeline", timelineRange(now.Add(-48*time.Hour), now, "")))
+		return client
+	}
+	awaitBothCurrent := func(when string) {
+		t.Helper()
+		testwait.Until(t, "two pages of one view, each with a current reader, "+when+" (how many there are)", func() (int, bool) {
+			hub.hub.mu.Lock()
+			defer hub.hub.mu.Unlock()
+			current := 0
+			for _, view := range hub.hub.generation.views {
+				for sub := range view.subs {
+					if !epochEnded(sub.readerEpoch) {
+						current++
+					}
+				}
+			}
+			return current, current == 2 && len(hub.hub.generation.views) == 1
+		})
+	}
+
+	if body := string(open(alice).snapshot(t, "timeline").Body); !strings.Contains(body, title) {
+		t.Fatalf("the first page lacks the issue's title: %s", body)
+	}
+	hub.settlePastQuiet(t)
+	patchHubIssue(t, rig.handler, issue, map[string]any{"title": renamed})
+	hub.settle(t)
+	waiting := open(bob)
+	awaitBothCurrent("once the second page subscribed")
+	rig.served.socketAccess.Invalidate()
+	awaitBothCurrent("after the access change")
+	hub.passQuiet(t)
+	if body := string(waiting.snapshot(t, "timeline").Body); !strings.Contains(body, renamed) {
+		t.Fatalf("the first answer of a page that waited for a fresh read is an older one: %s", body)
 	}
 }
 

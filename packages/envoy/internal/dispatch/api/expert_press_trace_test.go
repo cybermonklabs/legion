@@ -581,7 +581,6 @@ func (expertPressTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data
 func (expertPressTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if trace := expertPressTraceOf(ctx); trace != nil {
 		span := expertPressSpan{trace: trace, start: time.Now()}
-		// The statements that give a request its role and viewer travel in the round trip of the statement they serve.
 		callers, _ := store.CallersStatements(data.Batch)
 		ctx = trace.statementCounter.TraceBatchStart(ctx, conn, pgx.TraceBatchStartData{Batch: &pgx.Batch{QueuedQueries: callers}})
 		return context.WithValue(ctx, expertPressBatch, span)

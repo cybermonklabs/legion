@@ -534,6 +534,33 @@ func TestClaimLivenessDatesWhenAnUnresponsiveHoldersClaimComesFree(t *testing.T)
 			t.Errorf("%s: holder_state/last_seen/takeable_at = %s, want %s", tc.name, got, tc.want)
 		}
 	}
+	outside := roster
+	outside.sees = func(project string) bool { return project == "PUB" }
+	outside.shown = map[string]bool{"ses-live": true}
+	placed := func(id, project string) *model.IssueClaim {
+		held := claim("session", id)
+		held.Actor.Project = &project
+		return held
+	}
+	late := time.UnixMilli(lastSeen).Add(21 * time.Minute).UTC()
+	for _, tc := range []struct {
+		name  string
+		claim *model.IssueClaim
+		at    time.Time
+		want  string
+	}{
+		{"a live holder of a hidden project", placed("ses-live", "PRIV"), now, "unknown null null"},
+		{"an unresponsive holder of a hidden project", placed("ses-stalled", "PRIV"), now, "unknown null null"},
+		{"the same once its claim can be taken", placed("ses-stalled", "PRIV"), late, "unknown null " + late.Format(time.RFC3339)},
+		{"an ended holder of a hidden project", placed("ses-ended", "PRIV"), now, "unknown null " + now.Format(time.RFC3339)},
+		{"a hidden session whose claim names no project", claim("session", "ses-stalled"), now, "unknown null null"},
+		{"a visible holder", placed("ses-live", "PUB"), now, "live " + seen + " null"},
+		{"an ended holder whose claim names no project", claim("session", "ses-ended"), now, "gone null " + now.Format(time.RFC3339)},
+	} {
+		if got := text(outside.claimLiveness(tc.claim, tc.at)); got != tc.want {
+			t.Errorf("%s, to a reader outside its project: %s, want %s", tc.name, got, tc.want)
+		}
+	}
 	silent := routeRoster{reason: model.RouteReasonUnreachable}
 	if got := text(silent.claimLiveness(claim("session", "ses-live"), now)); got != "unknown null null" {
 		t.Fatalf("with no list to judge by: %s, want unknown null null", got)

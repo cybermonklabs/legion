@@ -40,14 +40,16 @@ func TestAProjectMadeAfterTheGrantsKeepsWhatItsIssuesPassDown(t *testing.T) {
 	for _, call := range []struct {
 		name, method, path string
 		body               any
+		snapshot           bool
 	}{
-		{"v1 list", http.MethodGet, "/api/v1/issues?project=PUB", nil},
-		{"v1 rank list", http.MethodGet, "/api/v1/issues?project=PUB&order=rank&limit=20", nil},
-		{"v2 list", http.MethodGet, "/api/v2/issues?project=PUB", nil},
-		{"v1 issue", http.MethodGet, "/api/v1/issues/PUB-1", nil},
-		{"v2 issue", http.MethodGet, "/api/v2/issues/PUB-1", nil},
-		{"v1 write", http.MethodPatch, "/api/v1/issues/PUB-1", map[string]any{"title": "Retitled"}},
-		{"v2 write", http.MethodPatch, "/api/v2/issues/PUB-1", map[string]any{"title": "Retitled"}},
+		{"v1 list", http.MethodGet, "/api/v1/issues?project=PUB", nil, true},
+		{"v1 rank list", http.MethodGet, "/api/v1/issues?project=PUB&order=rank&limit=20", nil, false},
+		{"v2 list", http.MethodGet, "/api/v2/issues?project=PUB", nil, true},
+		{"v1 issue", http.MethodGet, "/api/v1/issues/PUB-1", nil, false},
+		{"v2 issue", http.MethodGet, "/api/v2/issues/PUB-1", nil, false},
+		{"v2 issue in a snapshot", http.MethodGet, "/api/v2/issues/PUB-1?include=design_gates,reach,legion", nil, true},
+		{"v1 write", http.MethodPatch, "/api/v1/issues/PUB-1", map[string]any{"title": "Retitled"}, false},
+		{"v2 write", http.MethodPatch, "/api/v2/issues/PUB-1", map[string]any{"title": "Retitled"}, false},
 	} {
 		for _, state := range []string{"unprepared", "preparing", "cancelled"} {
 			if state == "cancelled" && call.method == http.MethodGet {
@@ -97,7 +99,7 @@ func TestAProjectMadeAfterTheGrantsKeepsWhatItsIssuesPassDown(t *testing.T) {
 					issue := decodeBody[model.Issue](t, response)
 					parent, from, priority = issue.Parent, issue.PriorityFrom, issue.ResolvedPriority
 				}
-				if state == "preparing" || call.name == "v2 list" {
+				if state == "preparing" && !call.snapshot {
 					if parent != nil || from != nil || priority == nil || *priority != 0 || strings.Contains(response.Body.String(), "NEWER") {
 						t.Errorf("an answer that names no issue of NEWER holds parent %v, priority source %v and priority %v, want the priority 0 alone: %s", parent, from, priority, response.Body)
 					}

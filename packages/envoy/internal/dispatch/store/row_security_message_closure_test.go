@@ -29,9 +29,9 @@ func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
 	changeRow(t, database, `insert into broadcasts (id, author, body, delivery)
 		values ($1, '{"kind":"user","id":"carol","project":"ALPHA"}', 'summary', 'btw')`, closureBroadcast)
 	changeRow(t, database, `insert into messages (id, author, target, body, created_at)
-		values ($1, '{"kind":"user","id":"carol","project":"ALPHA"}', 'person:dave', 'quoted source', '2026-01-01T00:00:00Z')`, closureSource)
-	changeRow(t, database, `insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote, broadcast_id, broadcast_position, created_at)
-		values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'filled summary', $2, 'quoted source', $3, 1, '2026-01-02T00:00:00Z')`,
+		values ($1, '{"kind":"user","id":"carol","project":"ALPHA"}', 'session:closure', 'quoted source', '2026-01-01T00:00:00Z')`, closureSource)
+	changeRow(t, database, `insert into messages (id, target, author, body, in_reply_to, replies_to_quote, broadcast_id, broadcast_position, created_at)
+		values ($1, 'session:closure', '{"kind":"user","id":"carol","project":"ALPHA"}', 'filled summary', $2, 'quoted source', $3, 1, '2026-01-02T00:00:00Z')`,
 		closureMessage, closureSource, closureBroadcast)
 	replies := []string{closureFirst, closureSecond}
 	if reverse {
@@ -43,7 +43,7 @@ func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
 			at = "2026-01-02T02:00:00Z"
 		}
 		changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote, created_at)
-			values ($1, '{"kind":"user","id":"dave","project":"GAMMA"}', 'person:erin', 'captured reply', $2, 'filled summary', $3)`,
+			values ($1, '{"kind":"user","id":"dave","project":"GAMMA"}', 'session:closure', 'captured reply', $2, 'filled summary', $3)`,
 			reply, closureMessage, at)
 	}
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1`, closureMessage),
@@ -52,11 +52,11 @@ func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
 
 func messageClosureRefreshSQL(t *testing.T, classes RowSecurityList) string {
 	t.Helper()
-	targets, err := classes.targetRows("messages", true)
+	targets, err := classes.targetRowsFrom("messages", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	owners, err := classes.ownerGuardRows("messages", true)
+	owners, err := classes.ownerGuardRowsFrom("messages", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		t.Fatal(err)
 	}
 	wantUpdated := slices.DeleteFunc(append(slices.Clone(names), "going_requests"), func(name string) bool {
-		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys", "search_term_queue"}, name)
+		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys", "search_term_queue", "user_threads"}, name)
 	})
 	slices.Sort(wantUpdated)
 	slices.Sort(updated)
@@ -274,7 +274,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		t.Errorf("late maintenance restamped %v, want %v", updated, wantUpdated)
 	}
 	changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote, created_at)
-		values ($1, '{"kind":"user","id":"dave","project":"GAMMA"}', 'person:erin', 'later reply', $2, 'filled summary', '2026-01-02T03:00:00Z')`,
+		values ($1, '{"kind":"user","id":"dave","project":"GAMMA"}', 'session:closure', 'later reply', $2, 'filled summary', '2026-01-02T03:00:00Z')`,
 		closureLateReply, closureMessage)
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1`, closureLateReply),
 		`{"project_key":"GAMMA","target_project_keys":["ALPHA","BETA"],"copied_project_keys":["ALPHA","BETA"]}`)
@@ -351,6 +351,8 @@ func TestLateMessageProtectionTakesRepliesInCreationOrder(t *testing.T) {
 			database, classes := openTestStore(t), contentSQLRegistry()
 			installPropagation(t, database, classes, "messages", "broadcasts")
 			seedMessageClosure(t, database, reverse)
+			// A message's new keys reach only its replies without a project, which name the person that it is from.
+			changeRow(t, database, `update messages set author = '{"kind":"user","id":"dave"}' where in_reply_to = $1`, closureMessage)
 			changeRow(t, database, `update messages set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`, closureSource)
 			places := messageClosurePlace(t, database)
 

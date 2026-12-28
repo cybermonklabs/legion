@@ -376,9 +376,6 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 // held clock also keeps the listener client's window on the one send open however late the
 // stand-in's answer is read: the stand-in answers every call at once and nothing in the send tries
 // again, so no step of the run waits on a timer of the server's.
-//
-// The store opens a connection for every sender: a test's request pool holds no more than its
-// system pool, whose production size is too small for all the inserts to wait at once.
 func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 	t.Parallel()
 	const senders = 16

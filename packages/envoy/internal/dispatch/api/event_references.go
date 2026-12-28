@@ -26,7 +26,7 @@ func (s *server) eventReferenceReader(ctx context.Context, viewer model.Viewer, 
 		if !ok {
 			return nil, fmt.Errorf("event %d has no JSON payload to project", event.ID)
 		}
-		if !bytes.Contains(raw, referencesChangedMember) || !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
+		if !bytes.Contains(raw, referencesChangedPrefix) || !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
 			continue
 		}
 		var fields map[string]json.RawMessage

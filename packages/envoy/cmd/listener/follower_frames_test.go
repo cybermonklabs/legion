@@ -45,7 +45,7 @@ func relayFrames(rig *privateRig, private *privateProjects) frameJudge {
 
 func limitedMemberFrames(subject string, data []byte) frameVerdict {
 	_, _, frame := privateFrameProjects(payloadSession, bus.SessionMessage{Subject: subject, Data: data})
-	return frame.project(data, func(string) bool { return true }, func() bool { return false })
+	return frame.project(data, func(string) bool { return true }, func() bool { return false }, func() bool { return false })
 }
 
 func edgeFrames(projects ...string) frameJudge {

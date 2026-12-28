@@ -507,7 +507,6 @@ const advancesLiveNow = `priority_nodes n on n.kind = '` + prioritystore.KindPri
 
 const advancesLiveAtCut = `priorities_live_at_cut n on n.id = newest.to_id`
 
-// Bounded by parentDepthCap, which no chain passes (refuseParentTooDeep).
 func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias string) string, limited bool) string {
 	seedJoin, seedSeen, childSeen := "", "", ""
 	narrow := `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`
@@ -919,13 +918,11 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	pinned := query.Get("pinned") == "true"
 	login := ""
 	if pinned {
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
 		login = actor.ID
-	} else if !s.requireAuthenticated(w, r) {
-		return
 	}
 	project := strings.TrimSpace(query.Get("project"))
 	statuses := parseStatusFilter(query["status"])
@@ -1700,7 +1697,7 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if read.Route != nil || issueClaimSession(read.Claim) != "" {
-		roster := s.routeRosterOrUnknown(r.Context())
+		roster := s.shownRosterOrUnknown(r.Context())
 		read.IssueRouteReach = roster.reach(read.Route)
 		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
 	}

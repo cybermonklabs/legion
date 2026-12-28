@@ -5,26 +5,18 @@ import (
 	"slices"
 )
 
-// sourceLock says what a stamp's key share on a source row is for.
 type sourceLock struct {
-	// orders says that the lock orders the stamp with a change of the source's keys.
-	orders bool
-	// requires says that the lock keeps a required parent in place until the stamp's write ends.
+	orders   bool
 	requires bool
 }
 
 func (s sourceLock) held() bool { return s.orders || s.requires }
 
 func (l RowSecurityList) sourceLock(source stampSource, guardParent bool) sourceLock {
-	// A request's posts name it by a foreign key, so none exists at its insert. No statement changes what a request is
-	// about, and a post whose keys change updates its request, which then reads its posts again.
 	posts := source.Table == "going_request_posts"
 	return sourceLock{orders: l[source.Table].FixedKeys == "" && !posts, requires: guardParent && source.Required != ""}
 }
 
-// lockCondition is when a stamp of name takes lock on source, and is empty where it never does. A stamp that reads a
-// source without a lock is ordered by its own row's lock, because the source's propagation stamps the row again, so it
-// refuses a source whose keys can change and that no propagation covers.
 func (l RowSecurityList) lockCondition(name string, source stampSource, lock sourceLock) (string, error) {
 	followed := source.live || source.reversed
 	if followed && l[source.Table].FixedKeys == "" && !l.stampsAgain(name, source) {
@@ -67,13 +59,10 @@ func (l RowSecurityList) stampsAgain(name string, source stampSource) bool {
 		slices.ContainsFunc(l[source.Table].Changes, func(changed RowSecurityParent) bool { return changed.Table == name })
 }
 
-// passesKeys says whether a change of a row's stored keys can reach other rows.
 func (t RowSecurityTable) passesKeys() bool {
 	return t.Keyed() && (!t.Unkeyed || t.TargetOnly) && !t.View && t.PartitionOf == "" && len(t.CustomKeyColumns) == 0
 }
 
-// liveEdges are the edges by which a change of parent's keys, or their first ones, stamps the rows of child again, each
-// condition once.
 func (l RowSecurityList) liveEdges(parent, child string) []RowSecurityParent {
 	above, below := l[parent], l[child]
 	if !above.passesKeys() || !below.Keyed() || below.View || below.PartitionOf != "" || len(below.CustomKeyColumns) != 0 {
@@ -90,7 +79,6 @@ func (l RowSecurityList) liveEdges(parent, child string) []RowSecurityParent {
 	return edges
 }
 
-// rowOrder is the order in which one write takes several rows of name.
 func (l RowSecurityList) rowOrder(name string) ([]string, error) {
 	order := l[name].KeyOrder
 	if len(order) == 0 {

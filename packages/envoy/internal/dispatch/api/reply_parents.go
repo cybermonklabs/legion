@@ -22,17 +22,13 @@ const (
 	quotedUUIDSize = len(`"00000000-0000-0000-0000-000000000000"`)
 )
 
-// postMembers each name one post by its id: the message that an answer answers, and the answer that
-// a delivery got.
-var postMembers = [...][]byte{[]byte(`"in_reply_to"`), []byte(`"reply_id"`)}
+var postMembers = [...][]byte{[]byte(`"in_reply_to"`), []byte(`"reply_id"`), []byte(`"broadcast_id"`)}
 
 type namedPost struct {
 	id         string
 	start, end int
 }
 
-// namedPosts finds each post that a member of postMembers names in encoded, at any depth, and where
-// its value stands, in the order of encoded.
 func namedPosts(encoded []byte) []namedPost {
 	var named []namedPost
 	for _, name := range postMembers {
@@ -43,7 +39,6 @@ func namedPosts(encoded []byte) []namedPost {
 			}
 			start := at + found
 			at = start + len(name)
-			// Inside a text the member's own quotes are escaped.
 			if start > 0 && encoded[start-1] == '\\' {
 				continue
 			}
@@ -64,7 +59,6 @@ func namedPosts(encoded []byte) []namedPost {
 	return named
 }
 
-// blankPosts replaces with null each of named that readable does not hold.
 func blankPosts(encoded []byte, named []namedPost, readable map[string]bool) ([]byte, bool) {
 	var shown []byte
 	at := 0
@@ -81,9 +75,6 @@ func blankPosts(encoded []byte, named []namedPost, readable map[string]bool) ([]
 	return append(shown, encoded[at:]...), true
 }
 
-// hideNamedPosts blanks the posts that encoded names and ctx's viewer may not read. An answer that
-// quotes nothing follows its own writer, so a reader can see it without the message it answers, and
-// that message without the answer.
 func (s *server) hideNamedPosts(ctx context.Context, encoded []byte) ([]byte, bool, error) {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
@@ -107,18 +98,19 @@ func (s *server) hideNamedPosts(ctx context.Context, encoded []byte) ([]byte, bo
 
 type askedPostsKey struct{}
 
-// askedPosts keeps what a request has read about posts. The events of a page are projected before
-// the page is written, and its answer names the same posts again.
 type askedPosts struct {
 	mu       sync.Mutex
+	sees     []string
+	open     bool
 	readable map[string]bool
 }
 
-// A comment's delivery names its answer, a comment, in the member that a message's delivery uses.
 const readablePostsStatement = `
 	select id::text from messages where id = any($1::uuid[])
 	union all
-	select id::text from comments where id = any($1::uuid[])`
+	select id::text from comments where id = any($1::uuid[])
+	union all
+	select id::text from broadcasts where id = any($1::uuid[])`
 
 func (s *server) readablePosts(ctx context.Context, viewer model.Viewer, ids []string) (map[string]bool, error) {
 	asked, _ := ctx.Value(askedPostsKey{}).(*askedPosts)
@@ -127,6 +119,9 @@ func (s *server) readablePosts(ctx context.Context, viewer model.Viewer, ids []s
 	}
 	asked.mu.Lock()
 	defer asked.mu.Unlock()
+	if asked.open != viewer.Open || !slices.Equal(asked.sees, viewer.Sees) {
+		asked.sees, asked.open, asked.readable = viewer.Sees, viewer.Open, nil
+	}
 	slices.Sort(ids)
 	ids = slices.DeleteFunc(slices.Compact(ids), func(id string) bool {
 		_, known := asked.readable[id]

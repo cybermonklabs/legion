@@ -54,6 +54,9 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	tour.writeTwoTasks(t, issue)
 	tour.publishRoleHolders(t, issue, tourHolders)
 	tour.publishRoleHolderSessionSet(t, issue, tourSessionHolders(issue))
+	seedExec(t, tour.database, "place the role holders in HIDDEN", `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
+		select distinct session, $1, true, array[$1::text] from issue_role_session_holders where issue_key = $2
+		on conflict (id) do nothing`, sightHidden, issue.Key)
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": sightHidden, "title": "A finished HIDDEN issue", "spec": "# Spec\n\nHIDDEN's finished passage.",
 		"labels": []string{"HIDDEN-area"},

@@ -194,7 +194,9 @@ var readsWithoutAViewer = map[string]string{
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
 	"RemovedBlockNode": nodeDetail,
 	"ScopeSources":     serverWork,
-	"SourceText":       serverWork,
+	"ShortCardSourcesReadable": noNode + " - whether the person who asked for a run may still read each source of it, by the row " +
+		"policy's keys of that source (access.StoredRowReadable)",
+	"SourceText": serverWork,
 	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
 		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
@@ -610,7 +612,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 	return artifact
 }
 
-var writerSigned = []string{"PreventionRetractions"}
+var writerSigned = []string{"PreventionRetractions", "ShortCardSourcesReadable"}
 
 type recordingQueryer struct {
 	inner      BatchQueryer

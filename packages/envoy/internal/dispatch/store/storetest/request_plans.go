@@ -72,8 +72,6 @@ var judgementSettings = []string{
 	"set local enable_memoize = off",
 }
 
-// onePrivateProject keeps the check in the state that the policies are for. While nothing is private, each function that
-// asks for the viewer's projects reads every project.
 const onePrivateProject = `update public.projects set visibility = 'private' where key = (select min(key) from public.projects)`
 
 func prepareTables(ctx context.Context, tx pgx.Tx, rows []string) (checkCatalog, error) {
@@ -170,8 +168,9 @@ func searchesOf(ctx context.Context, tx pgx.Tx, statements []requestStatement, p
 	return planned, nil
 }
 
+// A fetch is among them because its cursor's query is judged where the cursor is declared.
 var sessionCommands = []string{
-	"set", "reset", "show", "lock", "notify", "listen", "unlisten", "savepoint", "release", "rollback",
+	"set", "reset", "show", "lock", "notify", "listen", "unlisten", "savepoint", "release", "rollback", "fetch",
 }
 
 var quotedOrComment = regexp.MustCompile(`(?s)'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|/\*.*?\*/`)

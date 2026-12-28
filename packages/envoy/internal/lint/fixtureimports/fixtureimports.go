@@ -16,8 +16,8 @@ var Analyzer = newAnalyzer(issuecolumns.Writers)
 const serverPackage = report.ModulePath + "/cmd/dispatch"
 
 // Fixtures is how many writers of issuecolumns.Writers the rule holds to the exemption: the
-// delivery history fixture, the command bar evaluation seed, the two corpus fixtures and the
-// rows of the owner-run functions' index proof.
+// delivery history fixture, the command bar evaluation seed, the two corpus fixtures and the rows
+// of the owner function proofs.
 const Fixtures = 5
 
 func newAnalyzer(writers []issuecolumns.Writer) *analysis.Analyzer {

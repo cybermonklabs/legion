@@ -495,8 +495,6 @@ func unspared(holders, spared map[string]bool) []string {
 	return others
 }
 
-// fillEventLog writes count events of no project, and the owner columns that the row-security trigger would
-// write: it costs each inserted row most of a millisecond, which is minutes for a log of this size.
 func fillEventLog(t *testing.T, database *store.Store, count int) {
 	t.Helper()
 	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {

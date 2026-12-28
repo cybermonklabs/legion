@@ -33,9 +33,8 @@ type createDeliveryInput struct {
 }
 
 func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input createDeliveryInput
@@ -44,6 +43,7 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !human {
+		var err error
 		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -193,10 +193,6 @@ func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
 }
 
 func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token")
-		return
-	}
 	var input acceptDeliveryInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -300,15 +296,12 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: accepted, Body: message.Body})
 }
 
-// errHandoffUnproven is takeDelivery's answer for an attempt older than a minute that a record of its first
-// handoff can still make acceptable.
 var errHandoffUnproven = errors.New("the attempt needs proof of its first handoff")
 
 func staleAttempt(number int) error {
 	return errorf(apicode.AcceptStale, "attempt %d was requested more than a minute ago", number)
 }
 
-// proveHandoff ends tx before it asks the bus for the attempt's first handoff, so that no lock is held meanwhile.
 func (s *server) proveHandoff(ctx context.Context, tx pgx.Tx, actor model.Actor, messageID string, number int, token string) (acceptReceipt, error) {
 	claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
 	reader, ok := s.deps.AgentPublisher.(directSendReceiptReader)
@@ -679,10 +672,6 @@ func (s *server) planMessageReply(
 }
 
 func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token")
-		return
-	}
 	var input messageReplyInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -772,8 +761,6 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, deletedPostError(refs.ItemMessage))
 		return
 	}
-	// The plan reads what the text names as the caller, also where the message is hidden from them: a reply
-	// that quoted a block would copy the message's current words into the answer.
 	var plan messageReplyPlan
 	if input.Body != nil {
 		if plan, err = s.planMessageReply(ctx, tx, actor, message, *input.Body, input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
@@ -803,9 +790,6 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if stored := answered.stored; stored != nil {
-		// As the caller, for two reasons. The block that a stored reply answers shows the message's current words.
-		// And a session that may only answer the message can find it answered already by another person who used
-		// that session, or by a session that replaced it, in words that this caller may not read.
 		if receivedOnly(ctx) {
 			stored.Message, err = s.loadMessage(ctx, tx, "", stored.Message.ID)
 			if unaddressed(err) {
@@ -860,7 +844,6 @@ type attemptReply struct {
 type attemptAnswer struct {
 	status int
 	body   any
-	// stored is the reply that answered the attempt before, without the block that it answers, and body is then nil.
 	stored *replyRead
 	events []model.Event
 }

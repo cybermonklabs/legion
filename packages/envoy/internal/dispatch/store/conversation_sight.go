@@ -7,6 +7,7 @@ const AbsentSessionOrigin = "absent-session"
 
 // What messages.recipient_decided says of the session that a message is addressed to, as its writer found it when they
 // wrote the address. A message to no session, one of the server and one stored before the column existed count as seen.
+// An empty recipient_project does not say it, because a session that the writer saw can have no project to give.
 const (
 	RecipientSeen   = "seen"
 	RecipientUnseen = "unseen"

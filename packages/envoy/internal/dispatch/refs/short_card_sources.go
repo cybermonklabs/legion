@@ -22,18 +22,6 @@ type shortCardSource struct {
 	Sequence *int    `json:"sequence"`
 }
 
-func shortCardStoredReadable(table, alias, viewer string) string {
-	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
-		Projects: `array(select jsonb_array_elements_text(` + viewer + `::jsonb->'sees'))`,
-		Open:     `coalesce((` + viewer + `::jsonb->>'open')::boolean, false)`,
-		Parties:  `array_remove(array['person:' || (` + viewer + `::jsonb->>'person')], null)`,
-	})
-	if err != nil {
-		panic(err)
-	}
-	return predicate
-}
-
 func shortCardSourcesReadable(run, sources, viewer string) string {
 	return `not exists (
 		select 1 from (
@@ -43,34 +31,34 @@ func shortCardSourcesReadable(run, sources, viewer string) string {
 		) source
 		where (case source.kind
 			when 'issue' then exists (select 1 from issues i where i.key = source.id
-				and ` + shortCardStoredReadable("issues", "i", viewer) + `)
+				and ` + access.StoredRowReadable("issues", "i", viewer) + `)
 			when 'document' then exists (select 1 from artifacts a where a.id = source.item_id
-				and ` + shortCardStoredReadable("artifacts", "a", viewer) + `)
+				and ` + access.StoredRowReadable("artifacts", "a", viewer) + `)
 			when 'ask' then exists (select 1 from asks a where a.id = source.item_id
-				and ` + shortCardStoredReadable("asks", "a", viewer) + `)
+				and ` + access.StoredRowReadable("asks", "a", viewer) + `)
 			when 'comment' then exists (select 1 from comments c where c.id = source.item_id and (not source.post or c.deleted_at is null)
-				and ` + shortCardStoredReadable("comments", "c", viewer) + `)
+				and ` + access.StoredRowReadable("comments", "c", viewer) + `)
 			when 'message' then exists (select 1 from messages m where m.id = source.item_id and (not source.post or m.deleted_at is null)
-				and ` + shortCardStoredReadable("messages", "m", viewer) + `)
+				and ` + access.StoredRowReadable("messages", "m", viewer) + `)
 			else false end) is not true
 			or (case
 				when source.sequence is not null then not exists (select from going_events e
 					where e.request_id = ` + run + ` and e.sequence = source.sequence
-						and ` + shortCardStoredReadable("going_events", "e", viewer) + `)
+						and ` + access.StoredRowReadable("going_events", "e", viewer) + `)
 				when source.post then not exists (select from going_request_posts p
 					where p.request_id = ` + run + ` and ((source.kind = 'comment' and p.comment_id::text = source.id)
 						or (source.kind = 'message' and p.message_id::text = source.id))
-						and ` + shortCardStoredReadable("going_request_posts", "p", viewer) + `)
+						and ` + access.StoredRowReadable("going_request_posts", "p", viewer) + `)
 				else not exists (select from going_request_sources s
 					where s.request_id = ` + run + ` and s.kind = source.kind and s.item_id = source.id
-						and ` + shortCardStoredReadable("going_request_sources", "s", viewer) + `)
+						and ` + access.StoredRowReadable("going_request_sources", "s", viewer) + `)
 				end))`
 }
 
-var shortCardAdmittedSQL = sync.OnceValue(func() string {
-	return `select exists (select from going_requests r where r.id = ` + store.CanonicalUUID("$1::text") + `
+var shortCardAdmitted = sync.OnceValue(func() string {
+	return `exists (select from going_requests r where r.id = ` + store.CanonicalUUID("$1::text") + `
 		and ` + graphstore.RunAuthorIsSQL("r.author", "$2") + `
-		and ` + shortCardStoredReadable("going_requests", "r", "$3") + `)`
+		and ` + access.StoredRowReadable("going_requests", "r", "$3") + `)`
 })
 
 var shortCardEvidenceSQL = `select source.kind, source.id, source.post, source.sequence from going_requests r
@@ -86,7 +74,7 @@ var shortCardEvidenceSQL = `select source.kind, source.id, source.post, source.s
 
 func shortCardEvidence(ctx context.Context, q store.Queryer, who model.Actor, id string) ([]byte, int, bool, error) {
 	var admitted bool
-	if err := q.QueryRow(ctx, shortCardAdmittedSQL(), id, VisibilityArg(who),
+	if err := q.QueryRow(ctx, `select `+shortCardAdmitted(), id, VisibilityArg(who),
 		access.VisibilityArgument(*who.Viewer)).Scan(&admitted); err != nil || !admitted {
 		return nil, 0, false, err
 	}
@@ -116,7 +104,7 @@ func shortCardEvidence(ctx context.Context, q store.Queryer, who model.Actor, id
 }
 
 var shortCardSourcesStatement = sync.OnceValue(func() string {
-	return `select (` + shortCardAdmittedSQL() + `) and ` + shortCardSourcesReadable(store.CanonicalUUID("$1::text"), "$4", "$3")
+	return `select (select ` + shortCardAdmitted() + `) and ` + shortCardSourcesReadable(store.CanonicalUUID("$1::text"), "$4", "$3")
 })
 
 // ShortCardSourcesReadable checks every retained input of the calling credential's run.

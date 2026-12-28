@@ -74,7 +74,7 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 // would not be the one that release ran.
 func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 	t.Helper()
-	set := migrationsThrough(t, beforeRequestRoles)
+	set := migrationsThrough(t, beforeRequestRoles(t))
 	for name, file := range set {
 		if pgmigrate.IsBaselineText(string(file.Data)) {
 			delete(set, name)
@@ -346,7 +346,7 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 	bounded, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	started := time.Now()
-	if err := database.MigrateThrough(bounded, beforeRequestRoles); err != nil {
+	if err := database.MigrateThrough(bounded, beforeRequestRoles(t)); err != nil {
 		t.Fatalf("migrate while session %d holds projects in EXCLUSIVE mode, within %s: %v", holder, deadline, err)
 	}
 	t.Logf("MigrateThrough applied the three migrations of the setting in %s while session %d held projects in EXCLUSIVE mode", time.Since(started), holder)

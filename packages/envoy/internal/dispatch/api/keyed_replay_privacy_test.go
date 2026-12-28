@@ -23,134 +23,152 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// TestAKeyedReplayUsesCurrentVisibilityWithoutRepeatingTheWrite: a retry of every keyed content write replays its answer
+// without a second write while its caller reads the project. Once the caller has lost the project, the retry answers as
+// for a target that does not exist or withholds what became hidden. Each lane drives the writes of one subject, on a
+// server and a database of its own.
+//
+//nolint:paralleltest // beside other tests its lanes pass the 60 seconds that Bazel gives a test case.
 func TestAKeyedReplayUsesCurrentVisibilityWithoutRepeatingTheWrite(t *testing.T) {
-	tour := newRouteTour(t)
-	steps := tourSteps()
+	var keyed []apiRoute
 	modes := map[string]int{}
-	walked := 0
-	for _, route := range tour.served.routes() {
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		if !contentSecurityRoute(route) || !keyedMethod(route) {
 			continue
 		}
-		walked++
-		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
-			if route.Pattern == "/api/v1/projects/{key}/results" {
-				keyedReplaySpecResult(t)
-				modes["stored-answer"]++
-				return
-			}
-			step, found := keyedReplayStep(route, steps)
-			if !found {
-				t.Fatalf("mounted keyed content route has no positive replay fixture: %s %s", route.Method, route.Pattern)
-			}
-			request := compatibilityStepSetup(t, step)(t, tour)
-			if request.As.Cookie != nil {
-				restoreIdentity := compatibilityCommandSignIn(tour)
-				defer restoreIdentity()
-			}
-			request = keyedReplayLegacyRequest(t, tour, route, request)
-			key := "visibility-" + uuid.NewString()
-			var missingPlan *httptest.ResponseRecorder
-			if route.Pattern == "/api/v2/going-runs/{id}/plan-review" {
-				created := tour.send(t, tour.requireMounted(t, http.MethodPost, "/going-runs"),
-					tourRequest{Body: goingRunInput{Words: "A run without a proposed plan"}, As: request.As}, "")
-				if created.Code != http.StatusCreated {
-					t.Fatalf("create the owned run without a plan: %d %s", created.Code, created.Body)
-				}
-				missing := request
-				missing.Path = map[string]string{"id": decodeBody[struct{ ID string }](t, created).ID}
-				missingPlan = tour.send(t, route, missing, key+"-missing-plan")
-				if code, _ := refusalOf(t, missingPlan); missingPlan.Code != http.StatusNotFound || code != "GOING_PLAN_NOT_FOUND" {
-					t.Fatalf("review the owned run without a plan: %d %s", missingPlan.Code, missingPlan.Body)
-				}
-				missingPlan.Header().Set(contracts.IdempotencyKeyHeader, key)
-			}
-			first := tour.send(t, route, request, key)
-			if first.Code != step.Status {
-				t.Fatalf("initial keyed write: %d %s, want %d", first.Code, first.Body, step.Status)
-			}
-			before := keyedReplayRowCounts(t, tour)
-			authorized := tour.send(t, route, request, key)
-			keyedReplayCurrentAnswer(t, tour, route, first, authorized, step.ReplayMoves)
-			keyedReplaySameCounts(t, tour, before)
-			mode := "stored-answer"
-			if route.Reread != nil {
-				mode = "fresh-reread"
-			} else if route.Replay != nil {
-				mode = "recovery"
-			}
-			modes[mode]++
-			restore := keyedReplayRevoke(t, tour)
-			defer restore()
-			before = keyedReplayRowCounts(t, tour)
-			hidden := tour.send(t, route, request, key)
-			if hidden.Code >= http.StatusInternalServerError {
-				t.Fatalf("retry after revoke: %d %s", hidden.Code, hidden.Body)
-			}
-			if hidden.Code < http.StatusBadRequest {
-				if !replayed(hidden) {
-					t.Fatalf("the retry ran instead of replaying: %d %s", hidden.Code, hidden.Body)
-				}
-				keyedReplayVisibleAnswer(t, tour, route, request, first, hidden)
-			} else {
-				keyedReplayNoPrivateAnswer(t, first, hidden, keyedReplayMissingTwin(t, tour, route, request, key, missingPlan, hidden))
-			}
-			keyedReplaySameCounts(t, tour, before)
-			if hidden.Code == http.StatusNotFound && (route.ProjectOf != projectPathNone || route.Pattern == "/api/v2/me/marks/{kind}/{id}") {
-				freshKey := key + "-hidden-path"
-				fresh := tour.send(t, route, request, freshKey)
-				if fresh.Code != hidden.Code || !bytes.Equal(fresh.Body.Bytes(), hidden.Body.Bytes()) {
-					t.Fatalf("hidden keyed replay differs from a fresh hidden request: replay=%d %s fresh=%d %s", hidden.Code, hidden.Body, fresh.Code, fresh.Body)
-				}
-				var claims int
-				if err := tour.database.Pool.QueryRow(t.Context(), `select count(*) from request_keys where idempotency_key = $1`, freshKey).Scan(&claims); err != nil {
-					t.Fatal(err)
-				}
-				if claims != 0 {
-					t.Fatalf("the hidden path claimed %d keys", claims)
-				}
-				keyedReplaySameCounts(t, tour, before)
-			}
-			restore()
-			authorized = tour.send(t, route, request, key)
-			keyedReplayCurrentAnswer(t, tour, route, first, authorized, step.ReplayMoves)
-			keyedReplaySameCounts(t, tour, before)
-			if route.Replay != nil && committedAt(t, tour.database, key) {
-				loseAnswer(t, tour.database, key)
-				restoreRecovery := keyedReplayRevoke(t, tour)
-				beforeRecovery := keyedReplayRowCounts(t, tour)
-				recoveredHidden := tour.send(t, route, request, key)
-				if recoveredHidden.Code < http.StatusBadRequest {
-					if !replayed(recoveredHidden) {
-						t.Fatalf("lost-answer retry ran instead of replaying: %d %s", recoveredHidden.Code, recoveredHidden.Body)
-					}
-					keyedReplayVisibleAnswer(t, tour, route, request, first, recoveredHidden)
-				}
-				if hidden.Code >= http.StatusBadRequest {
-					if recoveredHidden.Code != hidden.Code {
-						t.Fatalf("lost-answer recovery changed a revoked write's refusal: %d %s, want %d %s", recoveredHidden.Code, recoveredHidden.Body, hidden.Code, hidden.Body)
-					}
-					keyedReplayNoPrivateAnswer(t, first, recoveredHidden, keyedReplayMissingTwin(t, tour, route, request, key, missingPlan, recoveredHidden))
-				}
-				keyedReplaySameCounts(t, tour, beforeRecovery)
-				restoreRecovery()
-				recovered := tour.send(t, route, request, key)
-				if recovered.Code != first.Code || !replayed(recovered) {
-					t.Fatalf("authorized lost-answer recovery: %d %s, want replayed %d", recovered.Code, recovered.Body, first.Code)
-				}
-				keyedReplaySameCounts(t, tour, beforeRecovery)
-			}
-		})
+		keyed = append(keyed, route)
+		switch {
+		case route.Reread != nil:
+			modes["fresh-reread"]++
+		case route.Replay != nil:
+			modes["recovery"]++
+		default:
+			modes["stored-answer"]++
+		}
 	}
-	if walked == 0 {
+	if len(keyed) == 0 {
 		t.Fatal("the mounted table supplied no keyed content route")
 	}
 	for _, mode := range []string{"stored-answer", "fresh-reread", "recovery"} {
 		if modes[mode] == 0 {
-			t.Errorf("no mounted content route exercised %s", mode)
+			t.Errorf("no mounted content route exercises %s", mode)
 		}
 	}
-	t.Logf("walked %d mounted keyed content routes; replay modes %v", walked, modes)
+	t.Logf("%d mounted keyed content routes; replay modes %v", len(keyed), modes)
+	lanes := contentLanes(t, keyed)
+	for _, lane := range slices.Sorted(maps.Keys(lanes)) {
+		t.Run(lane, func(t *testing.T) {
+			t.Parallel()
+			tour, steps := newRouteTour(t), tourSteps()
+			for _, route := range lanes[lane] {
+				t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
+					if route.Pattern == "/api/v1/projects/{key}/results" {
+						keyedReplaySpecResult(t)
+						return
+					}
+					keyedReplayOfRoute(t, tour, steps, route)
+				})
+			}
+		})
+	}
+}
+
+func keyedReplayOfRoute(t *testing.T, tour *routeTour, steps []tourStep, route apiRoute) {
+	t.Helper()
+	step, found := keyedReplayStep(route, steps)
+	if !found {
+		t.Fatalf("mounted keyed content route has no positive replay fixture: %s %s", route.Method, route.Pattern)
+	}
+	request := compatibilityStepSetup(t, step)(t, tour)
+	if request.As.Cookie != nil {
+		restoreIdentity := compatibilityCommandSignIn(tour)
+		defer restoreIdentity()
+	}
+	request = keyedReplayLegacyRequest(t, tour, route, request)
+	key := "visibility-" + uuid.NewString()
+	var missingPlan *httptest.ResponseRecorder
+	if route.Pattern == "/api/v2/going-runs/{id}/plan-review" {
+		created := tour.send(t, tour.requireMounted(t, http.MethodPost, "/going-runs"),
+			tourRequest{Body: goingRunInput{Words: "A run without a proposed plan"}, As: request.As}, "")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create the owned run without a plan: %d %s", created.Code, created.Body)
+		}
+		missing := request
+		missing.Path = map[string]string{"id": decodeBody[struct{ ID string }](t, created).ID}
+		missingPlan = tour.send(t, route, missing, key+"-missing-plan")
+		if code, _ := refusalOf(t, missingPlan); missingPlan.Code != http.StatusNotFound || code != "GOING_PLAN_NOT_FOUND" {
+			t.Fatalf("review the owned run without a plan: %d %s", missingPlan.Code, missingPlan.Body)
+		}
+		missingPlan.Header().Set(contracts.IdempotencyKeyHeader, key)
+	}
+	first := tour.send(t, route, request, key)
+	if first.Code != step.Status {
+		t.Fatalf("initial keyed write: %d %s, want %d", first.Code, first.Body, step.Status)
+	}
+	before := keyedReplayRowCounts(t, tour)
+	authorized := tour.send(t, route, request, key)
+	keyedReplayCurrentAnswer(t, tour, route, first, authorized, step.ReplayMoves)
+	keyedReplaySameCounts(t, tour, before)
+	restore := keyedReplayRevoke(t, tour)
+	defer restore()
+	before = keyedReplayRowCounts(t, tour)
+	hidden := tour.send(t, route, request, key)
+	if hidden.Code >= http.StatusInternalServerError {
+		t.Fatalf("retry after revoke: %d %s", hidden.Code, hidden.Body)
+	}
+	if hidden.Code < http.StatusBadRequest {
+		if !replayed(hidden) {
+			t.Fatalf("the retry ran instead of replaying: %d %s", hidden.Code, hidden.Body)
+		}
+		keyedReplayVisibleAnswer(t, tour, route, request, first, hidden)
+	} else {
+		keyedReplayNoPrivateAnswer(t, first, hidden, keyedReplayMissingTwin(t, tour, route, request, key, missingPlan, hidden))
+	}
+	keyedReplaySameCounts(t, tour, before)
+	if hidden.Code == http.StatusNotFound && (route.ProjectOf != projectPathNone || route.Pattern == "/api/v2/me/marks/{kind}/{id}") {
+		freshKey := key + "-hidden-path"
+		fresh := tour.send(t, route, request, freshKey)
+		if fresh.Code != hidden.Code || !bytes.Equal(fresh.Body.Bytes(), hidden.Body.Bytes()) {
+			t.Fatalf("hidden keyed replay differs from a fresh hidden request: replay=%d %s fresh=%d %s", hidden.Code, hidden.Body, fresh.Code, fresh.Body)
+		}
+		var claims int
+		if err := tour.database.Pool.QueryRow(t.Context(), `select count(*) from request_keys where idempotency_key = $1`, freshKey).Scan(&claims); err != nil {
+			t.Fatal(err)
+		}
+		if claims != 0 {
+			t.Fatalf("the hidden path claimed %d keys", claims)
+		}
+		keyedReplaySameCounts(t, tour, before)
+	}
+	restore()
+	authorized = tour.send(t, route, request, key)
+	keyedReplayCurrentAnswer(t, tour, route, first, authorized, step.ReplayMoves)
+	keyedReplaySameCounts(t, tour, before)
+	if route.Replay != nil && committedAt(t, tour.database, key) {
+		loseAnswer(t, tour.database, key)
+		restoreRecovery := keyedReplayRevoke(t, tour)
+		beforeRecovery := keyedReplayRowCounts(t, tour)
+		recoveredHidden := tour.send(t, route, request, key)
+		if recoveredHidden.Code < http.StatusBadRequest {
+			if !replayed(recoveredHidden) {
+				t.Fatalf("lost-answer retry ran instead of replaying: %d %s", recoveredHidden.Code, recoveredHidden.Body)
+			}
+			keyedReplayVisibleAnswer(t, tour, route, request, first, recoveredHidden)
+		}
+		if hidden.Code >= http.StatusBadRequest {
+			if recoveredHidden.Code != hidden.Code {
+				t.Fatalf("lost-answer recovery changed a revoked write's refusal: %d %s, want %d %s", recoveredHidden.Code, recoveredHidden.Body, hidden.Code, hidden.Body)
+			}
+			keyedReplayNoPrivateAnswer(t, first, recoveredHidden, keyedReplayMissingTwin(t, tour, route, request, key, missingPlan, recoveredHidden))
+		}
+		keyedReplaySameCounts(t, tour, beforeRecovery)
+		restoreRecovery()
+		recovered := tour.send(t, route, request, key)
+		if recovered.Code != first.Code || !replayed(recovered) {
+			t.Fatalf("authorized lost-answer recovery: %d %s, want replayed %d", recovered.Code, recovered.Body, first.Code)
+		}
+		keyedReplaySameCounts(t, tour, beforeRecovery)
+	}
 }
 
 func keyedReplaySameAnswer(t *testing.T, first, replay *httptest.ResponseRecorder, volatile []string) {
@@ -647,7 +665,7 @@ func keyedReplayVisibleAnswer(t *testing.T, tour *routeTour, route apiRoute, req
 	denied := map[string]bool{}
 	checked := 0
 	tour.served.routeContext(func(_ http.ResponseWriter, r *http.Request) {
-		r = tour.served.withResolvedCaller(r)
+		r = withAdmittedCaller(t, tour.served, r)
 		r, viewer, resolved, err := tour.served.requestViewerOf(r)
 		if err != nil || !resolved {
 			t.Fatalf("resolve the revoked caller for the authorization oracle: resolved=%v error=%v", resolved, err)

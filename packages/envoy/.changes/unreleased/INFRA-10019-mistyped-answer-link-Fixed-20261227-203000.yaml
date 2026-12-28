@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An answer of the command bar no longer fails because it links a question, a comment or a message by a mistyped or shortened id.
+time: 2026-12-27T20:30:00Z
+custom:
+  Issue: INFRA-10019

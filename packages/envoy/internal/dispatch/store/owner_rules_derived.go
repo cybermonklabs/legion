@@ -1,21 +1,18 @@
 package store
 
-// OwnerWritesTextReferences reads and writes the references a permitted write derives from its
-// text, including their excerpts and owed work. A policy that hides a cited target must not
-// refuse the write or leave its old references behind.
+// OwnerWritesTextReferences preserves text-derived references when their targets are hidden from the writer.
+// A short id in text that another writer wrote is resolved under it as that writer sees items; one in
+// the caller's own text is not, because it would show that a hidden item exists.
 const OwnerWritesTextReferences OwnerRule = "derive references from a write's text"
 
-// OwnerStatesDerivedGraph writes text-derived links and the identities and facts recorded in
-// a party's name. Their hidden ends must not refuse a permitted write or retain obsolete links.
+// OwnerStatesDerivedGraph preserves text-derived links and party facts whose hidden ends must not refuse the write.
 // It also counts the kinds that a lens holds, so a kind hidden from its writer still refuses a second one.
 const OwnerStatesDerivedGraph OwnerRule = "state text-derived links and party facts"
 
-// OwnerRecordsReachedSession records the session a stored delivery attempt reached. The sender
-// need not see that session, and the record returns none of its content.
+// OwnerRecordsReachedSession records a delivery's reached session without granting its sender session content.
 const OwnerRecordsReachedSession OwnerRule = "record the session a delivery reached"
 
-// OwnerChecksDocumentRemoval counts every dependent of a document before its removal. Hidden
-// references or asks must still prevent deletion, without disclosing their keys or text.
+// OwnerChecksDocumentRemoval includes hidden dependents in a removal refusal without returning their identities.
 const OwnerChecksDocumentRemoval OwnerRule = "check every dependent before removing a document"
 
 // OwnerChecksConstraintPlacement reads whether a constraint its caller may see stands on another

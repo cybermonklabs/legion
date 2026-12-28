@@ -76,7 +76,6 @@ func TestGoingEvidenceUnknownIdentityStaysIncompleteAfterFillAndOldWriterUpdate(
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := t.Context()
-	// A full member reads a row of unknown identity while no project is hidden from them.
 	plant(t, database, "projects", map[string]any{"key": "HIDDEN", "visibility": "private", "owner": "alice"})
 	var run string
 	if err := database.Pool.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)

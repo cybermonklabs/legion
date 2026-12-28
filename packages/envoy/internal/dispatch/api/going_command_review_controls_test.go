@@ -602,12 +602,10 @@ func answerHiddenNotice(t *testing.T, database *store.Store, issue, words string
 
 func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 	t.Parallel()
-	for _, hidden := range []bool{false, true} {
-		name := "visible_later_writer"
-		if hidden {
-			name = "hidden_later_writer"
-		}
+	const visibleWriter, hiddenReport, hiddenAnswer = "visible_later_writer", "hidden_later_writer", "hidden_later_answer"
+	for _, name := range []string{visibleWriter, hiddenReport, hiddenAnswer} {
 		t.Run(name, func(t *testing.T) {
+			hidden := name != visibleWriter
 			w := newCommandWitness(t)
 			parent := createTestIssue(t, w.alice, commandWitnessProject, "Existing ferry work")
 			path, client := w.propose(t, "Create the dock schedule", agentwire.PlanChange{
@@ -623,24 +621,46 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 				t.Fatalf("created issue effect = %+v, %v", landings, err)
 			}
 			issue := landings[0].Effect.Item
-			const words = "The later author's private dock note"
+			const agent = "an-agent-of-the-vault"
+			privateProject, words, later := "VAULT", "The vault has no rope left", "comment.created"
 			var post string
-			if hidden {
+			var markers []string
+			if name == hiddenAnswer {
+				privateProject, words, later = "HIDE", "The later author's private dock note", "message.created"
 				post = answerHiddenNotice(t, w.db, issue, words)
+				markers = []string{commandWitnessBob, post, words}
 			} else {
-				post = createdID(t, dispatchRequest(t, w.bob, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": words}, ""))
+				post = createdID(t, dispatchRequest(t, w.bob, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A dock note"}, ""))
+			}
+			if name == hiddenReport {
+				// An agent's own words for a failed delivery belong to its project, and with them the delivery's event.
+				later = "comment.delivery"
+				markers = []string{agent, words}
+				createTestIssue(t, w.bob, privateProject, "Private dock work")
+				seedExec(t, w.db, "make the agent's project private", `update projects set owner=$1, visibility='private' where key=$2`,
+					commandWitnessBob, privateProject)
+				seedExec(t, w.db, "the agent", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)`, agent, privateProject)
+				seedExec(t, w.db, "the delivery that the agent reports as failed", `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, error_author)
+					values ($1::uuid, 'session:' || $2::text, 1, 'steer', $2, 'failed', $3, jsonb_build_object('kind', 'session', 'id', $2::text, 'project', $4::text))`,
+					post, agent, words, privateProject)
+				seedExec(t, w.db, "the event of its report", `with bumped as (
+					update issues set last_seq=last_seq+1 where key=$1 returning last_seq
+				) insert into events (issue_key, seq, type, actor, payload, notify)
+				select $1, last_seq, 'comment.delivery', jsonb_build_object('kind', 'session', 'id', $3::text, 'project', $4::text),
+					jsonb_build_object('comment_id', $2::text, 'target', 'session:' || $3::text, 'attempt', 1, 'state', 'failed'), false from bumped`,
+					issue, post, agent, privateProject)
 			}
 			requests := storetest.Request(t, w.db)
 			for _, person := range []string{commandWitnessAlice, commandWitnessBob} {
 				sees := []string{commandWitnessProject}
 				if hidden && person == commandWitnessBob {
-					sees = append(sees, "HIDE")
+					sees = append(sees, privateProject)
 				}
 				ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Sees: sees, Open: true})
 				var role string
 				var events int
 				if err := requests.Pool.QueryRow(ctx, `select current_user::text,
-					(select count(*) from events where issue_key=$1 and payload->>'id'=$2)`, issue, post).Scan(&role, &events); err != nil {
+					(select count(*) from events where issue_key=$1 and type=$3 and $2 in (payload->>'id', payload->>'comment_id'))`, issue, post, later).Scan(&role, &events); err != nil {
 					t.Fatal(err)
 				}
 				want := 1
@@ -673,7 +693,7 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 				if field.By != nil {
 					t.Fatalf("hidden later writer disclosed in receipt: %+v", field.By)
 				}
-				for _, marker := range []string{commandWitnessBob, post, words} {
+				for _, marker := range markers {
 					if bytes.Contains(first.Body.Bytes(), []byte(marker)) {
 						t.Errorf("reversal disclosed hidden event data %q", marker)
 					}
@@ -692,6 +712,76 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 				t.Fatalf("saved reversal receipt changed: first %s; unkeyed %s", first.Body, unkeyed.Body)
 			}
 			w.unchanged(t, before)
+		})
+	}
+}
+
+// TestCommandReversalNamesNoLaterAgentOfAHiddenProject: a receipt names who changed the item after the run. It leaves
+// out an agent of a project that the person does not see, also where the receipt was kept while they still saw it.
+func TestCommandReversalNamesNoLaterAgentOfAHiddenProject(t *testing.T) {
+	t.Parallel()
+	const project, writer = "VAULT", "a-later-agent-of-the-vault"
+	for name, hiddenFirst := range map[string]bool{"hidden_before_the_reversal": true, "hidden_after_the_reversal": false} {
+		t.Run(name, func(t *testing.T) {
+			w := newCommandWitness(t)
+			parent := createTestIssue(t, w.alice, commandWitnessProject, "Existing ferry work")
+			createTestIssue(t, w.bob, project, "Private dock work")
+			path, client := w.propose(t, "Create the dock schedule", agentwire.PlanChange{
+				Tool: "dispatch_issue", Arguments: commandJSON(t, map[string]string{
+					"project": commandWitnessProject, "parent": parent, "title": "New dock schedule",
+				}),
+			})
+			plan := w.readPlan(t, path)
+			requireCommandStatus(t, "approve the issue creation", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			applyCommandRows(t, client, plan.Run, []int{0})
+			landings, err := goingplan.Landings(t.Context(), w.db.Pool, plan.Run)
+			if err != nil || len(landings) != 1 || landings[0].Effect == nil {
+				t.Fatalf("created issue effect = %+v, %v", landings, err)
+			}
+			issue := landings[0].Effect.Item
+			post := createdID(t, dispatchRequest(t, w.bob, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A later dock note"}, ""))
+			seedExec(t, w.db, "the later agent", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)`, writer, project)
+			seedExec(t, w.db, "the later agent as the author of the note's event", `update events set
+				actor = jsonb_build_object('kind', 'session', 'id', $3::text, 'project', $4::text)
+				where issue_key = $1 and type = 'comment.created' and payload->>'id' = $2`, issue, post, writer, project)
+			hide := func() {
+				t.Helper()
+				seedExec(t, w.db, "make the later agent's project private", `update projects set owner=$1, visibility='private' where key=$2`,
+					commandWitnessBob, project)
+			}
+			send := func() *httptest.ResponseRecorder {
+				t.Helper()
+				request := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+				request.Header.Set(contracts.IdempotencyKeyHeader, "a-later-agent")
+				response := httptest.NewRecorder()
+				w.alice.ServeHTTP(response, request)
+				return response
+			}
+			require := func(what string, response *httptest.ResponseRecorder, want *goingplan.UndoWriter) {
+				t.Helper()
+				requireCommandStatus(t, what, response, http.StatusOK)
+				body := response.Body.String()
+				undo := decodeBody[goingplan.Undo](t, response)
+				if len(undo.Lines) != 1 || len(undo.Lines[0].Fields) != 1 || undo.Lines[0].Fields[0].OK {
+					t.Fatalf("%s: %s, want one field that a later write kept", what, body)
+				}
+				if by := undo.Lines[0].Fields[0].By; (by == nil) != (want == nil) || by != nil && *by != *want ||
+					strings.Contains(body, writer) != (want != nil) {
+					t.Errorf("%s: %s, want the later writer %+v", what, body, want)
+				}
+			}
+			if hiddenFirst {
+				hide()
+				require("reverse the run", send(), nil)
+				require("repeat the reversal under its key", send(), nil)
+			} else {
+				require("reverse the run", send(), &goingplan.UndoWriter{Kind: "session", ID: writer})
+				hide()
+				if repeat := send(); repeat.Code != http.StatusNotFound || strings.Contains(repeat.Body.String(), writer) {
+					t.Errorf("the repeat of a receipt whose writer is hidden by now: %d %s, want 404 without the writer", repeat.Code, repeat.Body)
+				}
+			}
+			require("read the saved reversal without a key", reverseCommand(w.alice, path), nil)
 		})
 	}
 }

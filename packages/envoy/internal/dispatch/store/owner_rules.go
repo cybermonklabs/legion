@@ -11,29 +11,23 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// OwnerRule names one read or write that a request makes as the tables' owner, because its caller
-// may not see the row it needs (AsOwner, AsOwnerIn, QueueAsOwner). Each constant's comment gives
-// the reason. A route declares the rules its handler may use, and any other is refused as it runs.
+// OwnerRule identifies a narrow operation whose invariants require rows hidden from its caller.
 type OwnerRule string
 
-// OwnerReadsAccess reads what a caller sees (access.Resolve) in the transaction whose rows it
-// judges. The access lists that decide it, and each private project the caller does not see, are
-// rows that no caller may read. Every route may use it.
+// OwnerReadsAccess resolves authoritative grants without relying on the caller's content visibility.
 const OwnerReadsAccess OwnerRule = "resolve what a caller sees"
 
-// ErrOwnerRuleNotDeclared refuses an owner rule that the request's route does not declare
-// (WithOwnerRules), before any statement of it is sent.
+// ErrOwnerRuleNotDeclared refuses an owner operation not declared by its route.
 var ErrOwnerRuleNotDeclared = errors.New("store: the route does not declare this owner rule")
 
 type ownerRulesKey struct{}
-
 type declaredRules struct {
 	route string
 	rules []OwnerRule
 }
 
-// WithOwnerRules returns ctx carrying the owner rules that route declares. Under a context that
-// carries none, the server's own work, every rule may run.
+// WithOwnerRules declares the narrow owner operations allowed on a route.
+// Contexts with no declaration are system work and permit every rule.
 func WithOwnerRules(ctx context.Context, route string, rules []OwnerRule) context.Context {
 	return context.WithValue(ctx, ownerRulesKey{}, &declaredRules{route: route, rules: rules})
 }
@@ -46,6 +40,14 @@ func RouteOf(ctx context.Context) string {
 	return ""
 }
 
+var undeclaredRuleObserver func(ctx context.Context, route string, rule OwnerRule)
+
+// ObserveUndeclaredRulesForTest has observe hear each refusal of a rule that a route does not declare. A
+// test binary sets it before its tests run.
+func ObserveUndeclaredRulesForTest(observe func(ctx context.Context, route string, rule OwnerRule)) {
+	undeclaredRuleObserver = observe
+}
+
 // RequireOwnerRule checks a route's declaration without changing the database role.
 func RequireOwnerRule(ctx context.Context, rule OwnerRule) error {
 	return checkOwnerRule(ctx, rule)
@@ -56,11 +58,12 @@ func checkOwnerRule(ctx context.Context, rule OwnerRule) error {
 	if declared == nil || slices.Contains(declared.rules, rule) {
 		return nil
 	}
+	if undeclaredRuleObserver != nil {
+		undeclaredRuleObserver(ctx, declared.route, rule)
+	}
 	return fmt.Errorf("%s: owner rule %q: %w", declared.route, rule, ErrOwnerRuleNotDeclared)
 }
 
-// requireStatementRules refuses a request's statement that calls a function which reads hidden rows
-// under a rule its route does not declare.
 func requireStatementRules(ctx context.Context, sql string) error {
 	if !strings.Contains(sql, "dispatch_issue_inherited_values(") {
 		return nil
@@ -79,15 +82,12 @@ func requireBatchRules(ctx context.Context, batch *pgx.Batch) error {
 
 const (
 	switchToOwnerSQL = `select set_config('role', 'none', true)`
-	switchBackSQL    = `select set_config('role', '` + RequestRole + `', true)`
+	switchBackSQL    = `select ` + requestRoleSQL
 )
 
-// AsOwner runs fn on tx as the tables' owner where tx runs as RequestRole, and gives tx back to
-// RequestRole before it returns. A transaction it cannot give back is rolled back, so no later
-// statement of a request runs as the owner. On a transaction of the system pool, and inside
-// another AsOwner, it only runs fn. It costs two round trips; a read alone takes AsOwnerIn, and a
-// write phase QueueAsOwner, which cost none.
-func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(tx pgx.Tx) error) error {
+// AsOwner runs a declared operation on the same transaction and restores RequestRole before returning.
+// Failed restoration rolls back the transaction; nested owner operations and system transactions do not switch roles.
+func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) error) error {
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
 	}
@@ -116,7 +116,6 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(tx pgx.Tx) 
 }
 
 type txRole struct{ asOwner bool }
-
 type requestTx struct {
 	pgx.Tx
 	role          *txRole
@@ -211,10 +210,8 @@ type OwnerReadProvider interface {
 	WithOwnerReads(context.Context, OwnerRule, func(Queryer) error) error
 }
 
-// AsOwnerIn hands fn what reads q as the tables' owner, for a caller handed a pool or a
-// transaction. Each statement of fn goes in one round trip with its change of role, and on a pool
-// it runs in a transaction of its own, so reads that must share one take a transaction.
-func AsOwnerIn(ctx context.Context, q Queryer, rule OwnerRule, fn func(q Queryer) error) error {
+// AsOwnerIn provides owner-authorized reads on a pool or in the supplied transaction's snapshot.
+func AsOwnerIn(ctx context.Context, q Queryer, rule OwnerRule, fn func(Queryer) error) error {
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
 	}
@@ -281,7 +278,6 @@ func (o ownerReads) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 	}
 	return &viewedRows{Rows: rows, end: finish, release: func() {}}, nil
 }
-
 func (o ownerReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	rows, err := o.Query(ctx, sql, args...)
 	if err != nil {
@@ -298,7 +294,6 @@ func (o ownerStatements) Query(ctx context.Context, sql string, args ...any) (pg
 	}
 	return o.pool.query(ctx, true, sql, args)
 }
-
 func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := o.pool.guard(ctx); err != nil {
 		return errRow{err: err}
@@ -308,10 +303,8 @@ func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) 
 
 type ownerSwitches struct{ to, back int }
 
-// QueueAsOwner queues the statements that queue puts on b to run as the tables' owner, including
-// deferred QueueLast statements. Send refuses the whole batch where the route does not declare
-// rule. It is for the rows a write derives where its caller may not see: no statement queued here
-// answers the caller a row.
+// QueueAsOwner confines a write phase's derived effects to a declared owner operation.
+// It returns no protected row to the request's caller.
 func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 	b.ownerRules = append(b.ownerRules, rule)
 	queueAsOwner(b, queue)

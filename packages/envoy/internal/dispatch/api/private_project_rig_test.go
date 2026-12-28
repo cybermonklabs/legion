@@ -119,8 +119,7 @@ const (
 
 type privateProjectRig struct {
 	*brokerTokenRig
-	caller *brokerCaller
-	// alsoPrivate are the projects that makePrivate makes private beside privateTestProject.
+	caller      *brokerCaller
 	alsoPrivate []string
 }
 
@@ -171,7 +170,6 @@ func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	}
 }
 
-// A project's owner sees it whatever their member kind, so both projects change owner first.
 func (rig *privateProjectRig) limitCreator(t *testing.T, listed string) {
 	t.Helper()
 	const keeper = "project-keeper@example.com"

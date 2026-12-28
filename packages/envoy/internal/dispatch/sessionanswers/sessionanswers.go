@@ -37,8 +37,8 @@ const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclin
 
 // ownsAsk is the SQL predicate, on the ask that the alias a names, that holds when the session $1
 // owns that ask: it wrote the ask (asks.author) or follows it, read through ask_followers' primary
-// key (ask_id, session_id, 0029): without the offset the planner may instead hash every ask the
-// session follows. It is false, never null, where a is null: a comment outside an ask's thread.
+// key (ask_id, session_id, 0029). It is false, never null, where a is null: a comment outside an
+// ask's thread.
 const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
 	       or exists (select 1 from ask_followers f where f.ask_id = a.id and f.session_id = $1 offset 0))`
 
@@ -85,9 +85,7 @@ func destinationPredicate(since, topic string) string {
 //     topic and the window's start, and the read reads only the session's events in the window.
 //     Where the window holds far fewer of a person's events, the planner can instead read all of
 //     them through events_person_words_with_declines, by time alone, and keep the session's: that
-//     read costs fewer buffers there, and it too reads no event before the window. A policy keeps
-//     a request's own @> out of the first index, so dispatch_person_words_event_keys makes the
-//     test as the tables' owner and gives the ids of the events that the caller may read. The test is
+//     read costs fewer buffers there, and it too reads no event before the window. The test is
 //     published_destinations @> array[topic], because GIN's array_ops serves @> and not = any.
 //     published_destinations is not null (0020_outbox_retry), and for an array that is not null
 //     the two tests hold for the same rows. events_person_words_with_declines stays for two
@@ -308,22 +306,16 @@ const directCommandThread = `exists (
 		where in_reply_to is null and target = 'session:' || $1 and broadcast_id is null
 	)`
 
-// itemOf is the from item of the row of table, as alias, that the text id names. The offset keeps
-// the uuid a plain column: row security keeps a condition that casts out of an index search.
 func itemOf(table, alias, id string) string {
 	key := alias + "_key"
 	return `(select ` + store.CanonicalUUID(id) + ` as id offset 0) ` + key + ` join ` + table + ` ` + alias + ` on ` + alias + `.id = ` + key + `.id`
 }
 
-// itemJoin joins itemOf's row to the relation that holds id. Its offset holds each lookup to that
-// one id: the planner may otherwise read the table by its other conditions and test the id after.
 func itemJoin(table, alias, id string) string {
 	return `
 	cross join lateral (select ` + alias + `.* from ` + itemOf(table, alias, id) + ` offset 0) ` + alias
 }
 
-// issueOwnerJoin reads each post's issue by its key. Its offset holds the read to that key: a plain
-// join lets the planner walk every issue in key order beside the posts.
 func issueOwnerJoin(post string) string {
 	return `
 	left join lateral (
@@ -342,15 +334,7 @@ func postOwnerJoins(post string) string {
 }
 
 func rowReadable(table, alias, viewer string) string {
-	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
-		Projects: access.ViewerProjects(viewer),
-		Open:     access.ViewerFlag(viewer, "open"),
-		Parties:  "array['person:' || " + access.ViewerPerson(viewer) + "]",
-	})
-	if err != nil {
-		panic(err)
-	}
-	return "(" + access.ViewerFlag(viewer, "all") + " or (" + predicate + "))"
+	return "(" + access.ViewerFlag(viewer, "all") + " or (" + access.StoredRowReadable(table, alias, viewer) + "))"
 }
 
 func readablePost(viewer string) string {

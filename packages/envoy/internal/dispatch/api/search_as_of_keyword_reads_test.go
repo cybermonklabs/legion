@@ -36,7 +36,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 		}
 		return bound
 	}
-	artifactReads := func(statement explaintest.Statement, scan []string, label string) (artifacts, total, judged float64) {
+	artifactReads := func(statement explaintest.Statement, scan []string, label string) (artifacts, total, judged, keys float64) {
 		t.Helper()
 		plan, _ := explainSearchSamples(t, database, statement, scan, "analyze, buffers", label, 1, 2)
 		tree := newSearchPlanTree(t, plan)
@@ -57,6 +57,10 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 			}
 		}
 		for _, node := range tree.nodes {
+			if !strings.HasSuffix(node.FunctionName, "_search_keys") {
+				continue
+			}
+			keys += node.SharedHitBlocks + node.SharedReadBlocks
 			if node.FunctionName == "dispatch_document_search_keys" {
 				judged += node.SharedHitBlocks + node.SharedReadBlocks
 			}
@@ -80,7 +84,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 		if artifacts == 0 {
 			t.Fatalf("%s reads no document candidate artifacts, so the comparison is empty", label)
 		}
-		return artifacts, tree.nodes[0].SharedHitBlocks + tree.nodes[0].SharedReadBlocks, judged
+		return artifacts, tree.nodes[0].SharedHitBlocks + tree.nodes[0].SharedReadBlocks, judged, keys
 	}
 
 	var foundPages float64
@@ -127,8 +131,8 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 							SQL:  bind(mainAt8853AsOfStatement(mainAt8853AsOfText(true, true, project != "", set), true, cut.Time(), set)),
 							Args: meaningArgs,
 						}
-						mainArtifacts, mainTotal, _ = artifactReads(mainMeaning, searchMeaningScan, target+" frozen main full")
-						oldArtifacts, oldTotal, _ = artifactReads(oldKeyword, searchKeywordScan, target+" frozen main keyword")
+						mainArtifacts, mainTotal, _, _ = artifactReads(mainMeaning, searchMeaningScan, target+" frozen main full")
+						oldArtifacts, oldTotal, _, _ = artifactReads(oldKeyword, searchKeywordScan, target+" frozen main keyword")
 						if oldArtifacts <= mainArtifacts {
 							t.Fatalf("the control reads %.0f artifact buffers, not more than main full's %.0f; the corpus does not expose repeated candidate probes", oldArtifacts, mainArtifacts)
 						}
@@ -143,18 +147,21 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 						t.Errorf("%s changed ordered rows, scores or totals from main's keyword answer:\ngot\n%s\nwant\n%s",
 							target, strings.Join(got.mainRows, "\n"), strings.Join(want.rows, "\n"))
 					}
-					artifacts, total, judged := artifactReads(live, searchKeywordScan, target)
-					artifactBound, totalBound, readTwice := mainArtifacts, mainTotal, foundPages
+					artifacts, total, judged, keys := artifactReads(live, searchKeywordScan, target)
+					artifactBound, totalBound := mainArtifacts, mainTotal+keys
 					if explicit {
-						artifactBound, totalBound, readTwice = oldArtifacts, oldTotal, 0
+						artifactBound, totalBound = oldArtifacts, oldTotal
 					}
 					if artifacts > artifactBound {
 						t.Errorf("%s reads %.0f artifact buffers, over its unchanged baseline %.0f", target, artifacts, artifactBound)
 					}
-					if total > totalBound+readTwice {
-						t.Errorf("%s reads %.0f total buffers, over main's %.0f and %.0f pages of document_search that hold a found document: "+
-							"dispatch_document_search_keys reads each found document to judge it (%.0f buffers in this plan), and the statement then reads the found documents again",
-							target, total, totalBound, readTwice, judged)
+					if total > totalBound {
+						t.Errorf("%s reads %.0f total buffers, over %.0f; its key functions read %.0f of them to judge the found texts, which the statement then reads as main's does",
+							target, total, totalBound, keys)
+					}
+					if judged < foundPages || judged >= 2*foundPages {
+						t.Errorf("%s: dispatch_document_search_keys reads %.0f buffers, want one read of the %.0f pages of document_search that hold a found document",
+							target, judged, foundPages)
 					}
 				}
 			})

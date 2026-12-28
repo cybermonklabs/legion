@@ -112,8 +112,6 @@ func projectIssueSummaries(ctx context.Context, q store.Queryer, issues []displa
 	return nil
 }
 
-// collectIssueSummary keeps the project of each issue that issue names. It follows the step that
-// leaves out the keys the reader may not see.
 func collectIssueSummary(ctx context.Context, issue *displaymodel.IssueSummary) {
 	var named issueKeyProjection
 	named.summary(issue)

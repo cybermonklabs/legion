@@ -505,11 +505,10 @@ runtime:
     #     disk_size: 64Gi              # the raw block device each such pod claims on the microvm
     #                                  # storage_class. The default is 64Gi.
     #     listing: whole               # whole or lazy. The default is whole.
-    #     git_cache: https://git-cache-serving.git-cache.svc.cluster.local
-    #                                  # the git cache's base URL (INFRA-4651), which serves each
-    #                                  # repository at /<owner>/<name> and checks each pod's GitHub
-    #                                  # lease; the pod trusts the CA in ConfigMap git-cache-client.
-    #                                  # The default is the value shown.
+    #     git_cache: https://git-cache.example.test
+    #                                  # required when issues or repositories are selected.
+    #                                  # The cache serves /<owner>/<name> and checks each pod's
+    #                                  # GitHub lease. The pod trusts the CA in ConfigMap git-cache-client.
     #                                  # A change applies to each issue's next pod.
     # repository_cache:                # the cache pod of each repository a live record names, which every issue pod's feed is
     #   volume: 20Gi                   # filled from before GitHub is asked for the rest: the cache's own volume,

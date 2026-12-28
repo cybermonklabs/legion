@@ -235,15 +235,7 @@ func InboxListedAsks(project, viewer string) string {
 // InboxAskVisible checks the stored protection of the ask aliased a for the supplied viewer. An ask on an issue also
 // needs that issue, joined as i: at a cut an ask can stand before the first state its issue has.
 func InboxAskVisible(viewer string) string {
-	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, "asks", "a", store.RowSecurityViewer{
-		Projects: access.ViewerProjects(viewer),
-		Open:     access.ViewerFlag(viewer, "open"),
-		Parties:  "array['person:' || " + access.ViewerPerson(viewer) + "]",
-	})
-	if err != nil {
-		panic(err)
-	}
-	return "((a.issue_key is null or i.key is not null) and (" + access.ViewerFlag(viewer, "all") + " or (" + predicate + ")))"
+	return "((a.issue_key is null or i.key is not null) and (" + access.ViewerFlag(viewer, "all") + " or (" + access.StoredRowReadable("asks", "a", viewer) + ")))"
 }
 
 // ThreadVisible limits a stored thread to projects the viewer can read. Use the project of the

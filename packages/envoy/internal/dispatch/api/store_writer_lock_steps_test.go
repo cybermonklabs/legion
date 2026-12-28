@@ -167,13 +167,11 @@ type tableLock struct {
 func (l tableLock) String() string { return l.mode + " on " + l.table }
 
 type storeStep struct {
-	name   string
-	order  orderStep
-	names  string
-	caused bool
-	fenced bool
-	// stamped says that an earlier step's row takes its keys from the row that this step writes. Its stamp locks that
-	// row before it reads the keys, and takes no lock to write it.
+	name    string
+	order   orderStep
+	names   string
+	caused  bool
+	fenced  bool
 	stamped bool
 	hold    func(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWriterRun)
 	at      string
@@ -1403,8 +1401,6 @@ func (r *storeWriterRig) fresh(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, r.named)
 }
 
-// usedSession names a session that a credential has used before. A session's first use is recorded in a transaction of
-// its own, which ends before the write that names the session begins, so it is no step of that write.
 func (r *storeWriterRig) usedSession(t *testing.T, ctx context.Context, prefix string) string {
 	t.Helper()
 	session := r.fresh(prefix)

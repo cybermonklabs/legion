@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Four tests no longer fail because the machine is slow: the merge window's 30-second verdict test, `TestTheEvaluatorRanksByTheLoadersEffectiveRank`, `TestWindowSnapshotReadsEachEffectiveRankAcrossProjects` and the delivery audit's `TestTheTraceWritesItsFiveSectionsInOrder`. The verdict test holds the window's clock, and counts the statements, blocks and rows of the pass that decides.
+custom:
+  Issue: mergewindow-tests-off-the-machine

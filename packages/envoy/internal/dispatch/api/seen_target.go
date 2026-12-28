@@ -23,10 +23,8 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		r = s.withResolvedCaller(r)
-		caller, _, err := s.optionalActor(r)
-		if err != nil {
-			handler(w, r)
+		caller, _, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
 		r = requestWithViewer(r, caller)
@@ -142,9 +140,6 @@ func (s *server) missingSeenIssueAnswer(route apiRoute) http.HandlerFunc {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 	}
 	held := s.withinProjectScope(route, missing)
-	held = s.withinSessionScope(route, held)
-	held = s.writeNeedsASignedInPerson(route, held)
-	held = s.refuseChangedLogin(held)
 	return func(w http.ResponseWriter, r *http.Request) {
 		held(w, markPathKeyHidden(r))
 	}
@@ -171,14 +166,11 @@ func (s *server) missingSeenTargetAnswer(route apiRoute, handler http.HandlerFun
 			other(w, r)
 		}
 	}
-	if route.Method == http.MethodGet {
+	// A late caller rule judges the decoded body, and answers before the handler looks for the row.
+	if route.Method == http.MethodGet || route.Caller.Kind.facts().lateGate != nil {
 		return markedByID(handler, missing)
 	}
-	held := s.withinProjectScope(route, missing)
-	held = s.withinSessionScope(route, held)
-	held = s.writeNeedsASignedInPerson(route, held)
-	held = s.refuseChangedLogin(held)
-	return markedByID(held, missing)
+	return markedByID(s.withinProjectScope(route, missing), missing)
 }
 
 func (s *server) heldByTheHiddenTargetCheck(route apiRoute) bool {
@@ -255,9 +247,9 @@ func (s *server) markHiddenTargets(r *http.Request, documents, threads []string)
 	if len(documents) == 0 && len(threads) == 0 {
 		return r, nil
 	}
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		return r, err
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return r, errNoAdmittedCaller
 	}
 	r = requestWithViewer(r, caller)
 	hiddenDocuments, err := s.hiddenFromCaller(r.Context(), documentProjectsByID, documents)

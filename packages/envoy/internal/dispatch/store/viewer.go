@@ -12,32 +12,24 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const (
-	// RequestRole is the role that every statement of a request runs as. It owns no table and
-	// cannot bypass row security, so a table's policies decide the rows it reads and writes.
-	RequestRole = "dispatch_app"
-	// LimitedReaderRole is the role the read-only login is a member of. It holds no privilege: a
-	// policy that names it is the one thing that hides a row from that login.
-	LimitedReaderRole = "dispatch_row_limited"
-)
+// RequestRole owns no relation and cannot bypass row security.
+const RequestRole = "dispatch_app"
 
-// ErrNoViewer refuses a statement on a request pool under a context that carries neither a viewer
-// (WithViewer, WithViewerSource) nor the mark of the server's own work (WithSystemWork), before any SQL is sent. A
-// request path that lost its viewer fails, and never reads as the tables' owner.
+// LimitedReaderRole identifies the read login without granting it additional privileges.
+const LimitedReaderRole = "dispatch_row_limited"
+
+// ErrNoViewer refuses request SQL without a viewer or an explicit system-work context.
 var ErrNoViewer = errors.New("store: a statement on the request pool needs its request's viewer (store.WithViewer), or the mark of the server's own work (store.WithSystemWork)")
 
-// ErrNoTransactionViewer refuses a dynamic viewer in a fixed snapshot without its snapshot-local resolver.
+// ErrNoTransactionViewer refuses a dynamic viewer carried into a fixed content snapshot without a snapshot-local resolver.
 var ErrNoTransactionViewer = errors.New("store: a repeatable-read request transaction needs store.WithTransactionViewerSource")
 
-// ErrRequestPoolRefuses refuses a connection, a copy or a separate pool asked of a request pool:
-// a statement sent on one would run outside its request's viewer.
+// ErrRequestPoolRefuses prevents SQL from escaping its request's viewer through a raw connection or separate pool.
 var ErrRequestPoolRefuses = errors.New("store: the request pool hands out no connection, copy or separate pool, since a statement on one would run outside its request's viewer: take it from the system pool")
 
-// Viewer is what one request's caller sees, as the viewer functions of the database read it
-// (dispatch_viewer_projects and the others). Sees is every project it sees. EveryProject is whether
-// those are every project, which its settings carry as EveryProjectTarget before them. Open is a full
-// member, who also reads each row that belongs to no project. HeldTo is the one project the caller's
-// credential is held to, and empty for a credential held to none.
+// Viewer is the transaction-local identity used by the database's viewer functions.
+// Sees contains every admitted project; EveryProject says that those are every project, which the settings carry as
+// EveryProjectTarget before them; Open admits unscoped rows; HeldTo is the credential's single-project scope.
 type Viewer struct {
 	Sees            []string
 	EveryProject    bool
@@ -46,15 +38,14 @@ type Viewer struct {
 	Open            bool
 }
 
-// PreparedViewer is a Viewer as the settings of a transaction carry it.
+// PreparedViewer is a validated, immutable transaction-local viewer.
 type PreparedViewer struct {
 	settings [settingCount]string
 	args     []any
 }
 
-// Prepare makes viewer's settings once, for the statements of one request. It refuses a viewer that
-// a Postgres setting cannot carry, and one whose projects name EveryProjectTarget, which
-// Viewer.EveryProject alone gives.
+// Prepare validates viewer and prepares its five settings for reuse. It refuses a viewer whose projects name
+// EveryProjectTarget, which Viewer.EveryProject alone gives.
 func Prepare(viewer Viewer) (*PreparedViewer, error) {
 	for _, key := range viewer.Sees {
 		if key == EveryProjectTarget {
@@ -69,11 +60,8 @@ func Prepare(viewer Viewer) (*PreparedViewer, error) {
 		sees = slices.Concat([]string{EveryProjectTarget}, sees)
 	}
 	prepared := &PreparedViewer{settings: [settingCount]string{
-		settingSees:    strings.Join(sees, ","),
-		settingPerson:  viewer.Person,
-		settingSession: viewer.Session,
-		settingHeldTo:  viewer.HeldTo,
-		settingOpen:    strconv.FormatBool(viewer.Open),
+		settingSees: strings.Join(sees, ","), settingPerson: viewer.Person,
+		settingSession: viewer.Session, settingHeldTo: viewer.HeldTo, settingOpen: strconv.FormatBool(viewer.Open),
 	}}
 	prepared.args = make([]any, settingCount)
 	for index, value := range prepared.settings {
@@ -85,8 +73,8 @@ func Prepare(viewer Viewer) (*PreparedViewer, error) {
 	return prepared, nil
 }
 
-// ViewerSource answers the viewer that a statement sent under ctx runs under.
-type ViewerSource func(ctx context.Context) (*PreparedViewer, error)
+// ViewerSource resolves ordinary statement state before acquiring a connection.
+type ViewerSource func(context.Context) (*PreparedViewer, error)
 
 // TransactionViewerSource resolves one explicit transaction's viewer in that transaction.
 // Its returned context carries transaction-local caller state; failure rolls back before BeginTx returns.
@@ -125,10 +113,7 @@ type scope struct {
 	viewer ViewerSource
 }
 
-// WithViewerSource returns ctx under which each statement of a request pool runs as RequestRole, in
-// a transaction that carries the settings of the viewer source answers. A source that fails fails
-// the statement, before any SQL of it is sent. The pool asks it while the caller holds no
-// connection. It replaces a source or a system-work mark that ctx carries.
+// WithViewerSource installs an ordinary viewer source, replacing any system-work mark.
 func WithViewerSource(ctx context.Context, source ViewerSource) context.Context {
 	return context.WithValue(ctx, scopeKey{}, &scope{viewer: source})
 }
@@ -144,9 +129,7 @@ func WithViewer(ctx context.Context, viewer Viewer) context.Context {
 	return context.WithValue(ctx, scopeKey{}, &scope{fixed: true, viewer: func(context.Context) (*PreparedViewer, error) { return prepared, err }})
 }
 
-// WithSystemWork marks ctx as the server's own work: a statement that a request pool is given under
-// ctx runs on the system pool beside it, as the tables' owner. It replaces a viewer that ctx
-// carries.
+// WithSystemWork routes SQL given to a request pool through its owner-authorized system pool.
 func WithSystemWork(ctx context.Context) context.Context {
 	return context.WithValue(ctx, scopeKey{}, &scope{system: true})
 }
@@ -201,6 +184,10 @@ const viewerSettingsSQL = `set_config('dispatch.viewer_sees', $1, true), set_con
 	`set_config('dispatch.viewer_session', $3, true), set_config('dispatch.viewer_project', $4, true), ` +
 	`set_config('dispatch.viewer_open', $5, true)`
 
+const buildStep = "2"
+
+const requestRoleSQL = `set_config('role', coalesce(public.dispatch_role_for_build(` + buildStep + `), '` + RequestRole + `'), true)`
+
 type settingsForm int
 
 const (
@@ -210,7 +197,7 @@ const (
 )
 
 var settingsSQL = [...]string{
-	asRequestRole:  `select set_config('role', '` + RequestRole + `', true), ` + viewerSettingsSQL,
+	asRequestRole:  `select ` + viewerSettingsSQL + `, ` + requestRoleSQL,
 	asOwner:        `select set_config('role', 'none', true), ` + viewerSettingsSQL,
 	asOwnerForTest: `select ` + viewerSettingsSQL,
 }

@@ -43,6 +43,8 @@ func finishPropagationRequest(t *testing.T, tx pgx.Tx, answered <-chan error, na
 	return tx.Commit(t.Context())
 }
 
+// TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange: no request changes a post's keys, but a fill
+// that reaches a quoted message late adds its project, as the update of the message does here.
 func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *testing.T) {
 	t.Parallel()
 	for _, editFirst := range []bool{true, false} {
@@ -64,7 +66,6 @@ func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *te
 			editor, editorPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 			request, requestPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 			first, firstPID, second, secondPID := editor, editorPID, request, requestPID
-			// No request changes a post's keys, but a fill that reaches a quoted message late adds its project.
 			edit := `update messages set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`
 			retain := `update going_requests set copied_project_keys = array_append(copied_project_keys, 'GAMMA') where id = $1`
 			firstSQL, firstArg, secondSQL, secondArg := edit, orderedMessage, retain, orderedRequest

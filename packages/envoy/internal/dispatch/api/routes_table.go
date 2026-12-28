@@ -20,22 +20,10 @@ import (
 	"golang.org/x/text/message"
 )
 
-type routeAuth string
-
-const (
-	authPublic  routeAuth = "public"
-	authAny     routeAuth = "any"
-	authBearer  routeAuth = "bearer"
-	authBrowser routeAuth = "browser"
-	authSignIn  routeAuth = "sign-in"
-)
-
 type writeScope string
 
 const (
-	scopeProject writeScope = "project"
-	//     `PUT /api/v1/me/agents/{session_id}/state` — are held to it by withinSessionScope,
-	//     credential past the session check (withinSessionScope).
+	scopeProject    writeScope = "project"
 	scopeSession    writeScope = "session"
 	scopeDeployment writeScope = "deployment"
 	// withinProjectScope passes the row through by this class rather than by a name it compares.
@@ -122,17 +110,16 @@ func (rule scopeRule) String() string {
 }
 
 type routeDecl struct {
-	Method  string
-	Pattern string
-	Auth    routeAuth
-	Sight   sightClass
-	// OwnerRules are the rules under which the route's handler reads or writes as the tables' owner.
-	// Another rule is refused as it runs (store.ErrOwnerRuleNotDeclared).
+	Method      string
+	Pattern     string
+	Sight       sightClass
 	OwnerRules  []store.OwnerRule
 	Description string
 	Handler     func(*server, http.ResponseWriter, *http.Request)
 
 	VariesOnAsks bool
+
+	Caller callerRule
 
 	Successor successor
 
@@ -146,29 +133,14 @@ type routeDecl struct {
 
 	ResolvesQueryIDPrefix bool
 
-	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or decidePatchP0),
-	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
-	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones
-	// caller must hold, and no person holds that one. The limited-token gate (refuseLimitedToken)
-	// call the route at all, or a results token may call it (refuseLimitedToken) - and it only
-	OAuthScopes      routeScopeSet
-	OAuthAlternative scopeRule
-
-	// (refuseLimitedToken) admits a read-only credential on a readWritesNothing route or a
-	// (refuseLimitedToken): 403 AS_OF_TOKEN_NOT_SERVED for one that carries a cut, 403
-	// (refuseDocumentSocketCredential).
-	// limited-token gate and the as_of gate read it (refuseLimitedToken, asOfGate), and routes()
 	Read readEntry
 
-	// (refuseLimitedToken), so a route added later stays closed to it until its declaration admits
 	ResultsScope bool
 
 	DeploysScope bool
 
-	// (refuseLimitedToken). Lookup is included with the credential decisions it prepares.
 	CreatesCredential bool
 
-	// APPROVE_ONLY_TOKEN before anything else the route does (refuseLimitedToken), so a route added
 	ApproveOnly         bool
 	ApproveState        string
 	ApproveApprovalAsks bool
@@ -304,11 +276,11 @@ func readClassRefusals(routes []apiRoute) []string {
 }
 
 type routeIndexEntry struct {
-	Method      string    `json:"method"`
-	Path        string    `json:"path"`
-	Auth        routeAuth `json:"auth"`
-	Scopes      []string  `json:"scopes,omitempty"`
-	Description string    `json:"description"`
+	Method      string   `json:"method"`
+	Path        string   `json:"path"`
+	Auth        string   `json:"auth"`
+	Scopes      []string `json:"scopes,omitempty"`
+	Description string   `json:"description"`
 }
 
 const routeIndexDocs = "skills/using-dispatch/SKILL.md"
@@ -415,7 +387,7 @@ func (s *server) routes() []apiRoute {
 		if !route.decoded() {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
 		}
-		if route.OAuthAlternative == controllerRule {
+		if route.Caller.alternative() == controllerRule {
 			routes[index].Description += controllerRuleText
 		}
 	}
@@ -459,8 +431,8 @@ func routeIndexEntries(routes []apiRoute) []routeIndexEntry {
 		entries[index] = routeIndexEntry{
 			Method:      route.Method,
 			Path:        route.Pattern,
-			Auth:        route.Auth,
-			Scopes:      route.OAuthScopes,
+			Auth:        route.Caller.auth(),
+			Scopes:      route.Caller.scopes(),
 			Description: route.Description,
 		}
 	}

@@ -45,6 +45,7 @@ type settlementReconciliation struct {
 	answers          []settledAnswer
 	copiedFrom       map[string]string
 	opened           map[string]string
+	openedChanges    map[string]model.ReferenceChanges
 	openedTies       map[string]graphstore.Uncaused
 	sources          askBlockSources
 	// kept for one release: roll-window-attributes
@@ -105,19 +106,18 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 	}
 	for block, targets := range moved {
 		ask := r.opened[block]
-		own := model.ReferenceChanges{TruncatedKinds: counted.TruncatedKinds}
-		for _, changed := range counted.Targets {
-			if slices.Contains(targets, refs.Target{Kind: changed.Kind, ID: changed.ID}) {
-				own.Targets = append(own.Targets, changed)
-			}
+		movedHere := func(changed []model.ChangedReference) []model.ChangedReference {
+			return slices.DeleteFunc(slices.Clone(changed), func(reference model.ChangedReference) bool {
+				return !slices.Contains(targets, refs.Target{Kind: reference.Kind, ID: reference.ID})
+			})
 		}
+		own := model.ReferenceChanges{Targets: movedHere(counted.Targets), Beside: movedHere(counted.Beside), TruncatedKinds: counted.TruncatedKinds}
 		for index, event := range r.events {
 			payload, isAsk := event.Payload.(model.AskEventPayload)
 			if !isAsk || event.Type != "ask.opened" || payload.ID != ask {
 				continue
 			}
-			named := model.ReferenceChanges{Targets: payload.ReferencesChanged, TruncatedKinds: payload.ReferencesChangedTruncatedKinds}
-			payload.ReferenceChangesPayload = model.NewReferenceChangesPayload(refs.MergeChanges(named, own))
+			payload.ReferenceChangesPayload = model.NewReferenceChangesPayload(refs.MergeChanges(r.openedChanges[ask], own))
 			r.events[index].Payload = payload
 		}
 	}
@@ -678,9 +678,10 @@ func (s *Service) reconcileAskBlocks(
 			}
 			reconciled.follows = append(reconciled.follows, opening)
 			if reconciled.opened == nil {
-				reconciled.opened = map[string]string{}
+				reconciled.opened, reconciled.openedChanges = map[string]string{}, map[string]model.ReferenceChanges{}
 			}
 			reconciled.opened[block.id] = ask.ID
+			reconciled.openedChanges[ask.ID] = changes
 			reconciled.events = append(reconciled.events, documentAskEvent(
 				owner, artifactID, "ask.opened", blockActor, model.NewAskEventPayload(ask, changes, artifactID),
 			))

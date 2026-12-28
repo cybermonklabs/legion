@@ -32,8 +32,6 @@ const (
 
 type followerReader struct{ login, kind, project string }
 
-// followerReaders are the readers who may not see privateTestProject. The last one may see another
-// private project, so a rule that asks only whether a reader sees some private project fails.
 var followerReaders = []followerReader{
 	{login: "bob@example.com", kind: "full"},
 	{login: "carol@example.com", kind: "restricted", project: brokerTestProject},
@@ -50,8 +48,6 @@ func (rig *privateProjectRig) seedReader(t *testing.T, reader followerReader) {
 	seedMember(t, rig.database, rig.deps, reader.login, reader.kind, reader.project)
 }
 
-// liveFollowerListener lists liveFollower, which has no stored row. GET /agents shows such an agent to a full member and
-// not to a limited one.
 func liveFollowerListener(t *testing.T) string {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, `[{"session_id":"`+liveFollower+`"}]`)
@@ -77,8 +73,6 @@ func (rig *privateProjectRig) changeFollowers(t *testing.T, login, method, base 
 	}
 }
 
-// followUnknown leaves a follower without a stored row that no list of live agents holds, as one from before Dispatch
-// refused such ids has, or an agent of a hidden project whose use was not recorded.
 func (rig *privateProjectRig) followUnknown(t *testing.T, login, base string) {
 	t.Helper()
 	seedStoredSessions(t, rig.database, unknownFollower)
@@ -135,7 +129,6 @@ func (rig *privateProjectRig) followerEvents(t *testing.T, issue, login, subject
 	return lines
 }
 
-// followOf is the follow that an answer states, without the recipients of the event that its own write appended.
 func followOf(t *testing.T, response *httptest.ResponseRecorder) map[string]any {
 	t.Helper()
 	if response.Code == http.StatusNoContent {
@@ -146,6 +139,9 @@ func followOf(t *testing.T, response *httptest.ResponseRecorder) map[string]any 
 	return follow
 }
 
+// TestAQuestionsHiddenFollowersLeaveEveryAnswer: each answer, event and live event of a question names only the followers
+// that its reader may see. An id without a stored session is stored for a moment to be added, and a full member may see
+// it then, so an open event write keeps every event from the live feed until the last such row is gone.
 func TestAQuestionsHiddenFollowersLeaveEveryAnswer(t *testing.T) {
 	t.Parallel()
 	for _, reader := range followerReaders {
@@ -160,7 +156,6 @@ func TestAQuestionsHiddenFollowersLeaveEveryAnswer(t *testing.T) {
 					asUser(reader.login)).servedBy(rig.database).read()
 			}
 			after := eventHead(t, rig.database)
-			// GET /ws/live refuses a limited member.
 			opensSocket := reader.kind == "full"
 			var live *socketClient
 			if opensSocket {
@@ -248,6 +243,7 @@ func TestAQuestionsHiddenFollowersLeaveEveryAnswer(t *testing.T) {
 			if shown := strings.Contains(agents.Body.String(), liveFollower); shown != (listed == liveFollower) {
 				t.Fatalf("the reader's own list shows the live agent without a row: %t, so the followers prove nothing: %s", shown, agents.Body)
 			}
+			release := holdEventWrite(t, rig.database)
 			for _, ask := range questions {
 				rig.changeFollowers(t, brokerTestPerson, http.MethodPut, "/api/v1/asks/"+ask, hiddenFollower, shownFollower)
 				rig.followUnknown(t, brokerTestPerson, "/api/v1/asks/"+ask)
@@ -264,6 +260,7 @@ func TestAQuestionsHiddenFollowersLeaveEveryAnswer(t *testing.T) {
 				rig.followUnknown(t, brokerTestPerson, "/api/v1/asks/"+ask)
 				rig.changeFollowers(t, brokerTestPerson, http.MethodPut, "/api/v1/asks/"+ask, liveFollower)
 			}
+			release()
 			want := []string{
 				"ask.follower_added -", "ask.follower_added " + shownFollower, "ask.follower_added -", "ask.follower_added " + listed,
 				"reply " + strings.Join(visible, ","),
@@ -464,6 +461,9 @@ func TestFollowerMutationsRefuseUnseenSessionsWithoutWriting(t *testing.T) {
 	}
 }
 
+// TestFollowerMutationKeepsParentNotFoundAheadOfSessionRefusal: a hidden question or thread refuses a follower write as a
+// missing one does, before anything is said of the session. A session that names another one is refused by the caller
+// rule of a question, which comes before the question is read.
 func TestFollowerMutationKeepsParentNotFoundAheadOfSessionRefusal(t *testing.T) {
 	t.Parallel()
 	rig := newFollowerRig(t, followerReaders[0])
@@ -471,27 +471,40 @@ func TestFollowerMutationKeepsParentNotFoundAheadOfSessionRefusal(t *testing.T) 
 	ask := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Ship?"}))
 	root := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A thread."}))
 	const missing = "00000000-0000-4000-8000-000000000001"
-	for _, base := range []string{"/api/v1/asks/", "/api/v2/asks/", "/api/v1/comments/"} {
-		hidden := ask
-		if strings.Contains(base, "/comments/") {
-			hidden = root
-		}
-		for _, id := range []string{hidden, missing} {
-			for _, method := range []string{http.MethodPut, http.MethodDelete} {
-				path := base + id + "/followers/" + hiddenFollower
-				for _, caller := range []struct {
-					response *httptest.ResponseRecorder
-					status   int
-				}{
-					{dispatchRequest(t, rig.handler, method, path, nil, followerReaders[0].login), http.StatusNotFound},
-					{rig.send(t, scopedToken, method, path, map[string]any{}), http.StatusForbidden},
-					{sessionRequest(t, rig.handler, method, path, map[string]any{}), http.StatusNotFound},
-					{sessionRequest(t, rig.handler, method, path, map[string]any{"actor": answersActor("another-session")}), http.StatusNotFound},
-				} {
-					response := caller.response
-					if response.Code != caller.status || strings.HasPrefix(responseCode(t, response), "FOLLOWER_") {
-						t.Errorf("%s %s returned %d %s, want the parent admission refusal %d", method, path, response.Code, response.Body, caller.status)
-					}
+	for _, parent := range []struct {
+		base, hidden string
+		otherSession int
+	}{
+		{"/api/v1/asks/", ask, http.StatusForbidden},
+		{"/api/v2/asks/", ask, http.StatusForbidden},
+		{"/api/v1/comments/", root, http.StatusNotFound},
+	} {
+		for _, method := range []string{http.MethodPut, http.MethodDelete} {
+			for _, caller := range []struct {
+				name     string
+				send     func(path string) *httptest.ResponseRecorder
+				status   int
+				follower bool
+			}{
+				{"a person outside", func(path string) *httptest.ResponseRecorder {
+					return dispatchRequest(t, rig.handler, method, path, nil, followerReaders[0].login)
+				}, http.StatusNotFound, false},
+				{"a token of another project", func(path string) *httptest.ResponseRecorder {
+					return rig.send(t, scopedToken, method, path, map[string]any{})
+				}, http.StatusForbidden, false},
+				{"a session that names nobody", func(path string) *httptest.ResponseRecorder {
+					return sessionRequest(t, rig.handler, method, path, map[string]any{})
+				}, http.StatusNotFound, false},
+				{"a session that names another", func(path string) *httptest.ResponseRecorder {
+					return sessionRequest(t, rig.handler, method, path, map[string]any{"actor": answersActor("another-session")})
+				}, parent.otherSession, parent.otherSession == http.StatusForbidden},
+			} {
+				ofHidden, ofMissing := caller.send(parent.base+parent.hidden+"/followers/"+hiddenFollower), caller.send(parent.base+missing+"/followers/"+hiddenFollower)
+				if ofHidden.Code != caller.status || strings.HasPrefix(responseCode(t, ofHidden), "FOLLOWER_") != caller.follower {
+					t.Errorf("%s %s as %s: %d %s, want %d from the follower rule: %t", method, parent.base, caller.name, ofHidden.Code, ofHidden.Body, caller.status, caller.follower)
+				}
+				if differences := answerDifferences(ofHidden, ofMissing, strings.NewReplacer(missing, parent.hidden)); len(differences) > 0 {
+					t.Errorf("%s %s as %s refuses a hidden parent apart from a missing one: %s", method, parent.base, caller.name, strings.Join(differences, "; "))
 				}
 			}
 		}
@@ -563,7 +576,7 @@ func TestAFollowerWriteWithTwoFaultsNamesTheFirst(t *testing.T) {
 		}
 	}
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
-		require("a session acting for another", method, "/api/v2/asks/"+missing, bearer("agent-token", "", another), http.StatusNotFound, "ASK_NOT_FOUND")
+		require("a session acting for another", method, "/api/v2/asks/"+missing, bearer("agent-token", "", another), http.StatusForbidden, "FOLLOWER_FORBIDDEN")
 		require("an id that Dispatch has never seen", method, "/api/v2/asks/"+missing, person, http.StatusNotFound, "ASK_NOT_FOUND")
 		require("a session acting for another", method, "/api/v2/asks/"+ask, bearer("agent-token", "", another), http.StatusForbidden, "FOLLOWER_FORBIDDEN")
 	}
@@ -585,8 +598,7 @@ func TestAnIDWithNoRowIsTakenUntilTheSessionFillEnds(t *testing.T) {
 				t.Parallel()
 				rig := newSeenSessionsRig(t, nil)
 				reopenSessionFill(t, rig.database)
-				seedExec(t, rig.database, "an event of the ended session", `insert into events (seq, type, actor, payload, notify, created_at)
-					values (0, 'user_state.updated', jsonb_build_object('kind', 'session', 'id', $1::text), '{}', false, '2020-01-01')`, ended)
+				seedEndedSession(t, rig.database, ended)
 				issue := rig.issue(t, brokerTestProject, "Followers from before the fill", nil)
 				ask := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Ship?"}))
 				root := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A thread."}))
@@ -1081,10 +1093,9 @@ func TestFollowerBodyActorDoesNotProveAnUnseenSession(t *testing.T) {
 	}
 }
 
-// TestANewAgentFollowsItself holds that an agent which only the request's body names, and which has
-// no stored row, is taken for each kind of member and without the listener. Its first use makes its
-// row. A limited member's token that lists one project places the agent there. One that lists more
-// places it nowhere, and then the agent stays the member's own only where its history is complete.
+// TestANewAgentFollowsItself: an agent that only the request's body names, and that has no stored row, is taken for each
+// kind of member and without the listener. A limited member's token that lists one project places the agent there, and one
+// that lists more places it nowhere, so it stays the member's own only where its history is complete.
 func TestANewAgentFollowsItself(t *testing.T) {
 	t.Parallel()
 	full, limited := followerReaders[0], followerReaders[1]

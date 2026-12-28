@@ -636,7 +636,7 @@ func TestEdgeProjectsApprovalFollowerIdentitiesAndSummaries(t *testing.T) {
 											}
 											verdict = frame.project(data, func(project string) bool {
 												return project != "PRIV" || authorized
-											}, nil)
+											}, nil, nil)
 										} else {
 											verdict = edgeFrameVerdict(nil, payloadSession, projects, subject, data)
 										}

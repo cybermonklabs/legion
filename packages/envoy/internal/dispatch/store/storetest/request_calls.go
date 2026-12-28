@@ -204,16 +204,10 @@ var (
 	commentLine = regexp.MustCompile(`(?m)^\s*--.*$`)
 )
 
-// viewerFunctions are the functions by which every policy, or every policy of the source rule, asks what the viewer
-// sees. Each is judged by its own calls, and a function that asks them by its other reads.
 var viewerFunctions = []string{
 	"dispatch_privacy_active", "dispatch_viewer_closed_repositories", "dispatch_viewer_hidden_named_repositories", "dispatch_viewer_projects",
 }
 
-// reachedFrom does not count a name that is a whole string literal, such as 'asks' in to_regclass('asks'): the text
-// names the relation and reads no row of it. Where a reached function builds SQL, the literal can become a table that
-// this SQL reads, so there each one counts. A body of language sql is parsed, because the words of its text also hold
-// its parameters, and one can have the name of a table.
 func (c checkCatalog) reachedFrom(function string) (tables []string, dynamic bool) {
 	if tables, dynamic = c.namedFrom(function, false); !dynamic {
 		tables, _ = c.namedFrom(function, true)
@@ -441,7 +435,6 @@ const (
 	cataloguePrivateProject  = `update public.projects set visibility = 'private' where key = 'CAT'`
 	cataloguePublicProjects  = `update public.projects set visibility = 'public' where visibility = 'private'`
 	catalogueNothingPrepared = `update public.project_privacy_preparations set state = 'cancelled'`
-	catalogueHiddenMessage   = `update public.messages set target_owner_required = true where id = '` + catalogueMessageID + `'`
 	catalogueLimitedViewer   = `select set_config('dispatch.viewer_open', 'false', true)`
 	catalogueUnseenProject   = `insert into public.projects (key, name, default_assignee, visibility) values ('CATUNSEEN', 'catalogue unseen', 'a', 'private') on conflict do nothing`
 	catalogueHushUnseen      = `select set_config('dispatch.viewer_sees', (select string_agg(key, ',') from public.projects where key <> 'HUSH'), true)`
@@ -717,7 +710,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_search_term_counts": {
 		Rows: []string{
 			catalogueProject, catalogueIssues, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages,
-			catalogueHiddenMessage, catalogueTermCounts, catalogueTermTotals, catalogueKeyFills, catalogueQueuedComment,
+			catalogueTermCounts, catalogueTermTotals, catalogueKeyFills, catalogueQueuedComment,
 		},
 		Calls: []OwnerFunctionCall{
 			{Setup: []string{catalogueLimitedViewer, catalogueUnseenProject}, SQL: `select * from public.dispatch_search_term_counts('CAT', array['catalogueword'])`},
@@ -824,9 +817,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows: []string{
 			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
 			`insert into public.agent_sessions (id, project_key, placed_by_broker, person) values ('cat-session', 'CAT', true, 'a') on conflict do nothing`,
+			`insert into public.agent_sessions (id, target_project_keys) values ('cat-token', '{CAT}') on conflict do nothing`,
 		},
 		Calls: []OwnerFunctionCall{
 			{SQL: `select public.session_content_visible($1, $2::jsonb)`, Args: []any{"cat-session", `{"open":true,"sees":["CAT"],"person":"a"}`}},
+			{SQL: `select public.session_content_visible($1, $2::jsonb)`, Args: []any{"cat-token", `{"open":true,"sees":[],"person":"a"}`}},
 		},
 	},
 	"session_title_readable": {
@@ -941,6 +936,10 @@ func unionSorted(a, b []string) []string {
 // Each function must have listed calls in ownerFunctionProofs that together find a row by an index
 // in every reached protected table without reading any protected table or index whole. A whole read
 // that indexExceptions names by its table and its function is no fault.
+//
+// The viewerFunctions, by which every policy, or every policy of the source rule, asks what the viewer sees, are judged
+// by their own calls, and a function that asks them by its other reads. A table named only in a string literal counts as
+// reached where the function builds SQL.
 func ProveOwnerFunctionIndexes(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1329,6 +1328,8 @@ func judgeCalls(ctx context.Context, tx pgx.Tx, statement requestStatement, func
 			}
 			whole, unproved, kind := judgeReads(reads[table], rows.held, request.byTable[len(bitmapScans)-1][table])
 			switch {
+			case whole && listed && wholeReaderBeside(functions, function, table, catalog):
+				deferred.add(statement, name, table, "a function beside it reads the whole table on purpose, so the counters do not show what this one reads")
 			case whole:
 				found.add(statement, IndexFault{Table: table, Function: name, Whole: true})
 			case unproved != nil && refused == nil:
@@ -1341,6 +1342,15 @@ func judgeCalls(ctx context.Context, tx pgx.Tx, statement requestStatement, func
 		}
 	}
 	return reads, nil
+}
+
+// wholeReaderBeside says that functions holds another function than function that indexExceptions lets read table whole.
+func wholeReaderBeside(functions []string, function, table string, catalog checkCatalog) bool {
+	return slices.ContainsFunc(functions, func(beside string) bool {
+		return beside != function && slices.ContainsFunc(indexExceptions, func(exception indexException) bool {
+			return exception.table == table && exception.function == catalog.bodies[beside].Name
+		})
+	})
 }
 
 func judgeReads(reads tableReads, rows int64, beside []indexSearch) (whole bool, unproved error, kind unprovedKind) {

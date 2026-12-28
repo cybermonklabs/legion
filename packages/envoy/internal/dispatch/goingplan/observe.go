@@ -44,7 +44,10 @@ type issueSnapshot struct {
 		Inherited bool   `json:"inherited"`
 	} `json:"advances"`
 	Claim *struct {
-		Actor Holder `json:"actor"`
+		Actor struct {
+			Holder
+			Project string `json:"project"`
+		} `json:"actor"`
 	} `json:"claim"`
 }
 
@@ -280,7 +283,9 @@ func issueHolder(issue *issueSnapshot) *Holder {
 	if issue.Claim == nil {
 		return nil
 	}
-	return &issue.Claim.Actor
+	holder := issue.Claim.Actor.Holder
+	holder.Project = issue.Claim.Actor.Project
+	return &holder
 }
 
 func followingValue(following bool) map[string]bool {

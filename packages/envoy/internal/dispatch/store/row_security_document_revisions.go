@@ -11,8 +11,6 @@ var retainedDocumentRevisionTables = []string{
 	"question_owner_revisions",
 }
 
-// documentRevisionMaintenanceFunctions bump the revision of an owner whose ask, comment or message changed. A fresh
-// database no longer has the last one.
 var documentRevisionMaintenanceFunctions = []string{"asks_question_revisions", "comments_question_revisions", "messages_question_revisions"}
 
 func documentRevisionRemovalSource() string {
@@ -113,10 +111,7 @@ begin
   perform question_document_bump(old.id);
   if tg_op = 'DELETE' then
     if old.is_primary then
-      perform 1 from public.issues source where source.key = old.issue_key for key share;
-      if found then
-        perform question_owner_bump(old.issue_key, null);
-      end if;
+      perform question_owner_bump(old.issue_key, null);
     end if;
     return null;
   end if;
@@ -169,7 +164,7 @@ func documentRevisionBumpSQL(name string, locking bool) (string, error) {
 	case "question_document_bump", "question_version_bump":
 		source = strings.Replace(source, "  -- bump:probe", "  perform 1 from public.artifacts source where source.id = $1 for key share;\n  if not found then\n    set constraints public.artifacts_question_document_removal_proof immediate;\n  end if;\n  -- bump:probe", 1)
 	case "question_owner_bump":
-		source = strings.Replace(source, "    -- bump:issue-probe", "    perform 1 from public.issues source where source.key = $1 for key share;\n    if not found then\n      raise exception 'the named parent of question_owner_revisions is missing' using errcode = 'foreign_key_violation';\n    end if;\n    -- bump:issue-probe", 1)
+		source = strings.Replace(source, "    -- bump:issue-probe", "    perform 1 from public.issues source where source.key = $1 for key share;\n    if not found then\n      return;\n    end if;\n    -- bump:issue-probe", 1)
 		source = strings.Replace(source, "    -- bump:artifact-probe", "    perform 1 from public.artifacts source where source.id = $2 for key share;\n    if not found then\n      set constraints public.artifacts_question_document_removal_proof immediate;\n    end if;\n    -- bump:artifact-probe", 1)
 	}
 	return source, nil

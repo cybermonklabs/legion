@@ -1,13 +1,19 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -90,5 +96,128 @@ func TestAbsentHeldProjectGoingKeepsAuthorOnlyReadsAndNoProjectPrivacy(t *testin
 	}
 	if n := countRow(store.Viewer{Person: "dave@example.com", Open: false}); n != 0 {
 		t.Fatalf("limited non-party raw count = %d, want 0", n)
+	}
+}
+
+// TestARunLeavesOutAProjectThatDoesNotExist: an agent's token can name a project that Dispatch does not have. The control
+// is a run that keeps the name: while every project is public, its worker is refused and its own person finds no run.
+func TestARunLeavesOutAProjectThatDoesNotExist(t *testing.T) {
+	t.Parallel()
+	const missing = "NOPE"
+	for _, later := range []string{model.ProjectPublic, model.ProjectPrivate} {
+		t.Run("a "+later+" project takes the name later", func(t *testing.T) {
+			t.Parallel()
+			roster := &replacedRoster{}
+			rig := newPrivateProjectRig(t, testServerOptions{envoyURL: roster.serve(t)})
+			runner := newSourceRunner(t, rig)
+			for session, projects := range map[string][]string{"ses-launch": {brokerTestProject, missing}, "ses-secret": {privateTestProject}} {
+				if _, err := store.RecordSessionUse(t.Context(), rig.database.Pool, store.SessionUse{Session: session, Person: "carol", Projects: projects, Broker: true}); err != nil {
+					t.Fatalf("record the use of %s: %v", session, err)
+				}
+			}
+			roster.sessions.Store(`[{"session_id":"ses-launch","title":"The open launch","last_seen":100},
+				{"session_id":"ses-secret","title":"The hidden launch","last_seen":100}]`)
+			expireStoredRoster(t, rig.served)
+			status := func(run sourceRun) int {
+				return rig.serve(withPerson(brokerRequest(t, http.MethodGet, commandBarRuns+"/"+run.id, nil, "", ""), "bob")).Code
+			}
+
+			readRoster := func(run sourceRun) (string, error) {
+				answer, err := run.client.Call(t.Context(), agentwire.CallRequest{Run: run.id, LeaseToken: run.token, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster})
+				if err == nil && answer.Status != http.StatusOK {
+					err = fmt.Errorf("the roster answers %d %s", answer.Status, answer.Body)
+				}
+				return string(answer.Body), err
+			}
+
+			control := runner.start(t)
+			if _, err := readRoster(control); err != nil {
+				t.Fatal(err)
+			}
+			seedExec(t, rig.database, "a copy that keeps the missing name",
+				`update going_runs set copied_project_keys = array_append(copied_project_keys, $2::text) where id = $1::uuid`, control.id, missing)
+			if code := status(control); code != http.StatusNotFound {
+				t.Errorf("control: bob reads the run that keeps the missing name as %d, want 404", code)
+			}
+			if _, err := readRoster(control); err == nil {
+				t.Error("control: the worker of the run that keeps the missing name goes on, want a refusal")
+			}
+
+			run := runner.start(t)
+			body, err := readRoster(run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, title := range []string{"The open launch", "The hidden launch"} {
+				if !strings.Contains(body, title) {
+					t.Fatalf("the roster holds %s, want %q", body, title)
+				}
+			}
+			require := func(when string, want int) {
+				t.Helper()
+				if got := run.copied(t); !slices.Equal(got, []string{brokerTestProject, privateTestProject}) {
+					t.Errorf("%s: the run names the projects %v, want %s and %s", when, got, brokerTestProject, privateTestProject)
+				}
+				if code := status(run); code != want {
+					t.Errorf("%s: bob reads the run as %d, want %d", when, code, want)
+				}
+			}
+			if _, err := readRoster(run); err != nil {
+				t.Errorf("the worker reads on: %v", err)
+			}
+			run.write(t, "The run goes on.")
+			run.end(t)
+			require("every project is public", http.StatusOK)
+
+			by := model.Actor{Kind: "user", ID: brokerTestPerson}
+			rig.makePrivate(t)
+			seedMember(t, rig.database, rig.deps, "bob", "full", privateTestProject)
+			require("bob sees the private project", http.StatusOK)
+
+			requireTaken(t, "create the project of the missing name",
+				rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": missing, "name": "Later"}), http.StatusCreated)
+			if later == model.ProjectPrivate {
+				accessWrite(t, rig.database, "make the later project private", func(tx pgx.Tx) error {
+					if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, missing, brokerTestPerson, by); err != nil {
+						return err
+					}
+					_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, missing, model.ProjectPrivate, by)
+					return err
+				})
+			}
+			require("a project has the name", http.StatusOK)
+
+			seedExec(t, rig.database, "take bob off the private project",
+				`delete from project_access where project_key = $1 and principal_kind = 'person' and principal = 'bob'`, privateTestProject)
+			require("bob lost the private project", http.StatusNotFound)
+		})
+	}
+}
+
+// TestAHiddenProjectStaysInACopy: with the caller's rights, a hidden project looks like a name that no project has.
+func TestAHiddenProjectStaysInACopy(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	rig.makePrivate(t)
+	requests := storetest.Request(t, rig.database)
+	asBob := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: []string{brokerTestProject}, Open: true})
+	copied := goingCopyProtection{projects: []string{"NOPE", privateTestProject, brokerTestProject}}
+	want := []string{brokerTestProject, privateTestProject}
+
+	if got, err := copied.existingProjects(asBob, requests.Pool); err != nil || !slices.Equal(got, want) {
+		t.Errorf("on the pool, bob's copy keeps %v, %v; want %v", got, err, want)
+	}
+	tx, err := requests.Pool.Begin(asBob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(asBob)
+	if got, err := copied.existingProjects(asBob, tx); err != nil || !slices.Equal(got, want) {
+		t.Errorf("in a transaction, bob's copy keeps %v, %v; want %v", got, err, want)
+	}
+	var seen []string
+	if err := tx.QueryRow(asBob, copiedProjectsQuery, copied.projects).Scan(&seen); err != nil || !slices.Equal(seen, []string{brokerTestProject}) {
+		t.Errorf("control: with bob's own rights the same question answers %v, %v; want %s alone", seen, err, brokerTestProject)
 	}
 }

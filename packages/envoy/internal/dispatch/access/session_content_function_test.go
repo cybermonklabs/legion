@@ -3,11 +3,13 @@ package access
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -114,6 +116,63 @@ func TestSessionIdentityUsesItsFirstProjectWhileContentUsesEveryCredential(t *te
 			}
 		})
 	}
+}
+
+// TestAConversationCountsAProjectsNameOnceAProjectHasIt: an agent's token can name a project that Dispatch does not have.
+// The controls are the body that counts every name, which shuts out everybody, and the question whether a project exists
+// with the caller's rights, which takes a hidden project for a missing one.
+func TestAConversationCountsAProjectsNameOnceAProjectHasIt(t *testing.T) {
+	database := seedAccess(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values
+		('names-missing', 'PUB', true, $1, array['PUB','NOPE']),
+		('names-private', 'PUB', true, $1, array['PUB','NOPE','PRIV'])`, alice); err != nil {
+		t.Fatal(err)
+	}
+	seeing := func(person string, projects ...string) model.Viewer {
+		return model.Viewer{Person: person, Open: true, AnyPrivate: true, Sees: projects}
+	}
+	require := func(when, session string, viewer model.Viewer, want bool) {
+		t.Helper()
+		var reads bool
+		if err := database.Pool.QueryRow(ctx, `select `+SessionContentClause("$1", "$2"), session, VisibilityArgument(viewer)).Scan(&reads); err != nil {
+			t.Fatal(err)
+		}
+		if reads != want {
+			t.Errorf("%s: %s, who sees %v, reads the conversation of %s: %t, want %t", when, viewer.Person, viewer.Sees, session, reads, want)
+		}
+	}
+	const missing = "no project has the name"
+	require(missing, "names-missing", seeing(alice, "PUB"), true)
+	require(missing, "names-missing", seeing(carol, "PRIV", "PUB"), true)
+	require(missing, "names-private", seeing(alice, "PUB"), false)
+	require(missing, "names-private", seeing(carol, "PRIV", "PUB"), true)
+
+	everyName := strings.Replace(sessionContentFunctionBody(), "and exists (select from public.projects known where known.key = project.key offset 0)", "", 1)
+	if everyName == sessionContentFunctionBody() {
+		t.Fatal("the control did not take the condition out of the body")
+	}
+	if _, err := database.Pool.Exec(ctx, "create function public.every_name_counts(session_id text, viewer jsonb) returns boolean language sql stable begin atomic "+everyName+"; end"); err != nil {
+		t.Fatal(err)
+	}
+	var reads bool
+	if err := database.Pool.QueryRow(ctx, `select public.every_name_counts('names-missing', $1::jsonb)`, VisibilityArgument(seeing(carol, "OTHER", "PRIV", "PUB"))).Scan(&reads); err != nil || reads {
+		t.Errorf("control: where every name counts, a member who sees every project reads %t, %v; want false", reads, err)
+	}
+	var known bool
+	asAlice := store.WithViewer(ctx, store.Viewer{Person: alice, Sees: []string{"PUB"}, Open: true})
+	if err := storetest.Request(t, database).Pool.QueryRow(asAlice, `select exists (select from public.projects known where known.key = 'PRIV'), `+SessionContentClause("$1", "$2"),
+		"names-private", VisibilityArgument(seeing(alice, "PUB"))).Scan(&known, &reads); err != nil || known || reads {
+		t.Errorf("with alice's rights PRIV exists: %t, and she reads its conversation: %t, %v; want false for both", known, reads, err)
+	}
+
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, visibility) values ('NOPE', 'Later', 'olga@example.com', 'private')`); err != nil {
+		t.Fatal(err)
+	}
+	const taken = "a private project has the name"
+	require(taken, "names-missing", seeing(alice, "PUB"), false)
+	require(taken, "names-missing", seeing(carol, "PRIV", "PUB"), false)
+	require(taken, "names-missing", seeing(carol, "NOPE", "PUB"), true)
 }
 
 func TestSessionNamesNeverGrantRowContent(t *testing.T) {

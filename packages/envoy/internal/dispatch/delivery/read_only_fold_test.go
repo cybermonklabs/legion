@@ -483,7 +483,7 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 	for _, read := range resultsHeadsReads {
 		switch read.read {
 		case "sharedPullRequestHeadRepoQuery":
-			continue // The stored pair read refuses request answers.
+			continue
 		case "headsAttributedQuery", "mergeOfIssueQuery", "NewestPullRequestHead":
 			for _, issue := range []string{foldIssue, foldLinkingIssue} {
 				questions = append(questions, foldQuestion{read: read.read, args: []string{issue}})

@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -33,6 +35,14 @@ func (p *goingCopyProtection) add(source displaymodel.SearchProtection) {
 	}
 }
 
+func (p *goingCopyProtection) join(other *goingCopyProtection) {
+	p.projects = append(p.projects, other.projects...)
+	p.unfilled = append(p.unfilled, other.unfilled...)
+	if other.required {
+		p.addParties(other.parties)
+	}
+}
+
 func (p *goingCopyProtection) addParties(parties []string) {
 	if !p.required {
 		p.parties = slices.Clone(parties)
@@ -42,7 +52,16 @@ func (p *goingCopyProtection) addParties(parties []string) {
 	p.parties = slices.DeleteFunc(p.parties, func(party string) bool { return !slices.Contains(parties, party) })
 }
 
-// goingUnfilledSources refuses to keep a copy of words whose protection is not stored yet. A later try can keep it.
+func (p *goingCopyProtection) addProject(project string) bool {
+	p.projects = append(p.projects, project)
+	return true
+}
+
+func (p *goingCopyProtection) addAgents(answer []byte) error {
+	_, _, err := contracts.RedactDispatchActors(answer, "", p.addProject)
+	return err
+}
+
 type goingUnfilledSources struct {
 	sources []displaymodel.SearchProtection
 }
@@ -67,9 +86,6 @@ func (s *server) fillGoingSources(ctx context.Context, protection *goingCopyProt
 	return nil
 }
 
-// withGoingSources runs keep, whose transaction holds the run's row while it reads and copies words. Where keep refuses
-// a source without keys, it fills the source once that transaction has ended, and runs keep once more: the store's lock
-// order places every source before a run.
 func (s *server) withGoingSources(ctx context.Context, keep func() error) error {
 	err := keep()
 	var refused *goingUnfilledSources
@@ -90,32 +106,52 @@ const (
 )
 
 func keepGoingCopyProtection(ctx context.Context, q store.Queryer, statement, id string, protection goingCopyProtection) error {
-	if len(protection.unfilled) != 0 {
-		return &goingUnfilledSources{sources: protection.unfilled}
+	projects, err := protection.existingProjects(ctx, q)
+	if err != nil {
+		return err
 	}
-	if len(protection.projects) == 0 && !protection.required {
+	if len(projects) == 0 && !protection.required {
 		return nil
 	}
 	var written string
-	return q.QueryRow(ctx, statement, id, protection.projects, protection.required, protection.parties).Scan(&written)
+	return q.QueryRow(ctx, statement, id, projects, protection.required, protection.parties).Scan(&written)
 }
 
+func (p *goingCopyProtection) existingProjects(ctx context.Context, q store.Queryer) ([]string, error) {
+	if len(p.unfilled) != 0 {
+		return nil, &goingUnfilledSources{sources: p.unfilled}
+	}
+	if len(p.projects) == 0 {
+		return nil, nil
+	}
+	var projects []string
+	if err := store.AsOwnerIn(ctx, q, store.OwnerFindsCopiedProjects, func(q store.Queryer) error {
+		return q.QueryRow(ctx, copiedProjectsQuery, p.projects).Scan(&projects)
+	}); err != nil {
+		return nil, fmt.Errorf("find the projects of a run's copy: %w", err)
+	}
+	return projects, nil
+}
+
+const copiedProjectsQuery = `select coalesce(array_agg(p.key order by p.key), '{}') from public.projects p where p.key = any($1::text[])`
+
 const goingCopiedAssignments = `
-	copied_project_keys = array(select distinct project from unnest(coalesce(copied_project_keys, '{}') || $2::text[]) project where project <> '' order by project),
+	copied_project_keys = array(select distinct project from unnest(coalesce(copied_project_keys, '{}') || $2::text[]) project order by project),
 	copied_parties = case when $3::boolean and coalesce(copied_owner_required, false)
 		then array(select party from unnest(coalesce(copied_parties, '{}')) party where party = any($4::text[]) order by party)
 		when $3::boolean then coalesce($4::text[], '{}') else copied_parties end,
 	copied_owner_required = coalesce(copied_owner_required, false) or $3::boolean`
 
 func keepGoingPlanProtection(ctx context.Context, q store.Queryer, run string, plan int, protection goingCopyProtection) error {
-	if len(protection.unfilled) != 0 {
-		return &goingUnfilledSources{sources: protection.unfilled}
+	projects, err := protection.existingProjects(ctx, q)
+	if err != nil {
+		return err
 	}
-	if len(protection.projects) == 0 && !protection.required {
+	if len(projects) == 0 && !protection.required {
 		return nil
 	}
 	var written int
 	return q.QueryRow(ctx, `update going_plans set `+goingCopiedAssignments+`
 		where run_id=$1::uuid and plan=$5 returning plan`,
-		run, protection.projects, protection.required, protection.parties, plan).Scan(&written)
+		run, projects, protection.required, protection.parties, plan).Scan(&written)
 }

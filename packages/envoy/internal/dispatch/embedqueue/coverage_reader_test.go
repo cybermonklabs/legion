@@ -189,7 +189,6 @@ func TestAPrivateProjectHoldsTheReportToTheCallersRows(t *testing.T) {
 	tx := beginSnapshot(t, database)
 	_, everyRow := mainRouteRowsOf(t, tx, configuredIdentity)
 	limited := maps.Clone(everyRow)
-	// Bob is the only person recorded for the unplaced session, which is no proof while its history is incomplete.
 	limited["session"] = coverageRow{kind: "session", items: 2}
 	messages := everyRow["message_block"]
 	messages.items, messages.failed = messages.items-1, messages.failed-1

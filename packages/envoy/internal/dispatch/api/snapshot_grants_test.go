@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -27,15 +29,59 @@ type afterTheViewerRead struct {
 	act       func()
 	reads     atomic.Int64
 	snapshots atomic.Int64
+
+	mu       sync.Mutex
+	attempts map[*atomic.Pointer[model.Viewer]]*attemptResolutions
+}
+
+type attemptResolutions struct {
+	attempt          *readAttempt
+	reads, snapshots int
+}
+
+func (h *afterTheViewerRead) inAttempt(ctx context.Context, count func(*attemptResolutions)) {
+	var viewer *atomic.Pointer[model.Viewer]
+	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
+		viewer = lazy.latest
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.attempts == nil {
+		h.attempts = map[*atomic.Pointer[model.Viewer]]*attemptResolutions{}
+	}
+	held := h.attempts[viewer]
+	if held == nil {
+		held = &attemptResolutions{}
+		h.attempts[viewer] = held
+	}
+	if attempt := readAttemptOf(ctx); attempt != nil {
+		held.attempt = attempt
+	}
+	count(held)
+}
+
+func (h *afterTheViewerRead) takeAttempts() []attemptResolutions {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var taken []attemptResolutions
+	for _, held := range h.attempts {
+		taken = append(taken, *held)
+	}
+	h.attempts = nil
+	return taken
 }
 
 func (h *afterTheViewerRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried &&
 		(strings.HasPrefix(data.SQL, "begin isolation level repeatable read") || strings.HasPrefix(data.SQL, "begin isolation level serializable")) {
 		h.snapshots.Add(1)
+		if !strings.Contains(data.SQL, "set transaction snapshot") {
+			h.inAttempt(ctx, func(held *attemptResolutions) { held.snapshots++ })
+		}
 	}
 	if isViewerResolve(data.SQL) {
 		h.reads.Add(1)
+		h.inAttempt(ctx, func(held *attemptResolutions) { held.reads++ })
 		return context.WithValue(ctx, viewerReadKey{}, true)
 	}
 	return ctx
@@ -64,13 +110,27 @@ func (h *afterTheViewerRead) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, 
 func requireTwoViewerReads(t *testing.T, served *server, hook *afterTheViewerRead, what string, send func() int) {
 	t.Helper()
 	awaitBackgroundWrites(t, served)
-	before := hook.reads.Load()
-	beforeSnapshots := hook.snapshots.Load()
+	hook.takeAttempts()
 	code := send()
 	awaitBackgroundWrites(t, served)
-	snapshots := hook.snapshots.Load() - beforeSnapshots
-	if reads := hook.reads.Load() - before; snapshots == 0 || reads != 1+snapshots {
-		t.Errorf("%s (status %d) resolved %d times for %d independent snapshots, want one ordinary resolution plus one per snapshot", what, code, reads, snapshots)
+	requireOneResolutionPerSnapshot(t, hook, fmt.Sprintf("%s (status %d)", what, code))
+}
+
+func requireOneResolutionPerSnapshot(t *testing.T, hook *afterTheViewerRead, what string) {
+	t.Helper()
+	viewers := hook.takeAttempts()
+	attempts, snapshots := map[*readAttempt]bool{}, 0
+	for _, held := range viewers {
+		snapshots += held.snapshots
+		if held.attempt != nil {
+			attempts[held.attempt] = true
+		}
+		if held.reads != 1+held.snapshots {
+			t.Errorf("%s resolved %d times for %d independent snapshots in one attempt, want one ordinary resolution plus one per snapshot", what, held.reads, held.snapshots)
+		}
+	}
+	if snapshots == 0 || len(viewers) != max(1, len(attempts)) {
+		t.Errorf("%s opened %d snapshots and resolved %d viewers in %d attempts, want a snapshot and one viewer per attempt", what, snapshots, len(viewers), max(1, len(attempts)))
 	}
 }
 

@@ -27,7 +27,6 @@ const (
 	secondOutsider     = "erin"
 )
 
-// holderOutsiders may not see privateTestProject. secondOutsider may see another private project.
 var holderOutsiders = []string{fullOutsider, limitedOutsider, secondOutsider}
 
 var roleHolderReads = []string{
@@ -375,7 +374,6 @@ func TestHiddenRoleHoldersLeaveTheirChangeEvents(t *testing.T) {
 	}
 	after := eventHead(t, rig.database)
 	readers := append([]string{brokerTestPerson}, holderOutsiders...)
-	// GET /ws/live refuses a limited member.
 	watchers := slices.DeleteFunc(slices.Clone(readers), func(login string) bool { return login == limitedOutsider })
 	live := map[string]*socketClient{}
 	for _, login := range watchers {

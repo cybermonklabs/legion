@@ -1595,10 +1595,6 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	// The row-security trigger costs each event a good part of a millisecond. So it stamps one
-	// backed-off event of each issue and one command, and the rest of the backlog is copies of them,
-	// written with the triggers off. The limit in stamped gives the ids out in the order of n.
-	//
 	// Postgres takes several statements in one round trip only over the simple protocol, so the
 	// backlog's size goes into the SQL pgx writes rather than into a bound parameter.
 	if _, err := database.Pool.Exec(ctx, `

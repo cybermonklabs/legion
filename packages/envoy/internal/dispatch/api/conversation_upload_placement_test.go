@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -167,31 +166,8 @@ func TestASessionsReaderDoesNotWriteAVersionOfAnOutsidersFile(t *testing.T) {
 	}
 }
 
-// sendFileUnder stores a file as an upload does, under a credential that is held to a project. No route lets such a
-// credential send a file to a session that it may not see, and the stored mark must hold without that.
-func sendFileUnder(t *testing.T, rig *privateProjectRig, viewer store.Viewer, session, name string) string {
-	t.Helper()
-	file := uuid.NewString()
-	if _, err := rig.served.deps.Store.Pool.Exec(store.WithViewer(t.Context(), viewer), `insert into artifacts (id, session_id, slug, name, kind, created_by)
-		values ($1, $2, $3, $4, 'file', jsonb_build_object('kind', 'user', 'id', $5::text))`, file, session, model.ArtifactSlug(name), name, viewer.Person); err != nil {
-		t.Fatalf("store %s's file %s: %v", viewer.Person, name, err)
-	}
-	addVersionUnder(t, rig, viewer, file, 1)
-	return file
-}
-
-func addVersionUnder(t *testing.T, rig *privateProjectRig, viewer store.Viewer, file string, number int) {
-	t.Helper()
-	if _, err := rig.served.deps.Store.Pool.Exec(store.WithViewer(t.Context(), viewer), `insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
-		values ($1, $2, '\x61', 'text/plain', 1, encode(sha256('\x61'), 'hex'), jsonb_build_array(jsonb_build_object('kind', 'user', 'id', $3::text)))`,
-		file, number, viewer.Person); err != nil {
-		t.Fatalf("store version %d of %s's file: %v", number, viewer.Person, err)
-	}
-}
-
 var conversationFileReads = []string{"v1 list", "v1 slug", "v1 version by slug", "v2 list", "v2 slug"}
 
-// readsThatShow names each of conversationFileReads that gives file to the reader who asks with get.
 func readsThatShow(t *testing.T, rig *privateProjectRig, get func(path string) *httptest.ResponseRecorder, session, file string) []string {
 	t.Helper()
 	type listed struct {
@@ -235,40 +211,36 @@ func readsThatShow(t *testing.T, rig *privateProjectRig, get func(path string) *
 	return shown
 }
 
+// TestAHiddenConversationsFilesStandOnTheirWritersSide: what a writer who may not see the session sends it is found by
+// them and not by the session's readers, and the other way round. A credential of another project proves a session of
+// its own, so the route refuses it.
 func TestAHiddenConversationsFilesStandOnTheirWritersSide(t *testing.T) {
 	t.Parallel()
 	rig := newConversationPlacementRig(t)
 	const personalSession = "session-that-its-person-placed"
 	seedExec(t, rig.database, "a session that no broker placed", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, false, 'alice')`, personalSession, privateTestProject)
-	outsider := store.Viewer{Person: "carol", Open: true, HeldTo: brokerTestProject, Sees: []string{brokerTestProject}}
-	member := store.Viewer{Person: "alice", Open: true, HeldTo: brokerTestProject, Sees: []string{brokerTestProject, privateTestProject}}
-	const heldMark = store.UnseenSessionOrigin + "-credential"
 	for _, session := range []string{placedSession, personalSession} {
 		t.Run(session, func(t *testing.T) {
-			projectless, _ := uploadToConversation(t, rig, "v1", session, "carol", "outsider.txt", "Words of an outsider.")
-			requirePlacement(t, rig, projectless, "", []string{"person:carol"}, store.UnseenSessionOrigin)
-			held := sendFileUnder(t, rig, outsider, session, "held.txt")
-			requirePlacement(t, rig, held, brokerTestProject, []string{}, heldMark)
-			seedExec(t, rig.database, "a later write of the held file", `update artifact_versions set summary = 'read again' where artifact_id = $1`, held)
-			addVersionUnder(t, rig, outsider, held, 2)
-			requirePlacement(t, rig, held, brokerTestProject, []string{}, heldMark)
-			if kept := countRows(t, rig.database, `select count(*) from artifact_versions where artifact_id = $1 and project_key = $2 and writer_origin = $3`,
-				held, brokerTestProject, heldMark); kept != 2 {
-				t.Errorf("%d versions of the outsider's file keep its project and its mark, want 2", kept)
+			outsiders, _ := uploadToConversation(t, rig, "v1", session, "carol", "outsider.txt", "Words of an outsider.")
+			requirePlacement(t, rig, outsiders, "", []string{"person:carol"}, store.UnseenSessionOrigin)
+			members, _ := uploadToConversation(t, rig, "v1", session, "alice", "member.txt", "Words of a member.")
+			refused := rig.serve(rig.caller.presentingUpload(t, "/api/v1/agents/"+session+"/artifacts", scopedToken, "held.txt", "text/plain", []byte("Words of another project.")))
+			if refused.Code != http.StatusForbidden || responseCode(t, refused) != "SESSION_SCOPE" {
+				t.Errorf("an upload by a credential of another project: %d %s, want 403 SESSION_SCOPE", refused.Code, refused.Body)
 			}
-			members := sendFileUnder(t, rig, member, session, "member.txt")
-			requirePlacement(t, rig, members, brokerTestProject, []string{}, "credential")
 
-			// This credential proves the session, and does not see the session's project.
-			own := personScopedTokenAnswer(rig.caller.jkt)
-			own.Session = session
-			token := "a-token-of-" + session
-			rig.broker.Says(token, own)
+			inside, outside := personScopedTokenAnswer(rig.caller.jkt), personScopedTokenAnswer(rig.caller.jkt)
+			inside.Session, inside.Projects, outside.Session = session, []string{privateTestProject}, session
+			rig.broker.Says("a-token-of-"+session, inside)
+			rig.broker.Says("a-token-without-the-project-of-"+session, outside)
 			person := func(login string) func(string) *httptest.ResponseRecorder {
 				return func(path string) *httptest.ResponseRecorder {
 					return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
 				}
+			}
+			under := func(token string) func(string) *httptest.ResponseRecorder {
+				return func(path string) *httptest.ResponseRecorder { return rig.send(t, token, http.MethodGet, path, nil) }
 			}
 			for _, reader := range []struct {
 				name     string
@@ -277,25 +249,22 @@ func TestAHiddenConversationsFilesStandOnTheirWritersSide(t *testing.T) {
 			}{
 				{"the outsider", true, person("carol")},
 				{"a member of the session's project", false, person("alice")},
-				{"the session", false, func(path string) *httptest.ResponseRecorder { return rig.send(t, token, http.MethodGet, path, nil) }},
+				{"the session", false, under("a-token-of-" + session)},
 			} {
-				for _, file := range []struct {
-					name, id string
-					outsider bool
-				}{
-					{"the outsider's file", projectless, true},
-					{"the outsider's file of a project", held, true},
-					{"the member's file", members, false},
-				} {
-					var want []string
-					if reader.outsider == file.outsider {
-						want = conversationFileReads
-					}
-					if shown := readsThatShow(t, rig, reader.get, session, file.id); !slices.Equal(shown, want) {
-						t.Errorf("%s finds %s by %v, want %v", reader.name, file.name, shown, want)
-					}
-					requireTaken(t, reader.name+" reads "+file.name+" by its id", reader.get("/api/v1/artifacts/"+file.id+"/versions/1"), http.StatusOK)
+				ofOutsider, ofMember := []string(nil), conversationFileReads
+				if reader.outsider {
+					ofOutsider, ofMember = conversationFileReads, nil
 				}
+				if shown := readsThatShow(t, rig, reader.get, session, outsiders); !slices.Equal(shown, ofOutsider) {
+					t.Errorf("%s finds the outsider's file by %v, want %v", reader.name, shown, ofOutsider)
+				}
+				if shown := readsThatShow(t, rig, reader.get, session, members); !slices.Equal(shown, ofMember) {
+					t.Errorf("%s finds the member's file by %v, want %v", reader.name, shown, ofMember)
+				}
+				requireTaken(t, reader.name+" reads the outsider's file by its id", reader.get("/api/v1/artifacts/"+outsiders+"/versions/1"), http.StatusOK)
+			}
+			if shown := readsThatShow(t, rig, under("a-token-without-the-project-of-"+session), session, outsiders); len(shown) != 0 {
+				t.Errorf("the session finds the outsider's file by %v on a credential that does not see its project, want none", shown)
 			}
 		})
 	}
@@ -304,10 +273,9 @@ func TestAHiddenConversationsFilesStandOnTheirWritersSide(t *testing.T) {
 func TestAnOutsiderWritesNoVersionOfAMembersFile(t *testing.T) {
 	t.Parallel()
 	rig := newConversationPlacementRig(t)
-	member := store.Viewer{Person: "alice", Open: true, HeldTo: brokerTestProject, Sees: []string{brokerTestProject, privateTestProject}}
 	for _, version := range []string{"v1", "v2"} {
 		name := version + "-shared.txt"
-		members := sendFileUnder(t, rig, member, placedSession, name)
+		members, _ := uploadToConversation(t, rig, version, placedSession, "alice", name, "Words of a member.")
 		outsiders, _ := uploadToConversation(t, rig, version, placedSession, "carol", name, "Words of an outsider.")
 		if outsiders == members {
 			t.Errorf("at %s the outsider wrote a version of the member's file %s, which stands in the session's list", version, members)

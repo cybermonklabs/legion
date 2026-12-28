@@ -18,7 +18,6 @@ const (
 		values ('HIDE-1', 'HIDE', 1, 'Hidden', 'U', '{"kind":"user","id":"dave"}')`
 )
 
-// lateLinks write, for each table of links, the row that a public text makes for a link to the kind $1 and the id $2.
 var lateLinks = []struct{ table, insert string }{
 	{"ask_block_refs", `insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id)
 		values ('` + linkingAsk + `', 'b1', 'ask/` + linkingAsk + `#b1', $1, $2)`},
@@ -33,7 +32,6 @@ var lateLinks = []struct{ table, insert string }{
 	{"refs", `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', '` + linkingPost + `', $1, $2)`},
 }
 
-// openLateLinkStore holds a public text of each kind that can link, and an empty private project.
 func openLateLinkStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
 	database, classes := openTestStore(t), graphPropagationClasses()
@@ -53,8 +51,6 @@ func openLateLinkStore(t *testing.T) (*Store, RowSecurityList) {
 
 type lateLinkState struct{ agrees, outside, member bool }
 
-// readLateLink says whether the row of a link holds the keys that the comparison expects, and who can read the row: a full
-// member of the deployment outside the private project, and one in it.
 func readLateLink(t *testing.T, database *Store, classes RowSecurityList, table, kind, id string) lateLinkState {
 	t.Helper()
 	metadata, err := RowSecurityMetadataFor(classes, table)

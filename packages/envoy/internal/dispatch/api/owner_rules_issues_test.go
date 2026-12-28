@@ -185,7 +185,8 @@ func TestOwnerIssueEventsReachHiddenParentsAndInheritingChildren(t *testing.T) {
 	}
 }
 
-func TestOwnerIssueRecordKeepsHiddenEdgesAndTheirRemoval(t *testing.T) {
+// A writer who replaces the blockers of an issue leaves the ones that it cannot see, and reads no sign of them.
+func TestOwnerIssueRecordKeepsHiddenEdges(t *testing.T) {
 	for _, hidden := range []bool{false, true} {
 		t.Run(fmt.Sprintf("hidden=%t", hidden), func(t *testing.T) {
 			rig := newOwnerIssueRig(t, false)
@@ -203,9 +204,16 @@ func TestOwnerIssueRecordKeepsHiddenEdgesAndTheirRemoval(t *testing.T) {
 				t.Errorf("stored record lost its hidden edge or priority: %+v", payload)
 			}
 			response = rig.send(t, http.MethodPatch, "/api/v1/issues/PUB-1", map[string]any{"blocked_by": []string{}})
-			requireTaken(t, "remove held hidden blocker", response, http.StatusOK)
-			if got := rig.count(t, `select count(*) from issue_links where issue_key = 'PUB-1'`); got != 0 {
-				t.Errorf("%d held blocker links remain", got)
+			requireTaken(t, "replace the blockers with none", response, http.StatusOK)
+			kept := 0
+			if hidden {
+				kept = 1
+				if strings.Contains(response.Body.String(), "PRIV-") {
+					t.Errorf("the answer names the hidden blocker: %s", response.Body)
+				}
+			}
+			if got := rig.count(t, `select count(*) from issue_links where issue_key = 'PUB-1'`); got != kept {
+				t.Errorf("%d blocker links remain, want %d", got, kept)
 			}
 		})
 	}

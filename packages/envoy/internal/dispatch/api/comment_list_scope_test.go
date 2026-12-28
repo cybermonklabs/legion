@@ -181,10 +181,10 @@ func (list *longCommentList) grow(t *testing.T, n int) {
 // 304 and a read after one comment is posted each touch the same buffers, give or take a page of an
 // index grown deeper, whether the issue holds 60 comments or 480: what a reader polling a large issue
 // pays does not grow with it. Each read is counted on the statements it sends, each run again under
-// EXPLAIN (readListWork), so the count does not hang on the machine's load. A connection that first
-// runs the list's stamp reads some 130 catalogue pages more for the names in it, so each statement
-// counts at its second run on one connection. The rows examined are held as well: a read of every
-// comment of a compact list fits in the buffers allowed.
+// EXPLAIN (readListWork), so the count does not hang on the machine's load. Each statement counts at
+// its second run on one connection, since the first also reads catalogue pages for the names in it.
+// The rows examined are held as well: a read of every comment of a compact list fits in the buffers
+// allowed.
 func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) {
 	t.Parallel()
 	list := newLongCommentList(t, "COSTL")

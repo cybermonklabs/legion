@@ -165,8 +165,6 @@ const (
 	VirtualListingLazy  VirtualListing = "lazy"
 )
 
-const defaultVirtualGitCache = "https://git-cache-serving.git-cache.svc.cluster.local"
-
 func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
 	v := c.Virtual
 	if v == nil || !c.runsInMicroVM(issue) {
@@ -800,7 +798,7 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 	if err != nil {
 		return nil, err
 	}
-	block := &VirtualConfig{DiskSize: defaultVirtualDiskSize, Listing: VirtualListingWhole, GitCache: defaultVirtualGitCache}
+	block := &VirtualConfig{DiskSize: defaultVirtualDiskSize, Listing: VirtualListingWhole}
 	if issues := fields["issues"]; issues != nil {
 		if block.Issues, err = readIssueKeys(issues, virtualKey+".issues"); err != nil {
 			return nil, err
@@ -863,7 +861,7 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 	}
 	if gitCache != nil {
 		if _, ok := GitCacheAddress(*gitCache); !ok {
-			return nil, fmt.Errorf("%s.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /", virtualKey)
+			return nil, fmt.Errorf("%s.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port from 1 to 65535, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /", virtualKey)
 		}
 		block.GitCache = *gitCache
 	}
@@ -871,6 +869,9 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 		if block.WarmPool, err = readWarmPool(pool, block.Repositories); err != nil {
 			return nil, err
 		}
+	}
+	if block.GitCache == "" && (len(block.Issues) > 0 || len(block.Repositories) > 0) {
+		return nil, fmt.Errorf("%s.git_cache is required when issues or repositories are selected", virtualKey)
 	}
 	return block, nil
 }
@@ -882,9 +883,14 @@ func GitCacheAddress(address string) (path string, ok bool) {
 	}
 	authority, segments, hasPath := strings.Cut(rest, "/")
 	host, port, hasPort := strings.Cut(authority, ":")
-	if host == "" || !onlyOf(host, func(c rune) bool { return isASCIIAlnum(c) || c == '.' || c == '-' }) ||
-		hasPort && (port == "" || !onlyOf(port, func(c rune) bool { return c >= '0' && c <= '9' })) {
+	if host == "" || !onlyOf(host, func(c rune) bool { return isASCIIAlnum(c) || c == '.' || c == '-' }) {
 		return "", false
+	}
+	if hasPort {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return "", false
+		}
 	}
 	if !hasPath {
 		return "", true

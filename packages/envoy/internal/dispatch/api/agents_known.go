@@ -22,8 +22,6 @@ type knownSessions struct {
 
 var knownSessionsEveryRow = `(` + access.ViewerFlag("$2", "all") + ` or (` + access.ViewerFlag("$2", "open") + ` and not ` + access.ViewerFlag("$2", "private") + `))`
 
-// knownSessionsStatement answers an id with no stored row as sessionsInList does. What names such an id can be a follow
-// that the lists keep from the reader.
 var knownSessionsStatement = `
 	with listed as (
 		select distinct on (entry->>'session_id')
@@ -40,8 +38,10 @@ var knownSessionsStatement = `
 	left join lateral public.session_title_readable(asked.id, $2::jsonb) stored on true
 	where ` + access.SessionClause("asked.id", "$2") + `
 	  and (` + knownSessionsEveryRow + ` or listed.id is not null or asked.id = $2::jsonb->>'session'
-	   or exists (select from public.agent_sessions kept where kept.id = asked.id))
+	   or exists (select from public.agent_sessions kept where kept.id = asked.id)
+	   or (select ` + access.EveryProjectClause("$2") + `))
 	  and (listed.id is not null
+	   or not ` + access.ViewerFlag("$2", "open") + ` and exists (select from public.agent_sessions kept where kept.id = asked.id)
 	   or asked.id in (select e.actor->>'id' from events e
 	                   where e.id = any(array(select found.id from public.dispatch_session_last_event_keys($1::text[]) found)))
 	   or exists (select 1 from messages m
@@ -56,9 +56,6 @@ var knownSessionsStatement = `
 const knownSessionIDMax = text.MaxTargetBytes
 
 func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	sessions, err := s.knownSessionsOf(r.Context(), r.URL.Query()["id"])
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -120,9 +117,6 @@ type knownSessionsV2Query struct {
 }
 
 func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[knownSessionsV2Query](r)
 	sessions, err := s.knownSessionsOf(r.Context(), query.ID)
 	if err != nil {

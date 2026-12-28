@@ -37,7 +37,6 @@ func withheldAnswer(code string) string {
 		`send the request under a new Idempotency-Key"}`
 }
 
-// quotedSessionToken is a token of quotedSession that names the project the tests later make private.
 func quotedSessionToken(rig *privateProjectRig) string {
 	const token = "a-token-of-the-quoted-session"
 	answer := liveNamedToken(rig.caller.jkt)
@@ -89,8 +88,6 @@ func proposeClaim(t *testing.T, rig *privateProjectRig, person, issue string) (s
 	return commandBarRuns + "/" + id, plan
 }
 
-// contendedDocs runs contend once an edit of artifact is applied and before its version is taken, which is when
-// another writer's change can take the edit back.
 type contendedDocs struct {
 	docs.API
 	artifact string
@@ -105,8 +102,6 @@ func (d contendedDocs) ApplyOps(ctx context.Context, artifactID string, ops []mo
 	return outcome, err
 }
 
-// contendedDocument is a document that quotedSession has open. While a request replaces its last paragraph, a person
-// deletes that paragraph in the browser.
 func contendedDocument(t *testing.T, rig *privateProjectRig, issue, token, paragraph string) string {
 	t.Helper()
 	document := uploadDocument(t, rig.handler, issue, "contended.md", "Stays.\n\n"+paragraph+"\n").Artifact.ID
@@ -122,8 +117,6 @@ func contendedDocument(t *testing.T, rig *privateProjectRig, issue, token, parag
 			tree.Children = tree.Children[:len(tree.Children)-1]
 			return nil
 		})
-		// A room answers a peer only once its edit is stored, and that waits for the request this runs inside. So the
-		// room's own text says when the deletion has arrived.
 		testwait.Until(t, "the room to hold the person's deletion (its text)", func() (string, bool) {
 			text, err := documents.Text(store.WithSystemWork(t.Context()), document)
 			if err != nil {
@@ -316,7 +309,6 @@ func TestTheRefusalOfAGoneApprovedVersionTellsNothingOfAHiddenDocument(t *testin
 			uploadFormDocument(t, rig.handler, root.Key, document.name, termsMd(termLine("gale", "A strong wind.")))
 			approved = uploadFormDocument(t, rig.handler, root.Key, document.name, termsMd(termLine("gale", "A very strong wind."))).ID
 		} else {
-			// The form reads the design of each issue under the root, and never the root's own.
 			approved = file(privateTestProject, map[string]any{"parent": root.Key}).PrimaryArtifactID
 		}
 		approveFormDocument(t, rig.handler, approved)

@@ -123,11 +123,6 @@ func commitTrailerKeys(messages []string) []string {
 	return attributiontext.TrailerKeys(belows...)
 }
 
-// attributionFacts is what the attribution reads of a pull request. body is the inputs the
-// listener read from the whole body of an envelope whose body it cut (attributiontext.BodyInputs), which stand
-// in for Body, nil where Body is the whole body; commits is the keys the commit messages at the head
-// name as a write stored them (storedCommitKeys), which stand in for CommitMessages, nil where
-// CommitMessages are the messages read.
 type attributionFacts struct {
 	Repo           string
 	URL            string
@@ -177,12 +172,6 @@ func attributionInputsFrom(facts attributionFacts) AttributionInputs {
 	return inputs
 }
 
-// readInputsDigest is the digest of the inputs other than the commits that a read of a pull
-// request decides its issue from (pull_request_heads.read_inputs_digest): the keys of its title,
-// of its title and body, of its branch and of its body's `Dispatch:` trailers, and the GitHub
-// issues its body cites, as attributiontext.Version reads them. Two reads of one head and base with one
-// digest differ at most in what Dispatch answers for those inputs, so an event whose digest is the
-// one the row's read stored cannot change the issue that read decided (keptHeadRead).
 func readInputsDigest(inputs AttributionInputs) string {
 	encoded, _ := json.Marshal(struct {
 		Version                                                 int
@@ -314,8 +303,6 @@ var attributionRowColumns = attributionColumns{
 	TitleOnlyKeys: "src.attribution_title_only_keys",
 	Repo:          "src.repo", Number: "src.number", From: "batch src cross join lateral",
 	CitedKeys: "h.keys", CitedNs: "h.ns", HeldKeys: "k.keys",
-	// Only the server's own work reads a batch: no policy keeps it out of the index on lower(url), and one search
-	// for each row costs less there than one call of the key function.
 	Links: "issue_external_links",
 }
 

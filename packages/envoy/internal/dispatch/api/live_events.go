@@ -258,8 +258,6 @@ func (d *socketEventDelivery) missesNewProject(event model.Event) bool {
 		viewerSeesEveryRow(*reader.Viewer) && !slices.Contains(reader.Viewer.Sees, event.Project)
 }
 
-// liveEventNeedsProjection reports whether the event can name what a reader may not see. An event
-// that cannot goes out without a read of its reader, which every socket would make for itself.
 func liveEventNeedsProjection(event model.Event) bool {
 	if contracts.IsDispatchChildEvent(event.Type) || contracts.ProjectableDispatchEvent(event.Type).Needed() ||
 		projectOwnEvents[event.Type] || followerEvents[event.Type] || event.Type == model.CheckStateChangedEventType ||
@@ -267,7 +265,7 @@ func liveEventNeedsProjection(event model.Event) bool {
 		return true
 	}
 	payload, ok := event.Payload.(json.RawMessage)
-	return !ok || contracts.MayNameDispatchSession(payload) || bytes.Contains(payload, askSessionsMember) || bytes.Contains(payload, referencesChangedMember)
+	return !ok || contracts.MayNameDispatchSession(payload) || bytes.Contains(payload, askSessionsMember) || bytes.Contains(payload, referencesChangedPrefix)
 }
 
 func (d *socketEventDelivery) readableAgentMarks(viewer model.Viewer, marks []int64) ([]int64, error) {

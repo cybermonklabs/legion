@@ -14,9 +14,6 @@ import (
 )
 
 func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	project := r.PathValue("key")
 	pool := s.deps.Store.Pool
 	var tree model.ArchitectureTree
@@ -170,7 +167,8 @@ func loadTreeComponents(ctx context.Context, q queryer, project string) ([]*mode
 
 type treeIssue struct {
 	model.ArchitectureTreeIssue
-	Components model.IssueComponents
+	Components      model.IssueComponents
+	priorityProject *string
 }
 
 var treeIssuesQuery = `
@@ -202,16 +200,13 @@ func loadTreeIssues(ctx context.Context, q queryer, project string) ([]treeIssue
 		var links []byte
 		var components componentsScan
 		var protection displaymodel.SearchProtection
-		var priorityProject, componentProject *string
+		var componentProject *string
 		targets := []any{&issue.Key, &issue.Title, &issue.Status, &issue.Priority, &issue.ResolvedPriority, &issue.PriorityFrom, &issue.Parent, &issue.UpdatedAt, &links}
 		targets = append(targets, components.targets()...)
-		if err := rows.Scan(append(targets, &protection.Project, &priorityProject, &componentProject)...); err != nil {
+		if err := rows.Scan(append(targets, &protection.Project, &issue.priorityProject, &componentProject)...); err != nil {
 			return nil, err
 		}
 		collectContentProtection(ctx, protection)
-		if priorityProject != nil {
-			collectContentProtection(ctx, displaymodel.SearchProtection{Project: priorityProject})
-		}
 		if componentProject != nil {
 			collectContentProtection(ctx, displaymodel.SearchProtection{Project: componentProject})
 		}
@@ -293,6 +288,12 @@ func attachTreeIssues(ctx context.Context, q queryer, project string, issues []t
 				row.Via = new(how.via)
 			}
 			component.Issues = append(component.Issues, row)
+			if issue.Parent != nil {
+				collectIssueKeys(ctx, *issue.Parent)
+			}
+			if issue.priorityProject != nil {
+				collectContentProtection(ctx, displaymodel.SearchProtection{Project: issue.priorityProject})
+			}
 		}
 	}
 	return nil

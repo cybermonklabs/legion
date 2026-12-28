@@ -100,6 +100,14 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 			pending = true
 		}
 		return false
+	}, func() bool {
+		if !readable {
+			pending = true
+			return false
+		}
+		return scope.known && !slices.ContainsFunc(private, func(project string) bool {
+			return !slices.Contains(scope.projects, project)
+		})
 	})
 	if pending && verdict.action == framePass {
 		return frameGivesBack()

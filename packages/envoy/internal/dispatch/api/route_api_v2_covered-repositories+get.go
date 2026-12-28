@@ -8,10 +8,10 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/covered-repositories", Auth: authAny,
-		Sight:      sightOpenOnly,
 		OwnerRules: []store.OwnerRule{store.OwnerReadsCoveredRepositories},
-		Read:       readNoHistory,
+		Method:     http.MethodGet, Pattern: "/covered-repositories", Caller: callerRule{Kind: callerServiceAlone},
+		Sight: sightOpenOnly,
+		Read:  readNoHistory,
 		Description: "The repositories whose CI evidence Envoy's intake keeps: every repository of a stored pull " +
 			"request head, open, merged or closed, and every project's default repository, each owner/name in lower " +
 			"case, once each, sorted by name. A pull request of a fork's parent that Dispatch read through the fork " +

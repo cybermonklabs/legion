@@ -18,7 +18,6 @@ import (
 // row, which the append must share, and it ends by itself at half of deadlock_timeout.
 func TestARoomsAppendAndTheFirstKeysOfItsDocumentBothEnd(t *testing.T) {
 	t.Parallel()
-	// An update of the key column makes the stamp write the row's keys, and the propagation then holds the row.
 	const giveKeys = `update artifacts set subject_project = null where id = $1`
 	for _, order := range []struct {
 		name        string

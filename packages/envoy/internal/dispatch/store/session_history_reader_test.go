@@ -196,7 +196,8 @@ func TestAMessageKeepsItsOtherReadersWithoutTheSessionsPerson(t *testing.T) {
 	t.Parallel()
 	database, request := openSessionHistoryStore(t)
 	setSessionHistory(t, database, "")
-	changeRow(t, database, `insert into agent_sessions (id, person) values ('recipient', 'carol')`)
+	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('PLACED', 'Placed', 'carol')`)
+	changeRow(t, database, `insert into agent_sessions (id, person, project_key, placed_by_broker) values ('recipient', 'carol', null, null), ('writer', 'carol', 'PLACED', false)`)
 	root := sendMessage(t, request, Viewer{Person: "frank"}, `{"kind":"user","id":"frank"}`, "person:erin", nil)
 	for _, row := range []struct {
 		name    string
@@ -223,14 +224,14 @@ func TestAMessageKeepsItsOtherReadersWithoutTheSessionsPerson(t *testing.T) {
 			readers: []rowReader{{person: "carol", reads: true}, {person: "grace", reads: true}, {person: "frank"}},
 		},
 		{
-			name: "between two sessions of no person", viewer: Viewer{Open: true},
+			name: "from a credential of no person, for a session that its one user placed", viewer: Viewer{Open: true},
 			author: `{"kind":"session","id":"writer"}`, target: "session:recipient", parties: `{}`,
 			readers: []rowReader{{person: "carol"}, {person: "frank"}, {person: "dave", full: true, reads: true}},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			message := sendMessage(t, request, row.viewer, row.author, row.target, row.answers)
-			wantStoredText(t, database, `select parties::text from messages where id::text = $1`, message, row.parties)
+			wantStoredText(t, database, `select coalesce(project_key, 'no project') || ' ' || coalesce(parties::text, 'no parties') from messages where id::text = $1`, message, "no project "+row.parties)
 			wantRowReaders(t, request, "messages", message, row.readers...)
 		})
 	}

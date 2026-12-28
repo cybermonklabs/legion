@@ -157,28 +157,16 @@ func (r *goingRunResults) drawnFence(info, body string) bool {
 
 var (
 	goingAnswerIssueQuery = `select i.status, i.title, i.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], i.key from issues i where i.key = $1 and ` +
-		refs.VisibleKind("issue", "i.key", "$2") + ` and ` + goingStoredSourceSeen("issues", "i", "$3")
+		refs.VisibleKind("issue", "i.key", "$2") + ` and ` + access.StoredRowReadable("issues", "i", "$3")
 	goingAnswerDocumentQuery = `select a.name, a.subject_project, a.owner, a.parties, '{}'::text[], false, '{}'::text[], a.id::text from artifacts a where a.ref_key = $1 and ` +
-		refs.VisibleKind("artifact", "a.ref_key", "$2") + ` and ` + goingStoredSourceSeen("artifacts", "a", "$3")
-	goingAnswerAskQuery = `select k.question, k.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], k.id::text from asks k where k.id = ` + store.CastableUUID("$1::text") + ` and ` +
-		refs.VisibleKind("ask", "k.id::text", "$2") + ` and ` + goingStoredSourceSeen("asks", "k", "$3")
-	goingAnswerCommentQuery = `select c.body, c.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], c.id::text from comments c where c.id = ` + store.CastableUUID("$1::text") + ` and ` +
-		refs.VisibleKind("comment", "c.id::text", "$2") + ` and ` + goingStoredSourceSeen("comments", "c", "$3")
-	goingAnswerMessageQuery = `select m.body, m.project_key, m.owner, m.parties, m.target_project_keys, coalesce(m.target_owner_required, false), m.target_parties, m.id::text from messages m where m.id = ` + store.CastableUUID("$1::text") +
-		` and coalesce(m.issue_key, '') = $2 and ` + refs.VisibleKind("message", "m.id::text", "$3") + ` and ` + goingStoredSourceSeen("messages", "m", "$4")
+		refs.VisibleKind("artifact", "a.ref_key", "$2") + ` and ` + access.StoredRowReadable("artifacts", "a", "$3")
+	goingAnswerAskQuery = `select k.question, k.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], k.id::text from asks k where k.id = ` + store.BoundUUID("$1") + ` and ` +
+		refs.VisibleKind("ask", "k.id::text", "$2") + ` and ` + access.StoredRowReadable("asks", "k", "$3")
+	goingAnswerCommentQuery = `select c.body, c.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], c.id::text from comments c where c.id = ` + store.BoundUUID("$1") + ` and ` +
+		refs.VisibleKind("comment", "c.id::text", "$2") + ` and ` + access.StoredRowReadable("comments", "c", "$3")
+	goingAnswerMessageQuery = `select m.body, m.project_key, m.owner, m.parties, m.target_project_keys, coalesce(m.target_owner_required, false), m.target_parties, m.id::text from messages m where m.id = ` + store.BoundUUID("$1") +
+		` and coalesce(m.issue_key, '') = $2 and ` + refs.VisibleKind("message", "m.id::text", "$3") + ` and ` + access.StoredRowReadable("messages", "m", "$4")
 )
-
-func goingStoredSourceSeen(table, alias, parameter string) string {
-	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
-		Projects: access.ViewerProjects(parameter),
-		Open:     access.ViewerFlag(parameter, "open"),
-		Parties:  `array_remove(array['person:' || (` + access.ViewerPerson(parameter) + `)], null)`,
-	})
-	if err != nil {
-		panic(err)
-	}
-	return predicate
-}
 
 type goingAnswerItems struct {
 	ctx        context.Context

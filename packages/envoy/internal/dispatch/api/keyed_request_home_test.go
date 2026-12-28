@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// refuseIncompleteKeys makes database refuse each write that leaves a row without a complete protection key.
 func refuseIncompleteKeys(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, table := range store.KeyedTablesForTest() {

@@ -58,8 +58,6 @@ func seedRemovalLockFixture(t *testing.T, database *store.Store, rows []removalL
 
 func rewriteRemovalLockHeapOrder(t *testing.T, ctx context.Context, database *store.Store, ids ...string) {
 	t.Helper()
-	// Updating next_attempt_at (indexed by embeddings_pending) is non-HOT and appends live tuples
-	// in the requested heap order without changing content_hash.
 	for _, id := range ids {
 		tag, err := database.Pool.Exec(ctx, `
 			update embeddings set next_attempt_at = next_attempt_at + interval '1 microsecond'
@@ -160,7 +158,6 @@ func startGatedEmbedCommit(t *testing.T, ctx context.Context, database *store.St
 
 func runRemovalClears(ctx context.Context, tx pgx.Tx, clears []artifactClear, forceHeap bool) error {
 	if forceHeap {
-		// Disable index scans so the unordered delete scans in physical heap order.
 		for _, setting := range []string{
 			"set local enable_indexscan = off",
 			"set local enable_indexonlyscan = off",

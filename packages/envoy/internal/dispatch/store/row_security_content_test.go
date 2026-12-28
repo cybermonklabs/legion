@@ -536,15 +536,16 @@ func TestACopyOfARowWithoutKeysIsServedOnlyOnceItsSourceHasThem(t *testing.T) {
 	insider := Viewer{Person: "dave", Sees: []string{"SEEDA", "SEEDB"}}
 	quote := func(quoted, reply string) {
 		t.Helper()
-		plant(t, database, "messages", map[string]any{"id": quoted, "issue_key": "KEYCASE-2", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "hidden words"})
-		changeRow(t, database, `insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote)
-			values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a reply', $2, 'hidden words')`, reply, quoted)
+		plant(t, database, "messages", map[string]any{"id": quoted, "target": "session:conversation",
+			"author": map[string]any{"kind": "user", "id": "carol", "project": "SEEDB"}, "body": "hidden words"})
+		changeRow(t, database, `insert into messages (id, target, author, body, in_reply_to, replies_to_quote)
+			values ($1, 'session:conversation', '{"kind":"user","id":"carol","project":"SEEDA"}', 'a reply', $2, 'hidden words')`, reply, quoted)
 	}
 	const reply = "96000000-0000-4000-8000-000000000002"
 	quote("96000000-0000-4000-8000-000000000001", reply)
 	var event string
-	if err := database.Pool.QueryRow(t.Context(), `insert into events (issue_key, type, actor, payload, notify, seq)
-		values ('KEYCASE-1', 'message.created', '{"kind":"user","id":"carol"}', jsonb_build_object('id', $1::text), false, 1) returning id::text`, reply).Scan(&event); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `insert into events (type, actor, payload, notify, seq)
+		values ('message.created', '{"kind":"user","id":"carol","project":"SEEDA"}', jsonb_build_object('id', $1::text), false, 1) returning id::text`, reply).Scan(&event); err != nil {
 		t.Fatal(err)
 	}
 	want := func(copied, target string, outside, inside bool) {
@@ -572,14 +573,22 @@ func oldWriterUpdatesUnfilledMessage(t *testing.T) {
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
-	const id = "44444444-4444-4444-8444-444444444444"
+	const id, reply = "44444444-4444-4444-8444-444444444444", "44444444-4444-4444-8444-444444444445"
 	plant(t, database, "messages", map[string]any{
 		"id": id, "issue_key": "ALPHA-1", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "before",
+	})
+	plant(t, database, "messages", map[string]any{
+		"id": reply, "target": "session:replied-to", "author": map[string]any{"kind": "user", "id": "carol"}, "in_reply_to": id,
 	})
 	changeRow(t, database, `update messages set body = 'after' where id = $1`, id)
 	var body, project string
 	if err := database.Pool.QueryRow(ctx, `select body, project_key from messages where id = $1`, id).Scan(&body, &project); err != nil || body != "after" || project != "ALPHA" {
 		t.Fatalf("old writer update stored body=%q project=%q (%v), want after ALPHA", body, project, err)
+	}
+	// A message can have any number of replies, so a write that filled them too would hold a request for all of them.
+	var waiting bool
+	if err := database.Pool.QueryRow(ctx, `select project_key is null and owner is null from messages where id = $1`, reply).Scan(&waiting); err != nil || !waiting {
+		t.Errorf("the write to a message gave its reply keys: %t (%v), want them left to the fill", !waiting, err)
 	}
 }
 

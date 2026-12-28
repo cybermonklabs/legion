@@ -92,7 +92,8 @@ func myAgentUnreadReplyTest(reply, mark string) string {
 // MyAgentRootFilter identifies a person's direct message to a session, excluding a command the
 // session took as a turn: its receipt is already shown in the live conversation. row names the
 // relation read by each Inbox state and its recipient snapshot. It tests a row that the read already
-// holds; a read that has to find the person's roots takes myAgentRootsOf.
+// holds; a read that has to find the person's roots takes myAgentRootsOf, because row security keeps
+// this test of the author out of its index.
 func MyAgentRootFilter(row string) string {
 	return row + `.issue_key is null and ` + row + `.in_reply_to is null
 		  and ` + row + `.target like 'session:%'
@@ -100,9 +101,6 @@ func MyAgentRootFilter(row string) string {
 		  and ` + myAgentRootShown(row)
 }
 
-// myAgentRootsOf holds row to the roots MyAgentRootFilter names, found by their ids. The person's own
-// messages are indexed by a function of their author that is not leakproof, so a request's condition
-// on the author would leave that index for a read of every root there is.
 func myAgentRootsOf(row string) string {
 	return row + `.id = any(array(select found.id from public.dispatch_direct_message_keys($1) found))
 		  and ` + myAgentRootShown(row)

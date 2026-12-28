@@ -744,6 +744,13 @@ func insertBesideThePass(ctx context.Context, conn *pgx.Conn) error {
 	return err
 }
 
+// requireNoLockPastRowExclusive calls fail, from any goroutine, for a relation lock that the
+// backend pid holds in database's own database stronger than ROW EXCLUSIVE, for a lock on
+// search_text_versions but ACCESS SHARE and ROW EXCLUSIVE, the latter required where the batch
+// updated a row, and ROW SHARE where it wrote a mark, whose foreign key locks the marked row,
+// and for a batch that holds no ROW SHARE lock on search_text_versions_fill, its lock
+// on the cursor row. None of those blocks a read or an insert of another transaction. It reads the
+// locks on ctx.
 func requireNoLockPastRowExclusive(ctx context.Context, fail func(format string, args ...any), database *store.Store, pid int32, updated, marked bool) {
 	rows, err := database.Pool.Query(ctx, `
 		select c.relname::text, l.mode
@@ -1610,6 +1617,8 @@ func requireMarksNameIssueRows(t *testing.T, database *store.Store) {
 	}
 }
 
+// requireTheRelationGivesTheWholeVector holds the relation at row's start, a cut at which row's
+// version holds, to answering row's whole vector as main writes it as its search.
 func requireTheRelationGivesTheWholeVector(t *testing.T, database *store.Store, row ruleRow) {
 	t.Helper()
 	var whole bool

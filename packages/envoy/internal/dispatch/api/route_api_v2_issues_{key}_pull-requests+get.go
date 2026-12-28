@@ -13,7 +13,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences},
-		Method:     http.MethodGet, Pattern: "/issues/{key}/pull-requests", Auth: authAny, Versions: onlyV2,
+		Method:     http.MethodGet, Pattern: "/issues/{key}/pull-requests", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Read:  readNoHistory,
 		Description: "List the pull requests Dispatch credits to this issue, including closed ones, by repository and number. " +
@@ -56,9 +56,6 @@ const issuePullRequestsPage = `
 
 func (s *server) listIssuePullRequestsV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[pageQuery](r)
 	var pulls []issuePullRequestV2
 	var total int

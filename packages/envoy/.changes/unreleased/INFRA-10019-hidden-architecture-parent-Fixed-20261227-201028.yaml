@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A project's architecture (`GET /api/v1` and `/api/v2/projects/{key}/architecture`) no longer gives the key of an issue's parent to a reader who cannot see the parent's project: `parent` is null there. The issue keeps the priority that it inherits.
+time: 2026-12-27T20:10:28Z
+custom:
+  Issue: INFRA-10019

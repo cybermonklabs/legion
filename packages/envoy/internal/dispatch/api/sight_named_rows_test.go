@@ -454,15 +454,17 @@ func TestAScopedReopenStoresAReasonNamingNothingOfItsTokensProject(t *testing.T)
 	}
 }
 
-// TestARefusalIsJudgedForTheReaderItIsGiven: a refusal can be held to somebody other than the caller whose transaction
-// judges it. The readers of a question read the text that is stored on it, and the server judges a carried version for its
-// limited authors. Neither text names a document that its reader does not see.
+// TestARefusalIsJudgedForTheReaderItIsGiven: the reader of a refusal is not always the caller whose transaction judges
+// it, as where a question stores the text or the server carries a version. The text names no document that its reader
+// does not see.
 func TestARefusalIsJudgedForTheReaderItIsGiven(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
-	written := createdIssue(t, "file SEEN's issue as its limited member", dispatchRequest(t, f.rig.handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": sightSeen, "title": "A limited member's spec", "force": true, "spec": "# Spec\n\nA passage.\n"}, sightRestricted))
-	awaitSettled(t, f.rig.database, written.PrimaryArtifactID)
+	added := dispatchRequest(t, f.rig.handler, http.MethodPost, "/api/v1/issues/"+f.seen.issue+"/artifacts",
+		map[string]any{"name": "limited.md", "content": "# Limited\n\nA passage.\n"}, sightRestricted)
+	requireTaken(t, "add a document to SEEN's issue as its limited member", added, http.StatusCreated)
+	written := decodeBody[artifactUploadResponse](t, added).Artifact.ID
+	awaitSettled(t, f.rig.database, written)
 	finding := func(document string) specFormFinding {
 		return specFormFinding{Document: "notes.md", ArtifactID: document, Version: 1, Finding: specform.Finding{
 			Node: "gale", Kind: specform.KindDefinition, Where: "notes.md version 1", Detail: "this text breaks the form",
@@ -499,7 +501,7 @@ func TestARefusalIsJudgedForTheReaderItIsGiven(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer servers.Rollback(context.WithoutCancel(t.Context()))
-	forAuthors, err := deferredCarryViewer(t.Context(), servers, model.AskApprovalDocument{ArtifactID: written.PrimaryArtifactID, Version: 1})
+	forAuthors, err := deferredCarryViewer(t.Context(), servers, model.AskApprovalDocument{ArtifactID: written, Version: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

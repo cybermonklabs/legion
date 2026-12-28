@@ -47,8 +47,6 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 	return approved, nil
 }
 
-// goneApproval is an approved document whose approved version has no row. approvedSpecTexts reads it as the tables'
-// owner, so its caller may not be allowed to read the document: heldTo makes the answer.
 type goneApproval struct{ document approvedSpecDocument }
 
 func (g *goneApproval) Error() string {

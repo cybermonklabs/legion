@@ -17,17 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
-// up-migration identities from testdata/older_migrations.txt and body digests from
-// testdata/older_migration_bodies.txt. It keeps a migration in the initial fixture only when
-// olderFixtureKeeps accepts both its historical identity and body digest. It applies every other
-// embedded migration in version order over that fixture, keeping SQL rewrites under the same
-// lock checks as new versions. It reads from pg_locks every lock each migration's connection
-// holds on a table or view that existed before this change's migrations ran, and it logs every
-// lock above ACCESS SHARE. A migration that takes ACCESS EXCLUSIVE on a relation of the held list,
-// the 28 tables that long reads hold, locks no other existing relation in any mode. The held list
-// is this test's own rule. wantAboveAccessRead gives the exact locks above ACCESS SHARE of the
-// migrations it names; every other migration is held to the held-list rule alone.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -232,12 +221,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261225163003_delivery_views_security_invoker": {},
 		"20261225163004_request_projection_owners":       {},
+		"20261225163005_role_for_build_function":         {},
 		"20261225194950_issue_row_security": {
 			"issues": {"AccessExclusiveLock"},
 		},
-		"20261225194951_session_content_groups":     {},
-		"20261225194952_issue_inheritance_function": {},
-		"20261225194953_issue_search_function":      {},
+		"20261225194951_session_content_groups":             {},
+		"20261225194952_issue_inheritance_function":         {},
+		"20261225194953_issue_search_function":              {},
+		"20261227193000_priority_members_lock_shared_grant": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -279,8 +270,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("read existing relations: %v", err)
 	}
 
-	// heldRelations is the held list, this test's own rule: the 28 tables that long reads hold, on
-	// which this test refuses an ACCESS EXCLUSIVE lock.
 	heldRelations := map[string]bool{
 		"graph_nodes":             true,
 		"artifacts":               true,

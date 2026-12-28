@@ -373,7 +373,7 @@ var searchEntryPoints = map[string][]string{
 
 // Each search runSearch handles stores exactly one record, whatever its entry point: a search of
 // each route searchAnswer serves stores one, under that route's source and the id its answer
-// carries, and an answer run's goingSearch stores one for each search the run makes, source
+// carries, and an answer run's goingSearchForRequest stores one for each search the run makes, source
 // answerer - three for a run whose answerer searches three times.
 // If this test fails because it is brittle, delete it.
 func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {

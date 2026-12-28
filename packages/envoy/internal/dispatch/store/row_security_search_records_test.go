@@ -117,6 +117,8 @@ func writeWhileItsSourceMoves(t *testing.T, database *Store, move func(context.C
 	}
 }
 
+// TestASearchStampReadsWhatCommittedWhileItWaited also locks the updated row: the update changes no unique key, so
+// without that lock no stamp would wait for it.
 func TestASearchStampReadsWhatCommittedWhileItWaited(t *testing.T) {
 	t.Parallel()
 	for _, stamp := range []struct {
@@ -152,7 +154,6 @@ func TestASearchStampReadsWhatCommittedWhileItWaited(t *testing.T) {
 				if _, err := tx.Exec(ctx, `update search_records set filters = '{"projects":["BETA"],"project_count":1}' where id = $1`, searchBeforePlace); err != nil {
 					return err
 				}
-				// The update changes no unique key, so a stamp waits only for this lock on the new version.
 				_, err := tx.Exec(ctx, `select 1 from search_records where id = $1 for update`, searchBeforePlace)
 				return err
 			}, insertOpenedHit)

@@ -206,6 +206,9 @@ func TestProjectMetadataHiddenTargetsMatchMissingBeforeMalformedKeyedBodies(t *t
 	}
 }
 
+// TestControllerSnapshotConsumesItsBoundaryViewerExactlyOnce: each attempt of a request resolves its caller's viewer once
+// for its ordinary reads and once for each snapshot of its own. A GET whose snapshot shows other grants than its gate
+// starts again, and that is a new attempt with a new viewer.
 func TestControllerSnapshotConsumesItsBoundaryViewerExactlyOnce(t *testing.T) {
 	t.Parallel()
 	hook := &afterTheViewerRead{}
@@ -214,13 +217,14 @@ func TestControllerSnapshotConsumesItsBoundaryViewerExactlyOnce(t *testing.T) {
 	rig.publishRevision(t, brokerTestProject, new("controller-before-revoke"), 1)
 	awaitBackgroundWrites(t, rig.served)
 	hook.act = func() { takeProjectFromTheReader(t, rig.database, rig.deps.Events, brokerTestProject) }
-	before, snapshots := hook.reads.Load(), hook.snapshots.Load()
+	hook.takeAttempts()
 	hook.armed.Store(true)
 	response := dispatchRequest(t, rig.handler, http.MethodGet, controllerAPIPath(brokerTestProject), nil, snapshotReader)
 	wantAccess(t, "controller reader revoked before snapshot", response, http.StatusNotFound, apicode.ProjectNotFound)
-	if !hook.ran.Load() || hook.reads.Load()-before != 2 || hook.snapshots.Load()-snapshots != 1 {
-		t.Fatalf("controller revoke read %d grants across %d snapshots, revoke ran=%t; want ordinary + one boundary", hook.reads.Load()-before, hook.snapshots.Load()-snapshots, hook.ran.Load())
+	if !hook.ran.Load() {
+		t.Fatal("the controller's read did not run the revoke")
 	}
+	requireOneResolutionPerSnapshot(t, hook, "the controller's read across the revoke")
 	request := withPerson(brokerRequest(t, http.MethodGet, controllerAPIPath(brokerTestProject), nil, "", ""), brokerTestPerson)
 	actor, _, err := rig.served.optionalActor(request)
 	if err != nil {
@@ -230,7 +234,7 @@ func TestControllerSnapshotConsumesItsBoundaryViewerExactlyOnce(t *testing.T) {
 	if _, err := rig.served.requestViewer(ctx); err != nil {
 		t.Fatal(err)
 	}
-	before = hook.reads.Load()
+	before := hook.reads.Load()
 	tx, err := rig.served.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
