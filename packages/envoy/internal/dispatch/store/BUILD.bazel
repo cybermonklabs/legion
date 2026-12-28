@@ -1,6 +1,7 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load(":request_role_tests.bzl", "REQUEST_ROLE_TESTS", "request_role_tests")  # keep
+load(":row_security_tests.bzl", "ROW_SECURITY_TESTS", "row_security_tests")  # keep
 
 # keep
 ISOLATED = {
