@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -131,6 +132,66 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 				}
 				assert(t, events, authorized)
 			}
+		})
+	}
+}
+
+func TestALimitedMembersFramesNameNoParentOfAnotherPublicProject(t *testing.T) {
+	t.Parallel()
+	const limited, full = "bob@example.com", "carol@example.com"
+	database := storetest.Open(t)
+	seedPeople(t, database, limited, full)
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	parent := createPlainIssue(t, rig.handler, "BETA")
+	child := createPlainIssue(t, rig.handler, "ALPHA")
+	seedMember(t, database, rig.served.deps, limited, "restricted", "ALPHA")
+	since := eventHead(t, database)
+	live := map[string]*socketClient{}
+	for _, login := range []string{limited, full} {
+		live[login] = rig.dialBuild(t, "dev", asUser(login))
+		subscribeEvents(t, live[login], "events", nil)
+	}
+	for _, change := range []map[string]any{{"parent": parent}, {"status": "in_progress"}} {
+		requireTaken(t, fmt.Sprintf("change the child: %v", change),
+			dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+child, change, "alice"), http.StatusOK)
+	}
+	last := seedEvents(t, database, child, 1, 0)
+
+	read := func(t *testing.T, client *socketClient, login string) {
+		t.Helper()
+		updates, named := 0, 0
+		for {
+			frame, event := nextEvent(t, client, "events")
+			if strings.Contains(string(frame.Event), parent) {
+				named++
+				if login == limited {
+					t.Errorf("%s's %s frame names %s: %s", login, event.Type, parent, frame.Event)
+				}
+			}
+			if event.IssueKey != nil && *event.IssueKey == child && event.Type == "issue.updated" {
+				updates++
+			}
+			if event.ID == last {
+				break
+			}
+		}
+		if updates == 0 {
+			t.Errorf("%s got no issue.updated of %s", login, child)
+		}
+		if login == full && named == 0 {
+			t.Errorf("no frame of %s names %s, so the changes carry no parent to hide", login, parent)
+		}
+	}
+	for _, login := range []string{limited, full} {
+		t.Run("live/"+login, func(t *testing.T) { read(t, live[login], login) })
+		t.Run("replay/"+login, func(t *testing.T) {
+			client := rig.dialBuild(t, "dev", asUser(login))
+			if start := subscribeEventsStart(t, client, "events", &since); !start.ReplayComplete {
+				t.Fatalf("the replay is incomplete: %+v", start)
+			}
+			read(t, client, login)
 		})
 	}
 }
