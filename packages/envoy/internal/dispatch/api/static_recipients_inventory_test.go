@@ -346,7 +346,7 @@ func (w *atCommitWorld) sendEditNotice(t *testing.T, document string) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		service.RunEditNotices(sweep, leases, nil)
+		service.RunEditNotices(sweep, leases, nil, 0)
 	}()
 	defer func() {
 		stop()
