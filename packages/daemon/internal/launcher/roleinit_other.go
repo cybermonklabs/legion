@@ -32,6 +32,6 @@ func containWorkspaceRead(RoleCover, string, bool) (string, func(), error) {
 	return "", nil, errRoleNamespacesNeedLinux
 }
 
-func mountAdminDir(string) error { return errRoleNamespacesNeedLinux }
+func mountEmptyReadOnlyDir(string) error { return errRoleNamespacesNeedLinux }
 
 func nestedReadStarter(*exec.Cmd) (func(), error) { return nil, errRoleNamespacesNeedLinux }
