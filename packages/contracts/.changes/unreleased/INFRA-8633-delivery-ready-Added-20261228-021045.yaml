@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `@legion/contracts/legion-wake-report` declares the `delivery_ready` wake report (`kind`, `at`,
+  `path` `new` or `old`, the required `session` and the optional `missing_since`) with its reader
+  `parseDeliveryReadyReport`, and generates its Go decode, `listenerwire.DecodeDeliveryReady`, into
+  `packages/envoy`. No producer sends it and no consumer reads it yet.
+time: 2026-12-28T02:10:45Z
+custom:
+    Issue: INFRA-8633
