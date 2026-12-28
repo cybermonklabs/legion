@@ -2,10 +2,13 @@ package atefake
 
 import (
 	"context"
+	"slices"
 
 	"github.com/sjawhar/legion/atefake/internal/fork/apierror"
+	"github.com/sjawhar/legion/atefake/internal/fork/ateinterceptors"
 	"github.com/sjawhar/legion/atefake/internal/fork/preview"
 	"github.com/sjawhar/legion/atefake/internal/fork/resources"
+	"google.golang.org/grpc"
 	"k8s.io/apimachinery/pkg/api/operation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -34,4 +37,31 @@ func toStatus(errs field.ErrorList) error {
 	}
 	st, _ := apierror.FromError(resources.ToAPIError(errs))
 	return st.Err()
+}
+
+var refuseUnknownFields = ateinterceptors.NewRejectUnknownFieldsUnaryInterceptor(skipUnknownStatusField)
+
+func withUnknownFieldCheck(desc *grpc.ServiceDesc) *grpc.ServiceDesc {
+	accept := func(context.Context, any) (any, error) { return nil, nil }
+	out := *desc
+	out.Methods = slices.Clone(desc.Methods)
+	for i := range out.Methods {
+		handler := out.Methods[i].Handler
+		out.Methods[i].Handler = func(srv any, ctx context.Context, dec func(any) error, outer grpc.UnaryServerInterceptor) (any, error) {
+			return handler(srv, ctx, dec, func(ctx context.Context, req any, info *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
+				check := func(ctx context.Context, req any) (any, error) {
+					if _, err := refuseUnknownFields(ctx, req, info, accept); err != nil {
+						st, _ := apierror.FromError(err)
+						return nil, st.Err()
+					}
+					return h(ctx, req)
+				}
+				if outer == nil {
+					return check(ctx, req)
+				}
+				return outer(ctx, req, info, check)
+			})
+		}
+	}
+	return &out
 }

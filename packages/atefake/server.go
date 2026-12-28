@@ -1,7 +1,7 @@
 // Package atefake runs local processes behind the Agent Substrate Control API.
 //
 // The fake matches the pinned fork in two areas only: request validation, where every served
-// RPC first runs the fork's own validators with preview features off, and the calls and states
+// RPC first refuses unknown fields and runs the fork's own validators with preview features off, and the calls and states
 // that Legion's actor runtime, session owners and recovery tests use. ARCHITECTURE.md lists both.
 package atefake
 
@@ -141,7 +141,7 @@ func New(cfg Config) (*Server, error) {
 }
 
 func (s *Server) Register(g *grpc.Server) {
-	ateapi.RegisterControlServer(g, s)
+	g.RegisterService(withUnknownFieldCheck(&ateapi.Control_ServiceDesc), s)
 	registerAdmin(g, s)
 }
 

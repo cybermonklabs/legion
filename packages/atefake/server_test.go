@@ -108,7 +108,7 @@ func waitShutdown(t *testing.T, s *Server) {
 	}
 }
 
-func fixture(t *testing.T, cfg Config) (*Server, ateapi.ControlClient) {
+func fixture(t *testing.T, cfg Config, dial ...grpc.DialOption) (*Server, ateapi.ControlClient) {
 	t.Helper()
 	cfg.StateDir = t.TempDir()
 	if cfg.Templates == nil {
@@ -123,7 +123,7 @@ func fixture(t *testing.T, cfg Config) (*Server, ateapi.ControlClient) {
 	s.Register(g)
 	go func() { _ = g.Serve(l) }()
 	t.Cleanup(g.Stop)
-	conn, err := grpc.NewClient(l.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(l.Addr().String(), append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, dial...)...)
 	must(t, err)
 	t.Cleanup(func() { must(t, conn.Close()) })
 	return s, ateapi.NewControlClient(conn)

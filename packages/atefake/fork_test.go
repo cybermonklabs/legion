@@ -16,8 +16,10 @@ import (
 var forkCopies = map[string]string{
 	"fork_pagetoken.go":                                      "cmd/ateapi/internal/store/atepg/pagetoken.go",
 	"fork_pagination.go":                                     "cmd/ateapi/internal/controlapi/pagination.go",
+	"fork_server.go":                                         "cmd/ateapi/internal/server/server.go",
 	"fork_validate.go":                                       "cmd/ateapi/internal/controlapi/validate.go",
 	"internal/fork/apierror/apierror.go":                     "internal/apierror/apierror.go",
+	"internal/fork/ateinterceptors/rejectunknown.go":         "internal/ateinterceptors/rejectunknown.go",
 	"internal/fork/apivalidation/actor.go":                   "cmd/ateapi/internal/apivalidation/actor.go",
 	"internal/fork/apivalidation/common.go":                  "cmd/ateapi/internal/apivalidation/common.go",
 	"internal/fork/apivalidation/egress_policy.go":           "cmd/ateapi/internal/apivalidation/egress_policy.go",
@@ -59,7 +61,15 @@ func declarations(t *testing.T, path string, rename *strings.Replacer, exact boo
 	f, err := parser.ParseFile(fset, path, src, mode)
 	must(t, err)
 	out := map[string]string{}
-	out["file header"] = string(src[:fset.Position(f.Package).Offset])
+	header := f.Package
+	if !exact {
+		clause, err := parser.ParseFile(fset, path, src, parser.PackageClauseOnly|parser.ParseComments)
+		must(t, err)
+		if clause.Doc != nil {
+			header = clause.Doc.Pos()
+		}
+	}
+	out["file header"] = string(src[:fset.Position(header).Offset])
 	add := func(name string, node ast.Node, doc, comment *ast.CommentGroup) {
 		var text string
 		if exact {
@@ -120,6 +130,7 @@ func declarations(t *testing.T, path string, rename *strings.Replacer, exact boo
 					node = spec
 				}
 				add(name, node, doc, comment)
+				out[name] = d.Tok.String() + " " + out[name]
 			}
 		}
 	}

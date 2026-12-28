@@ -12,6 +12,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/dynamicpb"
@@ -200,14 +202,41 @@ func refusals(t *testing.T, c ateapi.ControlClient) []refusal {
 	}
 }
 
+func recordRefusals(refused *[]string) grpc.DialOption {
+	return grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		err := invoke(ctx, method, req, reply, cc, opts...)
+		if status.Code(err) == codes.InvalidArgument {
+			*refused = append(*refused, method)
+		}
+		return err
+	})
+}
+
+func controlMethod(rpc string) string {
+	return "/" + ateapi.Control_ServiceDesc.ServiceName + "/" + rpc
+}
+
+func refuse(t *testing.T, refused *[]string, r refusal) string {
+	t.Helper()
+	*refused = nil
+	err := r.call(t.Context())
+	code(t, err, codes.InvalidArgument)
+	if len(*refused) != 1 {
+		t.Fatalf("%d calls were refused, want 1: %v", len(*refused), *refused)
+	}
+	if msg := status.Convert(err).Message(); !strings.HasPrefix(strings.TrimPrefix(msg, "["), r.field+": ") {
+		t.Fatalf("refusal %q does not start with %s, so it is not the request validation's error", msg, r.field)
+	}
+	return (*refused)[0]
+}
+
 func TestRequestsTheForkRefusesAreRefused(t *testing.T) {
-	_, c := fixture(t, Config{Workers: map[string]map[string]string{"a": {"pool": "a"}, "b": nil}})
+	var refused []string
+	_, c := fixture(t, Config{Workers: map[string]map[string]string{"a": {"pool": "a"}, "b": nil}}, recordRefusals(&refused))
 	for _, r := range refusals(t, c) {
 		t.Run(r.rpc+", "+r.name, func(t *testing.T) {
-			err := r.call(t.Context())
-			code(t, err, codes.InvalidArgument)
-			if msg := status.Convert(err).Message(); !strings.HasPrefix(strings.TrimPrefix(msg, "["), r.field+": ") {
-				t.Fatalf("refusal %q does not start with %s, so it is not the request validation's error", msg, r.field)
+			if got := refuse(t, &refused, r); got != controlMethod(r.rpc) {
+				t.Fatalf("the refused call went to %s, not %s", got, controlMethod(r.rpc))
 			}
 		})
 	}
@@ -219,10 +248,11 @@ func TestRequestsTheForkRefusesAreRefused(t *testing.T) {
 }
 
 func TestEveryServedRPCHasARefusal(t *testing.T) {
-	s, c := fixture(t, Config{Workers: map[string]map[string]string{"a": {"pool": "a"}, "b": nil}})
+	var refused []string
+	s, c := fixture(t, Config{Workers: map[string]map[string]string{"a": {"pool": "a"}, "b": nil}}, recordRefusals(&refused))
 	covered := map[string]bool{}
 	for _, r := range refusals(t, c) {
-		covered[r.rpc] = true
+		covered[refuse(t, &refused, r)] = true
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	must(t, err)
@@ -248,11 +278,50 @@ func TestEveryServedRPCHasARefusal(t *testing.T) {
 			continue
 		}
 		served++
-		if !covered[string(m.Name())] {
+		if !covered[controlMethod(string(m.Name()))] {
 			t.Errorf("%s is served but has no refused request in refusals", m.Name())
 		}
 	}
 	if served == 0 {
 		t.Fatalf("found no served method among %d", methods.Len())
+	}
+}
+
+func unknownField(m proto.Message, num protowire.Number) {
+	m.ProtoReflect().SetUnknown(protowire.AppendVarint(protowire.AppendTag(nil, num, protowire.VarintType), 42))
+}
+
+// The fork's functional test TestRejectUnknownFields_UpdateActorUserField: an unknown field under
+// actor.worker_selector is refused with InvalidArgument naming actor.worker_selector, even when
+// actor.status also carries one, and the actor stays as it was. The fork skips status alone on an
+// Update, and names an unknown field of the request itself "request".
+func TestUnknownFieldsAreRefusedLikeTheFork(t *testing.T) {
+	_, c := fixture(t, Config{Templates: map[string]Template{"test": {Command: []string{"sleep", "60"}}}, Workers: map[string]map[string]string{"slot": nil}})
+	ref, uid := actor(t, c, nil)
+	_, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	before := readActor(t, c, ref)
+	update := proto.Clone(before).(*ateapi.Actor)
+	update.WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{"tier": "1"}}
+	unknownField(update.WorkerSelector, 9999)
+	unknownField(update.GetStatus().GetWorkerAssignment(), 9998)
+	_, err = c.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: update})
+	code(t, err, codes.InvalidArgument)
+	if msg := status.Convert(err).Message(); !strings.HasPrefix(msg, "actor.worker_selector: Invalid value") {
+		t.Fatalf("refusal %q does not name actor.worker_selector", msg)
+	}
+	if after := readActor(t, c, ref); !proto.Equal(before, after) {
+		t.Fatalf("refused update changed the actor:\nbefore %v\nafter  %v", before, after)
+	}
+	statusOnly := proto.Clone(before).(*ateapi.Actor)
+	unknownField(statusOnly.GetStatus().GetWorkerAssignment(), 9998)
+	_, err = c.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: statusOnly})
+	must(t, err)
+	get := &ateapi.GetActorRequest{Actor: ref}
+	unknownField(get, 9999)
+	_, err = c.GetActor(t.Context(), get)
+	code(t, err, codes.InvalidArgument)
+	if msg := status.Convert(err).Message(); !strings.HasPrefix(msg, "request: Invalid value") {
+		t.Fatalf("refusal %q does not name the request", msg)
 	}
 }

@@ -48,6 +48,21 @@ diff --git a/cmd/ateapi/internal/defaults/BUILD.bazel b/cmd/ateapi/internal/defa
  
  go_library(
      name = "defaults",
+diff --git a/cmd/ateapi/internal/server/BUILD.bazel b/cmd/ateapi/internal/server/BUILD.bazel
+--- a/cmd/ateapi/internal/server/BUILD.bazel
++++ b/cmd/ateapi/internal/server/BUILD.bazel
+@@ -1,4 +1,11 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++
++exports_files(
++    [
++        "server.go",
++    ],
++    visibility = ["@@//packages/atefake:__pkg__"],
++)
+ 
+ go_library(
+     name = "server",
 diff --git a/cmd/ateapi/internal/store/atepg/BUILD.bazel b/cmd/ateapi/internal/store/atepg/BUILD.bazel
 --- a/cmd/ateapi/internal/store/atepg/BUILD.bazel
 +++ b/cmd/ateapi/internal/store/atepg/BUILD.bazel
@@ -78,6 +93,21 @@ diff --git a/internal/apierror/BUILD.bazel b/internal/apierror/BUILD.bazel
  
  go_library(
      name = "apierror",
+diff --git a/internal/ateinterceptors/BUILD.bazel b/internal/ateinterceptors/BUILD.bazel
+--- a/internal/ateinterceptors/BUILD.bazel
++++ b/internal/ateinterceptors/BUILD.bazel
+@@ -1,4 +1,11 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++
++exports_files(
++    [
++        "rejectunknown.go",
++    ],
++    visibility = ["@@//packages/atefake:__pkg__"],
++)
+ 
+ go_library(
+     name = "ateinterceptors",
 diff --git a/internal/egresspolicy/BUILD.bazel b/internal/egresspolicy/BUILD.bazel
 --- a/internal/egresspolicy/BUILD.bazel
 +++ b/internal/egresspolicy/BUILD.bazel
