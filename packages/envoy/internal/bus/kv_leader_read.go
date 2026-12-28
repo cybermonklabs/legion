@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 const (
@@ -33,7 +34,13 @@ func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStrea
 		return nil, err
 	}
 	bucket := kv.Bucket()
-	return js.GetLastMsg("KV_"+bucket, "$KV."+bucket+"."+key, opts...)
+	message, err := js.GetLastMsg("KV_"+bucket, "$KV."+bucket+"."+key, opts...)
+	family := "DIRECT.GET"
+	if kv.owner != nil && kv.owner.streamMessageReads {
+		family = "STREAM.MSG.GET"
+	}
+	eventline.APIError("KeyValue.newestMessage", family, err)
+	return message, err
 }
 
 type leaderEntry struct {
@@ -121,12 +128,23 @@ func leaderReadOf(entry nats.KeyValueEntry, err error) (LeaderEntry, error) {
 		return LeaderEntry{Kind: LeaderAbsent}, nil
 	case err != nil:
 		return LeaderEntry{}, err
-	case entry.Operation() != nats.KeyValuePut:
-		return LeaderEntry{Kind: LeaderMarker, Revision: entry.Revision(), Header: leaderHeader(entry)}, nil
-	case isServerWritten(entry):
-		return LeaderEntry{Kind: LeaderServerWritten, Revision: entry.Revision(), Header: leaderHeader(entry)}, nil
+	}
+	return LeaderEntryOf(entry), nil
+}
+
+// LeaderEntryOf classifies newest, a key's newest message as a read of the bucket's stream leader
+// answered it (NewestFromLeader, GetFromLeader, GetRevisionFromLeader): a delete or purge marker is LeaderMarker, a put
+// the server wrote is LeaderServerWritten, and a writer's put is LeaderPut with its value, each at
+// the sequence it is stored at. An entry a direct get answered carries none of the headers that
+// tell the server's put from a writer's, so it is no entry to classify here.
+func LeaderEntryOf(newest nats.KeyValueEntry) LeaderEntry {
+	switch {
+	case newest.Operation() != nats.KeyValuePut:
+		return LeaderEntry{Kind: LeaderMarker, Revision: newest.Revision(), Header: leaderHeader(newest)}
+	case isServerWritten(newest):
+		return LeaderEntry{Kind: LeaderServerWritten, Revision: newest.Revision(), Header: leaderHeader(newest)}
 	default:
-		return LeaderEntry{Kind: LeaderPut, Revision: entry.Revision(), Value: entry.Value(), Header: leaderHeader(entry)}, nil
+		return LeaderEntry{Kind: LeaderPut, Revision: newest.Revision(), Value: newest.Value(), Header: leaderHeader(newest)}
 	}
 }
 
@@ -164,7 +182,9 @@ func (kv KeyValue) GetRevisionFromLeader(ctx context.Context, key string, revisi
 		return reads.RevisionFromLeader(ctx, key, revision)
 	}
 	message, err := kv.leaderMessage(ctx, key, revision, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-		return js.GetMsg(stream, revision, opt)
+		message, err := js.GetMsg(stream, revision, opt)
+		eventline.APIError("KeyValue.GetRevisionFromLeader", "STREAM.MSG.GET", err)
+		return message, err
 	})
 	if err != nil {
 		return nil, err
@@ -191,7 +211,9 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 		return reads.NewestFromLeader(ctx, key)
 	}
 	message, err := kv.leaderMessage(ctx, key, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-		return js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+key, opt)
+		message, err := js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+key, opt)
+		eventline.APIError("KeyValue.NewestFromLeader", "STREAM.MSG.GET", err)
+		return message, err
 	})
 	if err != nil {
 		return nil, err
@@ -208,7 +230,9 @@ func (kv KeyValue) LastRevisionFromLeader(ctx context.Context, keys string) (uin
 		return reads.LastRevisionFromLeader(ctx, keys)
 	}
 	message, err := kv.leaderMessage(ctx, keys, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-		return js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+keys, opt)
+		message, err := js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+keys, opt)
+		eventline.APIError("KeyValue.LastRevisionFromLeader", "STREAM.MSG.GET", err)
+		return message, err
 	})
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return 0, nil
