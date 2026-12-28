@@ -122,7 +122,7 @@ func requireSameIDs(t *testing.T, what string, first, second map[string]string) 
 
 func versionRoutePatterns() []string {
 	var patterns []string
-	for _, declaration := range routeRegistry {
+	for _, declaration := range packageRegistries().declarations() {
 		if declaration.Method == http.MethodGet && strings.HasSuffix(declaration.Pattern, "/versions/{number}") {
 			patterns = append(patterns, declaration.Method+" "+declaration.Pattern)
 		}
