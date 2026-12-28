@@ -95,11 +95,10 @@ function pageOf(artifacts: readonly Artifact[], query: PageQuery) {
       (query.name === undefined || artifact.name === query.name)
   );
   const limit = query.limit ?? 50;
-  const after =
-    query.after === undefined
-      ? -1
-      : matching.findIndex((artifact) => `${artifact.created_at},${artifact.id}` === query.after);
-  if (query.after !== undefined && after < 0) throw new Error(`unknown cursor: ${query.after}`);
+  const after = !query.after
+    ? -1
+    : matching.findIndex((artifact) => `${artifact.created_at},${artifact.id}` === query.after);
+  if (query.after && after < 0) throw new Error(`unknown cursor: ${query.after}`);
   const from = after + 1;
   const last = matching[from + limit - 1];
   return {
@@ -149,7 +148,7 @@ test("Documents reads the project's own documents a page at a time and links a d
     expect(listProjectArtifacts).toHaveBeenCalledWith(
       "/api/v2/projects/{key}/artifacts",
       { key: "CORE" },
-      { issue: "none", limit: 50 },
+      { after: "", issue: "none", limit: 50 },
       expect.anything()
     );
   } finally {
@@ -716,7 +715,7 @@ function mountList(
       const query = call[2] as PageQuery | undefined;
       // A title lookup reads one row; it is no read of the list.
       if (call[0] !== "/api/v2/projects/{key}/artifacts" || query?.limit === 1) return false;
-      return page === "first" ? query?.after === undefined : query?.after !== undefined;
+      return page === "first" ? !query?.after : Boolean(query?.after);
     }).length;
   const stop = () => {
     view.unmount();
@@ -982,7 +981,7 @@ test("the review's case: a read that failed carries nothing, so the other tellin
   const live = olderDocuments();
   let refuse = false;
   const list = mountList(live, ({ query }) => {
-    if (refuse && query.after === undefined) {
+    if (refuse && !query.after) {
       refuse = false;
       throw new NetworkError("/api/v2/projects/{key}/artifacts", new Error("refused"));
     }
@@ -1007,7 +1006,7 @@ test("the review's case: two writes that overlap each get a read, the first abse
   const live = olderDocuments();
   let hold: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   const list = mountList(live, async ({ query }) => {
-    if (query.after === undefined && hold !== undefined) await hold.promise;
+    if (!query.after && hold !== undefined) await hold.promise;
   });
   try {
     await readsReach(list.pageOneReads, 1);
@@ -1097,7 +1096,7 @@ test("the review's case: an upload while page two is out waits for it, cancels n
   let heldSignal: AbortSignal | undefined;
   let holdLater = true;
   const list = mountList(live, async ({ query, signal }) => {
-    if (query.after === undefined || !holdLater) return;
+    if (!query.after || !holdLater) return;
     holdLater = false;
     heldSignal = signal;
     await later.promise;
@@ -1144,7 +1143,7 @@ test("the review's case: Load more cancelled with the page count unchanged reads
   const cursors: string[] = [];
   let holdLater = true;
   const list = mountList(live, async ({ query }) => {
-    if (query.after === undefined) return;
+    if (!query.after) return;
     cursors.push(query.after);
     if (!holdLater) return retry.promise;
     holdLater = false;

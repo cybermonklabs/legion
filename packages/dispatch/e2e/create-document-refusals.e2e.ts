@@ -259,6 +259,49 @@ test("project Documents mount one window of a thousand documents, and a title he
   );
 });
 
+async function openLaterDocument(page: Page) {
+  await createProject({ key: "CORE", name: "Core" });
+  await sql(`
+    insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+    select null, 'CORE', 'entry-' || n, 'Entry ' || n,
+           case when n = 55 then 'file' else 'doc' end, '{"kind":"user","id":"alice"}',
+           timestamptz '2026-01-01 00:00:00Z' + make_interval(secs => n)
+      from generate_series(1, 55) n
+  `);
+  await page.setViewportSize(WINDOW_VIEWPORT);
+  const sockets = watchLiveSockets(page);
+  await page.goto("/projects/CORE/documents");
+  await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
+  const later = page.getByRole("link", { exact: true, name: "Entry 55" });
+  await expect(page.getByRole("list", { name: "55 project documents" })).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(later, "the last project artifact must be reachable on page two").toBeVisible();
+  return later;
+}
+
+test("Documents keeps a focus stop when a write trims the focused page", async ({ page }) => {
+  const later = await openLaterDocument(page);
+  await later.focus();
+  await expect(later).toBeFocused();
+  await createProjectDocument("CORE", { content: "# New\n", name: "New" });
+  const list = page.getByRole("list", { name: "56 project documents" });
+  await expect(list).toBeVisible();
+  await expect(list, "a refresh removed the focused document without a handoff").toBeFocused();
+});
+
+test("Documents reaches a second page and checks a file title with the preceding server", async ({
+  page,
+}) => {
+  await openLaterDocument(page);
+  await page.getByRole("button", { name: "New document" }).click();
+  const form = newDocumentForm(page);
+  await form.getByRole("textbox", { name: "Title" }).fill("Entry 55");
+  await form.getByRole("button", { name: "Create" }).click();
+  await expect(form.getByRole("alert")).toHaveText(
+    "An artifact on this project already holds that title: Entry 55."
+  );
+});
+
 test("the project document cursor grants no access and cannot change the project or owner", async ({
   page,
   playwright,

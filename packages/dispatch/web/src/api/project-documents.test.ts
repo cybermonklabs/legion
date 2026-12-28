@@ -1,9 +1,12 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { InfiniteQueryObserver, type Query, QueryClient } from "@tanstack/react-query";
+import { http } from "msw";
 
+import { answerRequests } from "../__tests__/network";
 import { api } from "./client";
 import {
   type DocumentWrite,
+  projectArtifactHolding,
   projectDocumentsKey,
   projectDocumentsQuery,
   projectDocumentsTarget,
@@ -53,10 +56,44 @@ async function fullRead(queryClient: QueryClient): Promise<void> {
 
 async function seeded(): Promise<QueryClient> {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  answerReads((after) => page(after === undefined ? "next" : undefined));
+  answerReads((after) => page(after ? undefined : "next"));
   await fullRead(queryClient);
   return queryClient;
 }
+
+test("Documents never drops a rejected population or authorization to read by offset", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const sent: string[] = [];
+  answerRequests(
+    http.get("/api/v2/projects/CORE/artifacts", ({ request }) => {
+      sent.push(new URL(request.url).search);
+      return sent.length === 1
+        ? Response.json({ code: "QUERY_KEY_UNKNOWN", key: "issue" }, { status: 400 })
+        : Response.json({ code: "ACCESS_DENIED" }, { status: 403 });
+    })
+  );
+  await expect(fullRead(client)).rejects.toMatchObject({ code: "QUERY_KEY_UNKNOWN" });
+  await expect(fullRead(client)).rejects.toMatchObject({ status: 403 });
+  expect(sent).toHaveLength(2);
+  expect(sent.every((search) => new URLSearchParams(search).get("issue") === "none")).toBe(true);
+});
+
+test("a legacy title lookup ignores a reference that matches only by ID", async () => {
+  const seen: string[] = [];
+  answerRequests(
+    http.get("/api/v2/projects/CORE/artifacts", ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      seen.push(query.get("issue") ?? "");
+      if (query.has("name")) {
+        return Response.json({ code: "QUERY_KEY_UNKNOWN", key: "name" }, { status: 400 });
+      }
+      const item = { id: "held-id", slug: "entry", name: "Entry", kind: "file" };
+      return Response.json({ items: query.has("reference") ? [item] : [] });
+    })
+  );
+  await expect(projectArtifactHolding("CORE", "held-id")).resolves.toBeUndefined();
+  expect(seen).toEqual(["none", "none", "none"]);
+});
 
 test("a full read that lands after the write's trim carries it", async () => {
   const queryClient = await seeded();

@@ -1,22 +1,64 @@
 import type { ArtifactPage } from "@legion/contracts/dispatch-api-v2";
 import { infiniteQueryOptions, type Query, type QueryClient } from "@tanstack/react-query";
 
-import { api } from "./client";
+import { ApiError, api } from "./client";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
 
 export const PROJECT_DOCUMENT_PAGE_ROWS = 50;
 
-function readProjectDocuments(
+interface DocumentPlace {
+  readonly after?: string;
+  readonly offset: number;
+}
+
+interface DocumentPage extends ArtifactPage {
+  readonly moreByOffset?: boolean;
+}
+
+function refusedKey(error: unknown, key: string): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 400 &&
+    error.code === "QUERY_KEY_UNKNOWN" &&
+    error.body.key === key
+  );
+}
+
+async function readProjectDocuments(
   project: string,
-  after: string,
+  place: DocumentPlace,
   signal?: AbortSignal
-): Promise<ArtifactPage> {
-  return api.get(
-    "/api/v2/projects/{key}/artifacts",
+): Promise<DocumentPage> {
+  const path = "/api/v2/projects/{key}/artifacts";
+  if (place.after !== undefined) {
+    try {
+      // Send the empty cursor on page one too. An older server explicitly refuses this
+      // key, whereas a current server omits the next cursor when this page ends the list.
+      return await api.get(
+        path,
+        { key: project },
+        { after: place.after, issue: "none", limit: PROJECT_DOCUMENT_PAGE_ROWS },
+        { signal }
+      );
+    } catch (error) {
+      if (!refusedKey(error, "after")) throw error;
+    }
+  }
+  // During rollout only. Read one extra row to decide whether to offer another page,
+  // including when a subsequent request reaches a different server.
+  const page = await api.get(
+    path,
     { key: project },
-    { issue: "none", limit: PROJECT_DOCUMENT_PAGE_ROWS, ...(after === "" ? {} : { after }) },
+    { issue: "none", limit: PROJECT_DOCUMENT_PAGE_ROWS + 1, offset: place.offset },
     { signal }
   );
+  const items = page.items ?? [];
+  return {
+    ...page,
+    after: undefined,
+    items: items.slice(0, PROJECT_DOCUMENT_PAGE_ROWS),
+    moreByOffset: items.length > PROJECT_DOCUMENT_PAGE_ROWS,
+  };
 }
 
 // The paged list sits outside ["project", key, "artifacts"], which many writes invalidate whole:
@@ -35,9 +77,13 @@ export function documentCursorOf(page: { readonly after?: string }): string | un
 export function projectDocumentsQuery(project: string) {
   return infiniteQueryOptions({
     queryKey: projectDocumentsKey(project),
-    initialPageParam: "",
+    initialPageParam: { after: "", offset: 0 } as DocumentPlace,
     queryFn: ({ pageParam, signal }) => readProjectDocuments(project, pageParam, signal),
-    getNextPageParam: (last: ArtifactPage) => documentCursorOf(last),
+    getNextPageParam: (last: DocumentPage, _pages, place): DocumentPlace | undefined => {
+      const after = documentCursorOf(last);
+      if (after === undefined && !last.moreByOffset) return undefined;
+      return { after, offset: place.offset + (last.items?.length ?? 0) };
+    },
   });
 }
 
@@ -184,13 +230,22 @@ export async function projectArtifactHolding(
   | undefined
 > {
   for (const filter of [{ slug: title }, { name: title }]) {
-    const page = await api.get(
-      "/api/v2/projects/{key}/artifacts",
-      { key: project },
-      { issue: "none", limit: 1, ...filter }
-    );
-    const held = page.items?.[0];
-    if (held !== undefined) return held;
+    const path = "/api/v2/projects/{key}/artifacts";
+    try {
+      const page = await api.get(path, { key: project }, { issue: "none", limit: 1, ...filter });
+      const held = page.items?.[0];
+      if (held !== undefined) return held;
+    } catch (error) {
+      if (filter.name === undefined || !refusedKey(error, "name")) throw error;
+      // The old reference filter includes the ID as well as the name and slug. At most
+      // one matching ID can precede a real holder, and an ID alone never takes a title.
+      const page = await api.get(
+        path,
+        { key: project },
+        { issue: "none", limit: 2, reference: title }
+      );
+      return page.items?.find((row) => row.name === title || row.slug === title);
+    }
   }
   return undefined;
 }

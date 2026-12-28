@@ -282,12 +282,8 @@ export function useWindowFocus(
   useLayoutEffect(() => {
     const noted = held.current;
     if (noted === null) return;
-    if (!keys.includes(noted.key)) {
-      held.current = null;
-      return;
-    }
     if ("list" in noted) {
-      if (document.activeElement !== noted.list) {
+      if (!keys.includes(noted.key) || document.activeElement !== noted.list) {
         held.current = null;
         return;
       }
@@ -302,7 +298,11 @@ export function useWindowFocus(
     held.current = null;
     if (!focusLost() || mountedRow(noted.key) !== null) return;
     focusOwnStop(list);
-    if (document.activeElement === list) held.current = { key: noted.key, list };
+    // A refresh may trim the focused page. Leave a stop on the list even when there
+    // is no longer a row to restore, without reclaiming focus if that page returns.
+    if (document.activeElement === list && keys.includes(noted.key)) {
+      held.current = { key: noted.key, list };
+    }
   });
 
   return {
