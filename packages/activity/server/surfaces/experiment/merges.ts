@@ -139,10 +139,11 @@ function fits({ status, oldPath, newPath, before, after }: FileRow) {
       return oldPath !== null && newPath !== null;
     case "modified":
     case "changed":
-      return oldPath !== null || newPath !== null;
+      return oldPath !== null && oldPath === newPath;
     case "unchanged":
       return (
-        (oldPath !== null || newPath !== null) &&
+        oldPath !== null &&
+        oldPath === newPath &&
         (before === null || after === null || before === after)
       );
     default:

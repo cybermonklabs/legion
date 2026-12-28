@@ -400,6 +400,36 @@ describe("the kind of each merge, by the published rule", () => {
       files: [moved("typechange")("Linux/a/F/Proof.lean", "Linux/a/F/Proof.lean", 1, 0)],
       kind: "unknown",
     },
+    {
+      from: "a proof file is new only when a merge adds, copies or renames it: modified with no old path",
+      files: [moved("modified")(null, "Linux/a/F/Proof.lean", null, 0)],
+      kind: "unknown",
+    },
+    {
+      from: "a proof file is new only when a merge adds, copies or renames it: modified with no old path and a before count",
+      files: [moved("modified")(null, "Linux/a/F/Proof.lean", 1, 0)],
+      kind: "unknown",
+    },
+    {
+      from: "a proof file is new only when a merge adds, copies or renames it: unchanged with no old path",
+      files: [moved("unchanged")(null, "Linux/a/F/Proof.lean", null, 0)],
+      kind: "unknown",
+    },
+    {
+      from: "a proof file is new only when a merge adds, copies or renames it: changed with no old path",
+      files: [moved("changed")(null, "Linux/a/F/Proof.lean", null, 0)],
+      kind: "unknown",
+    },
+    {
+      from: "a modified file keeps its path: modified with no new path",
+      files: [moved("modified")("Linux/a/F/Proof.lean", null, 1, null)],
+      kind: "unknown",
+    },
+    {
+      from: "a modified file keeps its path: modified with two different paths",
+      files: [moved("modified")("Linux/A/Proof.lean", "Linux/B/Proof.lean", 1, 0)],
+      kind: "unknown",
+    },
   ];
   for (const { from: clause, files: list, kind, evidence } of rule)
     test(`${clause}: kind ${kind}`, () => {
