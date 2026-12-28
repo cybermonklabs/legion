@@ -728,9 +728,10 @@ Its `cpu:2` tag reserves two CPUs only where Bazel runs the test locally, and re
 The `e2e_verified_github_ui_*` targets split UI and ACCOUNT between them.
 The `e2e_verified_github_events_*` targets split CACHE and the Verification CI rows, and they alone start JetStream, the PostgreSQL notification relay and the real webhook listener (`DISPATCH_E2E_GITHUB_EVENTS=1`).
 They also set `DISPATCH_TEST_DELIVERY_SHORT_HOLDS=1`, so the row that restarts both processes ends within its target's 60 s: a restarted Dispatch waits half as long before it takes over a delivery intake, and an event whose write failed is delivered again after 1 s instead of 10.
-`e2e/shard-reporter.ts` places each row on one shard by the row times in `e2e/verified-github-shard-weights.json`, so a new row needs no change to a target.
-A target fails when its shard selected no row.
-It keeps the names of the rows it selected and ran under `rows/` in its undeclared outputs, and `e2e/tools/leg-rows.ts` checks from the lists of a lane's targets that each row ran on exactly one.
+`e2e/verified-github-ui-shard-weights.json` and `e2e/verified-github-events-shard-weights.json` list every row of their lane with its time, and `e2e/shard-reporter.ts` places each row on one shard by those times.
+A target fails when the rows it selects differ from its lane's list, so a spec that leaves the configuration or a target turns the lane red, and a new, renamed or deleted row needs its line in the list.
+It also fails when a row placed on its shard ends in any way but passed, a skip included: the profile runs one browser, and none of its specs declares a skip.
+It keeps the names of the rows it selected and passed under `rows/` in its undeclared outputs, and `e2e/tools/leg-rows.ts` checks from the lists of a lane's targets that each row passed on exactly one.
 When a target comes near its 60 s, read the row times again from the targets' `playwright-report.json` files, or raise the lane's shard count in `_VERIFIED_GITHUB_SHARDS` (`packages/dispatch/BUILD.bazel`).
 
 Each command starts with `packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh`, which exports the paths of the built programs in the target's runfiles, and then runs `e2e/multiprocess-run.sh`.

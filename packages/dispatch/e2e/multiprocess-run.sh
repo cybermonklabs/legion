@@ -76,7 +76,7 @@ case "${1:-}" in
     bunx playwright test --config e2e/playwright.config.ts \
       --project=chromium --output "$output" "${@:2}"
     if [[ ! -s "$DISPATCH_E2E_LEG_ROWS_DIR/$DISPATCH_E2E_LEG_NAME.ran.jsonl" ]]; then
-      echo "::error::$DISPATCH_E2E_LEG_NAME selected no case" >&2
+      echo "::error::$DISPATCH_E2E_LEG_NAME passed no case" >&2
       exit 1
     fi
     ;;

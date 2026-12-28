@@ -4,13 +4,13 @@
     "command": "bazel test --config=ci --nocache_test_results //packages/dispatch:e2e_verified_github, one shard at a time on four CPUs, at 2945571053a01f13b09d72fa3354e4d8c9e1c972",
     "runs": []
   },
-  "projects": { "chromium": 1.48 },
+  "projects": {
+    "chromium": 1.48
+  },
   "files": {
     "chromium": {
       "github-account-link.multiprocess.e2e.ts": 2.64,
-      "github-line-snippets.e2e.ts": 1.49,
-      "github-snippet-cache.multiprocess.e2e.ts": 3.25,
-      "verification-ci.multiprocess.e2e.ts": 0.81
+      "github-line-snippets.e2e.ts": 1.49
     }
   },
   "rows": {
@@ -64,34 +64,6 @@
         "unlinked and machine readers receive no private source": 0.82,
         "unreadable oversized and out-of-range files stay links": 0.79,
         "warm and in-flight source never grants another reader": 1.97
-      },
-      "github-snippet-cache.multiprocess.e2e.ts": {
-        "a dead read claimant cannot publish after replacement": 1.5,
-        "a held public read cannot restore invalidated authority": 0.35,
-        "a link mounted after a targeted invalidation reads again and keeps its fresh lines": 2.57,
-        "an invalid signature changes no authority": 0.3,
-        "another private reader needs one repository proof": 2.42,
-        "browser gets only remaining lifetime": 3.86,
-        "denied and null answers recover after one minute": 0.97,
-        "duplicate and delayed publicized events never grant source": 0.48,
-        "expired authority shares one recheck across replicas": 0.29,
-        "failed durable application is retried before acknowledgement": 21.31,
-        "late or metadata-free answers give no reusable grant": 8.3,
-        "missed notification and reconnect use durable invalidation": 2.4,
-        "one GitHub user cannot exhaust another user or the App": 3.01,
-        "private proof expires at one hour or earlier token expiry": 4.49,
-        "renamed transferred deleted and uninstalled repositories end warm authority": 1.01,
-        "resolved commit and second commit draw cost no further reads": 3.12,
-        "revocation ends matching accounts only": 1.79,
-        "round-robin mixed branch and commit forms cost at most four reads": 1.96,
-        "round-robin twenty ranges share two branch reads": 2.22,
-        "signed privatization removes public previews on both processes": 0.84,
-        "token rotation preserves the numeric-user quota": 1.48,
-        "visibility expires at twenty-four hours with and without event coverage": 6.86
-      },
-      "verification-ci.multiprocess.e2e.ts": {
-        "a check with ci_check shows the pass its CI run concluded at the issue's open head": 0.88,
-        "a check with ci_check whose CI run was skipped says its run proved nothing": 0.73
       }
     }
   }

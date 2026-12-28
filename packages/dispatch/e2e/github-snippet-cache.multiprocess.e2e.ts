@@ -503,11 +503,7 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
 
 const pastTheSameMillisecond = 10;
 
-async function validityAcrossHits(
-  context: BrowserContext,
-  source: Source,
-  version: 1 | 2
-) {
+async function validityAcrossHits(context: BrowserContext, source: Source, version: 1 | 2) {
   const query = { blob: blobOf(source.commit, source.paths[0]), from: 10, to: 12 };
   const first = await readThroughBoth(context, source.repo, query, version);
   await sleep(pastTheSameMillisecond);

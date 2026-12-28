@@ -527,7 +527,7 @@ _E2E_UNREAD = [
     "e2e/tools/browser-cover/**",
     "e2e/tools/reference/**",
     "e2e/tools/replay/**",
-    "e2e/verified-github-shard-weights.json",
+    "e2e/verified-github-*-shard-weights.json",
     "legacy-web-dist.tgz",
 ]
 
@@ -594,7 +594,7 @@ filegroup(
             "e2e/playwright-report/**",
             "e2e/preview/**",
             "e2e/shard-weights.json",
-            "e2e/verified-github-shard-weights.json",
+            "e2e/verified-github-*-shard-weights.json",
             "e2e/test-results/**",
             "e2e/tools/browser-cover/**",
             "e2e/tools/replay/**",
@@ -1380,8 +1380,8 @@ _VERIFIED_GITHUB_SHARDS = [
         [
             "verified-github-" + lane,
             "--shard=%d/%d" % (shard, shards),
-        ],
-        specs,
+        ] + specs,
+        ["e2e/verified-github-%s-shard-weights.json" % lane] + specs,
     )
     for lane, shards, specs in [
         (
@@ -1416,15 +1416,14 @@ _VERIFIED_GITHUB_SHARDS = [
             "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
             "--",
             "e2e/multiprocess-run.sh",
-        ] + args + specs,
+        ] + args,
         data = _VERIFIED_GITHUB_BUILT_DATA + [
             "e2e/multiprocess-run.sh",
-            "e2e/verified-github-shard-weights.json",
             ":cross-build-chromium-netlink.so",
             ":e2e_harness_data",
             ":layout_postgres_template",
             "//packages/contracts:dist",
-        ] + specs,
+        ] + inputs,
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
@@ -1438,7 +1437,7 @@ _VERIFIED_GITHUB_SHARDS = [
         ],
         tools = _HOST_BROWSER_TOOLS + ["tar"],
     )
-    for shard, args, specs in _VERIFIED_GITHUB_SHARDS
+    for shard, args, inputs in _VERIFIED_GITHUB_SHARDS
 ]
 
 test_suite(
