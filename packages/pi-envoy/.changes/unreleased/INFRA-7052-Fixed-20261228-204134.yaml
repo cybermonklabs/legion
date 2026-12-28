@@ -7,6 +7,9 @@ body: |-
   A subagent no longer gets a direct message again that it has already answered. Before, a subagent
   that closed right after a burst of messages could refuse some of those, and they were written to
   it again when it came back, or told to its parent when it had ended.
+  A subagent at work gets its direct messages also when Oh My Pi does not count it among the agents
+  of its parent's session. A message for a subagent that is being brought back waits until that has
+  ended.
 time: 2026-12-28T20:41:34Z
 custom:
   Issue: INFRA-7052
