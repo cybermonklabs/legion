@@ -17,7 +17,11 @@ func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 	answer, err := addBucketStream(ctx, conn, js, config, openOrCreate)
 	stream := answer.stream
 	if errors.Is(err, nats.ErrStreamNameAlreadyInUse) && ctx.Err() == nil {
-		if info, _ := js.StreamInfo(stream.Name); info != nil && ctx.Err() == nil {
+		info, readErr := js.StreamInfo(stream.Name)
+		if NoLeader(readErr) {
+			return false, readErr
+		}
+		if info != nil && ctx.Err() == nil {
 			info.Config.Discard = stream.Discard
 			info.Config.AllowDirect = stream.AllowDirect
 			if reflect.DeepEqual(&info.Config, stream) {

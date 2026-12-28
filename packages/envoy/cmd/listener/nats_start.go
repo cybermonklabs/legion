@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"log/slog"
@@ -8,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -70,6 +73,14 @@ func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start
 		exit(1)
 	}
 	return client, err
+}
+
+func serverTimeAtStart(ctx context.Context, client *bus.Client, c clock.Timeouts) (time.Time, error) {
+	ctx, cancel := clock.WithShownTimeout(c, ctx, storeRequestWaitOr(streamRead))
+	defer cancel()
+	return bus.AgainWhileNoLeader(ctx, client.Connection(), bus.Stream+" STREAM.INFO", func() (time.Time, error) {
+		return client.StreamInfoTime(bus.Stream, nats.Context(ctx))
+	})
 }
 
 func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {

@@ -81,8 +81,6 @@ var ErrConsumerLimitReached = errors.New("bus: the stream holds as many consumer
 
 var ErrConsumerWriteUnconfirmed = errors.New("bus: the hub answered a session consumer write that JetStream is temporarily unavailable, which leaves open whether the write was made")
 
-const clusterNotAvailable jetstream.ErrorCode = 10008
-
 var ErrSessionConsumerNotFound = errors.New("bus: no session consumer")
 
 var ErrNoSessionConsumerName = errors.New("bus: a session id no consumer can be named after")
@@ -1419,7 +1417,7 @@ func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetst
 	if errors.Is(refused, jetstream.ErrMaximumConsumersLimit) {
 		return nil, fmt.Errorf("%w: %s session consumer %s: %w", ErrConsumerLimitReached, action, name, refused)
 	}
-	if refused.ErrorCode == clusterNotAvailable {
+	if NoLeader(refused) {
 		return nil, fmt.Errorf("%w: %s session consumer %s: %w", ErrConsumerWriteUnconfirmed, action, name, refused)
 	}
 	return nil, fmt.Errorf("bus: %s session consumer %s: %w", action, name, refused)

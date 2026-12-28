@@ -50,7 +50,9 @@ func (r streamReader) present(client *bus.Client, c clock.Timeouts, timeout time
 	conn := client.Connection()
 	reconnected := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
 	defer conn.RemoveStatusListener(reconnected)
-	_, err := client.JS().StreamInfo(bus.Stream, nats.Context(ctx))
+	_, err := bus.AgainWhileNoLeader(ctx, conn, bus.Stream+" STREAM.INFO", func() (*nats.StreamInfo, error) {
+		return client.JS().StreamInfo(bus.Stream, nats.Context(ctx))
+	})
 	switch {
 	case err == nil:
 		return nil
