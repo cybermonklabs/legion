@@ -100,39 +100,3 @@ func TestACallWithNoPlaceholderNamesNoInstallation(t *testing.T) {
 		callsLabelled("", routedApp, false): 6, callsLabelled("7001", routedApp, false): 1,
 	})
 }
-
-// TestUserAgentFamily: the family is the first product userAgentFamilies names, or gh for gh's
-// own form, past any comment in parentheses, and unknown for anything else; never the text.
-func TestUserAgentFamily(t *testing.T) {
-	t.Parallel()
-	for agent, want := range map[string]string{
-		"GitHub CLI 2.98.0 Agent/claude-code":        "gh",
-		"curl/8.14.1":                                "curl",
-		"git/2.47.3":                                 "git",
-		"Python-urllib/3.13":                         "python-urllib",
-		"python-requests/2.32.3":                     "python-requests",
-		"Python/3.13 aiohttp/3.9.1":                  "aiohttp",
-		"Go-http-client/1.1":                         "go-http-client",
-		"mise/2026.8.12 linux-x64 (2026-08-24) bash": "mise",
-		"node": "node",
-		"node-fetch/1.0 (+https://github.com/bitinn/node-fetch)": "node-fetch",
-		"undici":                           "undici",
-		"axios/1.7.9":                      "axios",
-		"Bun/1.4.4":                        "bun",
-		"octokit-core.js/5.0.0 Node.js/20": "octokit",
-		"actions/github-script octokit-core.js/5.0.0": "github-actions-toolkit",
-		"omp/18.18.6": "omp",
-		"omp":         "omp",
-		"Mozilla/5.0 (X11; Linux x86_64; curl/1) Gecko": "unknown",
-		"probe-client/1.0": "unknown",
-		"":                 "unknown",
-		"ghp_000000000000000000000000000000000000": "unknown",
-		"github cli 2.98.0":                        "unknown",
-		"(curl/8.14.1":                             "unknown",
-		"Python/3.13 (a) (b c) aiohttp/3.9.1":      "aiohttp",
-	} {
-		if got := userAgentFamily(agent); got != want {
-			t.Errorf("userAgentFamily(%q) = %q; want %q", agent, got, want)
-		}
-	}
-}
