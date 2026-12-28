@@ -75,7 +75,7 @@ send's `504` costs one whether or not a forward went out, also when the window e
 first forward. A refusal before any store or wake report, such as a `400`, `403`, `413` or
 a `503` before the listener sent anything (one while it waits for NATS to reconnect), costs
 nothing. A repeat the listener recognises costs nothing too: the stream's `duplicate` answer to
-a send or a topic publish, a repeat of a role message kept for the role's next holder, and a repeat of a role forward the same pod's route
+a send or a topic publish, a repeat of a role message kept for the role's next holder, and a repeat of a role forward the route
 made in the last 10 minutes. So does an echo, a role message from the session that holds the role.
 A `duplicate` that answers the listener's own second send, the bus's resend after the connection's
 loss took the first send's answer or a publish made again after an unanswered send was refused as

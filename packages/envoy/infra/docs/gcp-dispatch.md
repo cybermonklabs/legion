@@ -82,8 +82,10 @@ restarts it. The Serve ConfigMap and the front door's Deployment are registered
 after the Tailscale Service, since a node that advertises a Service before it exists is not
 approved when the Service appears. With `tailnetIdentity`, the front door's Deployment also waits
 on ServiceAccount `<hostname>-tailnet` for its Google service account annotation. Without
-`natsInCluster` the listener's Deployment waits for the front door's pods and its SOCKS5 Service.
-The app's Deployment does not wait for
+`natsInCluster` the listener's Deployment waits for the front door's pods and its SOCKS5 Service,
+because `envoy-listener` exits when its first bus connection fails
+(`packages/envoy/cmd/listener/main.go`). If a listener pod starts before the proxy exists, it
+never goes ready and the rollout waits it out. The app's Deployment does not wait for
 the front door: `envoy-dispatch` serves without the bus, and its bus clients connect in the
 background once the proxy answers. During a cutover the front door is deliberately away while
 the database availability type changes, so the server must come back inside that stop rather

@@ -74,8 +74,8 @@ It publishes to:
   copies than `ENVOY_NATS_REPLICAS` (for `envoy_known_sessions` the keeper alone, since a start
   opens that bucket as it finds it); neither writes fewer copies than it found. A grant without
   it ends that raise at once with the server's refusal,
-  `raise KV_<bucket>: ENVOY_NATS_REPLICAS=<n>: bus: NATS denied the publish to "$JS.API.STREAM.UPDATE.KV_<bucket>": ...`.
-  The keeper, startup wait, self-health monitor and known-session store
+  `raise KV_<bucket>: ENVOY_NATS_REPLICAS=<n>: bus: NATS denied the publish to "$JS.API.STREAM.UPDATE.KV_<bucket>": ...`:
+  a start stops on it. The keeper, startup wait, self-health monitor and known-session store
   share one ten-minute no-grant backoff (`bus.CopiedBucketNoGrantBackoff`) for refused bucket reads;
   the keeper also waits ten minutes after a refused update.
   When the keeper starts a refusal episode it logs one WARN,
@@ -106,8 +106,8 @@ It publishes to:
   (`bus.ListenerLeaseKey`): each byte other than `-`, `/`, `_`, `=`, a letter or a digit, the `%`
   of each of `<m>`'s escapes among them, is written as `/` and two upper-case hex digits, so the
   durable `listener-host%2Eexample` is `listener-host/252Eexample` there.
-  The listener opens the bucket for its lease alone. It writes and reads no hand-back mark and no
-  ledger key: their two entries below are for a listener that will. The calls:
+  No listener of this release opens the bucket yet: the listener of dispatch://INFRA-557 and
+  dispatch://INFRA-6344 will, and the grant is shaped to its calls:
   - `$JS.API.STREAM.INFO.KV_envoy_listener`: the open's lookups and its read of a found bucket,
     the copy and leader waits, the read of an age raise and the keeper's raise;
   - `$JS.API.STREAM.CREATE.KV_envoy_listener`: the create of an absent bucket;
@@ -149,7 +149,8 @@ It publishes to:
 - for the bucket `envoy_last_seen` (for every session's last-seen record), the five subjects that
   the calls of a listener that opens the bucket send, and no wider one (`natsgrant.LastSeen`),
   the same for every machine.
-  No listener opens this bucket yet. The entry holds the calls of the one that will:
+  No listener of this release opens this bucket yet either; the same listener of
+  dispatch://INFRA-557 and dispatch://INFRA-6344 will:
   - `$JS.API.STREAM.INFO.KV_envoy_last_seen`: the open's lookups and its read of a found bucket,
     the copy and leader waits, the read of an age raise and the keeper's raise;
   - `$JS.API.STREAM.CREATE.KV_envoy_last_seen`: the create of an absent bucket;
@@ -192,10 +193,9 @@ It publishes to:
   webhook listener takes it through its listener set. A listener whose grant lacks the bucket's
   calls keeps every webhook route open and accepts each delivery, retries the merge-state open in
   the background (1 s doubling to 1 min, with the WARN
-  `merge-state store unavailable; existing webhooks remain open`), and, if it accepted a delivery
-  meanwhile, owes a fresh read of every retained record with a live subscriber once its store
-  opens, whether active or standby. Its merge-state loop logs `listener merge state ready` when
-  it starts. A listener that lacks only the purge
+  `merge-state store unavailable; existing webhooks remain open`), and once the store opens owes a
+  fresh read of every retained record with a live subscriber, which covers the deliveries it
+  accepted meanwhile, then logs `listener merge state ready`. A listener that lacks only the purge
   keeps each record it cannot retire and tries again at its next scan; no sent identity is lost.
   Merge-state delivery needs that listener and the reader in `envoy-dispatch` both. A rollback
   keeps the bucket and these grants while any upgraded listener remains, so a later upgrade
@@ -557,8 +557,10 @@ bucket, so it can change no stream's subjects, limits or republish:
 
 It holds no subject of the Legion task bucket, as `ListenerPermissions` holds none.
 
-An edge listener reads the stream. It finds each bucket it opens.
-The Legion agent bucket's open is retried in the
+An edge listener reads the stream and its start ends, naming the stream, on a server that has
+none. It finds each bucket it opens: the interest, role, session and DPoP-proof buckets end its
+start, naming the refused create or raise, when the server lacks one or holds it at fewer copies
+than `ENVOY_NATS_REPLICAS`. The Legion agent bucket's open logs one ERROR and is retried in the
 background, and so is the known-session bucket's, which raises no bucket it finds with fewer
 copies. Every listener on this build that is not an edge listener creates the DPoP-proof bucket
 `envoy_dpop_proofs` at its start, whether or not it takes broker tokens, so a full listener on
