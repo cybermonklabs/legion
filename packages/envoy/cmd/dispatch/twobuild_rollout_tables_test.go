@@ -3,10 +3,14 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -88,68 +92,152 @@ var rolloutRows = []rolloutRow{
 	{"mergebot/mergebotstore/staging", `insert into merge_bot_staging_claims (repo, claimed_at) values ('acme/rollout', now())`},
 }
 
-// rolloutUse is a request of the release before, and the tables of this release's policies that it reaches.
+// rolloutUse is a request of the release before, and the tables of this release's policies that it reaches. Its path, body and
+// holds may name a value that an earlier wave of its round kept, as {issue}.
 type rolloutUse struct {
-	tables string
-	rolloutRequest
+	tables             string
+	wave               int // the requests of a wave are sent at the same time, after those of the wave before
+	method, path, body string
+	status             int
+	daemon             bool              // sent with the shared agent token
+	keep               map[string]string // the name of a value, and the member of the answer that gives it
+	holds              string            // what an answer has to hold that changes with each round. Every other GET has to answer as in the first round
 }
 
 const rolloutDaemon = `"actor":{"kind":"session","id":"legion-daemon:ROLL"}`
 
+// rolloutVerification is the document that gives ROLL-1 its checks, for the results read.
+const rolloutVerification = `{"name":"verification.md","content":":::check{#c1 negative_control=\"A head whose unit run failed.\" ci_check=\"unit\"}\nThe units pass.\n:::\n\n:::check{#c2 surface=\"cli\" run=\"go test ./...\" when=\"after_merge\"}\nThe merge holds it.\n:::\n"}`
+
 func rolloutUses(today time.Time) []rolloutUse {
-	const (
-		plan = "3b2a1c0d-4e5f-4a6b-8c7d-8e9f0a1b2c3d"
-		step = "7a1c0d2e-3b4f-4a5b-8c6d-7e8f9a0b1c2d"
-	)
+	const both = `{"body":"- dispatch://ROLL-1\n- dispatch://ROLL-2"}`
 	day := "?repo=" + rolloutRepo + "&day=" + today.UTC().Format(time.DateOnly)
-	get := func(tables, path string) rolloutUse {
-		return rolloutUse{tables, rolloutRequest{method: http.MethodGet, path: path, status: http.StatusOK, login: dispatchTestLogin}}
-	}
-	send := func(tables, method, path, body string, status int, keep map[string]string) rolloutUse {
-		return rolloutUse{tables, rolloutRequest{method: method, path: path, body: body, status: status, login: dispatchTestLogin, keep: keep}}
-	}
-	daemon := func(tables, path, body string) rolloutUse {
-		return rolloutUse{tables, rolloutRequest{method: http.MethodPut, path: path, body: body, status: http.StatusOK, asSession: true}}
-	}
 	return []rolloutUse{
-		send("events graph_nodes graph_tuples refs", http.MethodPost, "/api/v1/issues",
-			`{"project":"ROLL","title":"Written while the release rolls out","spec":"Follows dispatch://ROLL-1.\n","force":true}`,
-			http.StatusCreated, map[string]string{"issue": "key", "spec": "primary_artifact_id"}),
-		send("comment_block_refs", http.MethodPost, "/api/v1/issues/{issue}/comments", `{"body":"- dispatch://ROLL-1\n- dispatch://ROLL-2"}`, http.StatusCreated, nil),
-		send("message_block_refs", http.MethodPost, "/api/v1/issues/{issue}/messages", `{"body":"- dispatch://ROLL-1\n- dispatch://ROLL-2"}`, http.StatusCreated, nil),
-		send("ask_block_refs", http.MethodPost, "/api/v1/issues/{issue}/asks", `{"question":"Does dispatch://ROLL-1 still answer?"}`, http.StatusCreated, map[string]string{"ask": "id"}),
-		send("events", http.MethodPatch, "/api/v1/issues/{issue}", `{"status":"done"}`, http.StatusOK, nil),
-		get("events", "/api/v1/issues/ROLL-1/events"),
-		get("backlink_counts backlink_marks backlink_pending", "/api/v1/issues/{issue}/asks"),
-		get("block_refs refs ask_block_refs comment_block_refs message_block_refs graph_tuples", "/api/v1/references?to=dispatch://ROLL-1"),
-		get("refs graph_nodes", "/api/v1/issues/ROLL-1/references"),
-		get("issue_resolved priority_members", "/api/v1/issues?project=ROLL"),
-		get("issue_resolved priority_members", "/api/v2/issues?project=ROLL"),
-		send("priority_nodes", http.MethodPost, "/api/v1/priorities", `{"id":"p-{spec}","title":"Keep the answers of {issue}"}`, http.StatusCreated, nil),
-		send("priority_nodes", http.MethodPatch, "/api/v1/priorities/p-{spec}", `{"title":"Keep every answer of {issue}"}`, http.StatusOK, nil),
-		send("priority_tuples priority_members", http.MethodPatch, "/api/v1/issues/{issue}", `{"advances":["p-{spec}"]}`, http.StatusOK, nil),
-		get("priority_nodes priority_tuples priority_members", "/api/v1/priorities"),
-		daemon("workflow_nodes workflow_tuples", "/api/v1/issues/ROLL-1/plans/"+plan,
-			`{`+rolloutDaemon+`,"generation":1,"source":"default","tasks":[{"id":"default","steps":["planner","implementer"]}]}`),
-		daemon("workflow_nodes workflow_tuples", "/api/v1/issues/ROLL-1/steps/"+step,
-			`{`+rolloutDaemon+`,"task":"default","step":2,"kind":"step","role":"implementer","type":"implementation","generation":1,"agent":"legion-implementer","started_at":"2026-12-01T10:00:00Z"}`),
-		get("workflow_nodes workflow_tuples", "/api/v1/issues/ROLL-1/steps"),
-		get("deploys", "/api/v1/deploys?repo="+rolloutRepo),
-		get("delivery_settings", "/api/v1/settings/delivery"),
-		get("pull_request_heads delivery_pull_requests", "/api/v2/issues/ROLL-1/pull-requests"),
-		send("ci_check_maps ci_check_map_heads", http.MethodPost, "/api/v1/issues/ROLL-1/artifacts",
-			`{"name":"verification.md","content":":::check{#c1 negative_control=\"A head whose unit run failed.\" ci_check=\"unit\"}\nThe units pass.\n:::\n\n:::check{#c2 surface=\"cli\" run=\"go test ./...\" when=\"after_merge\"}\nThe merge holds it.\n:::\n"}`,
-			http.StatusCreated, nil),
-		get("pull_request_heads pull_request_former_heads branch_commits commit_holds commit_pull_reads ci_check_maps ci_check_map_heads", "/api/v1/issues/ROLL-1/results"),
-		send("merge_window_stack_lending", http.MethodPost, "/api/v2/projects/ROLL/delivery-rank", `{"returned":[],"starting":["ROLL-1","ROLL-2"]}`, http.StatusOK, nil),
-		get("merge_window_queues", "/api/v1/merge-window/repos/"+rolloutRepo+"/tail"),
-		get("merge_window_events", "/api/v2/merge-window/decisions"+day),
-		get("merge_window_label_writes", "/api/v2/merge-window/labels"+day),
-		get("merge_bot_groups", "/api/v2/merge-bot/groups"+day),
-		get("merge_bot_stagings merge_bot_staging_left merge_bot_tells", "/api/v2/merge-bot/staging"+day),
-		get("merge_bot_tree_checks", "/api/v2/merge-bot/tree-checks"+day),
-		get("merge_bot_merges", "/api/v2/merge-bot/journal"+day),
+		{tables: "events graph_nodes graph_tuples refs", method: http.MethodPost, path: "/api/v1/issues", status: http.StatusCreated,
+			body: `{"project":"ROLL","title":"Written while the release rolls out","spec":"Follows dispatch://ROLL-1.\n","force":true}`,
+			keep: map[string]string{"issue": "key", "spec": "primary_artifact_id"}},
+
+		{wave: 1, tables: "workflow_nodes workflow_tuples", method: http.MethodPut, path: "/api/v1/issues/{issue}/plans/{spec}", status: http.StatusOK, daemon: true,
+			body: `{` + rolloutDaemon + `,"generation":1,"source":"default","tasks":[{"id":"default","steps":["planner","implementer","tester","reviewer","acceptance:owner"]}]}`},
+
+		{wave: 1, tables: "comment_block_refs", method: http.MethodPost, path: "/api/v1/issues/{issue}/comments", body: both, status: http.StatusCreated},
+		{wave: 1, tables: "message_block_refs", method: http.MethodPost, path: "/api/v1/issues/{issue}/messages", body: both, status: http.StatusCreated},
+		{wave: 1, tables: "ask_block_refs", method: http.MethodPost, path: "/api/v1/issues/{issue}/asks", status: http.StatusCreated,
+			body: `{"question":"Does dispatch://ROLL-1 still answer?"}`, keep: map[string]string{"ask": "id"}},
+		{wave: 1, tables: "priority_nodes", method: http.MethodPost, path: "/api/v1/priorities", status: http.StatusCreated,
+			body: `{"id":"p-{spec}","title":"Keep the answers of {issue}"}`},
+		{wave: 1, tables: "merge_window_stack_lending", method: http.MethodPost, path: "/api/v2/projects/ROLL/delivery-rank", status: http.StatusOK,
+			body: `{"returned":[],"starting":["ROLL-1","ROLL-2"]}`},
+
+		{wave: 2, tables: "priority_nodes", method: http.MethodPatch, path: "/api/v1/priorities/p-{spec}", body: `{"title":"Keep every answer of {issue}"}`, status: http.StatusOK},
+		{wave: 2, tables: "priority_tuples priority_members", method: http.MethodPatch, path: "/api/v1/issues/{issue}", body: `{"advances":["p-{spec}"]}`, status: http.StatusOK},
+		{wave: 2, tables: "workflow_nodes workflow_tuples", method: http.MethodPut, path: "/api/v1/issues/{issue}/steps/{ask}", status: http.StatusOK, daemon: true,
+			body: `{` + rolloutDaemon + `,"task":"default","step":2,"kind":"step","role":"implementer","type":"implementation","generation":1,"agent":"legion-implementer","started_at":"2026-12-01T10:00:00Z"}`},
+
+		rolloutGet("events", "/api/v1/issues/{issue}/events", "comment.created"),
+		rolloutGet("backlink_counts backlink_marks backlink_pending", "/api/v1/issues/{issue}/asks", "{ask}"),
+		rolloutGet("block_refs refs ask_block_refs comment_block_refs message_block_refs graph_tuples", "/api/v1/references?to=dispatch://ROLL-1", "{issue}"),
+		rolloutGet("refs graph_nodes", "/api/v1/issues/{issue}/references", "ROLL-1"),
+		rolloutGet("issue_resolved priority_members", "/api/v1/issues?project=ROLL", "{issue}"),
+		rolloutGet("issue_resolved priority_members", "/api/v2/issues?project=ROLL", "{issue}"),
+		rolloutGet("priority_nodes priority_tuples priority_members", "/api/v1/priorities", "Keep every answer of {issue}"),
+		rolloutGet("workflow_nodes workflow_tuples", "/api/v1/issues/{issue}/steps", "{ask}"),
+		rolloutGet("deploys", "/api/v1/deploys?repo="+rolloutRepo, ""),
+		rolloutGet("delivery_settings", "/api/v1/settings/delivery", ""),
+		rolloutGet("pull_request_heads delivery_pull_requests", "/api/v2/issues/ROLL-1/pull-requests", ""),
+		rolloutGet("pull_request_heads pull_request_former_heads branch_commits commit_holds commit_pull_reads ci_check_maps ci_check_map_heads",
+			"/api/v1/issues/ROLL-1/results", ""),
+		rolloutGet("merge_window_queues", "/api/v1/merge-window/repos/"+rolloutRepo+"/tail", ""),
+		rolloutGet("merge_window_events", "/api/v2/merge-window/decisions"+day, ""),
+		rolloutGet("merge_window_label_writes", "/api/v2/merge-window/labels"+day, ""),
+		rolloutGet("merge_bot_groups", "/api/v2/merge-bot/groups"+day, ""),
+		rolloutGet("merge_bot_stagings merge_bot_staging_left merge_bot_tells", "/api/v2/merge-bot/staging"+day, ""),
+		rolloutGet("merge_bot_tree_checks", "/api/v2/merge-bot/tree-checks"+day, ""),
+		rolloutGet("merge_bot_merges", "/api/v2/merge-bot/journal"+day, ""),
 	}
+}
+
+func rolloutGet(tables, path, holds string) rolloutUse {
+	return rolloutUse{tables: tables, wave: 3, method: http.MethodGet, path: path, status: http.StatusOK, holds: holds}
+}
+
+// rolloutClocks are the members that give the moment of the read.
+var rolloutClocks = regexp.MustCompile(`"(?:made_at|as_of|at)":"[^"]*"`)
+
+// rolloutRounds sends the uses round after round, and holds each answer against the first round's.
+type rolloutRounds struct {
+	uses  []rolloutUse
+	first map[string]string
+}
+
+func (r *rolloutRounds) send(t *testing.T, p *dispatchProcess, when string) {
+	t.Helper()
+	answers, opening := make([]string, len(r.uses)), r.first == nil
+	values := map[string]string{}
+	for wave := range 4 {
+		var sent sync.WaitGroup
+		named := rolloutValues(values)
+		for index, use := range r.uses {
+			if use.wave != wave {
+				continue
+			}
+			sent.Go(func() { answers[index] = r.sendOne(t, p, when, use, named) })
+		}
+		sent.Wait()
+		for index, use := range r.uses {
+			if use.wave != wave {
+				continue
+			}
+			var members map[string]any
+			_ = json.Unmarshal([]byte(answers[index]), &members)
+			for name, member := range use.keep {
+				value, kept := members[member].(string)
+				if !kept {
+					t.Fatalf("%s: %s %s answers no %s: %s", when, use.method, use.path, member, answers[index])
+				}
+				values[name] = value
+			}
+		}
+	}
+	if opening {
+		r.first = map[string]string{}
+	}
+	for index, use := range r.uses {
+		if use.method != http.MethodGet || use.holds != "" {
+			continue
+		}
+		read := rolloutClocks.ReplaceAllString(answers[index], "")
+		if opening {
+			r.first[use.path] = read
+		} else if read != r.first[use.path] {
+			t.Errorf("%s: GET %s, which reads %s, answers\n%s\nwant, as before the release,\n%s", when, use.path, use.tables, read, r.first[use.path])
+		}
+	}
+}
+
+func rolloutValues(values map[string]string) *strings.Replacer {
+	var pairs []string
+	for name, value := range values {
+		pairs = append(pairs, "{"+name+"}", value)
+	}
+	return strings.NewReplacer(pairs...)
+}
+
+func (r *rolloutRounds) sendOne(t *testing.T, p *dispatchProcess, when string, use rolloutUse, named *strings.Replacer) string {
+	header := asUser(dispatchTestLogin)
+	if use.daemon {
+		header = agentBearer()
+	}
+	path := named.Replace(use.path)
+	answer, err := p.trySend(use.method, path, named.Replace(use.body), header)
+	if err != nil {
+		t.Errorf("%s: %s %s, which names %s: %v", when, use.method, path, use.tables, err)
+		return ""
+	}
+	if holds := named.Replace(use.holds); answer.status != use.status || !strings.Contains(string(answer.body), holds) {
+		t.Errorf("%s: %s %s, which names %s: %s, want %d and %q in it", when, use.method, path, use.tables, answer, use.status, holds)
+	}
+	return string(answer.body)
 }
 
 // rolloutLiveTables are read by the delivery timeline alone, which the release before serves on its live socket.
@@ -250,12 +338,21 @@ func rolloutUnnamed(changed, named []string) (missing, stale []string) {
 	return missing, stale
 }
 
+// seedRollout stores the rows on one connection and has it publish its counters at once. Later they would count as a
+// request's work in requireRolloutReaches.
 func seedRollout(t *testing.T, database *store.Store) {
 	t.Helper()
-	for _, row := range rolloutRows {
-		if _, err := database.Pool.Exec(testwait.Context(t), row.statement); err != nil {
-			t.Fatalf("store the row of %s: %v\n%s", row.writer, err, row.statement)
+	ctx := testwait.Context(t)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, row := range rolloutRows {
+			if _, err := tx.Exec(ctx, row.statement); err != nil {
+				return fmt.Errorf("store the row of %s: %w\n%s", row.writer, err, row.statement)
+			}
 		}
+		_, err := tx.Exec(ctx, `select pg_stat_force_next_flush()`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

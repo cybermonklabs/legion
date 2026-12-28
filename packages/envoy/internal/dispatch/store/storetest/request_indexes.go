@@ -220,8 +220,8 @@ var indexExceptions = append(repositoryListReads(), []indexException{
 	},
 }...)
 
-// repositoryListReads are the whole reads of the two repository lists, each of a table or of a partial index with few
-// rows. A statement asks for a list once, only while a project is private.
+// repositoryListReads are the whole reads of the two repository lists and of the admissions, which ask by the same links,
+// each of a table or of a partial index with few rows. A statement asks once, only while a project is private.
 func repositoryListReads() []indexException {
 	var reads []indexException
 	for table, bound := range map[string]string{
@@ -233,7 +233,9 @@ func repositoryListReads() []indexException {
 		"pull_request_closes":        "the closes that have not ended, which pull_request_closes_unfinished holds",
 		"spec_sources":               "one row per source of a project, added by a person",
 	} {
-		for _, function := range []string{"dispatch_viewer_closed_repositories", "dispatch_viewer_hidden_named_repositories"} {
+		for _, function := range []string{
+			"dispatch_viewer_closed_repositories", "dispatch_viewer_hidden_named_repositories", "pull_request_item_admission", "pull_request_items_admission",
+		} {
 			reads = append(reads, indexException{table: table, function: function, reason: "it compares each repository that a project names", sizeBound: bound})
 		}
 	}

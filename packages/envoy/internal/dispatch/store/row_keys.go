@@ -170,16 +170,15 @@ func (l RowSecurityList) fillStatement(name string) (string, error) {
 	if l.everyProjectTables()[name] {
 		unfilled = "(" + unfilled + ") or (" + everyProjectRow(l[name], "t") + ")"
 	}
+	if marked := l[name].EveryProjectWhen; marked != "" {
+		// A release from before the mark can have filled the targets of such a row.
+		unfilled = "(" + unfilled + ") or (" + marked + ")"
+	}
 	return l.keyStatement(name, `select t.ctid as row_place, t.* from public.`+name+` t where `+unfilled, false)
 }
 
+// keyStatement writes the keys that rows, rows of name with their row_place, do not hold.
 func (l RowSecurityList) keyStatement(name, rows string, copying bool) (string, error) {
-	return l.keyStatementOf(name, rows, copying, "t.row_place >= $1::tid and t.row_place < $2::tid", "")
-}
-
-// keyStatementOf writes the keys that rows, rows of name with their row_place, do not hold. within selects among them, and
-// bound ends the select of those that it writes.
-func (l RowSecurityList) keyStatementOf(name, rows string, copying bool, within, bound string) (string, error) {
 	keys, err := l.keysOfRow(name, copying)
 	if err != nil {
 		return "", err
@@ -200,8 +199,8 @@ func (l RowSecurityList) keyStatementOf(name, rows string, copying bool, within,
 			select t.row_place, k.*
 			from (` + rows + `) t
 			cross join lateral (` + keys + `) k
-			where ` + within + `
-				and ` + stale + bound + `
+			where t.row_place >= $1::tid and t.row_place < $2::tid
+				and ` + stale + `
 		), changed as (
 			update public.` + name + ` held set ` + strings.Join(assignments, ", ") + `
 			from stale

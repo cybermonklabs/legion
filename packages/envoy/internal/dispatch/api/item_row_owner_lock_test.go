@@ -124,6 +124,12 @@ var itemRowLockTable = []itemRowLockCase{
 		ready:    readyIssueMessage,
 	},
 	{
+		name:     "the system message retry",
+		file:     "internal/dispatch/api/system_message.go",
+		function: "systemMessagePosted",
+		ready:    readySystemMessageRetry,
+	},
+	{
 		name:     "the issue message edit route",
 		file:     "internal/dispatch/api/message_corrections.go",
 		function: "editMessageAs",
@@ -633,6 +639,65 @@ func readyIssueMessage(t *testing.T) lockedItemWrite {
 				t.Fatalf("the message's stored body = %q, want %q", stored, body)
 			}
 		})
+}
+
+func readySystemMessageRetry(t *testing.T) lockedItemWrite {
+	t.Helper()
+	fixture := newItemRowFixture(t, testServerOptions{}, "System message retry", "A spec.\n")
+	const messageID = "77777777-7777-4777-8777-777777777777"
+	var eventID int64
+	if err := fixture.database.Pool.QueryRow(t.Context(), `insert into events (issue_key, type, actor, payload, notify, seq)
+		values ($1, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false,
+			(select coalesce(max(seq), 0) + 1 from events where issue_key = $1)) returning id`, fixture.issueKey).Scan(&eventID); err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, fixture.database, "the retry's source note", `insert into outbox_role_undelivered_notes
+		(event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
+		values ($1, 'lock-reviewer', $2, 'issue.updated', 1, 'expired', now())`, eventID, fixture.issueKey)
+	seedExec(t, fixture.database, "the retry's stored message", `insert into messages (id, issue_key, author, body)
+		values ($1, $2, '{"kind":"system","id":"outbox"}', 'stored summary')`, messageID, fixture.issueKey)
+	callStore, pid := oneConnectionStore(t, fixture.deps)
+	callDeps := fixture.deps
+	callDeps.Store = callStore
+	caller := &server{deps: callDeps}
+	message := model.SystemMessage{ID: messageID, IssueKey: fixture.issueKey, Body: "stored summary",
+		UndeliveredRole: "lock-reviewer", UndeliveredEventIDs: []int64{eventID}}
+	actor := model.Actor{Kind: "system", ID: "outbox"}
+	var callErr error
+	return lockedItemWrite{
+		database: fixture.database,
+		owner:    store.IssueOwner(fixture.issueKey),
+		pid:      pid,
+		writes:   "the message's verified undelivered source identities",
+		call: func() string {
+			_, callErr = caller.postSystemMessage(t.Context(), actor, message)
+			return fmt.Sprint(callErr)
+		},
+		meanwhile: func(t *testing.T, holder pgx.Tx) {
+			if _, err := holder.Exec(t.Context(), `select id from messages where id = $1 for no key update nowait`, messageID); err != nil {
+				t.Fatalf("system retry locked its message before its owner: %v", err)
+			}
+			if _, err := holder.Exec(t.Context(), `update messages set author = '{"kind":"system","id":"another-system"}' where id = $1`, messageID); err != nil {
+				t.Fatal(err)
+			}
+		},
+		wrote: func(t *testing.T) {
+			if callErr == nil {
+				t.Fatal("system retry accepted an author changed while it waited for the owner")
+			}
+			var role *string
+			if err := fixture.database.Pool.QueryRow(t.Context(), `select undelivered_role from messages where id = $1`, messageID).Scan(&role); err != nil || role != nil {
+				t.Fatalf("refused system retry stored source role %v (%v)", role, err)
+			}
+			seedExec(t, fixture.database, "the restored retry author", `update messages set author = '{"kind":"system","id":"outbox"}' where id = $1`, messageID)
+			for range 2 {
+				id, err := caller.postSystemMessage(t.Context(), actor, message)
+				if err != nil || id != messageID {
+					t.Fatalf("authorized retry returned %q, %v", id, err)
+				}
+			}
+		},
+	}
 }
 
 func readyMessageEdit(t *testing.T) lockedItemWrite {

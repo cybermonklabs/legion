@@ -717,6 +717,15 @@ func TestTheTablesAreThePriorityShape(t *testing.T) {
 		if !slices.Equal(workflow.columns, priority.columns) {
 			t.Errorf("%s carries the columns\n%v\nwant %s's\n%v", pair[1], workflow.columns, pair[0], priority.columns)
 		}
+		if pair[1] == "workflow_tuples" {
+			// A workflow tuple can end at a block and a priority tuple cannot. A change of the block owner's keys finds
+			// those tuples by this index.
+			at := slices.IndexFunc(workflow.indexes, func(index string) bool { return strings.Contains(index, " <table>_tuples_block_owner ") })
+			if at < 0 {
+				t.Fatalf("workflow_tuples carries no index of its block owners: %v", workflow.indexes)
+			}
+			workflow.indexes = slices.Delete(workflow.indexes, at, at+1)
+		}
 		if !slices.Equal(workflow.indexes, priority.indexes) {
 			t.Errorf("%s carries the indexes\n%v\nwant %s's\n%v", pair[1], workflow.indexes, pair[0], priority.indexes)
 		}

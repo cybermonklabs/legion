@@ -88,7 +88,7 @@ create or replace function public.pull_request_item_pick(
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 select picked.key, picked.source
 from (
-` + attributionCandidatesOf(picked) + `
+with recursive ` + attributionCandidatesOf(picked) + `
 ) picked
 where picked.held
 order by picked.n, picked.key collate "C"

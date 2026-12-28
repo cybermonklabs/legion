@@ -147,6 +147,37 @@ func TestAnAgentMarkMadeWhileNothingWasHiddenIsWithheldOnceAProjectIsPrivate(t *
 	}
 }
 
+func TestAnAgentMarkThatWroteNothingIsCommittedOnlyBesideAPrivateProject(t *testing.T) {
+	t.Parallel()
+	for _, private := range []bool{false, true} {
+		t.Run(fmt.Sprintf("private=%t", private), func(t *testing.T) {
+			t.Parallel()
+			rig := newPublicAgentMarkRig(t)
+			if private {
+				hideAProject(t, rig.database)
+			}
+			body := map[string]any{"read_replies": []string{rig.reply}}
+			requireTaken(t, "read the reply", rig.send(t, "reads", body), http.StatusOK)
+			requireTaken(t, "read the same reply again", rig.send(t, "reads-nothing", body), http.StatusOK)
+			if !committedAt(t, rig.database, "reads") {
+				t.Error("the mark that read the reply is not marked committed")
+			}
+			if committed := committedAt(t, rig.database, "reads-nothing"); committed != private {
+				t.Errorf("the mark that wrote nothing is marked committed: %t, want %t", committed, private)
+			}
+			if private {
+				return
+			}
+			loseAnswer(t, rig.database, "reads-nothing")
+			again := rig.send(t, "reads-nothing", body)
+			requireTaken(t, "repeat the mark whose answer was lost", again, http.StatusOK)
+			if replayed(again) {
+				t.Errorf("the repeat answers a stored answer, want a second run: %s", again.Body)
+			}
+		})
+	}
+}
+
 func TestAPinOfABlockThatAnItemNeverHadNamesTheRevision(t *testing.T) {
 	t.Parallel()
 	for _, private := range []bool{false, true} {

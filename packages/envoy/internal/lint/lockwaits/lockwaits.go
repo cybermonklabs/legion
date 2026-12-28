@@ -192,6 +192,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/session_moves.go":                         {"lockSessionMoves"},
 	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},
 	"internal/dispatch/api/state.go":                                 {"lockPersonMarks"},
+	"internal/dispatch/api/system_message.go":                        {"validateUndeliveredMessageSources"},
 	"internal/dispatch/boardrank/lock.go":                            {"Lock", "lockKey"},
 	"internal/dispatch/cievents/head_locks.go":                       {"lockHeadRows"},
 	"internal/dispatch/cievents/jobs.go":                             {"lockWorkflowJobRows"},

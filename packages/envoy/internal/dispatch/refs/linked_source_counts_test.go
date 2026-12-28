@@ -24,8 +24,6 @@ const linkedCountRestricted = "frank@example.com"
 type linkedCountCase struct {
 	arm, targetKind, target string
 	open, hidden            int
-	// direct counts the direct messages, which every full member may read.
-	direct int
 	// reserved counts the sources whose node is reserved for storedCountAuthor.
 	reserved int
 	// session is a target that nobody but a member of HUSH may see while HUSH is private.
@@ -41,9 +39,6 @@ func (c linkedCountCase) want(person string, seesHidden, everythingPublic bool) 
 	want := c.open
 	if seesHidden {
 		want += c.hidden
-	}
-	if person != linkedCountRestricted {
-		want += c.direct
 	}
 	if person == storedCountAuthor {
 		want += c.reserved
@@ -73,8 +68,8 @@ var linksInOneProject = map[string]string{
 // linkedCountWorld holds a target for each arm of the counts that reads a table of its own.
 type linkedCountWorld struct {
 	storedCountWorld
-	issues int
-	cases  []linkedCountCase
+	issues, events int
+	cases          []linkedCountCase
 }
 
 func (w *linkedCountWorld) issue(project string, parent *string) string {
@@ -131,8 +126,8 @@ func (w *linkedCountWorld) reserve(kind, id string) {
 		values ($1, $2, $1, 'author', 'live', '{}', now(), jsonb_build_object('kind', 'user', 'id', $3::text), 0)`, kind, id, storedCountAuthor)
 }
 
-// blockLink links a block of the item to the target and answers the block's address.
-func (w *linkedCountWorld) blockLink(kind ItemKind, id, toKind, toID string) string {
+// block writes a block of the item and answers its address.
+func (w *linkedCountWorld) block(kind ItemKind, id string) string {
 	w.t.Helper()
 	tables, _ := kind.tables()
 	node := string(kind) + "/" + id + "#b1"
@@ -145,6 +140,14 @@ func (w *linkedCountWorld) blockLink(kind ItemKind, id, toKind, toID string) str
 	}
 	w.exec("write a block of "+node, `insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, `+columns+`)
 		values ($1::uuid, 'b1', $2, 1, $3, 's', 'e', `+values+`)`, id, node, typ)
+	return node
+}
+
+// blockLink links a block of the item to the target and answers the block's address.
+func (w *linkedCountWorld) blockLink(kind ItemKind, id, toKind, toID string) string {
+	w.t.Helper()
+	tables, _ := kind.tables()
+	node := w.block(kind, id)
 	w.exec("link "+node, `insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind)
 		values ($1::uuid, 'b1', $2, $3, $4, 'mentions')`, id, node, toKind, toID)
 	return node
@@ -167,12 +170,33 @@ func (w *linkedCountWorld) documentBlockLink(project, toKind, toID string, named
 		values ($1::uuid, 'b1', $2, $3, $4, 'mentions', 1, $5, $6)`, artifact, node, toKind, toID, nodeKind, address)
 }
 
-// quotingMessage is a message of OPEN that quotes one of HUSH, so it is hidden with either project.
-func (w *linkedCountWorld) quotingMessage() string {
+// undeliveredMessage is the message that the system posts on an issue of OPEN once no session took one of its events for its
+// role. The event tells of a child in HUSH, so the message is hidden with either project.
+func (w *linkedCountWorld) undeliveredMessage() string {
 	w.t.Helper()
-	quoted, id := w.item(ItemMessage, storedCountHidden), uuid.NewString()
-	w.exec("quote a message of HUSH", `insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote)
-		values ($1::uuid, $2, '{"kind":"user","id":"carol@example.com"}', 'A reply', $3::uuid, 'quoted words')`, id, storedCountOpen+"-1", quoted)
+	w.events++
+	issue, child, id := storedCountOpen+"-1", storedCountHidden+"-1", uuid.NewString()
+	var event int64
+	if err := w.database.Pool.QueryRow(w.t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
+		values ($1, $2, 'child.status', '{"kind":"user","id":"carol@example.com"}', jsonb_build_object('child_key', $3::text, 'from', 'todo', 'to', 'done'), true)
+		returning id`, issue, 9000+w.events, child).Scan(&event); err != nil {
+		w.t.Fatalf("tell %s of its child %s: %v", issue, child, err)
+	}
+	w.exec("note the undelivered event", `insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
+		values ($1, 'controller', $2, 'child.status', 1, 'copy_gone', now())`, event, issue)
+	w.exec("post the undelivered message", `insert into messages (id, issue_key, author, body, undelivered_role, undelivered_event_ids)
+		values ($1::uuid, $2, '{"kind":"system","id":"dispatch-outbox"}', 'Dispatch did not deliver 1 event', 'controller', array[$3::bigint])`, id, issue, event)
+	return id
+}
+
+// conversationMessage is a message of a session's conversation, which belongs to the project of its writer. It answers
+// the message answers, and its block where one is named, and then it takes the projects of that message too.
+func (w *linkedCountWorld) conversationMessage(project string, answers, block *string) string {
+	w.t.Helper()
+	id := uuid.NewString()
+	w.exec("write a message of a conversation", `insert into messages (id, target, author, body, in_reply_to, replies_to_block)
+		values ($1::uuid, 'session:linked-session', jsonb_build_object('kind', 'user', 'id', 'carol@example.com', 'project', $2::text), 'A message', $3::uuid, $4)`,
+		id, project, answers, block)
 	return id
 }
 
@@ -233,15 +257,9 @@ func newLinkedCountWorld(t *testing.T) *linkedCountWorld {
 		hidden := w.targetOf(targetKind, storedCountHidden)
 		w.reference(graphstore.KindComment, w.item(ItemComment, storedCountOpen), targetKind, hidden)
 
-		quoted, message := w.targetOf(targetKind, storedCountOpen), w.quotingMessage()
-		w.reference(graphstore.KindMessage, message, targetKind, quoted)
-		quotedBlock := w.targetOf(targetKind, storedCountOpen)
-		w.blockLink(ItemMessage, w.quotingMessage(), targetKind, quotedBlock)
-
-		direct, addressed := w.targetOf(targetKind, storedCountOpen), uuid.NewString()
-		w.exec("send a direct message", `insert into messages (id, target, author, body)
-			values ($1::uuid, 'session:linked-session', '{"kind":"user","id":"carol@example.com"}', 'cites')`, addressed)
-		w.reference(graphstore.KindMessage, addressed, targetKind, direct)
+		undelivered, undeliveredBlock := w.targetOf(targetKind, storedCountOpen), w.targetOf(targetKind, storedCountOpen)
+		w.reference(graphstore.KindMessage, w.undeliveredMessage(), targetKind, undelivered)
+		w.blockLink(ItemMessage, w.undeliveredMessage(), targetKind, undeliveredBlock)
 
 		reserved, comment := w.targetOf(targetKind, storedCountOpen), w.item(ItemComment, storedCountOpen)
 		w.reserve(graphstore.KindComment, comment)
@@ -251,21 +269,18 @@ func newLinkedCountWorld(t *testing.T) *linkedCountWorld {
 
 		w.cases = append(w.cases,
 			linkedCountCase{arm: "a reference into HUSH", targetKind: targetKind, target: hidden, hidden: 1},
-			linkedCountCase{arm: "the reference of a message that quotes HUSH", targetKind: targetKind, target: quoted, hidden: 1},
-			linkedCountCase{arm: "the block of a message that quotes HUSH", targetKind: targetKind, target: quotedBlock, hidden: 1},
-			linkedCountCase{arm: "the reference of a direct message", targetKind: targetKind, target: direct, direct: 1},
+			linkedCountCase{arm: "the reference of a message on OPEN that tells of HUSH", targetKind: targetKind, target: undelivered, hidden: 1},
+			linkedCountCase{arm: "the block of a message on OPEN that tells of HUSH", targetKind: targetKind, target: undeliveredBlock, hidden: 1},
 			linkedCountCase{arm: "the reference of a reserved comment", targetKind: targetKind, target: reserved, reserved: 1},
 			linkedCountCase{arm: "the link of a reserved block", targetKind: targetKind, target: reservedBlock, reserved: 1})
 	}
 
 	parent, blocker := w.issue(storedCountOpen, nil), w.issue(storedCountOpen, nil)
-	answered, blockAnswered := w.item(ItemMessage, storedCountOpen), w.item(ItemMessage, storedCountOpen)
-	answeredBlock := w.blockLink(ItemMessage, blockAnswered, graphstore.KindIssue, w.issue(storedCountOpen, nil))
+	answered, blockAnswered := w.conversationMessage(storedCountOpen, nil, nil), w.conversationMessage(storedCountOpen, nil, nil)
+	answeredBlock := w.block(ItemMessage, blockAnswered)
 	for _, project := range both {
-		w.exec("answer "+answered, `insert into messages (issue_key, author, body, in_reply_to)
-			values ($1, '{"kind":"user","id":"carol@example.com"}', 'A reply', $2::uuid)`, project+"-1", answered)
-		w.exec("answer "+answeredBlock, `insert into messages (issue_key, author, body, in_reply_to, replies_to_block)
-			values ($1, '{"kind":"user","id":"carol@example.com"}', 'A reply', $2::uuid, $3)`, project+"-1", blockAnswered, answeredBlock)
+		w.conversationMessage(project, &answered, nil)
+		w.conversationMessage(project, &blockAnswered, &answeredBlock)
 		w.issue(project, &parent)
 		w.exec("block on "+blocker, `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, project+"-1", blocker)
 		w.exec("follow a question of "+project, `insert into ask_followers (ask_id, session_id) values ($1::uuid, 'linked-session')`, w.item(ItemAsk, project))

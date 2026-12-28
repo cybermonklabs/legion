@@ -1,0 +1,16 @@
+set local lock_timeout = '500ms';
+lock table only "public"."ci_lane_covers" in access exclusive mode nowait;
+drop policy dispatch_other_roles on "public"."ci_lane_covers";
+drop policy dispatch_row_security on "public"."ci_lane_covers";
+alter table only "public"."ci_lane_covers" disable row level security;
+grant select, insert, update, delete on "public"."ci_lane_covers" to dispatch_app;
+lock table only "public"."ci_receipt_debts" in access exclusive mode nowait;
+drop policy dispatch_other_roles on "public"."ci_receipt_debts";
+drop policy dispatch_row_security on "public"."ci_receipt_debts";
+alter table only "public"."ci_receipt_debts" disable row level security;
+grant select, insert, update, delete on "public"."ci_receipt_debts" to dispatch_app;
+lock table only "public"."merge_window_base_force_pushes" in access exclusive mode nowait;
+drop policy dispatch_other_roles on "public"."merge_window_base_force_pushes";
+drop policy dispatch_row_security on "public"."merge_window_base_force_pushes";
+alter table only "public"."merge_window_base_force_pushes" disable row level security;
+grant select, insert, update, delete on "public"."merge_window_base_force_pushes" to dispatch_app;

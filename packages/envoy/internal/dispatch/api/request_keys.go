@@ -832,7 +832,11 @@ func (s *server) claimRequestKey(
 		relation, source := keyedPathSource(r)
 		if ownAgentMarkRoute(r) {
 			relation, source = agentMarkRecoverySource, r.PathValue("id")
-			claim.agentMarkID = r.PathValue("id")
+			// The commit step passes over a mark that wrote nothing, so its repeat runs again. A caller from
+			// whom rows can be hidden must not count twice, so theirs is marked in either case.
+			if s.agentMarkHidesRows(r) {
+				claim.agentMarkID = source
+			}
 			claim.agentMarkRefusal = new(*agentMarkRecovery)
 		}
 		err := store.AsOwnerIn(ctx, pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {

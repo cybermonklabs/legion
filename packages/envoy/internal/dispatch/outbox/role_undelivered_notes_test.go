@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,12 @@ import (
 
 func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	t.Helper()
+	deps, _ = r.withIssueMessageAPI(t, deps)
+	return deps
+}
+
+func (r *roleRig) withIssueMessageAPI(t *testing.T, deps Deps) (Deps, http.Handler) {
+	t.Helper()
 	documents := docs.New(docs.Deps{Store: r.database, Events: r.broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
@@ -36,16 +43,17 @@ func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	}
 	people := peoplestore.NewPgPeopleStore(r.database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	apiDeps, err := api.NewDeps(api.DepsInput{
-		Store: r.database, Identity: identity.HeaderIdentity{People: people},
+		Store: storetest.Request(t, r.database), System: r.database, Identity: identity.HeaderIdentity{People: people},
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: r.broker,
 	})
 	if err != nil {
 		t.Fatalf("API dependencies: %v", err)
 	}
-	background := api.Register(http.NewServeMux(), t.Context(), apiDeps)
+	mux := http.NewServeMux()
+	background := api.Register(mux, t.Context(), apiDeps)
 	t.Cleanup(background.Wait)
 	deps.PostIssueMessage = background.PostSystemMessage
-	return deps
+	return deps, mux
 }
 
 type systemMessage struct {
@@ -388,6 +396,73 @@ func TestAnAnswerOnAProjectDocumentNamingARoleNoSessionHoldsEndsInItsRecordAlone
 	for _, want := range []string{"level=INFO", fmt.Sprintf("event_id=%d", event), "role=" + role, "document_id=" + artifactID} {
 		if !strings.Contains(notice, want) {
 			t.Fatalf("the outbox's line about the project document's event does not say %q:\n%s", want, notice)
+		}
+	}
+}
+
+func TestANoticeAboutAHiddenChildIsHiddenWithTheChild(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role, ordinaryRole = "undelivered-about-a-hidden-child", "undelivered-about-its-own-issue"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	rig.silent(t, contracts.RoleTopicPrefix+ordinaryRole)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	rig.routedEvent(t, "T-1", role, alice)
+	if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where issue_key = 'T-1'`); err != nil {
+		t.Fatalf("publish T-1's own event: %v", err)
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee, owner, visibility) values ('HUSH', 'Hidden', 'carol', 'carol', 'private')
+	`); err != nil {
+		t.Fatalf("create the private project: %v", err)
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+		values ('HUSH-1', 'HUSH', 1, 'Hidden child', 'T-1', '{"kind":"user","id":"carol"}', 'U')
+	`); err != nil {
+		t.Fatalf("create T-1's hidden child: %v", err)
+	}
+	hidden := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new("T-1"), Type: contracts.DispatchChildStatus, Actor: alice,
+		Payload: map[string]any{contracts.DispatchChildKeyField: "HUSH-1", "from": "todo", "to": "done"},
+	})
+	ordinary := rig.routedEvent(t, "T-2", ordinaryRole, alice)
+
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox.scan(ctx, unfenced{})
+	expireToTheBound(t, rig, outbox, role, hidden.ID)
+	expireToTheBound(t, rig, outbox, ordinaryRole, ordinary.ID)
+	endWindows(t, rig.database, role)
+	endWindows(t, rig.database, ordinaryRole)
+	outbox.passKeptExpiries(ctx, unfenced{})
+
+	for key, event := range map[string]model.Event{"T-1": hidden, "T-2": ordinary} {
+		posted := systemMessages(t, rig.database, key)
+		if len(posted) != 1 || !strings.Contains(posted[0].body, fmt.Sprintf("event %d (%s)", event.ID, event.Type)) {
+			t.Fatalf("%s holds system messages %+v, want one that names event %d", key, posted, event.ID)
+		}
+	}
+
+	requests := storetest.Request(t, rig.database)
+	both := []string{"HUSH", "TT"}
+	for _, reader := range []struct {
+		name    string
+		viewer  store.Viewer
+		notices []string
+	}{
+		{"a full member outside HUSH", store.Viewer{Sees: []string{"TT"}, Person: "bob", Open: true}, []string{"T-2"}},
+		{"a restricted member outside HUSH", store.Viewer{Sees: []string{"TT"}, Person: "bob"}, []string{"T-2"}},
+		{"a full member of HUSH", store.Viewer{Sees: both, Person: "carol", Open: true}, []string{"T-1", "T-2"}},
+		{"a restricted member of HUSH", store.Viewer{Sees: both, Person: "carol"}, []string{"T-1", "T-2"}},
+	} {
+		var notices []string
+		if err := requests.Pool.QueryRow(store.WithViewer(ctx, reader.viewer), `
+			select coalesce(array_agg(issue_key order by issue_key), '{}') from messages where author ->> 'kind' = 'system'
+		`).Scan(&notices); err != nil {
+			t.Fatalf("read the notices as %s: %v", reader.name, err)
+		}
+		if !slices.Equal(notices, reader.notices) {
+			t.Errorf("%s reads the notices on %v, want %v", reader.name, notices, reader.notices)
 		}
 	}
 }

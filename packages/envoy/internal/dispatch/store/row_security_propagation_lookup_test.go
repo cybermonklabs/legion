@@ -162,7 +162,13 @@ func installedPropagationLookups(t *testing.T, database *Store) []propagationLoo
 type propagationPlanner struct {
 	session *pgx.Conn
 	keys    *explaintest.IndexKeys
+	// enough is an index condition that counts as a search although it does not name the changed row, or empty.
+	enough string
 }
+
+// everyRoleNode is how a new project finds the nodes of its roles. A project comes a few times a month and production
+// holds some ten thousand role nodes, so an index on the project in their ids would cost more than it saves.
+const everyRoleNode = "(kind = 'role'::text)"
 
 func newPropagationPlanner(t *testing.T, database *Store) propagationPlanner {
 	t.Helper()
@@ -182,6 +188,9 @@ func (p propagationPlanner) problems(t *testing.T, lookup propagationLookup) []s
 	}
 	plan := explaintest.GenericPlan(t, t.Context(), p.session, "propagation_lookup", statement,
 		[]string{"public." + lookup.source}, []string{"null"}, "set local enable_seqscan = off")
+	if lookup.source == "projects" && lookup.child == "graph_nodes" {
+		p.enough = everyRoleNode
+	}
 	problems := p.unsearched(t, plan, lookup.alias, changedRowColumn)
 	if lookup.upper != "" {
 		problems = append(problems, p.unsearched(t, plan, "p", childRowColumn)...)
@@ -209,6 +218,9 @@ func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias
 	children := explaintest.Children(nodes)
 	searched := func(at int) bool {
 		node := nodes[at]
+		if p.enough != "" && node.IndexCond == p.enough {
+			return true
+		}
 		return node.IndexCond != "" && explaintest.CondNamesFirstKey(node.IndexCond, p.keys.FirstKey(t, node.Index)) &&
 			slices.ContainsFunc(by.FindAllStringSubmatch(node.IndexCond, -1), func(column []string) bool {
 				return column[1] != "kind" && !slices.Contains(broad, column[1])
@@ -268,16 +280,17 @@ func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
 			installPropagation(t, database, registry.classes, registry.tables...)
-			// On a table with few rows, an index on the kind alone costs the planner no more than the index on the owner or the role.
+			// On a table with few rows, an index on the kind alone costs the planner no more than the index on the owner.
 			if registry.name == "graph" {
 				plantTuples(t, database)
 				changeRow(t, database, `alter table graph_nodes disable trigger user;
 					insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 						select kind, prefix || n || suffix, kind, 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0
-						from generate_series(1, 500) n, (values ('role', 'legion-p', '-lead'), ('issue', 'NODE-', ''), ('artifact', 'NODE-1/', ''),
+						from (values ('role', 'legion-p', '-lead'), ('issue', 'NODE-', ''), ('artifact', 'NODE-1/', ''),
 							('document', 'NODE-2/', ''), ('ask', 'ask-', ''), ('comment', 'comment-', ''), ('message', 'message-', ''), ('result', 'result-', ''),
 							('component', 'NODE/', ''), ('handoff', 'handoff-', ''), ('lens_kind', 'lens-', ''), ('block', 'NODE-1/', '#b'),
-							('ask_block', 'ask/', '#b'), ('comment_block', 'comment/', '#b'), ('message_block', 'message/', '#b')) named(kind, prefix, suffix);
+							('ask_block', 'ask/', '#b'), ('comment_block', 'comment/', '#b'), ('message_block', 'message/', '#b')) named(kind, prefix, suffix),
+							generate_series(1, case kind when 'role' then 10000 else 500 end) n;
 					alter table graph_nodes enable trigger user;
 					analyze graph_nodes`)
 			}

@@ -109,7 +109,7 @@ func TestInheritedValuesNameOnlyThePrioritiesThatTheirPolicyShows(t *testing.T) 
 				}
 				named = named || len(row.IDs) != 0 && len(row.Inherited)+len(row.Origins) != 0 && row.Revision != 0
 				if !caller.shown {
-					row.IDs, row.Inherited, row.Origins = []string{}, []string{}, []string{}
+					row.IDs, row.Inherited, row.Origins, row.Revision = []string{}, []string{}, []string{}, 0
 				}
 			}
 			if !slices.Equal(keys, caller.keys) || named != (len(caller.keys) != 0) {

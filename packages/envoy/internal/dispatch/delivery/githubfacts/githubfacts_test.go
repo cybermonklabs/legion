@@ -367,8 +367,7 @@ func TestAStoredCheckPollKeepsCompleteIntegrityUnderTheRequestRole(t *testing.T)
 				}
 			}
 			requests := storetest.Request(t, database)
-			ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Person: "reader@example.com", Open: true}),
-				"a stored GitHub check read", []store.OwnerRule{store.OwnerReadsGitHubFactSettings, store.OwnerReadsGitHubFactIntegrity})
+			ctx := api.BrowserRepositoryReadContext(t.Context(), api.Deps{Store: requests, System: database}, "reader@example.com")
 			tx, err := requests.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 			if err != nil {
 				t.Fatal(err)

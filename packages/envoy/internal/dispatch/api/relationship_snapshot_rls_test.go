@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,9 +16,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -453,6 +457,7 @@ func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
 	t.Run("mounted question-map snapshots protect their source and copied rows", testRelationshipQuestionSnapshots)
 	t.Run("mounted person and decision snapshots", testRelationshipGraphSnapshots)
 	t.Run("mounted person pages count no hidden writing", testPersonPagesCountNoHiddenWriting)
+	t.Run("mounted person pages name no hidden reasoning", testPersonPagesNameNoHiddenReasoning)
 	t.Run("mounted established delivery-rank snapshots", testRelationshipRankEstablishedSnapshots)
 }
 
@@ -896,6 +901,136 @@ func requirePersonPage(t *testing.T, reader, target string, response *httptest.R
 	if page.Person != nil && *page.Person != login {
 		t.Errorf("%s reads %s as the page of %q, want %q", reader, target, *page.Person, login)
 	}
+}
+
+func testPersonPagesNameNoHiddenReasoning(t *testing.T) {
+	t.Parallel()
+	const (
+		author  = "dana@example.com"
+		member  = "erin@example.com"
+		limited = "frank@example.com"
+		secret  = "Secret"
+	)
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedSnapshotReader(t, rig.database)
+	visibleIssue := rig.issue(t, brokerTestProject, "Visible reasoning", map[string]any{"spec": "# Visible\n"})
+	hiddenIssue := rig.issue(t, privateTestProject, "Hidden reasoning", map[string]any{"spec": "# Hidden\n"})
+	rig.makePrivate(t)
+	for _, login := range []string{author, member} {
+		seedMember(t, rig.database, rig.deps, login, string(model.MemberFull), privateTestProject)
+	}
+	seedMember(t, rig.database, rig.deps, limited, "restricted", brokerTestProject)
+	unprotected := newRLSServer(t, rig.database, false, testServerOptions{})
+
+	type node struct{ kind, title, href string }
+	write := func(issue, project, words string) map[string]node {
+		t.Helper()
+		created := func(path string, body map[string]any) *httptest.ResponseRecorder {
+			t.Helper()
+			response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+path, body, author)
+			requireTaken(t, "write to "+issue+path, response, http.StatusCreated)
+			return response
+		}
+		lens := decodeBody[lensInvoked](t, created("/lenses", map[string]any{
+			"on": "dispatch://" + issue + "/spec", "kind": graphstore.LensKindPreMortem,
+			"verdict": words + " verdict", "findings": []string{words + " finding"},
+		}))
+		risk := decodeBody[riskWritten](t, created("/risks", map[string]any{
+			"lens": lens.Address, "heading": words + " risk", "early_warning": "A sign", "prevention": "A guard",
+		}))
+		constraint := decodeBody[constraintRead](t, created("/constraints", map[string]any{
+			"standard": words + " standard", "reference": "the service's own target",
+		}))
+		asked := time.Now()
+		run := graphstore.Interaction{
+			ID: uuid.NewString(), Author: model.Actor{Kind: "user", ID: author, Proven: true}, Project: project,
+			Words: words + " question", At: asked, EndsAt: asked.Add(time.Hour),
+		}
+		accessWrite(t, rig.database, "record a run of the command bar", func(tx pgx.Tx) error {
+			nodes, tuples := graphstore.InteractionFacts(run)
+			return graphstore.Write(t.Context(), tx, nodes, tuples)
+		})
+		href := "/issues/" + issue
+		return map[string]node{
+			lens.ID:             {graphstore.KindLens, words + " verdict", href},
+			lens.Findings[0].ID: {graphstore.KindLensBlock, words + " finding", href},
+			risk.ID:             {graphstore.KindRisk, words + " risk", href},
+			constraint.ID:       {graphstore.KindConstraint, words + " standard", href},
+			run.ID:              {graphstore.KindInteraction, words + " question", ""},
+		}
+	}
+	visible := write(visibleIssue, brokerTestProject, "Visible")
+	hidden := write(hiddenIssue, privateTestProject, secret)
+	every := maps.Clone(visible)
+	maps.Copy(every, hidden)
+	// A run of the command bar is its author's alone.
+	withoutRuns := func(nodes map[string]node) map[string]node {
+		kept := maps.Clone(nodes)
+		maps.DeleteFunc(kept, func(_ string, held node) bool { return held.kind == graphstore.KindInteraction })
+		return kept
+	}
+
+	page := func(t *testing.T, handler http.Handler, login, target string) (map[string]node, int, string) {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
+		requireTaken(t, login+" reads "+target, response, http.StatusOK)
+		answer := decodeBody[struct {
+			Rows  []personNode `json:"rows"`
+			Items []personNode `json:"items"`
+			Total int          `json:"total"`
+		}](t, response)
+		nodes := map[string]node{}
+		for _, row := range append(answer.Rows, answer.Items...) {
+			nodes[row.ID] = node{row.Kind, row.Title, row.Href}
+		}
+		return nodes, answer.Total, response.Body.String()
+	}
+	v1, v2 := "/api/v1/people/"+author+"/nodes?", "/api/v2/nodes?person="+author+"&"
+	for _, reader := range []struct {
+		name           string
+		handler        http.Handler
+		login          string
+		all, inProject map[string]node
+		seesProject    bool
+	}{
+		{"an outsider", rig.handler, snapshotReader, withoutRuns(visible), map[string]node{}, false},
+		{"a member of the project", rig.handler, member, withoutRuns(every), withoutRuns(hidden), true},
+		{"the author", rig.handler, author, every, hidden, true},
+		{"the outsider on the owner's pool", unprotected.handler, snapshotReader, withoutRuns(every), withoutRuns(hidden), true},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			for _, read := range []struct {
+				target string
+				want   map[string]node
+			}{
+				{v1 + "limit=50", reader.all},
+				{v2 + "limit=50", reader.all},
+				{v2 + "project=" + privateTestProject, reader.inProject},
+			} {
+				nodes, total, body := page(t, reader.handler, reader.login, read.target)
+				if total != len(read.want) || !maps.Equal(nodes, read.want) {
+					t.Errorf("%s answers %v of %d, want %v", read.target, nodes, total, read.want)
+				}
+				if !reader.seesProject && (strings.Contains(body, secret) || strings.Contains(body, hiddenIssue)) {
+					t.Errorf("%s names the hidden issue or its words: %s", read.target, body)
+				}
+			}
+			for _, target := range []string{v1 + "limit=1&offset=1", v2 + "limit=1&offset=1"} {
+				if nodes, total, _ := page(t, reader.handler, reader.login, target); len(nodes) != 1 || total != len(reader.all) {
+					t.Errorf("%s answers %d rows of %d, want 1 of %d", target, len(nodes), total, len(reader.all))
+				}
+			}
+		})
+	}
+	// The link from a node to the person who wrote it belongs to that person too, which a limited member may not read.
+	t.Run("a limited member", func(t *testing.T) {
+		requireTaken(t, "read the person's page", dispatchRequest(t, rig.handler, http.MethodGet, v1+"limit=50", nil, limited), http.StatusNotFound)
+		for _, target := range []string{v2 + "limit=50", v2 + "project=" + privateTestProject} {
+			if nodes, total, _ := page(t, rig.handler, limited, target); len(nodes) != 0 || total != 0 {
+				t.Errorf("%s answers %v of %d, want none", target, nodes, total)
+			}
+		}
+	})
 }
 
 func testRelationshipRankEstablishedSnapshots(t *testing.T) {

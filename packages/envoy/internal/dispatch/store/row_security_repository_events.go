@@ -27,6 +27,10 @@ func eventOfType(types ...string) string {
 
 const eventRepository = "t.payload ->> 'repo'"
 
+// eventNamedRow is what an event of repositoryCopyKinds names its row by. The kinds share one index over it, because each
+// index costs its build two reads of the whole log.
+const eventNamedRow = "(case t.type when 'deploy.written' then t.payload ->> 'id' when 'deploy.recorded' then t.payload ->> 'commit' else t.payload ->> 'number' end)"
+
 var (
 	deployWritten  = eventOfType("deploy.written")
 	deployRecorded = eventOfType("deploy.recorded")
@@ -34,6 +38,7 @@ var (
 	lendingChanged = eventOfType("merge_window.stack_lending_changed")
 
 	pullRequestEventTypes = []string{"issue.deployed", "issue.pull_request_attribution_changed", "issue.pull_request_closed"}
+	repositoryCopyKinds   = append([]string{"deploy.written", "deploy.recorded"}, pullRequestEventTypes...)
 
 	lendingPullRequests = numbersAt("t.payload", "$.lending[*].lower", "$.lending[*].lender")
 )
@@ -47,22 +52,19 @@ func configureRepositoryEvents(classes RowSecurityList) {
 	classes["deploys"] = deploys
 
 	written := secondProjectOf(lateRowOf("deploys", deployWritten+" and "+numberNamed("id", "t.payload ->> 'id'")))
-	written.Awaited = deployWritten
+	written.Awaited, written.Lookup = deployWritten, eventNamedRow+" = p.id::text"
 
 	// The event names no id. A run that ends again moves its deploy's time, and a deploy takes its keys from its repository
 	// and commit alone, so the time selects nothing here.
 	recorded := secondProjectOf(lateRowOf("deploys", deployRecorded+" and lower(p.repo) = lower("+eventRepository+
 		") and p.program = t.payload ->> 'program' and p.commit_sha = t.payload ->> 'commit'"))
-	recorded.Awaited = deployRecorded
+	recorded.Awaited, recorded.Lookup = deployRecorded, eventNamedRow+" = p.commit_sha"
 
-	// PostgreSQL takes a condition that the branches of an OR share out of it, and under a join it then searches no index of
-	// one branch for that condition. So each type has edges of its own.
-	var named from
-	for _, kind := range pullRequestEventTypes {
-		edge := secondProjectOf(rowOf("pull_request_heads", eventOfType(kind)+
-			" and "+numberNamed("number", "t.payload ->> 'number'")+" and lower(p.repo) = lower("+eventRepository+")"))
-		named = append(named, pullRequestTargetsOf(edge)...)
-	}
+	// The types are one edge, since PostgreSQL takes a condition that the branches of an OR share out of it, and under a
+	// join it then searches no index of one branch for that condition.
+	pullRequest := secondProjectOf(rowOf("pull_request_heads", eventOfType(pullRequestEventTypes...)+
+		" and "+numberNamed("number", "t.payload ->> 'number'")+" and lower(p.repo) = lower("+eventRepository+")"))
+	pullRequest.Lookup = eventNamedRow + " = p.number::text"
 
 	lent := listedTargetsOf(lendingPullRequests, arrayLists(lendingPullRequests))
 	for index := range lent {
@@ -70,10 +72,9 @@ func configureRepositoryEvents(classes RowSecurityList) {
 	}
 
 	events := classes["events"]
-	events.Targets = slices.Concat(events.Targets, from{written, recorded}, named, lent)
+	events.Targets = slices.Concat(events.Targets, from{written, recorded}, pullRequestTargetsOf(pullRequest), lent)
 	events.SourceRule, events.Repository = true, eventRepository
-	events.SourceRuleFor = eventOfType(slices.Concat([]string{"deploy.written", "deploy.recorded", "merge_window.stack_lending_changed"},
-		pullRequestEventTypes)...)
+	events.SourceRuleFor = eventOfType(append([]string{"merge_window.stack_lending_changed"}, repositoryCopyKinds...)...)
 	events.EveryProjectWhen = groupRecorded
 	events.PullRequests = "case when " + eventOfType(pullRequestEventTypes...) + " then jsonb_build_array(t.payload -> 'number') when " +
 		lendingChanged + " then " + lendingPullRequests + " else '[]'::jsonb end"
@@ -84,18 +85,11 @@ func configureRepositoryEvents(classes RowSecurityList) {
 
 type repositoryEventIndex struct{ migration, name, on, where string }
 
-// repositoryEventIndexes let a changed row find the events that copy it, and the last one lets the key fill find the
-// events that lack their source rule.
+// repositoryEventIndexes let a changed row find the events that copy it.
 func repositoryEventIndexes() []repositoryEventIndex {
-	const pullRequest = "((payload ->> 'number'), lower(payload ->> 'repo'))"
 	indexes := []repositoryEventIndex{
-		{"20261227143601", "events_deploy_written", "((payload ->> 'id'))", deployWritten},
-		{"20261227143602", "events_deploy_recorded", "((payload ->> 'commit'))", deployRecorded},
-		{"20261227143604", "events_pull_request_deployed", pullRequest, eventOfType(pullRequestEventTypes[0])},
-		{"20261227143605", "events_pull_request_attribution", pullRequest, eventOfType(pullRequestEventTypes[1])},
-		{"20261227143606", "events_pull_request_closed", pullRequest, eventOfType(pullRequestEventTypes[2])},
+		{"20261227143601", "events_repository_copy", "(" + eventNamedRow + ")", eventOfType(repositoryCopyKinds...)},
 		{"20261227143607", "events_stack_lending", "using gin ((" + lendingPullRequests + ") jsonb_path_ops) with (fastupdate = off)", lendingChanged},
-		{"20261227143608", "events_without_source_rule", "(id)", repositoryEventRegistry.lacksSourceRule("events", bareColumn)},
 	}
 	for index := range indexes {
 		indexes[index].on, indexes[index].where = ofRow(indexes[index].on, bareColumn), ofRow(indexes[index].where, bareColumn)

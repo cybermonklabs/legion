@@ -30,6 +30,7 @@ var mainTablePolicies = []struct {
 	{"20261227153103_issues_never_appended_policy", projectRowsPolicyHeader, []string{"issues_never_appended"}},
 	{"20261227153104_workflow_run_policies", projectRowsPolicyHeader, []string{"workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"}},
 	{"20261227153105_search_builtin_ranking_policy", serverRowsPolicyHeader, []string{"search_builtin_ranking"}},
+	{"20261227153701_ci_and_window_server_policies", serverWorkPolicyHeader, []string{"ci_lane_covers", "ci_receipt_debts", "merge_window_base_force_pushes"}},
 }
 
 // issueListMaintenance are the trigger functions that keep the tables which the lists of issues read.
@@ -68,6 +69,11 @@ set local lock_timeout = '500ms';
 `
 
 const serverRowsPolicyHeader = `-- Only the start of a server reads or writes this record, as the owner of the tables, so no request reaches it.
+set local lock_timeout = '500ms';
+`
+
+const serverWorkPolicyHeader = `-- The server reads and writes these tables for its own work, as their owner. A request learns from them only what a function
+-- or a read under an owner rule answers for one head or one file list.
 set local lock_timeout = '500ms';
 `
 

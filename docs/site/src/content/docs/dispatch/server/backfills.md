@@ -19,7 +19,7 @@ Each part commits its filled rows and its `stale` and `filled` counts together, 
 After a completed block, the step grows toward 64 blocks only when the transaction used less than half its time limit.
 A one-row transaction timeout ends the pass with an error naming the table and its bound, and the leased job tries again later.
 A walk that found a row to fill is followed by another, and the table is done after a walk that found none.
-The fill `events_source_rule` walks no blocks: an index finds the events that copy a row about a GitHub repository and lack its source rule, and it takes only those, up to a number of events for each batch.
+The fill `events_source_rule` walks `events` once more, for the source rule of the events that copy a row about a GitHub repository, because an earlier release can have ended the walk that gives the events their other keys.
 
 `key_fills` holds a row for each table: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `started_at`, when a fill first began to write the table; and `done_at`, when the table was done.
 Before the first block of a table, the job commits `started_at` and waits until each transaction that was open then has ended, in every database of the server.

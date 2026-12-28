@@ -121,6 +121,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"queueDeletedPostSettlement": "the post's owner lock, which both deletes hold; its tables " +
 			"are comment_deliveries and message_deliveries, no item row",
 	},
+	"internal/dispatch/api/system_message.go": {
+		"systemMessagePosted": "the supplied issue's advisory owner before lockDeliveredMessage, with issue and author reread after the lock",
+	},
 	"internal/dispatch/api/relay_intent.go": {
 		"intentClaimMirrorSQL": relayClaimException,
 	},

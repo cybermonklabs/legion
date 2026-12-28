@@ -355,9 +355,10 @@ func (f *sharedCatalogueFixture) rawExcluded(t *testing.T) {
 // who reads it, so such a table gets a row for each way that a limited member must not read it. Any other table that
 // stores no owner fails as unproved, since no row planted in it can say whose it is. A project table gets a row of a
 // project the member cannot see, so a view that reads it can name that proof. A partition is read by its own name, under
-// its own policy. A table that is closed to requests refuses both members. A view holds no row and shows those of its
-// tables, so it is proved only where it reads them as its caller and each of them is. The other tables can hold no such
-// row by their class and are logged by name. One node of each other kind follows.
+// its own policy. A table that is closed to requests refuses both members, or shows neither a row where a request keeps the
+// right to read it. A view holds no row and shows those of its tables, so it is proved only where it reads them as its
+// caller and each of them is. The other tables can hold no such row by their class and are logged by name. One node of
+// each other kind follows.
 //
 // The rows are synthetic: they hold stored keys alone, in a database of the census's own whose constraints and triggers
 // are off, so the census shows what a policy answers for the keys and not that a writer stores them.
@@ -381,8 +382,8 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 	}
 
 	type held struct {
-		columns                    []string
-		secured, shuts, restricted bool
+		columns                             []string
+		secured, shuts, refuses, restricted bool
 	}
 	tables := map[string]held{}
 	rows, err := tx.Query(t.Context(), `
@@ -390,6 +391,7 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 			array(select a.attname::text from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''),
 			c.relrowsecurity,
 			exists (select from pg_policy p where p.polrelid = c.oid and p.polname = $1 and pg_get_expr(p.polqual, p.polrelid) = 'false'),
+			not has_table_privilege('dispatch_app', c.oid, 'SELECT'),
 			exists (select from pg_policy p where p.polrelid = c.oid and not p.polpermissive)
 		from pg_class c
 		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')`, store.RowSecurityPolicyName)
@@ -398,8 +400,8 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 	}
 	var name string
 	var table held
-	if _, err := pgx.ForEachRow(rows, []any{&name, &table.columns, &table.secured, &table.shuts, &table.restricted}, func() error {
-		tables[name] = held{columns: slices.Clone(table.columns), secured: table.secured, shuts: table.shuts, restricted: table.restricted}
+	if _, err := pgx.ForEachRow(rows, []any{&name, &table.columns, &table.secured, &table.shuts, &table.refuses, &table.restricted}, func() error {
+		tables[name] = held{columns: slices.Clone(table.columns), secured: table.secured, shuts: table.shuts, refuses: table.refuses, restricted: table.restricted}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -414,7 +416,7 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 			views = append(views, name)
 			continue
 		}
-		if entry.PartitionOf == "" && !owned && !searched && !entry.HasTargets() && entry.Class != store.RowSecurityProject {
+		if entry.PartitionOf == "" && !owned && !searched && !entry.HasTargets() && entry.Class != store.RowSecurityProject && !tables[name].shuts {
 			never = append(never, name)
 			proved[name] = entry.Class == store.RowSecurityNone
 			continue
@@ -424,8 +426,10 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 			table := tables[name]
 			holds := func(column string) bool { return slices.Contains(table.columns, column) }
 			hidden, want := "0", "1"
-			if table.shuts {
+			if table.refuses {
 				hidden = "SQLSTATE " + pgerrcode.InsufficientPrivilege
+			}
+			if table.shuts {
 				want = hidden
 			}
 			plant := func(what, want string, stored map[string]string) {
@@ -465,6 +469,8 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 				plant("a row of a project the member cannot see", want, map[string]string{entry.KeyColumn(): "'CATPRIVATE'"})
 			case entry.PartitionOf != "":
 				plant("a row of no project", want, map[string]string{entry.KeyColumn(): "null"})
+			case table.shuts:
+				plant("any row", want, map[string]string{})
 			}
 			if entry.HasTargets() && !searched {
 				if !holds("target_owner_required") {
@@ -596,7 +602,8 @@ func sharedCatalogueSeen(t *testing.T, tx pgx.Tx, table string, stored map[strin
 // sharedCatalogueReads plants a row that holds stored alone and answers what each viewer reads of it under the request
 // role: the number of rows, or the SQLSTATE that refuses the read. A policy reads the stored keys, so the constraints and
 // triggers of the table are off while the row stands, and a partition stands apart from its table, whose bounds would
-// refuse the row. A trigger that is always enabled fires in the replica role too, so the triggers are disabled besides.
+// refuse the row. A partitioned table without a default partition gets one for the row. A trigger that is always enabled
+// fires in the replica role too, so the triggers are disabled besides.
 func sharedCatalogueReads(t *testing.T, tx pgx.Tx, table string, stored map[string]string, viewers ...store.Viewer) []string {
 	t.Helper()
 	planting, err := tx.Begin(t.Context())
@@ -613,6 +620,8 @@ func sharedCatalogueReads(t *testing.T, tx pgx.Tx, table string, stored map[stri
 				from pg_constraint k where k.conrelid = c.oid and k.contype in ('c', 'f', 'p', 'u', 'x')), '')
 			|| coalesce((select string_agg(format('alter table public.%I alter column %I drop not null;', c.relname, a.attname), ' ')
 				from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attnotnull and a.attidentity = ''), '')
+			|| case when (select partdefid from pg_partitioned_table where partrelid = c.oid) = 0
+				then format('create table public.%I partition of public.%I default;', c.relname || '_census', c.relname) else '' end
 		from pg_class c where c.relnamespace = 'public'::regnamespace and c.relname = $1`, table).Scan(&relax); err != nil {
 		t.Fatalf("read the constraints of %s: %v", table, err)
 	}

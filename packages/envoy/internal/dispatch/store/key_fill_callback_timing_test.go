@@ -22,7 +22,7 @@ func TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck(t *testing.T) {
 		fill keyFill
 		cost float64
 	}
-	required := []string{"pull_request_heads_item_claims", "delivery_pull_requests_item_claims"}
+	required := []string{"pull_request_heads_item_claims", "delivery_pull_requests_item_claims", "events_source_rule"}
 	var candidates []candidate
 	var callbacks []keyFill
 	seen := map[string]bool{}
@@ -38,21 +38,6 @@ func TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck(t *testing.T) {
 		fill.progress = progress
 		if fill.over == "" {
 			fill.over = fill.table
-		}
-		if fill.indexed {
-			statement, err := RowSecurityClasses.sourceRuleFillStatement(fill.table)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// The batch takes as many rows as the measured block holds.
-			fill.run = func(ctx context.Context, tx pgx.Tx, first, past string) (written int64, err error) {
-				var held int64
-				if err := tx.QueryRow(ctx, `select count(*) from public.`+fill.over+` where ctid >= $1::tid and ctid < $2::tid`, first, past).Scan(&held); err != nil {
-					return 0, err
-				}
-				err = tx.QueryRow(ctx, statement, held).Scan(&written)
-				return written, err
-			}
 		}
 		if fill.run != nil {
 			callbacks = append(callbacks, fill)
@@ -526,11 +511,11 @@ func keyFillRowsOf(t *testing.T, database *Store, fill keyFill) timingRows {
 		seedTimingSummaries(t, database)
 		return rows
 	}
-	if fill.run != nil {
-		rows, found := undeliveredTimingRows[fill.progress]
-		if !found {
-			t.Fatalf("callback fill %s over %s has no fixture; store rows that it must write before claiming one block fits", fill.progress, fill.over)
-		}
+	rows, found := undeliveredTimingRows[fill.progress]
+	if fill.run != nil && !found {
+		t.Fatalf("callback fill %s over %s has no fixture; store rows that it must write before claiming one block fits", fill.progress, fill.over)
+	}
+	if found {
 		if rows.filled == "" {
 			rows.filled = timingCopied
 		}

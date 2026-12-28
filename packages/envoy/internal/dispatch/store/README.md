@@ -939,7 +939,7 @@ Dispatch's own login may run it, since it owns the table.
 
 One background job of the server (`api.RunKeyFill`) fills the keys of rows stored before their table had key columns.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
-The fill `events_source_rule` walks no blocks: it takes only the events that copy a row about a GitHub repository and lack its source rule, which the index `events_without_source_rule` finds, and its `next_block` stays 0.
+The fill `events_source_rule` gives the events that copy a row about a GitHub repository their source rule, in a walk of its own over `events`: an earlier release can have ended the walk that gives the events their other keys.
 
 `key_fill_control` holds one row, whose `paused` says whether that job may run.
 Its migration makes the row: paused on a database where `projects`, `issues`, `events` or `agent_sessions` holds a row, and not paused on a new one.

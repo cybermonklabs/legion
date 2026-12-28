@@ -26,8 +26,6 @@ type keyFill struct {
 	run       func(context.Context, pgx.Tx, string, string) (int64, error)
 	firstUses string
 	around    aroundBatch
-	// indexed says that an index finds the rows of the fill, so that it reads no block of a long table.
-	indexed bool
 }
 
 var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key needed by the fill, or another batch moved its progress")
@@ -112,8 +110,7 @@ const (
 // FillKeys gives the rows stored before their table had key columns what they belong to.
 // It commits batches of blocks, or parts of a block that does not fit, and records each batch's
 // counts and completed blocks in key_fills. A later call repeats any partly filled block.
-// A table is done after a walk over all its blocks finds no row left to fill. Where an index finds the
-// rows, a batch takes some of them and no block, and the table is done after a batch that finds none.
+// A table is done after a walk over all its blocks finds no row left to fill.
 func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
 	if err := s.SettleItemClaimMarks(ctx, ""); err != nil {
 		return err
@@ -177,12 +174,8 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		fill.over = fill.table
 	}
 	if fill.statement == "" && fill.run == nil {
-		render := classes.fillStatement
-		if fill.indexed {
-			render = classes.sourceRuleFillStatement
-		}
 		var err error
-		if fill.statement, err = render(fill.table); err != nil {
+		if fill.statement, err = classes.fillStatement(fill.table); err != nil {
 			return err
 		}
 	}
@@ -213,15 +206,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return nil
 		}
 	}
-	var take func(context.Context, pgx.Tx, int64) (int64, error)
-	if fill.indexed {
-		take = func(ctx context.Context, tx pgx.Tx, most int64) (stale int64, err error) {
-			err = tx.QueryRow(ctx, fill.statement, most).Scan(&stale)
-			return stale, err
-		}
-	}
 	return s.walkBlocks(ctx, blockWalk{
-		take:    take,
 		over:    fill.over,
 		peek:    peek,
 		prepare: prepare,
@@ -369,14 +354,6 @@ func (step *blockStep) grow() {
 	step.blocks = min(step.blocks*2, keyFillBlocks)
 }
 
-// most is how many rows a batch takes that reads no block. It shrinks and grows as the blocks of the others do.
-func (step *blockStep) most() int64 {
-	if step.rows != 0 {
-		return step.rows
-	}
-	return step.blocks * keyFillRows
-}
-
 type blockWalk struct {
 	over      string
 	peek      func(context.Context, pgx.Tx) (blockPlace, error)
@@ -386,17 +363,10 @@ type blockWalk struct {
 	run       func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
 	save      func(context.Context, pgx.Tx, blockPlace) error
 	committed func(blockPlace)
-	// take replaces run and its blocks where an index finds the rows: it takes at most so many of them, wherever they
-	// stand in over, and the walk ends with the batch that takes none.
-	take func(ctx context.Context, tx pgx.Tx, most int64) (int64, error)
 }
 
 func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 	step := blockStep{blocks: keyFillBlocks}
-	if walk.take != nil {
-		// A batch that overruns loses its connection, and nothing says how many such rows fit in one.
-		step.blocks = 1
-	}
 	for {
 		done, err := s.walkAttempt(ctx, walk, &step)
 		switch {
@@ -470,31 +440,23 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 		from pg_class c where c.oid = ('public.' || $1)::regclass`, walk.over).Scan(&blocks, &leaf); err != nil {
 		return false, err
 	}
-	if walk.prepare == nil && walk.take == nil {
+	if walk.prepare == nil {
 		span, err = step.span(ctx, tx, walk.over, place)
 		if err != nil {
 			return false, err
 		}
 	}
-	if walk.take != nil {
-		stale, err := walk.take(ctx, tx, step.most())
+	if blocks > 0 || !leaf {
+		stale, err := walk.run(ctx, tx, span.first, span.past)
 		if err != nil {
 			return false, err
 		}
-		place = blockPlace{filled: place.filled + stale, done: stale == 0}
-	} else {
-		if blocks > 0 || !leaf {
-			stale, err := walk.run(ctx, tx, span.first, span.past)
-			if err != nil {
-				return false, err
-			}
-			place.stale += stale
-			place.filled += stale
-		}
-		place.next = span.next
-		if span.row == 0 && place.next >= blocks {
-			place = blockPlace{filled: place.filled, done: place.stale == 0}
-		}
+		place.stale += stale
+		place.filled += stale
+	}
+	place.next = span.next
+	if span.row == 0 && place.next >= blocks {
+		place = blockPlace{filled: place.filled, done: place.stale == 0}
 	}
 	if walk.save != nil {
 		if err := walk.save(ctx, tx, place); err != nil {

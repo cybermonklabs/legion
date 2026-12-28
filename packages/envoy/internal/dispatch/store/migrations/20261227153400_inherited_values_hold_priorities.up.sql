@@ -1,6 +1,6 @@
 -- The function runs as its owner, past the policy on priority_nodes, so it asks that policy's rule of each strategic
--- priority that it would name. A priority it withholds leaves ids, inherited and origins. It still counts in revision,
--- which names no priority, and which a save of the issue has to carry.
+-- priority that it would name. A priority it withholds leaves ids, inherited and origins. A limited member reads 0 as
+-- the revision, since the real one would hint at priorities that it does not see.
 set local lock_timeout = '500ms';
 create or replace function public.dispatch_issue_inherited_values(
   subjects text[],
@@ -22,7 +22,8 @@ begin
     return query
     with settings as materialized (
       select (select public.dispatch_request_role()) as request,
-             (select public.dispatch_viewer_projects()) as projects
+             (select public.dispatch_viewer_projects()) as projects,
+             (select public.dispatch_viewer_open()) as unlimited
     ), visible as materialized (
       select i.key
       from public.issues i cross join settings s
@@ -61,7 +62,7 @@ begin
     )
     select v.key, r.prio,
            case when r.depth > 0 and (not s.request or r.project_key = any(s.projects)) then r.key end,
-           a.own_ids, a.own_revision, a.inh_ids,
+           a.own_ids, case when not s.request or s.unlimited then a.own_revision else 0 end, a.inh_ids,
            array(select u.id from unnest(a.own_ids) as u(id) where not (u.id = any(a.inh_ids)) order by u.id collate "C")
     from visible v
     cross join settings s
@@ -71,7 +72,8 @@ begin
     return query
     with settings as materialized (
       select (select public.dispatch_request_role()) as request,
-             (select public.dispatch_viewer_projects()) as projects
+             (select public.dispatch_viewer_projects()) as projects,
+             (select public.dispatch_viewer_open()) as unlimited
     ), visible as materialized (
       select i.key
       from public.issues i cross join settings s
@@ -118,7 +120,7 @@ begin
     )
     select v.key, r.prio,
            case when r.depth > 0 and (not s.request or r.project_key = any(s.projects)) then r.key end,
-           a.own_ids, a.own_revision, a.inh_ids,
+           a.own_ids, case when not s.request or s.unlimited then a.own_revision else 0 end, a.inh_ids,
            array(select u.id from unnest(a.own_ids) as u(id) where not (u.id = any(a.inh_ids)) order by u.id collate "C")
     from visible v
     cross join settings s

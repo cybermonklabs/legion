@@ -325,6 +325,7 @@ go_test(
         "window_cut_envelope_test.go",
         "window_events_body_test.go",
         "window_events_test.go",
+        "window_evidence_readers_test.go",
         "window_facts_test.go",
         "window_file_choose_test.go",
         "window_github_readiness_fence_test.go",

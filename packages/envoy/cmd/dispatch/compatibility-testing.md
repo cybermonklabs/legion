@@ -12,6 +12,15 @@ Without that override, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envo
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.
 See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) for the release roles.
 
+## A server of the previous release on this release's schema
+
+The tests whose names begin with `TestAServerOfTheReleaseBeforeKeepsItsAnswers` run the previous release while this release's migrations are applied one at a time.
+After each step they send every request in `twobuild_rollout_tables_test.go`.
+`TestTheMergeBotOfTheReleaseBeforeRunsOnThisSchema` runs that release's own work on GitHub's events after the last step.
+
+A migration that changes the rights or policies of `dispatch_app` on another table fails the last part, which names the table.
+Add a request that reaches the table to `rolloutUses`, or say in `rolloutReasons` why no request of the previous release names it.
+
 ## Content row-security cutover
 
 Two targets of `//packages/envoy/cmd/dispatch` compare actual candidate and exact main merge-base builds, each in one state of the database:

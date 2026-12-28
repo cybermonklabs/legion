@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -652,4 +653,142 @@ func TestPriorityReadsCountOnlyVisibleMembers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Each fault of the page answers its newest 50 rows beside the count of all of them, so a cut made before the hidden
+// issues are out would answer 49 rows, and a count made then would say that one more is there.
+func TestThePrioritiesFaultsAreCutOnceHiddenIssuesAreOut(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+	priority := createTestPriority(t, rig.handler, map[string]any{
+		"id": "cut-faults", "title": "Cut faults", "owner": brokerTestPerson,
+	}, brokerTestPerson).ID
+	unplaced, parked := seedBulkFaults(t, rig.database, priority)
+	file := func(title string, fields map[string]any, statuses ...string) string {
+		t.Helper()
+		key := rig.issue(t, privateTestProject, title, fields)
+		for _, status := range statuses {
+			requireTaken(t, "move "+title+" to "+status,
+				rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}), http.StatusOK)
+		}
+		return key
+	}
+	hiddenParked := file("Hidden parked work", map[string]any{"advances": []string{priority}}, "todo", "backlog")
+	hiddenUnplaced := file("Hidden work in flight", nil, "in_progress")
+	seedExec(t, rig.database, "the first rank of the hidden parked issue",
+		`update issues set rank = $2 where key = $1`, hiddenParked, seededRank(0))
+	fillPriorityMembers(t, rig.database)
+	allParked := append([]string{hiddenParked}, parked...)
+	allUnplaced := append([]string{hiddenUnplaced}, unplaced...)
+
+	type fault struct {
+		count  int
+		groups map[string]int
+		rows   []string
+	}
+	type faults struct{ parked, unplaced fault }
+	want := func(parked, unplaced []string) faults {
+		projects := map[string]int{}
+		for _, key := range unplaced {
+			project, _, _ := strings.Cut(key, "-")
+			projects[project]++
+		}
+		return faults{
+			parked:   fault{len(parked), map[string]int{priority: len(parked)}, parked[:priorityFaultRows]},
+			unplaced: fault{len(unplaced), projects, unplaced[:priorityFaultRows]},
+		}
+	}
+	get := func(t *testing.T, handler http.Handler, path, login string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, login)
+		requireTaken(t, login+" reads "+path, response, http.StatusOK)
+		return response
+	}
+	read := func(t *testing.T, handler http.Handler, path, login string) faults {
+		t.Helper()
+		body := decodeBody[struct {
+			Unplaced model.WorkUnderNoPriority `json:"work_under_no_priority"`
+			Parked   model.PriorityWorkParked  `json:"priority_work_parked"`
+		}](t, get(t, handler, path, login))
+		return faults{
+			parked:   fault{body.Parked.Count, body.Parked.ByPriority, faultKeys(body.Parked.Issues)},
+			unplaced: fault{body.Unplaced.Count, body.Unplaced.ByProject, faultKeys(body.Unplaced.Issues)},
+		}
+	}
+	pages := []string{"/api/v1/priorities", "/api/v2/priorities?include=fault_issues"}
+	counts := []string{"/api/v1/priorities?summary=true", "/api/v2/priorities?limit=0"}
+
+	states := []struct {
+		name            string
+		members, fields bool
+	}{
+		{"unfilled", false, false},
+		{"stored membership", true, false},
+		{"stored fields", true, true},
+	}
+	serve := func(members, fields bool) {
+		later := time.Now().Add(time.Hour).UnixNano()
+		rig.served.priorityMembers.filled.Store(members)
+		rig.served.priorityMembers.rereadAt.Store(later)
+		rig.served.priorityMembersFields.filled.Store(fields)
+		rig.served.priorityMembersFields.rereadAt.Store(later)
+	}
+	public := map[string]string{}
+	for _, state := range states {
+		serve(state.members, state.fields)
+		for _, path := range pages {
+			public[state.name+path] = get(t, rig.handler, path, brokerTestPerson).Body.String()
+		}
+	}
+	rig.makePrivate(t)
+	unprotected := newRLSServer(t, rig.database, false, testServerOptions{})
+
+	for _, state := range states {
+		t.Run(state.name, func(t *testing.T) {
+			serve(state.members, state.fields)
+			for _, path := range pages {
+				if got, want := read(t, rig.handler, path, unlistedPerson), want(parked, unplaced); !reflect.DeepEqual(got, want) {
+					t.Errorf("an outsider reads %s as\n%+v\nwant\n%+v", path, got, want)
+				}
+				if got, want := read(t, rig.handler, path, brokerTestPerson), want(allParked, allUnplaced); !reflect.DeepEqual(got, want) {
+					t.Errorf("a member of the project reads %s as\n%+v\nwant\n%+v", path, got, want)
+				}
+				if got := get(t, rig.handler, path, brokerTestPerson).Body.String(); got != public[state.name+path] {
+					t.Errorf("a member of the project reads %s as\n%s\nand read while every project was public\n%s", path, got, public[state.name+path])
+				}
+			}
+			for _, path := range counts {
+				if got := read(t, rig.handler, path, unlistedPerson); got.parked.count != len(parked) || got.unplaced.count != len(unplaced) {
+					t.Errorf("an outsider reads %s as %d parked and %d under no priority, want %d and %d",
+						path, got.parked.count, got.unplaced.count, len(parked), len(unplaced))
+				}
+			}
+		})
+	}
+	t.Run("the outsider on the owner's pool", func(t *testing.T) {
+		for _, path := range pages {
+			if got, want := read(t, unprotected.handler, path, unlistedPerson), want(allParked, allUnplaced); !reflect.DeepEqual(got, want) {
+				t.Errorf("without the policies an outsider reads %s as\n%+v\nwant the hidden issues in it:\n%+v", path, got, want)
+			}
+		}
+	})
+	t.Run("the issues of one priority", func(t *testing.T) {
+		listed := func(path, login string) ([]string, int) {
+			t.Helper()
+			answer := decodeBody[struct {
+				Issues []displaymodel.IssueSummary `json:"issues"`
+				Items  []displaymodel.IssueSummary `json:"items"`
+				Total  int                         `json:"total"`
+			}](t, get(t, rig.handler, path, login))
+			return summaryKeys(append(answer.Issues, answer.Items...)), answer.Total
+		}
+		for _, path := range []string{"/api/v1/issues?limit=50&advances=" + priority, "/api/v2/issues?limit=50&sort=rank&advances=" + priority} {
+			for login, keys := range map[string][]string{unlistedPerson: parked, brokerTestPerson: allParked} {
+				if got, total := listed(path, login); total != len(keys) || !slices.Equal(got, keys[:50]) {
+					t.Errorf("%s reads %s as %v of %d, want %v of %d", login, path, got, total, keys[:50], len(keys))
+				}
+			}
+		}
+	})
 }

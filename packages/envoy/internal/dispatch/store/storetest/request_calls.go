@@ -444,6 +444,17 @@ const (
 	catalogueHiddenMessage   = `update public.messages set target_owner_required = true where id = '` + catalogueMessageID + `'`
 	catalogueLimitedViewer   = `select set_config('dispatch.viewer_open', 'false', true)`
 	catalogueUnseenProject   = `insert into public.projects (key, name, default_assignee, visibility) values ('CATUNSEEN', 'catalogue unseen', 'a', 'private') on conflict do nothing`
+	catalogueHushUnseen      = `select set_config('dispatch.viewer_sees', (select string_agg(key, ',') from public.projects where key <> 'HUSH'), true)`
+	catalogueSharedNodes     = `insert into public.graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
+			owner, subject_parties, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required)
+		select kind, id, kind, 'project', 'live', attributes::jsonb, timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1, 'deployment', '{}', '{}', false, '{}', false
+		from (values ('lens_kind', 'cat-lens', '{}'), ('constraint', 'cat-constraint', '{}'), ('supertag', 'cat-supertag', '{}'),
+			('attribute', 'cat-supertag/points', '{"name":"points","targets":["issue"]}')) named(kind, id, attributes) on conflict do nothing`
+	catalogueSharedTuples = `insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted,
+			owner, parties, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required)
+		select from_kind, from_id, kind, to_kind, to_id, timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1, true, 'deployment', '{}', '{}', false, '{}', false
+		from (values ('lens_kind', 'cat-lens', 'constrained_by', 'constraint', 'cat-constraint'), ('lens_kind', 'cat-lens', 'title', 'value', 'catalogue'),
+			('attribute', 'cat-supertag/points', 'attribute_of', 'supertag', 'cat-supertag')) named(from_kind, from_id, kind, to_kind, to_id)`
 
 	catalogueSearch = `public.dispatch_search_items('condition_words', '', 'catalogueword'::tsquery, null, null, null, null, null, null, null, 100, null, null, null)`
 )
@@ -460,14 +471,13 @@ var (
 	// asks for the kinds in turn and stops at the first, so only such a repository reaches the later ones.
 	cataloguePullRequestCalls = func(admission string) []OwnerFunctionCall {
 		const (
-			unseen = `select set_config('dispatch.viewer_sees', (select string_agg(key, ',') from public.projects where key <> 'HUSH'), true)`
 			listed = `create temp table listed on commit drop as select repo, number from public.pull_request_items`
 			asked  = `grant select on listed to dispatch_app`
 		)
 		return []OwnerFunctionCall{
-			{Setup: []string{unseen, listed, asked}, SQL: admission},
-			{Setup: []string{unseen, listed, asked, `insert into public.pull_request_item_claim_marks (repo, number) select repo, number from listed`}, SQL: admission},
-			{Setup: []string{unseen, `create temp table listed on commit drop as select distinct repo, 999999 as number from public.deploys`, asked}, SQL: admission},
+			{Setup: []string{catalogueHushUnseen, listed, asked}, SQL: admission},
+			{Setup: []string{catalogueHushUnseen, listed, asked, `insert into public.pull_request_item_claim_marks (repo, number) select repo, number from listed`}, SQL: admission},
+			{Setup: []string{catalogueHushUnseen, `create temp table listed on commit drop as select distinct repo, 999999 as number from public.deploys`, asked}, SQL: admission},
 		}
 	}
 )
@@ -526,7 +536,20 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: ownerCalls(`select * from public.dispatch_ask_state_event_keys(array['` + catalogueAskID + `'])`),
 	},
 	"dispatch_block_type_pointer_targets": {
-		Calls: ownerCalls(`select public.dispatch_block_type_pointer_targets('check', 'serves')`),
+		Rows:  []string{catalogueSharedNodes, catalogueSharedTuples},
+		Calls: ownerCalls(`select public.dispatch_block_type_pointer_targets('cat-supertag', 'points')`),
+	},
+	"dispatch_ci_receipts_current": {
+		Rows: []string{
+			`insert into public.ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at, raw_stream)
+				values ('acme/catalogue', 1, 'cat-head', 'check', 1, '', 1, 'cat-delivery', 1, 5, now(), 'ENVOY_NOTIFICATIONS')`,
+			`insert into public.applied_deliveries (delivery_id, effect) values ('cat-delivery', 'ci_check')`,
+			`insert into public.ci_event_held (delivery_id, effect) values ('cat-delivery', 'ci_check')`,
+			`insert into public.ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+				values (999999, 'activate', 'cat-lane', '', now(), 1, 1, '', '{}')`,
+			`insert into public.ci_lane_covers (generation, repo, head_sha, covered_at, covered_delivery) values (999999, 'acme/catalogue', 'cat-head', now(), '')`,
+		},
+		Calls: ownerCalls(`select public.dispatch_ci_receipts_current('acme/catalogue', 'cat-head')`),
 	},
 	"dispatch_comment_anchor_keys": {
 		Rows:  []string{catalogueComments},
@@ -705,9 +728,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: ownerCalls(`select * from public.dispatch_session_ask_keys(array['cat-session'])`),
 	},
 	"dispatch_shared_catalogue": {
+		Rows:  []string{catalogueSharedNodes, catalogueSharedTuples},
 		Calls: ownerCalls(`select public.dispatch_shared_catalogue()`),
 	},
 	"dispatch_shared_catalogue_tuples": {
+		Rows:  []string{catalogueSharedNodes, catalogueSharedTuples},
 		Calls: ownerCalls(`select public.dispatch_shared_catalogue_tuples()`),
 	},
 	"dispatch_session_failed_delivery_event_keys": {
@@ -738,10 +763,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		),
 	},
 	"dispatch_viewer_closed_repositories": {
-		Calls: ownerCalls(`select public.dispatch_viewer_closed_repositories()`),
+		Calls: []OwnerFunctionCall{{Setup: []string{catalogueHushUnseen}, SQL: `select public.dispatch_viewer_closed_repositories()`}},
 	},
 	"dispatch_viewer_hidden_named_repositories": {
-		Calls: ownerCalls(`select public.dispatch_viewer_hidden_named_repositories()`),
+		Calls: []OwnerFunctionCall{{Setup: []string{catalogueHushUnseen}, SQL: `select public.dispatch_viewer_hidden_named_repositories()`}},
 	},
 	"dispatch_viewer_projects": {
 		Rows: []string{catalogueProject},
@@ -752,6 +777,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"dispatch_viewer_sees_every_project": {
 		Calls: ownerCalls(`select public.dispatch_viewer_sees_every_project()`),
+	},
+	"dispatch_window_file_list_current": {
+		Rows:  []string{`insert into public.merge_window_base_force_pushes (repo, base_ref, pushed_at, invalidated_at) values ('acme/catalogue', 'main', now(), now())`},
+		Calls: ownerCalls(`select public.dispatch_window_file_list_current('acme/catalogue', 'main', now() - interval '1 day')`),
 	},
 	"dispatch_writer_keys": {
 		Rows: []string{catalogueProject, catalogueSession},

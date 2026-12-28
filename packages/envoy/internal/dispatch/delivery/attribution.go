@@ -292,11 +292,12 @@ const attributionSubjects = `subjects as (
 	select distinct key from candidates where key is not null
 )`
 
-var attributionCandidatesQuery = attributionCandidatesOf(attributionOneColumns)
+var attributionCandidatesQuery = `with recursive ` + attributionCandidatesOf(attributionOneColumns)
 
-// attributionCandidatesOf is the candidates of one pull request, whose words are the columns of c.
+// attributionCandidatesOf is the candidates of one pull request, whose words are the columns of c. It follows the
+// words "with recursive", which the keyedwrite rule reads at each statement that a route runs.
 func attributionCandidatesOf(c attributionColumns) string {
-	return `with recursive ` + attributionCitedHeld(c) + `, ` + attributionKeysHeld(c) + `, candidates as (
+	return attributionCitedHeld(c) + `, ` + attributionKeysHeld(c) + `, candidates as (
 	` + attributionCandidates(c) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
 select c.key, c.source, c.rank, c.n, ` + attributionHeld(c.Repo) + ` as held

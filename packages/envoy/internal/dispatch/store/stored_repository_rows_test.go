@@ -506,12 +506,12 @@ const linksByTheirAddress = `
 	do $$
 	declare
 		held constant text := pg_get_functiondef('public.pull_request_item_claims(text, integer)'::regprocedure);
-		numbered constant text := 'and link.part[3] = (p_number)::text';
+		links constant text := 'from public.issue_external_links l';
 	begin
-		if strpos(held, numbered) = 0 then
-			raise exception 'the claims of a pull request no longer match the number of a link by %', numbered;
+		if strpos(held, links) = 0 then
+			raise exception 'the claims of a pull request no longer read its links by %', links;
 		end if;
-		execute replace(held, numbered, numbered || ' and lower(l.url) = ''https://github.com/'' || n.repo || ''/pull/'' || p_number');
+		execute replace(held, links, 'from (select * from public.issue_external_links a where lower(a.url) = ''https://github.com/'' || n.repo || ''/pull/'' || p_number) l');
 	end $$;
 	select public.refresh_pull_request_item_claims(repo, number) from pull_request_heads`
 
