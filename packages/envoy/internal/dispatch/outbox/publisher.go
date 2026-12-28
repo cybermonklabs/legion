@@ -84,8 +84,9 @@ type Deps struct {
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
 	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
 	// renewal back.
-	Store     *store.Store
-	Publisher Publisher
+	Store       *store.Store
+	UnsentReads *store.Pool
+	Publisher   Publisher
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
@@ -144,6 +145,8 @@ type Deps struct {
 	// "holder".
 	PublishFailures  *metrics.Counter
 	RoleForwardsHeld *metrics.Counter
+	SendTimes        *SendTimes
+	EventsPublished  *metrics.Counter
 	// Metrics is the registry New registers the gauges of the fallback copies held behind an
 	// earlier event on (heldCopies.register); nil registers none, as this package's tests run it.
 	Metrics *metrics.Registry
@@ -1131,6 +1134,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	args = append(args, stored...)
 	var holds bool
 	var recordedWarnings []int64
+	var closed int64
 	if err := deps.lanes.statement(func() error {
 		return deps.Store.Pool.QueryRow(ctx, `
 		with event_record_hold as (
@@ -1199,13 +1203,16 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			where e.id = o.id and e.published_at is null
 			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
-			returning d.id as warning_id
+			returning o.state = 'published' as closed, d.id as warning_id
 		)`+arms+`
-		select mine, (select array_agg(warning_id) from recorded where warning_id is not null) from event_record_hold
-	`, args...).Scan(&holds, &recordedWarnings)
+		select mine, (select count(*) from recorded where closed),
+			(select array_agg(warning_id) from recorded where warning_id is not null)
+		from event_record_hold
+	`, args...).Scan(&holds, &closed, &recordedWarnings)
 	}); err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
 	}
+	deps.EventsPublished.Add(closed)
 	for _, id := range recordedWarnings {
 		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
 	}
