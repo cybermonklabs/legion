@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -65,7 +67,7 @@ func TestATransitionWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
 		t.Fatalf("the child = %s once the gate's tree recorded it, want admitted: its first phase waits for a slot of its own", got)
 	}
-	assertQueuedStatusWrites(t, pool)
+	assertNoStatusWrites(t, pool)
 
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Planning)
@@ -78,5 +80,28 @@ func TestATransitionWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	if got := issueRecord(t, pool, "LEGION-209"); got.Status != "in_progress" {
 		t.Fatalf("the child in implementing carries status %q, want in_progress", got.Status)
 	}
-	assertQueuedStatusWrites(t, pool)
+	assertNoStatusWrites(t, pool)
+}
+
+func assertNoStatusWrites(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	var queued []string
+	rows, err := pool.Query(t.Context(), `select issue || ': ' || payload::text from outbox where kind = $1 order by id`, string(record.OutboxKindDispatchStatus))
+	if err != nil {
+		t.Fatalf("read the queued status writes: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row string
+		if err := rows.Scan(&row); err != nil {
+			t.Fatalf("scan a queued status write: %v", err)
+		}
+		queued = append(queued, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate the queued status writes: %v", err)
+	}
+	if len(queued) != 0 {
+		t.Fatalf("queued status writes = %q, want none", queued)
+	}
 }

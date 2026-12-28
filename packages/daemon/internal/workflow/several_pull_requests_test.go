@@ -102,6 +102,9 @@ func closedAtRead(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fa
 	t.Helper()
 	closedDone(t, pool, key, after)
 	readTheChecks(t, pool, apply, key)
+	if got := storedIssue(t, pool, key); got.Status != "done" {
+		closeAskedThenClosed(t, pool, apply, key)
+	}
 	if got := storedIssue(t, pool, key); got.Phase != phase.Done || got.Status != "done" {
 		t.Fatalf("after %s and the read of its checks %s stands in %s at %s, want done", after, key, got.Phase, got.Status)
 	}

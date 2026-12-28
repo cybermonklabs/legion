@@ -28,16 +28,6 @@ func runningChange(t *testing.T, at phase.Phase, status string, hold *record.Hol
 	return rig, requests[0], gatesOf(t, rig.pool, waitChild)
 }
 
-func (r *waitRig) reassertions(issue, status string) int {
-	r.t.Helper()
-	var count int
-	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
-		and payload->>'kind' = $2 and payload->>'status' = $3`, issue, string(record.ReassertStatusRow), status).Scan(&count); err != nil {
-		r.t.Fatalf("count the re-assertions of %s: %v", issue, err)
-	}
-	return count
-}
-
 func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -58,10 +48,7 @@ func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 		t.Run(fmt.Sprintf("the %s's todo in %s", tc.asker, tc.at), func(t *testing.T) {
 			t.Parallel()
 			rig, request, gates := runningChange(t, tc.at, tc.status, nil)
-			before := rig.issue(waitChild)
-			if got := rig.reassertions(waitChild, tc.status); got != 0 {
-				t.Fatalf("%s holds %d re-assertions of %s before the todo, want none", waitChild, got, tc.status)
-			}
+			before, rows := rig.issue(waitChild), len(statusWrites(t, rig.pool, waitChild))
 			rig.fact(todoBy(tc.asker, before.LastDispatchSeq+1))
 			got := rig.issue(waitChild)
 			if got.Generation != changeGeneration || got.NextChange != changeGeneration || got.NextChanges != 1 || got.Phase != tc.at ||
@@ -77,8 +64,8 @@ func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 			if after := gatesOf(t, rig.pool, waitChild); !reflect.DeepEqual(after, gates) {
 				t.Fatalf("the gates of %s after the %s's todo = %+v, want them as they stood, %+v", waitChild, tc.asker, after, gates)
 			}
-			if got := rig.reassertions(waitChild, tc.status); got != 1 {
-				t.Fatalf("%s holds %d re-assertions of %s after the %s's todo, want one", waitChild, got, tc.status, tc.asker)
+			if got := statusWrites(t, rig.pool, waitChild); len(got) != rows {
+				t.Fatalf("%s's status rows after the %s's todo = %+v, want the %d it held before: Dispatch's todo stands", waitChild, tc.asker, got, rows)
 			}
 		})
 	}
@@ -108,9 +95,6 @@ func TestATodoOnAChildWithNoRunningChangeTakesItsOwnDoor(t *testing.T) {
 		if got := rig.issue(waitChild); got.Generation != waitGeneration+1 || got.Phase != phase.Admitted || got.NextChange != 0 {
 			t.Fatalf("%s after the todo stands at generation %d in %s with change %d, want today's rerun at generation %d at admitted, no change",
 				waitChild, got.Generation, got.Phase, got.NextChange, waitGeneration+1)
-		}
-		if got := rig.reassertions(waitChild, "in_progress"); got != 0 {
-			t.Fatalf("%s holds %d re-assertions of in_progress after its rerun, want none", waitChild, got)
 		}
 	})
 	t.Run("a merged child in verifying starts its next change", func(t *testing.T) {
@@ -152,7 +136,7 @@ func TestATodoOnARunningNextChangeOfATreeThatIsNotLiveIsLeftToAdmission(t *testi
 			t.Parallel()
 			rig, request, gates := runningChange(t, phase.Implementing, "in_progress", nil)
 			tc.apart(t, rig)
-			before := rig.issue(waitChild)
+			before, rows := rig.issue(waitChild), len(statusWrites(t, rig.pool, waitChild))
 			rig.fact(todoBy("controller", before.LastDispatchSeq+1))
 			got := rig.issue(waitChild)
 			if got.Generation != changeGeneration || got.NextChange != changeGeneration || got.NextChanges != 1 || got.Phase != phase.Implementing ||
@@ -168,8 +152,8 @@ func TestATodoOnARunningNextChangeOfATreeThatIsNotLiveIsLeftToAdmission(t *testi
 			if after := gatesOf(t, rig.pool, waitChild); !reflect.DeepEqual(after, gates) {
 				t.Fatalf("the gates of %s after the todo = %+v, want them as they stood, %+v", waitChild, after, gates)
 			}
-			if got := rig.reassertions(waitChild, "in_progress"); got != 0 {
-				t.Fatalf("%s holds %d re-assertions of in_progress after the todo, want none: its tree is not live", waitChild, got)
+			if got := statusWrites(t, rig.pool, waitChild); len(got) != rows {
+				t.Fatalf("%s's status rows after the todo = %+v, want the %d it held before: its tree is not live", waitChild, got, rows)
 			}
 		})
 	}

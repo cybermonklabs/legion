@@ -127,21 +127,23 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Error("dispatch: start the merge bot", "error", err)
 		startup.exitBoot()
 	}
-	switch {
-	case !runner.allows(jobMergeWindowReconcile):
-	case len(mergeWindow) > 0:
+	if gitHub := appCtx.GitHub(); gitHub != nil && runner.allows(jobMergeWindowReconcile) {
 		botRepos := mergeBotRepositories(boot.MergeBotModes, mergeWindow)
-		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
+		window := delivery.NewWindowReconcile(database.Pool, gitHub, cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
 			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(botRepos).WithGitHubReadiness(botRepos)
-		if natsClient != nil {
+			WithEveryPullRequest(botRepos).WithGitHubReadiness(botRepos).WithRepositoryBranchRefresh()
+		if natsClient != nil && len(mergeWindow) > 0 {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
 		}
 		runner.startJob(jobMergeWindowReconcile, func() {
 			windowLeases := leases.jobs[jobMergeWindowReconcile]
 			window.Run(ctx, windowLeases, windowLeases, windowLeases, windowRefreshWake, boot.LeaseInterval)
 		})
+	}
+	switch {
+	case !runner.allows(jobMergeWindowReconcile):
+	case len(mergeWindow) > 0:
 		worker := appCtx.ConflictWorker()
 		broker, err := openBroker(boot, slog.Default())
 		if err != nil {

@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -101,7 +102,14 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	if recorded != nil && (recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
 		return InWorkflow(*recorded)
 	}
-	if recorded != nil && recorded.Status == DoneStatus && child.Seq > 0 {
+	// A child the daemon closed on its checks has finished its work, and the daemon no longer
+	// commits done itself: its status stays at the phase it ended in until Dispatch's close
+	// arrives. Its parent is not held through that interval, unless the record has taken the child
+	// back into its work, or a row the record has not applied takes it back.
+	if recorded != nil && ClosedByItsRecord(*recorded) && child.Seq > 0 {
+		if backInItsWork(*recorded) {
+			return true
+		}
 		if child.Status == "todo" {
 			return ClosedMemberTodo(*recorded, child.Status, child.Seq)
 		}
@@ -120,8 +128,47 @@ func closedByRecord(row DispatchIssueRow, child *Issue) bool {
 		!(child.Behind(row.Seq) && row.Status != child.DispatchStatus)
 }
 
+// ClosedByItsRecord states the record of an issue that has finished its work: the daemon committed
+// done itself, or it closed the issue on its checks and keeps the status the issue ended in until
+// Dispatch's close arrives. ChildOpen's arm for such a child, ClosedMemberTodo and the listing
+// gates of the daemon read this one condition, since a recorded status of done no longer says on
+// its own that the daemon finished with the issue.
+func ClosedByItsRecord(recorded Issue) bool {
+	return recorded.Status == DoneStatus || recorded.Phase == phase.Done && recorded.ClosedOnChecksAt != nil
+}
+
+// backInItsWork states a child the daemon closed on its checks that a move which is not the
+// daemon's has since taken back into its work, so that its parent waits for it again. Two things
+// must hold:
+//
+//   - the status the record applied is inside the workflow. The record keeps the phase it ended
+//     in until Dispatch's close arrives, so the applied status, not the record's standing, says
+//     this: InWorkflow reads a phase-done record as out of the workflow whatever its status;
+//   - the stored wait carries a move past the close that was not the daemon's. closeOnChecks
+//     stamps the sequence it closed at (StoredWait.ClosedAtSeq), and the workflow's Dispatch-event
+//     path stamps StoredWait.PersonMovedAtSeq when it applies a status move whose actor is not the
+//     daemon (markPersonMovePastClose). Nothing read here can stand in for that stamp: the status
+//     a person's move applies and the status the child ended in are the same word, so sequence and
+//     status alone read the daemon's own echo as a person's move, and Issue.MovedAt reads the same
+//     way, because an admission pass stamps it for the daemon's listed echo too.
+//
+// A record whose stored wait carries no close sequence — one written before the close stamped it,
+// or one this reader cannot parse — answers false, so such a child reads as closed, which is what
+// the rules below it already say. ChildOpen answers a bool, so there is no error to carry out; a
+// stored wait that will not parse is read by the writers of close-wait.md, which do report it.
+func backInItsWork(recorded Issue) bool {
+	if recorded.ClosedOnChecksAt == nil || OutOfWorkflow(recorded.DispatchStatus) {
+		return false
+	}
+	var stored StoredWait
+	if len(recorded.CloseWait) == 0 || json.Unmarshal(recorded.CloseWait, &stored) != nil {
+		return false
+	}
+	return stored.ClosedAtSeq > 0 && stored.PersonMovedAtSeq > stored.ClosedAtSeq
+}
+
 func ClosedMemberTodo(recorded Issue, status string, seq int64) bool {
-	return status == "todo" && recorded.Status == DoneStatus && recorded.HandedOverFrom == "" &&
+	return status == "todo" && ClosedByItsRecord(recorded) && recorded.HandedOverFrom == "" &&
 		!claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Behind(seq)
 }
 

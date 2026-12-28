@@ -113,14 +113,15 @@ func validateTaskPlan(tasks []PlanTask) error {
 
 // SyncTaskPlan updates task slots for a selected plan while the caller holds the issue lock.
 // It preserves attempts, reports and archives, and refuses to reopen custody that has not ended.
-func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan) error {
+func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan, reasons map[string]string) error {
 	if !selected.TaskForm() {
 		return nil
 	}
 	keys := make([]string, len(selected.Tasks))
 	slugs := make([]string, len(selected.Tasks))
+	defects := make([]string, len(selected.Tasks))
 	for i, task := range selected.Tasks {
-		keys[i], slugs[i] = task.TaskKey(), task.ID
+		keys[i], slugs[i], defects[i] = task.TaskKey(), task.ID, task.FixesDefect
 	}
 	reopened, err := reopenCancelledTasks(ctx, tx, issue, keys)
 	if err != nil {
@@ -149,23 +150,29 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		delete(old, key)
 	}
 	_, err = tx.Exec(ctx, `
-		insert into workflow_task_slots as slot (issue_key, task_key, task_id)
-		select $1, t.key, t.slug from unnest($2::text[], $3::text[]) t(key, slug)
+		insert into workflow_task_slots as slot (issue_key, task_key, task_id, fixes_defect)
+		select $1, t.key, t.slug, nullif(t.defect, '')::uuid from unnest($2::text[], $3::text[], $4::text[]) t(key, slug, defect)
 		on conflict (issue_key, task_key) do update
-		set task_id = excluded.task_id, cancelled = false,
+		set task_id = excluded.task_id, fixes_defect = excluded.fixes_defect, cancelled = false, cancel_reason = null,
 		    attempt = case when slot.cancelled then null else slot.attempt end,
 		    closed_at = case when slot.cancelled then null else slot.closed_at end,
 		    release_id = case when slot.cancelled then null else slot.release_id end
-		where slot.cancelled or slot.task_id <> excluded.task_id
-	`, issue, keys, slugs)
+		where slot.cancelled or slot.task_id <> excluded.task_id or slot.fixes_defect is distinct from excluded.fixes_defect
+			or slot.cancel_reason is not null
+	`, issue, keys, slugs, defects)
 	if err != nil {
 		return err
 	}
 	if len(old) > 0 {
+		given, err := json.Marshal(reasons)
+		if err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `
-			update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1
+			update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1,
+				cancel_reason = $3::jsonb->>task_id
 			where issue_key = $1 and not cancelled and not (task_key = any($2::text[]))
-		`, issue, keys)
+		`, issue, keys, given)
 		if err != nil {
 			return err
 		}

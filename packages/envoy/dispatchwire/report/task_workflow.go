@@ -115,6 +115,7 @@ type TaskSlot struct {
 	ReleaseID         string       `json:"release_id,omitempty"`
 	ClosedAt          *time.Time   `json:"closed_at,omitempty"`
 	Cancelled         bool         `json:"cancelled"`
+	CancelReason      *string      `json:"cancel_reason"`
 	Ready             bool         `json:"ready"`
 	LaunchReady       bool         `json:"launch_ready"`
 	Role              string       `json:"role"`

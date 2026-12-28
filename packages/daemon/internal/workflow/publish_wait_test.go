@@ -81,7 +81,7 @@ func TestACloseMakesTheWaitingRowDueAndQueuesNoSecond(t *testing.T) {
 
 	rig.withdraw(waitRoot, defect, "same as the merged fix")
 
-	rig.stands(waitRoot, phase.Done, "done")
+	rig.stands(waitRoot, phase.Done, "testing")
 	after := issueOutboxOf(t, rig.pool, waitRoot, string(record.OutboxKindCloseWaitPublish))
 	if len(after) != 1 {
 		t.Fatalf("the close_wait_publish rows after the close = %+v, want the one that waited: a second row leaves the older one's backoff holding the done write", after)

@@ -39,9 +39,6 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.correctStatuses(ctx, tx, owners.issues, owners.running, "boot"); err != nil {
-		return intake.Result{}, err
-	}
 	if err := e.startQueuedOwners(ctx, tx, owners, "boot"); err != nil {
 		return intake.Result{}, err
 	}

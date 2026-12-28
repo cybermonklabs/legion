@@ -59,7 +59,7 @@ func TestAFailAfterTheCloseOfAMergeWhoseChecksAlreadyPassedTellsTheController(t 
 	readStampedAfter(t, rig, waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	rig.mergeRoot()
 	rig.fact(intake.ControllerTick{})
-	rig.stands(waitRoot, phase.Done, "done")
+	closedOnChecks(t, rig, waitRoot)
 	rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 20, ResultID: "result-9", Check: "c-after", Verdict: "fail"})
 	if told := closedCheckFailedReasons(t, rig, waitRoot); len(told) != 1 {
 		t.Fatalf("closed-check-failed notices of %s = %q, want one: its close was the judge's, on its checks", waitRoot, told)

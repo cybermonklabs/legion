@@ -60,6 +60,7 @@ const (
 	callerIssuePlan
 	callerTaskExecutionDaemon
 	callerTaskRelease
+	callerIssueCloser
 )
 
 type callerKindFacts struct {
@@ -243,6 +244,10 @@ func (kind callerKind) facts() callerKindFacts {
 		return callerKindFacts{name: "callerTaskRelease", auth: "any", code: apicode.RunReportForbidden, path: "key",
 			message:  "only a signed-in person or the issue's own proven daemon can release task custody",
 			lateGate: (*server).gateTaskCustodyWriter}
+	case callerIssueCloser:
+		return callerKindFacts{name: "callerIssueCloser", auth: "any", code: apicode.CloseCallerForbidden, path: "key",
+			message:  "only the issue's proven project daemon or a person can close an issue on Dispatch's verified basis",
+			lateGate: (*server).gateIssueCloser}
 	}
 	return callerKindFacts{}
 }
