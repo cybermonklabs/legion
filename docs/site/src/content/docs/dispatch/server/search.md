@@ -477,7 +477,7 @@ A database that ranks with the built-in text search moves to BM25 by itself once
 2. Restart the server, then restart every process of Dispatch.
    The boot creates the extension.
    Where its login may not, the boot logs `CREATE EXTENSION pg_textsearch`, which an administrator runs in Dispatch's database before one more restart of every process.
-   Where the search table is too large for the boot to build its indexes, only a process whose roles include `worker`, and that started after the extension was created, builds the BM25 indexes.
+   Where the search table is too large for the boot to build its indexes, only a process whose roles include `worker`, and whose boot found the extension or created it, builds the BM25 indexes.
 
 3. The boot logs `dispatch: keyword search ranks with BM25`, and Dispatch builds the BM25 indexes.
    Until every search index is built, an answer carries `degraded: indexes_building`, unless its meaning half already marked it, and can miss the items of a kind whose index is missing, as in every other index build.
