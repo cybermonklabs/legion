@@ -225,6 +225,11 @@ func TestOneIDOverTheRouteAndTheHandOverStoresOneMessage(t *testing.T) {
 				return passEnvelope(role, "agent", passSender, bus.PublishDedupePrefix+id.New(), "one id")
 			},
 			func(t *testing.T, item contracts.Envelope) passedAs { return rig.route(t, rig.token, item, nil) }, true},
+		{"a session's notice of a stall", passSession(passSender, "INFRA"),
+			func(role, _ string) contracts.Envelope {
+				return passEnvelope(role, "agent", passSender, bus.PublishDedupePrefix+"legion-stall:toolu_"+id.New(), "one notice")
+			},
+			func(t *testing.T, item contracts.Envelope) passedAs { return rig.route(t, rig.token, item, nil) }, true},
 		{"a session's dedupe key", passSession(passSender, "INFRA"),
 			func(role, _ string) contracts.Envelope {
 				return passEnvelope(role, "agent", passSender, "own-key-"+id.New(), "one id")
