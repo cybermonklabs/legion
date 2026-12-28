@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (p *podLife) controllerStepRuns() map[string]func(*upgradeStep) {
@@ -56,7 +55,7 @@ func (p *podLife) readyController(s *upgradeStep, within time.Duration, not stri
 		c.held = operatorClaimOf(p.listed(p.controller))
 		at := c.held.Locator
 		if at == nil || at.Sandbox == nil || c.held.InTurn ||
-			(c.held.State != string(supervise.StateReady) && c.held.State != string(supervise.StateIdle)) {
+			c.held.State != string(api.ClaimRunning) {
 			return false, p.controllerLine()
 		}
 		pod, ok := p.podNamed(s, at.Sandbox.Name)
@@ -151,7 +150,7 @@ func (p *podLife) controllerStartOverUnboundLauncher(s *upgradeStep, recreate bo
 			s.fail("UNKNOWN: no start of the controller reached a suspension of its pod %s within 5m0s of the operator's stop, so the run cannot judge the start: the retry's answer %q; the controller %s; the gate's suspensions %+v",
 				c.pod.UID, retry, p.controllerLine(), p.gate.endingsSince(planted))
 		case <-tick.C:
-			if retried == nil && retry == "" && operatorClaimOf(p.listed(p.controller)).State == string(supervise.StateFailed) {
+			if retried == nil && retry == "" && operatorClaimOf(p.listed(p.controller)).State == string(api.ClaimFailedToStart) {
 				p.controllerKeepsItsPod(s, c, planted, "by the operator's stop")
 				retried = p.retryController(s)
 			}

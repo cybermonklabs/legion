@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -360,7 +359,7 @@ func (p *podLife) ownActLetsItsStartGoOn(s *upgradeStep) {
 	}
 	s.note("at %s the operator paused the project: %d", time.Now().UTC().Format(time.RFC3339Nano), status)
 	if !testwait.Holds(3*time.Minute, 2*time.Second, func() bool {
-		return operatorClaimOf(r.listed(r.implementer)).State == string(supervise.StateQueued)
+		return operatorClaimOf(r.listed(r.implementer)).State == string(api.ClaimQueued)
 	}) {
 		s.fail("UNKNOWN: %s did not read queued within 3m0s of the pause: %s", r.implementer, upgradeClaimLine(r.listed(r.implementer)))
 	}
@@ -412,7 +411,7 @@ func (p *podLife) ownActLetsItsStartGoOn(s *upgradeStep) {
 	var running api.OperatorClaim
 	s.await(podLifeSettledStart, "the implementer to run in a pod other than "+r.pod1.UID, func() (bool, string) {
 		running = operatorClaimOf(r.listed(r.implementer))
-		return running.State == string(supervise.StateRunning) && running.Locator != nil && running.Locator.Sandbox != nil &&
+		return running.State == string(api.ClaimRunning) && running.Locator != nil && running.Locator.Sandbox != nil &&
 			running.Locator.Sandbox.PodUID != "" && running.Locator.Sandbox.PodUID != r.pod1.UID, upgradeClaimLine(r.listed(r.implementer))
 	})
 	s.note("the implementer %s runs in pod %s; the act records %s", r.implementer, running.Locator.Sandbox.PodUID, podLifeActLine(p.issueActs(s)))
