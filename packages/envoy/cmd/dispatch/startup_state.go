@@ -133,6 +133,7 @@ type startupState struct {
 	waitPush         func()
 	waitShares       func()
 	waitCancel       func()
+	waitMergeReads   func()
 	stopGitHubRate   func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
