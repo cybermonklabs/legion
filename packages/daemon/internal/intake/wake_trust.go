@@ -132,8 +132,6 @@ func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, 
 	return wakeTrustLookup{record: record, rejectedMount: mountErr}, nil
 }
 
-func projectWakeConsumerName(project string) string { return WakeConsumerName(project) + "-project" }
-
 func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamInfo) (*projectWake, error) {
 	if c.spec.WakeTrustFile == "" {
 		return nil, nil
@@ -154,7 +152,7 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 	if err != nil {
 		return nil, err
 	}
-	name := projectWakeConsumerName(trust.Project)
+	name := consumernames.ProjectWakeDurable(trust.Project)
 	consumer, err := c.open(ctx, jetstream.ConsumerConfig{Durable: name, FilterSubject: subject,
 		AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait, DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
 		OptStartSeq: trust.Sequence + 1})
