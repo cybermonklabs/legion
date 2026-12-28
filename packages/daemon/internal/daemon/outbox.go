@@ -844,7 +844,7 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 	if record.LaneOf(row.Kind) == record.LaneLifecycle && !errors.Is(cause, wait.ErrWaiting) && !wait.OnlyRoutine(cause) {
 		failedAt = &now
 	}
-	return r.retryAt(ctx, row, nextAt, cause, failedAt)
+	return r.putBack(ctx, row, cause, record.OutboxRetry{NextAt: nextAt, FailedAt: failedAt})
 }
 
 var readAgainKinds = []record.OutboxKind{record.OutboxKindCloseRead, record.OutboxKindPullRequestLinkRead}
@@ -854,10 +854,6 @@ func retryDelay(kind record.OutboxKind, attempts int) time.Duration {
 		return fault.BackoffUpTo(attempts, workflow.ReadAgainMost)
 	}
 	return fault.Backoff(attempts)
-}
-
-func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error, failedAt *time.Time) error {
-	return r.putBack(ctx, row, cause, record.OutboxRetry{NextAt: nextAt, FailedAt: failedAt})
 }
 
 // deferAt puts back a row that runs no effect this time: one deferred behind another row's GitHub

@@ -1004,10 +1004,7 @@ var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` a
 
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
-var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle,
-	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
-	OutboxKindTaskAttestationRead,
-	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
+var lifecycleIndexKinds = laneKinds[LaneLifecycle]
 
 var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
 
@@ -1020,8 +1017,6 @@ func kindInList(kinds []OutboxKind) builtSQL {
 }
 
 var lifecycleKindInList = kindInList(lifecycleIndexKinds)
-
-var lifecycleLaneKindInList = kindInList(laneKinds[LaneLifecycle])
 
 var stateKindNames = kindNames(laneKinds[LaneState])
 
@@ -1039,7 +1034,7 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 		order by head.state_seq limit 1) outbox
 		where outbox.project = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
 
-var claimRowSQL builtSQL = `update outbox set lease_token = $7, lease_until = $8,
+var claimRowSQL builtSQL = `update outbox set lease_token = $7, lease_until = $8, deferred_until = null,
 		lease_slot_admitted_at = case when outbox.kind = $3 and ` + startNeedsSlot + `
 			then (select slots.admitted_at from slots where slots.issue = outbox.issue) end
 		where outbox.id = $6 and ` + outboxClaimable + `
