@@ -112,6 +112,10 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a key of no project, whose daemon the caller cannot prove: the caller rule refuses before the project is read",
 			Change: refusalPath("key", "NOPE"), Code: apicode.RunReportForbidden},
 	},
+	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {
+		{Name: "a key of no issue, whose project's daemon the caller cannot prove: the caller rule refuses before the issue is read",
+			Change: refusalPath("key", "NOPE-404"), Code: apicode.RunReportForbidden},
+	},
 	"POST /api/v2/going-requests": {
 		{Name: "a token that names another project, asking of a private project it does not name", Change: refusalGoingInAPrivateProject, Code: apicode.ProjectNotFound},
 	},
