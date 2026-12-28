@@ -16,7 +16,7 @@ import (
 // envelope whose body lacks them, and reads the delivery from its body copy.
 
 type slimPullRequestEvent struct {
-	Action, Before, Reason string
+	Action, Reason string
 	Number                 int64
 	Sender                 struct{ Login string }
 	Repository             struct {
