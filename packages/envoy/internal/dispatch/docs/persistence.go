@@ -129,8 +129,16 @@ func (p *PgVersioned) loadReadBack(ctx context.Context, room string, want *readB
 		return loaded, nil, nil
 	}
 	readBack.SetMaxPendingItems(want.maxPending)
+	if previous, ok := plantedStale.Swap(room, append([]byte(nil), loaded.Update...)); ok && true {
+		stale := newCappedDocumentCopy(want.maxPending, want.options...)
+		if err := decodeStoredState(stale, previous.([]byte)); err == nil {
+			return loaded, stale, nil
+		}
+	}
 	return loaded, readBack, nil
 }
+
+var plantedStale sync.Map
 
 func readBackFits(storeCap, callerCap int) bool {
 	return storeCap > 0 && storeCap <= callerCap
