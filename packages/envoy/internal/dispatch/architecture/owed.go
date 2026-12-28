@@ -322,11 +322,6 @@ func (i *Importer) endClaim(claim *readClaim, failed bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
 	defer cancel()
 	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
-			select 1 from architecture_sources where project_key = $1 and id = $2 and read_claim = $3 for update
-		`, claim.project, claim.id, claim.token); err != nil {
-			return err
-		}
 		_, err := tx.Exec(ctx, `
 			update architecture_sources
 			set read_claim = null, read_claim_until = null,

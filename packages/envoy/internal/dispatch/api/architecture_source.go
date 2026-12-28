@@ -153,8 +153,7 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 			read_owed_at = coalesce(architecture_sources.read_owed_at, now()),
 			read_marks = architecture_sources.read_marks + 1,
 			read_retry_at = null,
-			settings_saves = architecture_sources.settings_saves + 1,
-			answered_marks = 0
+			settings_saves = architecture_sources.settings_saves + 1
 		returning `+architecture.SourceColumns,
 		key, owner+"/"+name, input.Branch, installationID, actorJSON))
 	if err != nil {

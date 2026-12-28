@@ -256,7 +256,7 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 	}
 	// Only a save in Settings changes a source's branch, and the save fences the read whose claim
 	// came before it, so only a change of repository is a move (see lockSourceRow).
-	if updated.Repo == source.Repo {
+	if updated.Repo == source.Repo && updated.Branch == source.Branch {
 		return updated, errFenced
 	}
 	return updated, errSourceMoved
@@ -364,8 +364,7 @@ func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource, claim *r
 		}
 		return lockedSource{}, false, fmt.Errorf("lock architecture source: %w", err)
 	}
-	locked.fenced = locked.fenced || branch != source.Branch
-	return locked, repo != source.Repo, nil
+	return locked, repo != source.Repo || branch != source.Branch, nil
 }
 
 func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, claim *readClaim) (locked lockedSource, repos map[int64]string, moved bool, err error) {
@@ -390,8 +389,7 @@ func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, cla
 		if id == source.ID {
 			found = true
 			locked = state
-			locked.fenced = state.fenced || branch != source.Branch
-			moved = repo != source.Repo
+			moved = repo != source.Repo || branch != source.Branch
 		}
 	}
 	if err := rows.Err(); err != nil {
