@@ -160,8 +160,12 @@ func taskFormVerifiedCloseThenReopen(t *testing.T) {
 }
 
 // A session that is not the daemon's moves the child to todo after its work report and before its merge, so the
-// todo's event names no person and no daemon, and the merge arrives after it. Neither starts waiting or stops
-// unrelated, and the parent's close stays refused; waiting starts only on the child's verified close.
+// todo's event names no person and no daemon, and the merge arrives after it. S ignores that todo on purpose: only a
+// person's or the controller's todo is a lifecycle change of a task-form child (intake/task_issue.go:430-433), and
+// with the parent status rule on Dispatch refuses it for a started child (envoy dispatch/api/issue_status_rights.go:
+// 159-177; this case runs with the rule off, so Dispatch takes it). After the daemon's consumer acknowledged the todo,
+// and its replay, nothing of the child or the parent changed; waiting starts only on the child's verified close
+// (R10, Main 13:01:11Z), which the daemon makes itself after the merge.
 func taskFormSessionReopenBeforeMerge(t *testing.T) {
 	c := newTaskForm(t, "task-form-session-reopen-before-merge", false, true)
 	c.admit()
@@ -169,18 +173,19 @@ func taskFormSessionReopenBeforeMerge(t *testing.T) {
 	work := c.started("child-work-start", c.child.Key, "work", claim.RoleImplementer)
 	c.reportChild(work)
 	c.passDeliveryCheck(c.childPull, "check")
-	moved := c.moves("child-todo-by-session", c.child.Key, "todo", asSession)
+	before := c.standing("child-before-todo")
+	moved := c.consumedMove("child-todo-by-session", c.child.Key, "todo", asSession)
 	c.noteChild("child-todo-by-session")
+	c.ignored("child-todo-by-session", moved, before)
 	c.waits("child-todo-by-session")
 	c.works("child-todo-by-session", unrelated, "unrelated", claim.RoleImplementer)
 	c.childBlocksClose("child-todo-by-session")
 	c.replay("child-todo-replayed", moved)
+	c.ignored("child-todo-replayed", moved, before)
 	c.landDeliveryPull(c.listener, "child-protected", c.childPull, true)
 	c.noteChild("child-merged-after-todo")
-	c.waits("child-merged-after-todo")
-	c.works("child-merged-after-todo", unrelated, "unrelated", claim.RoleImplementer)
-	c.childBlocksClose("child-merged-after-todo")
-	evidence := c.verifyClose(composedTeam{rig: c.home, issue: c.child.Key})
+	evidence := c.daemonClosed("child-verified-close", c.child.Key)
+	c.works("child-closed", unrelated, "unrelated", claim.RoleImplementer)
 	waiting := c.worker(c.home, c.parent.Key, claim.RoleTester)
 	resumed := c.workflow("waiting-after-verified-close", c.parent.Key)
 	c.assertStart(waiting, c.parent.Key, resumed.slot(t, "waiting"))
@@ -202,7 +207,7 @@ func taskFormManualClose(t *testing.T) {
 	}
 	head := c.gitHome.Commit(t, "manual-close-child", map[string]string{"child.txt": "child\n"}, "Delegated child work")
 	c.completed("child-work-report", c.child.Key, work, c.report(work, report.Facts{Summary: "Delegated child work", Commit: head, Body: `{}`}))
-	c.moves("child-manually-closed", c.child.Key, "done", asPerson)
+	c.consumedMove("child-manually-closed", c.child.Key, "done", asPerson)
 	if closed := c.readClose("child-manual-close", c.child.Key); closed.State != "closed" ||
 		closed.Disposition != nil && *closed.Disposition == "verified" {
 		t.Fatalf("the person's move of %s to done = close state %+v; want closed and not verified", c.child.Key, closed)
@@ -454,15 +459,40 @@ func (c *taskForm) newestOf(key string) int64 {
 func (c *taskForm) moves(label, key, status string, identity scratchIdentity) scratchEvent {
 	c.t.Helper()
 	newest := c.newestOf(key)
+	c.write(key, status, identity)
+	return c.appliedMove(label, key, status, identity, newest)
+}
+
+// consumedMove writes a status of key in Dispatch as identity and returns Dispatch's event of it once the daemon's
+// durable Dispatch consumer acknowledged it. S marks an event applied only at its doors, and it acknowledges an event
+// only after the issue worker ends (intake/task_issue.go:902-939), so this barrier tells that the daemon read an event
+// that it may apply or ignore.
+func (c *taskForm) consumedMove(label, key, status string, identity scratchIdentity) scratchEvent {
+	c.t.Helper()
+	newest := c.newestOf(key)
+	c.write(key, status, identity)
+	moved := c.movedEvent(label, key, status, identity, newest)
+	c.consumed(key, moved)
+	return moved
+}
+
+func (c *taskForm) write(key, status string, identity scratchIdentity) {
+	c.t.Helper()
 	if identity == asPerson {
 		c.home.setStatus(key, status)
 	} else {
 		c.home.patch(key, identity, map[string]any{"status": status})
 	}
-	return c.appliedMove(label, key, status, identity, newest)
 }
 
 func (c *taskForm) appliedMove(label, key, status string, identity scratchIdentity, after int64) scratchEvent {
+	c.t.Helper()
+	moved := c.movedEvent(label, key, status, identity, after)
+	c.home.applied(moved)
+	return moved
+}
+
+func (c *taskForm) movedEvent(label, key, status string, identity scratchIdentity, after int64) scratchEvent {
 	c.t.Helper()
 	var moved scratchEvent
 	for _, event := range c.home.issueEvents(key) {
@@ -477,13 +507,13 @@ func (c *taskForm) appliedMove(label, key, status string, identity scratchIdenti
 		c.t.Fatalf("UNKNOWN: %s: Dispatch's event %s of the move of %s to %s names the actor %+v; want %s", label, moved.factID(), key, status, moved.Actor, identity)
 	}
 	composedCapture(c.t, c.name+"-"+label+"-event.json", moved)
-	c.home.applied(moved)
 	return moved
 }
 
 // replay publishes Dispatch's stored notification of event again on each subject whose newest message it is.
 func (c *taskForm) replay(label string, event scratchEvent) {
 	c.t.Helper()
+	var last uint64
 	ctx := c.t.Context()
 	js, err := jetstream.New(testnats.Connect(c.t, c.home.cfg.NatsURLs[0]))
 	if err != nil {
@@ -502,15 +532,100 @@ func (c *taskForm) replay(label string, event scratchEvent) {
 		if err != nil || json.Unmarshal(message.Data, &envelope) != nil || envelope.EventID != event.factID() {
 			continue
 		}
-		if _, err := js.Publish(ctx, subject, message.Data); err != nil {
+		published, err := js.Publish(ctx, subject, message.Data)
+		if err != nil {
 			c.t.Fatal(err)
 		}
+		last = max(last, published.Sequence)
 		subjects = append(subjects, subject)
 	}
 	if len(subjects) == 0 {
 		c.t.Fatalf("UNKNOWN: %s: no subject's newest message is Dispatch's event %s of %s", label, event.factID(), c.child.Key)
 	}
 	c.t.Logf("%s: published Dispatch's event %s of %s again on %q", label, event.factID(), c.child.Key, subjects)
+	dispatchHandled(c.t, js, c.home.cfg.Project, last)
+}
+
+// consumed waits until the daemon's durable Dispatch consumer, legion-go-<project>-dispatch, acknowledged the message
+// of event on each of key's two subjects (the barrier of CarryHandover5's 81a9c052, over dispatchHandled).
+func (c *taskForm) consumed(key string, event scratchEvent) {
+	t := c.t
+	t.Helper()
+	js, err := jetstream.New(testnats.Connect(t, c.home.cfg.NatsURLs[0]))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	ctx := testwait.Context(t)
+	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	var last uint64
+	for _, subject := range []string{dispatchSubject(key, event.Type), dispatchSubject(c.home.cfg.Project+"."+key, event.Type)} {
+		testwait.Eventually(t, fmt.Sprintf("Dispatch event %s (%s, seq %d) to be on %s", event.factID(), event.Type, event.Seq, subject), func() bool {
+			for next := uint64(1); ; {
+				message, err := stream.GetMsg(ctx, next, jetstream.WithGetMsgSubject(subject))
+				if err != nil {
+					return false
+				}
+				var envelope struct {
+					EventID string `json:"event_id"`
+				}
+				if json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == event.factID() {
+					last = max(last, message.Sequence)
+					return true
+				}
+				next = message.Sequence + 1
+			}
+		})
+	}
+	dispatchHandled(t, js, c.home.cfg.Project, last)
+}
+
+// taskFormStanding is what a todo the daemon ignores must leave as it was: the daemon's record of the child, the
+// launches of the plan tasks of the child and the parent, and their plan slots. Generated tasks (merger, retro,
+// production check) follow the merge and the checks, not the todo, so they are left out.
+type taskFormStanding struct {
+	child    string
+	launches []string
+	slots    []string
+}
+
+func (c *taskForm) standing(label string) taskFormStanding {
+	c.t.Helper()
+	issue := c.home.record(c.child.Key)
+	s := taskFormStanding{child: fmt.Sprintf("phase %v, generation %v, next change %v, next changes %v, on a next change %t",
+		issue.Phase, issue.Generation, issue.NextChange, issue.NextChanges, record.OnNextChange(issue))}
+	for _, key := range []string{c.child.Key, c.parent.Key} {
+		for _, launch := range c.taskLaunches(key) {
+			if !strings.HasPrefix(launch, "generated/") {
+				s.launches = append(s.launches, launch)
+			}
+		}
+		for _, slot := range c.workflow(label+"-"+key, key).Tasks {
+			if !strings.HasPrefix(slot.Key, "generated/") {
+				s.slots = append(s.slots, fmt.Sprintf("%s attempt %q ready %t", slot.Key, slot.Attempt, slot.Ready))
+			}
+		}
+	}
+	return s
+}
+
+// ignored holds, for taskFormHold, that the daemon applied no lifecycle change for event and that the child's
+// record, the plan tasks' launches and their slots stand as before.
+func (c *taskForm) ignored(label string, event scratchEvent, before taskFormStanding) {
+	c.t.Helper()
+	c.holds(func() {
+		if c.home.processed("dispatch", event.factID()) {
+			c.t.Fatalf("%s: the daemon applied Dispatch event %s (%s by %+v); want it read and ignored (intake/task_issue.go:430-433)",
+				label, event.factID(), event.Type, event.Actor)
+		}
+		now := c.standing(label)
+		if now.child != before.child || !slices.Equal(now.launches, before.launches) || !slices.Equal(now.slots, before.slots) {
+			c.t.Fatalf("%s: after Dispatch event %s the child and the parent stand %+v; before it %+v; want no lifecycle change, launch or slot change",
+				label, event.factID(), now, before)
+		}
+	})
 }
 
 func (c *taskForm) launchesOf(issue string, role claim.Role) int {
