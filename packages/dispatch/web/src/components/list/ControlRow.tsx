@@ -283,6 +283,7 @@ export interface ControlRowProps<TData = unknown> {
   readonly display?: DisplayMenuProps;
   readonly hint?: ViewPanelProps;
   readonly main?: BarActionProps;
+  readonly narrowClearInMore?: boolean;
   readonly narrowDisplayInMore?: boolean;
   readonly phone?: ControlRowPhone;
   readonly search?: SearchBoxProps;
@@ -302,6 +303,7 @@ export function ControlRow<TData = unknown>({
   display,
   hint,
   main,
+  narrowClearInMore = false,
   narrowDisplayInMore = false,
   phone,
   search,
@@ -348,8 +350,9 @@ export function ControlRow<TData = unknown>({
     ? (action: BarActionProps) => action.checked !== undefined
     : keptInMore;
   const inMore = narrowControls ? actions : actions.filter(goesInMore);
+  const clearInMore = narrowClearInMore && (narrowBar || inPhone);
   const moreActions =
-    clear !== undefined && trigger !== undefined && (narrowControls || inPhone)
+    clearInMore && clear !== undefined && trigger !== undefined
       ? [...inMore, { icon: null, label: "Clear filters", onPress: clear }]
       : inMore;
   const inBar = narrowControls ? NO_ACTIONS : actions.filter((action) => !goesInMore(action));
@@ -551,7 +554,7 @@ export function ControlRow<TData = unknown>({
   let triggerSlot: ReactNode = null;
   if (trigger !== undefined) {
     const tinted = trigger.count !== undefined && trigger.count > 0;
-    const clearShown = clear !== undefined && !narrowBar && !inPhone;
+    const clearShown = clear !== undefined && !narrowBar && !clearInMore;
     const fields = trigger.children;
     triggerSlot = (
       <div className="flex shrink-0 items-stretch" data-row-slot="">

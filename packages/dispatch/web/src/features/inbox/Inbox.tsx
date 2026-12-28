@@ -4712,6 +4712,7 @@ function InboxBody({
       clear={clearFilters}
       display={displayMenu}
       main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
+      narrowClearInMore
       narrowDisplayInMore
       phone={phonePage ? { label: "Inbox options" } : undefined}
       search={header.kind === "page" ? pageSearch : undefined}
