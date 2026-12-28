@@ -318,7 +318,7 @@ func settlementRepairRows(t *testing.T) {
 
 	rows.run(t, "a parked peer update near the cap", func(t *testing.T) {
 		service, artifactID, logs := roundTripService(t)
-		const parked = 512
+		const parked = 64
 		nearCapHistory(t, service, artifactID, func(*pmdoc.Node) int { return parked + 1 })
 		room, log := open(t, service, artifactID)
 		if err := crdt.ApplyUpdateV1(room, parkedPeerCharacters(t, room, parked), "peer"); err != nil {
@@ -332,10 +332,15 @@ func settlementRepairRows(t *testing.T) {
 		if _, updates := log.Drain(); len(updates) != 0 {
 			t.Fatalf("the room committed %d updates, want the repair skipped", len(updates))
 		}
-		if err := crdt.ApplyUpdateV1(newDocumentCopy(), crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
+		fork := newDocumentCopy()
+		if err := crdt.ApplyUpdateV1(fork, crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
 			t.Fatalf("the room's encoding does not decode: %v", err)
 		}
 		requireCapped(t, service, artifactID, logs)
+		typeOneCharacterAtATime(t, fork, fork.StructCount()+8)
+		if structs := fork.StructCount(); structs > maxUpdateItems || refuseUndecodable(fork, maxUpdateItems) == nil {
+			t.Fatalf("an edit that leaves %d structs beside %d parked ones is taken, want it refused, as ygo refuses their encoding past the cap of %d", structs, parked, maxUpdateItems)
+		}
 	})
 }
 

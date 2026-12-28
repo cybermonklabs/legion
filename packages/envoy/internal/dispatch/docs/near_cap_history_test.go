@@ -9,16 +9,12 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-const nearCapHTML = 20
-
-func lowerItemCap(t *testing.T) {
-	t.Helper()
-	updateItemCap = 1 << 12
-	testcleanup.Add(t, func() { updateItemCap = maxUpdateItems })
-}
+const (
+	nearCapHTML    = 20
+	loweredItemCap = 1 << 12
+)
 
 func nearCapHistory(t *testing.T, service *Service, artifactID string, room func(tree *pmdoc.Node) int, extra ...*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
@@ -35,7 +31,7 @@ func nearCapHistoryHolding(t *testing.T, service *Service, artifactID string, ht
 	tree.Children = append(tree.Children, extra...)
 	tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "p" + strings.Repeat("abcdefghij", 10)}}})
 	pmdoc.EnsureBlockIDs(tree)
-	target := updateItemCap
+	target := service.maxPendingItems
 	if room != nil {
 		target -= room(tree)
 	}
@@ -194,8 +190,8 @@ func paddedParagraph(t *testing.T, tree *pmdoc.Node, text string, want int, meas
 func nearCapStoredTree(t *testing.T, service *Service, artifactID string) *pmdoc.Node {
 	t.Helper()
 	doc := loadDocument(t, NewPgVersioned(service.store), artifactID).Doc
-	if structs := doc.StructCount(); structs > updateItemCap {
-		t.Fatalf("the stored history holds %d structs, past the cap of %d", structs, updateItemCap)
+	if structs := doc.StructCount(); structs > service.maxPendingItems {
+		t.Fatalf("the stored history holds %d structs, past the cap of %d", structs, service.maxPendingItems)
 	}
 	tree, err := treeOf(doc)
 	if err != nil {

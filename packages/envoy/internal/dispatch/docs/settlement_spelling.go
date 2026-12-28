@@ -216,7 +216,7 @@ func (st *settlement) repairSpelling(doc *crdt.Doc, origin any, read *pmdoc.Node
 	s, room := st.service, st.room
 	s.spellingRepairs.rounds.Add(1)
 	fragment := doc.GetXmlFragment(fragmentName)
-	if doc.StructCount()+doc.PendingStats().Items > updateItemCap {
+	if doc.StructCount()+doc.PendingStats().Items > s.maxPendingItems {
 		repair.capped = true
 		return repair, nil
 	}
@@ -246,7 +246,7 @@ func (st *settlement) repairSpelling(doc *crdt.Doc, origin any, read *pmdoc.Node
 			repair.changed = true
 			return nil
 		}
-		repair.capped = structs > updateItemCap
+		repair.capped = structs > s.maxPendingItems
 		if s.afterSettleRepairChecked != nil {
 			s.afterSettleRepairChecked(room)
 		}

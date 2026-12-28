@@ -774,12 +774,6 @@ func (s *Service) OnResidentBuildForTest(hook func(room string)) {
 	s.commitHooks.beforeResidentBuildPublish.Store(&hook)
 }
 
-var updateItemCap = maxUpdateItems
-
-func pastLoweredCap(doc *crdt.Doc) bool {
-	return updateItemCap < maxUpdateItems && doc.StructCount() > updateItemCap
-}
-
 var documentRenders atomic.Pointer[renderRecord]
 
 type renderRecord struct {

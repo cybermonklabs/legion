@@ -238,18 +238,17 @@ func elements(size pmdoc.DocumentSize) string {
 	return fmt.Sprintf("more than %d", pmdoc.MaxDocumentElements)
 }
 
-func refuseUndecodable(fork *crdt.Doc) error {
+func refuseUndecodable(fork *crdt.Doc, maxItems int) error {
 	var clocks uint64
 	for _, clock := range fork.StateVector() {
 		clocks += clock
 	}
-	if clocks <= uint64(updateItemCap) {
+	if clocks <= uint64(maxItems) {
 		return nil
 	}
-	state := crdt.EncodeStateAsUpdateV1(fork, nil)
-	if err := crdt.ApplyUpdateV1(newDocumentCopy(), state, nil); err != nil || pastLoweredCap(fork) {
-		return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
-			ErrDocumentTooLarge, updateItemCap)
+	if fork.StructCount() <= maxItems && validateUpdate(crdt.EncodeStateAsUpdateV1(fork, nil), maxItems) == nil {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
+		ErrDocumentTooLarge, maxItems)
 }

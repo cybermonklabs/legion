@@ -152,7 +152,7 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered renderedTree, contentChanged bool, rendering publishedRendering) error {
 	var update []byte
 	var version persistence.Version
-	if refusal := refuseUndecodable(op.fork); refusal != nil {
+	if refusal := refuseUndecodable(op.fork, s.maxPendingItems); refusal != nil {
 		switch {
 		case op.write.spelled.changed() && !op.write.asWritten:
 			return &formRetry{refusal: refusal, next: liveForm{Form: op.form, asWritten: true}}

@@ -38,7 +38,6 @@ var transactionCallNames = []string{"Transact", "TransactE", "TransactContext", 
 var NonRoomCommitSites = map[string]string{
 	"storedHistoryHolds":                          "a document of the stored history it folds",
 	"stateTree":                                   "a fresh copy of a read point's encoded state",
-	"refuseUndecodable":                           "a fresh copy of the write's fork's encoded state",
 	"refuseUnwritableRetry":                       "a placement trial's private clone of the write's fork",
 	"Service.rebuildFork":                         "the write's fork it rebuilds",
 	"lostWithSharedUpdates":                       "a scratch document of the write's base and the answers",

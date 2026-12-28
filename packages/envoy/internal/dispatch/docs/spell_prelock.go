@@ -99,7 +99,7 @@ func (s *Service) foreseeDecodeCap(ctx context.Context, artifactID string, befor
 	state.Transact(func(transaction *crdt.Transaction) {
 		updateErr = pmdoc.Form{}.UpdateDocument(transaction, fragment, valid, before)
 	})
-	if updateErr != nil || refuseUndecodable(state) == nil {
+	if updateErr != nil || refuseUndecodable(state, s.maxPendingItems) == nil {
 		return
 	}
 	run.foresee(artifactID, vector)
