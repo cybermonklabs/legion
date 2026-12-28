@@ -480,3 +480,90 @@ func TestALaunchOverASandboxWithNoOwnedPodGoesOverItsOwnTakeUnderAReleaseThatKep
 			err, read)
 	}
 }
+
+type continuedRelease struct {
+	*releaseRecord
+	active json.RawMessage
+}
+
+func (s *continuedRelease) StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.ProjectReleaseClaim, error) {
+	release, _, err := s.releaseRecord.StartProjectRelease(ctx, dispatchProject, now, bound)
+	if err != nil {
+		return store.ProjectRelease{}, nil, err
+	}
+	release.Result = s.active
+	return store.ProjectRelease{}, nil, &store.ProjectReleasingError{Release: release}
+}
+
+func TestAReleaseContinuedAfterARestartKeepsTheActsItStoredAndTheStoppedStartWaitsForItsAct(t *testing.T) {
+	t.Parallel()
+	this := supervise.StartWork{Generation: 7, PlanTask: "the-task-of-this-start"}
+	identity := runtime.StartIdentity{Generation: 7, PlanTask: "the-task-of-this-start"}
+	for _, tc := range []struct {
+		name string
+		all  bool
+	}{
+		{name: "the release stored the acts it left a Sandbox over"},
+		{name: "the release stored that it kept every act standing", all: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, heldStartRole(claim.RoleImplementer))
+			token := rig.tokens[claim.RoleImplementer]
+			op := rig.recordStartAct(podUpdateIssue, token, rig.claimOf(claim.RoleImplementer).Generation, &identity, runtime.VolumeAct("uid-sandbox"))
+			want := []string{op}
+			before := map[string]any{"sandboxes": []any{}, "claims": []any{}, "leftOver": want}
+			if tc.all {
+				want, before = nil, map[string]any{"sandboxes": []any{}, "claims": []any{}, "leftOverAll": true}
+			}
+			stored, err := json.Marshal(before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			records := &continuedRelease{releaseRecord: &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),
+				previous: stored, replacements: []store.PodReplacement{{Operation: op, Issue: podUpdateIssue, PodUID: "uid-208", Act: runtime.VolumeAct("uid-sandbox-208")}}},
+				active: stored}
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			if _, started, err := testReleaser(ctx, &projectRelease{}, records, sup, &releasePods{}).Start(ctx, time.Second, false); err != nil || started {
+				t.Fatalf("Start = started %v, %v; want the stored release continued", started, err)
+			}
+			var raw json.RawMessage
+			select {
+			case raw = <-records.finished:
+			case <-time.After(time.Minute):
+				t.Fatal("the continued release did not record its finish")
+			}
+			var kept struct {
+				LeftOver    []string `json:"leftOver"`
+				LeftOverAll bool     `json:"leftOverAll"`
+			}
+			if err := json.Unmarshal(raw, &kept); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(kept.LeftOver, want) || kept.LeftOverAll != tc.all {
+				t.Fatalf("the release continued after a restart stores %s, want it to keep the acts %v and every act %t that it stored before the restart",
+					raw, want, tc.all)
+			}
+			result, _, err := rig.st.StartProjectRelease(rig.ctx, "LEGION", rig.clock.Now, time.Hour)
+			if err != nil {
+				t.Fatalf("record the project release: %v", err)
+			}
+			if err := rig.st.FinishProjectRelease(rig.ctx, result.ID, raw, rig.clock.Now()); err != nil {
+				t.Fatalf("finish the project release with the result the continued release stored: %v", err)
+			}
+			launch := newDisplacementLaunch(rig, claim.RoleImplementer, false)
+			m := rig.heldMachine(claim.RoleImplementer)
+			err = m.Handle(rig.ctx, supervise.RequestSpawn{Claim: token, Start: this})
+			testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
+			if err != nil && !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the start answered %v, want it held as a wait", err)
+			}
+			launch.want(t, "over the act of its stopped try, which the continued release kept", 1, 0)
+			if err := launch.lastAnswer(); !displacementWaits(err) {
+				t.Fatalf("the daemon answered %v, want a wait", err)
+			}
+		})
+	}
+}
