@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -959,8 +962,76 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(bound-boundClock.Now().Sub(started))); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
+	if read, err = readBM25Prefix(ctx, tx, parameters, read); err != nil {
+		return searchBM25Read{path: read.path}, err
+	}
 	read.deadline = started.Add(bound)
 	return read, nil
+}
+
+// readBM25Prefix adds to a search the issues whose titles start its last word
+// (searchBM25PrefixSQL), as hits of the title list. It reads nothing for a query with an
+// operator, for a last word of fewer than three characters or with a character that is not a
+// letter or a digit, or when a title holds every word already.
+func readBM25Prefix(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read) (searchBM25Read, error) {
+	window, words := searchSince, parameters.queryReading().words
+	if parameters.until != nil {
+		window = searchUntil
+	}
+	statement := parameters.statements().bm25Prefix[parameters.projectScope()][window]
+	if statement == "" || read.engine.conditions != "" || read.broadened ||
+		len(words) == 0 || slices.Contains(read.lists, searchListTitle) || !searchPrefixWord(words[len(words)-1]) {
+		return read, nil
+	}
+	rows, err := tx.Query(ctx, statement, append(searchBM25ReadArguments(parameters, read.engine, false),
+		strings.Join(words[:len(words)-1], " "), words[len(words)-1])...)
+	if err != nil {
+		return read, err
+	}
+	titles, err := scanBM25Read(rows, read.engine)
+	if err != nil {
+		return read, err
+	}
+	read.lists, read.kinds, read.ids = append(read.lists, titles.lists...), append(read.kinds, titles.kinds...), append(read.ids, titles.ids...)
+	read.written = append(read.written, titles.written...)
+	return read, nil
+}
+
+func searchPrefixWord(word string) bool {
+	return utf8.RuneCountInString(word) >= 3 && !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+}
+
+// searchBM25PrefixSQL reads up to contracts.SearchKindDepth issues whose titles hold every word
+// before the last one, common words aside, and a word that starts with the last word's stem or
+// its lower-case form: the shortest such word first, then the shortest title, then the newest.
+// It reads none when the last word is a common word, or when an item the reader can search
+// holds it, which one lookup in the GIN index search_items_search answers before any issue is
+// read. Its arguments are the read's, then the earlier words and the last word.
+func searchBM25PrefixSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet) string {
+	if kinds&(1<<searchIssueKind) != 0 || missing.Has(searchBM25CountIndex) {
+		return ""
+	}
+	p := searchBM25ReadParams(window)
+	earlier, last := searchParam(p.viewer+1), searchParam(p.viewer+2)
+	word, filters := `plainto_tsquery('english', `+last+`)`, searchBM25Filters(projects, kinds, p)
+	held := `select 1 from search_items s where ` + searchBM25Label(projects) + ` and s.search @@ ` + word + filters +
+		` and not (s.kind = 'comment' and ` + searchBM25StatusComment(searchParam(p.viewer)) + `)`
+	if kinds&(1<<searchCommentKind) == 0 {
+		held += "\n  union all\n  select 1 " + searchBM25ProjectedComments(projects, p, "true") + "\n  where projected.search @@ " + word
+	}
+	stem := `(select x.lexeme from unnest(to_tsvector('english', ` + last + `)) x limit 1)`
+	return fmt.Sprintf(`select %[1]s as list, s.kind, s.id, s.written_at
+  from search_items s
+  join issues i on i.key = s.id
+ cross join lateral (select min(length(w.word)) as length
+                       from regexp_split_to_table(lower(i.title), '[^[:alnum:]]+') as w(word)
+                      where starts_with(w.word, lower(%[2]s)) or starts_with(w.word, %[3]s)) fit
+ where s.kind = 'issue' and (strpos(s.name, lower(%[2]s)) > 0 or strpos(s.name, %[3]s) > 0) and fit.length is not null
+   and (numnode(plainto_tsquery('english', %[4]s)) = 0 or to_tsvector('english', i.title) @@ plainto_tsquery('english', %[4]s))
+   and numnode(plainto_tsquery('english', $1)) > 0 and numnode(%[5]s) > 0 and not exists (%[6]s)
+   and %[7]s%[8]s
+ order by fit.length, length(i.title), s.written_at desc, s.id
+ limit %[9]d`, store.QuoteLiteral(searchListTitle), last, stem, earlier, word, held, searchBM25Label(projects), filters, contracts.SearchKindDepth)
 }
 
 const searchBM25BroadenedSavepoint = "search_broadened_read"

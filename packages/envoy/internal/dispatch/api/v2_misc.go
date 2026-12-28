@@ -196,7 +196,8 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"the page, not its title. Where q names no issue that is a hit, up to three issues stand first, above hits "+
 	"of a higher rank: hits whose title holds at least two thirds of q's words, common words such as the aside, "+
 	"ordered by their places among the issues alone, with a small lift for an issue that is neither done nor in "+
-	"icebox. A comment's, a message's and an ask's hit carries author, "+
+	"icebox. Where q writes no \"phrase\", -word or OR and no item the caller can search holds its last word, of 3 or more letters and digits, "+
+	"the search also finds, as title hits, the issues whose titles hold q's other words, common words aside, and a word that starts with that last word. A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+
 	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+

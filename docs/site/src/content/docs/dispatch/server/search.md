@@ -175,6 +175,7 @@ Coverage repair takes no pass lease because the two configurations in a rolling 
 A search finds an issue with a terse title by what its spec says, and BM25 can rank the longer issue text below the spec document.
 Up to three issues whose titles hold at least two thirds of the query's words lead a search of the present, because comments and documents that repeat a short query otherwise push the issue it is about down the page.
 A query that names an issue which is itself a hit raises no other issue: the searcher wants that issue's own records next.
+In a search with no operator, a last word of three or more letters and digits that no item the reader can search holds is read as the start of a word in issue titles, because the search box searches before the person finishes the word: issues whose titles hold the other words and a word that starts with it are title hits, shortest such word first, then shortest title, then newest; a search whose last word some item holds answers as before.
 Hits that score alike are ordered by recency and id, so that consecutive offsets walk one ranking once while neither the corpus nor its ranking changes.
 A page that another reading answers, such as keywords alone, has another ranking, so a hit can repeat or be missed between it and the next.
 Adding an issue that is not itself a hit, which `DISPATCH_SEARCH_ADDED_ISSUES` turns on, is never done for broadened reads, or for operator queries because checking the issue's conditions would require reading its search vector.

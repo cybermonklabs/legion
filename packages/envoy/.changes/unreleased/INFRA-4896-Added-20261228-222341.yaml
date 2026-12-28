@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Full-text search of the present now reads an unfinished last word as the start of a word in
+  issue titles: when the query has no operator and no item the caller can search holds its last
+  word of three or more letters and digits, issues whose titles hold the other words and a word
+  that starts with the last one are hits, so `comman` finds "The command bar". A search whose last
+  word some item holds stays as it was.
+time: 2026-12-28T22:23:41Z
+custom:
+  Issue: INFRA-4896

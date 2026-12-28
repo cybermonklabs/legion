@@ -179,6 +179,26 @@ test("the issue whose title holds most of the query's words leads the palette ab
   }
 });
 
+test("a word the person has not finished leads the palette with the issue whose title starts it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await createIssue({ project: "CORE", title: "Harbour logbook" });
+  const commandBar = await createIssue({ project: "CORE", title: "The command bar" });
+  await searchable("command", "issue", commandBar.key);
+  const context = await asUser(browser, "alice");
+
+  try {
+    const page = await context.newPage();
+    await openSearchFromRail(page, false);
+    await page.getByRole("combobox", { name: "Search" }).fill("comman");
+    const options = page.getByRole("dialog", { name: "Search" }).getByRole("option");
+    await expect(options.first()).toHaveAttribute("id", `search-option-issue-${commandBar.key}`);
+  } finally {
+    await context.close();
+  }
+});
+
 test("an ask hit says whether it is answered, and an answered one shows its latest answer, who gave it and the options chosen", async ({
   browser,
 }) => {
