@@ -9,7 +9,7 @@ real_go=$(command -v go)
 export GOTOOLCHAIN=local GOENV=off GOSUMDB=off GOFLAGS=-modcacherw GOWORK=off CGO_ENABLED=0
 export GOPROXY=file://$work/proxy GOMODCACHE=$work/modcache
 export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
-unset LEGION_DEADLINE_END RUNNER_TEMP
+unset LEGION_DEADLINE_END RUNNER_TEMP XML_OUTPUT_FILE
 
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
@@ -62,7 +62,7 @@ case_module() (
   local layout=$1 repo=$work/$1 envoy module_file expected_import before sum_before
   envoy=$repo/packages/envoy
   mkdir -p "$envoy/scripts" "$envoy/fixture" "$envoy/internal/testnats/testdata/hooked/v2.15.4"
-  cp "$here/forced-order.sh" "$envoy/scripts/forced-order.sh"
+  cp "$here"/{forced-order.sh,go-test-report.sh} "$envoy/scripts/"
   cat >"$envoy/internal/testnats/testdata/hooked/v2.15.4/server.patch" <<'EOF'
 --- a/server/const.go
 +++ b/server/const.go

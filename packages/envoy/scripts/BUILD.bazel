@@ -969,7 +969,10 @@ tool_harness_test(
     name = "forced_order_test",
     size = "small",
     src = "forced-order.test.sh",
-    data = ["forced-order.sh"],
+    data = [
+        "forced-order.sh",
+        "go-test-report.sh",
+    ],
     tags = ["block-network"],
     tools = [
         "go_sdk",
