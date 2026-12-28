@@ -29,7 +29,7 @@ func TestArchitectureSourceSingularReadForOlderClients(t *testing.T) {
 	if first.Code != http.StatusOK {
 		t.Fatalf("singular read with two sources: status=%d body=%s", first.Code, first.Body.String())
 	}
-	if got, want := decodeStrict[architectureSourceResponse](t, first).String(), "CORE legion/arch@main enabled=true commit=- error=- components=0"; got != want {
+	if got, want := decodeStrict[architectureSourceResponse](t, first).String(), "CORE legion/arch@main enabled=true commit="+shaArch+" error=- components=2"; got != want {
 		t.Fatalf("singular read with two sources = %s, want the first added, %s", got, want)
 	}
 }

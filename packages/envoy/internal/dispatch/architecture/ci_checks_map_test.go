@@ -3,6 +3,7 @@ package architecture
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -464,11 +465,11 @@ func TestASyncWhoseNotesFailStillMovesTheMapHead(t *testing.T) {
 	requireReadsSince(t, fake, "the sync of a new map with the unchanged broken notes", trees, blobs, 1, 1)
 }
 
-// A sync whose write another write overtook (errSuperseded) stores no row and moves no head row for
-// the commit it read, whether the later write stored a version of its own or, its file refused,
-// none: a head row the later write left as it was holds no read newer than the overtaken sync's, so
-// the overtake alone keeps that sync's version out.
-func TestASupersededSyncStoresNoVersionOfTheMap(t *testing.T) {
+// A sync whose claim lapsed and another process took (errFenced) stores no row and moves no head
+// row for the commit it read, whether the later sync stored a version of its own or, its file
+// refused, none: a head row the later sync left as it was holds no read newer than the fenced
+// sync's, so the fence alone keeps that sync's version out.
+func TestAFencedSyncStoresNoVersionOfTheMap(t *testing.T) {
 	t.Parallel()
 	v1 := "app_id: 11111\nchecks:\n  stale / job:\n    - stale / new\n"
 	v2 := "app_id: 22222\nchecks:\n  fresh / job:\n    - fresh / new\n"
@@ -504,6 +505,7 @@ func TestASupersededSyncStoresNoVersionOfTheMap(t *testing.T) {
 
 			held := syncInBackground(a)
 			branch.waitHeld(t)
+			lapseClaims(t, database)
 			branch.moveHead(commitTwo)
 			if _, err := b.Sync(ctx, "CORE", archRepo); err != nil {
 				t.Fatalf("second process sync at %s: %v", commitTwo, err)
@@ -511,8 +513,8 @@ func TestASupersededSyncStoresNoVersionOfTheMap(t *testing.T) {
 			branch.releaseHeld()
 
 			answer := testwait.Receive(t, "the held sync to finish after release", held)
-			if answer.err != nil {
-				t.Fatalf("held sync: %v", answer.err)
+			if !errors.Is(answer.err, errFenced) {
+				t.Fatalf("held sync answered %v; want errFenced", answer.err)
 			}
 
 			got := ciChecksMapRows(t, database)

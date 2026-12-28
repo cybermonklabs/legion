@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/poolguard"
@@ -21,18 +23,45 @@ const pushFixture = "../../../scripts/fixtures/github/push.json"
 type recordedPush struct {
 	repo, branch    string
 	holdsConnection bool
+	claims          bool
+}
+
+type recordedReach struct {
+	installationID int64
+	account, repo  string
 }
 
 type recordingPushes struct {
-	mu     sync.Mutex
-	pushes []recordedPush
+	mu        sync.Mutex
+	pushes    []recordedPush
+	reaches   []recordedReach
+	attempts  int
+	wakes     int
+	markError error
 }
 
-func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string) error {
+func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string, claim func(context.Context, pgx.Tx) (bool, error)) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.pushes = append(r.pushes, recordedPush{repo: repo, branch: branch, holdsConnection: poolguard.HoldsPooledConnection(ctx)})
+	r.pushes = append(r.pushes, recordedPush{repo: repo, branch: branch, holdsConnection: poolguard.HoldsPooledConnection(ctx), claims: claim != nil})
 	return nil
+}
+
+func (r *recordingPushes) MarkReached(_ context.Context, _ pgx.Tx, installationID int64, account, repo string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.attempts++
+	if r.markError != nil {
+		return 0, r.markError
+	}
+	r.reaches = append(r.reaches, recordedReach{installationID: installationID, account: account, repo: repo})
+	return 1, nil
+}
+
+func (r *recordingPushes) Wake() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.wakes++
 }
 
 func (r *recordingPushes) recorded() []recordedPush {
@@ -41,13 +70,25 @@ func (r *recordingPushes) recorded() []recordedPush {
 	return slices.Clone(r.pushes)
 }
 
+func (r *recordingPushes) markAttempts() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.attempts
+}
+
+func (r *recordingPushes) recordedReaches() ([]recordedReach, int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.reaches), r.wakes
+}
+
 type failingPushes struct {
 	recordingPushes
 	failures atomic.Int32
 }
 
-func (f *failingPushes) Pushed(ctx context.Context, repo, branch string) error {
-	_ = f.recordingPushes.Pushed(ctx, repo, branch)
+func (f *failingPushes) Pushed(ctx context.Context, repo, branch string, claim func(context.Context, pgx.Tx) (bool, error)) error {
+	_ = f.recordingPushes.Pushed(ctx, repo, branch, claim)
 	if f.failures.Add(-1) >= 0 {
 		return errors.New("read the architecture sources: the test refuses it")
 	}
@@ -105,7 +146,7 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 		t.Fatalf("publish %s: %v", branch.Topic, err)
 	}
 	awaitAcknowledged(t, natsClient)
-	want := []recordedPush{{repo: "cybermonklabs/legion", branch: "release/1.2"}}
+	want := []recordedPush{{repo: "cybermonklabs/legion", branch: "release/1.2", claims: true}}
 	if got := pushes.recorded(); !slices.Equal(got, want) {
 		t.Fatalf("the importer was handed %+v for a push of refs/heads/release/1.2, want %+v: once, with the branch its ref names, on a context that holds no connection of the pool",
 			got, want)
@@ -165,7 +206,7 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 		return fmt.Sprintf("the importer was handed %+v, want the push twice: once refused, and again at the redelivery the hand-back asked for", pushes.recorded())
 	})
 	awaitAcknowledged(t, natsClient)
-	want := []recordedPush{{repo: "acme/widgets", branch: "main"}, {repo: "acme/widgets", branch: "main"}}
+	want := []recordedPush{{repo: "acme/widgets", branch: "main", claims: true}, {repo: "acme/widgets", branch: "main", claims: true}}
 	if got := pushes.recorded(); !slices.Equal(got, want) {
 		t.Fatalf("the importer was handed %+v, want %+v: the refused push and its redelivery, and nothing after the redelivery's hand-over succeeded", got, want)
 	}

@@ -420,7 +420,8 @@ Sign in, then open **Settings**:
   a repository.
 - **Architecture sources**: add each repository branch holding part of a project's architecture
   model. A project can have several, one per repository, and its model is all of their components
-  together. Saving checks that the GitHub App can read the repository.
+  together. Saving checks that the GitHub App can read the repository and starts the source's
+  import; after that, a push of the branch imports it again.
 - **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check
   workflows, its production jobs, and whose merged pull requests count.
   Three job names are optional: the deploy workflow's staging end-to-end job and staging deploy job
@@ -591,13 +592,13 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
 
 ### GitHub reads
 
-`github` reports four background reads, in the order below. Each runs under a lease, so one server makes the read in each period.
+`github` reports four background reads, in the order below. Each runs under a lease, so one server makes the read in each period; the architecture import instead reads under a claim of each source.
 
 - `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
   failed, every 2 minutes.
-- `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
-  server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
-  the hour, and one whose latest sync refused the source's notes (below).
+- `architecture_import`: the reads of the architecture sources whose rows say a read is owed. No
+  timer reads a source: an event marks it owed, and each `worker` server marks, as it starts and
+  each hour, a source no answer of GitHub reached for 24 hours (below).
 - `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
@@ -639,25 +640,47 @@ An attempt is one pass of a loop, on the server that holds the loop's lease. It 
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
 nothing and met no failure: for example, the sweep before NATS connects, an architecture import
 with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
-again and no repository a project defaults to. While a server runs the delivery intake,
-a push of a source's branch imports that source at once, and the architecture import reads a
-source only once an hour has passed since its last successful sync,
-so while pushes keep every source synced its newest attempt can be any age on a healthy server.
+again and no repository a project defaults to.
+
+The architecture import reads a source only when the source's row says a read is owed. An event
+that says the source may have changed marks it owed in the transaction that claims the event:
+a push of the source's branch, a save of the source in Settings, a **Refresh**
+(`dispatch architecture-sync`), a grant of the App's access (an installation's creation or
+unsuspension, or repositories added to it), which marks every source of that installation or
+account, and an end of it (an installation deleted or suspended, repositories removed from it, or a
+change to the repository), which marks each source it reaches so the source records GitHub's
+refusal. The end of access writes its marks in the transaction that stores the end itself, so a
+server that stops after that commit leaves every source it reached owed.
+Each `worker` server also marks, as it starts and each hour, each source no answer of GitHub
+reached for 24 hours, by the database's clock; the mark asks GitHub nothing, and every server may
+make it, since it marks only a source not owed already.
+A **Refresh** marks and reads a source turned off in Settings too; no other mark reaches such a
+source, and no server's claims below take it.
+Each server claims owed sources, oldest mark first, with up to four reads at once: after a mark it
+wrote commits, and each minute. A claim holds the source for 5 minutes, and its read ends 2
+minutes after it starts. Every write of the read checks that the claim is still its own, so a read
+whose claim another server took, after a server stopped, writes nothing, and one read of a source
+runs at a time.
+A read GitHub answered, with the notes stored, the notes refused or the App's access refused,
+clears the owed read unless an event marked the source again during the read. A read GitHub did not
+answer (a 5xx, a rate limit, a network failure or the 2-minute deadline) records the failure and
+leaves the source owed until its retry time: 1 minute after the first such read, then 2, 4, 8, 16
+and 32 minutes, then each hour.
+A read of an unchanged branch head makes an installation lookup and a head lookup, mints a token
+or reads the repository only when the server holds none of them cached, and reads no tree.
 A sync refuses the notes when one does not parse or a note or the set is over its size limit;
 while the architecture folder keeps its tree, a later sync by a server of the same version records
-the same failure without reading the notes again, and the architecture import does not read such
-a source at all while the intake runs: its next push imports it. The intake hands a push to the
-import only once the import has marked each source of its repository and branch for the next pass
-in the database, and the import that covers the push clears the mark, so a push a server received
-and did not import, because the server stopped or was killed or the import failed, is imported by
-the next pass of any server. A push that never reaches the import leaves a source whose notes were
-refused as it is until its next push or a **Refresh** (`dispatch architecture-sync`): one the
-delivery durable lost, or one the intake could not hand over within its deliveries because the
-database refused each mark, as while it is out of reach for the whole redelivery window. The intake counts as running
-from its start, before it reaches NATS, so while NATS is out of reach a source whose latest sync
-succeeded is read once its hour has passed. Where no server runs the intake, as without NATS, each pass reads every enabled
-source. A pass that the server's shutdown cut short records nothing either. The same reads made
-by a route or a command record nothing.
+the same failure without reading the notes again.
+The mark and the push's or grant's delivery are written in one transaction, so a delivery the
+intake receives again, after an acknowledgement NATS never got or on another server, marks nothing.
+GitHub's own failures to deliver a webhook are asked for again by the webhook redelivery sweep, for
+up to the 72 hours GitHub keeps a delivery; a push or grant whose mark failed is handed back to NATS
+up to its delivery bound.
+A push, a grant or an end of access that never reaches the import leaves a source as it is for
+24 hours after GitHub's last answer for it, plus the hour to the next mark, the minute to the next
+claim and the read's 2 minutes, once GitHub answers; or until its next event or **Refresh**.
+A pass that the server's shutdown cut short records nothing either. The same reads made by a route
+or a command record nothing.
 
 An attempt is `failed` when it meets a failure of one of two kinds. The first kind is an answer
 that the GitHub client counts on every request a pass sends, except the [CI repair](/legion/dispatch/server/ci-repair/)'s:
@@ -1321,10 +1344,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 81 | 3 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 134 | 44 |
-| `api,worker` or `all` | 139 | 47 |
+| `worker` or `rooms,worker` | 133 | 43 |
+| `api,worker` or `all` | 138 | 46 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-four with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
+The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-three with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
 
 ### Delivery-rank cutover
 

@@ -2,143 +2,71 @@ package architecture
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
-const (
-	pushAfterCloseMessage        = "dispatch architecture: a push reached the importer after it began to close; this process imports nothing for it, and a source on that repository and branch, if any, is imported again at its next five-minute pass"
-	pushRefusedMessage           = "dispatch architecture: a push reached the importer after it began to close; this process does not import the source for it, and the source is imported again at its next five-minute pass"
-	importedAfterPushMessage     = "dispatch architecture: imported after a push"
-	importAfterPushFailedMessage = "dispatch architecture: import after a push failed"
-	pushesUncoveredMessage       = "dispatch architecture: the process stopped before an import covered these pushes; the next process's five-minute import repairs them"
-)
+const pushHandedOverMessage = "dispatch architecture: a push delivery reached the importer again; the importer took it before, so it marks and imports nothing for it"
 
 const markDueTimeout = 5 * time.Second
 
-type pushedSource struct {
-	branch string
-	at     []time.Time
-}
-
-func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
+// Pushed marks each enabled source on repo at branch as owed a read, then wakes this process's
+// reads. It answers only once the marks are written. claim, when not nil, runs first in the
+// transaction that writes the marks: a claim that answers false (the push's delivery was handed
+// over before) leaves the marks unwritten, so a delivery the intake receives again reads GitHub
+// only once.
+func (i *Importer) Pushed(ctx context.Context, repo, branch string, claim func(context.Context, pgx.Tx) (bool, error)) error {
 	if !i.HasApp() {
 		return nil
 	}
-	sources, err := i.markDue(ctx, repo, branch)
+	marked, claimed, err := i.markDue(ctx, repo, branch, claim)
 	if err != nil {
 		return err
 	}
-	if i.owner.Err() != nil {
-		slog.Warn(pushAfterCloseMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch))
+	if !claimed {
+		slog.Info(pushHandedOverMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch))
 		return nil
 	}
-	for _, source := range sources {
-		i.recordPush(source, branch)
+	if marked > 0 {
+		i.Wake()
 	}
 	return nil
 }
 
-func (i *Importer) markDue(ctx context.Context, repo, branch string) ([]EnabledSource, error) {
+func (i *Importer) markDue(ctx context.Context, repo, branch string, claim func(context.Context, pgx.Tx) (bool, error)) (int64, bool, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markDueTimeout)
 	defer cancel()
-	rows, err := i.store.Pool.Query(ctx, `
-		update architecture_sources set succeeded_at = null
-		where enabled and lower(repo) = lower($1) and branch = $2
-		returning project_key, repo
-	`, repo, branch)
-	var sources []EnabledSource
-	if err == nil {
-		sources, err = pgx.CollectRows(rows, pgx.RowToStructByPos[EnabledSource])
-	}
+	var marked int64
+	claimed := true
+	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
+		if claim != nil {
+			var err error
+			if claimed, err = claim(ctx, tx); err != nil || !claimed {
+				return err
+			}
+		}
+		tag, err := tx.Exec(ctx, `
+			with locked as materialized (
+				select project_key, id from architecture_sources
+				where enabled and lower(repo) = lower($1) and branch = $2
+				order by project_key, id
+				for update
+			)
+			update architecture_sources s
+			set read_owed_at = coalesce(s.read_owed_at, now()), read_marks = s.read_marks + 1
+			from locked where s.project_key = locked.project_key and s.id = locked.id
+		`, repo, branch)
+		marked = tag.RowsAffected()
+		return err
+	})
 	if err != nil {
-		return nil, fmt.Errorf("mark the architecture sources on %s at branch %s for the next import: %w",
+		return 0, false, fmt.Errorf("mark the architecture sources on %s at branch %s for the next import: %w",
 			githubapp.ShownBody(repo), githubapp.ShownBody(branch), err)
 	}
-	return sources, nil
-}
-
-func (i *Importer) recordPush(source EnabledSource, branch string) {
-	key := syncKey(source.Project, source.Repo)
-	i.pushMu.Lock()
-	defer i.pushMu.Unlock()
-	pending, running := i.pushes[key]
-	if !running {
-		if !i.running.Begin(1) {
-			pushLogger(source, branch).Warn(pushRefusedMessage)
-			return
-		}
-		pending = &pushedSource{}
-		i.pushes[key] = pending
-		go i.importPushes(source)
-	}
-	pending.branch = branch
-	pending.at = append(pending.at, time.Now())
-}
-
-func (i *Importer) importPushes(source EnabledSource) {
-	defer i.running.Done()
-	key := syncKey(source.Project, source.Repo)
-	owner := githubrate.WithCaller(i.owner, string(githubreads.ArchitectureImport))
-	for {
-		i.pushMu.Lock()
-		pending := i.pushes[key]
-		newest, branch := pending.at[len(pending.at)-1], pending.branch
-		i.pushMu.Unlock()
-		synced, servedAt, err := i.syncAfter(owner, source.Project, source.Repo, newest)
-		if i.afterPushSync != nil {
-			i.afterPushSync()
-		}
-		var refused *contentFailure
-		read := err == nil || errors.Is(err, ErrNoSource) || errors.As(err, &refused)
-		covered, uncovered, stopping, again := i.coverPushes(key, servedAt, read)
-		switch {
-		case err == nil:
-			commit := ""
-			if synced.LastCommit != nil {
-				commit = *synced.LastCommit
-			}
-			pushLogger(source, branch).Info(importedAfterPushMessage, "commit", commit, "pushes", covered)
-		case errors.Is(err, ErrNoSource), stopping:
-		default:
-			pushLogger(source, branch).Warn(importAfterPushFailedMessage, "pushes", covered, "error", err)
-		}
-		if uncovered > 0 {
-			pushLogger(source, branch).Warn(pushesUncoveredMessage, "pushes", uncovered)
-		}
-		if !again {
-			return
-		}
-	}
-}
-
-func pushLogger(source EnabledSource, branch string) *slog.Logger {
-	return slog.With("project", source.Project,
-		"repo", githubapp.ShownBody(source.Repo), "branch", githubapp.ShownBody(branch))
-}
-
-func (i *Importer) coverPushes(key string, servedAt time.Time, whole bool) (covered, uncovered int, stopping, again bool) {
-	i.pushMu.Lock()
-	defer i.pushMu.Unlock()
-	pending := i.pushes[key]
-	stopping = i.owner.Err() != nil
-	if whole || !stopping {
-		for covered < len(pending.at) && !pending.at[covered].After(servedAt) {
-			covered++
-		}
-		pending.at = pending.at[covered:]
-	}
-	if !stopping && len(pending.at) > 0 {
-		return covered, 0, false, true
-	}
-	delete(i.pushes, key)
-	return covered, len(pending.at), stopping, false
+	return marked, claimed, nil
 }

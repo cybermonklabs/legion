@@ -86,15 +86,17 @@ func (e *endedFlights) record(key string, flight *syncFlight) {
 	}
 }
 
-func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFlight, error) {
+func (i *Importer) flight(ctx context.Context, project, repo string, claim *readClaim) (*syncFlight, error) {
 	flight := &syncFlight{startedAt: time.Now()}
 	if !i.running.Begin(1) {
+		i.endClaim(claim, false)
 		return flight, i.owner.Err()
 	}
 	defer i.running.Done()
 	detached := context.WithoutCancel(ctx)
 	marked, err := poolguard.ForConcurrentRead(detached)
 	if err != nil {
+		i.endClaim(claim, true)
 		return flight, err
 	}
 	base, abandon := context.WithCancel(marked)
@@ -103,34 +105,42 @@ func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFligh
 	defer stop()
 	syncCtx, cancel := cmp.Or[clock.Clock](i.Clock, clock.Real()).WithTimeout(base, syncTimeout)
 	defer cancel()
-	var standing *githubreads.Held
-	for {
-		try, held := githubreads.Hold(syncCtx)
-		source, err := i.syncOnce(try, base, project, repo, flight)
-		if held.Reached() {
-			standing.Drop()
-			standing = held
-		} else {
-			held.Drop()
+	if claim == nil {
+		defer i.Wake()
+		if claim, err = i.claimForPerson(syncCtx, project, repo); err != nil {
+			return flight, err
 		}
-		if errors.Is(err, errSuperseded) {
-			continue
+		if claim == nil {
+			stored, loadErr := i.loadSourceByRepo(syncCtx, project, repo)
+			flight.source = stored.ArchitectureSource
+			return flight, loadErr
 		}
-		standing.Keep()
-		flight.source = source
-		return flight, err
 	}
+	try, held := githubreads.Hold(syncCtx)
+	source, err := i.syncOnce(try, base, project, repo, flight, claim)
+	if held.Reached() {
+		held.Keep()
+	} else {
+		held.Drop()
+	}
+	i.endClaim(claim, err != nil && i.owner.Err() == nil && !errors.Is(err, errFenced) &&
+		!errors.Is(err, errSourceMoved) && !errors.Is(err, ErrNoSource))
+	flight.source = source
+	return flight, err
 }
 
-func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, flight *syncFlight) (model.ArchitectureSource, error) {
+func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, flight *syncFlight, claim *readClaim) (model.ArchitectureSource, error) {
 	source, err := i.loadSourceByRepo(ctx, project, repo)
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	owner, name, token, importErr := i.resolve(ctx, &source)
+	if source.ID != claim.id {
+		return source.ArchitectureSource, errSourceMoved
+	}
+	owner, name, token, importErr := i.resolve(ctx, &source, claim)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr, flight, nil)
+		return i.failed(ctx, parent, source, importErr, flight, nil, claim)
 	}
 	mapRepo := refs.RepoKey(source.Repo)
 	defaultBranch, authority := i.mapAuthority(ctx, token, owner, name, mapRepo, source.Branch)
@@ -157,25 +167,25 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	commit, importErr := i.github.Ref(ctx, token, owner, name, source.Branch)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr, flight, retirement)
+		return i.failed(ctx, parent, source, importErr, flight, retirement, claim)
 	}
 	current := source.LastError == nil && !source.edgesWithoutKind
 	if current && source.LastCommit != nil && *source.LastCommit == commit {
 		switch {
 		case !authority:
-			return i.touch(ctx, source, commit, retirement)
+			return i.touch(ctx, source, commit, retirement, claim)
 		case headMap != nil && headMap.commit == commit:
 			write := headMap.write(mapRepo, commit)
 			write.readSeq = readSeq
-			return i.touch(ctx, source, commit, write)
+			return i.touch(ctx, source, commit, write, claim)
 		case i.refusedAtCommit(mapRepo, commit):
-			return i.touch(ctx, source, commit, nil)
+			return i.touch(ctx, source, commit, nil, claim)
 		}
 	}
 	dispatchListing, importErr := i.github.Dir(ctx, token, owner, name, commit, dispatchDir, isDispatchEntry)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr, flight, retirement)
+		return i.failed(ctx, parent, source, importErr, flight, retirement, claim)
 	}
 	var archEntry, mapEntry *githubapp.DirFile
 	for index := range dispatchListing.Files {
@@ -210,7 +220,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 			mapWrite, importErr = i.readCIChecksMap(ctx, token, owner, name, mapRepo, commit, mapEntry)
 			if importErr != nil {
 				githubreads.NoteFailure(ctx, importErr)
-				return i.failed(ctx, parent, source, importErr, flight, nil)
+				return i.failed(ctx, parent, source, importErr, flight, nil, claim)
 			}
 		}
 	}
@@ -218,18 +228,18 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		mapWrite.readSeq = readSeq
 	}
 	if current && source.LastTreeSha != nil && *source.LastTreeSha == archTreeSHA {
-		return i.touch(ctx, source, commit, mapWrite)
+		return i.touch(ctx, source, commit, mapWrite, claim)
 	}
 	if source.LastError != nil && source.failedTree != nil && *source.failedTree == archTreeSHA {
 		recorded := &contentFailure{kind: source.failedKind, tree: archTreeSHA, err: errors.New(*source.LastError)}
-		return i.failed(ctx, parent, source, recorded, flight, mapWrite)
+		return i.failed(ctx, parent, source, recorded, flight, mapWrite, claim)
 	}
 	files := map[string][]byte{}
 	if archEntry != nil {
 		listing, importErr := i.github.Dir(ctx, token, owner, name, commit, SourceDir, notes.IsNote)
 		if importErr != nil {
 			githubreads.NoteFailure(ctx, importErr)
-			return i.failed(ctx, parent, source, importErr, flight, mapWrite)
+			return i.failed(ctx, parent, source, importErr, flight, mapWrite, claim)
 		}
 		files, importErr = i.github.DirFiles(ctx, token, owner, name, listing)
 		if importErr != nil {
@@ -241,27 +251,27 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 			default:
 				githubreads.NoteFailure(ctx, importErr)
 			}
-			return i.failed(ctx, parent, source, importErr, flight, mapWrite)
+			return i.failed(ctx, parent, source, importErr, flight, mapWrite, claim)
 		}
 	}
 	parsed, importErr := notes.Parse(files)
 	if importErr != nil {
-		return i.failed(ctx, parent, source, &contentFailure{kind: failedParse, tree: archTreeSHA, err: importErr}, flight, mapWrite)
+		return i.failed(ctx, parent, source, &contentFailure{kind: failedParse, tree: archTreeSHA, err: importErr}, flight, mapWrite, claim)
 	}
-	updated, importErr := i.project(ctx, source, commit, archTreeSHA, files, parsed, flight, mapWrite)
+	updated, importErr := i.project(ctx, source, commit, archTreeSHA, files, parsed, flight, mapWrite, claim)
 	if importErr != nil && !errors.Is(importErr, errSourceMoved) && !errors.Is(importErr, ErrNoSource) &&
-		!errors.Is(importErr, errSuperseded) {
-		return i.failed(ctx, parent, source, importErr, flight, mapWrite)
+		!errors.Is(importErr, errFenced) {
+		return i.failed(ctx, parent, source, importErr, flight, mapWrite, claim)
 	}
 	return updated, importErr
 }
 
-func (i *Importer) failed(ctx, parent context.Context, source loadedSource, importErr error, flight *syncFlight, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
+func (i *Importer) failed(ctx, parent context.Context, source loadedSource, importErr error, flight *syncFlight, mapWrite *ciChecksMapWrite, claim *readClaim) (model.ArchitectureSource, error) {
 	recordCtx := ctx
 	if ctx.Err() != nil {
 		recordCtx = parent
 	}
-	updated, err := i.recordFailure(recordCtx, source, importErr, flight, mapWrite)
+	updated, err := i.recordFailure(recordCtx, source, importErr, flight, mapWrite, claim)
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
@@ -269,10 +279,16 @@ func (i *Importer) failed(ctx, parent context.Context, source loadedSource, impo
 }
 
 const (
-	failedParse    = "parse"
-	failedFileSize = "file_too_large"
-	failedSetSize  = "set_too_large"
+	failedParse     = "parse"
+	failedFileSize  = "file_too_large"
+	failedSetSize   = "set_too_large"
+	failedAuthority = "authority"
 )
+
+func isAuthorityFailure(err error) bool {
+	return errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrInstallationSuspended) ||
+		errors.Is(err, githubapp.ErrNoContentsRead) || errors.Is(err, githubapp.ErrRepositoryUnreadable)
+}
 
 type contentFailure struct {
 	kind string

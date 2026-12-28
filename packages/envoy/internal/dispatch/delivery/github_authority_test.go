@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -242,5 +243,138 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 			t.Fatalf("%s appended %+v, want one browser event", row.name, logged)
 		}
 		requireInvalidatedEvent(t, row.name, logged[0], row.every, row.ids...)
+	}
+}
+
+func TestGitHubAuthorityEventGrantsEndNothing(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedAuthorityGeneration(t, ctx, pool)
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	installation := map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}}
+	widgets := []any{map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets"}}
+	for _, row := range []struct {
+		name, event string
+		body        map[string]any
+	}{
+		{"an installation", "installation", map[string]any{"action": "created", "installation": installation, "repositories": widgets}},
+		{"an unsuspension", "installation", map[string]any{"action": "unsuspend", "installation": installation, "repositories": widgets}},
+		{"added repositories", "installation_repositories", map[string]any{"action": "added", "installation": installation,
+			"repositories_added": widgets, "repositories_removed": []any{}}},
+	} {
+		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: row.event, Delivery: row.name,
+			EventID: "event-" + row.name, TraceID: "trace-" + row.name, Body: row.body}, "@legion")
+		if len(items) != 1 {
+			t.Fatalf("%s: normalizer published %d authority envelopes, want one", row.name, len(items))
+		}
+		if handled, err := in.route(ctx, nil, &items[0]); handled || err != nil {
+			t.Fatalf("%s: route: handled=%t error=%v", row.name, handled, err)
+		}
+		if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 0 || effects != 0 || notices != 0 {
+			t.Fatalf("%s: generation=%d effects=%d browser events=%d, want 0, 0 and 0: a grant ends no authority", row.name, generation, effects, notices)
+		}
+	}
+}
+
+// A grant hands its installation and account to the architecture importer as a grant, and an end
+// of the App's access as a revocation: the installation and account of an installation event, the
+// repository of a repository event; a grant the importer refuses is handed back as an authority
+// event that was not applied.
+func TestGitHubAuthorityEventGrantsHandTheirInstallationToTheArchitectureImporter(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedAuthorityGeneration(t, ctx, pool)
+	installation := map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}}
+	widgets := []any{map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets"}}
+	envelope := func(t *testing.T, name, event string, body map[string]any) *contracts.Envelope {
+		t.Helper()
+		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: name,
+			EventID: "event-" + name, TraceID: "trace-" + name, Body: body}, "@legion")
+		if len(items) != 1 {
+			t.Fatalf("%s: normalizer published %d authority envelopes, want one", name, len(items))
+		}
+		return &items[0]
+	}
+	for _, row := range []struct {
+		name, event string
+		body        map[string]any
+		reach       recordedReach
+	}{
+		{"an installation", "installation", map[string]any{"action": "created", "installation": installation, "repositories": widgets},
+			recordedReach{installationID: 2, account: "acme"}},
+		{"an unsuspension", "installation", map[string]any{"action": "unsuspend", "installation": installation, "repositories": widgets},
+			recordedReach{installationID: 2, account: "acme"}},
+		{"added repositories", "installation_repositories", map[string]any{"action": "added", "installation": installation,
+			"repositories_added": widgets, "repositories_removed": []any{}}, recordedReach{installationID: 2, account: "acme"}},
+		{"a suspension", "installation", map[string]any{"action": "suspend", "installation": installation, "repositories": widgets},
+			recordedReach{installationID: 2, account: "acme"}},
+		{"removed repositories", "installation_repositories", map[string]any{"action": "removed", "installation": installation,
+			"repositories_added": []any{}, "repositories_removed": widgets}, recordedReach{installationID: 2, account: "acme"}},
+		{"a repository made private", "repository", map[string]any{"action": "privatized", "installation": map[string]any{"id": float64(2)},
+			"repository": map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}}},
+			recordedReach{installationID: 2, repo: "acme/widgets"}},
+	} {
+		imports := &recordingPushes{}
+		in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
+		if _, err := in.route(withDeliveryID(ctx, row.name), nil, envelope(t, row.name, row.event, row.body)); err != nil {
+			t.Fatalf("%s: route: %v", row.name, err)
+		}
+		want := []recordedReach{row.reach}
+		if got, wakes := imports.recordedReaches(); !slices.Equal(got, want) || wakes != 1 {
+			t.Fatalf("%s: the architecture importer marked %+v and was woken %d times; want %+v and 1 wake", row.name, got, wakes, want)
+		}
+		if _, err := in.route(withDeliveryID(ctx, row.name), nil, envelope(t, row.name, row.event, row.body)); err != nil {
+			t.Fatalf("%s: route again: %v", row.name, err)
+		}
+		if got, wakes := imports.recordedReaches(); !slices.Equal(got, want) || wakes != 1 {
+			t.Fatalf("%s: after the delivery came again the architecture importer marked %+v and was woken %d times; want only the first's %+v and 1 wake",
+				row.name, got, wakes, want)
+		}
+	}
+
+	imports := &recordingPushes{markError: fmt.Errorf("the test refuses the mark")}
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	_, err := in.route(withDeliveryID(ctx, "a refused grant"), nil, envelope(t, "a refused grant", "installation",
+		map[string]any{"action": "created", "installation": installation, "repositories": widgets}))
+	if !errors.Is(err, errGrantNotMarked) {
+		t.Fatalf("a grant whose mark the importer refused routed to %v; want errGrantNotMarked, which hands the envelope back under the head write's bound", err)
+	}
+}
+
+// A grant whose marks of the architecture sources it reaches fail on every delivery is handed back
+// to NATS until the head write's delivery bound is spent, then acknowledged: a grant the importer
+// never marks holds no in-flight slot past that bound.
+func TestAGrantWhoseMarkFailsIsHandedBackUntilTheDeliveryBoundThenAcknowledged(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	redeliverHeadWritesSoon(t)
+	ackWaitPastTheRun(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 3
+	natsClient := intakeTestClient(t)
+	imports := &recordingPushes{markError: fmt.Errorf("the test refuses the mark")}
+	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.pushes = imports
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+
+	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "installation", Delivery: "grant-capped",
+		EventID: "event-grant-capped", TraceID: "trace-grant-capped", Body: map[string]any{
+			"action": "created", "installation": map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}},
+			"repositories": []any{map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets"}},
+		}}, "@legion")
+	if len(items) != 1 {
+		t.Fatalf("the normalizer published %d grant envelopes, want one", len(items))
+	}
+	if err := natsClient.Publish(items[0]); err != nil {
+		t.Fatalf("publish %s: %v", items[0].Topic, err)
+	}
+	awaitAcknowledged(t, natsClient)
+	if got := imports.markAttempts(); got != 3 {
+		t.Fatalf("the grant's mark was tried %d times before the envelope was acknowledged; want 3, one for each delivery the bound allows", got)
+	}
+	if got, wakes := imports.recordedReaches(); len(got) != 0 || wakes != 0 {
+		t.Fatalf("a grant whose every mark failed recorded %+v and woke the importer %d times; want neither", got, wakes)
 	}
 }

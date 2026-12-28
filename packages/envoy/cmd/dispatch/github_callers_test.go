@@ -465,12 +465,11 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			stopIntakeCtx()
 			stopIntakes()
 		}},
-		{"architecture_import", "the architecture import's leased pass", "architecture_import", func(t *testing.T) {
+		{"architecture_import", "the read the architecture import's start mark wakes (architecture.Run)", "architecture_import", func(t *testing.T) {
 			importer := appCtx.Architecture()
-			architectureLeases := leases(t, "architecture import")
 			leasedPass(t, "the architecture import", func(ctx context.Context, record githubreads.Recorder) {
 				importer.GitHubReads = record
-				architecture.Run(ctx, importer, architectureLeases, true, 0)
+				architecture.Run(ctx, importer)
 			})
 		}},
 		{"architecture_push", "the architecture import a push of the source's branch starts (architecture.Importer.Pushed)", "architecture_import", func(t *testing.T) {
@@ -486,7 +485,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				return *at
 			}
 			before := synced()
-			if err := importer.Pushed(t.Context(), "acme/arch", "main"); err != nil {
+			if err := importer.Pushed(t.Context(), "acme/arch", "main", nil); err != nil {
 				t.Fatalf("hand the push to the importer: %v", err)
 			}
 			testwait.Eventually(t, "the push's import to record its sync", func() bool { return synced().After(before) })

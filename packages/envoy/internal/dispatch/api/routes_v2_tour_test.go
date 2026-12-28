@@ -153,7 +153,8 @@ func tourSteps() []tourStep {
 //   - replays: each write step sent twice under one Idempotency-Key is answered the same body the
 //     second time (the same JSON value, for a route whose Replay or Reread answers the resource
 //     afresh, but the members its step names as answered as they stand, ReplayMoves), marked a
-//     replay, with no second event; a route whose answer holds a secret answers the repeat 409
+//     replay, with no second event, counted once the architecture imports the first send started
+//     (a save of a source) have ended; a route whose answer holds a secret answers the repeat 409
 //     KEY_COMMITTED (R8).
 //   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
@@ -375,6 +376,7 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 				if first.Code != step.Status {
 					t.Fatalf("the first send answered %d %s, want %d", first.Code, first.Body.String(), step.Status)
 				}
+				awaitArchitectureImports(t, tour.served)
 				events := tour.eventsBesideReceipts(t)
 				again := tour.send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()

@@ -214,6 +214,7 @@ func TestTheControllerWritesItsOwnProjectsSettingsAndP0Only(t *testing.T) {
 	for _, write := range controllerSettingsWrites(otherControllerProject) {
 		t.Run("other/"+write.name, func(t *testing.T) {
 			write.setup(t, rig)
+			awaitArchitectureImports(t, rig.served)
 			before := settingsEvents(t, rig, otherControllerProject)
 			requireSettingsRefusal(t, "the controller on another project", rig.send(t, "controller", write.method, write.path, write.body))
 			if after := settingsEvents(t, rig, otherControllerProject); after != before {
@@ -300,6 +301,7 @@ func TestASettingsWriteRefusesAControllerReplacedAfterAdmission(t *testing.T) {
 			requireTaken(t, "the same write with the binding left alone", rig.send(t, "controller", write.method, write.path, write.body), write.status)
 
 			write.setup(t, rig)
+			awaitArchitectureImports(t, rig.served)
 			before := settingsEvents(t, rig, brokerTestProject)
 			defer func() {
 				revision++

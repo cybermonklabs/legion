@@ -1011,6 +1011,7 @@ func assertUnchanged(t *testing.T, request string, before, after map[string]stri
 
 func awaitBackgroundWrites(t *testing.T, srv *server) {
 	t.Helper()
+	awaitArchitectureImports(t, srv)
 	rows, err := srv.deps.Store.Pool.Query(context.Background(), `select key from projects`)
 	if err != nil {
 		t.Fatalf("list projects: %v", err)
@@ -1028,6 +1029,14 @@ func awaitBackgroundWrites(t *testing.T, srv *server) {
 		close(idle)
 	}()
 	testwait.Receive(t, "the server's detached work to end", idle)
+}
+
+// awaitArchitectureImports waits for each import the architecture importer runs. The import a save
+// of a source starts runs after the save answers, and writes the source's row and appends its own
+// event then.
+func awaitArchitectureImports(t *testing.T, srv *server) {
+	t.Helper()
+	testwait.Returns(t, "the architecture importer's imports to end", srv.deps.Architecture.Wait)
 }
 
 func assertRefusal(t *testing.T, request string, status int, body []byte, code, field string) {
