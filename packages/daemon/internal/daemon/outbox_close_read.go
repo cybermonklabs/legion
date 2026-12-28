@@ -386,8 +386,8 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 	if r.repositories != nil {
 		facts.Renames = r.repositories.renames
 	}
-	if needsReadAtHead(results, facts) {
-		atHead, err := r.dispatch.IssueResultsAt(ctx, issue.Key, issue.Merge.Head)
+	if repo := closeReadHeadRepo(results, facts); repo != "" {
+		atHead, err := r.dispatch.IssueResultsAt(ctx, issue.Key, issue.Merge.Head, repo)
 		if err != nil {
 			return record.CheckReadAnswer{Results: results}, fmt.Errorf("read the results of %s at its merge head %s: %w", issue.Key, issue.Merge.Head, err)
 		}
@@ -557,13 +557,13 @@ func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, resu
 	return ancestry, nil
 }
 
-func needsReadAtHead(results dispatch.IssueResults, facts record.CloseFacts) bool {
+func closeReadHeadRepo(results dispatch.IssueResults, facts record.CloseFacts) string {
 	for _, check := range results.Checks {
-		if len(check.PassStands.Subjects) > 0 && facts.ReadAtMergeHead(check) {
-			return true
+		if repo := facts.ReadAtMergeHead(check); repo != "" {
+			return repo
 		}
 	}
-	return false
+	return ""
 }
 
 func (r *outbox) readCheckApproval(ctx context.Context, issue, artifactID string) (record.CheckApproval, error) {

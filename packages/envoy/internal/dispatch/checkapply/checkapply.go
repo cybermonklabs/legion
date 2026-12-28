@@ -58,6 +58,7 @@ func DocOf(checks []Check) Doc {
 	return doc
 }
 
+// ChecksForPR returns the before_merge checks that apply to a pull request.
 func ChecksForPR(doc Doc, repo, branch string) []string {
 	var applicable []string
 	for _, c := range doc.checks {
@@ -75,10 +76,8 @@ func ChecksForPR(doc Doc, repo, branch string) []string {
 			if c.branches.Matches(repo, branch) {
 				applicable = append(applicable, c.id)
 			}
-		} else {
-			if !doc.named.Matches(repo, branch) {
-				applicable = append(applicable, c.id)
-			}
+		} else if !doc.named.Matches(repo, branch) {
+			applicable = append(applicable, c.id)
 		}
 	}
 	return applicable

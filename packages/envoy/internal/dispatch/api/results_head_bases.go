@@ -78,27 +78,45 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 			return c.noHeadBases(ctx, issueKey, unread)
 		}
 	}
-	hadHeads := len(heads) != 0
-	if scope == "" {
-		heads = slices.Clone(heads)
+	eligible := make([]delivery.AttributedHead, 0, len(heads))
+	var applicability []bool
+	if c.gateHeads == nil && len(check.Branches) == 0 {
+		applicability = make([]bool, len(heads))
 	}
-	heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
-		return !slices.Contains(c.appliesTo(issueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
-	})
-	if len(heads) == 0 && unread == "" && (len(check.Branches) != 0 || hadHeads) {
-		return noBases(model.ReasonNoPullRequestOnBranches)
-	}
-	if len(heads) == 0 {
-		return c.noHeadBases(ctx, issueKey, unread)
+	for index, head := range heads {
+		applies := slices.Contains(c.checksApplyingToHead(issueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
+		if applies {
+			eligible = append(eligible, head)
+		}
+		if applicability != nil {
+			applicability[index] = applies
+		}
 	}
 	issueRepo, _ := c.repositoryOf(ctx, issueKey)
-	open := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open })
-	ordered := open || c.mergedInOrder(ctx, heads)
-	bases, subjects := pullRequestBases(heads, issueRepo, open, ordered)
-	if len(bases) == 0 {
-		return c.noHeadBases(ctx, issueKey, unread)
+	var compared comparison
+	switch {
+	case len(eligible) > 0:
+		open := slices.ContainsFunc(eligible, func(head delivery.AttributedHead) bool { return head.Open })
+		ordered := open || c.mergedInOrder(ctx, eligible)
+		bases, subjects := pullRequestBases(eligible, issueRepo, open, ordered)
+		compared = comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered}
+	case unread == "" && (len(check.Branches) != 0 || len(heads) != 0):
+		compared = noBases(model.ReasonNoPullRequestOnBranches)
+	default:
+		compared = c.noHeadBases(ctx, issueKey, unread)
 	}
-	return comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered}
+	if applicability != nil && len(heads) > len(eligible) {
+		compared.visibleHeads = make([]model.CheckBasis, 0, len(heads))
+		for index, head := range heads {
+			basis := headBasis(head, issueRepo)
+			basis.Applicability = model.CheckBasisExcluded
+			if applicability[index] {
+				basis.Applicability = model.CheckBasisApplicable
+			}
+			compared.visibleHeads = append(compared.visibleHeads, basis)
+		}
+	}
+	return compared
 }
 
 func (c *comparisonReader) noHeadBases(ctx context.Context, issueKey, unread string) comparison {
@@ -151,6 +169,7 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 	var subjects []headSubject
 	for _, head := range heads {
 		basis := headBasis(head, issueRepo)
+		basis.Applicability = model.CheckBasisApplicable
 		bases = append(bases, basis)
 		if open && head.Open {
 			subjects = append(subjects, headSubject{basis: basis, repo: head.Repo})

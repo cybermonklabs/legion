@@ -32,6 +32,8 @@ type comparisonReader struct {
 	words             checkWordsMemo
 	readOnly          bool
 	at                string
+	atRepo            string
+	showExcluded      bool
 	repos             map[string]repositoryAnswer
 	defaults          map[string]defaultBranchAnswer
 	bases             map[comparisonKey]comparison
@@ -77,6 +79,7 @@ const noCommitNamed = ""
 
 type comparison struct {
 	bases        []model.CheckBasis
+	visibleHeads []model.CheckBasis
 	branchMerge  mergeAnswer
 	linked       []model.CheckBasis
 	reason       string
@@ -93,11 +96,33 @@ type comparison struct {
 	deployReason string
 }
 
-func (c comparison) served() []model.CheckBasis {
-	if len(c.linked) == 0 {
-		return c.bases
+func (c comparison) served(includeExcluded bool) []model.CheckBasis {
+	if c.visibleHeads == nil {
+		if len(c.linked) == 0 {
+			return c.bases
+		}
+		return slices.Concat(c.bases, c.linked)
 	}
-	return slices.Concat(c.bases, c.linked)
+	if includeExcluded {
+		return c.visibleHeads
+	}
+	excluded := make(map[string]bool)
+	for _, head := range c.visibleHeads {
+		if head.Applicability == model.CheckBasisExcluded {
+			excluded[head.Commit] = true
+		}
+	}
+	eligible := make([]model.CheckBasis, 0, len(c.bases))
+	for _, basis := range c.bases {
+		if !excluded[basis.Commit] || slices.ContainsFunc(c.subjects, func(subject headSubject) bool {
+			return subject.basis.PullRequest != nil && basis.PullRequest != nil &&
+				*subject.basis.PullRequest == *basis.PullRequest && subject.basis.Repo == basis.Repo &&
+				subject.basis.Commit == basis.Commit
+		}) {
+			eligible = append(eligible, basis)
+		}
+	}
+	return eligible
 }
 
 func (c comparison) namedCommit() (model.CheckBasis, bool) {
@@ -168,8 +193,11 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	}
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.headCI[check.BlockID]
-	check.ComparedWith = compared.served()
-	check.ComparedNothing = compared.reason
+	check.ComparedWith = compared.served(c.showExcluded)
+	check.ComparedNothing = ""
+	if len(check.ComparedWith) == 0 {
+		check.ComparedNothing = compared.reason
+	}
 	c.prefetchDefaultBranch(ctx, *check, compared)
 	if err := c.words.annotate(ctx, c.server.deps.Store.Pool, check); err != nil {
 		return err
@@ -254,7 +282,7 @@ func fetchSideBySide(ctx context.Context, count int, fetch func(ctx context.Cont
 
 func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.CheckBlock) comparison {
 	if c.at != noCommitNamed {
-		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at}}}
+		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at, Repo: c.atRepo}}}
 	}
 	scope := ciRepoScope(check)
 	key := comparisonKeyFor(check, scope)
@@ -496,9 +524,8 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 		if check.When != docs.CheckWhenBeforeMerge {
 			continue
 		}
-		compared := c.comparedWith(ctx, check)
 		for _, result := range check.Results {
-			if c.resultBasisAt(ctx, check.IssueKey, compared.bases, result) != nil {
+			if c.discoveryAlreadyHolds(ctx, check, result) {
 				continue
 			}
 			key := c.readThroughKey(ctx, result)
@@ -530,7 +557,7 @@ func (c *comparisonReader) learnDocs(checks []displaymodel.CheckBlock) {
 	}
 }
 
-func (c *comparisonReader) appliesTo(issueKey, repo, branch string) []string {
+func (c *comparisonReader) checksApplyingToHead(issueKey, repo, branch string) []string {
 	key := applyKey{issue: issueKey, repo: strings.ToLower(repo), branch: branch}
 	if checks, ok := c.applying[key]; ok {
 		return checks
@@ -597,9 +624,8 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 		if check.When != docs.CheckWhenBeforeMerge {
 			continue
 		}
-		compared := c.comparedWith(ctx, check)
 		for _, result := range check.Results {
-			if c.resultBasisAt(ctx, check.IssueKey, compared.bases, result) != nil {
+			if c.discoveryAlreadyHolds(ctx, check, result) {
 				continue
 			}
 			walk := c.readThroughKey(ctx, result)
@@ -683,7 +709,13 @@ func (c *comparisonReader) commitStands(
 ) model.ResultCommitStands {
 	scope, valid := checkapply.RepoScope(check.CIRepo)
 	if !valid {
-		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+		return model.ResultCommitStands{Answer: model.CommitOtherCommit, ScopeExcluded: true}
+	}
+	if c.atRepo != "" {
+		if scope != "" && scope != c.atRepo {
+			return model.ResultCommitStands{Answer: model.CommitOtherCommit, ScopeExcluded: true}
+		}
+		scope = c.atRepo
 	}
 	if scope != "" {
 		repo := c.commitRepositoryName(ctx, check.IssueKey, result.CommitRepo)
@@ -697,7 +729,7 @@ func (c *comparisonReader) commitStands(
 			}
 		}
 		if !strings.EqualFold(scope, repo) {
-			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+			return model.ResultCommitStands{Answer: model.CommitOtherCommit, ScopeExcluded: true}
 		}
 	}
 	if basis := compared.derivedAt(result); basis != nil {
@@ -705,6 +737,12 @@ func (c *comparisonReader) commitStands(
 	}
 	if basis := c.resultBasisAt(ctx, check.IssueKey, compared.bases, result); basis != nil {
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
+	}
+	if c.at == noCommitNamed && c.gateHeads == nil && check.When == docs.CheckWhenBeforeMerge &&
+		c.attributedResultRepository(ctx, check.IssueKey, result) != "" {
+		return model.ResultCommitStands{
+			Answer: model.CommitOtherCommit, Repo: c.rowRepository(ctx, check.IssueKey, result.CommitRepo), ScopeExcluded: true,
+		}
 	}
 	if compared.unread == "" && compared.mergeUnread == "" {
 		switch compared.reason {
@@ -779,6 +817,44 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 		}
 	}
 	return nil
+}
+
+// Discovery uses attributed heads, not a check's display or standing scope.
+func (c *comparisonReader) discoveryAlreadyHolds(ctx context.Context, check displaymodel.CheckBlock, result displaymodel.CheckResult) bool {
+	if c.resultBasisAt(ctx, check.IssueKey, c.comparedWith(ctx, check).bases, result) != nil {
+		return true
+	}
+	if c.gateHeads != nil {
+		return false
+	}
+	repo := c.attributedResultRepository(ctx, check.IssueKey, result)
+	if repo == "" {
+		return false
+	}
+	// A second request at this head may still need attribution.
+	_, incomplete, err := c.headStoredAt(ctx, repo, result.CommitSHA, check.IssueKey)
+	return err == nil && !incomplete
+}
+
+func (c *comparisonReader) attributedResultRepository(ctx context.Context, issueKey string, result displaymodel.CheckResult) string {
+	heads, err := c.attributedHeads(ctx, issueKey)
+	if err != nil {
+		return ""
+	}
+	repo := c.rowRepository(ctx, issueKey, result.CommitRepo)
+	if repo == "" {
+		own, answered := c.repositoryOf(ctx, issueKey)
+		if !answered || own == nil {
+			return ""
+		}
+		repo = *own
+	}
+	if slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
+		return head.HeadSHA == result.CommitSHA && strings.EqualFold(head.Repo, repo)
+	}) {
+		return repo
+	}
+	return ""
 }
 
 func (c *comparisonReader) onNamedBranch(

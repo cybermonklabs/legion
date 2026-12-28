@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -191,4 +193,48 @@ func TestTheSettlerPassesNoCheckWhoseCIRepoIsNoRepository(t *testing.T) {
 			t.Fatalf("invalid-scope state %s = %+v, held %v, want no/no_result with no CI evidence", check, row, held)
 		}
 	}
+}
+
+func TestTheSettlerDoesNotInferAResultRepositoryFromTheScope(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	subject := checkStateSubject{repo: repo, head: formerA, current: true, pullRequests: []checkStatePullRequest{{number: 1}}}
+	check := stateCheckBlock("c", "", placedResult("c", "tester", "pass", formerA))
+	check.CIRepo = repo
+	placement := checkStatesPlacement{bases: []checkStateBasis{{repo: repo, head: formerA, checks: []string{"c"}}}}
+	for _, at := range []*checkStateSubject{nil, &subject} {
+		placed := placement.place([]displaymodel.CheckBlock{check}, at)
+		if got := stateAtSubject(placed["c"], subject, checkStateCI{}, false, nil); got.state != model.PassStandsNo || got.reason != model.PassSubjectReasonNoResult {
+			t.Fatalf("a result whose repository is unknown: %+v, want no/no_result", got)
+		}
+	}
+	placement.ownRepo = repo
+	placed := placement.place([]displaymodel.CheckBlock{check}, nil)
+	if got := stateAtSubject(placed["c"], subject, checkStateCI{}, false, nil); got.state != model.PassStandsYes {
+		t.Fatalf("a result of the issue's repository: %+v, want yes", got)
+	}
+}
+
+func TestScopedSiblingResultsDoNotDecideAnUnscopedCheckAtTheSameCommit(t *testing.T) {
+	t.Parallel()
+	const own, linked = "acme/widgets", "acme/gadgets"
+	verification := checkStatesBlock("whole-pass", ciCheckOrdinary, "The first whole issue check.") + "\n" +
+		checkStatesBlock("whole-fail", ciCheckOrdinary, "The second whole issue check.") + "\n" +
+		checkStatesBlock("part", ciCheckOrdinary+` branches="`+linked+`:`+settlerPartBranch+`"`, "The part check.")
+	rig := newCheckStatesRig(t, verification)
+	rig.exec(t, `update projects set default_repo = $1 where key = $2`, own, ciJobProject)
+	writeSettlerBranchHead(t, rig, own, 70, settlerWholeBranch, "", formerA, formerSecond(0))
+	writeSettlerBranchHead(t, rig, linked, 71, settlerPartBranch, "", formerA, formerSecond(0))
+	storedResult(t, rig, "whole-pass", "tester", "fail", formerA, linked)
+	storedResult(t, rig, "whole-fail", "tester", "pass", formerA, linked)
+	route := newRouteServer(t, rig)
+	settleOwed(t, rig)
+	for _, check := range []string{"whole-pass", "whole-fail"} {
+		wantBoth(t, "only the excluded repository has a result", rig, route, check, own, formerA, own, routeNoResult)
+	}
+	storedResult(t, rig, "whole-pass", "tester", "pass", formerA, "")
+	storedResult(t, rig, "whole-fail", "tester", "fail", formerA, "")
+	settleOwed(t, rig)
+	wantBoth(t, "an eligible pass beside an excluded failure", rig, route, "whole-pass", own, formerA, own, routeYes)
+	wantBoth(t, "an eligible failure beside an excluded pass", rig, route, "whole-fail", own, formerA, own, stateAt{state: "no", reason: "fail"})
 }

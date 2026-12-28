@@ -552,7 +552,10 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue), heads: heads}
 	for _, head := range heads {
-		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
+		placement.bases = append(placement.bases, checkStateBasis{
+			repo: strings.ToLower(head.Repo), head: head.HeadSHA,
+			checks: checkapply.ChecksForPR(doc, head.Repo, head.ApplicabilityBranch()),
+		})
 	}
 
 	var words checkWordsMemo
@@ -833,6 +836,7 @@ func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.Attribu
 
 type checkStateBasis struct {
 	repo, head string
+	checks     []string
 }
 
 type checkStatesPlacement struct {
@@ -855,6 +859,23 @@ func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head str
 	return result.CommitSHA == head && (p.ownRepo == "" || p.resultRepo(result) == repo)
 }
 
+func (p checkStatesPlacement) excludes(repo, commit, check string) bool {
+	if repo == "" {
+		return false
+	}
+	known := false
+	for _, basis := range p.bases {
+		if basis.repo != repo || basis.head != commit {
+			continue
+		}
+		known = true
+		if slices.Contains(basis.checks, check) {
+			return false
+		}
+	}
+	return known
+}
+
 func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *checkStateSubject) map[string]displaymodel.CheckBlock {
 	placed := make(map[string]displaymodel.CheckBlock, len(checks))
 	for _, check := range checks {
@@ -868,15 +889,13 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 		for index := range results {
 			result := &results[index]
 			stands := model.CommitOtherCommit
-			inScope := true
-			if scope != "" {
-				resultRepo, _ := checkapply.RepoScope(p.resultRepo(*result))
-				inScope = scope == resultRepo
-			}
+			repo, _ := checkapply.RepoScope(p.resultRepo(*result))
+			atFormer := former != nil && (scope == "" || scope == former.repo) && p.at(*result, former.repo, former.head)
+			excluded := (scope != "" && scope != repo) || (!atFormer && p.excludes(repo, result.CommitSHA, check.BlockID))
 			switch {
-			case !inScope:
+			case excluded:
 			case former != nil:
-				if (scope == "" || scope == former.repo) && p.at(*result, former.repo, former.head) {
+				if atFormer {
 					stands = model.CommitAtBasis
 				}
 			case slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool {
@@ -884,7 +903,7 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 			}):
 				stands = model.CommitAtBasis
 			}
-			result.CommitStands = &model.ResultCommitStands{Answer: stands}
+			result.CommitStands = &model.ResultCommitStands{Answer: stands, ScopeExcluded: excluded}
 		}
 		check.Results = results
 		placed[check.BlockID] = check

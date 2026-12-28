@@ -229,6 +229,35 @@ func TestALinkedMergedPullRequestInAnotherRepositoryHoldsTheClose(t *testing.T) 
 	closeCheckStatus(t, database, issue, "triage", false)
 }
 
+func TestACloseRequiresAWholeIssuePassAtTheLatestApplicableMerge(t *testing.T) {
+	t.Parallel()
+	const (
+		linkedRepo = "acme/gadgets"
+		linkedPR   = 5
+	)
+	handler, database := resultsGitHub(t, map[string]bool{closeCheckRepo: true, linkedRepo: true}, func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "The final delivery merged in a linked repository").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("whole", ciCheckOrdinary)+"\n"+
+		ciCheckBlock("part", ciCheckOrdinary+` branches="`+linkedRepo+`:legion/work"`))
+	earlierHead := closeCheckStoredMerge(t, database, issue)
+	laterMerge := mergedHeadsAt.Add(time.Hour)
+	laterHead := fmt.Sprintf("%040d", linkedPR)
+	writePullRequestHeads(t, database, pullRequestHead{repo: linkedRepo, number: linkedPR, state: "merged", mergedAt: &laterMerge})
+	linkPullRequests(t, handler, issue, "https://github.com/acme/gadgets/pull/5")
+	closeCheckResult(t, handler, issue, "whole", "pass", earlierHead)
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "part (no, no_result)")
+	closeCheckStatus(t, database, issue, "triage", false)
+	closeCheckResult(t, handler, issue, "part", "pass", laterHead)
+
+	read := readResultsWithApplicability(t, handler, issue)
+	linkedHead := []string{laterHead}
+	requireBranchCheck(t, "the scoped check passes on the linked merge", checkOf(t, read, "part"), linkedHead, linkedHead, "yes", "")
+	requireBranchCheck(t, "the later scoped merge does not replace the whole-issue subject", checkOf(t, read, "whole"),
+		[]string{laterHead, earlierHead}, []string{earlierHead}, "yes", "")
+	requireTaken(t, "close with both applicable checks passing", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
+}
+
 func TestLinkingAMergedPullRequestAndClosingInOnePatchChangesNeitherField(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

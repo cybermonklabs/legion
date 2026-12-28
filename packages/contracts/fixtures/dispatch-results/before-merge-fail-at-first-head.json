@@ -6,7 +6,8 @@
       "compared_with": [
         {
           "commit": "1111111111111111111111111111111111111111",
-          "kind": "named"
+          "kind": "named",
+          "repo": "acme/widgets"
         }
       ],
       "issue_key": "ACME-1",
@@ -38,7 +39,8 @@
             "answer": "at_basis",
             "basis": {
               "commit": "1111111111111111111111111111111111111111",
-              "kind": "named"
+              "kind": "named",
+              "repo": "acme/widgets"
             }
           },
           "created_at": "2026-01-01T00:00:00Z",

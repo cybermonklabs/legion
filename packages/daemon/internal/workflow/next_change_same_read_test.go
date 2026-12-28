@@ -488,9 +488,10 @@ func sameReadCheckClasses(t *testing.T) {
 			case "before_merge_at_merge_head":
 				answer.Results.Checks[1] = beforeMergeNoResult("c-other", headTwo)
 				check := &answer.Results.Checks[1]
-				check.ComparedWith = append(check.ComparedWith, dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: headOne, Merged: true})
+				check.ComparedWith = append(check.ComparedWith, dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest,
+					Commit: headOne, Merged: true, PullRequest: new(before.Merge.Number), Applicability: dispatch.CheckBasisApplicable})
 				b.When = dispatch.CheckBeforeMerge
-				b.ComparedWith = []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: headOne}}
+				b.ComparedWith = []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: headOne, Repo: before.Merge.Repo}}
 				b.PassStands.Commit = headOne
 				answer.AtMergeHead = &dispatch.IssueResults{Issue: waitRoot, VerificationArtifactID: waitDocument, Checks: []dispatch.CheckBlock{b}}
 			}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -588,7 +590,20 @@ type issueCheckResults struct {
 	VerificationArtifactID string                    `json:"verification_artifact_id"`
 }
 
+const checkApplicabilityHeader = "Dispatch-Check-Applicability"
+
+const checkApplicabilityDescription = "Dispatch-Check-Applicability: 1 includes excluded pull requests in the comparison inventory of an unnamed before_merge check. " +
+	"Without that header, the comparison list omits excluded heads and non-subject bases whose commit an excluded head shares. " +
+	"Both representations vary on Dispatch-Check-Applicability and use the same subjects and standing. "
+
+func checkApplicabilityRequested(w http.ResponseWriter, r *http.Request) bool {
+	w.Header().Add("Vary", checkApplicabilityHeader)
+	values := r.Header.Values(checkApplicabilityHeader)
+	return len(values) == 1 && values[0] == "1"
+}
+
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
+	showExcluded := checkApplicabilityRequested(w, r)
 	credential, ok := s.admittedCredential(w, r)
 	if !ok {
 		return
@@ -596,7 +611,10 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	if refuseResultsCommitAtCut(w, r) {
 		return
 	}
-	query := r.URL.Query()
+	query, ok := resultsQuery(w, r)
+	if !ok {
+		return
+	}
 	at := query.Get("at")
 	standing, check := query["results"], query["check"]
 	if len(standing) > 1 || (len(standing) == 1 && standing[0] != "standing") ||
@@ -614,11 +632,21 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		standing:      len(standing) == 1,
 		noComparisons: len(comparisons) == 1,
 		check:         query.Get("check"),
+		showExcluded:  showExcluded,
 	}
 	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
 			"at must be a commit of "+commitid.Words)
 		return
+	}
+	if repos, present := query["at_repo"]; present {
+		if len(repos) != 1 {
+			writeError(w, r, apicode.InvalidQuery, "at_repo takes one repository")
+			return
+		}
+		if view.atRepo, ok = resultsAtRepository(w, r, at, repos[0]); !ok {
+			return
+		}
 	}
 	issueKey := r.PathValue("key")
 	if err := s.requireIssueExists(r.Context(), issueKey); err != nil {
@@ -638,6 +666,24 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, body)
 }
 
+func resultsQuery(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, r, apicode.InvalidQuery, "malformed query encoding")
+		return nil, false
+	}
+	return query, true
+}
+
+func resultsAtRepository(w http.ResponseWriter, r *http.Request, at, value string) (string, bool) {
+	repo, valid := checkapply.RepoScope(value)
+	if at == noCommitNamed || !valid || repo == "" {
+		writeError(w, r, apicode.InvalidQuery, "at_repo requires at and one repository of the form owner/repo")
+		return "", false
+	}
+	return repo, true
+}
+
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
 	return s.readIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, resultsView{})
 }
@@ -646,6 +692,8 @@ type resultsView struct {
 	standing      bool
 	check         string
 	noComparisons bool
+	atRepo        string
+	showExcluded  bool
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
@@ -720,6 +768,8 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(s, at, readOnly, map[string]repositoryAnswer{issueKey: repo})
+		reader.atRepo = view.atRepo
+		reader.showExcluded = view.showExcluded
 		if gate != nil {
 			reader.gateHeads = gate.heads
 		}

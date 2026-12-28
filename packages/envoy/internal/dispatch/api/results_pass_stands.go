@@ -10,7 +10,7 @@ import (
 )
 
 func standingCommit(result displaymodel.CheckResult) string {
-	if result.Retracted != nil || result.NotCounted != "" || result.CheckWordsMoved == nil || *result.CheckWordsMoved || result.CommitStands == nil {
+	if result.Retracted != nil || result.NotCounted != "" || result.CheckWordsMoved == nil || *result.CheckWordsMoved || result.CommitStands == nil || result.CommitStands.ScopeExcluded {
 		return ""
 	}
 	return result.CommitStands.Answer
@@ -218,7 +218,7 @@ func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo st
 		var pass, fail *displaymodel.CheckResult
 		for index := range check.Results {
 			result := &check.Results[index]
-			if !atCommit(result) || standingCommit(*result) == "" {
+			if !atCommit(result) || standingCommit(*result) == "" || derivedAtAnotherHead(*result, ci) {
 				continue
 			}
 			newest := &fail

@@ -55,9 +55,12 @@ func (d *closeReadBoard) IssueResults(_ context.Context, key string) (dispatch.I
 	return d.results, d.resultsErr
 }
 
-func (d *closeReadBoard) IssueResultsAt(_ context.Context, _, commit string) (dispatch.IssueResults, error) {
+func (d *closeReadBoard) IssueResultsAt(_ context.Context, _, commit, repo string) (dispatch.IssueResults, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if repo == "" {
+		return dispatch.IssueResults{}, errors.New("a supplemental read needs the head repository")
+	}
 	d.askedAt = append(d.askedAt, commit)
 	return d.atHead, nil
 }
@@ -93,11 +96,12 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the merge snapshot: %v", err)
 	}
-	beforeMerge := func(head, mergeRepo string) dispatch.CheckBlock {
+	beforeMerge := func(head, mergeRepo string, number int) dispatch.CheckBlock {
 		basis := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: head}
 		bases := []dispatch.CheckBasis{basis}
 		if head != mergeHead {
-			bases = append(bases, dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: mergeHead, Repo: mergeRepo, Merged: true})
+			bases = append(bases, dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: mergeHead, Repo: mergeRepo, Merged: true,
+				PullRequest: &number, Applicability: dispatch.CheckBasisApplicable})
 		}
 		return dispatch.CheckBlock{BlockID: "k1", When: dispatch.CheckBeforeMerge,
 			ComparedWith: bases,
@@ -110,7 +114,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 			issue:    dispatch.Issue{Key: "LEGION-208", Status: "testing"},
 			approval: dispatch.Approval{IssueKey: "LEGION-208", State: "approved", LatestVersion: 3},
 		},
-		results: dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: []dispatch.CheckBlock{beforeMerge(openHead, "")}},
+		results: dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: []dispatch.CheckBlock{beforeMerge(openHead, "", 70)}},
 		atHead: dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: []dispatch.CheckBlock{{BlockID: "k1",
 			When: dispatch.CheckBeforeMerge, ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: mergeHead}},
 			PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes}}}},
@@ -142,7 +146,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 		t.Fatalf("the read asked the results at %q, want once at the merge head %s", board.askedAt, mergeHead)
 	}
 
-	board.results.Checks = []dispatch.CheckBlock{beforeMerge(mergeHead, "")}
+	board.results.Checks = []dispatch.CheckBlock{beforeMerge(mergeHead, "", 70)}
 	if err := run(82); err != nil {
 		t.Fatalf("the read of a check with a subject at the merge head: %v", err)
 	}
@@ -252,13 +256,13 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 				PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes}}
 			another := after
 			another.BlockID = "c-also-after"
-			primary := beforeMerge(openHead, merge.Repo)
+			primary := beforeMerge(openHead, merge.Repo, merge.Number)
 			primary.PassStands.Answer = dispatch.PassStandsYes
 			primary.PassStands.Subjects[0].Answer = dispatch.PassStandsYes
 			localBoard := &closeReadBoard{outboxDispatch: &outboxDispatch{},
 				results: dispatch.IssueResults{Issue: "LEGION-208", Checks: []dispatch.CheckBlock{primary, after, another}},
 				atHead: dispatch.IssueResults{Issue: "LEGION-208", Checks: []dispatch.CheckBlock{{BlockID: "k1", When: dispatch.CheckBeforeMerge,
-					ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: mergeHead}},
+					ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: mergeHead, Repo: merge.Repo}},
 					PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}}}}}
 			localHandler := &outboxFactHandler{}
 			executor := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: localBoard,
@@ -364,7 +368,9 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 	}
 	part := beforeMerge("part", []string{"legion/LEGION-208-p1"}, partHead, true)
 	whole := beforeMerge("whole", nil, partHead, true)
-	whole.ComparedWith = append(whole.ComparedWith, dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: mergeHead, Merged: true})
+	number := 70
+	whole.ComparedWith = append(whole.ComparedWith, dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: mergeHead, Merged: true,
+		PullRequest: &number, Applicability: dispatch.CheckBasisApplicable})
 	scopedPart := beforeMerge("source-part", part.Branches, partHead, true)
 	scopedPart.CIRepo = "acme/infra"
 	scopedPart.PassStands.Subjects[0].Basis.Repo = "acme/infra"
@@ -400,7 +406,7 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 			}
 			runner := &outbox{dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			answer, err := runner.readCloseChecks(t.Context(), record.Issue{Key: results.Issue, Repo: "acme/widgets",
-				Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}}, closeHeads{})
+				Merge: record.Merge{Number: number, Head: mergeHead, Repo: "acme/widgets"}}, closeHeads{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -442,7 +448,8 @@ func TestAReadAtTheMergeHeadAskedForAnUnknownCheckCarriesAScopedChecksFailure(t 
 				t.Fatalf("store the merge snapshot: %v", err)
 			}
 			subject := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: otherHead, Merged: true}
-			bases := []dispatch.CheckBasis{subject, {Kind: dispatch.CheckBasisPullRequest, Commit: mergeHead, Merged: true}}
+			bases := []dispatch.CheckBasis{subject, {Kind: dispatch.CheckBasisPullRequest, Commit: mergeHead, Merged: true,
+				PullRequest: &merge.Number, Applicability: dispatch.CheckBasisApplicable}}
 			passingSubject := []dispatch.PassStandsSubject{{Basis: subject, Answer: dispatch.PassStandsYes}}
 			unknown := dispatch.CheckBlock{BlockID: "c-unknown", When: dispatch.CheckBeforeMerge, ComparedWith: bases,
 				PassStands: dispatch.PassStands{Answer: dispatch.PassStandsUnknown, Reason: reason, Subjects: passingSubject}}
@@ -451,7 +458,7 @@ func TestAReadAtTheMergeHeadAskedForAnUnknownCheckCarriesAScopedChecksFailure(t 
 			board := &closeReadBoard{outboxDispatch: &outboxDispatch{},
 				results: dispatch.IssueResults{Issue: issue.Key, Checks: []dispatch.CheckBlock{unknown, scoped}},
 				atHead: dispatch.IssueResults{Issue: issue.Key, Checks: []dispatch.CheckBlock{{BlockID: "c-scoped", When: dispatch.CheckBeforeMerge,
-					ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: mergeHead}},
+					ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: mergeHead, Repo: issue.Repo}},
 					PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonFail,
 						Results: []string{"r-scoped-fail"}, Commit: mergeHead}}}}}
 			engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Linger: time.Hour, Clock: clock},
