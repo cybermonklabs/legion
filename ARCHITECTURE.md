@@ -61,6 +61,8 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - `packages/proof-editor/ARCHITECTURE.md`: Dispatch's document editor, on Milkdown and ProseMirror, partly copied from a fork and kept apart from legion's own modules.
 
+- `packages/design/ARCHITECTURE.md`: the theme, controls and checks of Dispatch's web app.
+
 - `packages/contracts/ARCHITECTURE.md`: the shapes the TypeScript and the Go code share, each with one source, and the Go generated from them; that file names the copies written by hand.
 
 - `packages/envoy-client/ARCHITECTURE.md`: the one layer through which every agent host reaches the Envoy listener and Dispatch, with the `dispatch` command.
@@ -136,6 +138,8 @@ The root notes are:
 - `.dispatch/architecture/skills.md`: the skill catalogs and their distribution.
 
 - `.dispatch/architecture/release-engineering.md`: the cross-package CI and release automation.
+
+- `.dispatch/architecture/session-scripts.md`: the scripts under `scripts/sessions` that read agent sessions and their archive, which no package holds.
 
 When a component's code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note in the same pull request.
 Write `depends_on` on one line, giving each edge its kind, as in `{a: build, b: runtime}` or `{}`.

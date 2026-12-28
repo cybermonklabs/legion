@@ -134,7 +134,11 @@ func (s *server) gateApproveOnlyStates(route apiRoute, next http.HandlerFunc) ht
 			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the approve-only state gate holds no decoded request", method, pattern))
 			return
 		}
-		if approveOnlyRequest(r) {
+		credential, ok := s.admittedCredential(w, r)
+		if !ok {
+			return
+		}
+		if credential.ApproveOnly {
 			if state, outside := decoded.stateOutside(states); outside {
 				writeError(w, r, apicode.ApproveOnlyToken, fmt.Sprintf(
 					"this request's credential is an approve-only token, which may send %s %s the state %s alone, and this request sends state %q: nothing ran",
@@ -152,7 +156,11 @@ func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerF
 	}
 	method, pattern, states := route.Method, route.Pattern, route.CreatesCredentialStates
 	return func(w http.ResponseWriter, r *http.Request) {
-		if signInApproveRequest(r) {
+		credential, ok := s.admittedCredential(w, r)
+		if !ok {
+			return
+		}
+		if credential.SignInApprove {
 			decoded, ok := decodedV2(r)
 			if !ok || !decoded.bodyRead {
 				s.writeHandlerError(w, r, fmt.Errorf("%s %s: the credential creation gate holds no decoded body", method, pattern))
@@ -188,7 +196,15 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, keyed, _ := requestKeyHeader(r); !keyed || !approveOnlyRequest(r) {
+		if _, keyed, _ := requestKeyHeader(r); !keyed {
+			next(w, r)
+			return
+		}
+		credential, ok := s.admittedCredential(w, r)
+		if !ok {
+			return
+		}
+		if !credential.ApproveOnly {
 			next(w, r)
 			return
 		}
@@ -237,19 +253,21 @@ func approveOnlyRequest(r *http.Request) bool {
 	return credential != nil && credential.ApproveOnly
 }
 
-func personPodRequest(r *http.Request) bool {
-	credential := resolvedCredential(r.Context())
-	return credential != nil && credential.PersonPod
-}
-
-// refusePersonPodDecision writes 403 PERSON_POD_TOKEN and answers true for a request under a
-func refusePersonPodDecision(w http.ResponseWriter, r *http.Request, decision string) bool {
-	if !personPodRequest(r) {
+func (s *server) refusePersonPodDecision(w http.ResponseWriter, r *http.Request, decision string) bool {
+	credential, ok := s.admittedCredential(w, r)
+	if !ok {
+		return true
+	}
+	if !credential.PersonPod {
 		return false
 	}
-	writeError(w, r, apicode.PersonPodToken, "this request's credential is a person's pod's token, which acts for its person but is not that person, and "+
-		decision+" is the person's own decision: nothing was recorded")
+	writeError(w, r, apicode.PersonPodToken, personPodDecisionRefusal(decision+" is the person's own decision"))
 	return true
+}
+
+func personPodDecisionRefusal(why string) string {
+	return "this request's credential is a person's pod's token, which acts for its person but is not that person, and " +
+		why + ": nothing was recorded"
 }
 
 func approveOnlyAnswerRefusal(approveOnly bool, kind string) error {
