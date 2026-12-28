@@ -665,7 +665,7 @@ export async function runDispatchCli(
       pruneSessions(sessionStateRoot(env), Date.now());
       follows = loadSessionMemory(session.dir, session.sessionId);
     } catch (error) {
-      return refuse(`dispatch: ${messageFor(error)}`, USAGE, parsed.tool);
+      return refuseUnset(`dispatch: ${messageFor(error)}`, parsed.tool);
     }
   }
   const { tool, args } = parsed;

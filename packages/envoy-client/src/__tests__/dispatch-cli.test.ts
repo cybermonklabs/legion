@@ -3312,10 +3312,11 @@ describe("the dispatch CLI", () => {
     const dir = join(stateDir, "sessions", "ses-1");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "state.json"), "{not json");
-    const { code, stdout } = await run(["message", "--issue", "DSP-1", "--body", "x"], omp);
+    const { code, stdout, stderr } = await run(["message", "--issue", "DSP-1", "--body", "x"], omp);
     expect(code).toBe(2);
-    expect(stdout).toStartWith("dispatch: ");
-    expect(stdout).toContain(join(dir, "state.json"));
+    expect(stdout).toBe("");
+    expect(stderr).toStartWith("dispatch: ");
+    expect(stderr).toContain(join(dir, "state.json"));
     expect(requests).toEqual([]);
   });
 
@@ -4679,16 +4680,18 @@ describe("cliRefusals", () => {
     const corrupt = join(stateDir, "sessions", "ses-1");
     mkdirSync(corrupt, { recursive: true });
     writeFileSync(join(corrupt, "state.json"), "{not json");
-    const unreadable = await run(["projects"], omp);
+    const unreadable = await run(["doc-read", "--issue", "DSP-1"], omp);
     expect(unreadable.code).toBe(2);
-    expect(cliRefusals(unreadable.stdout)).toEqual(refusal(unreadable.stdout, null));
+    expect(unreadable.stdout).toBe("");
+    expect(cliRefusals(unreadable.stderr)).toEqual(refusal(unreadable.stderr, null));
 
     stateDir = makeDirectory();
     writeFileSync(join(stateDir, "sessions"), "a file where the directory goes");
-    const unlisted = await run(["projects"], omp);
+    const unlisted = await run(["doc-read", "--issue", "DSP-1"], omp);
     expect(unlisted.code).toBe(2);
-    expect(unlisted.stdout).toStartWith("dispatch: ENOTDIR: ");
-    expect(cliRefusals(unlisted.stdout)).toEqual(refusal(unlisted.stdout, null));
+    expect(unlisted.stdout).toBe("");
+    expect(unlisted.stderr).toStartWith("dispatch: ENOTDIR: ");
+    expect(cliRefusals(unlisted.stderr)).toEqual(refusal(unlisted.stderr, null));
     expect(requests).toEqual([]);
   });
 

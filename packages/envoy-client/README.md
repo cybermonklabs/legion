@@ -2435,10 +2435,10 @@ could not be read or used, each exiting 2. `DISPATCH_HOST` unset with
 `CLAUDE_CODE_CHILD_SESSION=1` is host `claude`. stdout carries what
 the model reads: the result, one `- picture: <path>` line per image (written under the session
 directory; with no host, the line above in their place), the follow notice the first time a call
-follows an ask, and every refusal but one kind: a refusal for a host, session or Dispatch
-configuration that is missing or cannot be used goes to stderr alone and leaves stdout empty, so a
-script that reads stdout does not take the refusal for the answer. So does the refusal of a CI job's
-`dispatch result --project` with no Dispatch set (below). It exits 0
+follows an ask, and every refusal but one kind: a refusal for a host, session, session state or
+Dispatch configuration that is missing or cannot be used goes to stderr alone and leaves stdout
+empty, so a script that reads stdout does not take the refusal for the answer. So does the refusal
+of a CI job's `dispatch result --project` with no Dispatch set (below). It exits 0
 on success. It exits 1 when Dispatch refused the call, Dispatch failed, the command could
 not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer
 for a call that writes nothing. It exits 2 on a usage error or on a session or configuration it
