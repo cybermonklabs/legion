@@ -298,6 +298,7 @@ In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the 
 The previous release is the pinned one (`PREVIOUS_RELEASE_COMMIT`), and it can be older than the newest release.
 A removal needs that pin at the release that its waiver names, or at a newer one.
 If the pin is older, move it in the same pull request.
+`bazel/dispatch_release_archives.bzl` then still holds the old release's archive, and Bazel builds the new release from Git until the archive step of [`CONTRIBUTING.md`](../../../../../CONTRIBUTING.md) is done for it.
 For a table that no release ever used, the waiver names a release that has already shipped.
 The author of the removal also runs `dispatch_twobuild_previous_test` [against the newest release](../../../cmd/dispatch/compatibility-testing.md), and names the result on the pull request.
 Neither test uses every table and column, so a pass does not prove that no use is left.
@@ -533,7 +534,7 @@ A pass stopped before its fill finished drops no version; every tick after the f
 `DISPATCH_TEXT_TREE_FILL=off`, read once at boot, defers both: the process takes no lease of the fill's, stores no tree of the fill's, drops none and moves no cursor, and logs `dispatch: the display tree fill is deferred; this process fills and drops no display tree` once (`setting=DISPATCH_TEXT_TREE_FILL value=off`).
 A process started later with the setting `on`, or unset, takes the pass up past its last key.
 A read never waits on the fill, on or off: a text with no tree at the version the reading build runs at is read from its markdown on the request, answered, and its tree stored after the answer.
-Each of the three partitioning migrations has a `.down.sql` that restores the schema from before its own up file, so a rollback runs them in the order `20261221081302`, `20261221081301`, `20261221081300`: the first takes `text_trees` back to the plain table with `text_trees_legacy_versions` validated, the second makes that check `NOT VALID` again, reading no row, and the third drops it.
+Each of the three partitioning migrations has a `.down.sql` that restores the schema from before its own up file, so undoing the partitioning runs them in the order `20261221081302`, `20261221081301`, `20261221081300`: the first takes `text_trees` back to the plain table with `text_trees_legacy_versions` validated, the second makes that check `NOT VALID` again, reading no row, and the third drops it.
 None deletes a row of `schema_migrations`.
 A revert of INFRA-9244 keeps the three up files, since the edit check refuses a head that drops a landed version, and ships one forward migration, above every other, whose text is the three down files in that order (not one migration per file, which could stop part-way or run out of order); `20261221081302`'s header gives what it does in each state of `text_trees`.
 A rollback that ran M3's file and not M1's leaves `text_trees` plain with the check: validated after M3's file alone, `NOT VALID` after M3's and M2's; M2's and M1's files alone change nothing on the partitioned table.
@@ -683,7 +684,6 @@ A logical-replication apply into the twelve tables marks only through the row tr
 A schema change made outside Dispatch's migrations to one of the twelve tables (a child table attached, a column swapped) or to a function the count calls marks nothing either, so after one insert the same row.
 A migration that changes the inheritance or columns of one of the twelve tables, or a function the count calls, inserts `('everything', '')` into `backlink_pending` in its last statement.
 The worker stores nothing while the triggers and the functions they and the count call differ from this build's (`refs.keptCountManifest`): a migration that changes one sets the new value in the same pull request, which `TestTheKeptCountsManifestIsTheMigrations` names.
-Rolled back past the release that added them, the triggers stay and write marks no worker takes.
 
 **The search indexes are built after the migrations, not by one.**
 The indexes a search of the present reads on `search_items` are a list in Go (`search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
@@ -865,21 +865,6 @@ The release that drops it deploys in this order:
 
 3. While the release rolls out, no controller template or rollback target names a build before the reader release.
 
-A rollback onto the release before this one needs nothing: that release neither reads nor builds the graph.
-A rollback onto a build before that release needs the graph back first, since that build's search at a past time walks it and, without it, reads and sorts every comment and document vector:
-first replace every process of this release with the release before it, since a process of this release whose roles include `worker` drops the graph again;
-then drop whatever graph of that name stands and build it again concurrently, neither of which holds off a read or a write;
-then start the earlier build only once the catalog reads the graph valid, ready and live (`pg_index`).
-The drop comes first whatever stands: a graph this release has not dropped yet has had no index cleanup since 2026-12-13, so an HNSW walk over it fails, and a drop or build cut short leaves it not valid, which `create index … if not exists` would leave as it is.
-
-```sql
-drop index concurrently if exists public.embeddings_cosine;
-create index concurrently embeddings_cosine on public.embeddings
-  using hnsw (embedding vector_cosine_ops) where embedding is not null;
-```
-
-Run each statement on its own, such as one `psql -c` each: psql runs a `-c` string of several statements in one transaction, which a concurrent drop or build refuses.
-
 ### Retire the narrow Inbox indexes
 
 **`user_threads_unread` and `user_threads_dismissed` are retired.**
@@ -909,75 +894,6 @@ A physical streaming replica replays the primary's write-ahead log in order.
 It replays each covering index build before the corresponding narrow index drop, so no separate replica step is needed.
 
 A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
-Before rolling back to a build that needs the narrow indexes, first replace all retiring processes with a build that keeps the covering indexes and does not retire the narrow ones.
-Read the catalog on the primary to find the next action for each narrow index:
-
-```sql
-with narrow(name, expected_definition, covering_name, expected_covering_definition) as (
-  values
-    ('public.user_threads_unread',
-     'CREATE INDEX user_threads_unread ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) WHERE unread',
-     'public.user_threads_unread_covering',
-     'CREATE INDEX user_threads_unread_covering ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE unread'),
-    ('public.user_threads_dismissed',
-     'CREATE INDEX user_threads_dismissed ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) WHERE (dismissed_at IS NOT NULL)',
-     'public.user_threads_dismissed_covering',
-     'CREATE INDEX user_threads_dismissed_covering ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE (dismissed_at IS NOT NULL)')
-), catalog as (
-  select name, expected_definition, to_regclass(name) as index_name,
-    i.indrelid::regclass as indexed_table, i.indisvalid, i.indisready, i.indislive,
-    pg_get_indexdef(i.indexrelid) as definition, covering_name,
-    exists (
-      select from pg_index c
-      where c.indexrelid = to_regclass(covering_name)
-        and c.indrelid = 'public.user_threads'::regclass
-        and c.indisvalid and c.indisready and c.indislive
-        and pg_get_indexdef(c.indexrelid) = expected_covering_definition
-    ) as covering_usable
-  from narrow left join pg_index i on i.indexrelid = to_regclass(name)
-)
-select name, indexed_table, indisvalid, indisready, indislive, definition, covering_name, covering_usable, case
-  when index_name is null then 'build'
-  when indexed_table is distinct from 'public.user_threads'::regclass then 'stop'
-  when not (indisvalid and indisready and indislive) then 'drop'
-  when definition = expected_definition then 'keep'
-  when covering_usable then 'drop'
-  else 'stop'
-end as action
-from catalog;
-```
-
-Leave indexes marked `keep` in place.
-`covering_usable` means the paired covering index is valid, ready and live on `public.user_threads` and matches its exact definition.
-Drop only an index marked `drop`. A narrow index that is valid, ready and live but has a different definition needs a usable covering index before you drop it.
-If either row says `stop`, resolve the mismatch by hand before continuing.
-For example, a valid, ready and live narrow index with a different `fillfactor` says `stop` when its covering index is absent.
-Run each drop as a separate statement outside a transaction, and read the catalog again afterward.
-
-```sql
-drop index concurrently public.user_threads_unread;
-drop index concurrently public.user_threads_dismissed;
-```
-
-Run only the builds marked `build`, one statement at a time outside a transaction:
-
-```sql
-create index concurrently user_threads_unread on public.user_threads
-  (login, replied_at desc, thread_id desc) where unread;
-create index concurrently user_threads_dismissed on public.user_threads
-  (login, dismissed_at desc, thread_id desc) where dismissed_at is not null;
-```
-
-Run the catalog query again. Start the earlier build or drop a covering index only when both rows say `keep`.
-An earlier build can use the covering indexes, so leave them in place unless the rollback requires removing them.
-Use the [unread](migrations/20261221100612_user_threads_unread_covering.down.sql) or [dismissed](migrations/20261221120305_user_threads_dismissed_covering.down.sql) rollback script to drop the corresponding covering index.
-These rollback scripts keep the migration versions recorded, so startup does not rebuild a covering index that they dropped.
-Retirement leaves the corresponding narrow index in place until the covering index is usable again.
-Before rolling forward to a release that retires the narrow indexes, rebuild each covering index you dropped from its `.up.sql`.
-If an interrupted build left an invalid covering index, drop it with `DROP INDEX CONCURRENTLY` before retrying.
-Otherwise `CREATE INDEX CONCURRENTLY IF NOT EXISTS` skips the invalid index.
-Run each drop and build as a separate statement outside a transaction.
-Repeat step 1 before rolling forward.
 
 ## Repacking search_items after a bm25 index build
 
