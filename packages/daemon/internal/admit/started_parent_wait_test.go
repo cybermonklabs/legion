@@ -3,6 +3,7 @@ package admit
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -673,5 +675,197 @@ func TestAGrandparentComesBackAfterItsChildHasComeBackAndClosed(t *testing.T) {
 	spPass(t, pool, admission)
 	if got := issue(t, pool, grandparent).Phase; got != phase.Implementing {
 		t.Fatalf("%s once %s closed = %s, want implementing", grandparent, parent, got)
+	}
+}
+
+const (
+	dnSibling = "LEGION-302"
+	dnGiven   = "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
+	dnHeld    = "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Handoff commit: head. Pull request: #42."
+	dnReason  = "the start of implementing waited while LEGION-301 (todo) was open"
+)
+
+func dnWorkingParent(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
+	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, dnGiven, fixedNow.Add(-time.Hour))
+}
+
+func dnWaitingParent(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedStarted(t, pool, spFiller, phase.Implementing, nil)
+	waited := spWaiting(t, pool, spParent, phase.Implementing, dnHeld, dnReason, nil)
+	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
+	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 1,
+		EntryTask: dnHeld, EntryRaisedAt: waited.Add(-time.Hour)})
+}
+
+func dnClosedMember(t *testing.T, pool *pgxpool.Pool, key string, number int, shape func(*record.Issue)) {
+	t.Helper()
+	member := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: key, Tree: spParent, Parent: record.ParentOf(spParent), Phase: phase.Done, Generation: 1, Status: "done",
+		DispatchStatus: "done", Rank: key, LastDispatchSeq: 1}
+	if shape != nil {
+		shape(&member)
+	}
+	putIssue(t, pool, member)
+	seedPullRequest(t, pool, key, number, record.PullRequestMerged)
+	spMirror(t, pool, key, "done", spParent, member.LastDispatchSeq)
+}
+
+func dnNextChange(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
+	t.Helper()
+	if err := store.TransactScoped(admission.engine.OpenFact(t.Context()), testpg.ForProject(pool), "the next change of "+key, treelock.Exclusive(),
+		func(ctx context.Context, tx pgx.Tx) error {
+			member, err := record.NewStore().Issue(ctx, tx, key)
+			if err != nil || member == nil {
+				return fmt.Errorf("read %s: %v", key, err)
+			}
+			started, err := admission.engine.StartNextChange(ctx, tx, *member, nil, workflow.ChangeInPlace(*member))
+			if err != nil || started == nil {
+				return fmt.Errorf("StartNextChange of %s started %v: %v", key, started, err)
+			}
+			return admission.engine.SettleFact(ctx, tx)
+		}); err != nil {
+		t.Fatalf("the next change of %s: %v", key, err)
+	}
+}
+
+func dnTodoEvent(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key string, seq int64, actor func(*intake.DispatchIssue)) {
+	t.Helper()
+	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo", Title: key,
+		Parent: spParent, Rank: key}
+	if actor != nil {
+		actor(&fact)
+	}
+	applyMirrored(t, pool, admission, id, fact, admission.engine)
+}
+
+func dnParentWorks(t *testing.T, pool *pgxpool.Pool, when string) {
+	t.Helper()
+	if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil || got.Status != "in_progress" {
+		t.Fatalf("the parent %s = phase %s, status %s, held start %+v; want it working in implementing at in_progress with no children wait",
+			when, got.Phase, got.Status, got.ChildrenWait)
+	}
+	if retired := spRetired(t, pool, spParent); len(retired) != 0 {
+		t.Fatalf("task retirements of the parent %s = %+v, want none", when, retired)
+	}
+	if ended := pwPayloads[record.PhaseEnded](t, pool, spParent); len(ended) != 0 {
+		t.Fatalf("phase-ended messages of the parent %s = %+v, want none", when, ended)
+	}
+	if told := spNotices(t, pool, spParent); len(told) != 0 {
+		t.Fatalf("awaiting-children notices of the parent %s = %+v, want none", when, told)
+	}
+	if !holdsSlot(t, pool, spParent) {
+		t.Fatalf("the parent %s holds no slot, want the slot it worked in", when)
+	}
+}
+
+func dnParentReturned(t *testing.T, pool *pgxpool.Pool, when string) {
+	t.Helper()
+	if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil || got.Status != "in_progress" {
+		t.Fatalf("the waiting parent %s = phase %s, status %s, held start %+v; want it back in implementing at in_progress with no children wait",
+			when, got.Phase, got.Status, got.ChildrenWait)
+	}
+	if got := startsOf(t, pool, spParent); len(got) != 1 || got[0].role != claim.RoleImplementer || got[0].task != dnHeld || !got[0].needsSlot {
+		t.Fatalf("the parent's starts %s = %+v, want one start of implementing's held task waiting for a slot", when, got)
+	}
+	if retired := spRetired(t, pool, spParent); len(retired) != 0 {
+		t.Fatalf("task retirements of the parent %s = %+v, want none", when, retired)
+	}
+	if told := spNotices(t, pool, spParent); len(told) != 0 {
+		t.Fatalf("awaiting-children notices of the parent %s = %+v, want none", when, told)
+	}
+}
+
+func TestADeliveredChildsNextChangeReleasesTheAutomaticChildrenHoldInEitherOrder(t *testing.T) {
+	t.Parallel()
+	t.Run("the next change applies before the admission pass reaches the working parent", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		dnWorkingParent(t, pool)
+		dnClosedMember(t, pool, spChild, 43, nil)
+		dnNextChange(t, pool, admission, spChild)
+		dnTodoEvent(t, pool, admission, "child-next-change-echo", spChild, 2, func(f *intake.DispatchIssue) { f.DaemonActor = true })
+		spPass(t, pool, admission)
+		dnParentWorks(t, pool, "after its delivered child entered its next change")
+	})
+
+	t.Run("the parent's wait stands before the next change applies", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		dnWaitingParent(t, pool)
+		dnClosedMember(t, pool, spChild, 43, nil)
+		spMirror(t, pool, spChild, "todo", spParent, 2)
+		dnNextChange(t, pool, admission, spChild)
+		spPass(t, pool, admission)
+		dnParentReturned(t, pool, "after its delivered child entered its next change")
+	})
+
+	t.Run("a duplicate of the child's todo event and a repeated reading re-hold nothing and repeat no start", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		dnWaitingParent(t, pool)
+		dnClosedMember(t, pool, spChild, 43, nil)
+		spMirror(t, pool, spChild, "todo", spParent, 2)
+		dnNextChange(t, pool, admission, spChild)
+		spPass(t, pool, admission)
+		dnParentReturned(t, pool, "after its delivered child entered its next change")
+
+		dnTodoEvent(t, pool, admission, "child-todo-again", spChild, 2, func(f *intake.DispatchIssue) { f.PersonActor = "a-person" })
+		spMirror(t, pool, spChild, "todo", spParent, 2)
+		spPass(t, pool, admission)
+		spPass(t, pool, admission)
+		dnParentReturned(t, pool, "after the child's earlier todo came again")
+	})
+
+	t.Run("the next change's Dispatch event names no actor", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		dnWorkingParent(t, pool)
+		dnClosedMember(t, pool, spChild, 43, nil)
+		dnNextChange(t, pool, admission, spChild)
+		dnTodoEvent(t, pool, admission, "child-todo-no-actor", spChild, 2, nil)
+		spPass(t, pool, admission)
+		dnParentWorks(t, pool, "after an actorless event of its delivered child's next change")
+	})
+
+	t.Run("a listing shows a todo of a child whose next change ended and closed before the record applies it", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		dnWorkingParent(t, pool)
+		dnClosedMember(t, pool, spChild, 43, func(member *record.Issue) {
+			member.Generation, member.NextChanges, member.LastDispatchSeq = 2, 1, 5
+		})
+		spMirror(t, pool, spChild, "todo", spParent, 6)
+		spPass(t, pool, admission)
+		dnParentWorks(t, pool, "after a listing of its delivered child's later todo")
+	})
+}
+
+func TestABareDoneChildStillHoldsTheParentThatItsDeliveredSiblingReleases(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	dnWorkingParent(t, pool)
+	dnClosedMember(t, pool, spChild, 43, nil)
+	dnNextChange(t, pool, admission, spChild)
+	dnTodoEvent(t, pool, admission, "child-next-change-echo", spChild, 2, func(f *intake.DispatchIssue) { f.DaemonActor = true })
+	dnClosedMember(t, pool, dnSibling, 44, nil)
+	spMirror(t, pool, dnSibling, "todo", spParent, 2)
+
+	spPass(t, pool, admission)
+
+	got := issue(t, pool, spParent)
+	if got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || !slices.Equal(got.ChildrenWait.Children, []string{dnSibling}) ||
+		!strings.Contains(got.ChildrenWait.Reason, dnSibling+" (todo)") || strings.Contains(got.ChildrenWait.Reason, spChild) {
+		t.Fatalf("the parent = phase %s, held start %+v; want awaiting_children on the bare done %s alone, not on the delivered %s",
+			got.Phase, got.ChildrenWait, dnSibling, spChild)
+	}
+	retired := spRetired(t, pool, spParent)
+	if want := []record.SuperviseRequest{{Op: "retire_task", Tree: spParent, Role: claim.RoleImplementer, Generation: 1,
+		Phase: phase.Implementing, Entry: 3}}; !reflect.DeepEqual(retired, want) {
+		t.Fatalf("task retirements = %+v, want %+v", retired, want)
 	}
 }

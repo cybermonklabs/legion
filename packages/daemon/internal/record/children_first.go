@@ -76,11 +76,22 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 func waitsOf(waits map[string]ChildWait, parents []string) map[string]ChildWait {
 	picked := make(map[string]ChildWait, len(parents))
 	for _, parent := range parents {
-		if wait, open := waits[parent]; open {
+		wait, open := waits[parent]
+		if !open {
+			continue
+		}
+		if wait.Open = HoldingChildren(wait.Open); len(wait.Open) > 0 {
 			picked[parent] = wait
 		}
 	}
 	return picked
+}
+
+// HoldingChildren is the open children that the automatic children-first hold waits on: all but a
+// delivered child on its next change (NextChange). A dependency that a task names on a child is
+// Dispatch's, and the parent's close counts every open child.
+func HoldingChildren(open []OpenChild) []OpenChild {
+	return slices.DeleteFunc(slices.Clone(open), func(child OpenChild) bool { return child.NextChange })
 }
 
 func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, children map[string][]DispatchIssueRow,
@@ -125,6 +136,17 @@ func ClosedMemberTodo(recorded Issue, status string, seq int64) bool {
 		!claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Behind(seq)
 }
 
+// FinishedMember says whether recorded is a member whose delivery is proven: StartNextChange acted on
+// its merge, so it stands on the next change StartNextChange opened (OnNextChange) or has run one
+// (NextChanges, which only StartNextChange raises and ReenterChild's fresh record starts at zero).
+// A bare done proves nothing. Never a tree root nor a handed-over member.
+func FinishedMember(recorded Issue) bool {
+	if recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return false
+	}
+	return OnNextChange(recorded) || recorded.NextChanges > 0
+}
+
 func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue, blockers map[string]DispatchIssueRow) map[string]ChildWait {
 	own := pass.own()
 	waits := make(map[string]ChildWait, len(children))
@@ -148,7 +170,8 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 			if len(row.Blockers) > 0 {
 				cycle = cycleAncestor(row, parent, pass.chain(), blockers)
 			}
-			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child), Cycle: cycle})
+			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child), Cycle: cycle,
+				NextChange: child != nil && FinishedMember(*child)})
 		}
 		if len(open) > 0 {
 			waits[key] = ChildWait{Parent: key, Open: open}

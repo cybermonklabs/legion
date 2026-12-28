@@ -387,10 +387,11 @@ type ChildWait struct {
 }
 
 type OpenChild struct {
-	Key      string
-	Status   string
-	Released bool
-	Cycle    string
+	Key        string
+	Status     string
+	Released   bool
+	Cycle      string
+	NextChange bool
 }
 
 func treeRoots(issues []Issue) []string {
