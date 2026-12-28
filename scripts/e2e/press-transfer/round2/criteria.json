@@ -1,0 +1,8 @@
+{
+  "head": "cacb42205fa567cb8cb4671ee43fd41c43a77491",
+  "title": "a margin press opens its comment when ask replies arrive after the ask",
+  "release_assertion": "the pressed toggle stays under the pointer after ask replies arrive",
+  "attachment": "margin ask reply sequence",
+  "normalization": "{reply_read: .read, point, origin_before_ask: .before.stackY, origin_after_ask: .afterAsk.stackY, origin_after_replies: .afterReplies.stackY, ask_growth_px: (.afterReplies.askHeight - .afterAsk.askHeight), card_before: .before.cardY, card_after_ask: .afterAsk.cardY, card_after_replies: .afterReplies.cardY, hit_before: .before.hitToggle, hit_after_ask: .afterAsk.hitToggle, held_target: .afterReplies.hitToggle, closed_before_release: (.afterReplies.expanded == \"false\"), scroll_before: .before.scroll, scroll_after_ask: .afterAsk.scroll, scroll_after_replies: .afterReplies.scroll, focused_before: .before.focused, focused_after_ask: .afterAsk.focused, focused_after_replies: .afterReplies.focused}",
+  "chromium_count": 12
+}
