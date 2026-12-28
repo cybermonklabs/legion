@@ -186,6 +186,22 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 			endedByAnAct(t, rig, waitChild)
 		})
 	}
+
+	t.Run("b/a managing parent's cancellation of a merged child", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, "")
+		rig.seedRoot(phase.Implementing, "in_progress")
+		rig.seedChild(waitChild, phase.Merging, "retro")
+		rig.mergeChild()
+		rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
+		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
+			CancelledCloseSeq: 2})
+		endedByAnAct(t, rig, waitChild)
+		// Only leaveCancelledChild records the cancellation's sequence as the close of the child's wait.
+		if stored := rig.stored(waitChild); stored.Closed == nil || stored.ClosedAtSeq != 2 {
+			t.Fatalf("%s's wait is closed at %v, sequence %d, want the parent's cancellation at sequence 2", waitChild, stored.Closed, stored.ClosedAtSeq)
+		}
+	})
 }
 
 func holdsItsWait(t *testing.T, rig *waitRig, key string) {
@@ -262,6 +278,7 @@ var closeDoorSites = map[string]string{
 
 	"dispatchIssue: leave(fact.Status)":                         "b: after the writer and wait checks, for a status another wrote and for the close the daemon asked for",
 	"leaveSteps: endTaskWithLeave":                              "b: end a child's task",
+	"leaveCancelledChild: endTaskWithLeave":                     "b: end the tasks of a child its managing parent cancelled, a close Dispatch already shows",
 	"beginLinger: endTaskWithLeave":                             "b: end the root's task",
 	"leaveUnderOperator: endTaskWithLeave":                      "b: leave a root of the operator's tree",
 	"endTaskWithLeave: endTasks(phase.Done, status)":            "b: end the tasks on leave",

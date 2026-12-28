@@ -203,10 +203,6 @@ type workflowRuntime struct {
 	rateEvents                                                         *rateEvents
 	receipts                                                           *githubrate.ReceiptStream
 	ownsTransport                                                      bool
-
-	watchedRunClock interface {
-		Sleep(context.Context, time.Duration) error
-	}
 }
 
 func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {

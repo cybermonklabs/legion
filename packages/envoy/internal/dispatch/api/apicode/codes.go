@@ -464,8 +464,8 @@ var (
 	NearCopyCheckIDInput     = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
 	NearCopyCheckNotFound    = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
 	NeedsInput               = both("NEEDS_INPUT", http.StatusBadRequest)
-	// NegativeControlRequired is the 400 returned by a result write or dry run only for a
-	// before_merge pass whose negative_control is absent, empty or whitespace alone.
+	// NegativeControlRequired is the 400 returned by a result write or dry run for a pass, of a
+	// check of any when, whose negative_control is absent, empty or whitespace alone.
 	NegativeControlRequired = both("NEGATIVE_CONTROL_REQUIRED", http.StatusBadRequest)
 	NotAnIssueMessage       = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
 	NotAnswerer             = both("NOT_ANSWERER", http.StatusForbidden)
@@ -1013,10 +1013,11 @@ var (
 	// reservation serves.
 	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound)
 
-	RunReportInput     = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
-	RunReportForbidden = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
-	RunReportMissing   = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
-	RunReportConflict  = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
+	RunReportInput                   = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
+	RunReportForbidden               = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
+	RunReportMissing                 = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
+	RunReportConflict                = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
+	RunReportPullIdentityUnavailable = v2Only("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable)
 
 	CloseInput           = v2Only("CLOSE_INPUT", http.StatusBadRequest)
 	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden)

@@ -1,0 +1,13 @@
+# nats-render-admits-static-clickhouse-first-hold: the first hold's render takes a static clickHouse user and writes it into CLIENTS, where its subscription of every reply inbox receives every other client's replies.
+# package: ./infra/core/
+# must fail: TestALayoutRefusesAStaticClickHouseUser/first-hold
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -36,6 +36,6 @@
+ 	}
+ 	for i, u := range a.Users {
+-		if u.NKey != "" && u.Kind == KindClickHouse {
++		if u.NKey != "" && u.Kind == KindClickHouse && a.Layout != natslayout.StepFirstHold {
+ 			return "", InputErrorf(layoutInput, "accountLayout %q: %s is a static clickHouse user, which no layout step places: in the callout's account its subscription of every reply inbox would receive every other client's replies, so the event store's reader connects through the auth service, which places it", a.Layout, u.label(i))
+ 		}
+ 	}

@@ -1,0 +1,15 @@
+# nats-catchup-empty-capture-accepted: the input may add an empty subject to a stream's captures.
+# package: ./natslayout/
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/empty-stream-subject
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -87,9 +87,6 @@
+ 			return fmt.Errorf("natslayout: catch-up's input gives subjects of %q, which is none of catch-up's streams", stream)
+ 		}
+ 		for _, subject := range in.CatchupStreamSubjects[stream] {
+-			if subject == "" {
+-				return fmt.Errorf("natslayout: catch-up's input gives %s an empty subject", stream)
+-			}
+ 			if natsgrant.SubjectsOverlap(subject, bus.CatchupCensusSubject) {
+ 				return fmt.Errorf("natslayout: catch-up's input gives %s the subject %s, which reaches %s", stream, subject, bus.CatchupCensusSubject)
+ 			}

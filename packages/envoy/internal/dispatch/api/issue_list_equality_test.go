@@ -12,10 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const mainIssueComponentsLateral = `
@@ -155,6 +158,7 @@ const mainProjectList = `
 func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
+	closeAsCancelled(t, fixture.database, fixture.closed)
 	filters := []any{"LIST", "", "", nil, []string{}, false, []int16{}, false}
 	for _, listing := range []struct {
 		name       string
@@ -198,6 +202,105 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
+func closeAsCancelled(t *testing.T, database *store.Store, key string) int64 {
+	t.Helper()
+	ctx := context.Background()
+	var seq int64
+	if err := database.Pool.QueryRow(ctx, `
+		with closed as (
+			update issues set last_seq = last_seq + 1 where key = $1 and status = 'done' returning key, last_seq
+		)
+		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
+		select key, last_seq, 'issue.closed', '{"kind":"user","id":"alice"}',
+		       jsonb_build_object('key', key, 'status', 'done', 'close', jsonb_build_object('disposition', $2::text)), false, now()
+		from closed
+		returning seq`, key, model.IssueCloseCancelled).Scan(&seq); err != nil {
+		t.Fatalf("write a cancelled close of %s: %v", key, err)
+	}
+	if cancelled, err := readCancelledCloses(ctx, database.Pool, []string{key}); err != nil || cancelled[key] != seq {
+		t.Fatalf("the cancelled close oracle read %v (%v) for %s, want its close's seq %d", cancelled, err, key, seq)
+	}
+	return seq
+}
+
+func TestACancelledCloseAnswersUntilTheIssueClosesAgain(t *testing.T) {
+	t.Parallel()
+	fixture := newIssueListFixture(t)
+	ctx := context.Background()
+	key := fixture.keys[3]
+	type answered struct {
+		Key               string `json:"key"`
+		Status            string `json:"status"`
+		CancelledCloseSeq int64  `json:"cancelled_close_seq"`
+	}
+	requireAnswers := func(when string, want int64) {
+		t.Helper()
+		row := dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v2/issues/"+key+"?exclude=artifacts", nil, "alice")
+		if row.Code != http.StatusOK {
+			t.Fatalf("%s: read %s: status=%d body=%s", when, key, row.Code, row.Body.String())
+		}
+		if got := decodeBody[answered](t, row); got.CancelledCloseSeq != want {
+			t.Errorf("%s: the issue row of %s (status %s) answered cancelled_close_seq %d, want %d", when, key, got.Status, got.CancelledCloseSeq, want)
+		}
+		parent := fixture.keys[1]
+		listing := dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v1/issues?parent="+parent, nil, "alice")
+		if listing.Code != http.StatusOK {
+			t.Fatalf("%s: list the children of %s: status=%d body=%s", when, parent, listing.Code, listing.Body.String())
+		}
+		listed := decodeBody[[]answered](t, listing)
+		at := slices.IndexFunc(listed, func(issue answered) bool { return issue.Key == key })
+		if at < 0 {
+			t.Fatalf("%s: the children of %s hold no %s: %+v", when, parent, key, listed)
+		}
+		if got := listed[at].CancelledCloseSeq; got != want {
+			t.Errorf("%s: the listing answered %s's cancelled_close_seq %d, want %d", when, key, got, want)
+		}
+	}
+	stored := func() int64 {
+		t.Helper()
+		var seq int64
+		if err := fixture.database.Pool.QueryRow(ctx, `select coalesce((select seq from issue_cancelled_closes where issue_key = $1), 0)`, key).Scan(&seq); err != nil {
+			t.Fatalf("read %s's row of issue_cancelled_closes: %v", key, err)
+		}
+		return seq
+	}
+	patch := func(body map[string]any) {
+		t.Helper()
+		if response := dispatchRequest(t, fixture.handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("patch %s with %v: status=%d body=%s", key, body, response.Code, response.Body.String())
+		}
+	}
+	requireAnswers("after its ordinary close", 0)
+
+	tracked := poolguard.WithTransactionTracking(ctx)
+	tx, err := fixture.database.Pool.Begin(tracked)
+	if err != nil {
+		t.Fatalf("begin the cancelled close of %s: %v", key, err)
+	}
+	defer tx.Rollback(tracked)
+	closed, err := fixture.server.deps.Events.Append(tracked, tx, issueOwner(key).event("issue.closed", model.Actor{Kind: "user", ID: "alice"},
+		map[string]any{"key": key, "status": "done", "close": map[string]any{"disposition": model.IssueCloseCancelled}}))
+	if err != nil {
+		t.Fatalf("append the cancelled close of %s: %v", key, err)
+	}
+	if err := tx.Commit(tracked); err != nil {
+		t.Fatalf("commit the cancelled close of %s: %v", key, err)
+	}
+	closedSeq := int64(closed.Seq)
+	if got := stored(); got != closedSeq || got == 0 {
+		t.Fatalf("after its cancelled close at seq %d, %s's row of issue_cancelled_closes holds %d, want the close's seq", closedSeq, key, got)
+	}
+	requireAnswers("after its cancelled close", closedSeq)
+
+	patch(map[string]any{"status": "todo"})
+	requireAnswers("after it was reopened", 0)
+	patch(map[string]any{"status": "done"})
+	if got := stored(); got != 0 {
+		t.Errorf("after an ordinary close that followed its cancelled close, issue_cancelled_closes holds %s with seq %d, want no row", key, got)
+	}
+	requireAnswers("after an ordinary close that followed its cancelled close", 0)
+}
+
 //go:embed testdata/listing-main-8d354c25-unpaged.sql
 var main8d354c25Listing string
 
@@ -234,6 +337,97 @@ func mainListing(t *testing.T, sent speedStatement) speedStatement {
 	}
 	t.Fatalf("the listing sent a statement that is none of its twelve /api/v1 texts and no indexed single-priority listing read whole or from an offset")
 	return speedStatement{}
+}
+
+func isMainListingText(statement string) bool {
+	switch statement {
+	case main8d354c25Listing, main8d354c25PagedListing, main8d354c25PinnedListing, main8d354c25PinnedPagedListing:
+		return true
+	}
+	return false
+}
+
+func scanMainListing(ctx context.Context, s *server, statement string, arguments []any, paged bool) ([]displaymodel.IssueSummary, int, error) {
+	issues := []displaymodel.IssueSummary{}
+	total := 0
+	err := s.queryListing(ctx, statement, arguments, func(rows pgx.Rows) error {
+		actors := make(actorDecodeCache)
+		var row issueSummaryRow
+		inPage := true
+		var leading []any
+		if paged {
+			leading = []any{&total, &inPage}
+		}
+		targets := row.targets(leading...)
+		if last := targets[len(targets)-1]; last != any(&row.issue.CancelledCloseSeq) {
+			return fmt.Errorf("the live listing row's last target is %T, not cancelled_close_seq, so main's texts no longer answer it less one column", last)
+		}
+		targets = targets[:len(targets)-1]
+		for rows.Next() {
+			row = issueSummaryRow{}
+			if err := rows.Scan(targets...); err != nil {
+				return err
+			}
+			if !inPage {
+				continue
+			}
+			issue, err := row.resolveWith(actors)
+			if err != nil {
+				return err
+			}
+			issues = append(issues, issue)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	if !paged {
+		total = len(issues)
+	}
+	keys := make([]string, len(issues))
+	for index, issue := range issues {
+		keys[index] = issue.Key
+	}
+	cancelled, err := readCancelledCloses(ctx, s.deps.Store.Pool, keys)
+	if err != nil {
+		return nil, 0, err
+	}
+	for index := range issues {
+		issues[index].CancelledCloseSeq = cancelled[issues[index].Key]
+	}
+	return issues, total, nil
+}
+
+const cancelledCloseOracle = `select i.key, case when i.status = 'done' then coalesce((
+		select case when e.payload #>> '{close,disposition}' = 'cancelled' then e.seq else 0 end
+		from events e where e.issue_key = i.key and e.type = 'issue.closed'
+		order by e.seq desc limit 1), 0) else 0 end
+	from issues i where i.key = any($1)`
+
+func readCancelledCloses(ctx context.Context, q queryer, keys []string) (map[string]int64, error) {
+	rows, err := q.Query(ctx, cancelledCloseOracle, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the cancelled closes of %d issues from their events: %w", len(keys), err)
+	}
+	cancelled := map[string]int64{}
+	for rows.Next() {
+		var key string
+		var seq int64
+		if err := rows.Scan(&key, &seq); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		cancelled[key] = seq
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(cancelled) != len(keys) {
+		return nil, fmt.Errorf("the cancelled close oracle read %d of %d issues", len(cancelled), len(keys))
+	}
+	return cancelled, nil
 }
 
 func priorityPageListingArguments(t *testing.T, page []any) []any {
@@ -286,6 +480,9 @@ func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStateme
 	return speedStatement{sql: perRow, arguments: sent.arguments}
 }
 
+// Base verdict: passes at the base commit, whose own copy of this test finishes each listing's
+// rows as the listing handler does.
+//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each count is two reads of one plan that must agree to the buffer, with no allowance (countSpeedStatement), and a reset of the backend's catalog caches between them, which the package's parallel tests cause as they create and drop databases on the same Postgres server, charges a scan node with the catalog pages it reads again.
@@ -598,7 +795,7 @@ func issueListRows(t *testing.T, database *store.Store, statement string, argume
 			t.Fatalf("read a listed row: %v", err)
 		}
 		if advances {
-			values = issueRowWithoutAdvances(t, values)
+			values = issueRowWithoutAdvances(t, database, values)
 		}
 		read = append(read, fmt.Sprint(values...))
 	}
@@ -610,7 +807,7 @@ func issueListRows(t *testing.T, database *store.Store, statement string, argume
 
 const advancesColumnsAt = 8
 
-func issueRowWithoutAdvances(t *testing.T, values []any) []any {
+func issueRowWithoutAdvances(t *testing.T, database *store.Store, values []any) []any {
 	t.Helper()
 	own, revision, inherited := values[advancesColumnsAt], values[advancesColumnsAt+1], values[advancesColumnsAt+2]
 	if empty := fmt.Sprint(own, " ", revision, " ", inherited); empty != "[] 0 []" {
@@ -619,7 +816,16 @@ func issueRowWithoutAdvances(t *testing.T, values []any) []any {
 	if movedAt, movedBy := values[advancesColumnsAt+3], values[advancesColumnsAt+4]; movedAt != nil || movedBy != nil {
 		t.Fatalf("a listed row of a request that asked for no move answered it moved at %v by %v, want neither", movedAt, movedBy)
 	}
-	return slices.Concat(values[:advancesColumnsAt], values[advancesColumnsAt+7:])
+	key, _ := values[0].(string)
+	last := len(values) - 1
+	cancelled, err := readCancelledCloses(context.Background(), database.Pool, []string{key})
+	if err != nil {
+		t.Fatalf("read %s's cancelled close: %v", key, err)
+	}
+	if got := fmt.Sprint(values[last]); got != strconv.FormatInt(cancelled[key], 10) {
+		t.Fatalf("listed %s answered %s in its last column, cancelled_close_seq, want %d from its close events", key, got, cancelled[key])
+	}
+	return slices.Concat(values[:advancesColumnsAt], values[advancesColumnsAt+7:last])
 }
 
 func issueListPage(t *testing.T, database *store.Store, statement string, arguments []any) ([]string, int) {
@@ -640,7 +846,7 @@ func issueListPage(t *testing.T, database *store.Store, statement string, argume
 		if !values[1].(bool) {
 			continue
 		}
-		read = append(read, fmt.Sprint(issueRowWithoutAdvances(t, values[2:])...))
+		read = append(read, fmt.Sprint(issueRowWithoutAdvances(t, database, values[2:])...))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate the paged listing: %v", err)
