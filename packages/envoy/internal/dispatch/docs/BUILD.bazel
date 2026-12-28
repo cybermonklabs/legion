@@ -80,6 +80,7 @@ go_library(
         "pending_author_rows.go",
         "pending_authors.go",
         "persistence.go",
+        "read_behind.go",
         "read_cache.go",
         "rebuild.go",
         "reference_excerpts.go",

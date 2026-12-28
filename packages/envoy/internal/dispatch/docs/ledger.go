@@ -863,9 +863,11 @@ func (l *Ledger) takeRoomCursors() {
 		write := l.live[artifactID]
 		if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
 			taken[flush] = true
-			advanceRoomCursorThrough(flush.cursor, flush.appended(write.versions))
+			// The room holds a flush's updates already, so only the write's own versions are marked.
+			takeUnpublishedVersions(flush.cursor, write.versions)
+			advanceRoomCursorThrough(flush.cursor, flush.appended(nil))
 		} else {
-			advanceRoomCursorThrough(write.point.cursor, write.versions)
+			takeUnpublishedVersions(write.point.cursor, write.versions)
 		}
 		for _, version := range write.versions {
 			l.service.tookResidentVersion(artifactID, version)

@@ -278,6 +278,9 @@ type Service struct {
 	hostname                    string
 	logger                      *slog.Logger
 	beforePeerApply             func(room string)
+	readsBehind                 chan struct{}
+	beforeRowsBehindRead        func(room string)
+	beforeRowsBehindDecode      func(room string)
 }
 
 func (s *Service) log() *slog.Logger {
@@ -632,6 +635,7 @@ func New(deps Deps) *Service {
 		markingRule:       refs.BlockIndexMarkingRule,
 		blockIndexBound:   blockIndexBound,
 		reads:             newDocumentReads(readBudget),
+		readsBehind:       make(chan struct{}, store.DocumentChecksPoolSize),
 		roomCap:           roomCap,
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,

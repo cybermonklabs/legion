@@ -297,8 +297,8 @@ func TestVerifyMarkOnTheOtherProcessSeesAMarkTheWriterStored(t *testing.T) {
 	if missed {
 		t.Fatal("VerifyMark missed the stored mark on its first look: it waited rather than read the store")
 	}
-	if pair.loads.loads.Load() == before {
-		t.Fatal("VerifyMark on a room behind the head did not read the store")
+	if pair.loads.loads.Load() != before {
+		t.Fatal("VerifyMark on a room behind the head loaded the whole document: the rows that the room lacks hold the mark")
 	}
 	if !roomBehind(t, pair.reader, pair.artifactID) {
 		t.Fatal("the reader's room stands at the head while its catch-up is held")

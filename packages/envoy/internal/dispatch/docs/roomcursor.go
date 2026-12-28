@@ -97,7 +97,7 @@ func (load *roomLoad) took(version persistence.Version) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	if load.instance != nil {
-		advanceRoomCursor(&load.instance.cursor, version)
+		takeUnpublishedVersion(&load.instance.cursor, version)
 		return
 	}
 	load.appended = append(load.appended, int64(version))
@@ -108,7 +108,7 @@ func (load *roomLoad) start(deletes int64) *roomInstance {
 	defer load.mu.Unlock()
 	load.instance = &roomInstance{hold: roomHold{loaded: load.head}, cursor: roomCursor{through: load.head, deletes: deletes}}
 	for _, version := range load.appended {
-		advanceRoomCursor(&load.instance.cursor, persistence.Version(version))
+		takeUnpublishedVersion(&load.instance.cursor, persistence.Version(version))
 	}
 	load.appended = nil
 	return load.instance
@@ -119,7 +119,7 @@ func (s *Service) tookResidentVersion(room string, version persistence.Version) 
 		loading.(*roomLoad).took(version)
 	}
 	if live := s.srv.GetDoc(room); live != nil {
-		advanceRoomCursor(s.cursorOf(live), version)
+		takeUnpublishedVersion(s.cursorOf(live), version)
 	}
 }
 
@@ -161,6 +161,7 @@ type roomCursor struct {
 	mu                   sync.Mutex
 	through              int64
 	above                []int64
+	unpublished          []int64
 	replaced, closeTaken bool
 	refusalDropped       atomic.Bool
 	deletes              int64
@@ -186,20 +187,56 @@ func advanceRoomCursor(cursor *roomCursor, version persistence.Version) {
 	}
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
-	at := int64(version)
-	if at <= cursor.through {
+	cursor.countLocked(int64(version))
+}
+
+// takeUnpublishedVersion counts a version of this process's own live write, whose text the room's
+// document takes only once the write is published. It marks a version once at most, and none that
+// the cursor counts already, since more than one path takes a write's version and one publish
+// clears it.
+func takeUnpublishedVersion(cursor *roomCursor, version persistence.Version) {
+	if cursor == nil {
 		return
 	}
-	index, found := slices.BinarySearch(cursor.above, at)
-	if !found {
-		cursor.above = slices.Insert(cursor.above, index, at)
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	at := int64(version)
+	if cursor.countLocked(at) {
+		index, _ := slices.BinarySearch(cursor.unpublished, at)
+		cursor.unpublished = slices.Insert(cursor.unpublished, index, at)
 	}
+}
+
+func takeUnpublishedVersions(cursor *roomCursor, versions []persistence.Version) {
+	for _, version := range versions {
+		takeUnpublishedVersion(cursor, version)
+	}
+}
+
+func (cursor *roomCursor) publishedVersion(version persistence.Version) {
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	if index, marked := slices.BinarySearch(cursor.unpublished, int64(version)); marked {
+		cursor.unpublished = slices.Delete(cursor.unpublished, index, index+1)
+	}
+}
+
+func (cursor *roomCursor) countLocked(at int64) (added bool) {
+	if at <= cursor.through {
+		return false
+	}
+	index, found := slices.BinarySearch(cursor.above, at)
+	if found {
+		return false
+	}
+	cursor.above = slices.Insert(cursor.above, index, at)
 	folded := 0
 	for folded < len(cursor.above) && cursor.above[folded] == cursor.through+1 {
 		cursor.through++
 		folded++
 	}
 	cursor.above = slices.Delete(cursor.above, 0, folded)
+	return true
 }
 
 func advanceRoomCursorThrough(cursor *roomCursor, versions []persistence.Version) {
@@ -214,8 +251,21 @@ func (cursor *roomCursor) heldThrough() int64 {
 	return cursor.through
 }
 
+// heldInDocument is the version through which the room's document holds every stored update, which
+// is less than heldThrough while a write of this process is committed and not yet published.
 func (cursor *roomCursor) heldInDocument() int64 {
-	return cursor.heldThrough()
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	if len(cursor.unpublished) > 0 {
+		return min(cursor.through, cursor.unpublished[0]-1)
+	}
+	return cursor.through
+}
+
+func (cursor *roomCursor) countsBelow(version int64) bool {
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	return (cursor.through > 0 && version > 1) || (len(cursor.above) > 0 && cursor.above[0] < version)
 }
 
 func (cursor *roomCursor) held() (through int64, above []int64) {
