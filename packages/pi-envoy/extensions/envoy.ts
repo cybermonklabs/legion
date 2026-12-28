@@ -134,11 +134,7 @@ import {
   type StoredMail,
 } from "@legion/envoy-client/host/follows";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
-import {
-  attemptKey,
-  decideDelivery,
-  type HandledIdentity,
-} from "@legion/envoy-client/host/identity";
+import { decideDelivery, type HandledIdentity, wordsKey } from "@legion/envoy-client/host/identity";
 import { decideCommand } from "@legion/envoy-client/host/legacy-takeover";
 import type { CommandPayload, DeliveryWork, RecordView } from "@legion/envoy-client/host/records";
 import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
@@ -357,7 +353,6 @@ import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inboun
 import { listenerRoleKey } from "../src/listener-role-name";
 import {
   CONSUMER_STATE_ENTRY,
-  deliveredByOlderPlugin,
   ENVOY_MESSAGE,
   REPLAY_DELIVERED_ENTRY,
   REPLAY_NOTICE_ENTRY,
@@ -3413,10 +3408,10 @@ function newPendingInput(scope: {
 }
 
 function queuedCommand(view: RecordView, identity: HandledIdentity): CommandPayload | undefined {
-  const key = attemptKey(identity);
+  const key = wordsKey(identity);
   return [...view.commands.values()].find(
     (command) =>
-      command.state === "queued" && key !== undefined && attemptKey(command.identity) === key
+      command.state === "queued" && key !== undefined && wordsKey(command.identity) === key
   );
 }
 
@@ -4991,8 +4986,6 @@ function installDelivery(
   };
 
   const subagentTook = async (owner: Relay, identity: HandledIdentity): Promise<boolean> => {
-    const entries = vars.activeSessionContext?.sessionManager.getEntries() ?? [];
-    if (deliveredByOlderPlugin(entries, identity)) return true;
     const view = await owner.records.view();
     return decideDelivery(view, identity, undefined, Date.now()).kind === "handled";
   };

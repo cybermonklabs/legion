@@ -1,9 +1,5 @@
 import type { LedgerState } from "@legion/envoy-client/delivery-ledger";
-import {
-  decideDelivery,
-  type HandledIdentity,
-  type PersonIdentity,
-} from "@legion/envoy-client/host/identity";
+import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity";
 import {
   computeLegacyTakeover,
   type LegacyTakeoverInput,
@@ -47,21 +43,13 @@ function personIdentity(
   { sessionId }: Binding,
   id: string,
   attempt: number,
-  mode: (typeof MODES)[number],
-  resource: PersonIdentity["resource"] = "message"
+  mode: (typeof MODES)[number]
 ): HandledIdentity {
   return {
     sessionId,
     source: "dispatch",
     dedupeKey: `agent.${sessionId}.${id}:${mode}`,
-    person: {
-      resource,
-      id,
-      attempt,
-      mode,
-      target: `session:${sessionId}`,
-      ...(resource === "comment" ? { direct: true } : {}),
-    },
+    person: { resource: "message", id, attempt, mode, target: `session:${sessionId}` },
   };
 }
 
@@ -223,13 +211,11 @@ async function takeoverBatch(
         : row !== undefined || settled.has(id)
           ? taken
           : undefined;
-    for (const resource of ["message", "comment"] as const) {
-      for (const mode of MODES) {
-        people.push({
-          identity: personIdentity(binding, id, attempt, mode, resource),
-          ...(evidence === undefined ? {} : { evidence }),
-        });
-      }
+    for (const mode of MODES) {
+      people.push({
+        identity: personIdentity(binding, id, attempt, mode),
+        ...(evidence === undefined ? {} : { evidence }),
+      });
     }
   }
 

@@ -433,14 +433,12 @@ describe("a handled message stays handled while its conversation lasts", () => {
       expect(unseen.settled(first)).toEqual(["done"]);
       expect(unseen.shown("Where is the dashboard?")).toHaveLength(1);
       expect(attemptsIn(unseen.journal().rows)).toEqual(
-        [{ resource: "message" }, { resource: "comment", direct: true }].flatMap((kind) =>
-          ["aside", "steer"].map((mode) =>
-            expect.objectContaining({
-              identity: expect.objectContaining({
-                person: expect.objectContaining({ ...kind, mode }),
-              }),
-            })
-          )
+        ["aside", "steer"].map((mode) =>
+          expect.objectContaining({
+            identity: expect.objectContaining({
+              person: expect.objectContaining({ resource: "message", mode }),
+            }),
+          })
         )
       );
     })
@@ -1041,6 +1039,46 @@ describe("a person's shell command runs at most once", () => {
         expect(readFileSync(runs, "utf8")).toBe("run\n");
         expect(restarted.settled(inbox)).toEqual(["done"]);
         expectToldNotKnown(dispatch);
+      })()
+  );
+
+  test.each([
+    ["a copy of the attempt in another mode", 1, "aside", 0],
+    ["a Retry", 2, "steer", 0],
+    ["a Retry in another mode, whose take Dispatch refuses", 2, "aside", 1],
+  ] as const)(
+    "a command that a kill cut off does not run again for %s (attempt %i, %s), which shows %i cards",
+    async (_, attempt, mode, cards) =>
+      await inRow(async () => {
+        const cwd = workDirectory();
+        const runs = join(cwd, "runs");
+        const ran = () => (existsSync(runs) ? readFileSync(runs, "utf8") : "");
+        const label = `command-again-${attempt}-${mode}`;
+        const journal = new ConfirmedJournal();
+        const first = await bootRecordedHost(label, journal, { cwd });
+        first.dispatch.oncePerMessage = true;
+        first.relay(1, personMail({ body: COMMAND }));
+        await until(
+          "the command to run",
+          rowProbe(() => ran() === "run\n")
+        );
+        const kept = journal.reopened();
+        const dispatch = new RecordedDispatch(first.dispatch);
+        journal.leave();
+
+        const restarted = await bootRecordedHost(`${label}-again`, kept, { cwd, dispatch });
+        const inbox = restarted.relay(
+          2,
+          personMail({ body: COMMAND, attempt, mode, event: "dispatch-send-again" })
+        );
+        await until(
+          "the copy to be answered, or the command to run again",
+          rowProbe(() => restarted.settled(inbox).length > 0 || ran() !== "run\n")
+        );
+        expect(ran()).toBe("run\n");
+        expect(restarted.settled(inbox)).toEqual(["done"]);
+        expect(restarted.shown("echo run >> runs")).toHaveLength(cards);
+        if (cards === 0) expectToldNotKnown(dispatch);
       })()
   );
 

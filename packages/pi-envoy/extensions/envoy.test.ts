@@ -23962,7 +23962,7 @@ describe("envoy OMP extension", () => {
     { taken: "before the parent restarted", siblingFollows: true },
     { taken: "under a plugin without host records", siblingFollows: false },
   ] as const)(
-    "a copy of a direct reply a parked task subagent took $taken is dropped without reviving it (a sibling follows a topic: $siblingFollows)",
+    "a direct reply to a parked task subagent, handed over $taken before, is dropped without reviving it only where a record names its sender (a sibling follows a topic: $siblingFollows)",
     async ({ taken, siblingFollows }) => {
       const fixture = transcriptFixture();
       const standIn = rowFetch();
@@ -24097,8 +24097,8 @@ describe("envoy OMP extension", () => {
         await session.park();
 
         expect(await settledAs("copy", "2")).toBe("done");
-        expect(revived).toEqual([]);
-        expect(written).toHaveLength(isOlder ? 0 : 1);
+        expect(revived).toEqual(isOlder ? ["Scout"] : []);
+        expect(written).toHaveLength(1);
       } finally {
         await shutDown();
         fixture.remove();

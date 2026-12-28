@@ -7,7 +7,6 @@ import {
   type LedgerState,
   LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
-import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { customEntries } from "@legion/pi-shared/custom-entry";
 import { storedFacts, stringField } from "@legion/pi-shared/read-once";
 
@@ -48,17 +47,6 @@ export function writtenCardIdentity(message: unknown): LedgerIdentity | undefine
     };
   }
   return cardEvent === undefined ? undefined : { event_id: cardEvent };
-}
-
-export function deliveredByOlderPlugin(
-  entries: readonly unknown[],
-  { eventId, dedupeKey }: Pick<HandledIdentity, "dedupeKey" | "eventId">
-): boolean {
-  return customEntries(entries, REPLAY_DELIVERED_ENTRY).some(
-    (data) =>
-      (eventId !== undefined && stringField(data, "event_id") === eventId) ||
-      (dedupeKey !== undefined && stringField(data, "dedupe_key") === dedupeKey)
-  );
 }
 
 export interface ReplayNotices {
