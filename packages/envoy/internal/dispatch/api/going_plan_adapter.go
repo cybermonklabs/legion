@@ -92,14 +92,12 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 			}
 			return err
 		}
-		if a.private != nil {
-			paths, err := goingPlanSources(plan)
-			if err != nil {
-				return err
-			}
-			if err := recordGoingSources(ctx, tx, request.Run, agentwire.KindPlan, paths, nil); err != nil {
-				return err
-			}
+		paths, err := goingPlanSources(plan)
+		if err != nil {
+			return err
+		}
+		if err := recordGoingSources(ctx, tx, request.Run, agentwire.KindPlan, paths, nil); err != nil {
+			return err
 		}
 		if err := confirmReleasedWorkerSources(ctx, tx, caller, request.Run); err != nil {
 			return markDeniedWorkerPublication(err)

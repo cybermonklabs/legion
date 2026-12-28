@@ -304,6 +304,51 @@ func TestCommandUnixPlanRechecksPriorSourceBeforePublication(t *testing.T) {
 	}
 }
 
+func TestCommandUnixPlanTracksTargetsBeforeReturningFieldValues(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"live", "withdrawn"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			const original = "Private dock timetable"
+			issue := workerTLSProjectIssue(t, w.alice, w.db, w.server, "VAULT", original, true)
+			id := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns,
+				goingRunInput{Words: "Rename the dock timetable", Line: agentwire.LineDo}, ""))
+			client, request := e4Lease(t, w.server, id)
+			request.Proposal = &agentwire.PlanProposal{Summary: "Rename the dock timetable", Changes: []agentwire.PlanChange{
+				e4Rename(t, issue, "Revised dock timetable"),
+			}}
+			answer, err := client.Call(t.Context(), request)
+			if err != nil || answer.Status != http.StatusOK || !strings.Contains(string(answer.Body), original) {
+				t.Fatalf("proposal did not expose the current title: HTTP %d %s, %v", answer.Status, answer.Body, err)
+			}
+			if name == "withdrawn" {
+				accessWrite(t, w.db, "withdraw VAULT from the starter", func(tx pgx.Tx) error {
+					return workerTLSRemoveProjectAccess(t.Context(), tx, w.server, "VAULT")
+				})
+				requireCommandStatus(t, "the starter lost access to the plan target", dispatchRequest(t, w.alice,
+					http.MethodGet, "/api/v2/issues/"+issue, nil, ""), http.StatusNotFound)
+			}
+			run := &agentwire.ClaimedRun{ID: request.Run, LeaseToken: request.LeaseToken}
+			err = workerTLSText(t.Context(), client, run, original)
+			if name == "withdrawn" {
+				requireAgentCode(t, err, agentwire.CodeCallRefused)
+				workerTLSRequireRefusalEnd(t, w.db, client, run, agentwire.StateFailed, agentwire.CodeCallRefused)
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			var published bool
+			if err := w.db.Pool.QueryRow(t.Context(), `select exists (select from going_run_events
+				where run_id=$1 and name='text' and strpos(data::text, $2) > 0)`, id, original).Scan(&published); err != nil {
+				t.Fatal(err)
+			}
+			if published != (name == "live") {
+				t.Fatalf("publication with %s access stored=%t", name, published)
+			}
+		})
+	}
+}
+
 func commandUnixPlanWithSource(t *testing.T, w commandWitness) (agentwire.Client, agentwire.CallRequest, string) {
 	t.Helper()
 	const title = "Source chart for the dock name"
