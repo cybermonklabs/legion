@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,8 +42,7 @@ class TestTargetSharedCache(unittest.TestCase):
         path.mkdir()
         cls.git(path, "init", "--quiet", "--template=")
         (path / "input").write_text(content)
-        (path / "go.mod").write_text("module example.com/proof\n")
-        cls.git(path, "add", "input", "go.mod")
+        cls.git(path, "add", "input")
         cls.git(path, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", "fixture")
         return cls.git(path, "rev-parse", "HEAD").strip()
 
@@ -140,8 +140,7 @@ class TestTargetSharedCache(unittest.TestCase):
                     os.environ, PATH=path, HEADS=heads, COMPARISON=comparison,
                     TESTED=self.tested_sha, GITHUB_REPOSITORY="owner/repo", GITHUB_OUTPUT=str(answer),
                 ):
-                    command = self.command_line if name == "the head of a branch" else self.command
-                    command("cache", "--output", self.output, succeeds=given is not None)
+                    self.command_line("cache", "--output", self.output, succeeds=given is not None)
                 if given is None:
                     self.assertEqual(answer.read_text(), "")
                     self.assertFalse(decision.exists())
@@ -159,6 +158,13 @@ class TestTargetSharedCache(unittest.TestCase):
         self.command("check", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
         commits = json.loads((self.output / "commits.json").read_text())
         self.assertEqual(commits["tested_sha"], self.tested_sha)
+
+    def test_dirty_tested_source_is_refused(self):
+        self.tested = self.root / "tested"
+        shutil.copytree(self.seeds / "tested", self.tested, copy_function=shutil.copyfile)
+        self.prepare()
+        (self.tested / "input").write_text("modified source")
+        self.command("check", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
 
 
 if __name__ == "__main__":
