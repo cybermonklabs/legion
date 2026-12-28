@@ -62,14 +62,14 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 		return response, err
 	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset, credential}
-	where := filters.where(&args, "ar.project_key", "ar.issue_key", "review.actor->'act'", "coalesce(e.created_at, review.created_at)")
+	where := filters.where(&args, "ar.project_key", "ar.issue_key", "review.actor->'act'", "coalesce(e.created_at, review.created_at)", inboxViewer)
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
  with `+historyViewer("$4")+`
  select review.id::text, review.artifact_id::text, review.version, review.state,
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
-        review.content_sha256, review.content_sha256_source, review.parent_issue_key,
+        review.content_sha256, review.content_sha256_source, `+visibleIssueKeyColumn("review.parent_issue_key", inboxViewer)+`,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
-        `+historyRoot("ar.issue_key")+`, count(*) over ()
+        `+historyRoot("ar.issue_key", inboxViewer)+`, count(*) over ()
  from artifact_reviews review
  join artifacts ar on ar.id = review.artifact_id
  left join issues child on child.key = ar.issue_key

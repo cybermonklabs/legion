@@ -27,7 +27,9 @@ var _ = declareRoute(routeDecl{
 		"combine before the total and the page are read. A row is listed and counted only while the caller's " +
 		"credential sees the ask's project: a person taken off a private project's list, or a token whose list " +
 		"leaves that project out, reads no row of it. Issue rows also carry optional project and root keys, " +
-		"root being the root of the issue's whole tree even when the filter starts at an intermediate issue. " +
+		"root being the top of the chain of issues the caller sees above the issue, a parent it does not see " +
+		"reading as none, even when the filter starts at an intermediate issue; root= descends through no issue " +
+		"the caller does not see. " +
 		"GET /api/v2/me/answers takes only limit and offset: its items are keyed by kind, carry no project or root, " +
 		"and each answer carries the caller's agree mark on it.",
 	Handler:   (*server).listMyAnswers,

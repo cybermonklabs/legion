@@ -55,7 +55,10 @@ func parseHistoryFilters(r *http.Request) (historyFilters, error) {
 	return filters, nil
 }
 
-func (filters historyFilters) where(args *[]any, project, issue, act, at string) string {
+// where is the history reads' filters, for the viewer bound at viewer: root= descends only
+// through issues the viewer sees, so an issue under one it may not see is no descendant of it, as
+// historyRoot reads a parent it may not see as none.
+func (filters historyFilters) where(args *[]any, project, issue, act, at, viewer string) string {
 	var predicates []string
 	bind := func(value any) string { *args = append(*args, value); return fmt.Sprintf("$%d", len(*args)) }
 	if len(filters.projects) != 0 {
@@ -63,8 +66,9 @@ func (filters historyFilters) where(args *[]any, project, issue, act, at string)
 	}
 	if filters.root != "" {
 		predicates = append(predicates, issue+` in (with recursive subtree as (
-   select key from issues where key = `+bind(filters.root)+`
+   select seen_root.key from issues seen_root where seen_root.key = `+bind(filters.root)+` and `+access.ProjectClause("seen_root.project_key", viewer)+`
    union select child.key from issues child join subtree parent on child.parent_key = parent.key
+    where `+access.ProjectClause("child.project_key", viewer)+`
   ) select key from subtree)`)
 	}
 	switch filters.token {
@@ -99,9 +103,15 @@ func historyViewer(parameter string) string {
 	return `ask_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg)`
 }
 
-func historyRoot(issue string) string {
+// historyRoot is the root of issue's tree as the viewer bound at viewer reads it: the walk climbs
+// only to parents the viewer sees, so a parent it may not see reads as no parent, as roots=true
+// reads it on GET /api/v2/issues, and the root is the top of the chain the viewer sees. An issue
+// the viewer may not see, and a loop of parents, have no root.
+func historyRoot(issue, viewer string) string {
 	return `(with recursive ancestors as (
-  select key, parent_key from issues where key = ` + issue + `
+  select seen_issue.key, seen_issue.parent_key from issues seen_issue
+   where seen_issue.key = ` + issue + ` and ` + access.ProjectClause("seen_issue.project_key", viewer) + `
   union select parent.key, parent.parent_key from issues parent join ancestors child on parent.key = child.parent_key
- ) select key from ancestors where parent_key is null)`
+   where ` + access.ProjectClause("parent.project_key", viewer) + `
+ ) select key from ancestors where parent_key is null or parent_key not in (select key from ancestors))`
 }
