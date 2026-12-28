@@ -295,7 +295,7 @@ Until 30 minutes after the claim, Dispatch, restarted, does not read that object
 The first repair pass after that reads the object once more, Dispatch applies the answer and settles the receipt, and the window reads whole.
 The object gets exactly two GitHub reads in both counts: a third read, or a second read sooner than 30 minutes after the claim, fails.
 A release whose claim never lapses leaves the object unread and its window incomplete, and fails this run.
-In the fourth, Dispatch is killed after the broker stored a repair's answer and before the repair cleared its claim, and the run holds that stored answer unapplied through the first repair pass that starts more than 30 minutes after the claim, then lets it apply.
+In the fourth, Dispatch is killed right after the broker stored a repair's answer, before Dispatch does anything more for that repair, and the run holds that stored answer unapplied through the first repair pass that starts more than 30 minutes after the claim, then lets it apply.
 After the restart, Dispatch applies the stored answer and settles the receipt, and the object gets one GitHub read in all: a second read fails, as does a run that applies the answer before that pass.
 
 Proof 2 also passes only when a drain test shows that the repair applies the missed objects of the outage this gate covers before their receipts expire.
