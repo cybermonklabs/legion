@@ -119,6 +119,26 @@ web_test_shards(
     small = [
         "web/src/components/list",
         "web/src/features/push",
+        "web/src/features/refs/model-details-20",
+        "web/src/features/refs/model-details-21",
+        "web/src/features/refs/model-details-40",
+        "web/src/features/refs/model-details-45-counted-30",
+        "web/src/features/refs/model-details-45-counted-46-counting-45",
+        "web/src/features/refs/model-details-45-counted-46-counting-46",
+        "web/src/features/refs/model-details-53",
+        "web/src/features/refs/model-details-65",
+        "web/src/features/refs/model-header-20",
+        "web/src/features/refs/model-header-21",
+        "web/src/features/refs/model-header-40",
+        "web/src/features/refs/model-header-45-counted-30",
+        "web/src/features/refs/model-header-45-counted-46-counting-45",
+        "web/src/features/refs/model-header-45-counted-46-counting-46",
+        "web/src/features/refs/model-header-53",
+        "web/src/features/refs/model-header-65",
+        "web/src/features/refs/model-read-again",
+        "web/src/features/refs/model-refill",
+        "web/src/features/refs/model-refresh",
+        "web/src/features/refs/model-walk",
     ],
 )
 
@@ -1846,12 +1866,6 @@ filegroup(
 e2e_import_closure(
     name = "pi_legion_rig_inputs",
     testonly = True,
-    reads = {path: "e2e/verified-identity.ts" for path in E2E_READS["e2e/verified-identity.ts"]},
-    specs = [
-        "e2e/api.ts",
-        "e2e/fake-broker.ts",
-        "e2e/pg-url.ts",
-    ],
     srcs = [
         "e2e/configurations.ts",
         "e2e/fake-broker-account-token",
@@ -1875,6 +1889,12 @@ e2e_import_closure(
         "package.json",
         "tsconfig.json",
         "web/src/api/paths.ts",
+    ],
+    reads = {path: "e2e/verified-identity.ts" for path in E2E_READS["e2e/verified-identity.ts"]},
+    specs = [
+        "e2e/api.ts",
+        "e2e/fake-broker.ts",
+        "e2e/pg-url.ts",
     ],
     stack = "runtime",
     visibility = ["//packages/pi-legion:__pkg__"],

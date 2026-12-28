@@ -617,22 +617,26 @@ test("the new page's Show more under a count one row above every page held reads
     const countsBefore = counts.sent();
     counts.stop();
 
+    const pagesHeld = pageReadsAt(
+      "details",
+      Array.from({ length: Math.ceil(rows.length / PAGE_ROWS) }, (_, index) => index * PAGE_ROWS)
+    );
     await more.click();
+    await expect
+      .poll(() => reads.slice(readsBefore), {
+        message: "the press read other pages than the pages held",
+      })
+      .toEqual(pagesHeld);
     await expect(more, "the pages read again hold no further row, yet Show more stays").toHaveCount(
       0
     );
     await expect
       .poll(counts.sent, { message: "the pages read again, the count was not read with them" })
       .toBeGreaterThan(countsBefore);
-    expect(reads.slice(readsBefore), "the press read other pages than the pages held").toEqual(
-      pageReadsAt(
-        "details",
-        Array.from({ length: Math.ceil(rows.length / PAGE_ROWS) }, (_, index) => index * PAGE_ROWS)
-      )
-    );
     await expect(drawn).toHaveCount(rows.length);
     await expect(control, "the margin does not name the count read with the pages").toHaveText(
       `${PROPERTY_LABELS.referenced_by} (${rows.length})`
     );
+    expect(reads.slice(readsBefore), "the press read a page more than once").toEqual(pagesHeld);
   });
 });

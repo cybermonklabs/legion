@@ -93,7 +93,8 @@ func TestTheCountReadsEachBlocksRowOnce(t *testing.T) {
 	seedBlockRefProbe(t, ctx, database.Pool)
 	reader := referencedByReader{"alice, who reads PROBE", model.Actor{Kind: "user", ID: "alice"},
 		model.Viewer{Person: "alice", Open: true, Sees: []string{"PROBE"}}}
-	sql, args, err := referencedByCountStatement(reader.who, referencedByQueryFor("PROBE-1", ReferencedByDetails, reader))
+	query := referencedByQueryFor("PROBE-1", ReferencedByDetails, reader)
+	sql, args, err := referencedByCountStatement(query.reading(reader.who), query)
 	if err != nil {
 		t.Fatalf("write the count's statement: %v", err)
 	}
@@ -136,7 +137,7 @@ func TestTheCountIsACachedGenericPlan(t *testing.T) {
 			t.Fatalf("count the list of %s: %v", fixture.issue, err)
 		}
 	}
-	statement, _, err := referencedByCountStatement(referencedByBob.who, query)
+	statement, _, err := referencedByCountStatement(query.reading(referencedByBob.who), query)
 	if err != nil {
 		t.Fatalf("write the count's statement: %v", err)
 	}
