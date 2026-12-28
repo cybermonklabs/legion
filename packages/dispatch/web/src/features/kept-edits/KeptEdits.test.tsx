@@ -21,7 +21,7 @@ import type {
   PendingState,
   RefusalOutcome,
 } from "@legion/proof-editor/transport";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -751,6 +751,43 @@ test("Discard removes that entry's rows and no other row", async () => {
   expect(within(panel).getByTestId("kept-edit").textContent).toContain("“ second”");
   const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
   expect(held?.rows).toHaveLength(1);
+});
+
+test("Discard takes its row away and hands the focus on while the network is away", async () => {
+  const artifactId = documentId();
+  await save(artifactId, alice, [" stays"]);
+  await save(artifactId, alice, [" goes"]);
+  const getArtifact = spyOn(api, "getArtifact").mockRejectedValue(
+    new ApiError(404, { error: "not found" })
+  );
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+  const stopFixup = emulateChromiumFocusFixup();
+  const { queryClient, view } = renderSignedIn(
+    "alice",
+    <main>
+      <KeptEditsPanel artifactId={artifactId} />
+    </main>
+  );
+  try {
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(2));
+    const [stays, discard] = within(panel).getAllByRole("button", { name: "Discard" });
+    if (discard === undefined) throw new Error("no second entry offers Discard");
+    act(() => discard.focus());
+    act(() => onlineManager.setOnline(false));
+    await userEvent.setup().keyboard("{Enter}");
+    await waitFor(() => expect(discard).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(1);
+    expect(stays).toHaveFocus();
+  } finally {
+    act(() => onlineManager.setOnline(true));
+    view.unmount();
+    queryClient.clear();
+    stopFixup();
+    getArtifactText.mockRestore();
+    getArtifact.mockRestore();
+  }
 });
 
 test("Discard keeps the focus while its rows are read again over a read paused for more than a minute, then hands it on", async () => {
