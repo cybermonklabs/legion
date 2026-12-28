@@ -4,11 +4,12 @@ body: |-
   as a whole `plan` frame and a whole `subagents` frame on each change, and both again after each
   replay the session answers. A Claude Code session's list comes from its task tools or TodoWrite,
   and shows only when Claude Code gives the model a to-do tool: on older models, or when
-  `CLAUDE_CODE_ENABLE_TODO_TOOLS` is set. A Codex session's list comes from `update_plan`, which
-  Code Mode calls inside its script, so a Code Mode session shows its subagents but no list. A
-  subagent that a host saw start before the host started shows as incomplete until its end is
-  recorded; an interrupted or denied subagent, and one still running when the host stops, shows as
-  incomplete.
+  `CLAUDE_CODE_ENABLE_TODO_TOOLS` is set. A Codex session's list comes from `update_plan`. Codex
+  runs its current models in Code Mode, the default model included, where `update_plan` runs only
+  inside the script, so most Codex sessions show their subagents and no to-do list; only a session
+  outside Code Mode shows one. A subagent that a host saw start before the host started shows as
+  incomplete until its end is recorded; an interrupted or denied subagent, and one still running
+  when the host stops, shows as incomplete. A subagent that SendMessage resumes runs again.
 time: 2026-12-28T22:48:12Z
 custom:
   Issue: LINUX-2501
