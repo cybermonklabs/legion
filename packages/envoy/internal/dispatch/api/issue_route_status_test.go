@@ -45,6 +45,19 @@ func (r *fakeRoster) end(sessionID string) {
 	delete(r.sessions, sessionID)
 }
 
+// listed answers the listener's rows. Each names an empty verified project list, as a broker
+// session in no project does, so RosterFieldsClause shows its state to every reader; the tests of
+// that rule build their own rows.
+func (r *fakeRoster) listed() []map[string]any {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rows := make([]map[string]any, 0, len(r.sessions))
+	for id, roles := range r.sessions {
+		rows = append(rows, map[string]any{"session_id": id, "title": "worker " + id, "roles": roles, "projects": []string{}})
+	}
+	return rows
+}
+
 func routeStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database, served := cachedRouteStatusServer(t, roster)
@@ -73,13 +86,7 @@ func cachedRouteStatusServerOn(t *testing.T, roster *fakeRoster, database *store
 			answerListRefilling(w, "7")
 			return
 		}
-		roster.mu.Lock()
-		rows := make([]map[string]any, 0, len(roster.sessions))
-		for id, roles := range roster.sessions {
-			rows = append(rows, map[string]any{"session_id": id, "title": "worker " + id, "roles": roles})
-		}
-		roster.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(rows)
+		_ = json.NewEncoder(w).Encode(roster.listed())
 	}))
 	testcleanup.Add(t, listener.Close)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{store: database, envoyURL: listener.URL, clock: clocktest.Held()})

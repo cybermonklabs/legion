@@ -173,13 +173,7 @@ func streamFakeListener(t *testing.T, roster *fakeRoster) string {
 			answerListRefilling(w, "7")
 			return
 		}
-		roster.mu.Lock()
-		rows := make([]map[string]any, 0, len(roster.sessions))
-		for id, roles := range roster.sessions {
-			rows = append(rows, map[string]any{"session_id": id, "title": "worker " + id, "roles": roles})
-		}
-		roster.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(rows)
+		_ = json.NewEncoder(w).Encode(roster.listed())
 	}))
 	testcleanup.Add(t, listener.Close)
 	return listener.URL
