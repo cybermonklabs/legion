@@ -33,6 +33,17 @@ go_library(
         "cloudsqlcpu.go",
         "codepaths.go",
         "conditionalreads.go",
+        "continuation.go",
+        "continuation_checkpoints.go",
+        "continuation_client.go",
+        "continuation_cost.go",
+        "continuation_counters.go",
+        "continuation_db.go",
+        "continuation_filtered.go",
+        "continuation_filters.go",
+        "continuation_judge.go",
+        "continuation_quiet.go",
+        "continuation_summary.go",
         "copymeta.go",
         "curves.go",
         "curvetrend.go",
@@ -143,7 +154,9 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
@@ -251,6 +264,16 @@ V2_FORMS_JUDGE = [
     "TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone",
 ]
 
+CONTINUATION_COST = [
+    "TestContinuationCopyPostgresSafety",
+    "TestContinuationMeasurementsRefuseAnIncompleteFreshWalk",
+    "TestContinuationPeakSamplingIncludesTheLimitedCaller",
+    "TestTheContinuationBedRecordsWhatTheJobCannotRead",
+    "TestTheContinuationCostRunsEveryTimedPhaseAndDirtyGroupBeforeAnyMeasurementWindow",
+]
+
+SEED_PROFILE = ["TestTheIssueListSeedWritesTheProfileItIsAsked"]
+
 TENTH_CORPUS = [
     "TestTheIssueListSeedReadsBackItsCorpus",
     "TestTheV2TenfoldCountsCountWhatTheFormsKeepOnTenth",
@@ -264,6 +287,11 @@ go_test(
         "accesslog_test.go",
         "cloudsqlcpu_test.go",
         "conditionalreads_test.go",
+        "continuation_cleanup_test.go",
+        "continuation_integrity_test.go",
+        "continuation_measurement_test.go",
+        "continuation_run_test.go",
+        "continuation_test.go",
         "durable_probe_test.go",
         "events_test.go",
         "fixture_json_test.go",
@@ -288,16 +316,18 @@ go_test(
         "rosterfront_test.go",
         "routecost_test.go",
         "run_test.go",
+        "seed_tree_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS),
+        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS + CONTINUATION_COST + SEED_PROFILE),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "cluster/manifests/oidc-issuer.yaml",  # keep
         "common.sh",  # keep
+        "job/continuation-run.sh",  # keep
         "job/issue-list-job.yaml",  # keep
         "job/issue-list-run.sh",  # keep
         "open-docs-2026-11-30.json",  # keep
@@ -311,12 +341,16 @@ go_test(
         "routes-polls.txt",  # keep
         "routes-spec-loop-2026-11-03.txt",  # keep
         "routes-spec-loop-sensitivity-2026-11-07.txt",  # keep
+        ":common_scripts",  # keep
+        "//bazel/postgres",  # keep
+        "//bazel/postgres:bin_postgres",  # keep
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
     ],
     embed = [":loadtest_lib"],
     env = {
+        "LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
         "ENVOY_TEST_BINARIES": json.encode([
             {
                 "command": "envoy-listener",
@@ -351,6 +385,7 @@ go_test(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
@@ -360,6 +395,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
@@ -413,6 +449,28 @@ go_test_part(
     args = [
         "-test.run",
         anchored([V2_FORMS_JUDGE[1]]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_continuation_cost_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(CONTINUATION_COST),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_profile_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(SEED_PROFILE),
     ],
 )
 

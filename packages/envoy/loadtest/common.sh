@@ -972,7 +972,7 @@ retired_fills_refusal() {
 }
 
 # shellcheck disable=SC2034 # stack.sh's cmd_seed reads it
-SEED_CORPORA=(dispatch-seed issue-lists)
+SEED_CORPORA=(dispatch-seed issue-lists issue-list-scale)
 
 dispatch_seed_tree() {
   local tree
@@ -980,6 +980,8 @@ dispatch_seed_tree() {
   tree=$(jq -r '.dispatch_src // empty' "$1") || die "$1 cannot be read"
   [ -n "$tree" ] || die "$1 names no dispatch_src, the tree its Dispatch was built from; run stack.sh setup again with this stack.sh"
   [ -d "$tree/cmd/dispatch-seed" ] || die "the tree the Dispatch build was made from, $tree, holds no cmd/dispatch-seed"
+  compgen -G "$tree/internal/dispatch/store/migrations/20261222010748_*.up.sql" >/dev/null ||
+    die "the tree the Dispatch build was made from, $tree, holds no migration 20261222010748, whose artifact_version_forms the list seed writes; set up with a Dispatch commit that has it"
   printf '%s\n' "$tree"
 }
 
@@ -991,7 +993,10 @@ run_dispatch_seed() {
 }
 
 seed_writes() {
-  local corpus=$1 polls=$2 boot_fills=$3 tree
+  local corpus=$1 polls=$2 boot_fills=$3 tree issues
+  if [ "$corpus" = issue-list-scale ]; then
+    issues=$(issue_list_scale_issues) || exit 1
+  fi
   seed_step start-dispatch
   if [ "$corpus" = dispatch-seed ]; then
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
@@ -1000,6 +1005,13 @@ seed_writes() {
     run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
     seed_step start-dispatch
+  fi
+  if [ "$corpus" = issue-list-scale ]; then
+    seed_step seed-issue-lists --issues "$issues"
+    seed_step seed-tokens
+    seed_step seed-finish "$boot_fills"
+    seed_step stop-dispatch
+    return
   fi
   [ "$corpus" != issue-lists ] || seed_step seed-issue-lists
   seed_step seed
@@ -1010,6 +1022,13 @@ seed_writes() {
   seed_step seed-finish "$boot_fills"
   seed_step stop-dispatch
 }
+
+issue_list_scale_issues() {
+  [[ ${LOADTEST_ISSUE_LIST_ISSUES:-} =~ ^[1-9][0-9]*$ ]] ||
+    die "--corpus issue-list-scale needs LOADTEST_ISSUE_LIST_ISSUES, the issues of its corpus, a positive whole number, not '${LOADTEST_ISSUE_LIST_ISSUES:-}'"
+  printf '%s\n' "$LOADTEST_ISSUE_LIST_ISSUES"
+}
+
 
 replay_download() {
   [ -n "${DISPATCH_URL:-}" ] || die "DISPATCH_URL is not set: set it and DISPATCH_TOKEN_FILE to download the replay's parts, or pass --from-dir"

@@ -2,7 +2,7 @@
 // internal/dispatch/api/request_keys.go): every write a keyed route makes commits in a
 // transaction the shared pool opens, so the commit step marks the request's key committed with
 // the write itself. A keyed route is a POST or a PATCH, and a PUT or a DELETE of a route the rules
-// of /api/v2 bind, which leaves out the routes /api/v1 alone serves, the INFRA-979 tree's rows and
+// of /api/v2 bind, which leaves out the routes /api/v1 alone serves, the rows marked OfINFRA979 and
 // the test hooks (keyedMethod). A write made as a bare pool statement commits on its own and marks
 // nothing; the process dying after it, before the answer is kept, leaves a key a repeat takes
 // over, and the write is made twice.
@@ -51,7 +51,7 @@
 // reached call in the function its entry names, and each call of HandedInAVariable hands its
 // callee the functions its entry names through a variable. An entry of a census whose function
 // is gone is reported, at its package's clause, and so is a route declaration whose method,
-// pattern, handler, test-hook mark, versions or INFRA-979 mark the route reader cannot read.
+// pattern, handler, test-hook mark, versions or OfINFRA979 mark the route reader cannot read.
 package keyedwrite
 
 import (
@@ -189,11 +189,11 @@ var WritingSQLFunctions = []string{
 	"events_issue_sessions_truncated", "events_issue_sessions_updated", "events_session_title",
 	"graph_nodes_question_revisions", "graph_tuples_question_revisions",
 	"issue_components_issue_resolved", "issue_facts_changed", "issue_filings_changed",
-	"issue_resolved_recompute", "issues_issue_resolved", "issues_priority_members_delete",
-	"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_rank",
-	"issues_priority_members_recompute", "issues_search_items_queue", "issues_search_term_queue",
-	"item_blocks_owe", "legion_observations_current", "meaning_vectors_fill_batch", "meaning_vectors_repair_owner",
-	"merge_bot_index_staging_prefixes",
+	"issue_resolved_recompute", "issues_issue_list_times", "issues_issue_resolved",
+	"issues_priority_members_delete", "issues_priority_members_fields", "issues_priority_members_pair",
+	"issues_priority_members_rank", "issues_priority_members_recompute", "issues_search_items_queue",
+	"issues_search_term_queue", "item_blocks_owe", "legion_observations_current",
+	"meaning_vectors_fill_batch", "meaning_vectors_repair_owner", "merge_bot_index_staging_prefixes",
 	"merge_bot_mark_notice_told", "merge_window_design_gate_rows", "merge_window_dispatch_rows",
 	"merge_window_event_rows", "merge_window_group_rows",
 	"merge_window_journal_claimed_dispatch_changes", "merge_window_journal_dispatch_changes",
@@ -221,9 +221,9 @@ var WritingSQLFunctions = []string{
 }
 
 // Reached are functions behind the comment and send routes a keyed handler must reach: the
-// writes those routes make - the post, its attempt row and the delivery intent each commits
-// (dispatch://INFRA-7343), the Retries' intent among them. No keyed route reaches the mention
-// sender or the delivery sweep any more: the outbox's relay is what sends, so neither is here.
+// writes those routes make - the post, its attempt row and the delivery intent each commits, the
+// Retries' intent among them. The outbox's relay is what sends, so no keyed route reaches the
+// mention sender or the delivery sweep, and neither is here.
 var Reached = []Function{
 	{"internal/dispatch/api/comment_create.go", "server.writeComment"},
 	{"internal/dispatch/api/delivery_intents.go", "queueLatestEventDeliveryIntent"},

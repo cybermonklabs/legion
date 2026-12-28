@@ -619,8 +619,8 @@ Reserve the sender even when a run sends no room notification.
 The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection and one lock watch total at most 61, within the same 74 bound.
 The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
 For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 74 }`; keep the same bound when using `--dry-run`.
-`keyword-versions-restore` can open only the shared pool, the lanes and the migration-phase connections, so declare it with `connections: 61`.
-It starts no document service or permanent listener.
+`keyword-versions-restore` and `refill-issue-list-times` can each open only the shared pool, the lanes and the migration-phase connections, so declare each with `connections: 61`.
+Neither starts a document service or a permanent listener.
 `lens-kind-add` and `premortem-convert` can open only the shared pool and the lanes and migrate nothing, so declare each with `connections: 59`, though each holds one connection for its one transaction.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 

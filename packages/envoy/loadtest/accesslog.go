@@ -44,6 +44,7 @@ type accessLine struct {
 	SearchShape       string
 	QueryKeys         string
 	AdvancesForm      string
+	Continuation      string
 	Streamed          bool
 	StreamFetches     int64
 	Held              bool
@@ -117,7 +118,7 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 	l := accessLine{Method: fields["method"], Route: fields["route"], Path: fields["path"],
 		CallerKind: fields["caller_kind"], Caller: fields["caller"], UserAgent: fields["user_agent"], Credential: fields["credential"],
 		SearchKey: fields["search_key"], SearchShape: fields["search_shape"], QueryKeys: fields["query_keys"],
-		AdvancesForm: fields["advances_form"], StreamEnd: fields["stream_end"]}
+		AdvancesForm: fields["advances_form"], Continuation: fields["continuation"], StreamEnd: fields["stream_end"]}
 	for _, need := range []string{"time", "method", "route", "status", "elapsed_ms"} {
 		if _, ok := fields[need]; !ok {
 			return accessLine{}, false, fmt.Errorf("a request line with no %s", need)
