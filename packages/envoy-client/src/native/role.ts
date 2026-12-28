@@ -343,9 +343,9 @@ class Step {
         return;
       }
     }
-    const isOfEpoch = lastRead?.call === call && lastRead.epoch === lease.epoch && !lease.stale;
-    if (isOfEpoch && answer.result === "superseded") this.#epochEnded("superseded");
-    if (isOfEpoch && answer.result === "not_allowed") this.#changeLease(notAllowed(lease));
+    if (lastRead?.call !== call || lastRead.epoch !== lease.epoch) return;
+    if (answer.result === "not_allowed") this.#changeLease(notAllowed(lease));
+    if (answer.result === "superseded" && !lease.stale) this.#epochEnded("superseded");
   }
 
   #leaseAnswered(wait: Wait, answer: RoleAnswer): void {

@@ -671,6 +671,14 @@ describe("the host's word while a call is open", () => {
     expect(rig.answer("catchup", { result: "not_allowed" }).since()).toEqual(["release 7"]);
   });
 
+  test("A1: so does one that comes after a further wish and a second hand-back", () => {
+    const rig = new Rig().holds(1).word("m1", "not-now").wait(5 * SECOND);
+    rig.on({ kind: "push", epoch: 7n }).on({ kind: "let-go", mode: "release" });
+    rig.on({ kind: "want" }).on({ kind: "let-go", mode: "hand_back" }).since();
+    rig.answer("catchup", { result: "not_allowed" }).wait(5 * SECOND);
+    expect(rig.since().at(-1)).toBe("release 7");
+  });
+
   test("rule 8: the 5 seconds end though the host has asked for the role meanwhile", () => {
     const rig = new Rig()
       .holds(1)
