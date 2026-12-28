@@ -95,6 +95,11 @@ The three share one module, which pins their dependency versions, and one image;
   A timer stops before an answer is written, since the answer can wait for the client, and each request is observed once, under the credential the server acted on.
   The packages that `api` imports cannot import it, so the request's context carries the timer to them: `access.Resolve` runs on it, and `access.Span` opens it for a gate in one of them.
 
+- A credential that has ended stops what it opened within ten seconds: a socket, an event stream, and a write whose body is still arriving.
+  A request's caller is resolved before its body is read, and no limit is set on how long a client takes to send one, so an answer given once would let a revoked credential write for as long as its holder kept a body open.
+  Every write of the route table asks again in the body its handler reads (`internal/dispatch/api/body_drain.go`); a new event stream, and a route outside the table that reads a body, has to ask for itself (`streamCallerStands`, `routes/rum.go`).
+  What was admitted whole and in time runs on: a download, a listing from one snapshot, a run already started.
+
 - A Legion launch has one initial report receipt.
   A correction names its returned predecessor and has its own receipt.
   Repeating either submission returns that receipt, even after it was returned or an HTTP request key expired.
