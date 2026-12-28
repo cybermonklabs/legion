@@ -80,7 +80,6 @@ type Settings struct {
 	RepositoryRenames                       []RepositoryRenameSettings `json:"repository_renames"`
 	Hooks                                   []HookSettings             `json:"hooks"`
 	RoleTypes                               []string                   `json:"role_types,omitempty"`
-	maxFixAttemptsShown                     bool
 	reviewRoundCapShown                     bool
 }
 
@@ -88,14 +87,9 @@ func (s Settings) MarshalJSON() ([]byte, error) {
 	type wire Settings
 	type standIn struct {
 		wire
-		MaxFixAttempts *int `json:"max_fix_attempts,omitempty"`
 		ReviewRoundCap *int `json:"review_round_cap,omitempty"`
 	}
 	out := standIn{wire: wire(s)}
-	if s.maxFixAttemptsShown {
-		maxFixAttempts := maxFixAttemptsStandIn
-		out.MaxFixAttempts = &maxFixAttempts
-	}
 	if s.reviewRoundCapShown {
 		reviewRoundCap := reviewRoundCapStandIn
 		out.ReviewRoundCap = &reviewRoundCap
@@ -130,7 +124,6 @@ type KubernetesSettings struct {
 	TestPostgres           bool                    `json:"test_postgres"`
 	TestPostgresDisk       string                  `json:"test_postgres_disk,omitempty"`
 	RepositoryCache        RepositoryCacheSettings `json:"repository_cache"`
-	IdleRelease            IdleReleaseSettings     `json:"idle_release"`
 	MemoryGuard            MemoryGuardSettings     `json:"memory_guard"`
 	VolumeTrim             VolumeTrimSettings      `json:"volume_trim"`
 	Sandbox                SandboxSettings         `json:"sandbox"`
@@ -154,11 +147,6 @@ type MicroVMSettings struct {
 type MetadataSettings struct {
 	WorkloadPool     string `json:"workload_pool"`
 	IdentityProvider string `json:"identity_provider"`
-}
-
-type IdleReleaseSettings struct {
-	IdleMinutes     int `json:"idle_minutes"`
-	BackstopMinutes int `json:"backstop_minutes"`
 }
 
 type MemoryGuardSettings struct {
@@ -229,7 +217,6 @@ type PluginsSettings struct {
 }
 
 type ProjectSettings struct {
-	SlackChannels   []string             `json:"slack_channels"`
 	Memory          MemorySettings       `json:"memory"`
 	Experiments     []ExperimentSettings `json:"experiments"`
 	ProductionCheck string               `json:"production_check"`
@@ -390,7 +377,6 @@ func SettingsOf(cfg config.Config) Settings {
 	}
 	for key, project := range cfg.Projects {
 		entry := ProjectSettings{
-			SlackChannels: stringsOf(project.SlackChannels),
 			Memory: MemorySettings{
 				Mode:         project.Memory.Mode,
 				ConfigFiles:  stringsOf(project.Memory.ConfigFiles),
@@ -494,10 +480,6 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 			RefreshMinutes: block.RepositoryCache.RefreshMinutes,
 			RetainHours:    block.RepositoryCache.RetainHours,
 			Resources:      reservationSettingsOf(block.RepositoryCache.Resources),
-		},
-		IdleRelease: IdleReleaseSettings{
-			IdleMinutes:     block.IdleRelease.IdleMinutes,
-			BackstopMinutes: block.IdleRelease.BackstopMinutes,
 		},
 		Sandbox: SandboxSettings{
 			Type:         string(block.Sandbox.Type),

@@ -17,6 +17,7 @@ export {
   ISSUE_ROUTE_STATUSES,
   ISSUE_STATUS_OPTIONS,
   ISSUE_UPDATE_PATCH_FIELDS,
+  isBareCommentReply,
   isJsonObjectText,
   isSessionMoveAPIPath,
   issueStatusOptionsOf,

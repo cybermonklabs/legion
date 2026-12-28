@@ -104,6 +104,73 @@ func (read scopedRead) wantStatus() int { return cmp.Or(read.status, http.Status
 
 func (read scopedRead) conditional() bool { return (read.kept || read.etag) && !read.asOf }
 
+type scopedReadGroup string
+
+const (
+	scopedReadGroupInboxAndPersonal  scopedReadGroup = "inbox and personal"
+	scopedReadGroupSearchAndRefs     scopedReadGroup = "search and references"
+	scopedReadGroupAsksAndMessages   scopedReadGroup = "asks and messages"
+	scopedReadGroupCommentsAndEvents scopedReadGroup = "comments and events"
+)
+
+var scopedReadGroups = []scopedReadGroup{
+	scopedReadGroupInboxAndPersonal,
+	scopedReadGroupSearchAndRefs,
+	scopedReadGroupAsksAndMessages,
+	scopedReadGroupCommentsAndEvents,
+}
+
+var scopedDocumentInventoryParts = [][]scopedReadGroup{
+	{scopedReadGroupInboxAndPersonal, scopedReadGroupSearchAndRefs},
+	{scopedReadGroupAsksAndMessages, scopedReadGroupCommentsAndEvents},
+}
+
+func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
+	rel := strings.TrimPrefix(read.route, "/api/v1/")
+	if rel == read.route {
+		rel = strings.TrimPrefix(read.route, "/api/v2/")
+	}
+	if rel == read.route {
+		return "", false
+	}
+	switch rel {
+	case "me/inbox", "inbox", "me/replies", "me/threads", "me/answers",
+		"agents/{session_id}/messages", "broadcasts/{id}",
+		"people/{login}/nodes", "nodes",
+		"issues/{key}", "issues/{key}/decisions":
+		return scopedReadGroupInboxAndPersonal, true
+	case "search", "search/results", "search-results",
+		"references", "issues/{key}/references", "reference-targets":
+		return scopedReadGroupSearchAndRefs, true
+	case "asks", "asks/{id}", "issues/{key}/asks", "artifacts/{id}/asks",
+		"messages/{id}", "issues/{key}/messages", "issues/{key}/messages/{id}":
+		return scopedReadGroupAsksAndMessages, true
+	case "comments/{id}", "issues/{key}/comments", "artifacts/{id}/comments",
+		"issues/{key}/events", "artifacts/{id}/events":
+		return scopedReadGroupCommentsAndEvents, true
+	default:
+		return "", false
+	}
+}
+
+func scopedReadsInGroups(t *testing.T, reads []scopedRead, groups ...scopedReadGroup) []scopedRead {
+	t.Helper()
+	var selected []scopedRead
+	for _, read := range reads {
+		group, ok := scopedReadGroupOf(read)
+		if !ok {
+			t.Fatalf("inventory read %s belongs to no route group (scopedReadGroupOf)", read.name())
+		}
+		if slices.Contains(groups, group) {
+			selected = append(selected, read)
+		}
+	}
+	if len(selected) == 0 {
+		t.Fatalf("route groups %v select no reads", groups)
+	}
+	return selected
+}
+
 var (
 	scopedArrayOfComments = []scopedTextAt{{path: "[]", kind: "comment"}, {path: "[].reply_block", id: scopedReadHolder}}
 	scopedArrayOfAsks     = []scopedTextAt{{path: "[]", kind: "ask"}}
@@ -442,6 +509,12 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/asks", form: "a short source", kinds: comment, status: http.StatusConflict,
 			target: fixed("/api/v2/asks?source=comment:" + scopedReadCommentPrefix), texts: scopedCandidates,
 			expect: scopedNames("pc1", "pc2")},
+		{route: "/api/v2/asks", form: "a short ask source", kinds: ask, status: http.StatusConflict,
+			target: fixed("/api/v2/asks?source=ask:" + scopedReadAskPrefix), texts: scopedCandidates,
+			expect: scopedNames("pa1", "pa2")},
+		{route: "/api/v2/asks", form: "a short message source", kinds: message, status: http.StatusConflict,
+			target: fixed("/api/v2/asks?source=message:" + scopedReadMessagePrefix), texts: scopedCandidates,
+			expect: scopedNames("pm1", "pm2")},
 		{route: "/api/v2/asks", form: "waiting on a login nobody signed in as", status: http.StatusBadRequest, refusal: true,
 			target: fixed("/api/v2/asks?waiting_on=mallory")},
 
@@ -545,6 +618,10 @@ func scopedReadInventory() []scopedRead {
 			target: referenceTo("/api/v2/references", "cD3", ""), texts: scopedGraphNodesV2, expect: scopedNames("cD3")},
 		{route: "/api/v2/references", form: "a short comment id", kinds: comment, status: http.StatusConflict,
 			target: shortReference("/api/v2/references", "comment", scopedReadCommentPrefix), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
+		{route: "/api/v2/references", form: "a short ask id", kinds: ask, status: http.StatusConflict,
+			target: shortReference("/api/v2/references", "ask", scopedReadAskPrefix), texts: scopedCandidates, expect: scopedNames("pa1", "pa2")},
+		{route: "/api/v2/references", form: "a short message id", kinds: message, status: http.StatusConflict,
+			target: shortReference("/api/v2/references", "message", scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 
 		{route: "/api/v1/search", kinds: every(), target: fixed("/api/v1/search?q=" + scopedReadTerm + "&limit=50"),
 			texts: []scopedTextAt{{path: "results[]"}}, expect: searched},
@@ -568,6 +645,11 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v1/issues/{key}/references", kinds: every(),
 			target: func(f *scopedReadFixture) string { return "/api/v1/issues/" + f.target + "/references" },
 			texts:  []scopedTextAt{{path: "links[].node"}, {path: "linked_from[].node"}}, expect: mentioning, etag: true},
+		{route: "/api/v1/issues/{key}/references", form: "paged incoming links", kinds: every(),
+			target: func(f *scopedReadFixture) string {
+				return "/api/v1/issues/" + f.target + "/references?direction=in&limit=200"
+			},
+			texts: []scopedTextAt{{path: "items[].row.node"}}, expect: mentioning, etag: true},
 		{route: "/api/v2/issues/{key}/references", form: "linked from", kinds: every(),
 			target: func(f *scopedReadFixture) string {
 				return "/api/v2/issues/" + f.target + "/references?relation=linked_from&limit=200"
@@ -642,7 +724,8 @@ var scopedReadForms = map[string][]string{
 	"GET /api/v2/issues/{key}/messages": {"", "an issue whose spec is reserved"},
 	"GET /api/v2/messages/{id}":         {"a thread on the spec", "a thread on a reserved spec", "with its blocks", "a short id"},
 	"GET /api/v1/inbox":                 {"", "assigned to me", "one project", "at a cut"},
-	"GET /api/v2/asks":                  {"", "open with threads", "waiting on me", "a short source", "waiting on a login nobody signed in as"},
+	"GET /api/v2/asks": {"", "open with threads", "waiting on me", "a short source", "a short ask source",
+		"a short message source", "waiting on a login nobody signed in as"},
 	"GET /api/v2/me/inbox": {"", "unread threads", "waiting on anyone", "waiting on one person", "one issue",
 		"one document", "one type", "at a cut", "counts", "waiting on a login nobody signed in as", "two owners"},
 	"GET /api/v1/me/replies":                   {"", "replies and agents", "every row of the Inbox"},
@@ -659,11 +742,11 @@ var scopedReadForms = map[string][]string{
 		"a comment on the reserved document", "an ask", "a message", "a comment on a project document", "a short comment id",
 		"a short ask id", "a short message id"},
 	"GET /api/v2/references": {"the texts linking to an issue", "the blocks of texts linking to an issue", "a comment",
-		"a comment on the reserved document", "a short comment id"},
+		"a comment on the reserved document", "a short comment id", "a short ask id", "a short message id"},
 	"GET /api/v1/search":                  {"", "at a cut"},
 	"GET /api/v1/search/results":          {"", "one kind", "at a cut"},
 	"GET /api/v2/search-results":          {"", "one kind"},
-	"GET /api/v1/issues/{key}/references": {""},
+	"GET /api/v1/issues/{key}/references": {"", "paged incoming links"},
 	"GET /api/v2/issues/{key}/references": {"linked from"},
 	"GET /api/v1/people/{login}/nodes":    {""},
 	"GET /api/v2/nodes":                   {"a person"},
@@ -825,6 +908,7 @@ var scopedTextParts = slices.Concat(
 		{Schema: "BlockPinRead", Path: "node.pin", Holders: []string{"node", "node.parent"}},
 		{Schema: "ReferenceLink", Path: "links[]", Holders: []string{"links[].node"}},
 		{Schema: "ReferenceLink", Path: "linked_from[]", Holders: []string{"linked_from[].node"}},
+		{Schema: "ReferenceLink", Path: "items[].row", Holders: []string{"items[].row.node"}},
 		{Schema: "ReferenceRowV2", Path: "items[]", Holders: []string{"items[].node"}},
 	},
 )
@@ -962,10 +1046,7 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 	f.project, f.projectSlug = project.ID, project.Slug
 	projectOwner := "dispatch://" + scopedReadProject + "/artifact/" + f.projectSlug
 	f.reservedIssue = createProjectIssue(t, handler, scopedReadProject, "A spec its author keeps", "# Spec\n\nThe kept passage.\n")
-	if err := database.Pool.QueryRow(ctx, `select id::text, ref_key from artifacts where issue_key = $1 and is_primary`,
-		f.reservedIssue).Scan(&f.reservedSpec, &f.reservedSpecKey); err != nil {
-		t.Fatalf("read the spec of %s: %v", f.reservedIssue, err)
-	}
+	f.reservedSpec, f.reservedSpecKey = scopedIssueSpec(t, database, f.reservedIssue)
 
 	f.add("bq1", "ask", scopedBlockAsk(t, handler, f.spec, "q1"))
 	f.add("bq2", "ask", scopedBlockAsk(t, handler, f.spec, "q2"))
@@ -1074,6 +1155,15 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 	setScopedReservedNodes(t, database, f, author)
 	requireScopedSeedDecides(t, database, f)
 	return f
+}
+
+func scopedIssueSpec(t *testing.T, database *store.Store, key string) (id, refKey string) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `select id::text, ref_key from artifacts where issue_key = $1 and is_primary`,
+		key).Scan(&id, &refKey); err != nil {
+		t.Fatalf("read the spec of %s: %v", key, err)
+	}
+	return id, refKey
 }
 
 func scopedReadMark(t *testing.T, database *store.Store) string {

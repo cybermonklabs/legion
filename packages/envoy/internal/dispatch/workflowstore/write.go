@@ -560,6 +560,12 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 		}
 		stated = append(stated, answers)
 	}
+	if write.StartOrdinal != nil {
+		if *write.StartOrdinal < 1 {
+			return "", nil, refusal(ErrStepInput, "start_ordinal counts from 1")
+		}
+		number(AttributeStartOrdinal, *write.StartOrdinal)
+	}
 	if err := moment(AttributeStartedAt, write.StartedAt); err != nil {
 		return "", nil, err
 	}
@@ -867,6 +873,7 @@ type stepAttributes struct {
 	Profile      string        `json:"profile"`
 	Answers      *[]StepAnswer `json:"answers"`
 	StartedAt    *time.Time    `json:"started_at"`
+	StartOrdinal *int64        `json:"start_ordinal"`
 	EndedAt      *time.Time    `json:"ended_at"`
 	Result       string        `json:"result"`
 	ReturnedTo   *int          `json:"returned_to"`
@@ -901,7 +908,7 @@ func stepFrom(id string, attributes, madeBy []byte, madeAt time.Time) (Step, err
 		Role: held.Role, Type: held.Type, Agent: held.Agent, Session: held.Session, Model: held.Model,
 		SetModel: held.SetModel, Profile: held.Profile, Answers: held.Answers, Result: held.Result, Report: held.Report,
 		Generation: held.Generation, Place: held.Step, ReturnedTo: held.ReturnedTo,
-		StartedAt: held.StartedAt, EndedAt: held.EndedAt, MadeAt: madeAt,
+		StartedAt: held.StartedAt, StartOrdinal: held.StartOrdinal, EndedAt: held.EndedAt, MadeAt: madeAt,
 		StartCommit: held.StartCommit, EndCommit: held.EndCommit, FixCheck: held.FixCheck, MadeBy: maker,
 	}
 	if held.Rating != 0 {

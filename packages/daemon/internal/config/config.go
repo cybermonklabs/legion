@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"net"
 	"net/url"
@@ -131,6 +130,7 @@ type Config struct {
 	Capabilities                Capabilities
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
+	CodexIssues                 []string
 	Answers                     *Answers
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
@@ -140,6 +140,7 @@ type Config struct {
 	PrepushRepositories         []string
 	LeakCheck                   leakguard.Setting
 	ConsumerNames               consumernames.Mode
+	ScopedNATSIntake            bool
 	Hooks                       []Hook
 	Warnings                    []string
 }
@@ -173,7 +174,7 @@ const (
 
 var tossedKeys = map[string]string{
 	"worker_cap":                 "the running-worker cap no longer exists (LEGION-208 Requirement 8)",
-	"worker_idle_retire_seconds": `an idle window retires no worker: it releases the worker's issue pod, and the key for it is runtime.kubernetes.idle_release (idle_minutes, backstop_minutes), which suspends every claim of the released pod with the source released and brings them back on the next wake (INFRA-945)`,
+	"worker_idle_retire_seconds": `an idle window retires no worker and releases no pod: an admitted issue keeps its pod and its workers until a person or the controller changes the issue's status`,
 	"resync_interval_seconds":    `the mirror of Dispatch and GitHub as truth, and resync's drift healing, no longer exist (LEGION-208 Design, "Ported, and tossed")`,
 	"max_recursion_depth":        "no agent starts a worker or an architect: the daemon starts every phase worker and every child's architect, one per issue, and the admission cap bounds how many issues run, so there is no spawn recursion to bound",
 }
@@ -254,12 +255,14 @@ type fileConfig struct {
 	PodUpdateRoundsPerMinute    *int
 	Controller                  *string
 	ConsumerNames               *string
+	ScopedNATSIntake            *bool
 	ControllerP0                *bool
 	Capabilities                *Capabilities
 	Durations                   map[string]int
 	Counts                      map[string]int
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
+	CodexIssues                 []string
 	Answers                     *answersFile
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
@@ -353,17 +356,20 @@ func readKeys(root *yaml.Node) (fileConfig, error) {
 		return file, nil
 	}
 	for i := 0; i+1 < len(root.Content); i += 2 {
-		key, value := root.Content[i].Value, root.Content[i+1]
+		keyNode, value := root.Content[i], root.Content[i+1]
+		key := keyNode.Value
 		var err error
 		descriptor, modelled := topLevelByName[key]
 		switch {
+		case key == codexIssuesKey && (keyNode.Kind != yaml.ScalarNode || keyNode.Tag != "!!str"):
+			return fileConfig{}, fmt.Errorf("%s must be a literal key", key)
 		case modelled:
 			err = descriptor.Read(value, key, &file)
 		case warnedKeys[key] != "":
 			file.Warnings = append(file.Warnings,
 				fmt.Sprintf("setting %s changes nothing: %s", key, warnedKeys[key]))
 		default:
-			err = classify(root.Content[i])
+			err = classify(keyNode)
 		}
 		if err != nil {
 			return fileConfig{}, err
@@ -444,32 +450,35 @@ func memberField(key, name, place string) string {
 	return key + "." + name
 }
 
-func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, error) {
+func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, []string, error) {
 	if value.Tag == "!!null" {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if value.Kind == yaml.ScalarNode {
 		switch value.Value {
 		case "tmux":
-			return nil, nil, nil
+			return nil, nil, nil, nil
 		case "kubernetes":
-			return nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
+			return nil, nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
 		}
-		return nil, nil, errors.New("runtime must be 'tmux' or 'kubernetes'")
+		return nil, nil, nil, errors.New("runtime must be 'tmux' or 'kubernetes'")
 	}
 	shape := errors.New("runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes or tmux")
 	if value.Kind != yaml.MappingNode || len(value.Content) != 2 {
-		return nil, nil, shape
+		return nil, nil, nil, shape
 	}
 	switch value.Content[0].Value {
 	case "kubernetes":
 		k, err := readKubernetes(value.Content[1])
-		return k, nil, err
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return k, nil, retiredKubernetesWarnings(value.Content[1]), nil
 	case "tmux":
 		t, err := readTmux(value.Content[1])
-		return nil, t, err
+		return nil, t, nil, err
 	}
-	return nil, nil, shape
+	return nil, nil, nil, shape
 }
 
 func readString(value *yaml.Node, key string) (*string, error) {
@@ -1089,13 +1098,11 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	}
 	resolveControllerP0(file, &cfg)
 	cfg.BlockerMergeEndsWait = file.BlockerMergeEndsWait != nil && *file.BlockerMergeEndsWait
-	if err := checkSlackChannels(cfg); err != nil {
-		return Config{}, err
-	}
 	if file.Capabilities != nil {
 		cfg.Capabilities = *file.Capabilities
 	}
 	cfg.WorkerBackends = file.WorkerBackends
+	cfg.CodexIssues = file.CodexIssues
 	cfg.RoleConfigFiles, cfg.Models = file.RoleConfigFiles, file.Models
 	if err := checkRoleConfigFiles(cfg); err != nil {
 		return Config{}, err
@@ -1123,6 +1130,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveConsumerNames(file, &cfg); err != nil {
 		return Config{}, err
 	}
+	if file.ScopedNATSIntake != nil {
+		cfg.ScopedNATSIntake = *file.ScopedNATSIntake
+	}
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
 		return Config{}, err
 	}
@@ -1131,6 +1141,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	}
 	cfg.Hooks = settleHooks(file.Hooks, configDir)
 	if err := checkDeploymentRoleKeys(cfg); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.CheckCodex(); err != nil {
 		return Config{}, err
 	}
 	if cfg.Runtime.Name == "kubernetes" {
@@ -1218,18 +1231,6 @@ func checkTmuxProviderKeyNames(file fileConfig) error {
 	for _, key := range file.ProviderKeys {
 		if why := runtime.PaneVariableRefusal(key.Env, ""); why != "" {
 			return fmt.Errorf("provider_keys names %s: %s", key.Env, why)
-		}
-	}
-	return nil
-}
-
-func checkSlackChannels(cfg Config) error {
-	if cfg.ControllerLaunch == ControllerLaunchDaemon && cfg.Runtime.Kubernetes != nil && cfg.Runtime.Kubernetes.AgentSecrets != nil {
-		return nil
-	}
-	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
-		if len(cfg.Projects[key].SlackChannels) > 0 {
-			return fmt.Errorf("%s.slack_channels needs controller: daemon and runtime.kubernetes.agent_secrets: Slack replies need the daemon-launched controller enrolled with the secrets broker, which grants it the Slack bot token (LEGION_SLACK_BOT_TOKEN)", projectField(key, cfg.Projects[key]))
 		}
 	}
 	return nil

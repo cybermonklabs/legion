@@ -1,5 +1,5 @@
 diff --git a/docs/site/generators/dispatch-tools.ts b/docs/site/generators/dispatch-tools.ts
-index dc1c4d8569d6d13b5b525462f77335427a9d1bb5..264f04a967333718c3b7fb63244a1663e4667fb4 100755
+index cf6c4e43533922fd30c5329caf3b15b8e6c7f6b7..fd4c083bc21737edf991a12e4827ccd4eaaf2156 100755
 --- a/docs/site/generators/dispatch-tools.ts
 +++ b/docs/site/generators/dispatch-tools.ts
 @@ -1,5 +1,5 @@
@@ -9,9 +9,9 @@ index dc1c4d8569d6d13b5b525462f77335427a9d1bb5..264f04a967333718c3b7fb63244a1663
  import {
    COMMANDS_OUTSIDE_THE_SPECS,
    commandFlagTable,
-@@ -63,7 +63,9 @@ writePage({
-   description:
-     "Every dispatch command an agent runs: what it does, its flags, and an example command line.",
+@@ -62,7 +62,9 @@ writePage({
+   title: "The dispatch command",
+   description: "Dispatch shell commands, flags and examples.",
    sources: [
 -    "packages/contracts/src/dispatch-tools.ts",
 +    "packages/contracts/src/dispatch-tools/catalogue.ts",
@@ -32,7 +32,7 @@ index 9b2fcb3629dd65f4307ad7ac1a579b0f4ffed04c..165649f4c68e628dba55de6c8b2bd026
  
  type RecordedField = {
 diff --git a/packages/contracts/src/dispatch-tools.test.ts b/packages/contracts/src/dispatch-tools.test.ts
-index 5b4fbf507a2ba5c2b54b50bc23af49cf3161111f..8d3f738d80baf8da36776e337fead6bc581a1a6f 100644
+index 425cbde7d601bef48043ec2b0b484923237bcdaa..f526cc32b8b33d8a231a92f1684e425dc61159bd 100644
 --- a/packages/contracts/src/dispatch-tools.test.ts
 +++ b/packages/contracts/src/dispatch-tools.test.ts
 @@ -2,19 +2,21 @@ import { describe, expect, test } from "bun:test";
@@ -59,11 +59,33 @@ index 5b4fbf507a2ba5c2b54b50bc23af49cf3161111f..8d3f738d80baf8da36776e337fead6bc
  import { type SchemaApi, type SchemaNode, zodSchemaApi } from "./tool-schema";
  
  const schemaApi = zodSchemaApi(z);
+@@ -1127,7 +1129,9 @@ describe("dispatchToolSpecs", () => {
+     expect(schema.safeParse({ issue: "DSP-1", labels_add: ["x".repeat(41)] }).success).toBe(false);
+     const update: DispatchToolSpec = specFor("dispatch_issue_update");
+     expect(update.validation?.message).toContain("labels_add goes without labels.");
+-    expect(argumentDescription("dispatch_issue_update", "labels")).toContain("Use labels or labels_add, not both.");
++    expect(argumentDescription("dispatch_issue_update", "labels")).toContain(
++      "Use labels or labels_add, not both."
++    );
+   });
+ 
+   // If this test fails because it is brittle, delete it.
+@@ -1189,9 +1193,7 @@ describe("dispatchToolSpecs", () => {
+       ).toEqual([refusal]);
+     }
+     const update: DispatchToolSpec = specFor("dispatch_issue_update");
+-    expect(update.validation?.message).toEndWith(
+-      "Omit all other update fields."
+-    );
++    expect(update.validation?.message).toEndWith("Omit all other update fields.");
+   });
+ 
+   test("dispatch_issue_update states the closed-issue rule and takes no include_parent", () => {
 diff --git a/packages/contracts/src/dispatch-tools.ts b/packages/contracts/src/dispatch-tools.ts
-index 14cfd8d276d99cfe53611c6319f50c3f2aae2176..68c2dadf90c5b5ef26fdba68954ae7d2faabb2dc 100644
+index 14cfd8d276d99cfe53611c6319f50c3f2aae2176..522cacc6c3aedac3dcdd0abb7e29637c1e47981d 100644
 --- a/packages/contracts/src/dispatch-tools.ts
 +++ b/packages/contracts/src/dispatch-tools.ts
-@@ -1,72 +1,106 @@
+@@ -1,72 +1,107 @@
 +export { dispatchToolSpecs } from "./dispatch-tools/catalogue";
 +export {
 +  API_ROUTE_PATTERN,
@@ -83,6 +105,7 @@ index 14cfd8d276d99cfe53611c6319f50c3f2aae2176..68c2dadf90c5b5ef26fdba68954ae7d2
 +  ISSUE_ROUTE_STATUSES,
 +  ISSUE_STATUS_OPTIONS,
 +  ISSUE_UPDATE_PATCH_FIELDS,
++  isBareCommentReply,
 +  isJsonObjectText,
 +  isSessionMoveAPIPath,
 +  issueStatusOptionsOf,
@@ -239,14 +262,12 @@ index 14cfd8d276d99cfe53611c6319f50c3f2aae2176..68c2dadf90c5b5ef26fdba68954ae7d2
 +//carry:part packages/contracts/src/dispatch-tools/dispatch_premortem_convert.ts
  //carry:part packages/contracts/src/dispatch-tools/catalogue.ts
 diff --git a/packages/contracts/src/dispatch-tools/catalogue.ts b/packages/contracts/src/dispatch-tools/catalogue.ts
-index bfa38e2ce1a86c12912f5bc141c3a3eed975b262..ba72508e7d2412530305a837a34cf15d2ff556db 100644
+index d5ea5984e4c1e03a74b3d749190daf519a28faa8..b89c4211007987897306438d0762bf1aec6f6c6b 100644
 --- a/packages/contracts/src/dispatch-tools/catalogue.ts
 +++ b/packages/contracts/src/dispatch-tools/catalogue.ts
-@@ -70,20 +70,20 @@ import { dispatch_whoami } from "./dispatch_whoami";
- import {
+@@ -71,102 +71,105 @@ import {
    BOARD_NEIGHBOUR_REFUSAL,
    BODY_BLOCK_RULE,
-+  byOrderThenName,
    CHECK_WRITE_RULES,
 +  componentsArgument,
    type DispatchToolSpec,
@@ -256,20 +277,191 @@ index bfa38e2ce1a86c12912f5bc141c3a3eed975b262..ba72508e7d2412530305a837a34cf15d
    ISSUE_REFERENCE,
    ISSUE_UPDATE_RULE,
 +  issueUpdateProblem,
++  lazyToolSpecs,
    PLAN_TASK_WRITE_RULES,
    PRIORITY_SCHEDULING,
    RELATED_CHECK_RESULT,
    SPEC_WRITING_POINTER,
--  byOrderThenName,
 -  componentsArgument,
 -  followTargetArguments,
 -  followTargetValidation,
 -  issueUpdateProblem,
+-  lazyToolSpecs,
  } from "./shared";
  
- export const dispatchToolSpecs = byOrderThenName([
+-export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
+-  ...issueFieldWrites({
+-    ISSUE_REFERENCE,
+-    BOARD_NEIGHBOUR_REFUSAL,
+-    CHECK_WRITE_RULES,
+-    PLAN_TASK_WRITE_RULES,
+-    RELATED_CHECK_RESULT,
+-    SPEC_WRITING_POINTER,
+-    PRIORITY_SCHEDULING,
+-    BODY_BLOCK_RULE,
+-    ISSUE_UPDATE_RULE,
+-    componentsArgument,
+-    issueUpdateProblem,
+-  }),
+-  dispatch_ask(),
+-  dispatch_edit_ask(),
+-  dispatch_resolve_ask(),
+-  dispatch_answer(),
+-  dispatch_resolve_comment(),
+-  dispatch_reopen_comment(),
+-  ...askFollowerWrites({ FOLLOW_TARGET_RULE, followTargetArguments, followTargetValidation }),
+-  dispatch_followers(),
+-  dispatch_comment(),
+-  dispatch_suggest(),
+-  dispatch_accept_suggestion(),
+-  dispatch_reject_suggestion(),
+-  dispatch_edit_comment(),
+-  dispatch_delete_comment(),
+-  dispatch_message(),
+-  dispatch_edit_message(),
+-  dispatch_delete_message(),
+-  dispatch_send_to_agent(),
+-  dispatch_doc_edit(),
+-  dispatch_doc_read(),
+-  dispatch_spec_form(),
+-  dispatch_request_approval(),
+-  dispatch_plan_approve(),
+-  dispatch_parent_approve(),
+-  dispatch_review(),
+-  dispatch_result(),
+-  dispatch_deploy(),
+-  dispatch_deploys(),
+-  dispatch_merge_bot_shadow(),
+-  dispatch_merge_bot_staging(),
+-  dispatch_results(),
+-  dispatch_artifact(),
+-  dispatch_artifact_delete(),
+-  dispatch_artifact_restore(),
+-  dispatch_artifact_rename(),
+-  dispatch_read(),
+-  dispatch_search(),
+-  dispatch_related(),
+-  dispatch_config(),
+-  dispatch_next_issue(),
+-  dispatch_delivery_rank(),
+-  dispatch_issues(),
+-  dispatch_project(),
+-  dispatch_projects(),
+-  dispatch_priorities(),
+-  dispatch_architecture_sync(),
+-  dispatch_architecture_source(),
+-  dispatch_spec_source(),
+-  dispatch_open_asks(),
+-  dispatch_answers(),
+-  dispatch_whoami(),
+-  dispatch_limits(),
+-  dispatch_api(),
+-  dispatch_handoff_write(),
+-  dispatch_handoff_read(),
+-  dispatch_steps(),
+-  dispatch_plans(),
+-  dispatch_inbox(),
+-  dispatch_lens(),
+-  dispatch_finding(),
+-  dispatch_risk(),
+-  dispatch_constraint(),
+-  dispatch_constraints(),
+-  dispatch_pointer(),
+-  dispatch_lenses(),
+-  dispatch_state(),
+-  dispatch_settle(),
+-  dispatch_proposed(),
+-  dispatch_premortem_convert(),
+-] as const satisfies readonly DispatchToolSpec[]);
++export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
++  () =>
++    [
++      ...issueFieldWrites({
++        ISSUE_REFERENCE,
++        BOARD_NEIGHBOUR_REFUSAL,
++        CHECK_WRITE_RULES,
++        PLAN_TASK_WRITE_RULES,
++        RELATED_CHECK_RESULT,
++        SPEC_WRITING_POINTER,
++        PRIORITY_SCHEDULING,
++        BODY_BLOCK_RULE,
++        ISSUE_UPDATE_RULE,
++        componentsArgument,
++        issueUpdateProblem,
++      }),
++      dispatch_ask(),
++      dispatch_edit_ask(),
++      dispatch_resolve_ask(),
++      dispatch_answer(),
++      dispatch_resolve_comment(),
++      dispatch_reopen_comment(),
++      ...askFollowerWrites({ FOLLOW_TARGET_RULE, followTargetArguments, followTargetValidation }),
++      dispatch_followers(),
++      dispatch_comment(),
++      dispatch_suggest(),
++      dispatch_accept_suggestion(),
++      dispatch_reject_suggestion(),
++      dispatch_edit_comment(),
++      dispatch_delete_comment(),
++      dispatch_message(),
++      dispatch_edit_message(),
++      dispatch_delete_message(),
++      dispatch_send_to_agent(),
++      dispatch_doc_edit(),
++      dispatch_doc_read(),
++      dispatch_spec_form(),
++      dispatch_request_approval(),
++      dispatch_plan_approve(),
++      dispatch_parent_approve(),
++      dispatch_review(),
++      dispatch_result(),
++      dispatch_deploy(),
++      dispatch_deploys(),
++      dispatch_merge_bot_shadow(),
++      dispatch_merge_bot_staging(),
++      dispatch_results(),
++      dispatch_artifact(),
++      dispatch_artifact_delete(),
++      dispatch_artifact_restore(),
++      dispatch_artifact_rename(),
++      dispatch_read(),
++      dispatch_search(),
++      dispatch_related(),
++      dispatch_config(),
++      dispatch_next_issue(),
++      dispatch_delivery_rank(),
++      dispatch_issues(),
++      dispatch_project(),
++      dispatch_projects(),
++      dispatch_priorities(),
++      dispatch_architecture_sync(),
++      dispatch_architecture_source(),
++      dispatch_spec_source(),
++      dispatch_open_asks(),
++      dispatch_answers(),
++      dispatch_whoami(),
++      dispatch_limits(),
++      dispatch_api(),
++      dispatch_handoff_write(),
++      dispatch_handoff_read(),
++      dispatch_steps(),
++      dispatch_plans(),
++      dispatch_inbox(),
++      dispatch_lens(),
++      dispatch_finding(),
++      dispatch_risk(),
++      dispatch_constraint(),
++      dispatch_constraints(),
++      dispatch_pointer(),
++      dispatch_lenses(),
++      dispatch_state(),
++      dispatch_settle(),
++      dispatch_proposed(),
++      dispatch_premortem_convert(),
++    ] as const satisfies readonly DispatchToolSpec[]
++);
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_answer.ts b/packages/contracts/src/dispatch-tools/dispatch_answer.ts
-index b4f414369ed8f14bffb89e33825550c4e1802a89..385fb104c5463d7bc5cc85043f038f6b2ca092b9 100644
+index 58f681facf95a02236c8f3bf4936d7e4b8a1e944..318a216ca61c349fb51da79aedf6a8c3fb7140be 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_answer.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_answer.ts
 @@ -1,5 +1,5 @@
@@ -277,20 +469,20 @@ index b4f414369ed8f14bffb89e33825550c4e1802a89..385fb104c5463d7bc5cc85043f038f6b
 -import { type DispatchToolSpec, answerValidation } from "./shared";
 +import { answerValidation, type DispatchToolSpec } from "./shared";
  
- export const dispatch_answer = {
-   name: "dispatch_answer",
+ export function dispatch_answer() {
+   return {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_answers.ts b/packages/contracts/src/dispatch-tools/dispatch_answers.ts
-index d36691e72129902de45b39cdd8bcd0023d0cee84..113971291c8c947872770f7d90a5684f4fbfca6f 100644
+index 187a214b6f68f5fec512021b4640740faf068d09..cf292e503b2dc1575b3ac0b1f481d93a1e4a99ce 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_answers.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_answers.ts
 @@ -1,4 +1,4 @@
 -import { type DispatchToolSpec, asOfArgument } from "./shared";
 +import { asOfArgument, type DispatchToolSpec } from "./shared";
  
- export const dispatch_answers = {
-   name: "dispatch_answers",
+ export function dispatch_answers() {
+   return {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_api.ts b/packages/contracts/src/dispatch-tools/dispatch_api.ts
-index 5591a4ae41c260e09db80406fc96579b1459ee72..9f7b868f4d8a8db107795e85dd314da9214c67d5 100644
+index 5f8c2ce9aa4a906c6e20c71ceeb0c2f0c05bf9a6..bf0d8e773b57abf7aa9049c0d950ad732cb84133 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_api.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_api.ts
 @@ -1,8 +1,8 @@
@@ -302,12 +494,12 @@ index 5591a4ae41c260e09db80406fc96579b1459ee72..9f7b868f4d8a8db107795e85dd314da9
 -  apiCallProblem,
  } from "./shared";
  
- export const dispatch_api = {
+ export function dispatch_api() {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_artifact.ts b/packages/contracts/src/dispatch-tools/dispatch_artifact.ts
-index f7efbfbe94aec779a3db9e5034fcf3c4df09a538..d650f5eaa150b2de26c4835cae2809ea77b49d67 100644
+index 82cd60beb69a3190e9f3995cd389477943682564..ba6d1dee5fc508db79cd168b1d7249cb0a11e01a 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_artifact.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_artifact.ts
-@@ -9,15 +9,15 @@ import {
+@@ -8,15 +8,15 @@ import {
    ARTIFACT_DOCUMENT_BYTES_ORDER,
    ARTIFACT_OWNER_AND_SOURCE_RULE,
    ARTIFACT_SOURCE_RULE,
@@ -325,23 +517,19 @@ index f7efbfbe94aec779a3db9e5034fcf3c4df09a538..d650f5eaa150b2de26c4835cae2809ea
 +  WRITE_RECIPIENTS_RULE,
  } from "./shared";
  
- export const dispatch_artifact = {
+ export function dispatch_artifact() {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_artifact_delete.ts b/packages/contracts/src/dispatch-tools/dispatch_artifact_delete.ts
-index 18f66a0cf58621bd627d59d2c78a61f2f4fa438b..a87f75b6d7d7274191b251378a50c13bd7e84c94 100644
+index 0b1663c2aca57ef91efa658697b81a4a87ebb1bf..3df16156911123e5053462a7e5d54383fefec843 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_artifact_delete.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_artifact_delete.ts
-@@ -1,8 +1,8 @@
- import {
-   type DispatchToolSpec,
-+  documentOwnerValidation,
-   ISSUE_REFERENCE,
-   OWNER_REFERENCE,
--  documentOwnerValidation,
- } from "./shared";
+@@ -1,4 +1,4 @@
+-import { type DispatchToolSpec, ISSUE_REFERENCE, documentOwnerValidation } from "./shared";
++import { type DispatchToolSpec, documentOwnerValidation, ISSUE_REFERENCE } from "./shared";
  
- export const dispatch_artifact_delete = {
+ export function dispatch_artifact_delete() {
+   return {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_artifact_rename.ts b/packages/contracts/src/dispatch-tools/dispatch_artifact_rename.ts
-index 7a32dd59782d811a9f35c89175c587a176262f1f..72e83f0523dfec7c1de8e99a25dc3ec44ba3a59b 100644
+index 59be381924c864cdda65adae1e281b91e14c1ad6..8e98bde4138a4db3cf42803d4271546249c9cb31 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_artifact_rename.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_artifact_rename.ts
 @@ -1,8 +1,8 @@
@@ -353,9 +541,9 @@ index 7a32dd59782d811a9f35c89175c587a176262f1f..72e83f0523dfec7c1de8e99a25dc3ec4
 -  documentOwnerValidation,
  } from "./shared";
  
- export const dispatch_artifact_rename = {
+ export function dispatch_artifact_rename() {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_artifact_restore.ts b/packages/contracts/src/dispatch-tools/dispatch_artifact_restore.ts
-index b7d25b29548fb0f9c2700eb011bd01cb1bcbdf35..4cb832f55dc0ea3d567401c0ef92b249491a45a0 100644
+index c34f8028c39eebc1d8efd8c131a53f4a2b55e60d..ba50ee30ac1bb842a01eb374c7b992dccf147f21 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_artifact_restore.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_artifact_restore.ts
 @@ -1,8 +1,8 @@
@@ -367,12 +555,12 @@ index b7d25b29548fb0f9c2700eb011bd01cb1bcbdf35..4cb832f55dc0ea3d567401c0ef92b249
 -  documentOwnerValidation,
  } from "./shared";
  
- export const dispatch_artifact_restore = {
+ export function dispatch_artifact_restore() {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_ask.ts b/packages/contracts/src/dispatch-tools/dispatch_ask.ts
-index 8ade2825517ab21c34e512456c1ebeac05986e9b..bc8c711a6fe05323ff58fa8c01c627b02df7d6e2 100644
+index 04b439e032bc8727d314749decbc3094dcb62092..be0344381e808fe57b980e5422d274b6708594ce 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_ask.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_ask.ts
-@@ -7,14 +7,14 @@ import {
+@@ -6,13 +6,13 @@ import {
    ASK_WAITS_ON_THE_ASSIGNEE,
    CLI_ASK_QUESTION_BOUND,
    type DispatchToolSpec,
@@ -382,47 +570,44 @@ index 8ade2825517ab21c34e512456c1ebeac05986e9b..bc8c711a6fe05323ff58fa8c01c627b0
    OWNER_REFERENCE,
    RELATED_CHECK_RESULT,
    RELEASE_ASK_OPTIONS,
-   WRITE_RECIPIENTS_RULE,
    WRITE_REFUSAL_RETRY,
 -  documentOwnerValidation,
 -  imagesArgument,
  } from "./shared";
  
- export const dispatch_ask = {
+ export function dispatch_ask() {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_comment.ts b/packages/contracts/src/dispatch-tools/dispatch_comment.ts
-index 2116e7f0810210ce3724a3aa0bc20c91c201d8c9..7e051631259b640db2aabfba1f4588d5054dee54 100644
+index 4889c9ddf7c8fad4beb2b13963f00bd5099d35cb..7ecfd802e49ca9bae5e2f360c00b12a6fb3b5ca1 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_comment.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_comment.ts
-@@ -1,12 +1,12 @@
+@@ -1,10 +1,10 @@
  import {
    BODY_BLOCK_RULE,
 +  commentValidation,
    type DispatchToolSpec,
    ISSUE_REFERENCE,
-+  imagesArgument,
-   OWNER_REFERENCE,
-   WRITE_RECIPIENTS_RULE,
-   WRITE_REFUSAL_RETRY,
+-  WRITE_REFUSAL_RETRY,
 -  commentValidation,
--  imagesArgument,
+   imagesArgument,
++  WRITE_REFUSAL_RETRY,
  } from "./shared";
  
- export const dispatch_comment = {
+ export function dispatch_comment() {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_config.ts b/packages/contracts/src/dispatch-tools/dispatch_config.ts
-index 83b2bb9b6be45aa008a8b8ae23a8f842e2cd7749..f8d724bb0848dd23d6c5f85b1fb97e95e005edf8 100644
+index d1af5d4f2d8d5f7dea0ccbb6d82bb58e74c39d8d..31082ebe7489dd5e7a31d02cc246cdb1d3f9627e 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_config.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_config.ts
 @@ -1,4 +1,4 @@
 -import { type DispatchToolSpec, configProblem } from "./shared";
 +import { configProblem, type DispatchToolSpec } from "./shared";
  
- export const dispatch_config = {
-   name: "dispatch_config",
+ export function dispatch_config() {
+   return {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_doc_edit.ts b/packages/contracts/src/dispatch-tools/dispatch_doc_edit.ts
-index 2f74976f7ada317d3d7d75ec70fa767bdcf5b27b..f7ffb09c69ea974080bdb130ebc9e1fd4cfad7f7 100644
+index 14a8bea8a8eb2b62630c6c2cdd50d8ef90b925f2..4ee5077aa396d893bdc8d3463653579b98d7854a 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_doc_edit.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_doc_edit.ts
-@@ -1,17 +1,17 @@
+@@ -1,16 +1,16 @@
  import {
    CHECK_WRITE_RULES,
 +  type DispatchToolSpec,
@@ -432,7 +617,6 @@ index 2f74976f7ada317d3d7d75ec70fa767bdcf5b27b..f7ffb09c69ea974080bdb130ebc9e1fd
 +  deleteCountArgument,
 +  documentEditValidation,
    ISSUE_REFERENCE,
-   OWNER_REFERENCE,
    PLAN_TASK_WRITE_RULES,
 +  preconditionArgument,
    SPEC_WRITING_POINTER,
@@ -443,45 +627,43 @@ index 2f74976f7ada317d3d7d75ec70fa767bdcf5b27b..f7ffb09c69ea974080bdb130ebc9e1fd
 -  preconditionArgument,
  } from "./shared";
  
- export const dispatch_doc_edit = {
+ export function dispatch_doc_edit() {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_doc_read.ts b/packages/contracts/src/dispatch-tools/dispatch_doc_read.ts
-index 744de0818f8c74c92cd8d7cb6cde33b56b348768..54c61d0a0ca7de65f220c4da43d1e7d820fc0258 100644
+index 021052958923272db3e179cd516252bb7b40c8fa..b2916a53d6106d22f9826d3f387d09f6ef94debd 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_doc_read.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_doc_read.ts
-@@ -1,9 +1,9 @@
+@@ -1,8 +1,8 @@
  import {
-+  asOfArgument,
-   type DispatchToolSpec,
-+  documentOwnerValidation,
-   ISSUE_REFERENCE,
-   OWNER_REFERENCE,
--  asOfArgument,
--  documentOwnerValidation,
+-  type DispatchToolSpec,
+-  ISSUE_REFERENCE,
+   asOfArgument,
++  type DispatchToolSpec,
+   documentOwnerValidation,
++  ISSUE_REFERENCE,
  } from "./shared";
  
- export const dispatch_doc_read = {
+ export function dispatch_doc_read() {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_edit_ask.ts b/packages/contracts/src/dispatch-tools/dispatch_edit_ask.ts
-index 9f909e280ed60ac52b4eec7ac7756a5b5e62c1cd..b50d7cfa62e04742cab967ff7377c8595e0d97eb 100644
+index e090d0944f29b59d7e56ceb1fc2525934bc16197..34c3cef4667464c9505791984df0a8ae9d4ef813 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_edit_ask.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_edit_ask.ts
-@@ -6,8 +6,8 @@ import {
+@@ -4,8 +4,8 @@ import {
+   ASK_OPTIONS_CONTRACT,
    ASK_QUESTION_CONTRACT,
-   ASK_WAITS_ON_THE_ASSIGNEE,
    type DispatchToolSpec,
 -  RELEASE_ASK_OPTIONS,
    deleteCountArgument,
 +  RELEASE_ASK_OPTIONS,
  } from "./shared";
  
- export const dispatch_edit_ask = {
+ export function dispatch_edit_ask() {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_followers.ts b/packages/contracts/src/dispatch-tools/dispatch_followers.ts
-index b44b387591f9cac7979626b6d7dc6e4be0688c2a..8813584b11de1766ac312b317a95e1027d409b9f 100644
+index 380b18282ff5a593e15dae1fa8b77f5a32359a83..815c57cb50c250cc9c426530370956b30bef2f76 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_followers.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_followers.ts
-@@ -1,8 +1,8 @@
+@@ -1,7 +1,7 @@
  import {
    type DispatchToolSpec,
-   FOLLOWERS_TARGET_RULE,
 -  ISSUE_REFERENCE,
    followersTargetValidation,
 +  ISSUE_REFERENCE,
@@ -489,17 +671,17 @@ index b44b387591f9cac7979626b6d7dc6e4be0688c2a..8813584b11de1766ac312b317a95e102
  } from "./shared";
  
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_handoff_read.ts b/packages/contracts/src/dispatch-tools/dispatch_handoff_read.ts
-index 7b05d6ce13d730150011ae8bf823a2d0859cc2a5..b072ece8b7078aa129886b69e725588814e985d2 100644
+index c84e604b5c1b60d43fe4b51b5d5c11fed3b3cd69..5d44251cd00bba2fb08e9245ec89b0a0c88ec76f 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_handoff_read.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_handoff_read.ts
 @@ -1,4 +1,4 @@
 -import { type DispatchToolSpec, ISSUE_REFERENCE, handoffValidation } from "./shared";
 +import { type DispatchToolSpec, handoffValidation, ISSUE_REFERENCE } from "./shared";
  
- export const dispatch_handoff_read = {
-   name: "dispatch_handoff_read",
+ export function dispatch_handoff_read() {
+   return {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_handoff_write.ts b/packages/contracts/src/dispatch-tools/dispatch_handoff_write.ts
-index d0c61ae4bc17442c6f900c7c95bbaea9c0e02b02..99ea1162413086d7117d043c9eaf629529330f45 100644
+index cb9778272c9bf26a60e024f7caad56954701e15e..6b5f682e44cdbe6816dfca85254d52c694bef158 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_handoff_write.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_handoff_write.ts
 @@ -1,8 +1,8 @@
@@ -511,19 +693,19 @@ index d0c61ae4bc17442c6f900c7c95bbaea9c0e02b02..99ea1162413086d7117d043c9eaf6295
 +  ISSUE_REFERENCE,
  } from "./shared";
  
- export const dispatch_handoff_write = {
+ export function dispatch_handoff_write() {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_inbox.ts b/packages/contracts/src/dispatch-tools/dispatch_inbox.ts
-index 485c1be3b4fa7a87af8e5858f40ab2996a951318..965dcf490f493562af2e97b9bf15434a1def3912 100644
+index 923b4daf0eb8b93415217240d5e877c162470e5a..7de05ab1f23126bf325690fb374762d2c561d6fd 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_inbox.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_inbox.ts
 @@ -1,4 +1,4 @@
 -import { type DispatchToolSpec, asOfArgument } from "./shared";
 +import { asOfArgument, type DispatchToolSpec } from "./shared";
  
- export const dispatch_inbox = {
-   name: "dispatch_inbox",
+ export function dispatch_inbox() {
+   return {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_message.ts b/packages/contracts/src/dispatch-tools/dispatch_message.ts
-index debbd83ffbbd94b4733567de51fd929597f7e661..659f24214f3d03a0e80a2c721923adbb64aced94 100644
+index 4dae13841ae53fbbe377cf3347353728ffdf382a..ab3064c304cce71293519aed22701fdc7e5b88c6 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_message.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_message.ts
 @@ -2,9 +2,9 @@ import {
@@ -536,69 +718,52 @@ index debbd83ffbbd94b4733567de51fd929597f7e661..659f24214f3d03a0e80a2c721923adbb
 +  WRITE_RECIPIENTS_RULE,
  } from "./shared";
  
- export const dispatch_message = {
+ export function dispatch_message() {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_open_asks.ts b/packages/contracts/src/dispatch-tools/dispatch_open_asks.ts
-index 72d61387ec7a6f629c9b8951def1031e7d0d6a0a..4a23e8c8d6ed910e1c2863660c03cc91d9f9ff59 100644
+index 7ab2313f12dcc8220f07c318d5aab61d4f68cd3e..189b03f649860e2dd716b452a9dc38417c4c9141 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_open_asks.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_open_asks.ts
 @@ -1,4 +1,4 @@
 -import { type DispatchToolSpec, asOfArgument } from "./shared";
 +import { asOfArgument, type DispatchToolSpec } from "./shared";
  
- export const dispatch_open_asks = {
-   name: "dispatch_open_asks",
+ export function dispatch_open_asks() {
+   return {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_parent_approve.ts b/packages/contracts/src/dispatch-tools/dispatch_parent_approve.ts
-index 85ad2f58615fe2d24010a14604b9ee2acedd9961..767b0371ed61d05bc1bf6529b862ecc191ab3391 100644
+index 4c5dabe35d99bd2b0596519e6d27eaacdeeca868..e7777eea7fc163fb82cf9989ee99e7715512c3c2 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_parent_approve.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_parent_approve.ts
-@@ -76,9 +76,9 @@ export const dispatch_parent_approve = {
-           !Array.isArray(links) &&
-           Object.values(links).every((link) => typeof link === "string"));
-       return (
--        (args["spec_version"] !== undefined || args["verification_version"] !== undefined) &&
--        validMap(args["divides"], args["spec_version"]) &&
--        validMap(args["carries"], args["verification_version"])
-+        (args.spec_version !== undefined || args.verification_version !== undefined) &&
-+        validMap(args.divides, args.spec_version) &&
-+        validMap(args.carries, args.verification_version)
-       );
-     },
-     message:
-diff --git a/packages/contracts/src/dispatch-tools/dispatch_plans.ts b/packages/contracts/src/dispatch-tools/dispatch_plans.ts
-index 1c3542b6d339c9491bdf4f8b839cce434a687cc9..a17383b9f25a5abd711d44edb746a01e2ecf4347 100644
---- a/packages/contracts/src/dispatch-tools/dispatch_plans.ts
-+++ b/packages/contracts/src/dispatch-tools/dispatch_plans.ts
-@@ -48,10 +48,7 @@ export const dispatch_plans = {
-         `Optional RFC 3339 time; every finished issue closed at or after it. Without it, the ${DISPATCH_PLANS_DEFAULT_COUNT} newest with a plan or a rating.`
-       )
-       .optional(),
--    until: z
--      .string()
--      .describe("Optional RFC 3339 time; only issues closed before it.")
--      .optional(),
-+    until: z.string().describe("Optional RFC 3339 time; only issues closed before it.").optional(),
-   }),
-   validation: projectKeyValidation,
-   strict: true,
+@@ -77,9 +77,9 @@ export function dispatch_parent_approve() {
+             !Array.isArray(links) &&
+             Object.values(links).every((link) => typeof link === "string"));
+         return (
+-          (args["spec_version"] !== undefined || args["verification_version"] !== undefined) &&
+-          validMap(args["divides"], args["spec_version"]) &&
+-          validMap(args["carries"], args["verification_version"])
++          (args.spec_version !== undefined || args.verification_version !== undefined) &&
++          validMap(args.divides, args.spec_version) &&
++          validMap(args.carries, args.verification_version)
+         );
+       },
+       message:
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_read.ts b/packages/contracts/src/dispatch-tools/dispatch_read.ts
-index 840651c875316a61c8a7b4cf2d55b4f69e3ec331..275fba44c636f3841c0b553ec419e3e3e136bd77 100644
+index 55e04f5e628ca00b64ed0906b11e72016cbb7b54..b84eba355663d585f89746fcad12d85993cd7528 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_read.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_read.ts
-@@ -1,11 +1,11 @@
- import { DEFAULT_ISSUE_READ_EVENTS } from "../dispatch-api-constants";
+@@ -1,10 +1,10 @@
+ import { DEFAULT_ISSUE_READ_EVENTS, POST_HISTORY_PAGE_LIMIT } from "../dispatch-api-constants";
  import {
 +  asOfArgument,
    BLOCK_INDEX_OWED_RULE,
    type DispatchToolSpec,
    ISSUE_REFERENCE,
-   OWNER_REFERENCE,
    READ_VIEWS,
 -  asOfArgument,
    readValidation,
  } from "./shared";
  
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_request_approval.ts b/packages/contracts/src/dispatch-tools/dispatch_request_approval.ts
-index 4cdf76add47ca340622e66a75615eb46656f8f1d..7a561d77e8dc749f1e7628d953e0609ea7b8b1ba 100644
+index d5cf04c5aa49ca3d25efbba7d1721c1ff673035b..bc4b0bd2ae8c09b05cb3c92f2789f9ee4b6d6198 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_request_approval.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_request_approval.ts
 @@ -1,9 +1,9 @@
@@ -611,24 +776,9 @@ index 4cdf76add47ca340622e66a75615eb46656f8f1d..7a561d77e8dc749f1e7628d953e0609e
 -  documentOwnerValidation,
  } from "./shared";
  
- export const dispatch_request_approval = {
-diff --git a/packages/contracts/src/dispatch-tools/dispatch_result.ts b/packages/contracts/src/dispatch-tools/dispatch_result.ts
-index 5faf396e4eb567574cd88d0d9820d09fab0394f4..dd6879c8f04a94f45bab39fe9236c0dc118fdcd6 100644
---- a/packages/contracts/src/dispatch-tools/dispatch_result.ts
-+++ b/packages/contracts/src/dispatch-tools/dispatch_result.ts
-@@ -188,9 +188,7 @@ export const dispatch_result = {
-       .optional(),
-     screenshots: z
-       .array(z.string())
--      .describe(
--        "dispatch:// references to image documents of this issue or of the check's issue."
--      )
-+      .describe("dispatch:// references to image documents of this issue or of the check's issue.")
-       .optional(),
-     retract: z
-       .string()
+ export function dispatch_request_approval() {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_results.ts b/packages/contracts/src/dispatch-tools/dispatch_results.ts
-index aa8702a7a5a432e50c6ee9ad6786f213ef80dd8d..3ae87f9be1fdb4cd8228277568972c3302d4151c 100644
+index 8665c37dbd6c6352cc0ba001388f0f92dd508471..d29d57efbcec4831533b10e50bae9a5356618d73 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_results.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_results.ts
 @@ -1,10 +1,10 @@
@@ -644,26 +794,25 @@ index aa8702a7a5a432e50c6ee9ad6786f213ef80dd8d..3ae87f9be1fdb4cd8228277568972c33
  } from "./shared";
  
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_search.ts b/packages/contracts/src/dispatch-tools/dispatch_search.ts
-index e0145804b557bd08e90051c0f9c5818649156ced..aa8a9fa59ee6fad171752670d4dd0e3eec004a9a 100644
+index 1d6d7a4c3bc31ece96276871363bfb7b19f61dde..832bad81dd4fa77ea25d1aec0d134b61cdbe50e6 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_search.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_search.ts
-@@ -6,12 +6,12 @@ import {
-   SEARCH_QUERY_MAX,
- } from "../dispatch-tools-constants";
+@@ -1,11 +1,11 @@
+ import { SEARCH_BROADENED_NOTICE } from "../dispatch-api-constants";
+ import { SEARCH_KINDS, SEARCH_QUERY_MAX } from "../dispatch-tools-constants";
  import {
 +  asOfArgument,
    type DispatchToolSpec,
 +  projectKeyValidation,
-   SEARCH_KIND_DEPTH,
    SEARCH_QUERY_HINT,
    SEARCH_TOTAL_CAP,
 -  asOfArgument,
 -  projectKeyValidation,
  } from "./shared";
  
- export const dispatch_search = {
+ export function dispatch_search() {
 diff --git a/packages/contracts/src/dispatch-tools/dispatch_suggest.ts b/packages/contracts/src/dispatch-tools/dispatch_suggest.ts
-index 6a60b67472ec0545e628d6ead60fc9f8848a988d..718e49173c9a96a42e4deb9785fef406e82d0176 100644
+index d5a83afe160cd5a8322972cf0c603bf43984fdac..990e268190520c4edcf8da074c46c712d9a81f6b 100644
 --- a/packages/contracts/src/dispatch-tools/dispatch_suggest.ts
 +++ b/packages/contracts/src/dispatch-tools/dispatch_suggest.ts
 @@ -1,9 +1,9 @@
@@ -676,12 +825,12 @@ index 6a60b67472ec0545e628d6ead60fc9f8848a988d..718e49173c9a96a42e4deb9785fef406
 -  documentOwnerValidation,
  } from "./shared";
  
- export const dispatch_suggest = {
+ export function dispatch_suggest() {
 diff --git a/packages/contracts/src/dispatch-tools/shared.ts b/packages/contracts/src/dispatch-tools/shared.ts
-index 67766cbde4878922bb07d74937d2cec59cda0781..a4411ecd5269eff55439e9352a57f1b0b44d8ff8 100644
+index 6e33bcc549beed02b8ed976a5f2c1c67a44932e9..d0f42ec764d65e428b4f9b3c51bc76ff297de560 100644
 --- a/packages/contracts/src/dispatch-tools/shared.ts
 +++ b/packages/contracts/src/dispatch-tools/shared.ts
-@@ -1,44 +1,23 @@
+@@ -1,43 +1,24 @@
 -export * from "./dispatch-tools-constants";
 -
 -import type { NodeStateInput, PointerInput } from "./dispatch-api.generated";
@@ -693,6 +842,7 @@ index 67766cbde4878922bb07d74937d2cec59cda0781..a4411ecd5269eff55439e9352a57f1b0
    MARKDOWN_DOCUMENT_MAX_BYTES,
    MAX_ISSUE_COMPONENTS,
 -  MAX_ISSUE_PAGE_LIMIT,
+-  POST_HISTORY_PAGE_LIMIT,
 -  PROJECT_NAME_MAX,
    RESULT_CARRY_REASON_MAX,
 -  SEARCH_BROADENED_NOTICE,
@@ -704,7 +854,6 @@ index 67766cbde4878922bb07d74937d2cec59cda0781..a4411ecd5269eff55439e9352a57f1b0
 +import { DISPATCH_SETTINGS, type DispatchSetting } from "../dispatch-api-core";
  import {
 -  ARTIFACT_ATTRIBUTE_SPELLING_RULE,
--  ARTIFACT_NAME_EXISTS_RULE,
 -  ARTIFACT_STORED_TEXT_RULE,
 -  ASK_URGENCIES,
    COMMIT_ID_PATTERN,
@@ -718,21 +867,21 @@ index 67766cbde4878922bb07d74937d2cec59cda0781..a4411ecd5269eff55439e9352a57f1b0
    PATH_KEEPS_BYTES,
    PROJECT_KEY_PATTERN,
 -  SEARCH_KINDS,
--  SEARCH_OWN_WINDOW_COMMENT_WINDOWS,
--  SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS,
 -  SEARCH_QUERY_MAX,
    uploadTypeFrom,
 -} from "./dispatch-tools-constants";
 -import { goBlankPattern, goTrimSpace } from "./go-blank";
+-import { lazyList } from "./lazy-schema";
 -import { LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST } from "./legion-roles";
 -import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "./tool-schema";
 +} from "../dispatch-tools-constants";
 +import { goBlankPattern, goTrimSpace } from "../go-blank";
++import { lazyList } from "../lazy-schema";
 +import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "../tool-schema";
  
  export interface DispatchToolSpec {
    readonly name: string;
-@@ -1017,7 +996,7 @@ const MERGE_BOT_DAY = /^\d{4}-\d{2}-\d{2}$/;
+@@ -1020,7 +1001,7 @@ const MERGE_BOT_DAY = /^\d{4}-\d{2}-\d{2}$/;
  function mergeBotDayProblem(value: unknown): string | undefined {
    const repo = deployRepoProblem(value);
    if (repo !== undefined) return repo;
@@ -741,7 +890,7 @@ index 67766cbde4878922bb07d74937d2cec59cda0781..a4411ecd5269eff55439e9352a57f1b0
    return typeof day === "string" && MERGE_BOT_DAY.test(day)
      ? undefined
      : "day must be a UTC date, YYYY-MM-DD";
-@@ -1125,7 +1104,7 @@ function resultsProblem(value: unknown): string | undefined {
+@@ -1128,7 +1109,7 @@ function resultsProblem(value: unknown): string | undefined {
      if (commit === undefined) {
        return `With project, the read needs commit, the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, it prints.`;
      }
@@ -750,18 +899,8 @@ index 67766cbde4878922bb07d74937d2cec59cda0781..a4411ecd5269eff55439e9352a57f1b0
        return "reads (--reads) lists the project's CI-results run reads at commit rather than results, so it does not go with check (--check): drop --check to read the run reads, or drop --reads to read that check's results.";
      }
      return undefined;
-@@ -1354,8 +1333,7 @@ function configProblem(value: unknown): string | undefined {
-     if (strays.length > 0)
-       return `${strays.map((key) => JSON.stringify(key)).join(", ")} ${strays.length === 1 ? "is no field" : "are no fields"} of ${name}, which takes ${fields.join(", ")}.`;
-     if (
--      entry.requiredStringFields !== undefined &&
--      entry.requiredStringFields.some(
-+      entry.requiredStringFields?.some(
-         (field) => typeof (parsed as Record<string, unknown>)[field] !== "string"
-       )
-     )
-@@ -1373,3 +1351,79 @@ function byOrderThenName<const T extends readonly DispatchToolSpec[]>(
-   );
+@@ -1375,3 +1356,79 @@ function lazyToolSpecs<const T extends readonly DispatchToolSpec[]>(
+   return lazyList("dispatchToolSpecs", () => byOrderThenName(build()));
  }
  
 +export {
@@ -780,7 +919,6 @@ index 67766cbde4878922bb07d74937d2cec59cda0781..a4411ecd5269eff55439e9352a57f1b0
 +  BLOCK_INDEX_OWED_RULE,
 +  BOARD_NEIGHBOUR_REFUSAL,
 +  BODY_BLOCK_RULE,
-+  byOrderThenName,
 +  CHECK_PROVED_BY_CI,
 +  CHECK_WRITE_RULES,
 +  CLI_ASK_QUESTION_BOUND,
@@ -807,6 +945,7 @@ index 67766cbde4878922bb07d74937d2cec59cda0781..a4411ecd5269eff55439e9352a57f1b0
 +  imagesArgument,
 +  issueUpdateProblem,
 +  LENS_KIND_RULE,
++  lazyToolSpecs,
 +  MESSAGE_ARGUMENT,
 +  mergeBotDayProblem,
 +  messageValidation,

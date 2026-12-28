@@ -1,0 +1,14 @@
+# nats-census-session-without-prefix: Cipher names a session's user by its bare session id, so the census reads a session's connection under a name a service entry could hold.
+# package: ./infra/core/
+# must fail: TestTheCensusReadsTheDefaultRender
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -394,7 +394,7 @@
+ 	if longest := now.Add(sessionLife); expires.After(longest) {
+ 		expires = longest
+ 	}
+-	decision, err := outsideTheHold(ctx, deps, Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires})
++	decision, err := outsideTheHold(ctx, deps, Decision{Name: caller.Session, Grant: grant, Expires: expires})
+ 	if err != nil {
+ 		return Decision{}, err
+ 	}

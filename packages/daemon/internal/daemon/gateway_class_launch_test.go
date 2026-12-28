@@ -139,7 +139,7 @@ func (r *launchMarkRig) awaitFailed(token claim.Token) {
 	testwait.Eventually(r.t, string(token)+" failed at its launch budget", func() bool {
 		for _, c := range r.d.claims() {
 			if c.Token == token {
-				return c.State == "failed"
+				return c.State == string(api.ClaimFailedToStart)
 			}
 		}
 		return false
@@ -232,9 +232,8 @@ func (r *launchMarkRig) awaitSettled(target runtime.GatewayClassTarget) int {
 	r.t.Helper()
 	testwait.Eventually(r.t, "no gateway_class row left", func() bool { return len(gatewayRows(r.t, r.st.Pool())) == 0 })
 	asked := len(r.writesTo(target))
-	time.Sleep(liveSettle)
-	if again := len(r.writesTo(target)); again != asked {
-		r.t.Fatalf("%d writes of %+v after the rows ended, want none", again-asked, target)
+	if testwait.Holds(liveSettle, testwait.Poll, func() bool { return len(r.writesTo(target)) != asked }) {
+		r.t.Fatalf("%d writes of %+v after the rows ended, want none", len(r.writesTo(target))-asked, target)
 	}
 	return asked
 }

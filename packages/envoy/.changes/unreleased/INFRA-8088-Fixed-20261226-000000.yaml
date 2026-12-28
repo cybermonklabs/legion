@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Broker tests can give the judge's token exchange, Dispatch reads, access-account checks and startup check the same admitted IO give-up as the broker's other test reads.
+  Both standalone judge diagnostics use their own declared development-store admission without opening a store.
+  An unset give-up preserves ordinary in-pod diagnostics and production timeout behavior.
+  Token and proof lifetimes and earlier caller cancellation remain unchanged.
+custom:
+  Issue: INFRA-8088

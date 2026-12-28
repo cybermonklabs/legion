@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -56,7 +57,7 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 		{"a secret whose pointer Env also sets", func(s *SpawnSpec) { s.Env["ENVOY_TOKEN_FILE"] = "/elsewhere" }, "spawn legion-omp-legion-43-tester: secret ENVOY_TOKEN's pointer ENVOY_TOKEN_FILE is also set in Env"},
 		{"a repository with no default branch", func(s *SpawnSpec) { s.DefaultBranch = "" },
 			"spawn legion-omp-legion-43-tester: no default branch for repository sjawhar/legion"},
-		{"an unknown backend", func(s *SpawnSpec) { s.Backend = "codex" }, `spawn legion-omp-legion-43-tester: backend "codex" is not one of claude, omp`},
+		{"an unknown backend", func(s *SpawnSpec) { s.Backend = "unknown" }, `spawn legion-omp-legion-43-tester: backend "unknown" is not one of claude, codex, omp`},
 		{"an architect on Claude Code", func(s *SpawnSpec) {
 			s.Role, s.Claim, s.Backend = claim.RoleArchitect, "legion-omp-legion-43-architect", BackendClaude
 		}, "spawn legion-omp-legion-43-architect: the architect does not run on claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
@@ -146,6 +147,8 @@ func TestValidateSpawnSpecHoldsTheControllersLaunchToItsOwnShape(t *testing.T) {
 			"spawn legion-omp-controller: the controller works no repository, so it has no default branch (got main)"},
 		{"an issue key to stamp", func(s *SpawnSpec) { s.IssueTrailer = "ACME-7" },
 			"spawn legion-omp-controller: the controller works no repository and no issue, so it stamps nothing into a commit (got ACME-7)"},
+		{"issue-volume retention", func(s *SpawnSpec) { s.KeepIssueVolume = true },
+			"spawn legion-omp-controller: the controller has no issue volume to retain"},
 		{"no role prompt", func(s *SpawnSpec) { s.Prompt.RolePromptPaths = nil }, "spawn legion-omp-controller: no role prompt"},
 		{"a credential as a value", func(s *SpawnSpec) { s.Env["ANTHROPIC_API_KEY"] = "sk-x" },
 			"spawn legion-omp-controller: Env carries ANTHROPIC_API_KEY, a credential-shaped name; a secret travels in Secrets, as a file"},
@@ -160,5 +163,17 @@ func TestValidateSpawnSpecHoldsTheControllersLaunchToItsOwnShape(t *testing.T) {
 				t.Fatalf("ValidateSpawnSpec = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestCodexDoesNotTakeTheOMPImplementerOverlay(t *testing.T) {
+	overlays := map[claim.Role][]string{claim.RoleImplementer: {"/roles/omp-implementer.json"}}
+	worker := SpawnSpec{Role: claim.RoleImplementer}
+	if files := worker.OwnConfigFiles(overlays); !slices.Equal(files, overlays[worker.Role]) {
+		t.Fatalf("Oh My Pi implementer files = %v, want %v", files, overlays[worker.Role])
+	}
+	worker.Backend = BackendCodex
+	if files := worker.OwnConfigFiles(overlays); len(files) > 0 {
+		t.Fatalf("Codex implementer inherited Oh My Pi files %v", files)
 	}
 }

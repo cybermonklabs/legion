@@ -11,6 +11,13 @@ go_library(
 go_binary(
     name = "nextrelease",
     embed = [":nextrelease_lib"],
+    gc_linkopts = select({
+        "@rules_go//go/platform:linux_arm64": [
+            "-extldflags",
+            "-fuse-ld=bfd",
+        ],
+        "//conditions:default": [],
+    }),  # keep: ld.gold can stop with an internal error in try_fix_erratum_843419_optimized when it links this on arm64
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
