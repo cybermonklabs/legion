@@ -119,7 +119,12 @@ import {
   waitForOwnership,
 } from "./codex-owner"
 import { beginStop, onStop, processStarted, processStartedLater } from "./codex-process-reads"
-import { codexRuntime, codexRuntimesDirectory, holdCodexRuntime } from "./codex-runtime"
+import {
+  codexRuntime,
+  codexRuntimesDirectory,
+  holdCodexRuntime,
+  putBackInstall,
+} from "./codex-runtime"
 import {
   type CodexSessionRecord,
   codexEndedFile,
@@ -157,6 +162,7 @@ const CODEX_INSTRUCTIONS =
   "For Dispatch work, including asks, use the `dispatch` tool. Load the `using-dispatch` skill for the workflow."
 
 const RECORD_POLL_MS = 250
+const INSTALL_POLL_MS = 1_000
 
 const SHUTDOWN_STANDBY_START_MS = 5_000
 
@@ -649,6 +655,29 @@ async function codexRuntimeOptions(
   }
 }
 
+function keepInstall(build: CodexBuild, warn: (text: string) => void): void {
+  if (build.directory === build.installRoot) return
+  let looking = false
+  let warned = false
+  const poll = setInterval(() => {
+    if (looking) return
+    looking = true
+    void putBackInstall(build.directory, build.installRoot)
+      .catch((error: unknown) => {
+        if (warned) return
+        warned = true
+        warn(
+          `could not put back ${build.installRoot}, which Codex deleted, so this session's hooks fail until it restarts: ${messageFor(error)}`,
+        )
+      })
+      .finally(() => {
+        looking = false
+      })
+  }, INSTALL_POLL_MS)
+  poll.unref()
+  onStop(() => clearInterval(poll))
+}
+
 function waitForRecord(
   file: string,
   started: Promise<string | undefined>,
@@ -713,6 +742,7 @@ async function serveCodex(): Promise<void> {
   const warn = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
   const options = await codexRuntimeOptions(process.cwd(), codexPid, warn)
   const { build, configFile, stateDirectory } = options
+  keepInstall(build, warn)
   const recordFile = codexSessionRecordFile(stateDirectory, codexPid)
   const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
   let self: CodexServerEntry | undefined

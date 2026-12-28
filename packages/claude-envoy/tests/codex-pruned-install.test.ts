@@ -127,6 +127,21 @@ describe("a Codex plugin server whose plugin version Codex deleted", () => {
     expect(readdirSync(join(cwd, "users"))).toEqual([String(server.pid)])
   })
 
+  test("puts the version back for the session's hooks when Codex deletes it for a newer one", async () => {
+    const { home, install } = await installed()
+    const server = await startedServer(home, install)
+    const files = (root: string) => readdirSync(root, { recursive: true }).sort()
+    const hooks = readFileSync(join(install, "hooks", "hooks.json"), "utf8")
+    await mkdir(join(install, "..", "10.10.0"))
+
+    await rm(install, { force: true, recursive: true })
+
+    await until("the deleted version, back at its path", () => existsSync(install))
+    expect(files(install)).toEqual(files(built))
+    expect(readFileSync(join(install, "hooks", "hooks.json"), "utf8")).toBe(hooks)
+    expect(server.stderr()).toBe("")
+  })
+
   test("control: without its copy, its dispatch tool fails once the version is deleted", async () => {
     const { home, install, state } = await installed()
     await mkdir(state, { recursive: true })
