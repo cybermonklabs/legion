@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 )
 
-//go:embed codes.go *_code.go
+//go:embed codes.go *_codes.go *_code.go
 var declarationFiles embed.FS
 
 // ProblemType is the entry of one name /api/v2 answers on the docs site's page of problem types,

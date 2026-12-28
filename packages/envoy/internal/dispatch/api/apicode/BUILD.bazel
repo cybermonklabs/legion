@@ -19,6 +19,7 @@ go_library(
     ),  # keep
     embedsrcs = glob([
         "codes.go",
+        "*_codes.go",
         "*_code.go",
     ]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apicode",
