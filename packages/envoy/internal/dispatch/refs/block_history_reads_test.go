@@ -36,7 +36,7 @@ import (
 var blockTextsLoseHistory = flag.Bool("block-texts-lose-history", false,
 	"delete from the subject, after the contract migrations, the spans row of one past version of one block, which each TestEachBlockTextReadAnswersAsBeforeTheRule… test must then fail naming")
 
-var historyReader = model.Actor{Kind: "user", ID: "alice"}
+var historyReader = model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 
 var historyOrigins = text.NewOrigins("https://dispatch.example")
 

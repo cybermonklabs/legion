@@ -146,7 +146,7 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 			SQL: fallbackMarkedVersionsSQL, Args: []any{[]string{document.ID}, []string{refstest.SeededItem(3)}, []string{seededCommitRepo}, []string{seededCommit}, []int32{3}},
 		}, textsOfTheSupersededResult},
 		{"goingItemTextQuery", explaintest.Statement{
-			SQL: goingItemTextQuery, Args: []any{[]string{"document"}, []string{document.ID}, []string{refstest.SeededItem(3)}, 600},
+			SQL: goingItemTextQuery, Args: []any{[]string{"document"}, []string{document.ID}, []string{refstest.SeededItem(3)}, 600, access.VisibilityArgument(*model.ServerViewer)},
 		}, passageOfTheSeededItem(document)},
 	}
 	keys := explaintest.NewIndexKeys(database.Pool)
@@ -275,7 +275,7 @@ func seedBlockHistoryReading(t *testing.T, database *store.Store, document refst
 	}
 	block := refstest.SeededItem(3)
 	reading := document.RefKey + "#" + block
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{
 		{Kind: graphstore.KindAsk, ID: ask, Supertag: graphstore.KindAsk, Visibility: graphstore.VisibilityProject,
 			State: graphstore.StateLive, Project: "BHP", MadeAt: at, MadeBy: who, SourceEvent: graphstore.NoEvent},
@@ -459,7 +459,7 @@ func passageOfTheSeededItem(document refstest.SeededDocument) func(*testing.T, *
 	return func(t *testing.T, database *store.Store, _ explaintest.Statement) string {
 		t.Helper()
 		hit := going.Hit{Kind: "document", ID: document.ID, Block: refstest.SeededItem(3)}
-		texts, err := goingItemText(context.Background(), database.Pool, []going.Hit{hit}, 600)
+		texts, _, err := goingItemText(context.Background(), database.Pool, *model.ServerViewer, []going.Hit{hit}, 600)
 		if err != nil {
 			t.Fatalf("read the passage of the seeded hit: %v", err)
 		}

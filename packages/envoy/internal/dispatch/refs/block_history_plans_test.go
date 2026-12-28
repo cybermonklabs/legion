@@ -20,7 +20,7 @@ import (
 
 var seededKept, seededDeleted = refstest.SeededItem(3), refstest.SeededItem(8)
 
-var seededReader = model.Actor{Kind: "user", ID: "alice"}
+var seededReader = model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 
 type blockHistoryRead struct {
 	name string

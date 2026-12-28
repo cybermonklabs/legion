@@ -37,7 +37,7 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 	}
 	document := documents[0]
 	blocks := []string{refstest.SeededItem(3), refstest.SeededItem(8)}
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	var nodes []graphstore.Node
 	var ids []string
 	for _, block := range blocks {

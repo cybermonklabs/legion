@@ -32,7 +32,7 @@ import (
 
 const blockHistoryReadsKeyword = "Multi-Legion Support"
 
-var blockHistoryReader = model.Actor{Kind: "user", ID: "alice"}
+var blockHistoryReader = model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 
 // The document at a cut, the covered block of a meaning hit and a keyword hit answer after the
 // block-text rule as main's statements answer the same history before it, refs'
