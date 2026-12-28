@@ -1,4 +1,4 @@
--- 20261227220000_agent_sessions_placed_by_edge.up.sql — whether only an edge listener has reported a session.
+-- Whether only an edge listener has reported a session.
 --
 -- placed_by_edge is true in a row that the report of an edge listener made, until the first use by a credential that
 -- the secrets broker issued for the session and that no edge listener reports. An edge listener stands at a public
@@ -8,7 +8,7 @@
 --
 -- The default is a constant, so the column writes no stored row again. The release before names the column nowhere,
 -- and each row that it makes holds false. An image rollback leaves the column and the function in place.
-set local lock_timeout = '500ms';
+set local lock_timeout = '3s';
 
 alter table public.agent_sessions add column placed_by_edge boolean not null default false;
 
@@ -35,5 +35,3 @@ select coalesce((
         from public.agent_sessions held where held.id = $1
     ), false);
 end;
-revoke all on function public.session_content_visible(text, jsonb) from public;
-grant execute on function public.session_content_visible(text, jsonb) to dispatch_app;

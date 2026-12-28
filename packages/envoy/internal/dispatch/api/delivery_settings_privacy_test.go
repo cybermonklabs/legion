@@ -629,10 +629,15 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 				value["name"] = "<reader-specific job name>"
 			}
 		}
-		freshness, ok := answer["freshness"].(map[string]any)
-		if !ok || freshness["last_error"] != "  unchanged  diagnostic  " {
-			t.Fatalf("unrelated diagnostic changed: %#v", answer["freshness"])
+		diagnostic := scopedDeliveryFreshnessError
+		if login == accessOwner {
+			diagnostic = "  unchanged  diagnostic  "
 		}
+		freshness, ok := answer["freshness"].(map[string]any)
+		if !ok || freshness["last_error"] != diagnostic {
+			t.Fatalf("pipeline as %s: freshness %#v, want the error %q", login, answer["freshness"], diagnostic)
+		}
+		freshness["last_error"] = "<reader-specific diagnostic>"
 		for _, card := range []struct {
 			key, shown, complete string
 			minutes              float64

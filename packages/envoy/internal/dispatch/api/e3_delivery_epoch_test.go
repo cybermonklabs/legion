@@ -188,6 +188,8 @@ func newDeliveryEpochRig(t *testing.T, tracer pgx.QueryTracer, listen func(net.L
 	hideSocketProject(t, served)
 	seedMember(t, database, rig.served.deps, epochBob, "full", "VAULT")
 	seedHubSettings(t, database)
+	// VAULT's pull requests name the repository too, so bob reads it only while a project that he sees opens it.
+	seedExec(t, database, "let OPEN open the repository", `update projects set default_repo = 'acme/widgets' where key = 'OPEN'`)
 	rig.merge(t, 1, rig.open)
 	rig.merge(t, 2, rig.vault)
 	rig.subscribe(t, "alice", "near")
@@ -950,6 +952,8 @@ func (rig *deliveryEpochRig) titleNightSession(t *testing.T, project string) {
 // failNightCheck stores a failed check run of a pull request.
 func (rig *deliveryEpochRig) failNightCheck(t *testing.T, number int) {
 	t.Helper()
+	// A run of a pull request that Dispatch holds nothing of is hidden from carol.
+	rig.attribute(t, number, "open", "")
 	started, done := rig.noon.Add(-2*time.Hour), rig.noon.Add(-time.Hour)
 	seedPipelineRun(t, rig.database.Pool, delivery.DeliveryRun{
 		RunID: int64(number), Kind: delivery.DeliveryRunKindPRChecks, PRNumber: &number, Event: new("pull_request"),
@@ -969,7 +973,9 @@ func (rig *deliveryEpochRig) mergeUnattributed(t *testing.T, number int, merged 
 // mergeUnfetchable stores one that was merged before the window of every view.
 func (rig *deliveryEpochRig) mergeUnfetchable(t *testing.T, number int) {
 	t.Helper()
-	pr := rig.mergeUnattributed(t, number, rig.noon.Add(-10*24*time.Hour))
+	pr := hubPR(number, rig.noon.Add(-10*24*time.Hour))
+	pr.Partial = true
+	upsertPR(t, rig.database, pr)
 	if err := delivery.MarkPullRequestUnfetchable(t.Context(), rig.database.Pool, pr.Repo, pr.Number, "gone"); err != nil {
 		t.Fatal(err)
 	}
@@ -977,12 +983,19 @@ func (rig *deliveryEpochRig) mergeUnfetchable(t *testing.T, number int) {
 
 func (rig *deliveryEpochRig) attribute(t *testing.T, number int, state, issue string) {
 	t.Helper()
-	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, rig.served.deps.Events, delivery.PullRequestHead{
+	head := delivery.PullRequestHead{
 		Repo: "acme/widgets", Number: number, HeadSHA: "head-" + strconv.Itoa(number), HeadRef: "work", BaseRef: "main", State: state,
-		IssueKey: &issue, AttributionSource: "title", AttributionReason: "the title", AttributionComplete: true,
+		AttributionReason: "nothing names an issue", AttributionComplete: true,
 		URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
-	}); err != nil {
-		t.Errorf("attribute pull request %d to %s: %v", number, issue, err)
+	}
+	if issue != "" {
+		head.IssueKey, head.AttributionSource, head.AttributionReason = &issue, "title", "the title"
+	}
+	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, rig.served.deps.Events, head); err != nil {
+		t.Errorf("attribute pull request %d to %q: %v", number, issue, err)
+	}
+	if err := rig.database.SettleItemClaimMarks(t.Context(), ""); err != nil {
+		t.Errorf("settle the claims of pull request %d: %v", number, err)
 	}
 }
 
@@ -1128,7 +1141,7 @@ func TestADeliveryBodyFollowsEachOfItsInputsAtTheTimedRefresh(t *testing.T) {
 			},
 		},
 		{
-			name: "a check run whose pull request arrives with a hidden issue", person: "carol", sub: "pipeline", text: nightCheck, shown: true, recomputes: 1,
+			name: "a check run whose pull request gets a hidden issue", person: "carol", sub: "pipeline", text: nightCheck, shown: true, recomputes: 1,
 			before: func(t *testing.T, rig *deliveryEpochRig) { rig.failNightCheck(t, 9) },
 			change: func(t *testing.T, rig *deliveryEpochRig) { rig.attribute(t, 9, "open", rig.vault) },
 		},

@@ -146,6 +146,7 @@ func rowSecurityLiveMigrations(files fs.FS) ([]RowSecurityMigration, error) {
 	if err != nil {
 		return nil, err
 	}
+	statements.Stamps = beforeMarkEnd(statements.Stamps)
 	_, standing, err := installedObjects(files, "20261225224959")
 	if err != nil {
 		return nil, err

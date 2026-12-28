@@ -319,6 +319,7 @@ func (v *lazyViewer) resolve(ctx context.Context, q store.Queryer) (model.Viewer
 	if len(read.Sees) < len(shared.Sees) || shared.Open && !read.Open || read.Restricted && !shared.Restricted {
 		v.shared.short.Store(true)
 	}
+	read.EveryProject = read.EveryProject && shared.EveryProject
 	read.Open = read.Open && shared.Open
 	read.Restricted = read.Restricted || shared.Restricted
 	read.AnyPrivate = read.AnyPrivate || shared.AnyPrivate

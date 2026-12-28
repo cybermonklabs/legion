@@ -276,7 +276,9 @@ func TestAnAnswersCursorNamesNoEventItsReaderCannotSee(t *testing.T) {
 	seedMember(t, f.database, f.deps, "bob", "full", "")
 	f.route(t, "session:"+answersSession)
 	makeAnswersProjectPrivate(t, f)
-	visible := appendProjectlessEvent(t, f)
+	createTestProject(t, f.handler, "OPEN")
+	var visible sessionanswers.Position
+	visible.ID, visible.CreatedAt = f.newestEvent(t)
 	comment := f.comment(t, map[string]any{"body": "The private queue needs an index."}, "alice")
 	f.publishOutbox(t)
 	hidden := holdCommentPublication(t, f, comment)

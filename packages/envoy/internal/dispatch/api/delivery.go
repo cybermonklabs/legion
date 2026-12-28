@@ -182,18 +182,10 @@ type deliveryPopulation struct {
 	unownedP0     []delivery.UnownedIssue
 	groups        []delivery.SessionGroup
 	titles        map[string]string
-	hiddenParent  map[delivery.PullRequestKey]bool
 	issues        map[string]deliveryIssue
 	components    map[string]delivery.DeliveryComponentView
 	unfetchable   int
 	inputs        deliveryInputs
-}
-
-func (p deliveryPopulation) firstSession(pr delivery.DeliveryPullRequest) (string, bool) {
-	if len(pr.Sessions) == 0 || p.hiddenParent[delivery.PullRequestKey{Repo: pr.Repo, Number: pr.Number}] {
-		return "", false
-	}
-	return pr.Sessions[0], true
 }
 
 func (p deliveryPopulation) labeled() bool {
@@ -350,10 +342,10 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 	}
 	for _, pr := range p.prs {
 		nameIssue(pr)
-		first, shown := p.firstSession(pr)
-		if !shown {
+		if len(pr.Sessions) == 0 {
 			continue
 		}
+		first := pr.Sessions[0]
 		sessionPRCounts[first]++
 		sessionTitles[first] = delivery.SessionTitle(p.titles, first)
 	}
@@ -391,8 +383,8 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 				}
 			}
 		}
-		if first, shown := p.firstSession(pr); shown {
-			agent := parentAgents.Value(first)
+		if len(pr.Sessions) > 0 {
+			agent := parentAgents.Value(pr.Sessions[0])
 			view.ParentAgent = &agent
 		}
 		return view

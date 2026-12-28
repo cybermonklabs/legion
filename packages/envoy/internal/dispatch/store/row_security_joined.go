@@ -142,16 +142,18 @@ func joinedObjects(classes RowSecurityList, above ...func(RowSecurityList) (stri
 }
 
 // changedObjects renders each of the objects that installed does not hold as texts gives it, and what puts back the
-// objects that it replaces.
+// objects that it replaces. Every stage that calls it stands below RowSecurityMarkEndMigration, so it leaves that
+// migration's rule out.
 func changedObjects(names []string, texts map[string]string, installed map[string]installedObject) (up, down string) {
 	var changed strings.Builder
 	var restored []string
 	for _, name := range names {
 		held, found := installed[name]
-		if held.text == texts[name] {
+		text := beforeMarkEnd(texts[name])
+		if held.text == text {
 			continue
 		}
-		changed.WriteString(texts[name] + held.altered)
+		changed.WriteString(text + held.altered)
 		if !found {
 			held.text = "drop " + name + ";\n"
 		}

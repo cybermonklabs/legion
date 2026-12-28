@@ -519,6 +519,8 @@ func newSharedView(t *testing.T, kind string, rig *liveSocketRig, hub *hubRig, w
 	t.Helper()
 	database, opened := rig.database, hub.clock.Now()
 	seedHubSettings(t, database)
+	// VAULT's pull requests name the repository too, so an outsider reads it only while OPEN opens it.
+	seedExec(t, database, "let OPEN open the repository", `update projects set default_repo = 'acme/widgets' where key = 'OPEN'`)
 	nameLegionDaemon(t, rig.handler, "OPEN", "http://legion-open.internal:13370")
 	seedLegionRead(t, database, "OPEN", opened.Add(-time.Hour), "")
 	seedLegionObservation(t, database, "OPEN", watched, legion.FieldPhase, `"implementing"`, opened.Add(-time.Hour))
@@ -1254,6 +1256,37 @@ func TestAnOpenSocketFindsANewProjectAtOnce(t *testing.T) {
 	testwait.Receive(t, "the new project's notice to end the kept access", epoch)
 	if after, _ := sees(); !slices.Contains(after, "LATER") {
 		t.Errorf("the socket sees %v once LATER is made, want it there with no refresh", after)
+	}
+}
+
+func TestABoardOfAProjectThatNoNoticeNamedIsServed(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice", "bob")
+	fake := clocktest.New(time.Now())
+	answer := newPrivacyAnswer(t, fake)
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, clock: fake, privacyAnswer: answer,
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	createPlainIssue(t, rig.handler, "OPEN")
+	requireHeldOpen(t, answer, database)
+	client := rig.dialBuild(t, "dev", asUser("bob"))
+	subscribeEvents(t, client, "events", nil)
+	createTestProject(t, rig.handler, "LATER")
+	nameLegionDaemon(t, rig.handler, "LATER", "http://legion-later.internal:13370")
+	reader, epoch, err := rig.served.liveSocketReader(t.Context(), rig.sockets(t, 1)[0])
+	if err != nil || slices.Contains(reader.Viewer.Sees, "LATER") {
+		t.Fatalf("the kept access sees %v (%v), so the board does not show that its subscription reads again", reader.Viewer.Sees, err)
+	}
+	client.send(t, deliverySubscribe("board", legionView("LATER")))
+	if project := legionBodyProject(t, client.snapshot(t, "board").Body); project != "LATER" {
+		t.Errorf("the board is of %q, want LATER", project)
+	}
+	client.send(t, deliverySubscribe("none", legionView("NOWHERE")))
+	client.refusal(t, "none", "PROJECT_NOT_FOUND")
+	if epochEnded(epoch) {
+		t.Error("a subscription to one board ended the kept access of every socket")
 	}
 }
 
