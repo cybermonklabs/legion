@@ -42,8 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -100,18 +98,14 @@ func (s callerServer) String() string {
 
 type callerIdentity struct {
 	cookie identity.CookieIdentity
-	iap    identity.IAPIdentity
 	header *onePrincipalIdentity
 }
 
 var callerPrincipal = auth.Principal{Issuer: "https://issuer.callers.example", Subject: "callers-subject-alice"}
 
 func (i *callerIdentity) Login(r *http.Request) (string, error) {
-	switch {
-	case auth.HasSessionCookie(r):
+	if auth.HasSessionCookie(r) {
 		return i.cookie.Login(r)
-	case identity.HasIAPAssertion(r):
-		return i.iap.Login(r)
 	}
 	return i.header.Login(r)
 }
@@ -125,51 +119,6 @@ func (i *callerIdentity) Principal(r *http.Request, email string) (auth.Principa
 
 var _ identity.PrincipalIdentity = (*callerIdentity)(nil)
 
-const callerIAPAudience = "/projects/123456789012/global/backendServices/7328"
-
-const callerIAPEmail = "alice@example.com"
-
-type callerIAP struct {
-	keys     *oidctest.Issuer
-	signing  *oidctest.Key
-	verifier *oidc.IAPVerifier
-}
-
-func newCallerIAP(t *testing.T) *callerIAP {
-	t.Helper()
-	keys := oidctest.New(t)
-	signing := oidctest.NewES256Key(t, "callers-iap-key")
-	keys.Publish(signing)
-	return &callerIAP{keys: keys, signing: signing, verifier: oidc.NewIAPVerifier(callerIAPAudience, oidc.NewKeysAt(keys.URL()+"/keys"))}
-}
-
-func (iap *callerIAP) identity(database *store.Store) identity.IAPIdentity {
-	return identity.IAPIdentity{
-		Verifier: iap.verifier,
-		Rule:     callerIAPRule{identity.DomainRule{Domain: "example.com"}},
-		People:   peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
-	}
-}
-
-func (iap *callerIAP) assertion(t *testing.T) string {
-	t.Helper()
-	now := time.Now()
-	return iap.keys.Mint(t, iap.signing, map[string]any{
-		"iss": oidc.IAPIssuer, "aud": callerIAPAudience, "sub": "accounts.google.com:118000000000000007328",
-		"email": callerIAPEmail, "hd": "example.com", "iat": now.Unix(), "exp": now.Add(pastTheRun).Unix(),
-	})
-}
-
-type callerIAPRule struct{ identity.DomainRule }
-
-func (rule callerIAPRule) Person(claims oidc.Claims) (string, error) {
-	email, err := rule.DomainRule.Person(claims)
-	if err == nil && email == callerIAPEmail {
-		return "alice", nil
-	}
-	return email, err
-}
-
 type callerWorld struct {
 	server                         callerServer
 	handler                        http.Handler
@@ -180,7 +129,6 @@ type callerWorld struct {
 	key                            *brokerCaller
 	cookies                        map[string]*http.Cookie
 	personalTokens                 map[string]string
-	iapAssertion                   string
 	serviceListed, serviceUnlisted string
 	cut                            string
 	session                        string
@@ -189,7 +137,7 @@ type callerWorld struct {
 	drive                          *driveWorld
 	tour                           *routeTour
 	listener                       *httptest.Server
-	signIns                        map[string]*callerWorld
+	cookieWorld                    *callerWorld
 }
 
 var callerQuiet = slog.New(slog.DiscardHandler)
@@ -204,14 +152,13 @@ const callerRosterService = "roster-reader"
 
 var callerExclusionRosterReaders = map[string]string{driveProject: callerRosterService}
 
-func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssuer, iap *callerIAP) *callerWorld {
+func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssuer) *callerWorld {
 	t.Helper()
 	raw := storetest.Open(t)
 	drive := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}}
 	githubBase := drive.github.serve(t)
 	signIn := &callerIdentity{
 		cookie: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(raw.Pool)},
-		iap:    iap.identity(raw),
 		header: &onePrincipalIdentity{header: headerIdentity(raw), login: drivePerson, principal: drivePrincipal},
 	}
 	stream := agentstream.NewMemory()
@@ -276,7 +223,7 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 		server: server, handler: drive.rig.handler, database: raw, deps: drive.rig.deps, served: drive.rig.served,
 		broker: drive.rig.broker, key: drive.caller, session: driveSession, drive: drive,
 	}
-	world.equip(t, service, iap)
+	world.equip(t, service)
 	return world
 }
 
@@ -296,7 +243,7 @@ func stoppedGoingRun(t *testing.T, handler http.Handler, token string) string {
 	return run
 }
 
-func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIssuer, iap *callerIAP) *callerWorld {
+func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIssuer) *callerWorld {
 	t.Helper()
 	database := storetest.Open(t)
 	fakeURL, listener := newFakeListener(t, nil, nil)
@@ -314,7 +261,6 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	statements := &statementCounter{}
 	signIn := &callerIdentity{
 		cookie: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(database.Pool)},
-		iap:    iap.identity(database),
 		header: &onePrincipalIdentity{header: headerIdentity(database), login: tourPrincipalLogin, principal: tourPrincipal},
 	}
 	handler, traced, deps, served := newRegisteredTestServer(t, testServerOptions{
@@ -367,37 +313,27 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		server: server, handler: handler, database: traced, deps: deps, served: served,
 		broker: brokerTokens, key: newBrokerCaller(t), session: tourSession, tour: tour,
 	}
-	world.equip(t, service, iap)
+	world.equip(t, service)
 	return world
 }
 
-func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCaller) (*callerWorld, callerMount) {
+func (w *callerWorld) forMount(t *testing.T, mount callerMount) (*callerWorld, callerMount) {
 	t.Helper()
 	if mount.pattern != "/api/v2/going-runs/{id}/plan-review" && mount.pattern != "/api/v2/going-runs/{id}/reversal" {
 		return w, mount
 	}
-	name := "cookie"
-	if kind.id == "iap" {
-		name = "iap"
-	}
-	if w.signIns == nil {
-		w.signIns = map[string]*callerWorld{}
-	}
-	selected := w.signIns[name]
+	selected := w.cookieWorld
 	if selected == nil {
 		identities := w.deps.Identity.(*callerIdentity)
 		deps := w.served.deps
 		deps.Identity = identities.cookie
-		if name == "iap" {
-			deps.Identity = identities.iap
-		}
 		mux := http.NewServeMux()
 		served := register(mux, w.served.lifetime, deps)
 		testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 		copy := *w
 		copy.handler, copy.served, copy.deps = mux, served, deps
 		selected = &copy
-		w.signIns[name] = selected
+		w.cookieWorld = selected
 	}
 	for _, route := range selected.served.routes() {
 		if route.Method == mount.method && route.Pattern == mount.pattern {
@@ -405,7 +341,7 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 			return selected, mount
 		}
 	}
-	t.Fatalf("the concrete %s server mounts no %s", name, mount.name())
+	t.Fatalf("the concrete cookie server mounts no %s", mount.name())
 	return nil, callerMount{}
 }
 
@@ -490,7 +426,7 @@ func callerAppKey(t *testing.T) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 }
 
-func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *callerIAP) {
+func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer) {
 	t.Helper()
 	w.said, w.personalTokens = map[string]bool{}, map[string]string{}
 	w.listener = httptest.NewServer(w.handler)
@@ -515,7 +451,6 @@ func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *call
 		}
 		w.cookies[login] = cookie
 	}
-	w.iapAssertion = iap.assertion(t)
 	w.serviceListed = service.Mint(t, service.signing, service.Claims(projectRepositoryReader, serviceTokenAudience))
 	w.serviceUnlisted = service.mint(t, serviceTokenAudience)
 	w.privatize(t)

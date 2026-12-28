@@ -71,6 +71,22 @@ test("a Stop says what the run did before it, offers Continue, and never repeats
   );
 });
 
+test("a held grant says why the run stopped and offers no Continue", () => {
+  expect(
+    endWords(
+      "stopped_person",
+      "MEMBERSHIP_HELD: the person this run acts for is held by Dispatch",
+      "fast",
+      ""
+    )
+  ).toEqual({
+    action: undefined,
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped because Dispatch is holding your credentials · kept what it did",
+  });
+});
+
 test("a stop the model's provider refused says so, with Continue where its end offers it, else Ask in other words", () => {
   const refused =
     "MODEL_CONTENT_FILTER: the chat model's provider refused to read part of what this run found, also with the 3 results it could not vouch for withheld (jailbreak); Continue starts a follow-up with a new budget, or ask in other words";

@@ -13,8 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -699,13 +701,23 @@ func TestSignedCookieCommandApprovalRechecksAfterThePlanFrame(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, revoke string
+		checkNoWrite bool
 	}{
 		{name: "unchanged"},
 		{name: "generation_revoked", revoke: `update user_sessions set generation = generation + 1 where login = $1`},
 		{name: "membership_ended", revoke: `update people set refresh_token = null, confirmed_at = null where email = $1`},
+		{name: "membership_lapsed", revoke: `update people set confirmed_at = now() - interval '2 hours' where email = $1`, checkNoWrite: true},
+		{name: "membership_lapsed_without_subject", revoke: `update people set sub = null, confirmed_at = now() - interval '2 hours' where email = $1`, checkNoWrite: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := newCommandWitness(t)
+			var w commandWitness
+			var issuer *oidctest.Issuer
+			if tc.checkNoWrite {
+				w, issuer = newRenewableCommandWitness(t)
+				w.server.deps.Standing = w.server.deps.Identity.(identity.CookieIdentity).Membership
+			} else {
+				w = newCommandWitness(t)
+			}
 			issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
 			path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
 			plan := w.readPlan(t, path)
@@ -740,9 +752,20 @@ func TestSignedCookieCommandApprovalRechecksAfterThePlanFrame(t *testing.T) {
 				}
 				return waiting, waiting == 1
 			})
+			var sealedBefore []byte
+			var generationBefore int64
+			refreshes := 0
 			if tc.revoke != "" {
 				if tag, err := holder.Exec(ctx, tc.revoke, commandWitnessAlice); err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("change the reviewer's sign-in: %s (%v)", tag, err)
+				}
+			}
+			if tc.checkNoWrite {
+				refreshes = issuer.Refreshes()
+				if err := holder.QueryRow(ctx, `select to_jsonb(p), s.generation
+					from people p join user_sessions s on s.login = p.email where p.email = $1`,
+					commandWitnessAlice).Scan(&sealedBefore, &generationBefore); err != nil {
+					t.Fatalf("read lapsed sign-in before releasing the fence: %v", err)
 				}
 			}
 			if err := holder.Commit(ctx); err != nil {
@@ -750,6 +773,21 @@ func TestSignedCookieCommandApprovalRechecksAfterThePlanFrame(t *testing.T) {
 			}
 			res := awaitResponse(t, responses)
 			w.unchanged(t, before)
+			if tc.checkNoWrite {
+				if got := issuer.Refreshes(); got != refreshes {
+					t.Errorf("the review fence made %d issuer refreshes; want none", got-refreshes)
+				}
+				var sealedAfter []byte
+				var generationAfter int64
+				if err := w.db.Pool.QueryRow(ctx, `select to_jsonb(p), s.generation
+					from people p join user_sessions s on s.login = p.email where p.email = $1`,
+					commandWitnessAlice).Scan(&sealedAfter, &generationAfter); err != nil {
+					t.Fatalf("read lapsed sign-in after the fence: %v", err)
+				}
+				if !bytes.Equal(sealedBefore, sealedAfter) || generationAfter != generationBefore {
+					t.Error("the review fence confirmed or ended the sign-in, or revoked its browser sessions")
+				}
+			}
 			if tc.revoke == "" {
 				requireCommandStatus(t, "review with unchanged sign-in", res, http.StatusOK)
 				applyCommandRows(t, client, plan.Run, []int{0})

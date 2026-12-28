@@ -14,6 +14,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler: s.listLensKindsV2, Resource: "lens-kinds", Kind: kindCollection,
 		Query: lensKindsQuery{}, List: listBounds{Whole: true},
 		Shape:    routeShape{Status: http.StatusOK, Response: lensKindsRead{}},
-		Refusals: listRefusals(),
+		Refusals: listRefusals(serviceTokenOffRouteRefusal),
 	}
 })

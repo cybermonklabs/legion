@@ -11,6 +11,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestDurationScaleKeepsUnconfiguredDurations(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		scale clock.DurationScale
+		want  time.Duration
+	}{
+		{0, 20 * time.Second},
+		{1, 20 * time.Second},
+		{16, 1250 * time.Millisecond},
+	} {
+		if got := row.scale.Duration(20 * time.Second); got != row.want {
+			t.Errorf("scale %d: got %s, want %s", row.scale, got, row.want)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestWithShownDeadlineShowsADeadlineWhereTheContextReportsNone(t *testing.T) {
 	fake := clocktest.New(time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC))

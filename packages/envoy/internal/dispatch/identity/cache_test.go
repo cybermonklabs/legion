@@ -139,12 +139,23 @@ func TestForgetDropsTheLoginsAndTheTokensEntries(t *testing.T) {
 	cache := NewCache(fake)
 	revoked, revokedToken := keptToken("dsp_revoked")
 	kept, keptAnswer := keptToken("dsp_kept")
+	owned, ownedAnswer := keptToken("dsp_alice")
+	revokedToken.Owner, keptAnswer.Owner = "bob@d.example", "bob@d.example"
 	read := cache.startRead()
 	cache.KeepSession("alice@d.example", 0, read, IdentityCacheTTL)
 	cache.KeepRecorded("alice@d.example", read)
 	cache.KeepSession("bob@d.example", 0, read, IdentityCacheTTL)
 	cache.KeepToken(revoked, revokedToken, read, IdentityCacheTTL)
 	cache.KeepToken(kept, keptAnswer, read, IdentityCacheTTL)
+	cache.KeepToken(owned, ownedAnswer, read, IdentityCacheTTL)
+	readHold := func(held bool) (Standing, error) {
+		return cache.JoinHold(t.Context(), "alice@d.example", func(context.Context) (Standing, error) {
+			return Standing{Held: held}, nil
+		})
+	}
+	if hold, err := readHold(true); err != nil || !hold.Held {
+		t.Fatalf("warm the recorded hold: %+v, %v", hold, err)
+	}
 
 	cache.ForgetLogin("alice@d.example")
 	if _, held := cache.Session("alice@d.example"); held {
@@ -152,6 +163,12 @@ func TestForgetDropsTheLoginsAndTheTokensEntries(t *testing.T) {
 	}
 	if cache.Recorded("alice@d.example") {
 		t.Error("ForgetLogin left the login's record")
+	}
+	if hold, err := readHold(false); err != nil || hold.Held {
+		t.Errorf("ForgetLogin left the recorded hold: %+v, %v", hold, err)
+	}
+	if _, held := cache.Token(owned); held {
+		t.Error("ForgetLogin left the owner's token")
 	}
 	if _, held := cache.Session("bob@d.example"); !held {
 		t.Error("ForgetLogin dropped another login's cookie entry")
@@ -178,6 +195,45 @@ func TestForgetDropsTheLoginsAndTheTokensEntries(t *testing.T) {
 	cache.KeepToken(revoked, revokedToken, after, IdentityCacheTTL)
 	if _, held := cache.Token(revoked); !held {
 		t.Error("a read that began after the drop was not kept")
+	}
+}
+
+func TestForgettingALoginDropsCredentialsOfItsOwner(t *testing.T) {
+	fake := clocktest.New(cacheStart)
+	cache := NewCache(fake)
+	const owner = "alice@d.example"
+	first, token := keptToken("dsp_first")
+	second, spelled := keptToken("dsp_second")
+	spelled.Owner = " Alice@D.Example "
+	other, outsider := keptToken("dsp_other")
+	outsider.Owner = "bob@d.example"
+	before := cache.startRead()
+	cache.KeepSession(owner, 1, before, IdentityCacheTTL)
+	cache.KeepRecorded(owner, before)
+	cache.KeepToken(first, token, before, IdentityCacheTTL)
+	cache.KeepToken(second, spelled, before, IdentityCacheTTL)
+	cache.KeepToken(other, outsider, before, IdentityCacheTTL)
+
+	cache.ForgetLogin(owner)
+	if _, kept := cache.Session(owner); kept || cache.Recorded(owner) {
+		t.Fatal("the forgotten owner kept a cookie or person record")
+	}
+	if _, kept := cache.Token(first); kept {
+		t.Error("the forgotten owner kept the first personal token")
+	}
+	if _, kept := cache.Token(second); kept {
+		t.Error("the forgotten owner kept the token with a noncanonical owner")
+	}
+	if _, kept := cache.Token(other); !kept {
+		t.Error("forgetting a login dropped another person's token")
+	}
+	cache.KeepToken(first, token, before, IdentityCacheTTL)
+	cache.KeepSession(owner, 1, before, IdentityCacheTTL)
+	if _, kept := cache.Token(first); kept {
+		t.Error("the cache kept a personal-token read that began before the drop")
+	}
+	if _, kept := cache.Session(owner); kept {
+		t.Error("the cache kept a cookie read that began before the drop")
 	}
 }
 
@@ -732,6 +788,46 @@ func TestATokensUseIsHeldItsMinuteHoweverManyTokensTakeOne(t *testing.T) {
 	if held, indexed := cache.uses.Len(), len(cache.usedAt); held != 1 || indexed != 1 {
 		t.Fatalf("%s after %d tokens' takes the cache holds %d takes and indexes %d, want the one taken since",
 			TokenUseInterval, others+1, held, indexed)
+	}
+}
+
+// A kept answer's use write that fails keeps its claim and its take (TokenUse.Record): within
+// TokenUseInterval of it no request writes the token's use again, on the same kept answer or on a
+// new lookup's, since the take bounds the attempts, not the record. At the interval the next use
+// is written.
+//
+// Control: a Record that gives its claim back on a failed write writes again on the same kept
+// answer within the interval, and the row fails.
+func TestAFailedTokenUseWriteKeepsItsTake(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(cacheStart)
+	cache := NewCache(fake)
+	hash, _ := keptToken("dsp_failed_use")
+	take := func() bool { return cache.TakeTokenUse(hash) }
+	var writes int
+	refused := errors.New("the database refused the use write")
+	failing := func(context.Context) error { writes++; return refused }
+	writing := func(context.Context) error { writes++; return nil }
+	use := new(TokenUse)
+	if err := use.Record(t.Context(), take, failing); !errors.Is(err, refused) {
+		t.Fatalf("the failing use write answered %v, want its own error", err)
+	}
+	if err := use.Record(t.Context(), take, writing); err != nil {
+		t.Fatalf("the next request on the same kept answer: %v", err)
+	}
+	if err := new(TokenUse).Record(t.Context(), take, writing); err != nil {
+		t.Fatalf("the next request on a new lookup's answer: %v", err)
+	}
+	fake.Set(cacheStart.Add(TokenUseInterval - time.Nanosecond))
+	if err := new(TokenUse).Record(t.Context(), take, writing); err != nil {
+		t.Fatalf("a request a nanosecond short of %s after the failed write: %v", TokenUseInterval, err)
+	}
+	if writes != 1 {
+		t.Fatalf("%d use writes within %s of a failed one, want that one alone: a failed write keeps its take", writes, TokenUseInterval)
+	}
+	fake.Set(cacheStart.Add(TokenUseInterval))
+	if err := new(TokenUse).Record(t.Context(), take, writing); err != nil || writes != 2 {
+		t.Fatalf("the request %s after the failed write: %v and %d writes, want the second write", TokenUseInterval, err, writes)
 	}
 }
 

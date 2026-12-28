@@ -276,7 +276,6 @@ func TestDispatchRefusesAServedOrFormerAddressItCannotServe(t *testing.T) {
 	for _, args := range []func() *gcp.DispatchArgs{
 		former("https://10.0.0.1", "https://old.example.test/"),
 		served(dispatchTailnetWithoutSignInArgs, "https://10.0.0.2", "https://b.example.test"),
-		served(dispatchIAPArgs, "https://b.example.test"),
 	} {
 		_, err := gcp.ResolveDispatch(args())
 		require.NoError(t, err)

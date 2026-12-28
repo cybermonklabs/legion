@@ -393,7 +393,7 @@ stack starts from a copy of one template cluster. When the run names its server
 in `DISPATCH_E2E_SERVER_BIN` and serves one build, the template first takes that
 server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
 migrated database instead of migrating its own; a run with Dispatch B of another
-build, or an IAP pair, migrates at each server's boot as before. Where `DISPATCH_E2E_PG_TEMPLATE`
+build migrates at each server's boot as before. Where `DISPATCH_E2E_PG_TEMPLATE`
 names the archive of a prebuilt, migrated cluster (`:layout_postgres_template`), each stack unpacks that
 archive into its own directory, so a run neither creates a cluster nor migrates one: the layout shards, `e2e_embedder`,
 `e2e_firefox_alone` and the verified GitHub targets start so. Either way the server runs with
@@ -664,18 +664,23 @@ The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
 On each walk whose page build loads the RUM SDK (A's always, B's once its release holds the SDK's chunk), the walk waits for the real SDK to start the Inbox view, triggers a flush while the page is still open, and checks that its own Dispatch returned the receiver's acknowledgement for that view.
 The receiver refuses a direct browser POST.
-The harness does not enable RUM for the OIDC sign-in test or when B runs a release's server binary.
+The harness does not enable RUM for the OIDC sign-in specs or when B runs a release's server binary.
 
 `DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
-both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only
-`e2e/signin.multiprocess.e2e.ts` and the verified GitHub specs run then.
-The sign-in spec starts a sign-in at `/auth/start` on Dispatch A and completes it at `/auth/callback` on B.
-The command names it alone, since the verified GitHub specs also need the inputs of [The verified GitHub profile](#the-verified-github-profile):
+both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only the
+sign-in specs, `e2e/signin.multiprocess.e2e.ts` and `e2e/refused-sign-in.multiprocess.e2e.ts`,
+and the verified GitHub specs run then.
+Both servers admit the Workspace domain `example.com` (`DISPATCH_SIGNIN_DOMAIN`), as production does, with the issuer standing in for Google (`DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1`).
+`e2e/refused-sign-in.ts` makes the issuer refuse one person, as Google refuses a suspended or deleted account: `refuseRefresh` has it refuse every refresh token it issued that person so far, and `ageConfirmation` dates the person's last confirmation back, so Dispatch asks the issuer about them at their next request.
+`e2e/signin.multiprocess.e2e.ts` starts a sign-in at `/auth/start` on Dispatch A and completes it at `/auth/callback` on B, refuses an address outside the domain, and signs out a person the issuer refuses until she signs in again.
+`e2e/refused-sign-in.multiprocess.e2e.ts` has that person make a personal token in Settings and sign out: once the issuer refuses her, the token answers `401 MEMBERSHIP_HELD`, and it answers again once she signs in again.
+The command names the sign-in specs alone, since the verified GitHub specs also need the inputs of [The verified GitHub profile](#the-verified-github-profile):
 
 ```bash
 DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password=dispatch&sslmode=disable' \
-  DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess e2e/signin.multiprocess.e2e.ts
+  DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess e2e/signin.multiprocess.e2e.ts \
+  e2e/refused-sign-in.multiprocess.e2e.ts
 ```
 
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
@@ -722,6 +727,7 @@ The claims come from `e2e/testdata/identity/`, decoded and verified by the exist
 The fake GitHub (`e2e/fake-github.ts`, `e2e/fake-github-oauth.ts`) serves the OAuth web flow with ONE registered callback, `<DISPATCH_SERVER_URL>/auth/github/callback`, for both trusted Dispatch origins (`127.0.0.1` and `localhost` on the proxy's port), with per-user repository authority, visibility, rate buckets keyed by the numeric GitHub user, and holds; every answer's shape comes from `e2e/testdata/github-provider/`, whose READMEs say which bodies are live captures and which are provider examples.
 It records every repository read as it arrives, before it checks the credential or charges a bucket, so a read with an expired, revoked or unknown token, or one a quota refused, is counted too; each credential is named by its numeric user, token sequence and state, never by its value.
 Rows move authority through time with `ageGithubState` (`e2e/github-account.ts`), the `DISPATCH_TEST_HOOKS` route `POST /api/v1/github/_test/age`, never by sleeping.
+A browser reaches the fake GitHub, and the proxy's second Dispatch origin, as `localhost`, which Chromium tries at `[::1]` before `127.0.0.1`; so each holds its port at both addresses (`e2e/localhost-serve.ts`), and no other program on the machine can take the port at `[::1]` and answer the browser in its place.
 
 `DISPATCH_E2E_GITHUB_EVENTS=1` adds the real webhook listener for CACHE's event rows and the Verification CI rows. The pool gives the stack its bus (`e2e/harness-bus.ts`) and a throwaway webhook secret. Before Dispatch A and B start, `e2e/run-github-listener.sh` starts this head's `envoy-listener` with per-message expiry enabled on the fixture stream (`ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true`) and CI copies on (`ENVOY_GITHUB_CI_COPIES=on`).
 The Verification CI rows seed an already-serving CI generation, post signed deliveries to the listener, and wait until Dispatch's CI intake applies them (`waitForCIApplied`, `e2e/github-events.ts`). They check the results reader, not the operator switch or full backfill.
@@ -736,12 +742,7 @@ checks that only pull requests, reviews and pushes keep a projection, or a marke
 With the setting off, it checks that no delivery adds a `github_*` field.
 `//packages/dispatch:e2e_github_bodies` runs both cases and saves their reports under `on` and `off`.
 
-ACCOUNT's signed-IAP rows start an isolated pair of their own (`e2e/iap-pair.ts`) with `DISPATCH_E2E_IDENTITY=iap` behind `e2e/iap-fixture-proxy.ts`, which signs a fresh ES256 assertion per request with a throwaway key and strips every incoming `X-Goog-*` header.
-The pair's server is the test-only entry `DISPATCH_E2E_IAP_SERVER_BIN` names, cmd/dispatch's test binary: the Bazel targets below take Bazel's build of `//packages/envoy/cmd/dispatch:dispatch_test_inner`, the Go test binary under `dispatch_test`'s deadline wrapper, and a run outside Bazel builds it with `go test -c -tags testhooks -o <build>/dispatch-iap-e2e ./cmd/dispatch` in packages/envoy; production's issuer, audience, signature and expiry checks stay, and only the key set address is the fixture's.
-A pair started on the stack's database shares its signing key too, so one row can hold a link made under the OIDC issuer and read it under IAP's.
-An isolated pair changes only the URL's database name (including any query `dbname` override), leaving encoded credentials, socket or TCP routing and other options intact; only its own database is created and dropped, never the stack's.
-
-Bazel builds the web app and every Go program the profile runs: `//packages/dispatch:web_dist`; `//packages/envoy:dispatch_e2e_binaries` with the server, the dev OIDC issuer and natsd; and `//packages/envoy:dispatch_e2e_verified_github_binaries` with the listener, its `fixturebuckets` and the IAP server.
+Bazel builds the web app and every Go program the profile runs: `//packages/dispatch:web_dist`; `//packages/envoy:dispatch_e2e_binaries` with the server, the dev OIDC issuer and natsd; and `//packages/envoy:dispatch_e2e_verified_github_binaries` with the listener, its `fixturebuckets`.
 `//packages/dispatch:e2e_verified_github` is the suite of the targets that run the profile over them, all but BODIES.
 Each target runs one shard: one stack with its own PostgreSQL, and one Chromium worker.
 Its `cpu:2` tag reserves two CPUs only where Bazel runs the test locally, and reserves nothing on a remote executor (`bazel/remote/README.md`).
@@ -765,7 +766,7 @@ bazel test //packages/dispatch:e2e_verified_github
 ```
 
 Pass no `DISPATCH_E2E_PG_IMAGE` (`--test_env`): the command names `DISPATCH_E2E_PG_BIN`, and the harness refuses a run that names both.
-`//packages/dispatch:e2e_multiprocess_sign_in` runs the sign-in spec alone.
+`//packages/dispatch:e2e_multiprocess_sign_in` runs `e2e/signin.multiprocess.e2e.ts` and `e2e/refused-sign-in.multiprocess.e2e.ts`.
 
 
 ### The alone and embedder targets
@@ -1436,9 +1437,10 @@ Playwright reads an array of patterns as OR, so a phone project names both tags 
 carrying either.
 
 `signInSpecs`:
-The one sign-in spec of DISPATCH_E2E_SIGNIN=oidc (e2e/harness-signin.ts), whose servers sign
-people in through the dev OIDC issuer alone: it runs only then, and every other multiprocess
-spec, which signs in through dev sign-in, runs only without it.
+The two sign-in specs of DISPATCH_E2E_SIGNIN=oidc (e2e/harness-signin.ts),
+`signin.multiprocess.e2e.ts` and `refused-sign-in.multiprocess.e2e.ts`, whose servers sign
+people in through the dev OIDC issuer alone: they run only then, and every other multiprocess
+spec, which signs in through dev sign-in, runs only without them.
 
 `verifiedGithubSpecs`:
 The UI, ACCOUNT, CACHE and Verification CI specs of the verified GitHub profile (above, "The
@@ -1558,9 +1560,10 @@ unknown and a governed row's single action between 30 s and 45 s has been measur
 Move it only on a measurement of the same shape.
 
 `multiprocessProjects`:
-Two-process mode's one project: the multiprocess specs, in Chromium, the sign-in spec and the
-verified GitHub specs alone under DISPATCH_E2E_SIGNIN=oidc and every other one without it, the
-two-builds spec among them only where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`),
+Two-process mode's one project: the multiprocess specs, in Chromium, the two sign-in specs
+(`signInSpecs`) and the verified GitHub specs alone under DISPATCH_E2E_SIGNIN=oidc and every
+other one without it, the two-builds spec among them only where the run names a B (`namesBuildB`
+in `e2e/playwright.config.ts`),
 and the two-process witness file only where the run names it (`namesTwoProcessWitness`, the paragraph
 of `twoProcessWitnessSpecs`).
 `retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not reach here.

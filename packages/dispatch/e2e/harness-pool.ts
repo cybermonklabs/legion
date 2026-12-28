@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { type StackBus, stackBus } from "./harness-bus";
 import { githubEventsRun, webhookSecretVariable } from "./harness-github-events";
-import { type HarnessListener, harnessSigningKey } from "./harness-listeners";
+import type { HarnessListener } from "./harness-listeners";
 import {
   pgBinVariable,
   pgImageVariable,
@@ -44,7 +44,7 @@ const migrateDatabase = fileURLToPath(new URL("./migrate-database.sh", import.me
 
 function templateMigration(env: NodeJS.ProcessEnv): ((url: string) => Promise<void>) | undefined {
   const server = (env.DISPATCH_E2E_SERVER_BIN ?? "").trim();
-  if (server === "" || env.DISPATCH_E2E_IDENTITY === "iap") return undefined;
+  if (server === "") return undefined;
   if (harnessProcessCount === 2 && !servesThisTree("b")) return undefined;
   const settings = Object.fromEntries(
     Object.entries(env).filter(([name]) => !/^(DISPATCH|ENVOY|NATS)_/.test(name))
@@ -492,7 +492,6 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           const serverLogs = join(runDir, `worker-${index}`, "server-log");
           mkdirSync(serverLogs, { recursive: true });
           own.DISPATCH_E2E_SERVER_LOG_DIR = serverLogs;
-          own.DISPATCH_E2E_SIGNING_KEY = harnessSigningKey;
         }
         harness = await startHarness({
           env: own,

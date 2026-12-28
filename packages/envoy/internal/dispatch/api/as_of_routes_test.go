@@ -88,7 +88,9 @@ func asOfProbe(route apiRoute, query, reader string) *http.Request {
 	return request
 }
 
-var coveredRepositoriesReader = resolvedCaller{actor: model.Actor{Service: new("system:serviceaccount:intake:intake"), Credential: serviceAccountCredential}}
+var coveredRepositoriesReader = resolvedCaller{actor: model.Actor{Service: new("covered-repositories-reader"), Credential: &model.Credential{
+	ProjectScope: ciphertoken.ProjectScopeNamed, Session: "covered-repositories-reader",
+}}}
 
 const exclusionRosterService = "roster-reader"
 

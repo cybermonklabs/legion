@@ -137,7 +137,7 @@ func (kind callerKind) facts() callerKindFacts {
 			}}
 	case callerServiceAlone:
 		return callerKindFacts{name: "callerServiceAlone", auth: "any", code: apicode.ServiceCallerRequired,
-			message: "only a verified service-account token, or the broker token of an account entry that names no person and no project, reads the covered repositories",
+			message: "only the broker token of an account entry that names no person and no project reads the covered repositories",
 			refuses: func(_ *server, _ *http.Request, actor model.Actor, _ bool) bool { return !provesServiceAlone(actor) }}
 	case callerSubscriptionRemover:
 		return callerKindFacts{name: "callerSubscriptionRemover", auth: "any", code: apicode.OAuthScopeRequired, path: "session_id",

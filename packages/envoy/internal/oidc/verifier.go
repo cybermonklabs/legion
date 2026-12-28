@@ -18,13 +18,12 @@ import (
 )
 
 var (
-	ErrMalformed   = errors.New("oidc: malformed token")
-	ErrIssuer      = errors.New("oidc: token from another issuer")
-	ErrAudience    = errors.New("oidc: token for another audience")
-	ErrExpired     = errors.New("oidc: token expired")
-	ErrNotYetValid = errors.New("oidc: token issued in the future")
-	ErrCancelled   = errors.New("oidc: verification context ended")
-	ErrSignature   = errors.New("oidc: token signature not verified")
+	ErrMalformed = errors.New("oidc: malformed token")
+	ErrIssuer    = errors.New("oidc: token from another issuer")
+	ErrAudience  = errors.New("oidc: token for another audience")
+	ErrExpired   = errors.New("oidc: token expired")
+	ErrCancelled = errors.New("oidc: verification context ended")
+	ErrSignature = errors.New("oidc: token signature not verified")
 )
 
 func Reason(err error) string {
@@ -37,8 +36,6 @@ func Reason(err error) string {
 		return "audience"
 	case errors.Is(err, ErrExpired):
 		return "expired"
-	case errors.Is(err, ErrNotYetValid):
-		return "not-yet-valid"
 	case errors.Is(err, ErrCancelled):
 		return "cancelled"
 	case errors.Is(err, ErrIssuerUnavailable):
@@ -75,7 +72,6 @@ type cognitoClaims struct {
 type Verifier struct {
 	byAudience []audienceVerifier
 	issuer     string
-	skipExpiry bool
 	clock      clock.Clock
 }
 
@@ -239,7 +235,7 @@ func (v *Verifier) classify(ctx context.Context, raw string, err, keySetErr erro
 			listed[i] = each.audience
 		}
 		return fmt.Errorf("%w: %q, want one of %q", ErrAudience, []string(claims.Audience), listed)
-	case !v.skipExpiry && claims.Expiry != 0 && time.Unix(int64(claims.Expiry), 0).Before(v.now()):
+	case claims.Expiry != 0 && time.Unix(int64(claims.Expiry), 0).Before(v.now()):
 		return fmt.Errorf("%w at %s", ErrExpired, time.Unix(int64(claims.Expiry), 0).UTC().Format(time.RFC3339))
 	case errors.Is(keySetErr, ErrIssuerUnavailable):
 		return keySetErr

@@ -968,7 +968,7 @@ func TestTheDeliveryResumeRunsUnderALeaseOfItsOwn(t *testing.T) {
 	ticks.Advance(time.Second)
 	next := ticks.Now().Add(MaintenanceSweepInterval)
 	runSweep(t, func(ctx context.Context) {
-		runMaintenanceSweepOn(ctx, ticks, second.Pool, MaintenanceSweepInterval, maintenanceLeases)
+		runMaintenanceSweepOn(ctx, ticks, second.Pool, MaintenanceSweepInterval, maintenanceLeases, nil)
 	})
 	for range 2 {
 		rig.exec(seedExpiredSweepKeys, 1)
