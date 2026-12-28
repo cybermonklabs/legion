@@ -1,8 +1,10 @@
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { setCodexThreadAdmission } from "@legion/envoy-client/codex-dispatch"
 import type { Subprocess } from "bun"
 import { processStartedLater } from "../src/codex/codex-process-reads"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
+import { writeWorkerPolicyFixture } from "./codex-launch-fixture"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
@@ -30,7 +32,25 @@ export function codexHomes(root: string, envoy: Record<string, unknown>) {
 
 export function startCodexServer(env: Record<string, string>, pluginRoot: string): CodexServer {
   let stderr = ""
-  const child = Bun.spawn([process.execPath, channelEntry, "--host", "codex"], {
+  const state = env["PLUGIN_DATA"]
+  if (state === undefined) throw new Error("the Codex fixture has no plugin data directory")
+  const { session_id: thread } = JSON.parse(readFileSync(codexSessionRecordFile(state, process.pid), "utf8"))
+  const preload = join(state, "test-policy.ts")
+  if (env["LEGION_CODEX_THREAD_FILE"] !== undefined) {
+    writeWorkerPolicyFixture(preload, thread)
+  } else {
+    const dispatch = resolve(import.meta.dir, "../../envoy-client/src/codex-dispatch.ts")
+    setCodexThreadAdmission(state, thread, true)
+    writeFileSync(preload, `
+import { spyOn } from "bun:test"
+import * as dispatch from ${JSON.stringify(dispatch)}
+const launch = { pid: process.ppid, start: "1", device: "1", inode: "1", marker: crypto.randomUUID(), directory: ${JSON.stringify(state)} }
+spyOn(dispatch, "nearestCodexLaunch").mockReturnValue({ launch })
+spyOn(dispatch, "codexLaunchForPid").mockReturnValue(launch)
+spyOn(dispatch, "codexRelayCall").mockResolvedValue(undefined)
+`)
+  }
+  const child = Bun.spawn([process.execPath, "--preload", preload, channelEntry, "--host", "codex"], {
     cwd: pluginRoot,
     env: {
       PATH: process.env["PATH"] ?? "",

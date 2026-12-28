@@ -303,7 +303,7 @@ export function recordQueued(
       ...(item.cardDispatchMessageId === undefined
         ? {}
         : { cardDispatchMessageId: item.cardDispatchMessageId }),
-      ...(item.take === undefined || clientId !== undefined ? {} : { take: item.take }),
+      ...(item.take === undefined ? {} : { take: item.take }),
     },
   ]
   const temporary = join(sentDirectory, `.${randomBytes(4).toString("hex")}.tmp`)

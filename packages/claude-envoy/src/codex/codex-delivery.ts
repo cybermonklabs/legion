@@ -1,3 +1,4 @@
+import { CODEX_REFUSAL } from "@legion/envoy-client/codex-dispatch"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
   type CodexInboxItem,
@@ -23,6 +24,7 @@ interface ManagedHandoff extends CodexInboxHandoff {
 export interface CodexDeliveryOptions {
   readonly sessionId: () => string
   readonly inboxDirectory: (sessionId: string) => string
+  readonly admission?: () => "admitted" | "refused" | "checking"
   readonly managedHookTaken?:
     | ((sessionId: string, inbox: string, entry: string) => Promise<boolean>)
     | undefined
@@ -114,7 +116,17 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       .then(async () => {
         if (stopped) return
         await check().catch((error: unknown) => options.warn(messageFor(error)))
-        if (stopped || running || ended) return
+        const admission = options.admission?.()
+        if (admission === "refused") {
+          for (const [name, waiter] of waiting) {
+            if (!(await waiter.landed)) continue
+            if ((await withdrawOrConfirm(name, waiter)) === "taken") waiter.resolve()
+            else waiter.reject(new Error(CODEX_REFUSAL))
+            waiting.delete(name)
+          }
+          return
+        }
+        if (stopped || running || ended || admission === "checking") return
         await sweepOnce()
       })
       .catch((error: unknown) => {
@@ -132,14 +144,32 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     }
   }
 
+  const wasTaken = async (name: string, waiter: Waiter): Promise<boolean> => {
+    if (waiter.managed) {
+      return waiter.confirmHookTake !== undefined && (await hookTakeConfirmed(waiter.confirmHookTake))
+    }
+    return (
+      (await takenBy(waiter.directory, name)) === "hook" &&
+      (waiter.confirmHookTake === undefined || (await hookTakeConfirmed(waiter.confirmHookTake)))
+    )
+  }
+
+  const withdrawOrConfirm = async (
+    name: string,
+    waiter: Waiter,
+  ): Promise<"taken" | "withdrawn" | "pending"> => {
+    if (await wasTaken(name, waiter)) return "taken"
+    const keep =
+      waiter.confirmHookTake !== undefined &&
+      (await options.keepManagedHandoff?.({ inbox: waiter.directory, entry: name }).catch(() => true)) === true
+    const withdrawn = !keep && (await withdrawWaiting(waiter.directory, name))
+    if (await wasTaken(name, waiter)) return "taken"
+    return withdrawn ? "withdrawn" : "pending"
+  }
+
   const check = async (): Promise<void> => {
     for (const [name, waiter] of [...waiting]) {
-      const taken = waiter.managed
-        ? waiter.confirmHookTake !== undefined && (await hookTakeConfirmed(waiter.confirmHookTake))
-        : (await takenBy(waiter.directory, name)) === "hook" &&
-          (waiter.confirmHookTake === undefined ||
-            (await hookTakeConfirmed(waiter.confirmHookTake)))
-      if (!taken) continue
+      if (!(await wasTaken(name, waiter))) continue
       if (!waiting.delete(name)) continue
       waiter.resolve()
     }
@@ -156,6 +186,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
 
   const requireOpen = (): void => {
     if (stopped) throw new Error("the Codex session's delivery has stopped")
+    if (options.admission?.() === "refused") throw new Error(CODEX_REFUSAL)
     if (ended) {
       throw new Error(
         "the Codex session ended; the message is sent again once the session that follows starts",
@@ -276,19 +307,16 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
           return Promise.all(
             left.map(async ([name, waiter]) => {
               if (!(await waiter.landed)) return
-              const keep =
-                waiter.confirmHookTake !== undefined &&
-                (await options
-                  .keepManagedHandoff?.({ inbox: waiter.directory, entry: name })
-                  .catch(() => true)) === true
-              if (!keep && (await withdrawWaiting(waiter.directory, name))) {
+              const settlement = await withdrawOrConfirm(name, waiter)
+              if (settlement === "taken") {
+                waiter.resolve()
+                return
+              }
+              if (settlement === "withdrawn" || options.admission?.() === "refused") {
                 waiter.reject(
                   new Error("the Codex session's delivery stopped before the message was taken"),
                 )
-              } else if (
-                waiter.confirmHookTake !== undefined &&
-                !(await hookTakeConfirmed(waiter.confirmHookTake))
-              ) {
+              } else if (waiter.managed || waiter.confirmHookTake !== undefined) {
                 waiter.reject(
                   new Error(
                     "the Codex session's delivery stopped before the hook's take was confirmed",

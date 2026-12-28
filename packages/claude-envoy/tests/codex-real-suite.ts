@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
+import { codexFilteredCatalog } from "@legion/envoy-client/codex-dispatch"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -335,6 +336,13 @@ function codexTests(group: "exec" | "terminal"): void {
         { codexHome, env: environment(), executable: binary() },
         record.session_id,
         "BTW what is this?",
+        async () => {
+          const path = join(codexHome, "side-question-models.json")
+          const models = Bun.spawnSync([binary(), "debug", "models"], { env: environment() })
+          if (models.exitCode !== 0) throw new Error("could not read the Codex model catalogue")
+          writeFileSync(path, codexFilteredCatalog(models.stdout.toString()), { mode: 0o600 })
+          return path
+        },
         WAIT_MS,
       )
       expect(answerText).toMatch(/^ECHO \d+$/)

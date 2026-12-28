@@ -4,6 +4,11 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { lstat, readdir, rename, rm, stat } from "node:fs/promises"
 import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
+import {
+  CODEX_REFUSAL,
+  codexConfigArgs,
+  codexConfigurationAdmitted,
+} from "@legion/envoy-client/codex-dispatch"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import {
@@ -528,23 +533,25 @@ interface JsonRpcMessage {
   readonly error?: { readonly message?: string }
 }
 
-export function askSideQuestion(
+export async function askSideQuestion(
   command: CodexCommand,
   threadId: string,
   question: string,
+  preflight: () => Promise<string>,
   timeoutMs: number = SIDE_QUESTION_TIMEOUT_MS,
 ): Promise<string> {
   const managed = command.env["LEGION_CODEX_QUEUE_REMOTE"] !== undefined
   if (managed && !isCodexQueueRemote(command.env["LEGION_CODEX_QUEUE_REMOTE"])) {
     return Promise.reject(new Error("LEGION_CODEX_QUEUE_REMOTE must name an absolute Unix socket"))
   }
+  const catalog = await preflight()
   const permissions = managed
     ? ["--strict-config", "--config", 'default_permissions="legion_side"']
     : []
   return new Promise((resolve, reject) => {
     const child = spawn(
       command.executable,
-      ["app-server", "--disable", "plugins", "--disable", "hooks", ...permissions],
+      [...codexConfigArgs(catalog), "app-server", "--disable", "plugins", "--disable", "hooks", ...permissions],
       { env: childEnv(command), stdio: ["pipe", "pipe", "pipe"] },
     )
     let settled = false
@@ -563,7 +570,7 @@ export function askSideQuestion(
     )
     let next = 1
     const pending = new Map<number, (message: JsonRpcMessage) => void>()
-    const call = (method: string, params: unknown): Promise<Record<string, unknown>> =>
+    const call = (method: string, params?: unknown): Promise<Record<string, unknown>> =>
       new Promise((done, fail) => {
         const id = next++
         pending.set(id, (message) => {
@@ -634,7 +641,10 @@ export function askSideQuestion(
     })
     void (async () => {
       try {
-        await call("initialize", { clientInfo: { name: "claude-envoy-btw", version: "1" } })
+        await call("initialize", {
+          clientInfo: { name: "claude-envoy-btw", version: "1" },
+          capabilities: { experimentalApi: true },
+        })
         child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}\n`)
         const fork = await call("thread/fork", {
           approvalPolicy: "never",
@@ -646,6 +656,13 @@ export function askSideQuestion(
         const thread = fork["thread"] as Record<string, unknown> | undefined
         forkId = typeof thread?.["id"] === "string" ? thread["id"] : undefined
         if (forkId === undefined) throw new Error("thread/fork answered no thread")
+        const cwd = typeof fork["cwd"] === "string" ? fork["cwd"] : thread?.["cwd"]
+        if (
+          typeof cwd !== "string" ||
+          !(await codexConfigurationAdmitted(call, cwd, catalog, null))
+        ) {
+          throw new Error(CODEX_REFUSAL)
+        }
         const turn = await call("turn/start", {
           input: [{ text: question, text_elements: [], type: "text" }],
           threadId: forkId,

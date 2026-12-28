@@ -11,6 +11,7 @@ import { codexInboxDirectory, inboxContext, putInbox, takenBy } from "../src/cod
 import { readCodexPhaseNews } from "../src/legion/codex-phase-news"
 import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { readTakenMessages } from "../src/taken-messages"
+import { writeWorkerPolicyFixture } from "./codex-launch-fixture"
 import { neverEnds } from "./codex-role-fixture"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -111,6 +112,7 @@ test.skipIf(nativeBinary === undefined)(
     const hookStdout = join(home, "hook-stdout.json")
     const failHook = join(home, "fail-hook")
     const hook = resolve(import.meta.dir, "../hooks/codex-tool-hook.ts")
+    const witness = join(home, "hook-policy.ts")
     await Promise.all([
       mkdir(workspace),
       mkdir(join(market, ".git"), { recursive: true }),
@@ -130,12 +132,12 @@ test.skipIf(nativeBinary === undefined)(
         }],
       },
     }))
-    const [bunWord, hookWord, stdoutWord, failWord] = [process.execPath, hook, hookStdout, failHook].map(
+    const [bunWord, hookWord, stdoutWord, failWord, witnessWord] = [process.execPath, hook, hookStdout, failHook, witness].map(
       (value) => `'${value.replaceAll("'", "'\\''")}'`,
     )
     await writeFile(join(plugin, "hooks", "fixture.sh"), [
       "set -eu",
-      `${bunWord} --no-env-file --config=/dev/null ${hookWord} > ${stdoutWord}`,
+      `${bunWord} --no-env-file --config=/dev/null --preload ${witnessWord} ${hookWord} > ${stdoutWord}`,
       `/bin/cat ${stdoutWord}`,
       `if [ -f ${failWord} ]; then exit 1; fi`,
     ].join("\n"))
@@ -290,6 +292,7 @@ test.skipIf(nativeBinary === undefined)(
         const { thread } = z.object({ thread: z.object({ id: z.uuid(), path: z.string() }) }).parse(
           await rpc("thread/start", { cwd: workspace }),
         )
+        writeWorkerPolicyFixture(witness, thread.id)
         await writeFile(marker, JSON.stringify({ threadId: thread.id, transcriptPath: thread.path }), { mode: 0o600 })
         const claimToken = "fixture-native-hook-claim"
         await writeFile(codexRoleBindingPath(marker), JSON.stringify({

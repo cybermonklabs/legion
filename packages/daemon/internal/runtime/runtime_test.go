@@ -77,12 +77,16 @@ func TestCodexShellProfilesHideTheRetainedPhaseNewsDirectory(t *testing.T) {
 				if err := os.Symlink(t.TempDir(), receipts); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := runtime.CodexShellPolicy(home, private, boot, gateway); err == nil {
+				if _, err := runtime.CodexShellPolicy(home, private, boot, gateway, ""); err == nil {
 					t.Fatal("the worker accepted a symlink in place of the retained receipt directory")
 				}
 				return
 			}
-			args, err := runtime.CodexShellPolicy(home, private, boot, gateway)
+			dispatch := filepath.Join(home, ".legion-dispatch")
+			if err := os.Mkdir(dispatch, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			args, err := runtime.CodexShellPolicy(home, private, boot, gateway, dispatch)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,6 +98,10 @@ func TestCodexShellProfilesHideTheRetainedPhaseNewsDirectory(t *testing.T) {
 			if !strings.Contains(strings.Join(args, "\n"), denied) {
 				t.Fatalf("the native shell configuration allowed the retained receipt directory: %v", args)
 			}
+			readOnly := fmt.Sprintf(`%q = "read"`, dispatch)
+			if !strings.Contains(strings.Join(args, "\n"), readOnly) {
+				t.Fatalf("the native shell configuration did not protect the Dispatch directory: %v", args)
+			}
 			config, err := os.ReadFile(configFile)
 			if err != nil {
 				t.Fatal(err)
@@ -103,6 +111,9 @@ func TestCodexShellProfilesHideTheRetainedPhaseNewsDirectory(t *testing.T) {
 				policy, _, _ := strings.Cut(rest, "\n[")
 				if !found || !strings.Contains(policy, denied) {
 					t.Fatalf("the stored %s profile did not deny the receipt directory: %s", profile, config)
+				}
+				if !strings.Contains(policy, readOnly) {
+					t.Fatalf("the stored %s profile did not grant read-only access to the Dispatch directory: %s", profile, config)
 				}
 			}
 		})

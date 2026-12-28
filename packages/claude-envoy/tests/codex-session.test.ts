@@ -948,7 +948,7 @@ describe("the Codex router of a person's messages", () => {
   })
 })
 
-describe("the environment a side question and codex queue run in", () => {
+describe("the environment a side question runs in", () => {
   test("is the codex process's own, read from /proc, so a model provider's env_key reaches it", () => {
     const read = (path: string): string => {
       expect(path).toBe("/proc/4242/environ")
@@ -1081,27 +1081,51 @@ test.each([false, true])(
   async (managed) => {
     const calls = join(directory, `side-calls-${managed}`)
     const executable = join(directory, `side-codex-${managed}`)
+    const catalog = join(directory, `side-models-${managed}.json`)
     writeFileSync(
       executable,
-      `#!/bin/sh
-set -eu
-printf '%s\\n' "$*" > '${calls}'
-IFS= read -r initialize
-printf '%s\\n' '{"id":1,"result":{}}'
-IFS= read -r initialized
-IFS= read -r fork
-printf '%s\\n' "$fork" >> '${calls}'
-printf '%s\\n' '{"id":2,"result":{"thread":{"id":"side"}}}'
-IFS= read -r turn
-printf '%s\\n' '{"id":3,"result":{"turn":{"id":"answer"}}}' \\
-  '{"method":"item/completed","params":{"threadId":"side","item":{"type":"agentMessage","text":"fixture answer"}}}' \\
-  '{"method":"turn/completed","params":{"threadId":"side","turn":{"id":"answer","status":"completed"}}}'
+      String.raw`#!${process.execPath}
+import { appendFileSync, writeFileSync } from "node:fs"
+import { createInterface } from "node:readline"
+const args = process.argv.slice(2)
+writeFileSync(${JSON.stringify(calls)}, args.join(" ") + "\n")
+const flags = Object.fromEntries(args.flatMap((arg, index) => {
+  if (arg !== "-c") return []
+  const value = args[index + 1]
+  const split = value.indexOf("=")
+  return [[value.slice(0, split), JSON.parse(value.slice(split + 1))]]
+}))
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line)
+  if (id === undefined) continue
+  if (method === "thread/fork") appendFileSync(${JSON.stringify(calls)}, line + "\n")
+  const result = {
+    initialize: {},
+    "thread/fork": { thread: { id: "side", cwd: ${JSON.stringify(directory)} } },
+    "config/read": {
+      config: flags,
+      origins: Object.fromEntries(Object.keys(flags).map(key => [key, { name: { type: "sessionFlags" } }])),
+      layers: [{ name: { type: "sessionFlags" }, config: flags }],
+    },
+    "configRequirements/read": { requirements: null },
+    "turn/start": { turn: { id: "answer" } },
+  }[method]
+  console.log(JSON.stringify({ id, result }))
+  if (method === "turn/start") {
+    console.log(JSON.stringify({ method: "item/completed", params: {
+      threadId: "side", item: { type: "agentMessage", text: "fixture answer" },
+    } }))
+    console.log(JSON.stringify({ method: "turn/completed", params: {
+      threadId: "side", turn: { id: "answer", status: "completed" },
+    } }))
+  }
+}
 `,
       { mode: 0o755 },
     )
     const env = managed ? { LEGION_CODEX_QUEUE_REMOTE: "unix:///worker/bridge.sock" } : {}
     expect(
-      await askSideQuestion({ env, executable, codexHome: directory }, "parent", "side question"),
+      await askSideQuestion({ env, executable, codexHome: directory }, "parent", "side question", async () => catalog),
     ).toBe("fixture answer")
     const [argv, fork] = readFileSync(calls, "utf8").split("\n")
     expect(argv?.includes("--strict-config")).toBe(managed)

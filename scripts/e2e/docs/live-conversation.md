@@ -408,6 +408,9 @@ The regular stack's Oh My Pi and Claude Code startup still needs its normal mode
 The native Codex cases use local scripted Responses and realtime peers, with no model credential and no realtime model.
 Codex's realtime auth prerequisite gets only a fixed synthetic local `experimental_bearer_token` in its isolated provider config; the helper reads no model key.
 
+[`lib/live-conversation-native-codex.ts`](../lib/live-conversation-native-codex.ts) also runs the [native ask proof](no-native-ask.md) with a newer pinned executable, a supplied Responses fixture and model catalog, and either a standalone server or the shared app-server daemon.
+The native ask proof can start without trusting the hooks and apply trust through the app-server protocol between turns.
+
 Select the unmodified native binary, or its npm launcher, explicitly:
 
 ```sh
