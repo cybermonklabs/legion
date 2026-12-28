@@ -20,6 +20,8 @@ plugin and work with any Pulumi language.
 | <a name="gcpeventstore"></a>[`gcp:EventStore`](docs/gcp-event-store.md) | ClickHouse and its event reader on GKE, with optional replication and Cloud Storage backups. |
 
 Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infra:gcp:Dispatch`.
+Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a static listener, daemon or seeded hub listener.
+The two nonempty lists build each user's protected-consumer denies; the [hub input reference](docs/nats-hub.md#the-hubs-inputs) and [permission sets](docs/nats-permissions.md#permission-sets) describe their refusals and owner rules.
 
 ## Commands and runbooks
 
