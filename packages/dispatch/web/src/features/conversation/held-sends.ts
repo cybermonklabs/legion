@@ -717,7 +717,10 @@ export class HeldSends {
       ) {
         retry = write;
       } else {
-        this.#writes.amend(write.id, composerSend, (detail) => ({ ...detail, sentAgain: true }));
+        this.#writes.amend(write.id, composerSend, (detail) => ({
+          ...detail,
+          sentAgain: true as const,
+        }));
       }
     }
     return retry ?? definitive;
