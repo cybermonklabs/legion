@@ -1,4 +1,4 @@
-import type { Database } from "bun:sqlite";
+import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { PartialWrite, RefreshStep, SurfaceStepContext, WriteGeneration } from "../../model";
 import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
@@ -39,6 +39,13 @@ const historyWriteMs = 3_000;
 const historyFirstPulls = 400;
 const historyLeastPulls = 50;
 const historyLearnUnits = 10_000;
+
+/**
+ * The most rows one statement of a Pulls write inserts: a `pulls_event` row binds 15 values, and
+ * SQLite's default limit is 32,766 bound values per statement. A statement of many rows meets its
+ * conflict rule row by row in their order, so a later row replaces or yields to an earlier one.
+ */
+export const rowsPerStatement = Math.floor(32_766 / 15);
 
 type Census = { repo: string; number: number; terminal: string };
 
@@ -307,6 +314,23 @@ function writeBehind(
   }
 }
 
+function insertRows(db: Database, insert: string, rows: readonly SQLQueryBindings[][]) {
+  const [first] = rows;
+  if (!first) return;
+  const tuple = `(${first.map(() => "?").join(", ")})`;
+  const values = (count: number) => `${insert} VALUES ${Array(count).fill(tuple).join(", ")}`;
+  const whole = rows.length >= rowsPerStatement ? db.query(values(rowsPerStatement)) : null;
+  for (let start = 0; start < rows.length; start += rowsPerStatement) {
+    const part = rows.slice(start, start + rowsPerStatement);
+    if (whole && part.length === rowsPerStatement) whole.run(...part.flat());
+    else {
+      const rest = db.prepare(values(part.length));
+      rest.run(...part.flat());
+      rest.finalize();
+    }
+  }
+}
+
 function writeLoaded(
   db: Database,
   collected: Collected,
@@ -319,18 +343,18 @@ function writeLoaded(
   collected.snapshots.sort(byReceipt);
   collected.queue.sort(byReceipt);
   const units = inEventKeyOrder(collected.units);
-  const deletes = ["pulls_snapshot", "pulls_queue", "pulls_event", "pulls_load"].map((table) =>
-    db.query(`DELETE FROM ${table} WHERE repo = ? AND number = ?`)
-  );
-  for (const key of touched) {
-    const { repo, number } = keyParts(key);
-    for (const remove of deletes) remove.run(repo, number);
+  if (touched.length > 0) {
+    const pulls = JSON.stringify(touched.map(keyParts).map(({ repo, number }) => [repo, number]));
+    for (const table of ["pulls_snapshot", "pulls_queue", "pulls_event", "pulls_load"])
+      db.query(
+        `DELETE FROM ${table} WHERE (repo, number) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))`
+      ).run(pulls);
   }
-  const snapshot = db.query(`INSERT OR IGNORE INTO pulls_snapshot
-    (repo, number, received, id, updated, merged_at, state, head_sha, title, search)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const row of collected.snapshots)
-    snapshot.run(
+  insertRows(
+    db,
+    `INSERT OR IGNORE INTO pulls_snapshot
+    (repo, number, received, id, updated, merged_at, state, head_sha, title, search)`,
+    collected.snapshots.map((row) => [
       row.repo,
       row.number,
       row.received,
@@ -340,18 +364,28 @@ function writeLoaded(
       row.state,
       row.head,
       row.title,
-      row.search
-    );
-  const queue = db.query(`INSERT OR IGNORE INTO pulls_queue
-    (repo, number, received, id, action, reason, native) VALUES (?, ?, ?, ?, ?, ?, ?)`);
-  for (const row of collected.queue)
-    queue.run(row.repo, row.number, row.received, row.id, row.action, row.reason, row.native);
-  const event = db.query(`INSERT OR REPLACE INTO pulls_event
+      row.search,
+    ])
+  );
+  insertRows(
+    db,
+    "INSERT OR IGNORE INTO pulls_queue (repo, number, received, id, action, reason, native)",
+    collected.queue.map((row) => [
+      row.repo,
+      row.number,
+      row.received,
+      row.id,
+      row.action,
+      row.reason,
+      row.native,
+    ])
+  );
+  insertRows(
+    db,
+    `INSERT OR REPLACE INTO pulls_event
     (repo, number, undated, timeline, id, visible, received, until, unknown_from, kind,
-      label, outcome, revision, run_id, attempt)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const row of units)
-    event.run(
+      label, outcome, revision, run_id, attempt)`,
+    units.map((row) => [
       row.repo,
       row.number,
       row.native === null ? 1 : 0,
@@ -366,8 +400,9 @@ function writeLoaded(
       row.outcome,
       row.revision,
       row.runId,
-      row.attempt
-    );
+      row.attempt,
+    ])
+  );
   const load = db.query(`INSERT OR REPLACE INTO pulls_load (repo, number, window_from, earliest)
     VALUES (?, ?, ?, ?)`);
   for (const key of loaded) {

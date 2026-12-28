@@ -387,6 +387,13 @@ const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 export const busyTimeoutMs = 5_000;
 
 /**
+ * The writer's page cache, in KiB, while it publishes a generation. The publish rewrites indexes
+ * whose pages a smaller cache writes out and reads back many times. The writer sets this size only
+ * for the publish and its resting size again after it, so the memory is used only during a publish.
+ */
+export const publishCacheKiB = 1024 * 1024;
+
+/**
  * A read-only connection. `preload`: load the saved generation's packed activity points at once,
  * as a model-lane read worker does; a store-lane worker or a surface child, which reads no
  * points, reads SQLite instead and holds no copy of them.
@@ -584,6 +591,16 @@ export function spansDescribe(db: Database, generation: string) {
   } catch (error) {
     if (error instanceof StaleSessionSpansError) return false;
     throw error;
+  }
+}
+
+function withPublishCache<T>(db: Database, publish: () => T): T {
+  const resting = db.query<{ cache_size: number }, []>("PRAGMA main.cache_size").get();
+  db.run(`PRAGMA main.cache_size = -${publishCacheKiB}`);
+  try {
+    return publish();
+  } finally {
+    if (resting) db.run(`PRAGMA main.cache_size = ${resting.cache_size}`);
   }
 }
 
@@ -2662,14 +2679,16 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         const started = performance.now();
         let published: Generation;
         try {
-          published = publish.immediate(
-            cut,
-            previous,
-            delta !== null,
-            apply,
-            surfaces,
-            surfaceBudgetMs,
-            experimentDefinitionOf(sources)
+          published = withPublishCache(db, () =>
+            publish.immediate(
+              cut,
+              previous,
+              delta !== null,
+              apply,
+              surfaces,
+              surfaceBudgetMs,
+              experimentDefinitionOf(sources)
+            )
           );
         } finally {
           publishMs = performance.now() - started;

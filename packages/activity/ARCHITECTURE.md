@@ -36,6 +36,7 @@ The main process does this after the request's own answer, so caller identity is
 A deployment keeps the read model on a memory-backed path (such as `/dev/shm`): the kernel does not drop its pages as it drops a disk file's page cache for the whole node while the pod is far below its own limit; such pages leave memory only to swap.
 After each publish the writer truncates the WAL, which otherwise keeps the whole generation's pages (about 1.2 GB) in memory.
 Measured on the eight-day production model with two read workers: 2.8 GiB at rest, 3.1 GiB after a publish, and a peak of 6.0 GiB during one (the WAL, the writer's temporary files and its own memory).
+For the publish transaction only, the writer raises its SQLite page cache to `publishCacheKiB` (1 GiB, `server/model/index.ts`) and sets it back to its resting size after the commit or rollback, so the peak during a publish can be up to 1 GiB above these figures, and the memory at rest does not change.
 A worker handler keeps no in-memory state that another request needs, because each worker has its own memory.
 It may write to a database that its surface owns, not to the read model, with a busy timeout, because other workers can hold the write lock.
 A deadline kill rolls back the worker's open write transaction.

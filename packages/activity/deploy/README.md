@@ -15,7 +15,7 @@ The read model is in memory because a read of pages that are not in memory took 
 Measured on the preview host on 2026-12-25 with production data, the Timeline and Ask head, and the default 192-hour window:
 
 - memory directory at rest: 2.75 GB (the read model; its write-ahead log is empty after a publish).
-- slice memory: 9.55 GB peak during the first build (the service, the writer, three read workers and the memory directory, with the write-ahead log at 2.6 GB before the commit); 5.6 GB at rest. The slice sets no memory limit, only no swap, so size the host for at least 10 GB free for it.
+- slice memory: 9.55 GB peak during the first build (the service, the writer, three read workers and the memory directory, with the write-ahead log at 2.6 GB before the commit); 5.6 GB at rest. That peak leaves out the publish cache: the writer raises its SQLite page cache to `publishCacheKiB` (1 GiB, `server/model/index.ts`) for each publish transaction and sets it back after it, so a publish can take up to 1 GiB more, and the memory at rest does not change. The slice sets no memory limit, only no swap, so size the host for at least 11 GB free for it: the measured 9.55 GB plus at most 1 GiB of publish cache.
 - read model build after a reboot (empty memory directory to the first published generation): 14 min 52 s at a host load of about 1,000; the publish transaction took 61 s. On heads that carry the first-build warming state, `/healthz` says `warming` with the build's stage until then, and the page says the same in plain words.
 
 ## Private settings

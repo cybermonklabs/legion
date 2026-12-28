@@ -1,8 +1,12 @@
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
-import { join } from "node:path";
+import { beforeAll, expect, test } from "bun:test";
+import { mkdir, realpath, symlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { migrate } from "../../model";
 import type { Params, StoreReader } from "../../sources/store";
@@ -21,9 +25,10 @@ import {
 } from "./deploys";
 import { githubRepository, nextPage } from "./deploys-github";
 
-// Each row builds a small repository and runs a few git processes over it.
-const temp = temporaryDirectories("activity-overview-deploys", {
-  root: memoryRoot({ need: 8 * 1024 * 1024 }),
+const fixtureRoot = memoryRoot({ need: 8 * 1024 * 1024 });
+const temp = temporaryDirectories("activity-overview-deploys", { root: fixtureRoot });
+const historiesRoot = temporaryDirectory("activity-overview-deploy-histories", {
+  root: fixtureRoot,
 });
 const signal = new AbortController().signal;
 const widgets = "example/widgets";
@@ -41,43 +46,105 @@ type Built = {
   commits: Record<string, string>;
 };
 
-/**
- * One repository with two Pulumi programs in folders, `alpha/` and `nested/beta/`, and shared
- * `docs/`, mirrored bare as the Change effect mirrors hold it.
- */
+const histories = new Map<string, { directory: string; commits: Promise<Built["commits"]> }>();
+
+function historyFor(repository: string, folders: readonly string[]) {
+  const key = JSON.stringify([repository, folders]);
+  let history = histories.get(key);
+  if (!history) {
+    const directory = mirrorPath(join(historiesRoot, String(histories.size)), repository);
+    history = { directory, commits: importHistory(directory, folders) };
+    histories.set(key, history);
+  }
+  return history;
+}
+
+beforeAll(async () => {
+  await Promise.all([
+    historyFor(widgets, ["alpha", "nested/beta"]).commits,
+    historyFor(oneApp, ["alpha"]).commits,
+  ]);
+});
+
 async function build(root: string, repository: string, folders: readonly string[]): Promise<Built> {
-  const env = { ...process.env, ...versionControlEnvironment(join(root, "home")) };
-  const git = systemGit(env);
-  const work = join(root, repository.replace("/", "-"));
-  const run = async (...args: string[]) => {
-    const result = await git(["-C", work, ...args], signal);
-    if (result.code !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
-    return result.stdout.trim();
-  };
-  const init = await git(["init", "-q", "-b", "main", work], signal);
-  if (init.code !== 0) throw new Error(init.stderr);
-  await run("config", "user.name", "Legion Test");
-  await run("config", "user.email", "legion-test@example.invalid");
-  const commit = async (message: string, paths: readonly string[]) => {
-    for (const path of paths) await Bun.write(join(work, path), `${message}\n`);
-    await run("add", "-A");
-    await run("commit", "-q", "-m", message);
-    return run("rev-parse", "HEAD");
-  };
-  for (const folder of folders) await Bun.write(join(work, folder, "Pulumi.yaml"), "name: any\n");
-  const commits: Record<string, string> = {
-    start: await commit("start", ["docs/readme.md"]),
-    alphaOnly: await commit("alpha only", ["alpha/main.go"]),
-    betaOnly: await commit("beta only", ["nested/beta/main.go"]),
-    both: await commit("both", ["alpha/second.go", "nested/beta/second.go"]),
-    docsOnly: await commit("docs only", ["docs/guide.md"]),
-    newest: await commit("both again", ["alpha/third.go", "nested/beta/third.go"]),
-  };
+  const history = historyFor(repository, folders);
+  const commits = await history.commits;
   const mirrors = join(root, "data", "change-effect-mirrors");
-  const clone = await git(["clone", "-q", "--bare", work, mirrorPath(mirrors, repository)], signal);
-  if (clone.code !== 0) throw new Error(clone.stderr);
+  const directory = mirrorPath(mirrors, repository);
+  await mkdir(dirname(directory), { recursive: true });
+  await symlink(history.directory, directory, "dir");
   return { mirrors, commits };
 }
+
+async function importHistory(
+  directory: string,
+  folders: readonly string[]
+): Promise<Built["commits"]> {
+  const env = { ...process.env, ...versionControlEnvironment(join(historiesRoot, "home")) };
+  const git = systemGit(env);
+  const init = await git(["init", "-q", "--bare", "-b", "main", directory], signal);
+  if (init.code !== 0) throw new Error(`git init: ${init.stderr}`);
+
+  const history = [
+    ["start", "start", ["docs/readme.md"]],
+    ["alphaOnly", "alpha only", ["alpha/main.go"]],
+    ["betaOnly", "beta only", ["nested/beta/main.go"]],
+    ["both", "both", ["alpha/second.go", "nested/beta/second.go"]],
+    ["docsOnly", "docs only", ["docs/guide.md"]],
+    ["newest", "both again", ["alpha/third.go", "nested/beta/third.go"]],
+  ] as const;
+  const commands: string[] = [];
+  const addFile = (path: string, text: string) => {
+    commands.push(`M 100644 inline ${path}\ndata ${Buffer.byteLength(text)}\n${text}`);
+  };
+  for (const [index, [, message, paths]] of history.entries()) {
+    const mark = index + 1;
+    commands.push(
+      "commit refs/heads/main",
+      `mark :${mark}`,
+      `committer Legion Test <legion-test@example.invalid> ${mark} +0000`,
+      `data ${Buffer.byteLength(message)}\n${message}`
+    );
+    if (index > 0) commands.push(`from :${index}`);
+    else for (const folder of folders) addFile(`${folder}/Pulumi.yaml`, "name: any\n");
+    for (const path of paths) addFile(path, `${message}\n`);
+    commands.push("", `get-mark :${mark}`);
+  }
+  const imported = await git(
+    ["-C", directory, "fast-import", "--quiet", "--done"],
+    signal,
+    [...commands, "done", ""].join("\n")
+  );
+  if (imported.code !== 0) throw new Error(`git fast-import: ${imported.stderr}`);
+  const hashes = imported.stdout.trim().split("\n");
+  return Object.fromEntries(
+    history.map(([name], index) => {
+      const hash = hashes[index];
+      if (!hash) throw new Error(`git fast-import did not return the ${name} commit`);
+      return [name, hash] as const;
+    })
+  );
+}
+
+const readGit = systemGit(process.env);
+const gitReads = new Map<string, { code: number; stdout: string; stderr: string }>();
+const fixtureGit: Git = async (args, signal, input) => {
+  const [option, directory, command] = args;
+  if (
+    option !== "-C" ||
+    directory === undefined ||
+    (command !== "rev-list" && command !== "cat-file")
+  )
+    return readGit(args, signal, input);
+  signal.throwIfAborted();
+  const canonical = await realpath(directory).catch(() => directory);
+  const key = JSON.stringify([canonical, args.slice(2), input]);
+  const kept = gitReads.get(key);
+  if (kept) return kept;
+  const result = await readGit(args, signal, input);
+  if (result.code === 0) gitReads.set(key, result);
+  return result;
+};
 
 type Deploy = { repo: string; program: string; commit: string; deployedAt: number };
 type Merge = {
@@ -167,7 +234,7 @@ async function refresh(
 ) {
   const step = deploysStep({
     store: storeOf(options.deploys, options.merges, options.reads),
-    git: systemGit(process.env),
+    git: fixtureGit,
     root: options.mirrors,
     repository: options.repository,
     ...(options.pathReads === undefined ? {} : { pathReads: options.pathReads }),

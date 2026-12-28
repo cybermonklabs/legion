@@ -33,6 +33,11 @@ const dispatchReceipt = z.object({
 
 /** The longest span of comment and document issue times one store read covers. */
 export const windowSliceMs = 86_400_000;
+/**
+ * The most rows one statement of the check-in's write inserts: a `checkin_dispatch` row binds 18
+ * values, and SQLite's default limit is 32,766 bound values per statement.
+ */
+export const dispatchRowsPerStatement = Math.floor(32_766 / 18);
 const historyKinds = `type IN ('issue.created','issue.updated','issue.closed','issue.claimed','issue.released',
   '${creditKind}','issue.deployed','deploy.recorded','ask.opened','ask.edited','ask.asked_of',
   'ask.answered','ask.handed_back','ask.resolved')`;
@@ -250,12 +255,26 @@ export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
               `DELETE FROM checkin_dispatch WHERE at < ? AND kind IN (${windowKinds.map(() => "?").join(",")})`
             ).run(cut.from, ...windowKinds);
           }
-          const writeDispatch =
-            db.query(`INSERT INTO checkin_dispatch (seq, issue_key, kind, at, observed, actor, actor_kind,
+          const tuple = `(${Array(18).fill("?").join(",")})`;
+          const insert = (count: number) =>
+            `INSERT INTO checkin_dispatch (seq, issue_key, kind, at, observed, actor, actor_kind,
             object_id, text, state, repo, number, credit, revision, native_at, requests, summary, ask_id)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-          ON CONFLICT(seq) DO UPDATE SET observed=excluded.observed WHERE excluded.observed < checkin_dispatch.observed`);
-          for (const row of dispatch) writeDispatch.run(...row);
+          VALUES ${Array(count).fill(tuple).join(",")}
+          ON CONFLICT(seq) DO UPDATE SET observed=excluded.observed WHERE excluded.observed < checkin_dispatch.observed`;
+          const bySeq = dispatch.toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+          const whole =
+            bySeq.length >= dispatchRowsPerStatement
+              ? db.query(insert(dispatchRowsPerStatement))
+              : null;
+          for (let start = 0; start < bySeq.length; start += dispatchRowsPerStatement) {
+            const part = bySeq.slice(start, start + dispatchRowsPerStatement);
+            if (whole && part.length === dispatchRowsPerStatement) whole.run(...part.flat());
+            else {
+              const rest = db.prepare(insert(part.length));
+              rest.run(...part.flat());
+              rest.finalize();
+            }
+          }
           db.run("DELETE FROM checkin_publication");
           db.run(
             "INSERT INTO checkin_publication (generation, observed, retained_from, visible) VALUES (?,?,?,?)",
