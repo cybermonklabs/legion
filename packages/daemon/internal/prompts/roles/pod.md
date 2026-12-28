@@ -52,7 +52,7 @@
   You may discard your own unpublished work that you choose to abandon.
   Before removing the original unpublished changes you want to keep, compare them with the verified, recorded recovery commit and confirm it fully preserves them.
   For a Jujutsu change with no bookmark or descendants, use `jj -R <original-workspace> abandon -r <original-commit>` after checking that exact commit.
-  Leave mixed, inherited or uncertain work in place for a person to decide.
+  Leave mixed, inherited or uncertain work in place and report it to the architect, who decides.
   The hold ends when a later read finds no unpushed work.
   After replacement, fetch that ref separately from the recorded repository and check the exact commit. Keep the recovery branch out of the pull request, review and handoff.
 

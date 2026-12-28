@@ -79,7 +79,8 @@ The release does five things, in this order:
    The ask reaches each running claim once, on that claim's own Envoy topic, as an update round's ask does, so it can arrive in the middle of a turn (`supervise.ReleaseTask`), and the pod's line keys each asked entry by its claim token (`token`), telling two agents of one role apart.
    It gives the moment the daemon deletes the pod, and says that work not pushed by then goes with the pod.
    It asks the role to push deliverable work to its assigned branch when safe and permitted.
-   Otherwise the role saves its own work on a new recovery branch and records the repository, full branch ref and exact commit on the Dispatch task.
+   If the role cannot safely push its own work there and wants to keep it, it saves that work on a new recovery branch.
+   The role records the repository, full branch ref and exact commit on the Dispatch task.
    The role fetches the ref into `$LEGION_WORKSPACE` if that copy has the same origin as the recovery branch's repository.
    It asks the role to let its subagents and background jobs finish, have each subagent save its own work the same way, answer `ready_for_update` with the ask's round (`release:<id>`), then end its turn.
    Every role of a pod is given the same text, the reviewer's included, as an update round's ask does.

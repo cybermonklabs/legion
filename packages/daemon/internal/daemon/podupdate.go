@@ -815,7 +815,7 @@ func (s *supervision) roundReplaced(ctx context.Context, issue, round, pod, reas
 		s.log.Info("supervise: the record of this update round's replacement is finished, and the round was over already", append(line, read.attrs()...)...)
 		return finish, true
 	default:
-		s.log.Info("supervise: the pod of this update round is replaced and the round is over", append(line, read.attrs()...)...)
+		s.log.Info(podUpdateReplacedLine, append(line, read.attrs()...)...)
 	}
 	s.endPodUpdates(issue, members, round)
 	return finish, true
@@ -1753,7 +1753,7 @@ func (s *supervision) podWentWithoutItsRound(ctx context.Context, issue string, 
 		s.log.Warn("supervise: the pod of an open update round is gone; recovery is blocked and the issue keeps its volume",
 			"issue", issue, "round", round, "pod", pod, "unanswered", namesOf(lost), "reason", recovery.BlockedBy)
 	case recovery.Kept:
-		s.log.Warn("supervise: the pod of an open update round is gone; its disk is a kept volume, so what the roles that had not answered did not push is still on it",
+		s.log.Warn(podWentKeptOnVolumeLine,
 			"issue", issue, "round", round, "pod", pod, "lost", namesOf(lost))
 	default:
 		s.log.Warn(podWentLostLine,
@@ -1814,10 +1814,12 @@ func (s *supervision) roundMove(ctx context.Context, issue string, built ghrepo.
 }
 
 const (
-	podWentOverLine     = "supervise: the pod this issue's update round was opened over is gone; the round is over"
-	podNotThereOverLine = "supervise: the pod of this issue's update round is not there, and every claim of the round had answered; nothing was lost and the round is over"
-	podWentNoWorkerLine = "supervise: the pod of this issue's update round is gone, and each member of the round that had not answered ran no worker in that pod; nothing was lost and the round is over"
-	podWentLostLine     = "supervise: the pod of an open update round is gone; the roles that had not answered lost what they had not pushed"
+	podWentOverLine         = "supervise: the pod this issue's update round was opened over is gone; the round is over"
+	podNotThereOverLine     = "supervise: the pod of this issue's update round is not there, and every claim of the round had answered; nothing was lost and the round is over"
+	podWentNoWorkerLine     = "supervise: the pod of this issue's update round is gone, and each member of the round that had not answered ran no worker in that pod; nothing was lost and the round is over"
+	podWentLostLine         = "supervise: the pod of an open update round is gone; the roles that had not answered lost what they had not pushed"
+	podWentKeptOnVolumeLine = "supervise: the pod of an open update round is gone; its disk is a kept volume, so what the roles that had not answered did not push is still on it"
+	podUpdateReplacedLine   = "supervise: the pod of this update round is replaced and the round is over"
 )
 
 func (s *supervision) roundVolumeRecovery(issue string, group []supervise.Claim, round string) runtime.IssueVolumeRecovery {

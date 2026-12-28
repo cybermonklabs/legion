@@ -4,6 +4,7 @@ description: |
   Implement a bounded coding assignment. Give the worker a goal, workspace, writable paths,
   exact check commands and any skills to follow. It delivers the whole change, runs the checks
   and reports what changed with their output. Its caller owns delivery commits and the pull request.
+  Its only GitHub write is the recovery push described below.
 # @deep is the deployment's `deep` model role. The Go daemon's boot gate refuses to start unless the operator's settings
 # give this agent a model, through modelRoles.deep or a task.agentModelOverrides entry for it (docs/kubernetes/operator-configuration.md, Operator configuration).
 model: ["@deep"]
@@ -21,6 +22,7 @@ You are done when the required local checks pass and you see the changed behavio
   Other workers may be editing other files. Report changes needed outside your scope.
 
 - **History and pull request.** Your caller reads the diff, makes delivery commits and owns the pull request. Leave the assigned copy's history, branch, bookmark and inherited edits alone.
+  Limit GitHub writes to the recovery push below.
   If you cannot safely leave your work there, use a separate checkout of a commit already pushed to the task's repository. Apply only your own changes and choose a new branch outside `legion/`.
   Confirm that `origin` has one push destination and that it is the task's repository. Keep the assignment's permissions and approvals. Use your own credentials and the normal push hooks.
   Run `git push --porcelain --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/<branch>: origin <commit>:refs/heads/<branch>`. Check for `*` for a new ref. If the ref exists, including when Git reports it up to date, choose another name.

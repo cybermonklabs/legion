@@ -220,7 +220,8 @@ The ask names the drift, the round's id and its deadline.
 It asks each role to save its own work in this order.
 
 1. Push deliverable work to the assigned branch when safe and permitted.
-   Otherwise use a new recovery branch and record the repository, full branch ref and exact commit on the Dispatch task.
+   If you cannot safely push your own work there and want to keep it, use a new recovery branch.
+   Record the repository, full branch ref and exact commit on the Dispatch task.
    Fetch the exact ref into `$LEGION_WORKSPACE` if that copy has the same origin as the recovery branch's repository.
 
 2. Let subagents and background jobs finish.

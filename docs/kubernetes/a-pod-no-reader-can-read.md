@@ -110,7 +110,10 @@ If the role cannot safely push work it wants to keep there, it saves its own wor
 It verifies that the ref points to the recorded commit, then fetches it as an origin tracking ref in the copy the daemon reads if that copy has the same origin.
 The fetch can clear a hold for an unchanged original commit reached by the ref.
 The author can remove its unpublished changes from the original copy after confirming the recorded recovery commit fully preserves the work it wants to keep.
-Leave mixed, inherited or uncertain work in place for a person to resolve.
+The role leaves mixed, inherited or uncertain work in place and reports it to the architect, who decides.
+The architect can have a role with permission to preserve the work push it to the assigned branch if safe, or use the manual carry steps to save it on a new recovery branch.
+If the decision needs a person, the architect uses the pod-release ask on the root issue to ask what work to keep or discard.
+The question starts with `Pod release of <KEY>`, names the pod and quotes the work that was reported.
 To obtain the next read, start a role other than the reviewer as described below if none runs.
 Wait for a later read to find no unpushed work before asking a person whether a pod with no reader may go.
 This also applies where the architect's copy was not delivered and a shim refused.

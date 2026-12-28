@@ -386,12 +386,15 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 	switch shows {
 	case noReaderKeptWork:
 		steps = []string{
-			"Ask no person whether the pod may go.",
+			"Keep the pod while the known work remains.",
 			"Have each role in this pod resolve the work it wrote. Tell each role: " + saveOwnWorkspaceWork,
 			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, ask the project's controller to start one with its fresh_session.", issue),
 			"Ask it with the `legion` tool's `escalate`.",
 			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
-			"Ask a person only after a later read finds that work gone.",
+			"Decide how to handle mixed, inherited or uncertain work that a role reports. Have a role with permission to preserve it push it to the assigned branch if safe, or use the manual carry steps to save it on a new recovery branch.",
+			"If the decision needs a person, use the pod-release ask on the root issue to ask what work to keep or discard.",
+			fmt.Sprintf("Start the question with `Pod release of %s`, name pod %s and quote the work that was reported.", issue, pod),
+			"Wait for a later read to find no unpushed work before asking whether the pod may go.",
 			noReaderCarryWork,
 		}
 	case noReaderUnasked:
@@ -575,7 +578,7 @@ const saveOwnWorkspaceWork = "Resolve only your own unpublished work. Push deliv
 	"If you cannot safely push work you want to keep there, save it on a new recovery branch from a separate checkout. Record the repository, full branch ref and exact commit on the Dispatch task. " +
 	"Verify the ref still names the recorded commit. Fetch it as an origin tracking ref in the copy the daemon reads if that copy has the same origin. " +
 	"If you saved work on a recovery branch, remove its original unpublished changes only after confirming the recorded commit fully preserves them. You may discard your own unpublished work that you choose to abandon. " +
-	"Leave mixed, inherited or uncertain work for a person to decide. The hold stays until a later read finds no unpushed work."
+	"Leave mixed, inherited or uncertain work in place and report it to the architect, who decides. The hold stays until a later read finds no unpushed work."
 
 func declineMessage(work runtime.WorkspaceWork) string {
 	found := append([]string{"The daemon did not close this issue's pod. Its workspace holds work that no branch or tag on origin holds."},
