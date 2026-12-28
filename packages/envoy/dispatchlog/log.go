@@ -34,17 +34,8 @@ func serverLines(output string) []Line {
 	}
 	var lines []Line
 	for raw := range strings.SplitSeq(output[:end], "\n") {
-		var read Line
-		var err error
-		if strings.HasPrefix(raw, "{") {
-			if read, err = readJSON(raw, "severity", "message", cloudKeys); err != nil {
-				read, err = readJSON(raw, "level", "msg", slogKeys)
-			}
-		} else {
-			read, err = TextLine(raw)
-		}
-		if err == nil {
-			lines = append(lines, read)
+		if line, ok := serverLine(raw); ok {
+			lines = append(lines, line)
 		}
 	}
 	return lines

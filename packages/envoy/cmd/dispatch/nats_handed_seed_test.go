@@ -19,7 +19,7 @@ import (
 )
 
 // Dispatch resolves NATS_NKEY_SEED_FILE once at start through its settings table and hands that
-// credential to every NATS connection path (publisher, agent relay Dial, and intakes):
+// credential to three NATS connection paths (publisher, agent relay Dial, and intakes):
 //   - a file holding user A's seed connects all three paths to a server admitting user A alone;
 //   - a file holding user B's seed is refused by that server;
 //   - rewriting the file from user A to user B after resolveBootConfig still connects all three

@@ -99,11 +99,8 @@ func roleLogFields(t *testing.T, p *dispatchProcess, message string) map[string]
 	t.Helper()
 	p.awaitLog(t, logLine(message))
 	line := p.logLines(logLine(message))[0]
-	fields := make(map[string]string, len(line.Attrs)+1)
+	fields := e2eLogFields(line)
 	fields["level"] = line.Level
-	for name := range line.Attrs {
-		fields[name], _ = line.Field(name)
-	}
 	delete(fields, "time")
 	return fields
 }
