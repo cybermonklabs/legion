@@ -23,6 +23,24 @@ INVOCATION = "cf60ae62-efd5-4b93-9468-e58237ec4a44"
 EARLIER_INVOCATION = "af38744a-7361-4349-b24b-34b5ed036284"
 
 
+def compact_xml_fixture(xml, invocation):
+    def message(field, data):
+        if len(data) >= 128:
+            raise ValueError("compact fixture needs a one-byte message length")
+        return bytes([(field << 3) | 2, len(data)]) + data
+
+    def entry(field, data, prefix=b""):
+        payload = prefix + message(field, data)
+        return bytes([len(payload)]) + payload
+
+    return b"".join((
+        entry(2, message(1, b"SHA-256") + message(4, invocation.encode())),
+        entry(3, message(1, b"testlogs/example/proof_test/test.xml") +
+              message(2, message(1, hashlib.sha256(xml.encode()).hexdigest().encode())), prefix=b"\x08\x01"),
+        entry(7, message(6, b"\x28\x01") + message(7, LABEL.encode()) + message(8, b"TestRunner")),
+    ))
+
+
 class TestTargetSharedCache(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -347,6 +365,25 @@ class TestTargetSharedCache(unittest.TestCase):
                 self.assertEqual(proof["execution_status"], "unverified")
                 self.assertEqual(proof["cases"], {})
 
+    def test_collect_keeps_skips_without_reporting_attempts_from_an_incomplete_stream(self):
+        self.prepare()
+        xml = '<testsuite skipped="1"><testcase name="TestOptIn"><skipped/></testcase></testsuite>'
+        self.write_test_result(xml=xml)
+        with (self.output / "bep.json").open("ab") as stream:
+            stream.write(b'{"id":\n')
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   succeeds=False)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["execution_status"], "unverified")
+        self.assertEqual(proof["certification_status"], "refused")
+        self.assertEqual(proof["cases"], {})
+        self.assertEqual(proof["report_evidence"], {})
+        self.assertNotIn("status=PASSED", result.stdout)
+        row, = proof["xml_skips"]
+        self.assertEqual(row["cases"], [{"name": "TestOptIn", "classname": None}])
+        self.assertEqual(row["evidence"], "UNVERIFIED")
+        self.assertEqual((self.output / row["report"]).read_text(), xml)
+
     def test_collect_requires_current_invocation_and_recognized_strategy(self):
         fixtures = self.root
         native = '<testsuite tests="1"><testcase name="TestAssertion"/></testsuite>'
@@ -413,6 +450,22 @@ class TestTargetSharedCache(unittest.TestCase):
         self.assertEqual(proof["certification_status"], "refused")
         self.assertEqual(proof["cases"], {})
 
+    def test_collect_keeps_unverified_skips_from_an_unmatched_report(self):
+        self.prepare()
+        self.write_test_result(xml='<testsuite tests="1"><testcase name="TestOptIn"/></testsuite>')
+        xml = '<testsuite skipped="1"><testcase name="TestOptIn"><skipped/></testcase></testsuite>'
+        (self.root / "testlogs/example/proof_test/test.xml").write_text(xml)
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   succeeds=False)
+        self.assertIn("test.xml report differs from the Bazel invocation", result.stderr)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["certification_status"], "refused")
+        self.assertEqual(proof["cases"], {})
+        row, = proof["xml_skips"]
+        self.assertEqual(row["cases"], [{"name": "TestOptIn", "classname": None}])
+        self.assertEqual(row["evidence"], "UNVERIFIED")
+        self.assertEqual((self.output / row["report"]).read_text(), xml)
+
     def test_collect_reports_failed_bazel_query_as_a_prerequisite(self):
         self.prepare()
         path = self.fake_tool("bazel", '[ "$1" = query ] || exit 99\nprintf "no such target\\n" >&2\nexit 7\n')
@@ -450,9 +503,13 @@ class TestTargetSharedCache(unittest.TestCase):
 
     def test_successful_retry_replaces_failed_prerequisite(self):
         self.prepare()
-        self.write_test_result(xml='<testsuite><testcase name="TestAssertion"/></testsuite>')
+        xml = '<testsuite><testcase name="TestAssertion"/></testsuite>'
+        self.write_test_result(xml=xml)
         bep = self.root / "source-bep.json"
         shutil.copyfile(self.output / "bep.json", bep)
+        spawn_log = self.root / "source-spawns.proto"
+        spawn_log.write_bytes(compact_xml_fixture(xml, EARLIER_INVOCATION))
+        self.fake_tool("zstd", 'exec cat\n')
         path = self.fake_tool("bazel", '[ "$1" = query ] || exit 99\nexit 7\n')
         with patch.dict(os.environ, PATH=path):
             self.command_line("run", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
@@ -463,13 +520,18 @@ class TestTargetSharedCache(unittest.TestCase):
             "bazel",
             'case "$1" in\n'
             '  query) printf "sh_test rule //example:proof_test\\n";;\n'
-            '  info) printf "%s\\n" "$FIXTURE_ROOT/testlogs";;\n'
+            '  info) printf "bazel-testlogs: %s/testlogs\\nexecution_root: %s\\n" "$FIXTURE_ROOT" "$FIXTURE_ROOT";;\n'
             '  test) for arg do case "$arg" in\n'
             '    --build_event_json_file=*) output="${arg#*=}";;\n'
+            '    --execution_log_compact_file=*) spawns="${arg#*=}";;\n'
             '  esac; done\n'
-            '  invocation=$(python3 -c "from uuid import uuid4; print(uuid4())")\n'
-            f'  sed "s/{INVOCATION}/$invocation/" "$FIXTURE_ROOT/source-bep.json" > "$output"\n'
-            '  printf "INFO: Invocation ID: %s\\nnew test output\\n" "$invocation";;\n'
+            '  cp "$FIXTURE_ROOT/source-spawns.proto" "$spawns" || exit 99\n'
+            '  if [ "${FIXTURE_OLD_BEP:-}" = 1 ]; then\n'
+            '    cp "$FIXTURE_ROOT/source-bep.json" "$output" || exit 99\n'
+            '  else\n'
+            f'    sed "s/{INVOCATION}/{EARLIER_INVOCATION}/" "$FIXTURE_ROOT/source-bep.json" > "$output" || exit 99\n'
+            '  fi\n'
+            f'  printf "INFO: Invocation ID: {EARLIER_INVOCATION}\\nnew test output\\n";;\n'
             '  *) exit 99;;\nesac\n',
         )
         with patch.dict(os.environ, PATH=path, FIXTURE_ROOT=str(self.root)):
@@ -478,6 +540,32 @@ class TestTargetSharedCache(unittest.TestCase):
         proof = json.loads((self.output / "proof.json").read_text())
         self.assertEqual(proof["termination"], "exited")
         self.assertEqual(proof["cases"], {LABEL: 1})
+
+        skipped = '<testsuite skipped="1"><testcase name="TestOptIn"><skipped/></testcase></testsuite>'
+        spawn_log.write_bytes(compact_xml_fixture(skipped, EARLIER_INVOCATION))
+        with patch.dict(os.environ, PATH=path, FIXTURE_ROOT=str(self.root)):
+            self.command_line("run", "--tested-checkout", self.tested, "--output", self.output)
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   succeeds=False)
+        self.assertIn("test.xml report differs from the Bazel invocation", result.stderr)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["execution_status"], "passed")
+        self.assertEqual(proof["cases"], {})
+
+        (self.root / "testlogs/example/proof_test/test.xml").write_text(skipped)
+        with patch.dict(os.environ, PATH=path, FIXTURE_ROOT=str(self.root), FIXTURE_OLD_BEP="1"):
+            result = self.command_line("run", "--tested-checkout", self.tested, "--output", self.output,
+                                       succeeds=False)
+        self.assertIn("BEP invocation differs from the current Bazel execution log", result.stderr)
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   succeeds=False)
+        self.assertNotIn("status=PASSED", result.stdout)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["execution_status"], "unverified")
+        self.assertEqual(proof["cases"], {})
+        row, = proof["xml_skips"]
+        self.assertEqual(row["evidence"], "UNVERIFIED")
+        self.assertEqual((self.output / row["report"]).read_text(), skipped)
 
     def test_go_report_refusal_names_the_observed_problem(self):
         fixtures = self.root

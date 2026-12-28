@@ -3,6 +3,7 @@ import argparse
 from contextlib import ExitStack
 from decimal import Decimal, InvalidOperation
 import hashlib
+from io import BytesIO
 import json
 import math
 import os
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import stat
 import sys
+from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -185,10 +187,15 @@ def prepare_bazel_test(args, request):
         if provider.returncode:
             raise ValueError(f"Go producer provider query failed: {provider.stderr}")
         write_json(args.output / "go-producers.json", go_producers(args.output, request["labels"]))
-    logs = subprocess.check_output(
-        ["bazel", "info", "--config=ci", "bazel-testlogs"], cwd=args.tested_checkout, text=True,
+    info = subprocess.check_output(
+        ["bazel", "info", "--config=ci", "bazel-testlogs", "execution_root"],
+        cwd=args.tested_checkout, text=True,
     )
-    (args.output / "testlogs-path").write_text(logs.strip() + "\n")
+    paths = dict(line.split(": ", 1) for line in info.splitlines())
+    if not paths.get("bazel-testlogs") or not paths.get("execution_root"):
+        raise ValueError("Bazel info omitted the testlogs path or execution root")
+    (args.output / "testlogs-path").write_text(paths["bazel-testlogs"] + "\n")
+    return Path(paths["execution_root"]).resolve()
 
 
 def run(args):
@@ -201,20 +208,35 @@ def run(args):
     ):
         (args.output / name).unlink(missing_ok=True)
     try:
-        prepare_bazel_test(args, request)
+        execution_root = prepare_bazel_test(args, request)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         (args.output / "bazel-prerequisite-error").write_text(f"{error}\n")
         raise
-    command = [
-        "bazel", "test", "--config=ci", "--nocache_test_results",
-        f"--build_metadata=COMMIT_SHA={request['tested_sha']}",
-        f"--build_metadata=WORKFLOW_COMMIT_SHA={request['workflow_sha']}",
-        "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion",
-        f"--build_event_json_file={args.output / 'bep.json'}",
-        "--build_event_json_file_path_conversion=false",
-        "--remote_download_minimal", "--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$", "--jobs=64",
-        *request["labels"],
-    ]
+    with TemporaryDirectory(prefix="exact-target-spawns-") as temporary:
+        spawn_log = Path(temporary) / "spawns.zst"
+        command = [
+            "bazel", "test", "--config=ci", "--nocache_test_results",
+            f"--build_metadata=COMMIT_SHA={request['tested_sha']}",
+            f"--build_metadata=WORKFLOW_COMMIT_SHA={request['workflow_sha']}",
+            "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion",
+            f"--build_event_json_file={args.output / 'bep.json'}",
+            "--build_event_json_file_path_conversion=false",
+            f"--execution_log_compact_file={spawn_log}",
+            "--remote_download_minimal", "--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$", "--jobs=64",
+            *request["labels"],
+        ]
+        status = launch_bazel_test(args, command)
+        try:
+            receipt = capture_bazel_result(args.output, request, status, spawn_log, execution_root)
+            write_json(args.output / "bazel-result.json", receipt)
+        except (OSError, ValueError):
+            if status == 0:
+                raise
+    if status:
+        raise ValueError(f"bazel test exited {status}; evidence remains in {args.output}")
+
+
+def launch_bazel_test(args, command):
     write_json(args.output / "command.json", command)
     (args.output / "bazel-run-id").write_text(f"{uuid4()}\n")
     with (args.output / "bazel.log").open("ab") as log:
@@ -229,13 +251,7 @@ def run(args):
         log_size = log.tell()
     (args.output / "bazel-log-size").write_text(f"{log_size}\n")
     (args.output / "bazel-exit-code").write_text(f"{status}\n")
-    try:
-        write_json(args.output / "bazel-result.json", capture_bazel_result(args.output, request, status))
-    except (OSError, ValueError):
-        if status == 0:
-            raise
-    if status:
-        raise ValueError(f"bazel test exited {status}; evidence remains in {args.output}")
+    return status
 
 
 def generated_wrapper(root):
@@ -612,7 +628,7 @@ def retain_bound_diagnostics(output, logs, labels, results, errors):
     return retained
 
 
-def retain_unverified_reports(output, logs, labels, errors, diagnostic_errors, xml_skips, *, invocation):
+def retain_unverified_reports(output, logs, labels, errors, diagnostic_errors, xml_skips, *, invocation, skip_sources):
     retained = []
     if logs is None:
         return retained
@@ -667,7 +683,7 @@ def retain_unverified_reports(output, logs, labels, errors, diagnostic_errors, x
                     except (OSError, ValueError) as error:
                         (diagnostic_errors if diagnostic else errors).append(f"{label}: cannot retain {source}: {error}")
                         continue
-                    if xml_skips is not None and not diagnostic and source.suffix == ".xml":
+                    if not diagnostic and source.suffix == ".xml" and (skip_sources is None or source in skip_sources):
                         try:
                             skipped = xml_skip_cases(report_root(destination))
                         except (OSError, ValueError, ET.ParseError) as error:
@@ -904,7 +920,98 @@ def file_sha256(path):
         return hashlib.file_digest(report, "sha256").hexdigest()
 
 
-def capture_bazel_result(output, request, status):
+def read_varint(stream):
+    value = 0
+    for shift in range(0, 64, 7):
+        byte = stream.read(1)
+        if not byte and shift == 0:
+            return None
+        if not byte or shift == 63 and byte[0] > 1:
+            break
+        value |= (byte[0] & 127) << shift
+        if byte[0] < 128:
+            return value
+    raise ValueError("invalid varint in Bazel execution log")
+
+
+def read_proto_bytes(stream, length):
+    if length is None or length > INT32_MAX:
+        raise ValueError("invalid field length in Bazel execution log")
+    data = stream.read(length)
+    if len(data) != length:
+        raise ValueError("truncated Bazel execution log")
+    return data
+
+
+def proto_fields(data):
+    if not isinstance(data, bytes):
+        raise ValueError("invalid message in Bazel execution log")
+    with BytesIO(data) as stream:
+        while (tag := read_varint(stream)) is not None:
+            number, wire = divmod(tag, 8)
+            if number == 0 or wire not in {0, 1, 2, 5}:
+                raise ValueError("invalid field in Bazel execution log")
+            if wire == 0:
+                value = read_varint(stream)
+            else:
+                length = read_varint(stream) if wire == 2 else {1: 8, 5: 4}[wire]
+                value = read_proto_bytes(stream, length)
+            if value is None:
+                raise ValueError("truncated Bazel execution log")
+            yield number, value
+
+
+def spawn_xml_digests(stream):
+    # Bazel's compact spawn.proto records the invocation and the XML bytes written by TestRunner.
+    size = read_varint(stream)
+    if size is None:
+        raise ValueError("missing Bazel execution log invocation")
+    header = dict(proto_fields(read_proto_bytes(stream, size)))
+    invocation = dict(proto_fields(header.get(2, b"")))
+    if invocation.get(1) != b"SHA-256":
+        raise ValueError("Bazel execution log has no SHA-256 invocation")
+    files = {}
+    digests = {}
+    while (size := read_varint(stream)) is not None:
+        entry = dict(proto_fields(read_proto_bytes(stream, size)))
+        if 3 in entry:
+            file = dict(proto_fields(entry[3]))
+            path = file.get(1, b"")
+            if isinstance(path, bytes) and path.endswith(b"/test.xml"):
+                digest = dict(proto_fields(file.get(2, b""))).get(1, b"")
+                if isinstance(digest, bytes) and re.fullmatch(rb"[0-9a-f]{64}", digest):
+                    files[entry.get(1)] = (path, digest.decode("ascii"))
+        if 7 in entry:
+            fields = list(proto_fields(entry[7]))
+            spawn = dict(fields)
+            if spawn.get(8) != b"TestRunner" or spawn.get(9, 0) or spawn.get(10):
+                continue
+            for number, value in fields:
+                if number == 6:
+                    output = dict(proto_fields(value)).get(5)
+                    if output is not None and output in files:
+                        path, digest = files[output]
+                        digests.setdefault((spawn.get(7), path), set()).add(digest)
+    invocation_id = invocation.get(4)
+    if not isinstance(invocation_id, bytes) or not BAZEL_INVOCATION.fullmatch(invocation_id.decode("ascii")):
+        raise ValueError("invalid Bazel execution log invocation ID")
+    return invocation_id.decode("ascii"), {
+        key: next(iter(values)) for key, values in digests.items() if len(values) == 1
+    }
+
+
+def read_execution_log(path):
+    with open_regular_file(path) as compressed:
+        with subprocess.Popen(["zstd", "-dc"], stdin=compressed, stdout=subprocess.PIPE) as process:
+            with process.stdout as stream:
+                result = spawn_xml_digests(stream)
+            if process.wait():
+                raise ValueError("could not decompress the Bazel execution log")
+    return result
+
+
+def capture_bazel_result(output, request, status, spawn_log, execution_root):
+    invocation, xml_digests = read_execution_log(spawn_log)
     logs = Path((output / "testlogs-path").read_text().strip()).resolve()
     labels = set(request["labels"])
     names = {"test.xml", "test.log"} if request["evidence"] == "go-cases" else {"test.xml"}
@@ -925,12 +1032,20 @@ def capture_bazel_result(output, request, status):
                     continue
                 try:
                     source = report_source(logs, label, item, item["name"])
-                    digests[item["uri"]] = file_sha256(source)
+                    if item["name"] == "test.xml":
+                        key = (label.encode(), source.relative_to(execution_root).as_posix().encode())
+                        if key in xml_digests:
+                            digests[item["uri"]] = xml_digests[key]
+                    else:
+                        # Bazel can append stderr to test.log after the spawn closes.
+                        digests[item["uri"]] = file_sha256(source)
                 except (OSError, ValueError):
                     continue
     if len(starts) != 1 or not isinstance(starts[0], str) or not BAZEL_INVOCATION.fullmatch(starts[0]):
         raise ValueError("BEP has no unique Bazel invocation ID")
-    return {"invocation": starts[0], "console_sha256": file_sha256(output / "bazel.log"), "reports": digests}
+    if starts[0] != invocation:
+        raise ValueError("BEP invocation differs from the current Bazel execution log")
+    return {"invocation": invocation, "console_sha256": file_sha256(output / "bazel.log"), "reports": digests}
 
 
 def collect(args):
@@ -941,6 +1056,7 @@ def collect(args):
     diagnostic_errors = []
     evidence = {}
     xml_skips = []
+    unverified_xml = set()
     candidates = {}
     summaries = {}
     results = {}
@@ -1015,7 +1131,7 @@ def collect(args):
         except (OSError, ValueError):
             pass
     try:
-        with (args.output / "bep.json").open("rb") as stream:
+        with open_regular_file(args.output / "bep.json") as stream:
             for line in stream:
                 try:
                     event = read_bep_event(line)
@@ -1066,7 +1182,7 @@ def collect(args):
                     result_id = identity["testResult"]
                     label = result_id["label"]
                     results.setdefault(label, []).append((result_id, event.get("testResult", {})))
-    except OSError as error:
+    except (OSError, ValueError) as error:
         execution_errors.append(f"missing BEP: {error}")
     unbound_invocation = (
         expected_invocation is not None and reported_invocation != expected_invocation
@@ -1074,13 +1190,14 @@ def collect(args):
     )
     if started and unbound_invocation:
         execution_errors.append("BEP invocation does not match the current Bazel command")
-    diagnostic_results = {} if unbound_invocation else results.copy()
-    finished = finished_count == 1 and finished_code == 0
-    if not finished or not last_message or bep_malformed:
+    complete_stream = last_message and finished_count == 1 and not bep_malformed
+    trust_attempts = termination == "exited" and not unbound_invocation and complete_stream
+    diagnostic_results = results.copy() if trust_attempts else {}
+    if not complete_stream or finished_code != 0:
         execution_errors.append("BEP has no successful, complete buildFinished stream")
     if termination == "exited" and not started:
         execution_errors.append("BEP has no Bazel test start")
-    if termination != "exited" or unbound_invocation:
+    if not trust_attempts:
         if termination == "interrupted":
             execution_errors.append("Bazel client was interrupted; BEP events are not trusted")
         summaries.clear()
@@ -1138,6 +1255,8 @@ def collect(args):
                 try:
                     item = outputs.get(name, {})
                     source = report_source(logs, label, item, name)
+                    if name == "test.xml":
+                        unverified_xml.add(source)
                     destination.mkdir(parents=True, exist_ok=True)
                     report = destination / name
                     shutil.copyfile(source, report)
@@ -1153,6 +1272,7 @@ def collect(args):
                     if "length" in item and item["length"] != report.stat().st_size:
                         raise ValueError(f"{name} differs from BEP output length")
                     if name == "test.xml":
+                        unverified_xml.discard(source)
                         root = report_root(report)
                         skipped = xml_skip_cases(root)
                         if skipped:
@@ -1217,7 +1337,7 @@ def collect(args):
     )
     unverified = retain_unverified_reports(
         args.output, logs, request["labels"], errors, diagnostic_errors,
-        xml_skips if termination != "exited" or unbound_invocation else None,
+        xml_skips, skip_sources=unverified_xml if trust_attempts else None,
         invocation=diagnostic_run,
     ) if errors else []
     if not errors:
