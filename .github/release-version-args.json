@@ -132,7 +132,6 @@
       "packages/envoy/consumernames/",
       "packages/envoy/consumernames/pgstore/",
       "packages/envoy/dispatchbody/",
-      "packages/envoy/eventline/",
       "packages/envoy/fileerr/",
       "packages/envoy/githubrate/",
       "packages/envoy/githubrateevents/",
