@@ -241,6 +241,9 @@ export const refreshOperations: readonly string[] = [
 /** How many recent refreshes give the usual refresh time. */
 const recentRefreshes = 9;
 
+/** The most stage writes that a refresh runs in one transaction (`stageWrites`). */
+const stageBatchRows = 10_000;
+
 const refreshFailure = "The activity data refresh failed.";
 const receiptError = `CASE WHEN refresh_error IS NOT NULL THEN '${refreshFailure}' END AS refreshError`;
 
@@ -1080,6 +1083,58 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     return true;
   });
 
+  // A refresh writes the rows of its reads to the TEMP stage tables in transactions: a read's rows
+  // in transactions of up to `stageBatchRows` writes, a loop over rows in memory in one. Each
+  // commit of a TEMP write writes a TEMP journal file and discards it, about 10 KB of writes, so a
+  // commit for each row makes a read of millions of rows wait on the disk.
+  const inTransaction = db.transaction((run: () => void) => run());
+  /** Runs `write` for each of `rows`, in one transaction. */
+  function stageEach<Row>(rows: Iterable<Row>, write: (row: Row) => void) {
+    inTransaction(() => {
+      for (const row of rows) write(row);
+    });
+  }
+  /**
+   * Stage writes, run in order, in one transaction for each `stageBatchRows` of them. `read`
+   * yields the rows of a read and runs the writes that are left when the read ends or fails, so
+   * no transaction is open while the read waits for a row. A loop that `read` feeds adds a row's
+   * writes after the row's checks; when the loop itself throws, the refresh fails, and the writes
+   * that are left do not run.
+   */
+  function stageWrites() {
+    let writes: (() => void)[] = [];
+    const flush = () => {
+      const batch = writes;
+      writes = [];
+      if (batch.length > 0) stageEach(batch, (write) => write());
+    };
+    return {
+      add(write: () => void) {
+        writes.push(write);
+        if (writes.length >= stageBatchRows) flush();
+      },
+      async *read<Row>(rows: AsyncIterable<Row> | Iterable<Row>) {
+        try {
+          yield* rows;
+        } catch (error) {
+          // The rows read before the read failed are staged, so a caller that handles the failure
+          // keeps them. A failure to stage them comes before the read's failure in the order of
+          // the rows, so it is the one thrown, with the read's failure as its cause: thrown
+          // alone, the read's failure would let such a caller go on without those rows.
+          try {
+            flush();
+          } catch (stageError) {
+            if (stageError instanceof Error && stageError.cause === undefined)
+              stageError.cause = error;
+            throw stageError;
+          }
+          throw error;
+        }
+        flush();
+      },
+    };
+  }
+
   // The surfaces whose writes the last publish kept, for their `published` callbacks.
   let keptSteps: RefreshStep[] = [];
   const publish = db.transaction(function publishGeneration(
@@ -1232,6 +1287,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         db.run("DELETE FROM stage_held_sessions");
         db.run("DELETE FROM stage_link_keys");
         let sessionCut = cut;
+        // The stage writes of this refresh's reads.
+        const staged = stageWrites();
         // A refresh that follows its window from a certified generation reads only what changed.
         const delta =
           previous &&
@@ -1250,9 +1307,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // project and for its snapshot apart; an issue with no new event keeps its rows.
         const issueDelta = delta !== null && issueEventsReady.get()?.ready === 1;
         let unknownSnapshots = 0;
-        for await (const row of sources.issues(
-          issueDelta ? delta : { ...cut, previous: null },
-          signal
+        for await (const row of staged.read(
+          sources.issues(issueDelta ? delta : { ...cut, previous: null }, signal)
         )) {
           signal.throwIfAborted();
           const kept = issueDelta && row.order ? keptIssue.get(row.key) : null;
@@ -1264,16 +1320,18 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 : row.order.snapshot,
           };
           const keepSnapshot = kept != null && order?.snapshot === kept.snapshot;
-          issue.run(
-            row.key,
-            kept && order?.newest === kept.newest ? kept.project : row.project,
-            keepSnapshot ? kept.title : row.title,
-            keepSnapshot ? kept.status : row.status
-          );
-          if (order) issueOrder.run(row.key, order.newest, order.snapshot);
-          if (keepSnapshot) keepAncestors.run(row.key);
-          else if (row.ancestors !== null)
-            for (const key of row.ancestors) ancestor.run(key, row.key);
+          staged.add(() => {
+            issue.run(
+              row.key,
+              kept && order?.newest === kept.newest ? kept.project : row.project,
+              keepSnapshot ? kept.title : row.title,
+              keepSnapshot ? kept.status : row.status
+            );
+            if (order) issueOrder.run(row.key, order.newest, order.snapshot);
+            if (keepSnapshot) keepAncestors.run(row.key);
+            else if (row.ancestors !== null)
+              for (const key of row.ancestors) ancestor.run(key, row.key);
+          });
           if (order ? order.snapshot === null : row.ancestors === null) unknownSnapshots++;
         }
         if (issueDelta) {
@@ -1284,12 +1342,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // the read takes the claims written or issued since, and the kept claims stand.
         if (sources.claims) {
           const claimsDelta = delta !== null && issueClaimsReady.get()?.ready === 1;
-          for await (const row of sources.claims(
-            claimsDelta ? delta : { ...cut, previous: null },
-            signal
+          for await (const row of staged.read(
+            sources.claims(claimsDelta ? delta : { ...cut, previous: null }, signal)
           )) {
             signal.throwIfAborted();
-            claimTime.run(row.issueKey, row.sessionId, row.at);
+            staged.add(() => claimTime.run(row.issueKey, row.sessionId, row.at));
           }
           if (claimsDelta) keepClaims.run();
         }
@@ -1300,12 +1357,18 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // that commits after the observation and before the reads is named too.
         if (delta && sources.changedSessions) {
           operation = stage("reading session changes");
-          for await (const row of sources.changedSessions(
-            { ...delta, previous: delta.previousTo, observedAt: Math.max(delta.observedAt, now()) },
-            signal
+          for await (const row of staged.read(
+            sources.changedSessions(
+              {
+                ...delta,
+                previous: delta.previousTo,
+                observedAt: Math.max(delta.observedAt, now()),
+              },
+              signal
+            )
           )) {
             signal.throwIfAborted();
-            changed.run(row.host, row.sessionId);
+            staged.add(() => changed.run(row.host, row.sessionId));
           }
         }
         operation = stage("reading memberships");
@@ -1325,23 +1388,23 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           named === undefined || named.has(`${link.host}\u0000${link.sessionId}`);
         const rejected = (link: RejectedLink) => {
           if (!isNamed(link)) return;
-          rejectedLink.run(
-            link.issueKey,
-            link.host,
-            link.sessionId,
-            link.startedAt,
-            link.endedAt,
-            Number(link.invalidKey),
-            Number(link.noHost),
-            Number(link.unreadable)
-          );
-          if (named && link.transcriptTo !== undefined)
-            transcriptEnd.run(link.host, link.sessionId, link.transcriptTo);
+          staged.add(() => {
+            rejectedLink.run(
+              link.issueKey,
+              link.host,
+              link.sessionId,
+              link.startedAt,
+              link.endedAt,
+              Number(link.invalidKey),
+              Number(link.noHost),
+              Number(link.unreadable)
+            );
+            if (named && link.transcriptTo !== undefined)
+              transcriptEnd.run(link.host, link.sessionId, link.transcriptTo);
+          });
         };
-        for await (const row of sources.memberships(
-          named ? { ...cut, sessions: keys } : cut,
-          signal,
-          rejected
+        for await (const row of staged.read(
+          sources.memberships(named ? { ...cut, sessions: keys } : cut, signal, rejected)
         )) {
           signal.throwIfAborted();
           if (!isNamed(row)) continue;
@@ -1351,20 +1414,22 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             claimedIn.get(row.issueKey, row.sessionId, span.from, span.to)
               ? evidenceOrder.filter((word) => word === "claim" || row.evidence.includes(word))
               : row.evidence;
-          membership.run(
-            row.issueKey,
-            row.host,
-            row.sessionId,
-            row.title,
-            row.role,
-            row.startedAt,
-            row.endedAt,
-            JSON.stringify(evidence)
-          );
-          for (const period of mergeClaimPeriods(row.claimPeriods ?? []))
-            claimPeriod.run(row.issueKey, row.host, row.sessionId, period.from, period.to);
-          if (named && row.transcriptTo !== undefined)
-            transcriptEnd.run(row.host, row.sessionId, row.transcriptTo);
+          staged.add(() => {
+            membership.run(
+              row.issueKey,
+              row.host,
+              row.sessionId,
+              row.title,
+              row.role,
+              row.startedAt,
+              row.endedAt,
+              JSON.stringify(evidence)
+            );
+            for (const period of mergeClaimPeriods(row.claimPeriods ?? []))
+              claimPeriod.run(row.issueKey, row.host, row.sessionId, period.from, period.to);
+            if (named && row.transcriptTo !== undefined)
+              transcriptEnd.run(row.host, row.sessionId, row.transcriptTo);
+          });
         }
         // The coverage read counts the window's rejected links and names its links' hosts, from
         // the links this refresh read and kept.
@@ -1391,17 +1456,19 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           if (keyed) keepExperiments.run(from, to);
           const rows =
             experimentCut.sessions?.length === 0 ? [] : sources.experiments(experimentCut, signal);
-          for await (const row of rows) {
+          for await (const row of staged.read(rows)) {
             signal.throwIfAborted();
-            putExperiment.run(
-              row.experimentId,
-              row.host,
-              row.sessionId,
-              row.title,
-              row.role,
-              row.startedAt,
-              row.endedAt,
-              JSON.stringify([row.evidence])
+            staged.add(() =>
+              putExperiment.run(
+                row.experimentId,
+                row.host,
+                row.sessionId,
+                row.title,
+                row.role,
+                row.startedAt,
+                row.endedAt,
+                JSON.stringify([row.evidence])
+              )
             );
           }
           const detail =
@@ -1469,23 +1536,24 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               shown.add(`${row.host}\u0000${row.sessionId}`);
             }
             const released: string[] = [];
-            for (const { host, sessionId } of missing) {
-              if (shown.has(`${host}\u0000${sessionId}`)) continue;
+            const previousObservedAt = previous.observedAt;
+            stageEach(missing, ({ host, sessionId }) => {
+              if (shown.has(`${host}\u0000${sessionId}`)) return;
               const before = heldBefore.get(host, sessionId);
               const firstHeldAt = before?.firstHeldAt ?? observedAt;
               const refreshes = (before?.refreshes ?? 0) + 1;
               if (refreshes >= heldRefreshLimit || observedAt - firstHeldAt > heldTimeLimitMs) {
                 released.push(`${host} ${sessionId}`);
-                continue;
+                return;
               }
               holdSession.run(
                 host,
                 sessionId,
                 firstHeldAt,
                 refreshes,
-                delta === null ? observedAt : (before?.dataAt ?? previous.observedAt)
+                delta === null ? observedAt : (before?.dataAt ?? previousObservedAt)
               );
-            }
+            });
             if (released.length > 0)
               console.warn(
                 `Activity let ${released.length} sessions leave that the store has shown no row for in ${heldRefreshLimit} refreshes or for an hour: ${released.join(", ")}`
@@ -1510,12 +1578,16 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           let unreadCode = 0;
           const readRevisions = async (revisionCut: ReadCut) => {
             try {
-              for await (const row of sources.intervalRevisions?.(revisionCut, signal) ?? []) {
+              for await (const row of staged.read(
+                sources.intervalRevisions?.(revisionCut, signal) ?? []
+              )) {
                 signal.throwIfAborted();
                 const certified = row.certified === true ? 1 : 0;
                 const refused = row.refused === true ? 1 : 0;
-                revision.run(certified, refused, row.host, row.sessionId, row.revision);
-                revisionAnswer.run(row.host, row.sessionId, row.revision, certified, refused);
+                staged.add(() => {
+                  revision.run(certified, refused, row.host, row.sessionId, row.revision);
+                  revisionAnswer.run(row.host, row.sessionId, row.revision, certified, refused);
+                });
               }
             } catch (error) {
               if (signal.aborted || !(error instanceof UnreadSessionsError)) throw error;
@@ -1537,7 +1609,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               : null;
           if (moved) {
             db.run("DELETE FROM stage_revision_keys");
-            for (const { host, sessionId } of moved) revisionKey.run(host, sessionId);
+            stageEach(moved, ({ host, sessionId }) => revisionKey.run(host, sessionId));
             pickRevisionKeys();
             const keys = revisionKeys.all();
             if (keys.length > 0) await readRevisions({ ...cut, sessions: keys });
@@ -1552,10 +1624,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             // certificate that waits: its certified work stays counted through its last frontier,
             // as for any pending certificate, and the next refresh reads its revision again,
             // because it keeps no answer.
-            for (const { host, sessionId } of unread) {
+            stageEach(unread, ({ host, sessionId }) => {
               keepLastRevision.run(host, sessionId);
               forgetRevisionAnswer.run(host, sessionId);
-            }
+            });
             console.error(
               `Activity could not read the classifier revisions of ${unread.length} sessions (ClickHouse ${unreadCode}); they keep their last certified work.`
             );
@@ -1684,10 +1756,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           return true;
         };
         if (verifiedSavedWork) {
-          for (const row of retryCertificates.all()) {
+          stageEach(retryCertificates.all(), (row) => {
             if (revisionRetreated(row.revision, row.savedRevision) && keepUnresolved(row))
               changeWork.run(row.host, row.sessionId);
-          }
+          });
         }
         const keepRecovered = (
           proof: RecoverableWorkProof,
@@ -1761,7 +1833,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             revision === null ? [] : [{ host, sessionId, revision }]
           );
           const proofs = await readRecoveryCatalog(requested);
-          for (const row of pending) {
+          stageEach(pending, (row) => {
             const { host, sessionId, savedThrough } = row;
             const proof = proofs.get(`${host}\u0000${sessionId}`);
             if (!proof || !keepRecovered(proof, row)) {
@@ -1769,8 +1841,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               if (canRead) recoveryKeys.push({ host, sessionId, revision: proof.revision });
               if (canRead || savedThrough !== null) changeWork.run(host, sessionId);
             }
-          }
-          for (const row of freshWork.all(delta === null ? 0 : 1, to, previousTo)) {
+          });
+          stageEach(freshWork.all(delta === null ? 0 : 1, to, previousTo), (row) => {
             const {
               host,
               sessionId,
@@ -1781,7 +1853,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               savedFrom,
               savedTo,
             } = row;
-            if (unresolvedRecovery.has(`${host}\u0000${sessionId}`)) continue;
+            if (unresolvedRecovery.has(`${host}\u0000${sessionId}`)) return;
             if (revision === null || transcriptThrough === null)
               throw new Error(
                 "A certified session is missing its revision or transcript coverage."
@@ -1791,7 +1863,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               (savedThrough !== null && transcriptThrough < savedThrough)
             ) {
               retainedWork.run(host, sessionId);
-              continue;
+              return;
             }
             if (
               delta &&
@@ -1810,20 +1882,22 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               freshKeys.push({ host, sessionId, revision });
               changeWork.run(host, sessionId);
             }
-          }
+          });
         }
         operation = stage("reading markers");
-        for await (const row of sources.markers(sessionCut, signal)) {
+        for await (const row of staged.read(sources.markers(sessionCut, signal))) {
           signal.throwIfAborted();
-          marker.run(
-            row.issueKey,
-            row.id,
-            row.at,
-            row.kind,
-            row.label,
-            row.href,
-            row.host ?? null,
-            row.sessionId ?? null
+          staged.add(() =>
+            marker.run(
+              row.issueKey,
+              row.id,
+              row.at,
+              row.kind,
+              row.label,
+              row.href,
+              row.host ?? null,
+              row.sessionId ?? null
+            )
           );
         }
         // A refresh after a full one reads the Dispatch marks of the events written since; the
@@ -1940,12 +2014,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               const unread = { issues: skippedKeys.length, of: allKeys.length };
               stageGaps.set(project, { since, cause, unread });
             }
-            for (const row of rows) {
+            stageEach(rows, (row) => {
               const key = `${row.issueKey}\u0000${row.id}`;
-              if (stored.has(key)) continue;
+              if (stored.has(key)) return;
               stored.add(key);
               marker.run(row.issueKey, row.id, row.at, row.kind, row.label, row.href, null, null);
-            }
+            });
           }
         }
         for (const [project, { since, cause, unread }] of stageGaps)
@@ -1957,12 +2031,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             stageMarksMissingDetail(project, since, cause, unread),
             null
           );
-        for (const { issue_key: key } of missingIssueKeys.all()) {
+        stageEach(missingIssueKeys.all(), ({ issue_key: key }) => {
           const separator = key.lastIndexOf("-");
           if (separator < 1) throw new Error("Cannot determine the project of a referenced issue.");
           issue.run(key, key.slice(0, separator), null, null);
           unknownSnapshots++;
-        }
+        });
         if (!readProofs) await readCoverage();
         if (unknownSnapshots > 0) {
           coverage.run(
@@ -1997,19 +2071,21 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             Math.min(start, observedSpan?.from ?? start, savedSpan?.from ?? start)
           );
           const lastRecord = Math.max(observedSpan?.to ?? -Infinity, savedSpan?.last ?? -Infinity);
-          stagePreviousWork(
-            host,
-            sessionId,
-            intervals,
-            { from: classified.from, to: end },
-            { from: spanFrom, to: Math.min(through, Math.max(end, lastRecord)) }
-          );
-          recordPriorSpan.run(
-            host,
-            sessionId,
-            spanFrom,
-            Math.min(through, Math.max(end, lastRecord + 1))
-          );
+          staged.add(() => {
+            stagePreviousWork(
+              host,
+              sessionId,
+              intervals,
+              { from: classified.from, to: end },
+              { from: spanFrom, to: Math.min(through, Math.max(end, lastRecord)) }
+            );
+            recordPriorSpan.run(
+              host,
+              sessionId,
+              spanFrom,
+              Math.min(through, Math.max(end, lastRecord + 1))
+            );
+          });
         }
         if (delta === null && experimentSessions.length > 0)
           sessionCut = { ...cut, sessions: allSessionKeys.all() };
@@ -2031,9 +2107,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         };
         if (sessionCut.sessions?.length !== 0) {
           operation = stage("reading activity");
-          for await (const row of sources.activity(sessionCut, signal)) {
+          for await (const row of staged.read(sources.activity(sessionCut, signal))) {
             signal.throwIfAborted();
-            activity.run(row.host, row.sessionId, row.at, row.count);
+            staged.add(() => activity.run(row.host, row.sessionId, row.at, row.count));
           }
         }
         const spanCut =
@@ -2042,13 +2118,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           const observe = createSpanStager(db);
           if (sources.transcriptSpans) {
             operation = stage("reading transcript spans");
-            for await (const row of sources.transcriptSpans(spanCut, signal)) {
+            for await (const row of staged.read(sources.transcriptSpans(spanCut, signal))) {
               signal.throwIfAborted();
               const key = `${row.host}\u0000${row.sessionId}`;
               if (spans.has(key)) throw new Error("A transcript span repeats a session.");
               spans.set(key, row);
               // The span ends at its last event; the observed span includes that instant.
-              observe(row.host, row.sessionId, row.from, row.to + 1);
+              staged.add(() => observe(row.host, row.sessionId, row.from, row.to + 1));
             }
           }
         }
@@ -2065,7 +2141,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         if (intervalCut.sessions?.length !== 0) {
           operation = stage("reading classifier intervals");
           const seen = new Set<string>();
-          for await (const group of sources.intervals(intervalCut, signal)) {
+          for await (const group of staged.read(sources.intervals(intervalCut, signal))) {
             signal.throwIfAborted();
             const key = `${group.host}\u0000${group.sessionId}`;
             if (unresolvedRecovery.has(key)) continue;
@@ -2083,22 +2159,26 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 priorProof.get(group.host, group.sessionId)?.savedRevision ?? null
               )
             ) {
-              retainedWork.run(group.host, group.sessionId);
+              staged.add(() => retainedWork.run(group.host, group.sessionId));
               continue;
             }
             const revisions = new Set(group.intervals.map((row) => row.revision ?? null));
-            for (const revision of revisions)
-              intervalRevision.run(group.host, group.sessionId, revision);
+            staged.add(() => {
+              for (const revision of revisions)
+                intervalRevision.run(group.host, group.sessionId, revision);
+            });
             if (revisions.size !== 1 || !revisions.has(proof.revision)) {
               keepPriorIntervals(group);
               continue;
             }
-            stageWork(
-              group.host,
-              group.sessionId,
-              group.intervals,
-              group.classified,
-              spans.get(key)
+            staged.add(() =>
+              stageWork(
+                group.host,
+                group.sessionId,
+                group.intervals,
+                group.classified,
+                spans.get(key)
+              )
             );
             rememberExtent(key, group.host, group.sessionId, group.intervals);
           }
@@ -2141,10 +2221,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             ])
           );
           if (sessions.length > 0)
-            for await (const group of readRecovery(
-              sessions,
-              sources.recoverableWork.bind(sources),
-              "intervals"
+            for await (const group of staged.read(
+              readRecovery(sessions, sources.recoverableWork.bind(sources), "intervals")
             )) {
               signal.throwIfAborted();
               const { host, sessionId, completeThrough } = group;
@@ -2179,29 +2257,41 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                   saved
                 )
               ) {
-                clearStagedWork.run(host, sessionId);
+                staged.add(() => clearStagedWork.run(host, sessionId));
                 extents.delete(key);
                 continue;
               }
               const span = spans.get(key);
-              clearStagedWork.run(host, sessionId);
-              stageWork(
-                host,
-                sessionId,
-                intervals,
-                { from: group.classified.from, to: Math.min(group.classified.to, completeThrough) },
-                span && { ...span, to: Math.min(span.to, end) }
-              );
-              recoveredCoverage.run(host, sessionId, completeThrough);
-              const measuringAgain =
-                saved?.savedRevision === effectiveRevision ? saved.measuringAgain : 0;
-              recordRecoveredWork.run(host, sessionId, from, to, measuringAgain, effectiveRevision);
+              staged.add(() => {
+                clearStagedWork.run(host, sessionId);
+                stageWork(
+                  host,
+                  sessionId,
+                  intervals,
+                  {
+                    from: group.classified.from,
+                    to: Math.min(group.classified.to, completeThrough),
+                  },
+                  span && { ...span, to: Math.min(span.to, end) }
+                );
+                recoveredCoverage.run(host, sessionId, completeThrough);
+                const measuringAgain =
+                  saved?.savedRevision === effectiveRevision ? saved.measuringAgain : 0;
+                recordRecoveredWork.run(
+                  host,
+                  sessionId,
+                  from,
+                  to,
+                  measuringAgain,
+                  effectiveRevision
+                );
+              });
               rememberExtent(key, host, sessionId, intervals);
             }
         }
-        for (const [key, session] of unresolvedRecovery) {
+        stageEach(unresolvedRecovery, ([key, session]) => {
           const { host, sessionId } = session;
-          if (stagedWorkCoverage.get(host, sessionId)) continue;
+          if (stagedWorkCoverage.get(host, sessionId)) return;
           failRecovery.run(host, sessionId);
           clearStagedWork.run(host, sessionId);
           extents.delete(key);
@@ -2209,24 +2299,24 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             changeWork.run(host, sessionId);
             retainedWork.run(host, sessionId);
           }
-        }
+        });
         if (readProofs || unresolvedRecovery.size > 0) {
           const observe = createSpanStager(db);
-          for (const { host, sessionId } of changedRetainedWork.all()) {
+          stageEach(changedRetainedWork.all(), ({ host, sessionId }) => {
             const extent = savedWorkExtent(host, sessionId);
             const saved = priorProof.get(host, sessionId);
-            if (!extent || !saved) continue;
+            if (!extent || !saved) return;
             const start = Math.max(extent.from, saved.savedFrom);
             const end = Math.min(extent.to, saved.savedTo, saved.savedThrough);
             if (start < end) observe(host, sessionId, start, end);
-          }
+          });
         }
         if (extents.size > 0) {
           const observe = createSpanStager(db);
-          for (const { host, sessionId } of countedSessions.all()) {
+          stageEach(countedSessions.all(), ({ host, sessionId }) => {
             const extent = extents.get(`${host}\u0000${sessionId}`);
             if (extent) observe(...extent);
-          }
+          });
           extents.clear();
         }
         stageKeptWork(db, from, to);
@@ -2237,17 +2327,20 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             .filter(({ host, sessionId }) => !unresolvedRecovery.has(`${host}\u0000${sessionId}`));
           if (revisions.length > 0) {
             operation = "reading previous certified intervals";
-            for await (const group of readRecovery<SessionIntervals, PriorIntervalRevision>(
-              revisions,
-              (request, readSignal) => previousIntervals(request, request.sessions, readSignal),
-              "intervals"
+            for await (const group of staged.read(
+              readRecovery<SessionIntervals, PriorIntervalRevision>(
+                revisions,
+                (request, readSignal) => previousIntervals(request, request.sessions, readSignal),
+                "intervals"
+              )
             )) {
               signal.throwIfAborted();
               keepPriorIntervals(group);
             }
-            for (const { host, sessionId } of revisions)
+            stageEach(revisions, ({ host, sessionId }) => {
               if (unresolvedRecovery.has(`${host}\u0000${sessionId}`))
                 failRecovery.run(host, sessionId);
+            });
           }
         }
         if (sources.workReplacements) {
@@ -2262,13 +2355,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               (min, candidate) => Math.min(min, candidate.since),
               observedAt
             );
-            for await (const { host, sessionId } of sources.workReplacements(
-              { ...cut, previous: since },
-              candidates,
-              signal
+            for await (const { host, sessionId } of staged.read(
+              sources.workReplacements({ ...cut, previous: since }, candidates, signal)
             )) {
               signal.throwIfAborted();
-              markReplacement.run(host, sessionId);
+              staged.add(() => markReplacement.run(host, sessionId));
             }
           }
         }
