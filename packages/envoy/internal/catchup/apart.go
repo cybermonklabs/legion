@@ -3,7 +3,6 @@ package catchup
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -109,5 +108,3 @@ func (p *logins) subscriptions() (standing []*nats.Subscription) {
 	}
 	return standing
 }
-
-func refusesQueue(err error) bool { return strings.Contains(err.Error(), "using queue") }

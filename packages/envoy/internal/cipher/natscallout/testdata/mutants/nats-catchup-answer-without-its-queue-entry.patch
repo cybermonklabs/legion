@@ -5,10 +5,10 @@
 # must fail: TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore/as-answered
 --- a/packages/envoy/natsgrant/catchup.go
 +++ b/packages/envoy/natsgrant/catchup.go
-@@ -48,6 +48,6 @@
+@@ -42,6 +42,6 @@
  func CatchupAnswer() Permissions {
  	return built(Permissions{
- 		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>"},
+ 		Publish:   []string{native.SessionInboxPrefix + "*.*." + native.CatchupReplyToken + ".>"},
 -		Subscribe: []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue},
 +		Subscribe: []string{CatchupHeartbeats},
  	})

@@ -3,16 +3,10 @@ package natsgrant
 import "github.com/sjawhar/envoy/listenerwire/native"
 
 const (
-	heartbeatVerb     = "heartbeat"
-	readServiceKey    = "_read_service"
-	catchupReplyToken = "catchup"
-)
-
-const (
 	// CatchupHeartbeats is the subject of every session's heartbeat to the read service, to which each
 	// of its replicas subscribes, for a time after its start and after each loss of its connection with no
 	// queue, and else in the queue CatchupQueue.
-	CatchupHeartbeats = native.CatchupPrefix + heartbeatVerb + ".session.*.*"
+	CatchupHeartbeats = native.CatchupPrefix + native.HeartbeatVerb + ".session.*.*"
 	// CatchupQueue is the queue in which the read service's replicas share the heartbeats.
 	CatchupQueue = "envoy-catchup"
 	// CatchupStoreInbox is the inbox prefix (nats.CustomInboxPrefix) of the read service's storage
@@ -30,7 +24,7 @@ func CatchupStore() Permissions {
 	return built(Permissions{
 		Publish: []string{
 			kvSubjects + native.PresenceBucket + ".>",
-			jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket + "." + kvSubjects + native.PresenceBucket + "." + readServiceKey,
+			jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket + "." + kvSubjects + native.PresenceBucket + "." + native.ReadServiceKey,
 		},
 		Subscribe: []string{CatchupStoreInbox + ".>"},
 	})
@@ -47,7 +41,7 @@ func CatchupStore() Permissions {
 // run it. The login makes no request, so it has no inbox.
 func CatchupAnswer() Permissions {
 	return built(Permissions{
-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>"},
+		Publish:   []string{native.SessionInboxPrefix + "*.*." + native.CatchupReplyToken + ".>"},
 		Subscribe: []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue},
 	})
 }

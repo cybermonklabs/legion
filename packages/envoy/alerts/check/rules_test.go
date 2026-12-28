@@ -27,7 +27,7 @@ import (
 
 var (
 	rulesFile      = filepath.Join("..", "delivery.rules.yaml")
-	ruleTestsFile  = filepath.Join("..", "delivery.rules.test.yaml")
+	ruleTestFiles  = filepath.Join("..", "*.rules.test.yaml")
 	listenerSeries = filepath.Join("..", "..", "cmd", "listener", "testdata", "served-series.txt")
 	probeSeries    = filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt")
 	catchupSeries  = filepath.Join("..", "..", "cmd", "catchup", "testdata", "served-series.txt")
@@ -220,30 +220,36 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
 	served := servedSeries(t)
-	raw, err := os.ReadFile(ruleTestsFile)
-	if err != nil {
-		t.Fatalf("read %s: %v", ruleTestsFile, err)
-	}
-	var tests ruleTests
-	if err := yaml.Unmarshal(raw, &tests); err != nil {
-		t.Fatalf("decode %s: %v", ruleTestsFile, err)
-	}
-	var problems []string
-	if !slices.Equal(tests.RuleFiles, []string{renderedFile}) {
-		problems = append(problems, fmt.Sprintf("its rule_files are %q, and the rule tests run on the committed render alone, %s", tests.RuleFiles, renderedFile))
-	}
-	if d, err := duration(tests.EvaluationInterval); err != nil || d != evaluationInterval {
-		problems = append(problems, fmt.Sprintf("its evaluation_interval is %q, and the rules are evaluated every %s", tests.EvaluationInterval, evaluationInterval))
-	}
 	ruleNames := make(map[string]bool, len(rules))
 	for _, r := range rules {
 		ruleNames[r.source.Name] = true
 	}
-	groups := make([]testGroup, len(tests.Tests))
-	for i, g := range tests.Tests {
-		var groupProblems []string
-		groups[i], groupProblems = readGroup(g, served, ruleNames)
-		problems = append(problems, groupProblems...)
+	files, err := filepath.Glob(ruleTestFiles)
+	if err != nil {
+		t.Fatalf("list %s: %v", ruleTestFiles, err)
+	}
+	var problems []string
+	var groups []testGroup
+	for _, path := range files {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		var tests ruleTests
+		if err := yaml.Unmarshal(raw, &tests); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		if !slices.Equal(tests.RuleFiles, []string{renderedFile}) {
+			problems = append(problems, fmt.Sprintf("the rule_files of %s are %q, and the rule tests run on the committed render alone, %s", path, tests.RuleFiles, renderedFile))
+		}
+		if d, err := duration(tests.EvaluationInterval); err != nil || d != evaluationInterval {
+			problems = append(problems, fmt.Sprintf("the evaluation_interval of %s is %q, and the rules are evaluated every %s", path, tests.EvaluationInterval, evaluationInterval))
+		}
+		for _, g := range tests.Tests {
+			group, groupProblems := readGroup(g, served, ruleNames)
+			groups = append(groups, group)
+			problems = append(problems, groupProblems...)
+		}
 	}
 
 	for _, r := range rules {
@@ -289,7 +295,7 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 		}
 	}
 	if len(problems) > 0 {
-		t.Fatalf("the rule tests of %s:\n%s", ruleTestsFile, strings.Join(problems, "\n"))
+		t.Fatalf("the rule tests of %s:\n%s", strings.Join(files, " and "), strings.Join(problems, "\n"))
 	}
 }
 

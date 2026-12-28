@@ -46,6 +46,13 @@ func RefusedPublishSubject(err error) (string, bool) {
 	return subject, true
 }
 
+// RefusedSubscription is the subject and the queue of the subscription that the NATS server refuses with err,
+// and queue is empty where the server names none. ok is false where err refuses no subscription.
+func RefusedSubscription(err error) (subject, queue string, ok bool) {
+	refusal, ok := readSubscriptionRefusal(err)
+	return refusal.subject, refusal.queue, ok
+}
+
 const publishDenialRetention = time.Minute
 
 const publishDenialDepth = 256

@@ -344,7 +344,9 @@ func endedUnsent(ctx context.Context, conn *nats.Conn) error {
 	return ctx.Err()
 }
 
-func awaitConnected(ctx context.Context, conn *nats.Conn) error {
+// AwaitConnected waits within ctx until conn is connected. It also returns nil where conn is nil or closed,
+// since no wait brings such a connection back.
+func AwaitConnected(ctx context.Context, conn *nats.Conn) error {
 	if conn == nil {
 		return nil
 	}

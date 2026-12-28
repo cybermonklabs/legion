@@ -249,7 +249,7 @@ func (r *RoleServiceRequester) keepConnection(ctx context.Context, conn *nats.Co
 
 func (r *RoleServiceRequester) probeEachConnection(ctx context.Context, conn *nats.Conn) {
 	for {
-		if awaitConnected(ctx, conn) != nil || ctx.Err() != nil || conn.IsClosed() {
+		if AwaitConnected(ctx, conn) != nil || ctx.Err() != nil || conn.IsClosed() {
 			return
 		}
 		watch := watchUnowned(conn)
