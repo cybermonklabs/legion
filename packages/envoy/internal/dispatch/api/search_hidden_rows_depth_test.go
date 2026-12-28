@@ -181,10 +181,23 @@ type depthStep struct {
 
 func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep) {
 	fixture, twin := newDepthWorld(t, "fixture", filled), newDepthWorld(t, "twin", filled)
+	targets := depthTargets(depthQuery, "&keywords_only=true")
 	read := func(phase string, below bool) {
 		t.Run(phase, func(t *testing.T) {
-			for _, target := range depthTargets(depthQuery, "&keywords_only=true") {
-				got, want := fixture.search(t, target), twin.search(t, target)
+			var answered, wanted []depthAnswer
+			onBothSides(t,
+				func(t *testing.T) {
+					for _, target := range targets {
+						answered = append(answered, fixture.search(t, target))
+					}
+				},
+				func(t *testing.T) {
+					for _, target := range targets {
+						wanted = append(wanted, twin.search(t, target))
+					}
+				})
+			for index := range min(len(answered), len(wanted)) {
+				target, got, want := targets[index], answered[index], wanted[index]
 				for _, side := range []struct {
 					w      *depthWorld
 					answer depthAnswer
@@ -212,132 +225,141 @@ func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep) {
 			}
 		})
 	}
+	onBoth := func(what string, run func(t *testing.T, w *depthWorld)) {
+		if !t.Run(what, func(t *testing.T) {
+			onBothSides(t, func(t *testing.T) { run(t, fixture) }, func(t *testing.T) { run(t, twin) })
+		}) {
+			t.FailNow()
+		}
+	}
 	below := false
 	for _, step := range steps {
-		if step.fixture != nil {
-			step.fixture(fixture, t)
-		}
-		if step.twin != nil {
-			step.twin(twin, t)
-		}
-		below = below || step.below
-		for _, w := range []*depthWorld{fixture, twin} {
+		onBoth(step.name, func(t *testing.T, w *depthWorld) {
+			write := step.fixture
+			if w == twin {
+				write = step.twin
+			}
+			if write != nil {
+				write(w, t)
+			}
 			awaitBackgroundWrites(t, w.served)
-		}
+		})
+		below = below || step.below
 		read(step.name+", before the search items worker takes it", below)
-		for _, w := range []*depthWorld{fixture, twin} {
+		onBoth(step.name+", the search items worker takes it", func(t *testing.T, w *depthWorld) {
 			drainSearchItems(t, t.Context(), w.database)
-		}
+		})
 		read(step.name+", after the search items worker takes it", below)
 	}
 	requireBothPaths(t, "the fixture's searches", fixture.paths)
 }
 
 // TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth holds the depth of each kind's keyword list to the
-// rows its reader may read, with each class of row that reader may not read, depthCrowd strong
-// of each, beside depthReadings weak readable comments: the readable comments and reachable are the
-// twin's, and the readable comments themselves, at each step at which the comment kind holds fewer
-// readable matches than its depth, and total and total_capped are the twin's at every step, before
-// the search items worker takes each step and after. Each path scans each kind through an index
-// of its own and applies the reader's access in that scan, so every read runs on both: bob's
-// search of every project on the wide path and his search of the items updated since 2000 on the
-// narrow one, each asserting the path its record names, and each subtest fails unless its
-// searches read both.
+// rows its reader may read, with depthCrowd strong rows that reader may not read of another
+// project, and as many of a project taken away, beside depthReadings weak readable comments: the
+// readable comments and reachable are the twin's, and the readable comments themselves, at each
+// step at which the comment kind holds fewer readable matches than its depth, and total and
+// total_capped are the twin's at every step, before the search items worker takes each step and
+// after. REVK's crowd is readable until the step that makes REVK private, which the twin deletes
+// through the route at that step; PRIV's crowd is written on the fixture, changed and deleted.
 //
-//   - Another project and access taken away: REVK's crowd is readable until the step
-//     that makes REVK private, which the twin deletes through the route at that step; PRIV's crowd
-//     is written on the fixture, changed and deleted.
-//   - Deleted while readable: a readable crowd deleted through the route, read against the readable
-//     comments alone, before the worker takes the deletes and after.
-//   - The control: PRIV's crowd, made readable on a copy, is counted and fills the depth, and no
-//     readable comment is on the first page beside it.
+// Each path scans each kind through an index of its own and applies the reader's access in that
+// scan, so every read of this test, of TestRowsDeletedWhileReadableTakeNoPlaceInAKindsKeywordDepth
+// and of TestACrowdMadeReadableFillsAKindsKeywordDepth runs on both: bob's search of every project
+// on the wide path and his search of the items updated since 2000 on the narrow one, each asserting
+// the path its record names, and each test fails unless its searches read both.
 func TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth(t *testing.T) {
 	t.Parallel()
-	t.Run("another project and access taken away", func(t *testing.T) {
-		t.Parallel()
-		filled := depthFilled(t, "the depth fixture with REVK's readable crowd (TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth)",
-			func(t *testing.T, handler http.Handler, _ *store.Store, _ Deps) {
-				relay := createInteractionIssue(t, handler, "REVK", hiddenRowsRelayTitle, "").Key
-				for index := range depthCrowd {
-					createThreadComment(t, handler, relay, map[string]any{"body": fmt.Sprintf(depthHidden, "relay", index+1)}, "alice")
-				}
-			})
-		relayCrowd := func(w *depthWorld, t *testing.T) []string {
-			return w.comments(t, `select 'comment ' || c.id::text from comments c join issues i on i.key = c.issue_key where i.project_key = 'REVK' and strpos(c.body, 'relay') > 0`)
-		}
-		runDepthWalk(t, filled, []depthStep{
-			{name: "add PRIV's crowd", fixture: func(w *depthWorld, t *testing.T) {
-				w.hide(w.postCrowd(t, "PRIV", "private"))
-			}},
-			{name: "change their text", fixture: func(w *depthWorld, t *testing.T) {
-				w.changeCrowd(t, "private")
-			}},
-			{name: "take REVK away from the reader", below: true,
-				fixture: func(w *depthWorld, t *testing.T) {
-					makeProjectPrivate(t, w.database, w.deps, "REVK")
-					w.hide(relayCrowd(w, t))
-				},
-				twin: func(w *depthWorld, t *testing.T) { w.deleteCrowd(t, relayCrowd(w, t)) }},
-			{name: "delete PRIV's crowd", fixture: func(w *depthWorld, t *testing.T) { w.deleteCrowd(t, w.crowd["private"]) }},
+	filled := depthFilled(t, "the depth fixture with REVK's readable crowd (TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth)",
+		func(t *testing.T, handler http.Handler, _ *store.Store, _ Deps) {
+			relay := createInteractionIssue(t, handler, "REVK", hiddenRowsRelayTitle, "").Key
+			for index := range depthCrowd {
+				createThreadComment(t, handler, relay, map[string]any{"body": fmt.Sprintf(depthHidden, "relay", index+1)}, "alice")
+			}
 		})
+	relayCrowd := func(w *depthWorld, t *testing.T) []string {
+		return w.comments(t, `select 'comment ' || c.id::text from comments c join issues i on i.key = c.issue_key where i.project_key = 'REVK' and strpos(c.body, 'relay') > 0`)
+	}
+	runDepthWalk(t, filled, []depthStep{
+		{name: "add PRIV's crowd", fixture: func(w *depthWorld, t *testing.T) {
+			w.hide(w.postCrowd(t, "PRIV", "private"))
+		}},
+		{name: "change their text", fixture: func(w *depthWorld, t *testing.T) {
+			w.changeCrowd(t, "private")
+		}},
+		{name: "take REVK away from the reader", below: true,
+			fixture: func(w *depthWorld, t *testing.T) {
+				makeProjectPrivate(t, w.database, w.deps, "REVK")
+				w.hide(relayCrowd(w, t))
+			},
+			twin: func(w *depthWorld, t *testing.T) { w.deleteCrowd(t, relayCrowd(w, t)) }},
+		{name: "delete PRIV's crowd", fixture: func(w *depthWorld, t *testing.T) { w.deleteCrowd(t, w.crowd["private"]) }},
 	})
-	t.Run("control: the crowd made readable on a copy fills the depth ahead of the readable comments", func(t *testing.T) {
-		t.Parallel()
-		w := newDepthWorld(t, "control", depthFilled(t, "the depth fixture (TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth)", nil))
-		w.postCrowd(t, "PRIV", "private")
-		accessWrite(t, w.database, "make PRIV public", func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(t.Context(), tx, w.deps.Events, "PRIV", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
-			return err
-		})
-		awaitBackgroundWrites(t, w.served)
-		drainSearchItems(t, t.Context(), w.database)
+}
+
+// TestACrowdMadeReadableFillsAKindsKeywordDepth is the control of
+// TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth: PRIV's crowd, made readable on a copy, is counted
+// and fills the depth, and no weak readable comment is on the first page beside it.
+func TestACrowdMadeReadableFillsAKindsKeywordDepth(t *testing.T) {
+	t.Parallel()
+	w := newDepthWorld(t, "control", depthFilled(t, "the depth fixture (TestACrowdMadeReadableFillsAKindsKeywordDepth)", nil))
+	w.postCrowd(t, "PRIV", "private")
+	accessWrite(t, w.database, "make PRIV public", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, w.deps.Events, "PRIV", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	awaitBackgroundWrites(t, w.served)
+	drainSearchItems(t, t.Context(), w.database)
+	for _, target := range depthTargets(depthQuery, "&keywords_only=true") {
+		answer := w.search(t, target)
+		if want := depthReadings + depthCrowd; answer.total != want || answer.reachable != contracts.SearchKindDepth {
+			t.Errorf("%s answered %s once the crowd is readable, want total %d and reachable %d", target.target, answer.rendering, want, contracts.SearchKindDepth)
+		}
+		for _, item := range w.readable {
+			if slices.Contains(answer.hits, item) {
+				t.Errorf("%s answered the weak readable comment %s on its first page beside %d stronger crowd comments: the crowd does not match the query more strongly", target.target, item, depthCrowd)
+			}
+		}
+	}
+	requireBothPaths(t, "the control's searches", w.paths)
+}
+
+// TestRowsDeletedWhileReadableTakeNoPlaceInAKindsKeywordDepth deletes a readable crowd that fills
+// the depth through the route, and holds each read to the weak readable comments alone, before the
+// search items worker takes the deletes and after.
+func TestRowsDeletedWhileReadableTakeNoPlaceInAKindsKeywordDepth(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, hiddenRowsServerOptions(t, storetest.Open(t)))
+	w := &depthWorld{side: "fixture", handler: handler, database: database, served: served, hidden: map[string]bool{}, crowd: map[string][]string{},
+		paths: map[string]int{}}
+	host := createInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
+	for index := range depthReadings {
+		w.readable = append(w.readable, "comment "+createThreadComment(t, handler, host, map[string]any{"body": fmt.Sprintf(depthReadable, index+1)}, "alice").ID)
+	}
+	w.postCrowd(t, "HOME", "withdrawn")
+	awaitBackgroundWrites(t, served)
+	drainSearchItems(t, t.Context(), database)
+	readable := slices.Sorted(slices.Values(w.readable))
+	for _, target := range depthTargets(depthQuery, "&keywords_only=true") {
+		if crowded := w.search(t, target); crowded.total != depthReadings+depthCrowd || crowded.reachable != contracts.SearchKindDepth {
+			t.Fatalf("%s answered %s before the deletes, want total %d and reachable %d: the readable crowd fills the depth", target.target, crowded.rendering, depthReadings+depthCrowd, contracts.SearchKindDepth)
+		}
+	}
+	w.deleteCrowd(t, w.crowd["withdrawn"])
+	awaitBackgroundWrites(t, served)
+	for _, phase := range []string{"before the search items worker takes the deletes", "after it takes them"} {
+		if phase != "before the search items worker takes the deletes" {
+			drainSearchItems(t, t.Context(), database)
+		}
 		for _, target := range depthTargets(depthQuery, "&keywords_only=true") {
 			answer := w.search(t, target)
-			if want := depthReadings + depthCrowd; answer.total != want || answer.reachable != contracts.SearchKindDepth {
-				t.Errorf("%s answered %s once the crowd is readable, want total %d and reachable %d", target.target, answer.rendering, want, contracts.SearchKindDepth)
-			}
-			for _, item := range w.readable {
-				if slices.Contains(answer.hits, item) {
-					t.Errorf("%s answered the weak readable comment %s on its first page beside %d stronger crowd comments: the crowd does not match the query more strongly", target.target, item, depthCrowd)
-				}
+			if hits := slices.Sorted(slices.Values(answer.hits)); !slices.Equal(hits, readable) || answer.total != depthReadings ||
+				answer.reachable != depthReadings || answer.capped {
+				t.Errorf("%s, %s answered %v, %s; want the readable comments %v alone, total and reachable %d", phase, target.target, hits, answer.rendering, readable, depthReadings)
 			}
 		}
-		requireBothPaths(t, "the control's searches", w.paths)
-	})
-	t.Run("deleted while readable", func(t *testing.T) {
-		t.Parallel()
-		handler, database, _, served := newRegisteredTestServer(t, hiddenRowsServerOptions(t, storetest.Open(t)))
-		w := &depthWorld{side: "fixture", handler: handler, database: database, served: served, hidden: map[string]bool{}, crowd: map[string][]string{},
-			paths: map[string]int{}}
-		host := createInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
-		for index := range depthReadings {
-			w.readable = append(w.readable, "comment "+createThreadComment(t, handler, host, map[string]any{"body": fmt.Sprintf(depthReadable, index+1)}, "alice").ID)
-		}
-		w.postCrowd(t, "HOME", "withdrawn")
-		awaitBackgroundWrites(t, served)
-		drainSearchItems(t, t.Context(), database)
-		readable := slices.Sorted(slices.Values(w.readable))
-		for _, target := range depthTargets(depthQuery, "&keywords_only=true") {
-			if crowded := w.search(t, target); crowded.total != depthReadings+depthCrowd || crowded.reachable != contracts.SearchKindDepth {
-				t.Fatalf("%s answered %s before the deletes, want total %d and reachable %d: the readable crowd fills the depth", target.target, crowded.rendering, depthReadings+depthCrowd, contracts.SearchKindDepth)
-			}
-		}
-		w.deleteCrowd(t, w.crowd["withdrawn"])
-		awaitBackgroundWrites(t, served)
-		for _, phase := range []string{"before the search items worker takes the deletes", "after it takes them"} {
-			if phase != "before the search items worker takes the deletes" {
-				drainSearchItems(t, t.Context(), database)
-			}
-			for _, target := range depthTargets(depthQuery, "&keywords_only=true") {
-				answer := w.search(t, target)
-				if hits := slices.Sorted(slices.Values(answer.hits)); !slices.Equal(hits, readable) || answer.total != depthReadings ||
-					answer.reachable != depthReadings || answer.capped {
-					t.Errorf("%s, %s answered %v, %s; want the readable comments %v alone, total and reachable %d", phase, target.target, hits, answer.rendering, readable, depthReadings)
-				}
-			}
-		}
-		requireBothPaths(t, "the fixture's searches", w.paths)
-	})
+	}
+	requireBothPaths(t, "the fixture's searches", w.paths)
 }
 
 const pastDepthReadable = contracts.SearchKindDepth + 10
