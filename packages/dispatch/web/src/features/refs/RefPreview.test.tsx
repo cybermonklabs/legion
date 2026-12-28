@@ -285,9 +285,12 @@ test("the issue preview draws and reads references from the excerpt, not the who
   }
 });
 
-test.each([true, false])(
-  "a preview with stored tree=%s keeps a short link and the reference after its long URL",
-  async (stored) => {
+test.each([
+  ["a", true],
+  ["no", false],
+] as const)(
+  "a preview with %s stored tree keeps a short link and the reference after its long URL",
+  async (_tree, stored) => {
     const markdown =
       `[brief](https://example.invalid/${"a".repeat(600)}) see CORE-2.\n\n` +
       `${"padding ".repeat(128)} Only outside the excerpt: CORE-9.`;

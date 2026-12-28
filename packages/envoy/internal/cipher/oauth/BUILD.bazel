@@ -62,6 +62,7 @@ go_test(
         "decide_carry_test.go",
         "delegation_actor_test.go",
         "deploy_entry_exchange_test.go",
+        "dpop_freshness_test.go",
         "dpop_proof_unstorable_test.go",
         "ended_request_test.go",
         "enrolled_key_test.go",
