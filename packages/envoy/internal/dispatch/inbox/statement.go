@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -288,15 +289,15 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		mine := ``
 		if st.counting || sh.mine {
 			mine = `
-		  and ` + inboxsql.AskedOfPersonExpression + ` = ` + login
+		  and ` + askrows.AskedOfPersonExpression + ` = ` + login
 		}
 		ctes += `,
 	open_asks as materialized (
 		select a.id, a.issue_key, a.artifact_id,
 		       ` + askType + ` as type, coalesce(lr.created_at, a.created_at) as at,
-		       ` + inboxsql.AskedOfPersonExpression + ` as person, ` + inboxsql.WaitingOnExpression + ` as turn,
+		       ` + askrows.AskedOfPersonExpression + ` as person, ` + inboxsql.WaitingOnExpression + ` as turn,
 		       ` + snoozeColumn + ` as snoozed_until
-		from asks a` + inboxsql.AskedOfPersonJoins + inboxsql.LastReplyJoin + snoozeJoin + `
+		from asks a` + askrows.AskedOfPersonJoins + inboxsql.LastReplyJoin + snoozeJoin + `
 		where ` + listed + mine + `
 	),
 	waiting_asks as materialized (

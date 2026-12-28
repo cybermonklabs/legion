@@ -145,14 +145,14 @@ const (
 )
 
 func (r viewReads) refusal(err error) (code, message string, refused bool) {
-	var answered *apiError
+	var answered *apicode.Refused
 	switch {
 	case r == viewReadsDelivery && errors.Is(err, delivery.ErrNoSettings):
 		return apicode.DeliveryNotConfigured.V1Name(), deliveryNotConfigured(apiV2), true
 	case r == viewReadsLegion && errors.Is(err, legion.ErrNoSettings):
 		return apicode.LegionNotConfigured.V1Name(), legionNotConfigured(apiV2), true
 	case errors.As(err, &answered):
-		return answered.code.V1Name(), answered.message, true
+		return answered.Code.V1Name(), answered.Message, true
 	}
 	return "", "", false
 }

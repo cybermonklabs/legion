@@ -16,12 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 var (
@@ -382,8 +384,8 @@ func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string, sc
 	return rows, nil
 }
 
-func askNotFoundV2(id string) *apiError {
-	return &apiError{code: apicode.AskNotFound, message: "no ask has the id " + id}
+func askNotFoundV2(id string) *apicode.Refused {
+	return &apicode.Refused{Code: apicode.AskNotFound, Message: "no ask has the id " + id}
 }
 
 func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor, id string, include askV2Include) (askV2, error) {
@@ -538,21 +540,21 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	switch waitingOn := query.WaitingOn; {
 	case waitingOn.None:
-		read.where(inboxsql.AskedOfPersonExpression + " is null")
+		read.where(askrows.AskedOfPersonExpression + " is null")
 	case waitingOn.Value == "":
 	case waitingOn.Value == "me":
 		person, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
-		read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(person.ID))
+		read.where(askrows.AskedOfPersonExpression + " = " + read.argument(person.ID))
 	default:
 		login, err := s.allowedLogin(r.Context(), waitingOn.Value)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(login))
+		read.where(askrows.AskedOfPersonExpression + " = " + read.argument(login))
 	}
 	if query.AuthorSession != "" {
 		read.where("a.author->>'kind' = 'session' and a.author->>'id' = " + read.argument(query.AuthorSession))
@@ -732,11 +734,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			if s.refusePersonPodDecision(w, r, "an answer") {
 				return
 			}
-			if err := approveOnlyAnswerRefusal(credential.ApproveOnly, ask.Kind); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if err := approvalAnswerRefusal(ask, actor); err != nil {
+			if err := asking.RefuseAnswerer(ask.Kind, actor, credential.ApproveOnly); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -834,9 +832,9 @@ func (s *server) changeAskFollowerV2(
 			return false
 		}
 	}
-	var back func(ctx context.Context, q queryer) error
+	var back askReadBack
 	if readBack != nil {
-		back = func(ctx context.Context, q queryer) error { return readBack(ctx, q, askID, sessionID) }
+		back = func(ctx context.Context, q queryer, _ string) error { return readBack(ctx, q, askID, sessionID) }
 	}
 	return s.writeAskFollower(w, r, actor, askID, sessionID, follow, back)
 }

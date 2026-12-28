@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,11 +24,11 @@ const askRewriteStopped = "the rewrite did not finish"
 
 const (
 	runHeartbeat      = 5 * time.Second
-	runHeartbeatLapse = inboxsql.RewriteHeartbeatLapse
+	runHeartbeatLapse = askrows.RewriteHeartbeatLapse
 )
 
 func stoppedRun(alias string, bound time.Duration) string {
-	return inboxsql.StoppedRewrite(alias, "interval '"+intervalOf(bound)+"'")
+	return askrows.StoppedRewrite(alias, askrows.Interval(bound))
 }
 
 func stoppedAt(startedAt time.Time, heartbeatAt *time.Time, bound time.Duration) time.Time {

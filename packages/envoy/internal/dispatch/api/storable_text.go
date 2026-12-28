@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
-func unstorableText(field, value string) *apiError {
+func unstorableText(field, value string) *apicode.Refused {
 	if text.Storable(value) {
 		return nil
 	}
@@ -25,7 +25,7 @@ func unstorableText(field, value string) *apiError {
 func unstorableTextReader(field string, value interface {
 	io.RuneScanner
 	io.ByteReader
-}) (*apiError, error) {
+}) (*apicode.Refused, error) {
 	units := 0
 	for {
 		char, width, err := value.ReadRune()
@@ -54,7 +54,7 @@ func unstorableTextReader(field string, value interface {
 	}
 }
 
-func unstorableJSON(prefix string, data []byte) *apiError {
+func unstorableJSON(prefix string, data []byte) *apicode.Refused {
 	place, value, found := nuljson.NulInJSON(prefix, data)
 	if !found {
 		return nil
@@ -62,7 +62,7 @@ func unstorableJSON(prefix string, data []byte) *apiError {
 	return unstorableText(place, value)
 }
 
-func unstorableForm(values map[string][]string) *apiError {
+func unstorableForm(values map[string][]string) *apicode.Refused {
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		for _, value := range values[name] {
 			if refusal := unstorableText(nuljson.NulEscaped(name), value); refusal != nil {
@@ -85,7 +85,7 @@ func (s *server) refuseUnstorableParameters(pattern string, handler http.Handler
 	}
 }
 
-func unstorableParameter(r *http.Request, wildcards []string) *apiError {
+func unstorableParameter(r *http.Request, wildcards []string) *apicode.Refused {
 	for _, wildcard := range wildcards {
 		if refusal := unstorableText("path parameter "+wildcard, r.PathValue(wildcard)); refusal != nil {
 			return refusal
@@ -94,7 +94,7 @@ func unstorableParameter(r *http.Request, wildcards []string) *apiError {
 	return unstorableQuery(r.URL.RawQuery)
 }
 
-func unstorableQuery(raw string) *apiError {
+func unstorableQuery(raw string) *apicode.Refused {
 	if strings.IndexByte(raw, '%') < 0 && text.Storable(raw) {
 		return nil
 	}

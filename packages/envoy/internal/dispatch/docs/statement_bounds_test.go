@@ -116,7 +116,7 @@ func TestTheWindowOwnersReadRunsUnderItsOwnBound(t *testing.T) {
 // would fail the boot during a roll. Here the role's default is storetest.LockWaitRoleDefault on
 // the test's database, phase 1 owes an ask, and a second connection holds the step's lock for
 // storetest.LockWaitPastTheDefault past the moment the boot queues behind it. The boot answers nil
-// once the lock is let go, and the ask names its node.
+// once the lock is let go, and the ask has its node.
 //
 //nolint:paralleltest // every statement of the boot runs under the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of its statements around the wait past.
 func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
@@ -152,8 +152,8 @@ func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
 		t.Fatalf("the boot answered %v after waiting %s past the role's default of %s for the step's lock, want nil: the wait lifts the session's default statement_timeout",
 			err, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
 	}
-	if !askMarked(t, database, ask) {
-		t.Fatalf("the ask of %s names no node after the boot, want its phase 1 to have marked it", issue)
+	if !askNodeStands(t, database, ask) {
+		t.Fatalf("the ask of %s has no node after the boot, want its phase 1 to have written it", issue)
 	}
 }
 

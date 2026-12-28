@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -246,7 +247,7 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 	return changes, endWholeVersionIndex(ctx, tx, end, clearOwed)
 }
 
-func endWholeVersionIndex(ctx context.Context, tx pgx.Tx, end func() error, clearOwed WriteStep) error {
+func endWholeVersionIndex(ctx context.Context, tx pgx.Tx, end func() error, clearOwed writequeue.Step) error {
 	if err := end(); err != nil {
 		return err
 	}
@@ -256,7 +257,7 @@ func endWholeVersionIndex(ctx context.Context, tx pgx.Tx, end func() error, clea
 	return write(ctx, tx, clearOwed)
 }
 
-func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (changes model.ReferenceChanges, clearOwed WriteStep, err error) {
+func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (changes model.ReferenceChanges, clearOwed writequeue.Step, err error) {
 	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
@@ -303,7 +304,7 @@ func fleetOwesExcerptsByRow(ctx context.Context, db store.Queryer) (bool, error)
 	return processes.ExcerptsOwedByRow(ctx, db)
 }
 
-func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks) ([]refs.Target, WriteStep, graphstore.Uncaused, bool, error) {
+func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks) ([]refs.Target, writequeue.Step, graphstore.Uncaused, bool, error) {
 	index, err := heldBlockIndex(ctx, tx, version.ArtifactID)
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
@@ -382,175 +383,21 @@ func versionWriterOf(ctx context.Context, tx pgx.Tx, artifactID string, version 
 }
 
 func planReplacement(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time) (refs.Replacement, error) {
-	replacement, _, err := planReplacementOver(ctx, tx, fromKind, fromID, found, insertedAt, nil, false)
-	return replacement, err
-}
-
-func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, stored []refs.Target, read bool) (refs.Replacement, bool, error) {
 	ledger := queueFor(ctx, tx)
 	source := refs.Target{Kind: fromKind, ID: fromID}
-	var replacement refs.Replacement
-	held, known := stored, read
-	if ledger != nil {
-		if queued, ok := ledger.referenced[source]; ok {
-			held, known, read = queued, true, false
-		}
-	}
-	if known {
-		replacement = refs.PlanReplaceFrom(held, fromKind, fromID, found, insertedAt)
-	} else {
-		var err error
-		if replacement, err = refs.PlanReplace(ctx, tx, fromKind, fromID, found, insertedAt); err != nil {
-			return refs.Replacement{}, false, err
-		}
-	}
-	if ledger != nil {
-		if ledger.referenced == nil {
-			ledger.referenced = make(map[refs.Target][]refs.Target)
-		}
+	if held, queued := ledger.queuedReferences(source); queued {
+		replacement := refs.PlanReplaceFrom(held, fromKind, fromID, found, insertedAt)
 		ledger.referenced[source] = replacement.Held()
+		return replacement, nil
 	}
-	return replacement, read, nil
-}
-
-func planReplaceCounted(
-	ctx context.Context,
-	tx pgx.Tx,
-	fromKind, fromID string,
-	found []text.Ref,
-	insertedAt *time.Time,
-	moved []refs.Target,
-) (model.ReferenceChanges, WriteStep, error) {
-	replacement, err := planReplacement(ctx, tx, fromKind, fromID, found, insertedAt)
+	replacement, err := refs.PlanReplace(ctx, tx, fromKind, fromID, found, insertedAt)
 	if err != nil {
-		return model.ReferenceChanges{}, nil, err
-	}
-	changes, err := refs.CountedChanges(ctx, tx, slices.Concat(replacement.Changed(), moved))
-	if err != nil {
-		return model.ReferenceChanges{}, nil, err
-	}
-	return changes, func(b *store.WriteBatch) error {
-		replacement.Queue(b)
-		return nil
-	}, nil
-}
-
-func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, indexed refs.AskText, at time.Time) (refs.ItemIndexing, refs.ItemIndex, error) {
-	ledger := queueFor(ctx, tx)
-	index, held := refs.ItemIndex{}, false
-	var ahead *refs.ItemIndexRead
-	if ledger != nil {
-		if index, held = ledger.askParts[ask.ID]; !held {
-			ahead = ledger.partReads[ask.ID]
-			delete(ledger.partReads, ask.ID)
-		}
-	}
-	if !held {
-		var err error
-		if ahead != nil {
-			index, err = ahead.Index(ctx, tx)
-		} else {
-			index, err = refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID)
-		}
-		if err != nil {
-			return refs.ItemIndexing{}, refs.ItemIndex{}, fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
-		}
-	}
-	indexing, err := refs.PlanAskParts(index, r, ask, indexed, at)
-	if err != nil {
-		return refs.ItemIndexing{}, refs.ItemIndex{}, err
+		return refs.Replacement{}, err
 	}
 	if ledger != nil {
-		if ledger.askParts == nil {
-			ledger.askParts = make(map[string]refs.ItemIndex)
-		}
-		ledger.askParts[ask.ID] = indexing.Held()
+		ledger.keepReferences(source, replacement.Held())
 	}
-	return indexing, index, nil
-}
-
-// planAskQuestionAfterParts plans the reconciliation of the ask's own references that a write of
-// its parts alone queues after them, a new edge dated at, settling the forms queue in the
-// statement that settles the whole grammar's (refs.Replacement.SettlingForms): the question is
-// the rest of the ask's text, so with it the write has indexed the whole of it, after every
-// delete that index made. It reads the text the ask's own refs rows hold, which its caller read
-// through refs.AskIndexedText: its question, and nothing for an ask a document block holds, whose
-// question the document indexes. It plans against the question's edges as the transaction's own
-// queued reconciliation of them leaves them, when there is one, else as the read of the ask's
-// part index found them (refs.ItemIndex.HeldRefs), which costs the write no read of its own, else
-// as read in tx (planReplacementOver), and answers too whether it planned against that index's read.
-func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, indexed refs.AskText, at time.Time, index refs.ItemIndex) (refs.Replacement, bool, error) {
-	held, read := index.HeldRefs()
-	found := text.Refs(r.Mentions(indexed.Question))
-	replacement, fromRead, err := planReplacementOver(ctx, tx, "ask", ask.ID, found, &at, held, read)
-	if err != nil {
-		return refs.Replacement{}, false, fmt.Errorf("index ask %s: %w", ask.ID, err)
-	}
-	return replacement.SettlingForms(), fromRead, nil
-}
-
-func planAskPartsCounted(
-	ctx context.Context,
-	tx pgx.Tx,
-	r *refs.Reader,
-	ask model.Ask,
-	indexed refs.AskText,
-	at time.Time,
-	questionReconciled bool,
-	beside model.ReferenceChanges,
-) (model.ReferenceChanges, WriteStep, error) {
-	indexing, index, err := planAskPartIndex(ctx, tx, r, ask, indexed, at)
-	if err != nil {
-		return model.ReferenceChanges{}, nil, err
-	}
-	if questionReconciled {
-		indexing = indexing.SettlingForms()
-		counted, err := refs.CountedChanges(ctx, tx, indexing.Moved())
-		if err != nil {
-			return model.ReferenceChanges{}, nil, err
-		}
-		return refs.MergeChanges(beside, counted), func(b *store.WriteBatch) error {
-			indexing.Queue(b)
-			return nil
-		}, nil
-	}
-	question, fromRead, err := planAskQuestionAfterParts(ctx, tx, r, ask, indexed, at, index)
-	if err != nil {
-		return model.ReferenceChanges{}, nil, err
-	}
-	counted, err := refs.CountedChanges(ctx, tx, slices.Concat(indexing.Moved(), question.Changed()))
-	if err != nil {
-		return model.ReferenceChanges{}, nil, err
-	}
-	if fromRead && len(question.Changed()) == 0 {
-		indexing = indexing.SettlingForms().SettlingGrammar()
-		return refs.MergeChanges(beside, counted), func(b *store.WriteBatch) error {
-			indexing.Queue(b)
-			return nil
-		}, nil
-	}
-	return refs.MergeChanges(beside, counted), func(b *store.WriteBatch) error {
-		indexing.Queue(b)
-		question.Queue(b)
-		return nil
-	}, nil
-}
-
-// planAskReferences is planReplaceCounted for the ask's own references: the ones the text its
-// refs rows are written from cites, which its caller read through refs.AskIndexedText and passes
-// as indexed, read with the whole grammar through r (refs.Reader.Mentions). An ask a document
-// block holds writes none: its question is the block's, which the document's own index holds. A
-// caller that read the ask from the database asks the block index whether its block still stands
-// (refs.AskBlockHeld); settlement takes the block of the tree it settles.
-func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, indexed refs.AskText) (model.ReferenceChanges, WriteStep, error) {
-	found := text.Refs(r.Mentions(indexed.Question))
-	return planReplaceCounted(ctx, tx, "ask", ask.ID, found, nil, nil)
-}
-
-func planEditedAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, indexed refs.AskText, previous string) (model.ReferenceChanges, WriteStep, error) {
-	found := text.Refs(r.Mentions(indexed.Question))
-	moved := refs.EditedTargets(indexed.Before(previous), indexed.Question, r.Origins(), found)
-	return planReplaceCounted(ctx, tx, "ask", ask.ID, found, nil, moved)
+	return replacement, nil
 }
 
 const ExcerptsOwedChannel = "dispatch_excerpts_owed"

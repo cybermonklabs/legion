@@ -117,54 +117,22 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 			"the answer event %d records is no longer the answer of ask %s: a mark endorses the answer the ask holds now", eventID, askID)
 	}
 	result := answerAgreement{AskID: askID, AnswerEventID: eventID, Agreed: agreed}
-	tokenID, session := agreementMaker(act)
+	mark := asks.Agreement{Login: login, AskID: askID, AnswerEvent: eventID, AnsweredAt: *markedAt}
+	mark.TokenID, mark.Session = agreementMaker(act)
 	if agreed {
-		var agreedAt time.Time
-		var storedToken, storedSession, tokenName *string
-		if err := tx.QueryRow(ctx, `
-			with marked as (
-				insert into answer_agreements as g (login, ask_id, answer_event_id, answer_at, token_id, session)
-				values ($1, $2, $3, $4::timestamptz, $5::text, $6::text)
-				on conflict (login, answer_event_id) do update
-					set token_id = excluded.token_id,
-					    session = excluded.session,
-					    agreed_at = case when excluded.token_id is null and excluded.session is null
-					                     then excluded.agreed_at else g.agreed_at end
-					where (g.token_id is not null or g.session is not null)
-					  and (g.token_id, g.session) is distinct from (excluded.token_id, excluded.session)
-				returning g.agreed_at, g.token_id, g.session
-			), mark as (
-				select agreed_at, token_id, session from marked
-				union all
-				select agreed_at, token_id, session from answer_agreements where login = $1 and answer_event_id = $3
-				limit 1
-			)
-			select m.agreed_at, m.token_id, m.session, t.name
-			from mark m
-			left join agent_tokens t on t.id::text = m.token_id
-		`, login, askID, eventID, *markedAt, tokenID, session).Scan(&agreedAt, &storedToken, &storedSession, &tokenName); err != nil {
-			return answerAgreement{}, fmt.Errorf("mark the answer event %d records: %w", eventID, err)
+		stored, err := asks.Agree(ctx, tx, mark)
+		if err != nil {
+			return answerAgreement{}, err
 		}
-		result.AgreedAt = new(timestampValue(agreedAt))
-		result.ThroughToken = agreementToken(storedToken, storedSession, tokenName)
+		result.AgreedAt = new(timestampValue(stored.At))
+		result.ThroughToken = agreementToken(stored.TokenID, stored.Session, stored.TokenName)
 	} else {
-		var kept time.Time
-		err := tx.QueryRow(ctx, `
-			with removed as (
-				delete from answer_agreements
-				where login = $1 and answer_event_id = $2 and ask_id = $3
-				  and ($4::boolean or token_id is not null or session is not null)
-			)
-			select agreed_at from answer_agreements
-			where login = $1 and answer_event_id = $2 and ask_id = $3
-			  and not $4::boolean and token_id is null and session is null
-		`, login, eventID, askID, tokenID == nil && session == nil).Scan(&kept)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-		case err != nil:
-			return answerAgreement{}, fmt.Errorf("take the mark off the answer event %d records: %w", eventID, err)
-		default:
-			result.Agreed, result.AgreedAt = true, new(timestampValue(kept))
+		kept, err := asks.WithdrawAgreement(ctx, tx, mark)
+		if err != nil {
+			return answerAgreement{}, err
+		}
+		if kept != nil {
+			result.Agreed, result.AgreedAt = true, new(timestampValue(*kept))
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
