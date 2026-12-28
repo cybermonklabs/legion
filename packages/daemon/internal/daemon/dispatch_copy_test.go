@@ -263,7 +263,7 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 		case r.Method == http.MethodGet && !v2 && strings.HasSuffix(key, "/events") &&
 			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == strings.TrimSuffix(key, "/events") }):
 			body = []json.RawMessage{}
-		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
+		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts&include=requirements_as_nodes" && issue != nil:
 			body = issue
 		case r.Method == http.MethodPatch && !v2 && issue != nil:
 			var write struct {

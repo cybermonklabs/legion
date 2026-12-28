@@ -519,7 +519,7 @@ func (d *wireDispatch) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	key, found := strings.CutPrefix(r.URL.Path, route)
 	issue, known := d.issues[key]
-	if !found || !known || (r.Method == http.MethodGet && r.URL.RawQuery != "exclude=artifacts") {
+	if !found || !known || (r.Method == http.MethodGet && r.URL.RawQuery != "exclude=artifacts&include=requirements_as_nodes") {
 		wireAnswer(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND", "error": "issue not found"})
 		return
 	}

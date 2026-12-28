@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -175,6 +176,10 @@ type MergeAncestry struct {
 }
 
 type CheckApproval struct {
+	QueryRevision *int64               `json:"query_revision,omitempty"`
+	ApprovedNodes []dispatch.SpecCheck `json:"approved_nodes,omitempty"`
+	CurrentNodes  []dispatch.SpecCheck `json:"current_nodes,omitempty"`
+
 	Version  int                      `json:"version"`
 	Approved []dispatch.DocumentBlock `json:"approved,omitempty"`
 	Current  []dispatch.DocumentBlock `json:"current,omitempty"`
@@ -259,30 +264,52 @@ func (f CloseFacts) passesAll(answer CheckReadAnswer, id string) bool {
 	return listed
 }
 
+func (a *CheckApproval) checkIDs(approved bool) []string {
+	if a == nil {
+		return nil
+	}
+	var ids []string
+	if a.QueryRevision != nil {
+		checks := a.CurrentNodes
+		if approved {
+			checks = a.ApprovedNodes
+		}
+		for _, n := range checks {
+			if n.State == "settled" {
+				ids = append(ids, n.ID)
+			}
+		}
+	} else if a.Version > 0 {
+		blocks := a.Current
+		if approved {
+			blocks = a.Approved
+		}
+		for _, b := range blocks {
+			if b.Type == CheckBlockType {
+				ids = append(ids, b.ID)
+			}
+		}
+	}
+	return ids
+}
+
 func approvedCheckRemoved(approval *CheckApproval, id string) bool {
-	return approval != nil && approval.Version > 0 && !slices.ContainsFunc(approval.Approved, func(block dispatch.DocumentBlock) bool {
-		return block.Type == CheckBlockType && block.ID == id
-	})
+	return approval != nil && (approval.Version > 0 || approval.QueryRevision != nil) && !slices.Contains(approval.checkIDs(true), id)
 }
 
 func unlistedChecks(answer CheckReadAnswer) []string {
-	approval := answer.Approval
-	if approval == nil || approval.Version == 0 {
-		return nil
-	}
 	current := map[string]bool{}
-	for _, block := range approval.Current {
-		if block.Type == CheckBlockType {
-			current[block.ID] = true
-		}
+	for _, id := range answer.Approval.checkIDs(false) {
+		current[id] = true
+	}
+	for _, check := range answer.Results.Checks {
+		delete(current, check.BlockID)
 	}
 	var unlisted []string
-	for _, approved := range approval.Approved {
-		if approved.Type != CheckBlockType || !current[approved.ID] ||
-			slices.ContainsFunc(answer.Results.Checks, func(check dispatch.CheckBlock) bool { return check.BlockID == approved.ID }) {
-			continue
+	for _, id := range answer.Approval.checkIDs(true) {
+		if current[id] {
+			unlisted = append(unlisted, id)
 		}
-		unlisted = append(unlisted, approved.ID)
 	}
 	return unlisted
 }
@@ -537,7 +564,29 @@ func ProductionCheckState(check ProductionCheck) string {
 
 func unapprovedSince(approval *CheckApproval) bool { return len(UnapprovedChecks(approval)) > 0 }
 
+func unapprovedNodes(approval *CheckApproval) []string {
+	current := make(map[string]dispatch.SpecCheck, len(approval.CurrentNodes))
+	for _, n := range approval.CurrentNodes {
+		current[n.ID] = n
+	}
+	var unapproved []string
+	for _, n := range approval.ApprovedNodes {
+		if n.State != "settled" {
+			continue
+		}
+		now, kept := current[n.ID]
+		if !kept || now.State != n.State || now.Text != n.Text || now.Rank != n.Rank ||
+			now.ParentKind != n.ParentKind || now.ParentID != n.ParentID || !maps.Equal(now.Fields, n.Fields) || !slices.Equal(now.Serves, n.Serves) {
+			unapproved = append(unapproved, n.ID)
+		}
+	}
+	return unapproved
+}
+
 func UnapprovedChecks(approval *CheckApproval) []string {
+	if approval != nil && approval.QueryRevision != nil {
+		return unapprovedNodes(approval)
+	}
 	if approval == nil || approval.Version == 0 {
 		return nil
 	}

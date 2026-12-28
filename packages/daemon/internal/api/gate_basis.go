@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/dispatchbody"
@@ -127,6 +128,9 @@ func (s *server) gateAncestors(ctx context.Context, root dispatch.Issue, visit f
 		above, path, err := dispatch.ReadIssueRowWithPath(ctx, s.dispatch, key)
 		if err == nil {
 			err = registrationIssueReadError(above, path)
+			if err == nil && above.Key != key {
+				err = dispatch.InvalidRead(path, "Dispatch answered a different issue than the requested ancestor")
+			}
 		}
 		if err != nil {
 			return &readFailure{what: key, err: err}
@@ -162,7 +166,7 @@ func (s *server) registrationApproval(ctx context.Context, artifactID string) (d
 }
 
 func stepDocumentOf(step record.DesignStep, issue dispatch.Issue) string {
-	if step == record.DesignStepCriteria {
+	if step == record.DesignStepCriteria && !issue.RequirementsAsNodes {
 		return issue.VerificationArtifactID
 	}
 	return issue.PrimaryArtifactID
@@ -269,7 +273,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		return refuse("BASIS_NOT_ON_CHAIN", "Dispatch shows %s on %s, which is not on %s's child_of chain (%s); a basis is the same step's document of an issue above the root",
 			basisID, shown.IssueKey, root.Key, chainNames(root, chain))
 	}
-	if !stepDocument(step, shown) {
+	if !stepDocumentOnIssue(step, *ancestor, basisID, shown) {
 		return refuse("GATE_STEP_DOCUMENT_MISMATCH", "%s is not the %s step's document of %s; that step records the issue's %s, and its basis is the ancestor's %s",
 			basisID, step, ancestor.Key, step.Document(), step.Document())
 	}
@@ -332,6 +336,9 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		}
 		basis.Approval, basis.Approver = record.EventMark{Seq: shown.Seq, At: shown.At}, shown.By.Name()
 	case shown.State == "awaiting":
+		if ancestor.RequirementsAsNodes {
+			return refuse("BASIS_NOT_APPROVED", "%s's primary document needs a person's standing approval of a saved specification revision", ancestor.Key)
+		}
 		if req.BasisVersion != shown.LatestVersion {
 			return refuse("BASIS_VERSION_MISMATCH", "Dispatch shows %s's %s (%s) at its latest version %d with an open approval request, and the call names version %d; a pending basis names version %d",
 				ancestor.Key, step.Document(), basisID, shown.LatestVersion, req.BasisVersion, shown.LatestVersion)
@@ -360,6 +367,21 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	default:
 		return refuse("BASIS_NOT_APPROVED", "Dispatch shows on %s's %s (%s) %s; a basis is a person's approval that Dispatch reports current for its latest version, or an open approval request of that version waiting on the person",
 			ancestor.Key, step.Document(), basisID, approvalShown(shown))
+	}
+
+	if root.RequirementsAsNodes || ancestor.RequirementsAsNodes {
+		if root.RequirementsAsNodes != ancestor.RequirementsAsNodes {
+			return refuse("VIEW_SERVES_OUTSIDE_BASIS", "%s and %s use different requirements representations", root.Key, ancestor.Key)
+		}
+		serves, refusal, err := s.markedViewOf(ctx, root, *ancestor, shown, chain)
+		if err != nil {
+			return failed(err)
+		}
+		if refusal != nil {
+			return refuse(refusal.code, "%s", refusal.message)
+		}
+		basis.Serves = serves
+		return basis, true
 	}
 
 	primary, version := basisID, req.BasisVersion
@@ -406,8 +428,10 @@ func (s *server) viewFact(w http.ResponseWriter, r *http.Request, root dispatch.
 	ctx := r.Context()
 	var nearest dispatch.Issue
 	var shown dispatch.Approval
+	var chain []dispatch.Issue
 	if err := s.gateAncestors(ctx, root, func(above dispatch.Issue) (bool, error) {
 		if above.PrimaryArtifactID == "" {
+			chain = append(chain, above)
 			return false, nil
 		}
 		approval, err := s.registrationApproval(ctx, above.PrimaryArtifactID)
@@ -415,6 +439,7 @@ func (s *server) viewFact(w http.ResponseWriter, r *http.Request, root dispatch.
 			return false, &readFailure{what: above.PrimaryArtifactID, err: err}
 		}
 		if !reviewed(approval) {
+			chain = append(chain, above)
 			return false, nil
 		}
 		nearest, shown = above, approval
@@ -425,6 +450,20 @@ func (s *server) viewFact(w http.ResponseWriter, r *http.Request, root dispatch.
 	}
 	if nearest.Key == "" {
 		return "", true
+	}
+	if root.RequirementsAsNodes || nearest.RequirementsAsNodes {
+		if root.RequirementsAsNodes != nearest.RequirementsAsNodes || !shown.ByPerson() || !shown.Stands() {
+			return "", true
+		}
+		_, refusal, err := s.markedViewOf(ctx, root, nearest, shown, chain)
+		if err != nil {
+			s.refuseFailedRead(w, r, err)
+			return "", false
+		}
+		if refusal != nil {
+			return "", true
+		}
+		return nearest.Key, true
 	}
 	requirements, err := s.requirementsOf(ctx, nearest.Key, nearest.PrimaryArtifactID, shown.LatestVersion)
 	if err != nil {
@@ -556,6 +595,161 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 		}
 	}
 	return serves, nil, nil
+}
+
+func (s *server) markedViewOf(ctx context.Context, root, ancestor dispatch.Issue, approval dispatch.Approval, chain []dispatch.Issue) ([]string, *viewRefusal, error) {
+	refuse := func(code, format string, args ...any) ([]string, *viewRefusal, error) {
+		return nil, &viewRefusal{code: code, message: fmt.Sprintf(format, args...)}, nil
+	}
+	snapshot, err := dispatch.ReadApprovedSpecification(ctx, s.dispatch, ancestor, approval)
+	if err != nil {
+		return nil, nil, &readFailure{what: "the approved requirements of " + ancestor.Key, err: err}
+	}
+	approved := make(map[string]bool)
+	eligible := make(map[string][]string)
+	for _, req := range snapshot.Requirements {
+		if req.State == "settled" {
+			approved[req.Ref] = true
+			eligible[req.Ref] = []string{req.Ref}
+		}
+	}
+	if len(approved) == 0 {
+		return refuse("BASIS_NO_REQUIREMENTS", "%s has no settled requirement in its approved specification revision", ancestor.Key)
+	}
+
+	artifacts := sync.OnceValues(func() ([]dispatch.Artifact, error) { return s.dispatch.Artifacts(ctx, ancestor.Key) })
+	tasks := make(map[dispatch.SpecSource][]string)
+	resolve := func(source dispatch.SpecSource) ([]string, error) {
+		if source.Removed || source.ID == "" {
+			return nil, nil
+		}
+		switch source.Kind {
+		case "requirement":
+			if source.Ref == "dispatch://requirement/"+source.ID {
+				return eligible[source.Ref], nil
+			}
+		case "block":
+			if refs, read := tasks[source]; read {
+				return refs, nil
+			}
+			refs, err := s.markedPlanTaskRequirements(ctx, ancestor.Key, source, approved, artifacts)
+			if err != nil {
+				return nil, err
+			}
+			tasks[source] = refs
+			return refs, nil
+		}
+		return nil, nil
+	}
+	addIssue := func(issue string, completeTargets bool) (dispatch.SpecBasis, error) {
+		spec, err := s.dispatch.SpecificationBasis(ctx, issue, nil, completeTargets)
+		if err != nil {
+			return dispatch.SpecBasis{}, &readFailure{what: "the requirements and checks of " + issue, err: err}
+		}
+		owned := make(map[string][]string)
+		for _, req := range spec.Requirements {
+			if req.ParentKind != req.Parent.Kind || req.ParentID != req.Parent.ID {
+				continue
+			}
+			refs, err := resolve(req.Parent)
+			if err != nil {
+				return dispatch.SpecBasis{}, err
+			}
+			if len(refs) != 0 {
+				owned[req.Ref] = refs
+			}
+		}
+		for ref, refs := range owned {
+			eligible[ref] = refs
+		}
+		return spec, nil
+	}
+
+	for i := len(chain) - 1; i >= 0; i-- {
+		if _, err := addIssue(chain[i].Key, false); err != nil {
+			return nil, nil, err
+		}
+	}
+	child, err := addIssue(root.Key, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	var serves []string
+	for _, check := range child.Checks {
+		if check.State != "settled" {
+			continue
+		}
+		if len(check.Targets) == 0 && len(check.Serves) == 0 {
+			return refuse("VIEW_CHECK_SERVES_NOTHING", "check %s of %s serves no requirement", check.ID, root.Key)
+		}
+		if len(check.Targets) != len(check.Serves) {
+			return refuse("VIEW_SERVES_OUTSIDE_BASIS", "Dispatch did not identify every requirement that check %s of %s serves", check.ID, root.Key)
+		}
+		for i, target := range check.Targets {
+			refs, err := resolve(target)
+			if err != nil {
+				return nil, nil, err
+			}
+			if target.Ref != check.Serves[i] || len(refs) == 0 {
+				return refuse("VIEW_SERVES_OUTSIDE_BASIS", "check %s of %s serves %s, which does not reach the approved requirements of %s", check.ID, root.Key, target.Ref, ancestor.Key)
+			}
+			for _, ref := range refs {
+				if !slices.Contains(serves, ref) {
+					serves = append(serves, ref)
+				}
+			}
+		}
+	}
+	if len(serves) == 0 {
+		return refuse("VIEW_NO_CHECK", "%s has no settled check serving the approved requirements of %s", root.Key, ancestor.Key)
+	}
+	return serves, nil, nil
+}
+
+func (s *server) markedPlanTaskRequirements(ctx context.Context, issue string, source dispatch.SpecSource, approved map[string]bool,
+	list func() ([]dispatch.Artifact, error)) ([]string, error) {
+	document, blockID, ok := strings.Cut(source.ID, "#")
+	slug, onIssue := strings.CutPrefix(document, issue+"/")
+	refDocument, _, containsBlock := strings.Cut(source.Ref, "#b-")
+	if !ok || !onIssue || slug == "" || blockID == "" || !containsBlock ||
+		refDocument != "dispatch://"+issue+"/artifact/"+slug || blockref.ID(source.Ref) != blockID {
+		return nil, nil
+	}
+	artifacts, err := list()
+	if err != nil {
+		return nil, &readFailure{what: "the documents of " + issue, err: err}
+	}
+	for _, artifact := range artifacts {
+		artifactSlug := artifact.Slug
+		if artifact.Primary {
+			artifactSlug = "spec"
+		}
+		if artifactSlug != slug || !artifact.Document() || artifact.LatestVersion < 1 {
+			continue
+		}
+		if !validUUID(artifact.ID) {
+			return nil, &readFailure{what: "the documents of " + issue,
+				err: dispatch.InvalidRead(dispatch.IssueArtifactsPath(issue), "the plan task's document has an invalid artifact ID")}
+		}
+		blocks, err := s.dispatch.VersionBlocks(ctx, artifact.ID, artifact.LatestVersion)
+		if err != nil {
+			return nil, &readFailure{what: versionNamed(issue, artifact.ID, artifact.LatestVersion), err: err,
+				artifact: artifact.ID, version: artifact.LatestVersion}
+		}
+		for _, block := range blocks {
+			if block.ID == blockID && block.Type == "plan_task" {
+				var refs []string
+				for _, ref := range strings.Fields(block.Attributes[servesAttribute]) {
+					if approved[ref] {
+						refs = append(refs, ref)
+					}
+				}
+				return refs, nil
+			}
+		}
+		return nil, nil
+	}
+	return nil, nil
 }
 
 func documentPart(artifact dispatch.Artifact) record.DesignStep {

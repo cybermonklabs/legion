@@ -55,7 +55,7 @@ func oneIssueRead(r *http.Request) (string, bool) {
 	}
 	for _, route := range []string{"/api/v2/issues/", "/api/v1/issues/"} {
 		if key, ok := strings.CutPrefix(r.URL.Path, route); ok && key != "" && !strings.Contains(key, "/") {
-			return key, route == "/api/v2/issues/" && r.URL.RawQuery == "exclude=artifacts"
+			return key, route == "/api/v2/issues/" && r.URL.RawQuery == "exclude=artifacts&include=requirements_as_nodes"
 		}
 	}
 	return "", false

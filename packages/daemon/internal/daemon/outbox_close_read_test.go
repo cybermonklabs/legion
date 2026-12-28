@@ -62,8 +62,8 @@ func (d *closeReadBoard) IssueResultsAt(_ context.Context, _, commit string) (di
 	return d.atHead, nil
 }
 
-func (d *closeReadBoard) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
-	return d.children, nil
+func (d *closeReadBoard) IssueChildren(context.Context, string) (dispatch.IssueFamily, error) {
+	return dispatch.IssueFamily{Children: d.children}, nil
 }
 
 func (d *closeReadBoard) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
@@ -76,6 +76,52 @@ func (d *closeReadBoard) VersionBlocks(_ context.Context, _ string, version int)
 		return nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "the document has no such version"}
 	}
 	return blocks, nil
+}
+
+type nodeCloseBoard struct {
+	*closeReadBoard
+	approved, current dispatch.SpecChecks
+}
+
+func (d *nodeCloseBoard) IssueChildren(context.Context, string) (dispatch.IssueFamily, error) {
+	return dispatch.IssueFamily{RequirementsAsNodes: true, PrimaryArtifactID: "primary"}, nil
+}
+
+func (d *nodeCloseBoard) SpecificationChecks(_ context.Context, _ string, revision *int64) (dispatch.SpecChecks, error) {
+	if revision == nil {
+		return d.current, nil
+	}
+	if *revision != d.approved.Revision {
+		return dispatch.SpecChecks{}, errors.New("read a different revision from the one approved")
+	}
+	return d.approved, nil
+}
+
+func TestAChangedApprovedCheckIsUnapprovedAtClose(t *testing.T) {
+	t.Parallel()
+	issue := record.Issue{Key: "LEGION-208"}
+	board := &nodeCloseBoard{
+		closeReadBoard: &closeReadBoard{outboxDispatch: &outboxDispatch{approval: dispatch.Approval{
+			Primary: true, IssueKey: issue.Key, By: dispatch.Actor{Kind: "user", ID: "alice"}, State: "stale",
+			QueryRevision: new(int64(4)), ContentSHA256: new("reviewed"), CurrentSHA256: new("edited"), DigestOwed: new(false),
+		}}},
+		approved: dispatch.SpecChecks{Revision: 4, Digest: "reviewed", Checks: []dispatch.SpecCheck{{ID: "one", State: "settled", Text: "Count rows"}}},
+		current:  dispatch.SpecChecks{Revision: 5, Digest: "edited", Checks: []dispatch.SpecCheck{{ID: "one", State: "settled", Text: "Count saved rows"}}},
+	}
+	runner := &outbox{dispatch: board}
+	answer, err := runner.readCloseChecks(t.Context(), issue, closeHeads{})
+	if err != nil || !slices.Equal(record.UnapprovedChecks(answer.Approval), []string{"one"}) {
+		t.Fatalf("changed check at close = %+v, %v", answer.Approval, err)
+	}
+	board.approved.Digest = "not reviewed"
+	if _, err := runner.readCloseChecks(t.Context(), issue, closeHeads{}); err == nil {
+		t.Fatal("accepted another snapshot for the approved revision")
+	}
+	board.approved.Digest = "reviewed"
+	board.approval.State = "changes_requested"
+	if _, err := runner.readCloseChecks(t.Context(), issue, closeHeads{}); err == nil {
+		t.Fatal("used a request for changes as an approval")
+	}
 }
 
 func TestACloseReadCarriesTheStatesBack(t *testing.T) {

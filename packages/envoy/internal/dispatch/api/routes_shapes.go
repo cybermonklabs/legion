@@ -55,6 +55,7 @@ type issueReadQuery struct {
 	ReferencedByCount string `query:"referenced_by_count" enum:"none"`
 	Artifacts         string `query:"artifacts" enum:"documents"`
 	Versions          string `query:"versions" enum:"latest"`
+	Include           string `query:"include" enum:"requirements_as_nodes"`
 }
 
 type projectArtifactsQuery struct {

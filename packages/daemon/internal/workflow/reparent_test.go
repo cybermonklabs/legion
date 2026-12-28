@@ -97,15 +97,20 @@ func TestAReparentReadNamesR1sPathOnlyWhereItIsOpen(t *testing.T) {
 		"A person's approval of that document stands for its version 7, which is its latest version. So the architect of LEGION-500 can write it as a view on LEGION-208. " +
 		"Then that architect can register the design gate of LEGION-500 on that approval, with no approval of its own, " +
 		"with register_gate's basis."
+	markedPath := stays + " It runs under its own architect. A person approved the settled requirements of LEGION-208 at query revision 0. " +
+		"The architect of LEGION-500 can write it as a view on LEGION-208 and register the design gate on that approval with register_gate's basis. Name document version 7 as basisVersion."
 	for _, tc := range []struct {
 		name     string
 		version  int
+		revision *int64
 		accepted bool
 		want     string
 	}{
-		{"a parent R1's path is open on", 7, false, path},
-		{"a parent R1's path is closed on", 0, false, today},
-		{"a parent the record shows accepted", 7, true, today},
+		{"a parent R1's path is open on", 7, nil, false, path},
+		{"a parent R1's path is closed on", 0, nil, false, today},
+		{"a parent the record shows accepted", 7, nil, true, today},
+		{"a marked parent approved at query revision zero", 7, new(int64(0)), false, markedPath},
+		{"a marked parent the record shows accepted", 7, new(int64(0)), true, today},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -119,7 +124,7 @@ func TestAReparentReadNamesR1sPathOnlyWhereItIsOpen(t *testing.T) {
 				DispatchStatus: "todo", HandedOver: true, TakenBack: true, Rank: "Z", LastDispatchSeq: 4, ToldParent: "LEGION-208"}, phase.Done)
 
 			applyMirrored(t, pool, testEngine(config.DesignGateRootIssues, nil), "read", intake.ReparentRead{Issue: "LEGION-500", Parent: "LEGION-208",
-				Tree: "LEGION-208", Ran: ran, BasisVersion: tc.version})
+				Tree: "LEGION-208", Ran: ran, BasisVersion: tc.version, BasisQueryRevision: tc.revision})
 
 			if got := dispatchMessages(t, pool, "LEGION-500"); len(got) != 1 || got[0] != tc.want {
 				t.Fatalf("the messages on LEGION-500 = %q, want one reading %q", got, tc.want)

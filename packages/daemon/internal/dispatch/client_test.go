@@ -262,8 +262,8 @@ func TestASummaryAsAnIssueKeepsItsLabelsAndCreationTime(t *testing.T) {
 
 func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/LEGION-8" || r.URL.RawQuery != "exclude=artifacts" {
-			t.Fatalf("request = %s %s?%s, want GET /api/v2/issues/LEGION-8?exclude=artifacts", r.Method, r.URL.Path, r.URL.RawQuery)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/LEGION-8" || r.URL.RawQuery != "exclude=artifacts&include=requirements_as_nodes" {
+			t.Fatalf("request = %s %s?%s, want GET /api/v2/issues/LEGION-8?exclude=artifacts&include=requirements_as_nodes", r.Method, r.URL.Path, r.URL.RawQuery)
 		}
 		assertBearer(t, r)
 		writeJSON(t, w, map[string]any{
@@ -420,7 +420,8 @@ func (k *keptRecords) kept() []loggedLine {
 
 func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	const fallback = "Dispatch does not serve the issue row read; reading the issue's whole detail"
-	row := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts"}
+	row := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts&include=requirements_as_nodes"}
+	legacyRow := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts"}
 	detailV2 := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", ""}
 	detailV1 := madeRead{http.MethodGet, "/api/v1/issues/ACME-1", ""}
 	warned := func(from, to madeRead, status string) loggedLine {
@@ -443,6 +444,14 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{}, LinksKnown: true,
 	}
 	rowBody := issueRowFixture(t, http.StatusOK, "row.json")
+	markedBody := rowBody
+	markedBody.body = strings.Replace(rowBody.body, `"key":`, `"requirements_as_nodes":true,"key":`, 1)
+	malformedMarker := markedBody
+	malformedMarker.body = strings.Replace(markedBody.body, `"requirements_as_nodes":true`, `"requirements_as_nodes":null`, 1)
+	marked := acme1
+	marked.RequirementsAsNodes = true
+	memberUnknown := issueRowAnswer{status: http.StatusBadRequest, contentType: "application/json",
+		body: `{"code":"INVALID_QUERY","error":"include takes blocks, comment_count, open_asks, children, progress, design_gates, reach, referenced_by_count, legion, blocker_evidence; \"requirements_as_nodes\" is none of them"}`}
 	detailV2Body := issueRowFixture(t, http.StatusOK, "detail-v2.json")
 	detailV1Body := issueRowFixture(t, http.StatusOK, "detail-v1.json")
 	queryKeyUnknown := issueRowFixture(t, http.StatusBadRequest, "query-key-unknown.json")
@@ -461,6 +470,11 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 		deadline time.Duration
 	}{
 		{name: "a. a Dispatch with the row read", answers: []issueRowAnswer{rowBody}, requests: []madeRead{row}, want: acme1},
+		{name: "marked issue opts in", answers: []issueRowAnswer{markedBody}, requests: []madeRead{row}, want: marked},
+		{name: "malformed marker is refused", answers: []issueRowAnswer{malformedMarker}, requests: []madeRead{row},
+			fails: func(err error) bool { return strings.Contains(err.Error(), "requirements_as_nodes must be a Boolean") }},
+		{name: "old Dispatch refuses the marker member", answers: []issueRowAnswer{memberUnknown, rowBody},
+			requests: []madeRead{row, legacyRow}, want: acme1},
 		{name: "b. a Dispatch without it", answers: []issueRowAnswer{queryKeyUnknown, detailV2Body}, requests: []madeRead{row, detailV2},
 			want: acme1, warns: []loggedLine{warned(row, detailV2, "400 Bad Request")}},
 		{name: "c. an issue that does not exist", answers: []issueRowAnswer{issueNotFound}, requests: []madeRead{row},
@@ -660,7 +674,7 @@ func TestListAndDetailCarryTheResolvedRepository(t *testing.T) {
 				{"key": "LEGION-1", "status": "todo", "rank": "a", "repo": nil, "resolved_repo": "acme/widgets"},
 				{"key": "LEGION-2", "status": "todo", "rank": "b", "repo": nil, "resolved_repo": nil},
 			})
-		case r.URL.Path == "/api/v2/issues/LEGION-3" && r.URL.RawQuery == "exclude=artifacts":
+		case r.URL.Path == "/api/v2/issues/LEGION-3" && r.URL.RawQuery == "exclude=artifacts&include=requirements_as_nodes":
 			writeJSON(t, w, map[string]any{"key": "LEGION-3", "status": "todo", "rank": "c", "repo": "acme/gadgets", "resolved_repo": "acme/gadgets"})
 		default:
 			t.Fatalf("request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
@@ -1420,7 +1434,7 @@ func TestReadsCarryTheClaimHolder(t *testing.T) {
 	claimed := map[string]any{"actor": map[string]any{"kind": "user", "id": "alice"}, "at": "2026-10-23T18:00:00Z"}
 	actorless := map[string]any{"actor": map[string]any{"kind": "user"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch row := r.URL.RawQuery == "exclude=artifacts"; {
+		switch row := r.URL.RawQuery == "exclude=artifacts&include=requirements_as_nodes"; {
 		case r.URL.Path == "/api/v1/issues":
 			writeJSON(t, w, []map[string]any{
 				{"key": "LEGION-1", "status": "todo", "rank": "a", "claim": claimed},
@@ -1753,11 +1767,11 @@ func TestTheBearerReachesNoOtherHostARedirectNames(t *testing.T) {
 	other := httptest.NewServer(http.HandlerFunc(answer))
 	defer other.Close()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch row := r.URL.RawQuery == "exclude=artifacts"; {
+		switch row := r.URL.RawQuery == "exclude=artifacts&include=requirements_as_nodes"; {
 		case row && r.URL.Path == "/api/v2/issues/LEGION-12":
-			http.Redirect(w, r, "http://other.example/api/v2/issues/LEGION-12?exclude=artifacts", http.StatusTemporaryRedirect)
+			http.Redirect(w, r, "http://other.example/api/v2/issues/LEGION-12?exclude=artifacts&include=requirements_as_nodes", http.StatusTemporaryRedirect)
 		case row && r.URL.Path == "/api/v2/issues/LEGION-13":
-			http.Redirect(w, r, "/api/v2/issues/LEGION-14?exclude=artifacts", http.StatusTemporaryRedirect)
+			http.Redirect(w, r, "/api/v2/issues/LEGION-14?exclude=artifacts&include=requirements_as_nodes", http.StatusTemporaryRedirect)
 		default:
 			answer(w, r)
 		}
