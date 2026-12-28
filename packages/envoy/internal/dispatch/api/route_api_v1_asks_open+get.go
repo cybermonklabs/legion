@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -14,4 +16,7 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/asks?state=open"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route lists the asks that were open at the cut. The answer's as_of is the cut, and each age_seconds counts from the cut."},
 	Shape:       routeShape{Status: http.StatusOK, Response: openAsksResponse{}, Params: openAsksQuery{}},
+	AbsentFields: []asof.AbsentField{
+		{Pointer: "/asks/*/waiting_on_person", Reason: asof.ReasonProjectDefault},
+	},
 })
