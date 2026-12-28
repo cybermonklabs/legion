@@ -21,11 +21,13 @@ import { printToExit } from "./claude-print"
 import { modSocketScratch } from "./mod-socket-scratch"
 import { buildPlugin } from "./plugin-build"
 import {
+  askedAgain,
   exerciseRealTakeRetention,
   expectReference,
   HELD_ROLE,
   heldRelay,
   ISSUE,
+  listReadInTime,
   messageItem,
   newestReference,
   pathPresent,
@@ -396,6 +398,18 @@ function print(
   return printToExit([binary(), ...CLAUDE_FLAGS], setup, args)
 }
 
+async function printedList(
+  setup: ClaudeSetup,
+  start: "--session-id" | "--resume",
+  label: string,
+): Promise<Seen> {
+  return listReadInTime(async (attempt) => {
+    const prompt = askedAgain(label, attempt)
+    await print(setup, [attempt === 1 ? start : "--resume", setup.session, prompt])
+    return turnOf(setup.standin.messages, prompt)
+  })
+}
+
 function streamSession(
   setup: { readonly work: string; readonly env: Record<string, string> },
   args: readonly string[],
@@ -564,13 +578,14 @@ test.skipIf(skipped)(
   "startup: the first Messages request of `claude -p` carries the list",
   async () => {
     useRowGuard(WAIT_MS * 2)
-    const setup = await setUp()
     const items = [answer("ask-1", "STARTUP-ANSWER: take the second way.", 5)]
-    setup.standin.list = items
+    const { setup, ...turn } = await listReadInTime(async () => {
+      const setup = await setUp()
+      setup.standin.list = items
+      await print(setup, ["--session-id", setup.session, "Turn one."])
+      return { ...turnOf(setup.standin.messages, "Turn one."), setup }
+    })
 
-    await print(setup, ["--session-id", setup.session, "Turn one."])
-
-    const turn = turnOf(setup.standin.messages, "Turn one.")
     expect(carries(turn, rendered(items))).toBe(true)
     expect(setup.standin.answers.map((read) => read.path)).toEqual([
       `/api/v1/agents/${setup.session}/answers`,
@@ -591,10 +606,10 @@ test.skipIf(skipped)(
 
     const items = [answer("ask-2", "RESUME-ANSWER: written after turn one.", 1), first]
     setup.standin.list = items
-    await print(setup, ["--resume", setup.session, "Turn two."])
+    const resumed = await printedList(setup, "--resume", "Turn two.")
 
     expect(carries(turnOf(setup.standin.messages, "Turn one."), "RESUME-ANSWER")).toBe(false)
-    expect(carries(turnOf(setup.standin.messages, "Turn two."), rendered(items))).toBe(true)
+    expect(carries(resumed, rendered(items))).toBe(true)
   },
   WAIT_MS * 3,
 )
@@ -612,13 +627,16 @@ test.skipIf(skipped)(
 
     const items = [answer("ask-3", "COMPACT-ANSWER: written before the compaction.", 1), first]
     setup.standin.list = items
-    await session.turn("/compact")
-    await session.turn("Turn two.")
+    const after = await listReadInTime(async (attempt) => {
+      const prompt = askedAgain("Turn two.", attempt)
+      await session.turn("/compact")
+      await session.turn(prompt)
+      return turnOf(setup.standin.messages, prompt)
+    })
     await session.end()
 
     expect(setup.standin.messages.some(isCompaction)).toBe(true)
     expect(carries(turnOf(setup.standin.messages, "Turn one."), "COMPACT-ANSWER")).toBe(false)
-    const after = turnOf(setup.standin.messages, "Turn two.")
     expect(carries(after, "SUMMARY-OF-THE-TURNS")).toBe(true)
     expect(carries(after, rendered(items))).toBe(true)
   },
@@ -629,20 +647,22 @@ test.skipIf(skipped)(
   "subagent: the subagent's first Messages request carries the list, read for the parent's session",
   async () => {
     useRowGuard(WAIT_MS * 2)
-    const setup = await setUp()
     const first = answer("ask-1", "FIRST-ANSWER: before the subagent.", 30)
-    setup.standin.list = [first]
     const items = [answer("ask-4", "SUBAGENT-ANSWER: written as the subagent starts.", 1), first]
     let switchedAt = -1
-    setup.standin.onAgentCall = () => {
-      switchedAt = setup.standin.answers.length
-      setup.standin.list = items
-    }
+    const { setup, ...subagent } = await listReadInTime(async () => {
+      const setup = await setUp()
+      setup.standin.list = [first]
+      setup.standin.onAgentCall = () => {
+        switchedAt = setup.standin.answers.length
+        setup.standin.list = items
+      }
+      await print(setup, ["--session-id", setup.session, SUBAGENT_PROMPT])
+      const subagent = setup.standin.messages.find(isSubagent)
+      if (subagent === undefined) throw new Error("the subagent sent no Messages request")
+      return { ...subagent, setup }
+    })
 
-    await print(setup, ["--session-id", setup.session, SUBAGENT_PROMPT])
-
-    const subagent = setup.standin.messages.find(isSubagent)
-    if (subagent === undefined) throw new Error("the subagent sent no Messages request")
     expect(carries(subagent, rendered(items))).toBe(true)
     expect(
       setup.standin.messages
@@ -766,6 +786,14 @@ describe("over NATS", () => {
     host: { turn(text: string): Promise<void> },
     label: string,
   ) {
+    return listReadInTime((attempt) => subagentRequest(setup, host, `${label}-${attempt}`))
+  }
+
+  async function subagentRequest(
+    setup: RealClaudeSetup,
+    host: { turn(text: string): Promise<void> },
+    label: string,
+  ) {
     const from = setup.standin.messages.length
     let called = false
     setup.standin.respond = (request) => {
@@ -814,19 +842,28 @@ describe("over NATS", () => {
       const relay = await heldRelay(setup.session, cleanup, natsUrl())
       const sendFrame = relay.hold(send)
       const cardFrame = relay.hold(card, "steer", recorded?.cardIssue ?? true)
-      const held = Promise.withResolvers<readonly Block[]>()
-      cleanup.push(async () => {
-        held.resolve([{ type: "text", text: "Case ended." }])
-      })
-      setup.standin.respond = (request) =>
-        carries(request, "Resume reference barrier.")
-          ? held.promise
-          : [{ type: "text", text: "Noted." }]
-      const registered = setup.routes.requests.length
-      const host = streamSession(setup, ["--resume", setup.session])
-      const turn = host.turn("Resume reference barrier.")
-      const reference = await until("the first resumed provider payload", () =>
-        setup.standin.messages.find((request) => carries(request, "Resume reference barrier.")),
+      const { held, host, registered, turn, ...reference } = await listReadInTime(
+        async (attempt) => {
+          const barrier = askedAgain("Resume reference barrier.", attempt)
+          const held = Promise.withResolvers<readonly Block[]>()
+          cleanup.push(async () => {
+            held.resolve([{ type: "text", text: "Case ended." }])
+          })
+          setup.standin.respond = (request) =>
+            textsOf(request).includes(barrier) ? held.promise : [{ type: "text", text: "Noted." }]
+          const registered = setup.routes.requests.length
+          const host = streamSession(setup, ["--resume", setup.session])
+          const turn = host.turn(barrier)
+          const request = await until("the first resumed provider payload", () =>
+            setup.standin.messages.find((request) => textsOf(request).includes(barrier)),
+          )
+          return { ...request, held, host, registered, turn }
+        },
+        async ({ held, host, turn }) => {
+          held.resolve([{ type: "text", text: "Noted." }])
+          await turn
+          await host.end()
+        },
       )
       expect(relay.released).toEqual([])
       await modConnected(setup, registered)
@@ -1099,12 +1136,11 @@ describe("over NATS", () => {
         }),
       )
       setup.routes.items = items
-      await print(setup, ["--session-id", setup.session, "Rollout reference."])
-      const rollout = turnOf(setup.standin.messages, "Rollout reference.")
+      const rollout = await printedList(setup, "--session-id", "Rollout reference.")
       setup.routes.items = items.map(({ targeted: _targeted, ...item }) => item)
-      await print(setup, ["--resume", setup.session, "Old server reference."])
+      const oldServer = await printedList(setup, "--resume", "Old server reference.")
       expectReference(
-        turnOf(setup.standin.messages, "Old server reference.").body,
+        oldServer.body,
         setup.routes.items,
         new Set(),
         "old response without targeted",
@@ -1125,8 +1161,7 @@ describe("over NATS", () => {
       setup.routes.asOf = cut
       setup.routes.items = cutItems
       setup.routes.total = cutItems.length + 3
-      await print(setup, ["--resume", setup.session, "Cut reference."])
-      const cutRequest = turnOf(setup.standin.messages, "Cut reference.")
+      const cutRequest = await printedList(setup, "--resume", "Cut reference.")
       expectReference(
         cutRequest.body,
         cutItems,
@@ -1182,8 +1217,11 @@ describe("over NATS", () => {
         ),
       )
       expect(waiting.body["command_outcome"]).toBeUndefined()
-      await print(setup, ["--resume", setup.session, "Read the still-running command reference."])
-      const before = turnOf(setup.standin.messages, "Read the still-running command reference.")
+      const before = await printedList(
+        setup,
+        "--resume",
+        "Read the still-running command reference.",
+      )
       compact.resolve([
         { type: "text", text: "<analysis>Short.</analysis><summary>Command completed.</summary>" },
       ])
@@ -1303,13 +1341,9 @@ describe("over NATS", () => {
       setup.routes.items = items
       setup.routes.total = recorded?.total
       setup.routes.since = recorded?.since
-      await print(setup, [
+      const flagged = await printedList(
+        setup,
         "--session-id",
-        setup.session,
-        "Read the new metadata with the released reader.",
-      ])
-      const flagged = turnOf(
-        setup.standin.messages,
         "Read the new metadata with the released reader.",
       )
       expectReference(
@@ -1321,13 +1355,9 @@ describe("over NATS", () => {
       )
       setup.routes.items =
         recorded?.mainItems ?? items.map(({ targeted: _targeted, ...item }) => item)
-      await print(setup, [
+      const absent = await printedList(
+        setup,
         "--resume",
-        setup.session,
-        "Read the field-absent response with the released reader.",
-      ])
-      const absent = turnOf(
-        setup.standin.messages,
         "Read the field-absent response with the released reader.",
       )
       expectReference(

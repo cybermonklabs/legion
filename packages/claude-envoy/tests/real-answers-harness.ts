@@ -6,7 +6,11 @@ import { join } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
-import { renderSessionAnswers, SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers"
+import {
+  renderSessionAnswers,
+  SESSION_ANSWERS_MARKER,
+  sessionAnswersFailureLine,
+} from "@legion/envoy-client/session-answers"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import {
   NATS_START_HOOK_MS,
@@ -249,6 +253,39 @@ export function newestReference(body: Record<string, unknown>): string {
       )[0]
       ?.trim() ?? ""
   )
+}
+
+const FAILURE_START = sessionAnswersFailureLine("REASON").split("REASON")[0] ?? ""
+
+function readMissed(body: Record<string, unknown>): string | undefined {
+  const starts = [SESSION_ANSWERS_MARKER, FAILURE_START]
+  const last = providerTexts(body)
+    .filter((text) => starts.some((start) => text.includes(start)))
+    .at(-1)
+  if (last === undefined) return undefined
+  const list = last.slice(Math.max(...starts.map((start) => last.lastIndexOf(start))))
+  const header = list.split("\n", 2).join("\n")
+  return /Dispatch did not answer within \d+ ms/.exec(header)?.[0]
+}
+
+// The hook waits only a moment for Dispatch and then prints the list it read before, or none. That
+// shows a slow start, not what a list holds, so a row asks again until a read came in time. Each
+// ask ends at the row's guard.
+export async function listReadInTime<T extends { readonly body: Record<string, unknown> }>(
+  ask: (attempt: number) => Promise<T>,
+  leave?: (missed: T) => Promise<void>,
+): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    const asked = await ask(attempt)
+    const missed = readMissed(asked.body)
+    if (missed === undefined) return asked
+    console.log(`list ${attempt} was not read in time (${missed}); asking again`)
+    await leave?.(asked)
+  }
+}
+
+export function askedAgain(label: string, attempt: number): string {
+  return attempt === 1 ? label : `${label} Ask ${attempt}.`
 }
 
 export function expectReference(
@@ -640,7 +677,13 @@ export async function exerciseRealTakeRetention(options: {
   readonly read: (label: string) => Promise<Record<string, unknown>>
   readonly sweep: (label: string, gone: string) => Promise<void>
 }): Promise<void> {
-  const { host, session, pluginData, env, routes, items, takenId, read, sweep } = options
+  const { host, session, pluginData, env, routes, items, takenId, sweep } = options
+  const read = async (label: string) => {
+    const { body } = await listReadInTime(async (attempt) => ({
+      body: await options.read(askedAgain(label, attempt)),
+    }))
+    return body
+  }
   const turns = userTurnStateFile(pluginData, session)
   const markers = takenMessagesDirectory(pluginData, session)
   const marker = join(markers, takenMarkerName(takenId))

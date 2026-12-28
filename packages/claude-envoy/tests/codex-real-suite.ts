@@ -22,6 +22,7 @@ import { readTakenMessages, takenMarkerName, takenMessagesDirectory } from "../s
 import { userTurnStateFile } from "../src/user-turn-state"
 import { buildPlugin } from "./plugin-build"
 import {
+  askedAgain,
   type Cleanup,
   exerciseRealTakeRetention,
   expectReference,
@@ -30,6 +31,7 @@ import {
   HELD_ROLE,
   heldRelay,
   ISSUE,
+  listReadInTime,
   messageItem,
   newestReference,
   pathPresent,
@@ -598,6 +600,47 @@ function codexTests(group: "exec" | "terminal"): void {
       ]
     }
 
+    async function listOf(setup: Awaited<ReturnType<typeof realSetUp>>, label: string) {
+      return listReadInTime(async (attempt) => {
+        const reader = setup.start(askedAgain(label, attempt), true)
+        await reader.record()
+        await reader.end()
+        const body = requests[reader.from]
+        if (body === undefined) throw new Error("the SessionStart produced no provider request")
+        return { body, number: reader.from + 1 }
+      })
+    }
+
+    async function heldTurn(
+      setup: Awaited<ReturnType<typeof realSetUp>>,
+      label: string,
+      replies: readonly Promise<Record<string, unknown>[]>[],
+    ) {
+      return listReadInTime(
+        async (attempt) => {
+          const missed = Promise.withResolvers<Record<string, unknown>[]>()
+          let step = 0
+          respond = () => {
+            const reply = replies[step++]
+            return reply === undefined
+              ? answer({ input: [] })
+              : Promise.race([missed.promise, reply])
+          }
+          const turn = setup.start(askedAgain(label, attempt), true)
+          const record = await turn.record()
+          const body = await until(
+            "Codex's first resumed provider payload",
+            () => requests[turn.from],
+          )
+          return { body, missed, record, turn }
+        },
+        async ({ missed, turn }) => {
+          missed.resolve(answer({ input: [] }))
+          await turn.end()
+        },
+      )
+    }
+
     async function terminalSession(
       setup: Awaited<ReturnType<typeof realSetUp>>,
       args: readonly string[],
@@ -676,20 +719,15 @@ function codexTests(group: "exec" | "terminal"): void {
           firstReply.resolve(answer({ input: [] }))
           secondReply.resolve(answer({ input: [] }))
         })
-        let step = 0
-        respond = () =>
-          ++step === 1
-            ? firstReply.promise
-            : step === 2
-              ? secondReply.promise
-              : answer({ input: [] })
-        const resumed = setup.start("Resume the held-frame reference.", true)
-        const record = await resumed.record()
+        const {
+          body: reference,
+          record,
+          turn: resumed,
+        } = await heldTurn(setup, "Resume the held-frame reference.", [
+          firstReply.promise,
+          secondReply.promise,
+        ])
         expect(record.source).toBe("resume")
-        const reference = await until(
-          "Codex's first resumed provider payload",
-          () => requests[resumed.from],
-        )
         expect(relay.released).toEqual([])
         await sendFrame.release()
         await cardFrame.release()
@@ -728,21 +766,16 @@ function codexTests(group: "exec" | "terminal"): void {
         await fileContaining(record.transcript_path as string, send.body)
         await fileContaining(record.transcript_path as string, card.body)
         respond = undefined
-        const later = setup.start("Later eligible SessionStart reference.", true)
-        await later.record()
-        await later.end()
-        const after = requests[later.from]
-        if (after === undefined)
-          throw new Error("the later SessionStart produced no provider request")
+        const later = await listOf(setup, "Later eligible SessionStart reference.")
         expectReference(
-          after,
+          later.body,
           items,
           afterExcluded,
-          `Codex SessionStart after PostToolUse, provider request ${later.from + 1}`,
+          `Codex SessionStart after PostToolUse, provider request ${later.number}`,
           { total: setup.routes.total ?? items.length },
         )
         console.log(
-          `Codex same-id ${setup.session}: first SessionStart request ${resumed.from + 1}; Send PostToolUse request ${requests.indexOf(sendRequest) + 1}, taken/${sendName}; issue PostToolUse request ${requests.indexOf(cardRequest) + 1}, taken/${cardName}; later SessionStart ${later.from + 1}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+          `Codex same-id ${setup.session}: first SessionStart request ${resumed.from + 1}; Send PostToolUse request ${requests.indexOf(sendRequest) + 1}, taken/${sendName}; issue PostToolUse request ${requests.indexOf(cardRequest) + 1}, taken/${cardName}; later SessionStart ${later.number}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
         )
         expectReference(
           reference,
@@ -786,15 +819,12 @@ function codexTests(group: "exec" | "terminal"): void {
         cleanup.push(async () => {
           firstReply.resolve(answer({ input: [] }))
         })
-        let step = 0
-        respond = () => (++step === 1 ? firstReply.promise : answer({ input: [] }))
-        const resumed = setup.start("Resume with the role's Send held.", true)
-        const record = await resumed.record()
+        const {
+          body: reference,
+          record,
+          turn: resumed,
+        } = await heldTurn(setup, "Resume with the role's Send held.", [firstReply.promise])
         expect(record.source).toBe("resume")
-        const reference = await until(
-          "Codex's first resumed provider payload",
-          () => requests[resumed.from],
-        )
         expect(relay.released).toEqual([])
         await roleFrame.release()
         const roleName = await waitingItem(setup.session, role.id)
@@ -824,21 +854,16 @@ function codexTests(group: "exec" | "terminal"): void {
           "an accept of the role's Send as the user's own turn",
         ).toEqual([])
         respond = undefined
-        const later = setup.start("Later SessionStart after the role's card.", true)
-        await later.record()
-        await later.end()
-        const after = requests[later.from]
-        if (after === undefined)
-          throw new Error("the later SessionStart produced no provider request")
+        const later = await listOf(setup, "Later SessionStart after the role's card.")
         expectReference(
-          after,
+          later.body,
           items,
           afterExcluded,
-          `Codex SessionStart after the role card's PostToolUse take, provider request ${later.from + 1}`,
+          `Codex SessionStart after the role card's PostToolUse take, provider request ${later.number}`,
           { total: setup.routes.total ?? items.length },
         )
         console.log(
-          `Codex role Send ${role.id} to role:${HELD_ROLE}: first SessionStart request ${resumed.from + 1}; PostToolUse card request ${requests.indexOf(cardRequest) + 1}, taken/${roleName}; later SessionStart ${later.from + 1}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+          `Codex role Send ${role.id} to role:${HELD_ROLE}: first SessionStart request ${resumed.from + 1}; PostToolUse card request ${requests.indexOf(cardRequest) + 1}, taken/${roleName}; later SessionStart ${later.number}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
         )
         expectReference(
           reference,
@@ -923,14 +948,12 @@ function codexTests(group: "exec" | "terminal"): void {
         heldAgain.resolve(answer({ input: [] }))
         await sideTurn.end()
         respond = undefined
-        const later = setup.start("Read the later command/Aside/BTW list.", true)
-        await later.record()
-        await later.end()
+        const later = await listOf(setup, "Read the later command/Aside/BTW list.")
         expectReference(
-          requests[later.from] as ModelRequest,
+          later.body,
           items,
           new Set(),
-          `Codex later SessionStart ${later.from + 1}, actual Aside/command/BTW paths`,
+          `Codex later SessionStart ${later.number}, actual Aside/command/BTW paths`,
         )
       },
     )
@@ -1011,17 +1034,15 @@ function codexTests(group: "exec" | "terminal"): void {
         child.kill()
         await child.exited
         respond = undefined
-        const later = setup.start("Read the queue takes through SessionStart.", true)
-        await later.record()
-        await later.end()
+        const later = await listOf(setup, "Read the queue takes through SessionStart.")
         expectReference(
-          requests[later.from] as ModelRequest,
+          later.body,
           items,
           new Set(),
-          `Codex later SessionStart ${later.from + 1}, idle queue and end-turn sweep`,
+          `Codex later SessionStart ${later.number}, idle queue and end-turn sweep`,
         )
         console.log(
-          `Codex ${setup.session}: idle queue actual UserMessage -> provider ${requests.indexOf(idleRequest) + 1}; end-turn sweep queued/${sweptName} -> actual UserMessage -> provider ${requests.indexOf(sweptRequest) + 1}; later SessionStart ${later.from + 1}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+          `Codex ${setup.session}: idle queue actual UserMessage -> provider ${requests.indexOf(idleRequest) + 1}; end-turn sweep queued/${sweptName} -> actual UserMessage -> provider ${requests.indexOf(sweptRequest) + 1}; later SessionStart ${later.number}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
         )
       },
     )
@@ -1097,18 +1118,14 @@ function codexTests(group: "exec" | "terminal"): void {
           ...preservedItems(setup.session),
         ]
         setup.routes.items = items
-        const current = setup.start("Read the command marks before any take.", true)
-        await current.record()
-        await current.end()
+        const current = await listOf(setup, "Read the command marks before any take.")
         setup.routes.items = items.map(({ targeted: _targeted, ...item }) => item)
-        const old = setup.start("Read an old server response without targeted.", true)
-        await old.record()
-        await old.end()
+        const old = await listOf(setup, "Read an old server response without targeted.")
         expectReference(
-          requests[old.from] as ModelRequest,
+          old.body,
           setup.routes.items,
           new Set(),
-          `Codex old-response SessionStart ${old.from + 1}`,
+          `Codex old-response SessionStart ${old.number}`,
         )
         const cut = new Date().toISOString()
         const cap = items.find((item) => item.kind === "comment")
@@ -1125,21 +1142,19 @@ function codexTests(group: "exec" | "terminal"): void {
         setup.routes.items = cutItems
         setup.routes.total = cutItems.length + 3
         setup.routes.asOf = cut
-        const atCut = setup.start("Read the fixed-cut capped reference.", true)
-        await atCut.record()
-        await atCut.end()
+        const atCut = await listOf(setup, "Read the fixed-cut capped reference.")
         expectReference(
-          requests[atCut.from] as ModelRequest,
+          atCut.body,
           cutItems,
           new Set([untaken.id, unknown.id]),
-          `Codex cut/cap SessionStart ${atCut.from + 1}`,
+          `Codex cut/cap SessionStart ${atCut.number}`,
           { now: Date.parse(cut), asOf: cut, total: setup.routes.total },
         )
         expectReference(
-          requests[current.from] as ModelRequest,
+          current.body,
           items,
           new Set([untaken.id, unknown.id]),
-          `Codex command-mark SessionStart ${current.from + 1}`,
+          `Codex command-mark SessionStart ${current.number}`,
         )
       },
     )
@@ -1175,17 +1190,15 @@ function codexTests(group: "exec" | "terminal"): void {
         await running.stop()
         held.resolve(answer({ input: [] }))
         respond = undefined
-        const resumed = setup.start("Resume after the delivered-but-untaken Send.", true)
-        await resumed.record()
-        await resumed.end()
+        const resumed = await listOf(setup, "Resume after the delivered-but-untaken Send.")
         console.log(
-          `Codex ${setup.session}: real NATS Send ${send.id} observed in waiting/${name}; no transcript user take before stop; resumed SessionStart provider ${resumed.from + 1}`,
+          `Codex ${setup.session}: real NATS Send ${send.id} observed in waiting/${name}; no transcript user take before stop; resumed SessionStart provider ${resumed.number}`,
         )
         expectReference(
-          requests[resumed.from] as ModelRequest,
+          resumed.body,
           items,
           new Set([send.id]),
-          `Codex delivered-but-untaken SessionStart ${resumed.from + 1}`,
+          `Codex delivered-but-untaken SessionStart ${resumed.number}`,
         )
       },
     )
@@ -1216,15 +1229,14 @@ function codexTests(group: "exec" | "terminal"): void {
           modelReply.resolve(answer({ input: [] }))
           afterTool.resolve(answer({ input: [] }))
         })
-        let step = 0
-        respond = () =>
-          ++step === 1 ? modelReply.promise : step === 2 ? afterTool.promise : answer({ input: [] })
-        const running = setup.start("Hold the two real writer transactions.", true)
-        const record = await running.record()
-        const before = await until(
-          "the concurrent-writer parent request",
-          () => requests[running.from],
-        )
+        const {
+          body: before,
+          record,
+          turn: running,
+        } = await heldTurn(setup, "Hold the two real writer transactions.", [
+          modelReply.promise,
+          afterTool.promise,
+        ])
         const relay = await heldRelay(setup.session, cleanup, natsUrl())
         await relay.hold(hookMessage).release()
         const inboxName = await waitingItem(setup.session, hookMessage.id)
@@ -1310,15 +1322,8 @@ function codexTests(group: "exec" | "terminal"): void {
         afterTool.resolve(answer({ input: [] }))
         await running.end()
         respond = undefined
-        const later = setup.start("A fresh reader after the overlapping real writes.", true)
-        await later.record()
-        await later.end()
-        expectReference(
-          requests[later.from] as ModelRequest,
-          items,
-          new Set(),
-          "fresh hook after both writes",
-        )
+        const later = await listOf(setup, "A fresh reader after the overlapping real writes.")
+        expectReference(later.body, items, new Set(), "fresh hook after both writes")
         expectReference(
           before,
           items,
@@ -1339,7 +1344,7 @@ function codexTests(group: "exec" | "terminal"): void {
           oldFormat,
         })
         console.log(
-          `real writers ${setup.session}: hook PID ${hookProcess?.pid}, MCP PID ${serverProcess?.pid}; MCP snapshot < hook inbox reservation <= hook marker < main-format snapshot rewrite <= MCP marker; ${JSON.stringify(order)}; fresh SessionStart provider ${later.from + 1}`,
+          `real writers ${setup.session}: hook PID ${hookProcess?.pid}, MCP PID ${serverProcess?.pid}; MCP snapshot < hook inbox reservation <= hook marker < main-format snapshot rewrite <= MCP marker; ${JSON.stringify(order)}; fresh SessionStart provider ${later.number}`,
         )
       },
     )
@@ -1447,32 +1452,27 @@ function codexTests(group: "exec" | "terminal"): void {
         setup.routes.items = items
         setup.routes.total = recorded?.total
         setup.routes.since = recorded?.since
-        const flagged = setup.start("Read the new metadata with released Codex.", true)
-        await flagged.record()
-        await flagged.end()
+        const flagged = await listOf(setup, "Read the new metadata with released Codex.")
         expectReference(
-          requests[flagged.from] as ModelRequest,
+          flagged.body,
           items,
           new Set(),
-          `released Codex metadata-present request ${flagged.from + 1}`,
+          `released Codex metadata-present request ${flagged.number}`,
           { total: setup.routes.total ?? items.length },
         )
         setup.routes.items =
           recorded?.mainItems ?? items.map(({ targeted: _targeted, ...item }) => item)
-        const absent = setup.start("Read the field-absent response with released Codex.", true)
-        await absent.record()
-        await absent.end()
+        const absent = await listOf(setup, "Read the field-absent response with released Codex.")
         expectReference(
-          requests[absent.from] as ModelRequest,
+          absent.body,
           setup.routes.items,
           new Set(),
-          `released Codex metadata-absent request ${absent.from + 1}`,
+          `released Codex metadata-absent request ${absent.number}`,
           { total: setup.routes.total ?? items.length },
         )
-        expect(
-          newestReference(requests[absent.from] as ModelRequest),
-          "released Codex: the response at main's list",
-        ).toBe(newestReference(requests[flagged.from] as ModelRequest))
+        expect(newestReference(absent.body), "released Codex: the response at main's list").toBe(
+          newestReference(flagged.body),
+        )
       },
     )
   })
