@@ -56,19 +56,19 @@ Its report names each call it converts, pins or refuses, and why.
 Its `DISPATCH_TEST_DATABASE_URL` names a login that is no superuser and reads no superuser-only setting, so a target on it tests Dispatch's search without BM25 (`store_builtin_ranker_test`, `api_builtin_ranker_test`).
 The database owner can create trusted extensions, including the `btree_gin` that Dispatch's migrations create.
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
-`postgres_dispatch` supplies a prepared `storetest.Open` template to the Dispatch tests that select it.
-Other callers, such as `api_access_cases_test`, select plain `postgres` and build the template on that server.
-The Dispatch event-store proof clones the prepared PostgreSQL database and still checks the ClickHouse migrations that remain when it starts.
-The `PostgresSnapshot` action builds the template from the embedded migrations and the test's PostgreSQL distribution, then archives the stopped cluster.
-It builds on the Bazel host and records GNU libc and PostgreSQL's libc collation version as inputs, so hosts with matching inputs can share the cached archive.
-Each target that selects the snapshot unpacks it into its own writable directory.
-Dispatch checks the template fingerprint before running tests, even with lazy template setup, and refuses an absent or stale template instead of migrating a replacement.
-The Dispatch autovacuum and `pg_stat_statements` variants use the same archive with their own startup settings.
-Tests of an empty cluster and native Go runs do not require the archive; a test that clones `template1` still gets an empty database.
-`daemon_test` and `sandbox_postgres_test` select `postgres_daemon`; the other sandbox shards start no PostgreSQL server.
-On the first request for a template or clone, the daemon fixture checks the restored database's fingerprint against its embedded migrations and claim-index definitions.
-It refuses a missing or stale template without migrating it.
-The owner loads the SQL catalog before cloning and closes the template to connections; a borrower checks the closed template and loads the catalog from its clone.
+`postgres_dispatch` (`//bazel/postgres:server_dispatch`) is the PostgreSQL 18 service with `storetest`'s Open template already in it, so a test that names it replays no migration.
+A test that needs an empty server, another template or a superuser's settings of its own names plain `postgres`.
+The `PostgresSnapshot` action (`//bazel/postgres:dispatch_snapshot`) makes the template once from the embedded migrations and the pinned server, and archives the stopped cluster; each service unpacks its own writable copy.
+The build machine's GNU libc version is an input of the action, because PostgreSQL compares collations with it: machines of one version share the archive, and the action fails on a machine of another version than the declared one.
+`storetest` checks the template's name and full digest before the first test and refuses an absent or stale one; it never migrates a replacement.
+
+The archive's bytes depend only on its inputs, so test results are shared between machines that each built it; `dispatch_snapshot_bytes_test` builds it again and compares, against another machine's build where the archive came from Bazel's cache.
+The action's server runs with `fixed_clock.c` preloaded: its clock stands at the newest migration's time, and `initdb` gets a fixed process id and fixed random bytes, from which PostgreSQL makes the system identifier, the login nonce and the password's salt.
+Every copy therefore has the same system identifier and the same password verifier, which is fine only for a test's own server on loopback.
+No test's server has the library; `dispatch_server_clock_test` checks that.
+A row that a migration wrote with `now()` carries the newest migration's time in a copy, not the test's: a test that needs a fresh row writes it.
+When you change the action, also compare the SHA-256 of two builds with no cache on two machines: where nothing was cached, that test compares two builds of one machine.
+
 A PostgreSQL service of a test with `size = "small"` keeps its data directory and the log it writes in a private directory under `/dev/shm`, so that a busy disk does not delay it, where that memory filesystem has room for what the service reserves: 512 MiB, or 2,048 MiB for `postgres_large`.
 That directory is `/dev/shm/legion-test-servers-<uid>/<MiB>.<random>`: a server of any kind that keeps its files there names what it reserves, and a new one leaves the running ones what they reserved and have yet to write.
 A larger test's service stays in the test's own directories, and so does a small test's without that room or where `TEST_TMPDIR` is in memory already.

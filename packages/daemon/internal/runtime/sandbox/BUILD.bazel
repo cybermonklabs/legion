@@ -401,7 +401,7 @@ go_test_part(
         anchored(POSTGRES_TESTS),
     ],
     deadline = 60,
-    services = ["postgres_daemon"],
+    services = ["postgres"],
     shared = True,
     tools = [
         "git",

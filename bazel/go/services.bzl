@@ -41,16 +41,6 @@ SERVICES = {
         },
         data = [],
     ),
-    "postgres_daemon": struct(
-        label = "//bazel/postgres:server_daemon",
-        env = {
-            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_daemon",
-            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_daemon",
-            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_daemon",
-            "LEGION_TEST_PG_SNAPSHOT": "1",
-        },
-        data = [],
-    ),
     "postgres_dispatch": struct(
         label = "//bazel/postgres:server_dispatch",
         env = {

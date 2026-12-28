@@ -28,7 +28,8 @@ for locale in en_US.utf8 en_US.UTF8 en_US.UTF-8 C.utf8 C.UTF8 C.UTF-8; do
   done
 done
 data=$TEST_TMPDIR/pg-$PORT
-locale_bin="$(dirname "$0")/bin"
+# initdb asks for the locales from inside its data directory, so a relative directory would give the machine's.
+locale_bin=$(cd -- "$(dirname -- "$0")" && pwd)/bin
 if [ ! -x "$locale_bin/locale" ]; then
   echo "pg_server.sh: cannot enumerate the pinned locales" >&2
   exit 1
@@ -62,15 +63,13 @@ timing() {
 
 rm -rf -- "$data" "$data.started" "$data.timed"
 began=$(now_us)
-snapshot_settings=()
-if [ -n "${PG_SNAPSHOT_ARCHIVE:-}${PG_SNAPSHOT_TAR:-}" ]; then
-  : "${PG_SNAPSHOT_ARCHIVE:?pg_server.sh: PG_SNAPSHOT_ARCHIVE is unset}"
-  : "${PG_SNAPSHOT_TAR:?pg_server.sh: PG_SNAPSHOT_TAR is unset}"
-  mkdir -m 0700 "$data"
-  "$runfiles/$PG_SNAPSHOT_TAR" -xf "$runfiles/$PG_SNAPSHOT_ARCHIVE" \
+if [ -n "${PG_SNAPSHOT_ARCHIVE:-}" ]; then
+  mkdir -m 0700 -- "$data"
+  "$runfiles/${PG_SNAPSHOT_TAR:?pg_server.sh: PG_SNAPSHOT_TAR is unset}" -xf "$runfiles/$PG_SNAPSHOT_ARCHIVE" \
     --no-same-owner -C "$data"
-  snapshot_settings=(-c "legion_test.snapshot_data_directory=$data")
   timing snapshot_restore "$began"
+  # Every copy has the archive's system identifier, so testdb's connection slots go by the directory too.
+  set -- -c "legion_test.snapshot_data_directory=$data" "$@"
 else
   printf 'ci\n' >"$data.pwfile"
   if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
@@ -99,17 +98,10 @@ fi
 started=$(now_us)
 printf '%s %s\n' "$server" "$started" >"$data.started"
 
-settings=(
-  -p "$PORT"
-  -c fsync=off -c full_page_writes=off -c synchronous_commit=off
-  -c max_connections=1255 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch
-  -c pg_textsearch.compress_segments=off
-  -c backtrace_functions=ResourceOwnerEnlarge -c log_error_verbosity=verbose
-)
-if [ -n "${PG_BUILD_SOCKET_DIR:-}" ]; then
-  # The action gives pg_ctl a private /tmp directory with no spaces or shell metacharacters.
-  exec "$bin/pg_ctl" -D "$data" -l "$log" -w start \
-    -o "${settings[*]} -c listen_addresses= -c unix_socket_directories=$PG_BUILD_SOCKET_DIR"
-fi
-exec "$bin/postgres" -D "$data" "${settings[@]}" \
-  -c listen_addresses=127.0.0.1 -c unix_socket_directories= "${snapshot_settings[@]}" "$@" >>"$log" 2>&1
+exec "$bin/postgres" -D "$data" -p "$PORT" \
+  -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
+  -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
+  -c max_connections=1255 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
+  -c pg_textsearch.compress_segments=off \
+  -c backtrace_functions=ResourceOwnerEnlarge -c log_error_verbosity=verbose \
+  "$@" >>"$log" 2>&1

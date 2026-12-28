@@ -12,18 +12,13 @@ Dispatch runs on Cloud SQL, which does not support PostgreSQL's LLVM JIT (https:
 Under it a statement whose estimate passes `jit_above_cost` compiles before it runs:
 in `internal/dispatch/refs` one oracle statement spent 445-475 ms of each 453-564 ms run compiling, 200 times a run.
 The setting is the database's, and a clone does not copy its template's, so each database takes it when it is made, a template included.
-Dispatch's `storetest.TestEveryDatabaseRunsWithoutJIT` checks that JIT is off and that the database has its own `jit = off` setting.
+`TestEveryDatabaseRunsWithoutJIT` (Dispatch's `storetest`, the daemon's `testpg`) reads `jit = off` from the source `database` on each kind of database those harnesses hand out.
 
 In Envoy, `internal/testpg`'s `URL` makes a test's database on the server that `DISPATCH_TEST_DATABASE_URL` names, and fails the test where the variable is unset.
 A test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`.
 
-A test that needs the schema takes a clone of a migrated template rather than running the migrations itself.
-`packages/daemon/internal/testpg`'s `Clone` answers the clone's URL, `ClonePool` an open `pgxpool` on it and `CloneStore` the opened store, each dropped when the test ends.
-The package's `TestMain` calls `testpg.Main("<prefix>", m.Run)` or wraps another harness (`testpg.Main(prefix, func() int { return testnats.Main(m) })`).
-On a plain server it migrates a template once and drops it when the run ends.
-With `postgres_daemon`, the builder records a digest of the ordered migration names, versions and SQL and the claim-index definitions after it builds the indexes.
-The first request checks that digest before loading the catalog or making a clone, including when borrowing a closed template.
-A missing or stale template fails the request; the process neither migrates a replacement nor drops the restored template.
+A test that needs the schema takes a clone of a template its package migrated once, rather than running the migrations itself:
+`packages/daemon/internal/testpg`'s `Clone` answers the clone's URL, `ClonePool` an open `pgxpool` on it and `CloneStore` the opened store, each dropped when the test ends, and the package's `TestMain` is `testpg.Main("<prefix>", m.Run)`, which drops the template when the run ends and composes with the `TestMain` a package already has (`testpg.Main(prefix, func() int { return testnats.Main(m) })`).
 `packages/envoy/internal/dispatch/store/storetest`'s `Open` gives each test a clone of Dispatch's schema in the same way, but the template it clones is the server's, not the package's (below).
 The broker's `packages/envoy/internal/cipher/store/storetest` (`URL`, `Open`) copies a template that is the server's too: one per login, migration set and recorded applied texts, named `broker_template_<digest>_<login key>` (the login key is 12 hex digits of the SHA-256 of the login's name), owned by that login and made once under an advisory lock taken in the server's `postgres` database.
 Every broker test binary of a run, and of every later run with the same migrations and recorded texts on that server as that login, copies it, so no binary owns it.
@@ -40,13 +35,13 @@ The name does not cover other changes to how `Migrate` applies the files, so suc
 `testdb.Database` is still there for a test that wants an empty database:
 `internal/record`'s own tests apply part of the migration set by hand and assert what `Migrate` then returns, which a migrated clone would not let them do.
 `internal/store` cannot import `internal/testpg`, which imports it.
-Both use `packages/daemon/internal/testpg/testdb.Template`, which makes separate file-copy clones and waits for every drop:
-`testpg.Main` supplies the daemon's migration for plain servers or reads the prepared template on `postgres_daemon`; `internal/store`'s own `TestMain` supplies the migration for the store's tests.
+Both use `packages/daemon/internal/testpg/testdb.Template`, which migrates once, makes separate file-copy clones and waits for every drop:
+`testpg.Main` supplies the daemon's migration for the packages that clone through `testpg`, and `internal/store`'s own `TestMain` supplies it for the store's tests.
 The store's `migratedStore` takes a clone of that migrated schema.
 Its `emptyStore` makes an empty database and runs no migration, for the migration, upgrade and rollback tests.
 For a historical fixture, `migrateThrough` passes the whole migration prefix to the runner, so it reads recorded versions once and still runs each missing migration in its own transaction.
 `bazel test //packages/daemon/internal/store:all` runs all Store shards and their partition check; `:store_test` runs only the first shard.
-The daemon's `testdb` uses `internal/testwait` for deadlines and `internal/testport` for test proxy ports.
+`testdb` imports no package of the module except `internal/testwait`.
 A panic, timeout or kill can leave `legion_store_test_template_<hex>` and pending clones behind.
 After the test binary stops, remove each leftover with `drop database <name> with (force)`.
 Each of those tests runs beside the others on databases and pools of its own, four at a time unless the command line names a `-parallel` (`storeTestParallelism`).
@@ -59,6 +54,7 @@ So do `internal/workflow`'s, each driving its engine over a clone of its own (`m
 Each clone `testdb.Template` hands out also runs `testdb.GenericPlans(name)` (`alter database … set plan_cache_mode = force_generic_plan`), so each session on it plans a statement it prepares once, generically.
 PostgreSQL's default plans each of a session's first five runs of a prepared statement for its values; a daemon's pool keeps its connections for hours, but a test reaches each clone through new connections, and the record's read of an issue takes 2 to 6 ms to plan and under 2 ms to run.
 A test that reads the choice Postgres makes itself sets `plan_cache_mode = auto` in its own transaction (`internal/record`'s `TestTheListOfOneIssuesDueRowsReusesAGenericPlanThatReadsByItsIssue`), and `pgplan` sets the plan form it measures.
+`internal/testpg`'s `TestEveryCloneRunsGenericPlans` reads the setting from the source `database` on a clone.
 
 A clone copies the template's files between two checkpoints, which took about 80 ms of each of `internal/admit`'s 1,993 clones on a 4-CPU Postgres.
 So two spare makers (`testdb.Template`'s `makeSpares`) each make a clone of `Main`'s prefix ahead of the test that asks for one, on the admin connections no drop holds, and `Main` drops the spares they hold when the run ends; a clone of another prefix is made when it is asked for.
@@ -118,22 +114,21 @@ Like a booted server's database, that template holds the `text_trees` partition 
 A database from `OpenFrom`, or a test that raises the version, starts without it.
 A test of a boot or a store that finds no such partition removes it from its own database with `storetest.DropTextTreePartition`.
 
-When a prepared Dispatch snapshot is configured (`DISPATCH_TEST_BAZEL_TEMPLATE=1`) and the server URL is set and parses, `storetest` requires the current template before running any cases, even in a lazy suite.
-It checks the name and full digest and refuses a missing, invalid, open or stale template instead of building a replacement.
-Listing tests with `go test -list` skips that lookup.
-On a server without a snapshot, `storetest.Main` and `storetest.Run` find or make Open's template in `TestMain` where `DISPATCH_TEST_DATABASE_URL` is set and the run is not `go test -list`.
+`storetest.Main` and `storetest.Run` find or make Open's template in `TestMain`, before the first test, where `DISPATCH_TEST_DATABASE_URL` is set and the run is not `go test -list`.
 So the first test of a package that opens a database pays for one clone only.
 When each test binary made a template of its own, that first test paid 3.8 to 8.5 s for it in CI's envoy-go job.
-On a plain server the binary logs whether it found the template, made it or failed to make it.
-On a prepared server a successful lookup logs `found in <d> (Bazel snapshot)`.
-Without a snapshot, a template that cannot be made does not stop the binary, and each test that asks for it fails with the error.
-On that path, a run of one test by name looks for the template even if the test opens no database, unless its `TestMain` or the test runner requests lazy templates.
-The listener requests lazy templates and selects `postgres_dispatch` only for its Dispatch store and role-route parts.
+Each binary writes one line to stderr for the template: `storetest: Open's template <name> on <host:port> found in <d>`, `… made in <d>`, or `storetest: Open's template on <host:port> could not be made after <d>: <error>`.
+A template that cannot be made does not stop the binary, and each test that asks for it fails with the error.
+A run of one test by name looks for the template even if the test opens no database, unless its `TestMain` or the test runner requests lazy templates.
+The listener's `TestMain` requests lazy templates so parts that open no database build no template.
 The multi-process target sets `DISPATCH_TEST_LAZY_TEMPLATES=filled`, so `cmd/dispatch`'s `TestMain` makes Open's template before the first test and leaves each filled template to the first test that asks: every shard opens a database, and its serial tests run first, so without it the first of them would pay for the template inside its own 60-second case cap.
 The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
 
+Under Bazel's `postgres_dispatch` service (`DISPATCH_TEST_BAZEL_TEMPLATE=1`) the server already holds the template ([how it is made](bazel-test-services.md)), so what follows about a process that makes or drops a server template does not apply.
+There a run that finds no template of its own digest, closed to connections, fails before its first test, a lazy suite too, and never makes one; `go test -list` skips the check.
+
 A process that finds the template uses it at once.
-On a server without a snapshot, a process that does not find the template takes the build lock, an exclusive advisory lock, in the server's `postgres` database, whatever database the URL names.
+A process that does not find it takes the build lock, an exclusive advisory lock, in the server's `postgres` database, whatever database the URL names.
 It then looks again, so two processes that start together make the template once.
 The process that makes it builds it under a temporary name, migrates it, closes it to connections and then renames it, so a database of the template's name is always complete.
 Each test process keeps two connections to the server's `postgres` database for its whole run: its template connection (`application_name` `storetest template <pid>`) and its owner connection (`storetest owner <pid>`, below); and one more while the sweep it starts as it opens its admin pool runs (`storetest sweep <pid>`, below).
@@ -153,11 +148,10 @@ After its tests, where every drop ended, `Run` writes `storetest: shared templat
 
 A process can lose its connection, and with it the hold, while it runs, and a sweep can then drop the template.
 The next clone of Open's template in that process, or its next copy of the template for a `Filled`, then finds the template gone.
-The process repeats the lookup once and writes its stderr line again.
-Without a snapshot it can rebuild the missing template; with a declared snapshot it fails the clone.
+The process then finds or makes the template again, once, and writes its stderr line again, so no test fails for that.
 
 The template's name covers the text that the runner records as applied for each version, but not the rest of the Go code of the migration runner (`prepareVersionTable`, `pgmigrate`).
-On a persistent server without a snapshot, a change to the runner that leaves the migration files, `templateForm` and those recorded texts unchanged reuses the old template.
+After another change to the runner that leaves the migration files, `templateForm` and those recorded texts as they are, a run on a server that outlives runs finds the template that the old runner built, and uses it.
 On such a server, drop that template by hand when no run is going: `drop database <name> with (force)`, with the name in the binary's `found` line.
 The next run then makes it again with the new runner.
 Each private test database (`dispatch_test_run_<run>_<16 hex>`) and each template of a binary's own (`dispatch_template_run_<run>_<16 hex>`: `OpenFrom`'s, each `Filled`'s and each `Built`'s) that `storetest` makes carries its binary's 16-hex run.
