@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/references` and `GET /api/v2/references` read a direct message, a message on no
+  issue, only as `GET /api/v1/messages/{id}` reads its thread: to a caller acting for a person, or
+  naming a session in the conversation in `session`. Every other caller gets 400 SESSION_REQUIRED
+  or 403 THREAD_FORBIDDEN, for the message and for a block of it, with none of the message's node
+  or text. Before, they answered the message's node with status 200 to a caller outside the
+  conversation, through any issue key.
+time: 2026-12-28T11:26:01Z
+custom:
+    Issue: INFRA-9398

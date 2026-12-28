@@ -16,7 +16,12 @@ var _ = declareRoute(routeDecl{
 		" The graph can return edges across projects, and answers a node the caller may not read, of any " +
 		"kind, as one that no node holds. Read as the node, it is the 404 of a missing node, in the same " +
 		"words. As an edge's other end, or as the block an edge is at, its edge is left out. As the parent " +
-		"or the issue_key that a node the caller may read names, it is withheld: the parent is null and the issue_key is left out. A restricted member gets 403 RESTRICTED_MEMBER. It returns the newest edges first. Supply exactly one " +
+		"or the issue_key that a node the caller may read names, it is withheld: the parent is null and the issue_key is left out. A restricted member gets 403 RESTRICTED_MEMBER. " +
+		"A direct message, whatever issue key its reference spells, is read only as GET /api/v1/messages/{id} " +
+		"reads its thread: a caller not acting for a person names its session in the conversation in " +
+		"?session= (400 SESSION_REQUIRED without one, 403 THREAD_FORBIDDEN for a session not in it), for the " +
+		"message and for a block of it, and the refusal carries none of the message's node or text. " +
+		"It returns the newest edges first. Supply exactly one " +
 		"of to for backlinks or from for outgoing links. Dispatch parses the reference without applying the " +
 		"text index length limit. kind accepts a comma-separated list of structural edge kinds and block[] " +
 		"attribute names. A kind this build does not emit returns no edges and appears in unknown_kinds. " +

@@ -1837,22 +1837,22 @@
   },
   "GET /api/v1/references [a message]": {
     "cold": {
-      "statements": 13,
-      "round_trips": 16
+      "statements": 14,
+      "round_trips": 18
     },
     "warm": {
-      "statements": 13,
-      "round_trips": 10
+      "statements": 14,
+      "round_trips": 11
     }
   },
   "GET /api/v1/references [a message] trees": {
     "cold": {
-      "statements": 13,
-      "round_trips": 16
+      "statements": 14,
+      "round_trips": 18
     },
     "warm": {
-      "statements": 13,
-      "round_trips": 10
+      "statements": 14,
+      "round_trips": 11
     }
   },
   "GET /api/v1/references [a short ask id]": {

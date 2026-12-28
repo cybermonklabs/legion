@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -270,6 +271,73 @@ func TestBearerReadsADirectConversationOnlyAsItsSessionAndAnIssueThreadAsTheIssu
 		}
 		if thread := decodeBody[messageRead](t, read); thread.Message.ID != onIssue.ID || len(thread.Replies) != 1 {
 			t.Fatalf("bearer reading the issue thread by id with %q = %#v, want the issue thread with s2's reply", query, thread)
+		}
+	}
+}
+
+// GET /api/v1/references and GET /api/v2/references read a direct message, whatever issue key its
+// reference spells, only to a caller GET /api/v1/messages/{id} admits: one acting for a person, or
+// one naming a session in the conversation. Every other caller is refused with none of the
+// message's node or text, and so is a reference to a block of one.
+func TestTheReferencesRouteReadsADirectMessageOnlyAsItsConversationReads(t *testing.T) {
+	t.Parallel()
+	handler, database, direct, _, _ := directConversationFrom(t, "alice")
+	const roleDirect = "00000000-0000-4000-8000-000000000543"
+	seedExec(t, database, "a direct message to a role", `
+		insert into messages (id, issue_key, author, body, target)
+		values ($1::uuid, null, '{"kind":"user","id":"alice"}'::jsonb, 'Who reviews the dashboard?', 'role:reviewer')
+	`, roleDirect)
+	scopeless := personalTokenOwnedBy(t, database, "carol")
+	refusals := []struct {
+		caller   string
+		response func(path string) *httptest.ResponseRecorder
+		status   int
+		code     string
+	}{
+		{"a person token without the person scope, its person not in the conversation", func(path string) *httptest.ResponseRecorder {
+			return agentRequest(t, handler, http.MethodGet, path, nil, scopeless)
+		}, http.StatusBadRequest, "SESSION_REQUIRED"},
+		{"a session outside the conversation", func(path string) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, http.MethodGet, path+"&session=s2", nil)
+		}, http.StatusForbidden, "THREAD_FORBIDDEN"},
+		{"a session the message to the role did not reach", func(path string) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, http.MethodGet, path+"&session=s-reviewer", nil)
+		}, http.StatusForbidden, "THREAD_FORBIDDEN"},
+	}
+	for _, id := range []string{direct.ID, roleDirect} {
+		for _, reference := range []string{"dispatch://TEST-1/message/" + id, "dispatch://TEST-1/message/" + id + "#b-b1"} {
+			for _, route := range []string{"/api/v1/references", "/api/v2/references"} {
+				path := route + "?to=" + url.QueryEscape(reference)
+				for _, refused := range refusals {
+					response := refused.response(path)
+					if response.Code != refused.status || !strings.Contains(response.Body.String(), `"code":"`+refused.code+`"`) ||
+						strings.Contains(response.Body.String(), "dashboard") || strings.Contains(response.Body.String(), `"node"`) {
+						t.Errorf("%s reading %s on %s: status=%d body=%s, want %d %s with none of the message's node or text",
+							refused.caller, reference, route, response.Code, response.Body.String(), refused.status, refused.code)
+					}
+				}
+			}
+		}
+	}
+
+	for _, read := range []struct {
+		caller, id string
+		response   func(path string) *httptest.ResponseRecorder
+	}{
+		{"its session", direct.ID, func(path string) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, http.MethodGet, path+"&session=s1", nil)
+		}},
+		{"a person", direct.ID, func(path string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+		}},
+		{"a person reading the message to the role", roleDirect, func(path string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+		}},
+	} {
+		reference := "dispatch://TEST-1/message/" + read.id
+		response := read.response("/api/v1/references?view=node&to=" + url.QueryEscape(reference))
+		if response.Code != http.StatusOK || decodeBody[graphReferencesRead](t, response).Node.ID != read.id {
+			t.Errorf("%s reading %s: status=%d body=%s, want 200 with the message's node", read.caller, reference, response.Code, response.Body.String())
 		}
 	}
 }

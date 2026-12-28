@@ -110,6 +110,10 @@ a session id holding a `/`, `?`, `#` or whitespace names nothing.
 `graph_edges` has no structural edge for such a file (no `attached_to`, since it belongs to no issue):
 it appears in the graph through the mentions that cite it.
 
+A direct message, a message on no issue, has no address of its own, but a reference can name one under any issue key, `dispatch://<issue key>/message/<message id>`.
+`GET /api/v1/references` reads such a message only as `GET /api/v1/messages/{id}` reads the thread: to a caller acting for a person, or naming a session in the conversation in `?session=`.
+Every other caller is refused with `SESSION_REQUIRED` or `THREAD_FORBIDDEN`, for the message and for a block of it, and the refusal carries none of the message's node or text.
+
 Every node the graph reads carries eight facts, whatever its kind:
 `made_by` and `made_at` (who made it and when), `changed_by` and `changed_at` (who last changed its own text or fields and when, its maker while nothing has changed it since), `parent` (`{kind, id, ref?}`, the node it belongs to, `id` that node's own id), `parent_version` (the version of that parent it belongs to:
 for a document's block its changed version, for a comment's block its changed revision;

@@ -31,7 +31,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"400 POSITION_INVALID naming the parameter and source_seq. The edges can cross projects, and a node the " +
 			"caller may not read, of any kind, answers as a node nothing holds: read as the node, it is 404 NOT_FOUND, in the " +
 			"same words; as an edge's other end, or as the block an edge is at, its edge is in no page and counts in no " +
-			"total; as the parent or the issue_key that a node the caller may read names, it is withheld: the parent is null and the issue_key is left out. A restricted member gets 403 RESTRICTED_MEMBER. " + referenceBlockIndexOwedDescription(),
+			"total; as the parent or the issue_key that a node the caller may read names, it is withheld: the parent is null and the issue_key is left out. A restricted member gets 403 RESTRICTED_MEMBER. " +
+			"A direct message, whatever issue key its reference spells, is read only as GET /api/v1/messages/{id} " +
+			"reads its thread: a caller not acting for a person names its session in the conversation in session= " +
+			"(400 SESSION_REQUIRED without one, 403 THREAD_FORBIDDEN for a session not in it), for the message " +
+			"and for a block of it, and the refusal carries none of the message's node or text. " + referenceBlockIndexOwedDescription(),
 		Handler:  s.listReferencesV2,
 		Resource: "references", Kind: kindLog, Position: sourceSeqPosition,
 		Query: referencesV2Query{},
@@ -39,6 +43,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: listRefusals(positionRefusal, referenceInvalidRefusal,
 			apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
 			apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
-			refPrefixAmbiguousRefusal),
+			refPrefixAmbiguousRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal),
 	}
 })
