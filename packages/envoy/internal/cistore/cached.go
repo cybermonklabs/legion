@@ -25,6 +25,7 @@ type cachedRecord struct {
 	VerifyHeldAt     int64
 	ready            bool
 	waiting          bool
+	rerun            bool
 	stopped          bool
 	readDues         []readDue
 	snapshot         [sha256.Size]byte
@@ -32,6 +33,11 @@ type cachedRecord struct {
 
 func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 	snapshot := st.snapshot()
+	ready := readyButSuites(st)
+	var gaps []suiteGap
+	if ready {
+		gaps = suiteGaps(st, verdictApp)
+	}
 	row := cachedRecord{
 		CIHead:           st.head(),
 		Revision:         revision,
@@ -46,15 +52,18 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		VerifyHeldRev:    st.VerifyHeldRev,
 		VerifyHeldStream: st.VerifyHeldStream,
 		VerifyHeldAt:     st.VerifyHeldAt,
-		ready:            settlementReady(st, verdictApp),
+		ready:            ready && len(gaps) == 0,
 		waiting:          waitsOnAnEnd(st) && st.Webhook,
+		rerun:            len(shortReruns(gaps)) > 0 && st.Webhook,
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
 		snapshot:         snapshot,
 	}
 	switch {
 	case row.waiting:
 		row.readDues = readPlan(st)
-	case !row.ready && st.Webhook && readyButSuites(st):
+	case row.rerun:
+		// A re-run whose only holds are short suites asks on its own schedule (oweReadLocked).
+	case !row.ready && st.Webhook && ready:
 		if dues := suiteEndPlan(st, verdictApp); dues != nil {
 			row.waiting, row.readDues = true, dues
 		}

@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type OwnerGiver func(ctx context.Context, tx pgx.Tx, key, owner string) error
+type OwnerGiver func(ctx context.Context, tx pgx.Tx, key, owner string) (committed func(), err error)
 
 func EnsureProjectOwners(ctx context.Context, pool *store.Pool, fallback string, give OwnerGiver) error {
 	if fallback != "" {
@@ -24,8 +24,16 @@ func EnsureProjectOwners(ctx context.Context, pool *store.Pool, fallback string,
 				return err
 			}
 			for _, key := range ownerless {
-				if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return give(ctx, tx, key, fallback) }); err != nil {
+				var committed func()
+				if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					var err error
+					committed, err = give(ctx, tx, key, fallback)
+					return err
+				}); err != nil {
 					return fmt.Errorf("give project %s to the person DISPATCH_PROJECT_OWNER_FALLBACK names: %w", key, err)
+				}
+				if committed != nil {
+					committed()
 				}
 			}
 		}

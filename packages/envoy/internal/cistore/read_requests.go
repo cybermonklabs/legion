@@ -40,6 +40,9 @@ const (
 	// sent no end of the attempt at all, or the attempt still runs. 3.65% of a week's attempts of
 	// legion's CI ran longer.
 	readBackstop = 2 * time.Hour
+	// rerunAskFor is how long after a short re-run's last event the listener still asks a read of
+	// it (readRerun), so that a restart does not ask for every old re-run.
+	rerunAskFor = 6 * time.Hour
 )
 
 // readReason is the rule that set when the listener first asks a read of a held record
@@ -56,11 +59,15 @@ const (
 	readRunEnded
 	// readSuiteShort: a completed GitHub Actions suite counts more check runs than the record holds
 	// (heldSuiteShort), as when GitHub never sent a job's check_run deliveries. Its plan asks one
-	// read, readGrace after the suite's run ended, and no more (readAsk.next).
+	// read of each attempt, readGrace after that attempt's run ended (readAsk.next).
 	readSuiteShort
+	// readRerun: a re-run whose only holds are short suites, as one that keeps jobs of the attempt
+	// before (cachedRecord.rerun), asks once the debounce has passed since its last event and then
+	// on the doubling wait, until rerunAskFor after that event.
+	readRerun
 )
 
-var readReasons = [...]string{readHeld: "held", readBackstopped: "backstop", readRunEnded: "run_ended", readSuiteShort: "suite_short"}
+var readReasons = [...]string{readHeld: "held", readBackstopped: "backstop", readRunEnded: "run_ended", readSuiteShort: "suite_short", readRerun: "rerun"}
 
 // readNever is the time of the next ask of a plan that asks no more (readAsk.next).
 const readNever = math.MaxInt64
@@ -81,7 +88,7 @@ const ReadAsksMetric = "envoy_ci_read_asks_total"
 // NewReadAsks registers on met the counter WithReadAsks takes.
 func NewReadAsks(met *metrics.Registry) *metrics.FixedCounter {
 	return met.NewFixedCounter(ReadAsksMetric,
-		"Read requests the CI summary loop asked Dispatch for, by the rule that set the ask's time (held: 10 minutes after the record's last event; backstop: 2 hours after the start of the attempt of each open check; run_ended: 2 minutes after GitHub completed an attempt whose check is still open; suite_short: one read of the newest attempt of a completed Actions suite that counts more check runs than the record holds, 2 minutes after that attempt's run ended) and by result: written, pending (a request asked at or after the plan's latest due already waits) or failed",
+		"Read requests the CI summary loop asked Dispatch for, by the rule that set the ask's time (held: 10 minutes after the record's last event; backstop: 2 hours after the start of the attempt of each open check; run_ended: 2 minutes after GitHub completed an attempt whose check is still open; suite_short: one read of the newest attempt of a completed Actions suite that counts more check runs than the record holds, 2 minutes after that attempt's run ended; rerun: a re-run whose only holds are short suites, at once and then on the doubling wait for 6 hours after its last event) and by result: written, pending (a request asked at or after the plan's latest due already waits) or failed",
 		metrics.Label{Name: "reason", Values: readReasons[:]},
 		metrics.Label{Name: "result", Values: []string{readAskWritten, readAskPending, readAskFailed}})
 }
@@ -92,7 +99,7 @@ func NewReadAsks(met *metrics.Registry) *metrics.FixedCounter {
 type readDue struct {
 	at   int64
 	why  readReason
-	once SuiteAttempt
+	once suiteAttempt
 }
 
 // readPlan answers the times from which the listener asks Dispatch to read a record that waits on
@@ -194,7 +201,7 @@ func suiteEndPlan(st State, verdictApp string) []readDue {
 				dues = append(dues, readDue{
 					at:   suiteEnded(st, gap.suite).Add(readGrace).UnixMilli(),
 					why:  readSuiteShort,
-					once: SuiteAttempt{SuiteID: gap.suite, Attempt: newestAttempt(st, gap.suite)},
+					once: suiteAttempt{SuiteID: gap.suite, Attempt: newestAttempt(st, gap.suite)},
 				})
 			}
 			continue
@@ -273,6 +280,12 @@ func (a readAsk) owedAt(t int64) (readReason, int64) {
 		}
 	}
 	return why, owed
+}
+
+// suiteAttempt names one attempt of a GitHub Actions suite's workflow run.
+type suiteAttempt struct {
+	SuiteID string
+	Attempt int
 }
 
 func readKey(owner, repo, number, sha string) string {
@@ -400,7 +413,7 @@ type readAsk struct {
 	asks     int
 	lastAt   int64
 	nextAt   int64
-	spent    []SuiteAttempt
+	spent    []suiteAttempt
 }
 
 // next answers when a covered record asks after its asks so far: readNever where every due of its
@@ -471,27 +484,43 @@ type owedRead struct {
 	owed int64
 }
 
-// oweReadLocked asks a read of a held record that waits on an end (cachedRecord.waiting) where its
-// time has come, and answers when it asks next, false where its plan asks no more (readNever). A
-// covered record the loop holds no asks of, as after the loop starts again, asks at its plan's first
-// due, at once where that has passed: the delete marker Dispatch's answer leaves (DoneReading) does
-// not show when the read it answered started, and a request still pending stands for the ask only
-// where it was asked at or after the latest due (Store.requestRead).
+// oweReadLocked asks a read of a held record where its time has come, and answers when it asks
+// next, false where it asks no more (readNever) or asks none. A record that waits on an end
+// (cachedRecord.waiting) follows its plan where it has one (readPlan, suiteEndPlan), and today's
+// schedule where it has none. A covered record the loop holds no asks of, as after the loop starts
+// again, asks at its plan's first due, at once where that has passed: the delete marker Dispatch's
+// answer leaves (DoneReading) does not show when the read it answered started, and a request still
+// pending stands for the ask only where it was asked at or after the latest due
+// (Store.requestRead). A re-run whose only holds are short suites (cachedRecord.rerun) asks once
+// the debounce has passed since the record's last event and then on the doubling wait, until
+// rerunAskFor after that event. Any other record asks none.
 func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) (int64, bool) {
 	ask, held := z.reads[key]
+	why := readHeld
 	switch {
-	case r.readDues == nil:
+	case r.waiting && r.readDues != nil:
+		switch {
+		case !held || ask.dues == nil:
+			ask = readAsk{dues: r.readDues, nextAt: r.readDues[0].at}
+		case !slices.Equal(ask.dues, r.readDues):
+			ask.dues = r.readDues
+			ask.nextAt = ask.next()
+		}
+	case r.waiting:
 		if !held || ask.dues != nil || ask.snapshot != r.snapshot {
 			ask = readAsk{snapshot: r.snapshot, nextAt: now}
 		}
-	case !held || ask.dues == nil:
-		ask = readAsk{dues: r.readDues, nextAt: r.readDues[0].at}
-	case !slices.Equal(ask.dues, r.readDues):
-		ask.dues = r.readDues
-		ask.nextAt = ask.next()
+	case r.rerun && now < r.LastEventAt+rerunAskFor.Milliseconds():
+		why = readRerun
+		if !held || ask.dues != nil || ask.snapshot != r.snapshot {
+			ask = readAsk{snapshot: r.snapshot, nextAt: r.LastEventAt + z.debounce.Milliseconds()}
+		}
+	default:
+		delete(z.reads, key)
+		return 0, false
 	}
 	if now >= ask.nextAt {
-		read := owedRead{key: key, head: r.CIHead, why: readHeld}
+		read := owedRead{key: key, head: r.CIHead, why: why}
 		if ask.dues == nil {
 			ask.asks++
 			ask.nextAt = now + readAskAfter(ask.asks).Milliseconds()

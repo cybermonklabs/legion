@@ -33,7 +33,16 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   A completed GitHub Actions suite that counts more check runs than the record holds of it has lost a job's `check_run` deliveries, so the listener asks one read of the suite's newest attempt 2 minutes after that attempt's run ended (`suite_short`).
   A completion that arrives after the ask and moves that time asks no second read of the same attempt, but a re-run is a new attempt and asks its own read, and a listener that starts again has forgotten its asks and can ask one more.
   A job that GitHub counts and lists no run of leaves the record short after each read, and the listener's doubling wait would otherwise ask a read every 6 hours for as long as the record lives.
-  The commit's check-run listing holds a re-run's earlier attempts beside its newest and names no attempt, so for a re-run suite that holds the record back the read also lists the suite's newest-attempt runs (`check-suites/{id}/check-runs?filter=latest`) and writes each with that attempt, which costs one call a page for each such suite on each read.
+  A record whose only holds are short suites, one of them at a later attempt, is a re-run and asks as the next item says.
+
+- **A re-run of only the failed jobs.**
+  GitHub gives each job that such a re-run keeps a new id in the new attempt and sends no webhook of it.
+  So the record stays short of the runs that GitHub counts in the suite, and the head stays held until Dispatch reads it.
+  A check run does not say which attempt it belongs to, so that read also lists the jobs of the workflow run's latest attempt.
+
+  Where that list keeps failing, Dispatch logs a WARN `ci reconcile did not read the jobs of a head's re-run`, and the head stays held until a later read finds the jobs.
+  The listener asks for no such read later than 6 hours after the record's last event (`rerunAskFor`), so that its restart does not ask for every old re-run.
+  A head that is still held then needs a new event of its commit: re-run all jobs of the workflow.
 
 - **A read that serves a due.**
   A read serves a due only if Dispatch started it at or after the due, so a read request carries the listener's time of the pass that asked it (`asked_at`).
@@ -95,7 +104,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 
 - The pass takes a listener for one that writes no webhook marks once the newest mark is an hour old (`cireconcile.MarkWindow`) and, once the process has read the marks in the last hour or has served every period of the last hour, reads in turn the open heads that it has not given up, but for one whose record overflowed, about 70 minutes for 2,700 heads at two requests a head.
   An hour in which no webhook wrote a mark looks the same, so a quiet hour also starts such a round.
-  The pass's log line then reads `listener_marks=false`, which says nothing of the listener where the line also reads `marks_read=false`, and its `heads_waiting` also counts heads whose record carries the answer; no `ci reconcile reads a head again later` line names them.
+  In the pass's log line `listener_marks` is then `false`, which says nothing of the listener where `marks_read` is `false` too, and its `heads_waiting` also counts heads whose record carries the answer; no `ci reconcile reads a head again later` line names them.
   Such a listener asks for no read of a head that it holds, so, past the redelivery window, only the pass's own read brings such a head a result whose webhook was lost.
   Where the pass finishes a read through the head's own repository and leaves a record that did not overflow, it clears the head's stamp, so that it takes the head up again once a listener that writes marks serves.
   `cireconcile.UnrecordedRetryMax` ends the pass's memory of when it read a head, so it must stay longer than one round over the open heads, or the heads that the round read first come first again.
@@ -122,12 +131,9 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 - GitHub answers an installation-token request that names no permission with every permission that the installation holds, so Dispatch must name the permissions in each request.
   GitHub refuses a request for a permission that the installation has lost.
 
-- A binary rollback can leave `ci_head_version`, `ci_read_version`, and the trigger of migration `20261223141033` installed.
-  Run that migration's down SQL only after every Dispatch instance runs a build that does not use the columns, with [the command for every down file](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#migration-guardrails).
-  The migration's version remains recorded, so if you ran the down SQL, run the up SQL before you upgrade again.
-  An existing verify stop outlives a rollback: it ends at its retry time, where it has one, or sooner when a new observation changes the snapshot, a guarded clear succeeds or the record expires.
+- An existing verify stop ends at its retry time, where it has one, or sooner when a new observation changes the snapshot, a guarded clear succeeds or the record expires.
 
-- With `ENVOY_CI_VERIFY=on`, deploy Dispatch before the listener and roll the listener back first: beside a Dispatch that drops claim IDs, the listener settles no head that needs a verify read.
+- With `ENVOY_CI_VERIFY=on`, deploy Dispatch before the listener: beside a Dispatch that drops claim IDs, the listener settles no head that needs a verify read.
 
 - The `records` count on the `ci reconcile pass` line includes writes that are not repairs.
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
-	"strconv"
 
 	"github.com/google/go-github/v93/github"
 )
@@ -44,57 +43,6 @@ func (c *Client) scanCommitCheckRuns(ctx context.Context, token, owner, repo, sh
 			}
 			return ""
 		})
-}
-
-// SuiteNewestRunIDs lists the ids of check suite suite's runs of its newest attempt
-// (`GET /repos/{owner}/{repo}/check-suites/{suite}/check-runs?filter=latest`, the listing
-// ListSuiteCheckRuns reads for Dispatch's repair of a short suite), 100 to a page and at most
-// maxPages pages, past which it fails (PageLimitError). A full page a cache replays with no Link
-// pages on, as ListSuiteCheckRuns's does. before runs ahead of each page when supplied.
-func (c *Client) SuiteNewestRunIDs(ctx context.Context, token, owner, repo string, suite int64, maxPages int, before func()) ([]int64, error) {
-	if c == nil {
-		return nil, ErrNoAppKey
-	}
-	path := RepoPath(owner, repo) + "/check-suites/" + strconv.FormatInt(suite, 10) + "/check-runs?filter=latest"
-	repoFull := owner + "/" + repo
-	field := "check runs of suite " + strconv.FormatInt(suite, 10)
-	var ids []int64
-	var items int
-	err := c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages), items: &items}, func(target string, _ int) (*github.Response, bool, error) {
-		if before != nil {
-			before()
-		}
-		page, response, err := readCommitPage(ctx, c, token, target, repoFull, field, decodeSuiteRunIDs, func(run *suiteRunID) string {
-			if run.ID <= 0 {
-				return "id"
-			}
-			return ""
-		})
-		if err != nil {
-			return nil, false, err
-		}
-		for _, run := range page {
-			ids = append(ids, run.ID)
-		}
-		items = len(page)
-		return response, false, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return ids, nil
-}
-
-type suiteRunID struct {
-	ID int64 `json:"id"`
-}
-
-func decodeSuiteRunIDs(body []byte) ([]suiteRunID, error) {
-	var answer struct {
-		Runs []suiteRunID `json:"check_runs"`
-	}
-	err := json.Unmarshal(body, &answer)
-	return answer.Runs, err
 }
 
 // CommitCheckSuites lists every check suite of the commit.

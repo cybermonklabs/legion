@@ -37,7 +37,7 @@ type fakeGitHub struct {
 	suites          map[string][]object
 	statuses        map[string][]object
 	workflowRuns    map[string][]object
-	suiteRuns       map[string][]object
+	runJobs         map[string][]object
 	granted         map[string]string
 	minted          map[string]map[string]string
 	refusedStatuses map[string]struct{}
@@ -91,7 +91,7 @@ const (
 	checkSuitesRoute  = "GET /repos/{owner}/{repo}/commits/{sha}/check-suites"
 	statusRoute       = "GET /repos/{owner}/{repo}/commits/{sha}/status"
 	workflowRunsRoute = "GET /repos/{owner}/{repo}/actions/runs"
-	suiteRunsRoute    = "GET /repos/{owner}/{repo}/check-suites/{suite}/check-runs"
+	runJobsRoute      = "GET /repos/{owner}/{repo}/actions/runs/{id}/jobs"
 	graphQLRoute      = "POST " + graphQLPath
 )
 
@@ -110,7 +110,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		suites:          map[string][]object{},
 		statuses:        map[string][]object{},
 		workflowRuns:    map[string][]object{},
-		suiteRuns:       map[string][]object{},
+		runJobs:         map[string][]object{},
 		granted:         map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"},
 		minted:          map[string]map[string]string{},
 		refusedStatuses: map[string]struct{}{},
@@ -299,12 +299,12 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		page := onePage(w, r, runs)
 		f.answer(w, r, map[string]any{"total_count": len(runs), "workflow_runs": page})
 	})
-	f.mux.HandleFunc(suiteRunsRoute, func(w http.ResponseWriter, r *http.Request) {
+	f.mux.HandleFunc(runJobsRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		runs := f.suiteRuns[r.PathValue("owner")+"/"+r.PathValue("repo")+"#"+r.PathValue("suite")]
+		jobs := f.runJobs[r.PathValue("owner")+"/"+r.PathValue("repo")+"#"+r.PathValue("id")]
 		f.mu.Unlock()
-		page := onePage(w, r, runs)
-		f.answer(w, r, map[string]any{"total_count": len(runs), "check_runs": page})
+		page := onePage(w, r, jobs)
+		f.answer(w, r, map[string]any{"total_count": len(jobs), "jobs": page})
 	})
 	f.mux.HandleFunc(graphQLRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -617,12 +617,10 @@ func (f *fakeGitHub) setWorkflowRuns(repository, sha string, runs ...object) {
 	f.workflowRuns[repository+"@"+sha] = runs
 }
 
-// setSuiteRuns sets the runs GitHub lists of check suite suite's newest attempt
-// (`check-suites/{suite}/check-runs?filter=latest`); a suite set with none lists none.
-func (f *fakeGitHub) setSuiteRuns(repository string, suite int64, runs ...object) {
+func (f *fakeGitHub) setRunJobs(repository string, run int64, jobs ...object) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.suiteRuns[repository+"#"+strconv.FormatInt(suite, 10)] = runs
+	f.runJobs[repository+"#"+strconv.FormatInt(run, 10)] = jobs
 }
 
 func (f *fakeGitHub) setGrant(permissions map[string]string) {

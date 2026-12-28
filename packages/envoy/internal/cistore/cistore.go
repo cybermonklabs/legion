@@ -1100,27 +1100,21 @@ func (r HeadRecord) HoldsSuite(suiteID string) bool {
 	return r.state.HoldsSuite(suiteID)
 }
 
-// SuiteAttempt names one attempt of a GitHub Actions suite's workflow run.
-type SuiteAttempt struct {
-	SuiteID string
-	Attempt int
-}
-
-// RerunsToPlace answers each suite that holds the record back (suiteGaps, read with no verdict App)
-// at an attempt past the first (newestAttempt), with that attempt. The record counts a re-run's
-// check run toward its attempt only where it is placed there (heldInAttempt), by the attempt a read
-// wrote with it (CIObservation.RunAttempt) or a workflow_job delivery's note (JobAttempts), so a job
-// whose check_run and workflow_job deliveries GitHub both never sent counts once a read writes it
-// placed. nil for a head with no record, and for one whose every such suite is at its first attempt,
-// whose runs all count.
-func (r HeadRecord) RerunsToPlace() []SuiteAttempt {
-	var reruns []SuiteAttempt
-	for _, gap := range suiteGaps(r.state, "") {
-		if n := newestAttempt(r.state, gap.suite); n > 1 {
-			reruns = append(reruns, SuiteAttempt{SuiteID: gap.suite, Attempt: n})
-		}
+// ShortReruns names each check suite whose newest attempt, above the first, is alone in holding
+// the head, short of the runs GitHub counts in it (suiteGaps), with the id of its workflow run, ""
+// where the record does not know it. A re-run that keeps jobs of the attempt before holds its head so:
+// GitHub gives each job it keeps a new id in the new attempt and sends no webhook of it, so the
+// record learns those runs and their attempt from a read of the run's jobs alone. A head that
+// anything else holds has none.
+func (r HeadRecord) ShortReruns(verdictApp string) map[string]string {
+	if !readyButSuites(r.state) {
+		return nil
 	}
-	return reruns
+	runs := map[string]string{}
+	for _, suite := range shortReruns(suiteGaps(r.state, verdictApp)) {
+		runs[suite] = r.state.SuiteFacts[suite].RunID
+	}
+	return runs
 }
 
 // ReadHead reads the bucket's record of one head under the key of the spelling it is asked alone
