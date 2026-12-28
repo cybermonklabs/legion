@@ -51,7 +51,7 @@ The read of one day of the stream: one row for each stored message that the read
 | `seq` | number | The message's stream sequence. |
 | `time` | string, RFC 3339 | The time the stream stored the message. |
 | `subject` | string | The message's full subject. |
-| `family` | string | The subject's family, by Envoy's table of subject families. |
+| `family` | string | The subject's family, by Envoy's table of subject families (`eventline.SubjectFamily`), after a private project's leading `private.<KEY>.` is taken off. |
 | `data_bytes` | number | The size of the message's data, without its headers or subject. |
 
 A row holds no part of the message's body.
