@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -359,7 +360,8 @@ const askBatchWriteLine = `msg="dispatch: ask backfill committed a batch"`
 const finishedDecisionTickLine = `msg="dispatch: decisions step finished tick"`
 
 func askIDsOf(line string) []string {
-	ids := logAttributes(line)["ask_ids"]
+	parsed, _ := dispatchlog.TextLine(line)
+	ids, _ := parsed.Field("ask_ids")
 	if ids == "" {
 		return nil
 	}
@@ -384,7 +386,8 @@ func requireAskWriteSource(t *testing.T, output, ask, writer string, witness ask
 		if decisionStepLogAttr(t, line, "backend_pid") != witness.Backend {
 			continue
 		}
-		transaction, named := logAttributes(line)["transaction_id"]
+		parsed, _ := dispatchlog.TextLine(line)
+		transaction, named := parsed.Field("transaction_id")
 		if named && transaction == witness.Transaction ||
 			!named && !decisionStepLogTime(t, line, "committed_at").Before(written) {
 			matches = append(matches, line)
@@ -405,7 +408,8 @@ func requireFirstAskTick(t *testing.T, output, ask string, opened, answered, sta
 	byTick := map[time.Time]reads{}
 	var first time.Time
 	for _, line := range completeLines(output, askBatchReadLine) {
-		if _, fromTick := logAttributes(line)["tick_started"]; !fromTick {
+		parsed, _ := dispatchlog.TextLine(line)
+		if _, fromTick := parsed.Field("tick_started"); !fromTick {
 			continue
 		}
 		tick := decisionStepLogTime(t, line, "tick_started")
@@ -484,7 +488,7 @@ func requireFirstAskTick(t *testing.T, output, ask string, opened, answered, sta
 func completeLines(output string, parts ...string) []string {
 	var lines []string
 	for line := range strings.Lines(output) {
-		if body, ok := strings.CutSuffix(line, "\n"); ok && holdsAll(body, parts...) {
+		if body, ok := strings.CutSuffix(line, "\n"); ok && !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(body, part) }) {
 			lines = append(lines, body)
 		}
 	}
@@ -527,7 +531,8 @@ func decisionStepLogTime(t *testing.T, line, key string) time.Time {
 
 func decisionStepLogAttr(t *testing.T, line, key string) string {
 	t.Helper()
-	value, ok := logAttributes(line)[key]
+	parsed, _ := dispatchlog.TextLine(line)
+	value, ok := parsed.Field(key)
 	if !ok {
 		t.Fatalf("the candidate's line has no %s: %q", key, line)
 	}
