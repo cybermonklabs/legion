@@ -23,6 +23,10 @@ func reachLocalRemote(command Command, remote string, urls []string) Command {
 	if !slices.Contains(command.Argv, "fetch") && !slices.Contains(command.Argv, "ls-remote") {
 		return command
 	}
+	return withLocalRemote(command, remote, urls)
+}
+
+func withLocalRemote(command Command, remote string, urls []string) Command {
 	count := 0
 	for _, entry := range command.Env {
 		if value, ok := strings.CutPrefix(entry, "GIT_CONFIG_COUNT="); ok {

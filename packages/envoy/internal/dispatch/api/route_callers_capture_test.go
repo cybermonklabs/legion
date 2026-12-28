@@ -50,6 +50,8 @@ const (
 
 const callerResultsRepo = specResultsRepository
 
+const backlinksPattern = "/api/v1/issues/{key}/references"
+
 var callerUnkeyedMounts = []string{"POST /api/v1/comments/{id}/reply", "POST /api/v1/messages/{id}/reply", "POST /api/v1/messages/{id}/deliveries/{attempt}/accept"}
 
 var callerIssueCreateMounts = []string{"POST /api/v1/issues", "POST /api/v2/issues"}
@@ -448,8 +450,6 @@ type callerRuleCheck struct {
 }
 
 var callerRuleChecks *callerRuleCheck
-
-const backlinksPattern = "/api/v1/issues/{key}/references"
 
 const passBase = "pass (a): each answer is the base's"
 

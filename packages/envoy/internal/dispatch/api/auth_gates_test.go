@@ -76,7 +76,6 @@ var unmarkedGates = []string{
 	projectsNameRepositoryQuery,
 	ownedPodSessionsStatement,
 	documentProjectsByID,
-	documentProjectsByAddress,
 }
 
 func isGateRead(sql string) bool {
@@ -418,7 +417,7 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 		{"a person's read of the roster", "api.(*server).addOwnedPodSessions", http.StatusOK, asPerson(http.MethodGet, "/api/v1/agents", nil)},
 		{"a person's read of the pods of a session they see and of one their pod runs", "api.(*server).addOwnedPodSessions", http.StatusOK,
 			asPerson(http.MethodGet, "/api/v2/agents/pods?id=ses-seen&id=ses-of-a-pod", nil)},
-		{"a person's marks on a document", "api.(*server).hiddenFromCaller", http.StatusOK, asPerson(http.MethodPatch, "/api/v2/me/marks",
+		{"a person's marks on a document", "api.(*server).hiddenDocuments", http.StatusOK, asPerson(http.MethodPatch, "/api/v2/me/marks",
 			map[string]any{"items": []map[string]any{{"kind": "document", "id": own.document, "read_version": 1}}})},
 		{"a person's marks on an ask", "api.(*server).unseenAsks", http.StatusOK, asPerson(http.MethodPatch, "/api/v2/me/marks",
 			map[string]any{"items": []map[string]any{{"kind": "ask", "id": own.ask, "snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}}})},

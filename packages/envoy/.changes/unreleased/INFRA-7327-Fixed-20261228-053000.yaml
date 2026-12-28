@@ -8,5 +8,4 @@ body: |-
   The event streams of a definition, a Rewrite, an answer and a command run end once their caller no longer resolves, with no `end` event, also between two frames of one read.
   The RUM forward and the completion of a GitHub account link judge their person after the request's body, and the link again before it is recorded; a link refused there has GitHub revoke the token it gave, also where the link's own time is up.
   `DELETE /api/v1/projects/{key}/legion/daemon`, and its `/api/v2` route, no longer delete the setting when the request's body cannot be read.
-  `PUT /api/v1/me/issues/{key}/state` answers `404 ISSUE_NOT_FOUND` for an issue that does not exist, where it answered 500.
 time: 2026-12-28T05:30:00Z

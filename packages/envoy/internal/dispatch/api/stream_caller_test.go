@@ -69,6 +69,8 @@ func (s *startedSink) Flush() {
 // question comes while one is written and not flushed: it would wait for the answer, and go out
 // after the sign-in ended, once the stream returned. Nor does one come while the header is: it would
 // go out with the frame that follows the question, and a client can hold it back by its body's end.
+// The next question comes soon enough to end a going stream within revokedWithin of a revoke, although
+// the process may keep the sign-in for identity.IdentityCacheTTL of it.
 //
 // Controls: a stream that asks nothing is open until its run ends; the command run's stream that
 // asks before its frames alone never asks while its run says nothing, and one that asks at each
@@ -76,8 +78,9 @@ func (s *startedSink) Flush() {
 // draft's that asks before its read alone sends the frame; one that asks once for all the frames of
 // a read sends them all; one that asks no more once it holds a withdrawal, or before a keepalive,
 // sends that; a command run's that flushes once for all the frames of a read holds the first while it
-// asks for the second; and one that flushes its header with its first frame holds the header at its
-// first question.
+// asks for the second; one that flushes its header with its first frame holds the header at its
+// first question; and an answer's or a command run's that asks every six seconds outlives a revoke by
+// more than revokedWithin.
 func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 	t.Parallel()
 	type stream struct {
@@ -208,6 +211,27 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 			if sent := sink.text(); strings.Contains(sent, "event: end") {
 				t.Errorf("the stream sent %q, want no end of a run that goes on", sent)
 			}
+		})
+	}
+
+	for _, row := range []struct {
+		name  string
+		start func(t *testing.T, options testServerOptions) (stream, string)
+		waits int
+	}{
+		{"an answer's, in time", answer, 1},
+		{"a quiet command run's, in time", commandRun, 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			waits := clocktest.New(time.Now())
+			s, _ := row.start(t, testServerOptions{goingStreamPollClock: waits})
+			signIn := endable(s)
+			_, served := open(t, s, signIn, func() {})
+			waits.AwaitArmed(t, "the stream's waits, its next question's among them", row.waits)
+			signIn.ended.Store(true)
+			waits.Advance(revokedWithin - identity.IdentityCacheTTL)
+			testwait.Receive(t, "the stream to end at a question within that time", served)
 		})
 	}
 

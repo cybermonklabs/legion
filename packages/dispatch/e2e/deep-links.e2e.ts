@@ -420,6 +420,7 @@ test("a press in the document while a comment link is still landing does not end
     await page.mouse.click(400, 400);
 
     await transport.release();
+    await expect(markSpan(page, markId)).toBeInViewport();
     await landingSettled(sheet);
     await expect(card).toBeInViewport();
 
