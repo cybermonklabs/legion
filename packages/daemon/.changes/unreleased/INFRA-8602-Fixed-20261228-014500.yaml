@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+  A read of the daemon's state (`GET /legion/v1/state`, `legion state`) no longer searches the
+  notification stream by subject. For each durable consumer with messages waiting it sent NATS one
+  search for each of the consumer's subject filters, up to eight at once, and the server read
+  through the stream for each while other work on the stream waited. The daemon now keeps the
+  stored time of each message it was delivered and has not settled, and gives `oldestAt` and
+  `oldestAgeSeconds` from the oldest of them. Where it does not hold the oldest waiting message it
+  sends one read by number. When that does not name the message, both fields are null and
+  `unavailable` says that the age is not known. That can be so after a restart, until the messages
+  the daemon before had put back are delivered again, between two messages of a backlog, and while
+  the daemon takes no messages.
+time: 2026-12-28T01:45:00Z
+custom:
+    Issue: INFRA-8602
