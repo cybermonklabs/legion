@@ -343,7 +343,7 @@ go_test(
             },
         ]),
     },  # keep
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
