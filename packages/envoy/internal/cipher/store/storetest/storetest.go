@@ -95,12 +95,8 @@ func makeTemplate(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s does not parse", DatabaseURLEnv)
 	}
-	ctx := context.Background()
-	if end, bounded := testwait.MainGiveUpAt(); bounded {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, end)
-		defer cancel()
-	}
+	ctx, cancel := testwait.MainContext()
+	defer cancel()
 	conn, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, lockDatabase))
 	if err != nil {
 		return "", fmt.Errorf("connect to the %s database of the template's server: %w", lockDatabase, err)
