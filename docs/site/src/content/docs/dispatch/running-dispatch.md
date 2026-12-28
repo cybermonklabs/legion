@@ -64,10 +64,8 @@ If NATS confirms it is missing, Dispatch exits with an error before binding a po
 If Dispatch cannot connect or cannot read the stream, it logs the problem and starts serving.
 It checks again after connecting and while connected, and the outbox retries unpublished events once the stream is available.
 
-Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
-It creates the bucket or raises its replica count when the sweep opens it.
-Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.
-Dispatch ignores the setting and warns at startup if it is set.
+Set `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` on the listener alone.
+Dispatch creates and raises no bucket, ignores both settings and warns at startup for each one that is set.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
