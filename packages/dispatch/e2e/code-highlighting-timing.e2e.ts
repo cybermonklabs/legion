@@ -141,6 +141,7 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no dela
   drawn.resolve();
   await expect(tokens.first()).toBeAttached({ timeout: 0 });
   const reading = JSON.stringify(draws);
+  console.log(`DRAWS ${reading}`);
   test.info().annotations.push({
     description: reading,
     type: "main thread up to the first draw (ms)",
