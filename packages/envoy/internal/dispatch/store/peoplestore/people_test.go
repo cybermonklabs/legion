@@ -703,7 +703,7 @@ func TestPgPeopleStoreConfirmJudgedKeepsWhatReplacedTheSignIn(t *testing.T) {
 		{"a confirmation with a new token", confirm("refresh-2"), false},
 		{"a later sign-in", signIn(people, "subject-1", "refresh-2"), false},
 		{"a later sign-in sealed under another signing key", signIn(rotated, "subject-1", "refresh-2"), false},
-		{"another Google account's sign-in", signIn(people, "subject-2", "refresh-2"), false},
+		{"another Google account's sign-in", signIn(people, "subject-2", "refresh-1"), false},
 		{"a sign-out", func(auth.PersonMembership) error { return people.End(ctx, email) }, false},
 	} {
 		if err := people.SignInSubject(ctx, email, "subject-1", "refresh-1", ""); err != nil {

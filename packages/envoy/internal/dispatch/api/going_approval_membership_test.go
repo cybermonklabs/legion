@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -96,6 +97,7 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 		endBeforeCall bool
 		outage        string
 		signsInAgain  string
+		againLapsed   bool
 	}{
 		{name: "cookie_started", lapseAtClaim: true},
 		{name: "ended_approver", tokenStarted: true, endBeforeCall: true},
@@ -106,6 +108,8 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 		{name: "signs_in_again_at_cookie_started_claim", lapseAtClaim: true, signsInAgain: "claim"},
 		{name: "signs_in_again_at_token_started_claim", tokenStarted: true, lapseAtClaim: true, signsInAgain: "claim"},
 		{name: "signs_in_again_at_call", tokenStarted: true, signsInAgain: "call"},
+		{name: "newer_sign_in_lapsed_at_claim", tokenStarted: true, lapseAtClaim: true, signsInAgain: "claim", againLapsed: true},
+		{name: "newer_sign_in_lapsed_at_call", tokenStarted: true, signsInAgain: "call", againLapsed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, issuer := newRenewableCommandWitness(t)
@@ -129,11 +133,17 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 					t.Fatalf("%s: membership age=%s, want lapsed=%t", stage, member.ConfirmedAge, lapsed)
 				}
 			}
-			lapse := func(stage string) {
-				t.Helper()
+			age := func() error {
 				tag, err := w.db.Pool.Exec(ctx, `update people set confirmed_at = now() - interval '2 hours' where email = $1`, session.Login)
 				if err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("fixture: age the confirmation %s: updated %d rows, err=%v", stage, tag.RowsAffected(), err)
+					return fmt.Errorf("age the confirmation: updated %d rows, err=%w", tag.RowsAffected(), err)
+				}
+				return nil
+			}
+			lapse := func(stage string) {
+				t.Helper()
+				if err := age(); err != nil {
+					t.Fatalf("fixture: %s: %v", stage, err)
 				}
 				requireMembership("fixture: "+stage, true)
 			}
@@ -195,7 +205,7 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 				lapse("after approval, before claim")
 				refreshes++
 			}
-			requireUnavailable := func(stage string, err error, lapsed bool) {
+			requireUnavailable := func(stage string, err error) {
 				t.Helper()
 				var refusal *agentwire.Error
 				if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeSignInUnavailable {
@@ -204,13 +214,11 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 				if got := issuer.Refreshes(); got != refreshes {
 					t.Fatalf("%s: issuer got %d attempts before recovery, want %d", stage, got, refreshes)
 				}
-				if lapsed {
-					refreshes++
-				}
-				requireMembership(stage, lapsed)
+				refreshes++
+				requireMembership(stage, true)
 				w.unchanged(t, before)
 			}
-			whileSigningInAgain := func(act func() error) error {
+			signInAgainDuringTheRefresh := func() {
 				t.Helper()
 				flow := person.Membership.SignIn.(*hookedFlow)
 				issuer.RevokeGrants()
@@ -219,24 +227,29 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 					if err := person.Membership.Rule.WriteSignIn(ctx, person.Membership.People, session.Login, again.Claims.Subject, again.RefreshToken, again.Claims.Name); err != nil {
 						t.Errorf("fixture: record the newer sign-in: %v", err)
 					}
+					if tc.againLapsed {
+						if err := age(); err != nil {
+							t.Errorf("fixture: the newer sign-in: %v", err)
+						}
+					}
 				}
 				flow.beforeRefresh.Store(&signInAgain)
-				return act()
 			}
 			if tc.outage == "claim" {
 				issuer.FailToken(http.StatusServiceUnavailable, "")
 				claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "unavailable-issuer"})
-				requireUnavailable("claim during an issuer outage", err, true)
+				requireUnavailable("claim during an issuer outage", err)
 				if claim.Run != nil {
 					t.Fatal("claim released approved rows during an issuer outage")
 				}
 				issuer.FailToken(0, "")
 			}
 			if tc.signsInAgain == "claim" {
-				requireUnavailable("claim whose refused refresh token a newer sign-in replaced", whileSigningInAgain(func() error {
+				signInAgainDuringTheRefresh()
+				if tc.againLapsed {
 					_, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "newer-sign-in"})
-					return err
-				}), false)
+					requireUnavailable("claim whose newer sign-in is due for a refresh too", err)
+				}
 			}
 			run, step := claimCommandRows(t, client, started, []int{0})
 			wantRow := agentwire.PlanRow{Plan: 1, Row: 0}
@@ -261,14 +274,15 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			if tc.outage == "call" {
 				issuer.FailToken(http.StatusServiceUnavailable, "")
 				_, err := client.Call(ctx, call)
-				requireUnavailable("approved call during an issuer outage", err, true)
+				requireUnavailable("approved call during an issuer outage", err)
 				issuer.FailToken(0, "")
 			}
 			if tc.signsInAgain == "call" {
-				requireUnavailable("approved call whose refused refresh token a newer sign-in replaced", whileSigningInAgain(func() error {
+				signInAgainDuringTheRefresh()
+				if tc.againLapsed {
 					_, err := client.Call(ctx, call)
-					return err
-				}), false)
+					requireUnavailable("approved call whose newer sign-in is due for a refresh too", err)
+				}
 			}
 			result, err := client.Call(ctx, call)
 			if tc.endBeforeCall {

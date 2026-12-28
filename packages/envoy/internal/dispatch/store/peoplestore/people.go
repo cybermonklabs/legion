@@ -274,7 +274,7 @@ func (s *PgPeopleStore) ConfirmJudged(ctx context.Context, email string, judged 
 	if err != nil {
 		return false, fmt.Errorf("confirm a person's membership: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if stands, err := s.judgedStands(ctx, tx, email, judged); err != nil || !stands {
 		return false, err
 	}
