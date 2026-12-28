@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { NodeSelection } from "@milkdown/kit/prose/state";
 import { CellSelection } from "@milkdown/kit/prose/tables";
+import type { EditorView } from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
 import {
   blockOf,
@@ -123,26 +124,39 @@ describe("a paste of a table's cells", () => {
     });
   });
 
-  test("a text cut across two cells of a table whose id the second cell's paragraph also holds, pasted onto two cells of another table once the first is gone, keeps that id on the paragraph", async () => {
-    await withEditor(
-      "| H1 | H2 |\n| --- | --- |\n| A1 | A2 |\n\n| W1 | W2 |\n| --- | --- |\n| X1 | X2 |\n",
-      ({ view, ydoc }) => {
-        const k = cellIds(view, "A2").paragraph;
-        peerUpdate(ydoc, (fragment) => childElement(fragment, 0).setAttribute("blockId", k));
-        expect(holdersOf(view.state.doc, k)).toEqual(["H1H2A1A2", "A2"]);
-        const a1 = cellHolding(view.state.doc, "A1");
-        selectRange(view, a1 + 2, endOfText(view.state.doc, "A2"));
-        const cut = cutSelection(view);
-        view.dispatch(view.state.tr.delete(0, view.state.doc.child(0).nodeSize));
-        expect(holdersOf(view.state.doc, k)).toEqual([]);
-        selectCells(view, cellHolding(view.state.doc, "X1"), cellHolding(view.state.doc, "X2"));
-        withHTMLElementGlobal(() => pasteEvent(view, cut));
+  for (const [named, cut] of [
+    ["with a cut event", cutSelection],
+    [
+      "with no cut event",
+      (view: EditorView) => {
+        const clipboard = serializedSelection(view);
+        view.dispatch(view.state.tr.deleteSelection().setMeta("uiEvent", "cut"));
+        return clipboard;
+      },
+    ],
+  ] as const) {
+    test(`a text cut ${named} across two cells of a table whose id the second cell's paragraph also holds, pasted onto two cells of another table once the first is gone, gives that id to no block, since the table kept it through the cut`, async () => {
+      await withEditor(
+        "| H1 | H2 |\n| --- | --- |\n| A1 | A2 |\n\n| W1 | W2 |\n| --- | --- |\n| X1 | X2 |\n",
+        ({ view, ydoc }) => {
+          const k = cellIds(view, "A2").paragraph;
+          peerUpdate(ydoc, (fragment) => childElement(fragment, 0).setAttribute("blockId", k));
+          expect(holdersOf(view.state.doc, k)).toEqual(["H1H2A1A2", "A2"]);
+          const a1 = cellHolding(view.state.doc, "A1");
+          selectRange(view, a1 + 2, endOfText(view.state.doc, "A2"));
+          const clipboard = cut(view);
+          expect(holdersOf(view.state.doc, k)).toEqual(["H1H2"]);
+          view.dispatch(view.state.tr.delete(0, view.state.doc.child(0).nodeSize));
+          expect(holdersOf(view.state.doc, k)).toEqual([]);
+          selectCells(view, cellHolding(view.state.doc, "X1"), cellHolding(view.state.doc, "X2"));
+          withHTMLElementGlobal(() => pasteEvent(view, clipboard));
 
-        expect(blocks(view.state.doc)).toEqual([["table", "W1W2A1A2"]]);
-        expect(holdersOf(view.state.doc, k)).toEqual(["A2"]);
-      }
-    );
-  });
+          expect(blocks(view.state.doc)).toEqual([["table", "W1W2A1A2"]]);
+          expect(holdersOf(view.state.doc, k)).toEqual([]);
+        }
+      );
+    });
+  }
 
   test("a cut of three body rows keeps each paragraph's id", async () => {
     const rows = [1, 2, 3, 4, 5, 6].map((row) => `| r${row}a | r${row}b |`).join("\n");
@@ -299,7 +313,7 @@ describe("a paste of a table's cells", () => {
     });
   });
 
-  test("a cut of a table's cells keeps the id on the paragraph alone", async () => {
+  test("a cut of a table's cells, one of whose paragraphs holds the table's id, pasted once the table is gone, gives that id to no block, since the table kept it through the cut", async () => {
     await withEditor("| H1 | H2 |\n| --- | --- |\n| B1 | B2 |\n\nEnd.\n", ({ view, ydoc }) => {
       const tableId = view.state.doc.firstChild?.attrs.blockId as string;
       peerUpdate(ydoc, (fragment) => {
@@ -311,6 +325,7 @@ describe("a paste of a table's cells", () => {
       const { doc } = view.state;
       selectCells(view, cellHolding(doc, "H1"), cellHolding(doc, "B2"));
       const clipboard = cutSelection(view);
+      expect(holdersOf(view.state.doc, tableId)).toEqual([""]);
       view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 0)));
       view.dispatch(view.state.tr.deleteSelection());
       caretAtEndOf(view, "End.");
@@ -320,7 +335,7 @@ describe("a paste of a table's cells", () => {
         ["paragraph", "End."],
         ["table", "H1H2B1B2"],
       ]);
-      expect(cellIds(view, "H1").paragraph).toBe(tableId);
+      expect(holdersOf(view.state.doc, tableId)).toEqual([]);
       const structure = everyBlock(view.state.doc).filter((block) => block.type !== "paragraph");
       const old = new Set(before.map((block) => block.id));
       for (const block of structure) expect(old.has(block.id), block.type).toBe(false);

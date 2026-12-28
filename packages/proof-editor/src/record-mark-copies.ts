@@ -13,11 +13,6 @@ import { RECORD_MARK_TYPES } from "./record-mark-retype";
 import { type Arrival, arrivingIn, type OpenCut, removedHolders, transferOf } from "./transfers";
 import { type UndrawnNode, undrawnOf } from "./undrawn-blocks";
 
-/**
- * The cells a grid paste writes, which the clipboard's grid paths name (./clipboard-paste.ts):
- * the table, by the position its content starts at, the first row and column written, and the
- * size of the pasted grid before it was repeated to fill the selection.
- */
 export interface PastedCells {
   tableStart: number;
   top: number;
@@ -106,20 +101,6 @@ function keptByCut(arrival: Arrival | null, identity: string): boolean {
   return cut !== null && cutMarks.get(cut)?.has(identity) === true;
 }
 
-/**
- * `slice`, arriving in `view` by a paste or a drop, without each record mark (a comment's, a
- * suggestion's or an ask's) whose id covers other text of the document, or that the editor cannot
- * tell is its own text put back, so a copy of commented text does not show the comment, and the
- * server, which takes the first span of a mark that covers two places, keeps reading the
- * original's. Other text is the text outside what the paste replaces (the selection) or the drag
- * moves away, with the text of the blocks the progressive build has not drawn yet. The editor
- * tells a mark's text is put back by a paste of plain text (`asText`), whose markdown its writer
- * wrote, a paste over the mark's words that replaces them, a drag that moves text under it, and
- * the move of the open cut that removed text under it; any other paste or drop is a copy, which
- * would otherwise bring an orphan's mark back for the server to attach. A paste onto selected
- * cells is a grid, which `cellsWithoutCopiedMarks` decides cell by cell; a drop is never one,
- * whatever the selection.
- */
 export function withoutCopiedMarks(view: EditorView, slice: Slice, asText: boolean): Slice {
   const arrival = arrivingIn(view);
   if (arrival?.grid === true) return slice;
@@ -174,16 +155,6 @@ function cellsHolding(table: ProseMirrorNode): Map<string, Set<string>> {
   return holding;
 }
 
-/**
- * The cells a grid paste writes into `view`'s table, without the record marks a copy does not
- * keep, read by row and column: one edit writes the same marked text more than once there, since
- * the grid repeats the pasted cells to fill the selection. The cells at the rows and columns that
- * held a mark's text before the paste keep it. Where none of them is among the cells the paste
- * writes, every written cell loses it while it covers other text; where it covers none, the cells
- * of the grid's first repetition, from the top-left written cell as many rows and columns as the
- * pasted grid, keep it only where the paste names the open cut that removed text under it. Every
- * other written cell loses it.
- */
 export function cellsWithoutCopiedMarks(
   view: EditorView,
   cells: __Area,
@@ -266,12 +237,6 @@ function charactersUnder(
   return held;
 }
 
-/**
- * Decides each paste's and each drop's slice (`withoutCopiedMarks`) before any handler inserts it,
- * and records, for each cut, the record marks it removed, which its move reads: by the cut's rule
- * (`removedHolders`, ./transfers.ts), each mark its copy holds that fewer characters of the
- * document carry after the cut than before it.
- */
 export const recordMarkCopiesPlugin = $prose(
   () =>
     new Plugin({
@@ -337,20 +302,6 @@ function withoutOpenTypedBlocks(
   return unwrap(slice.content, 1, true, true);
 }
 
-/**
- * The plain text the editor's copy of `slice` writes: Markdown through `serialize`, with each
- * typed block's written id (`{#k}`) and without any comment, suggestion or ask span, so a paste of
- * it brings no record mark back and keeps a typed block's id by the block-id plugin's rule for
- * plain text. Only a typed block the copy holds whole writes its directive: a typed block around
- * the copied words is written as the words it holds, since its directive would put the block,
- * its id and its attributes around part of its words wherever the text is pasted. One run of text
- * is its words alone, as Milkdown's copy writes it, unless the copy holds a typed block whole: a
- * typed block holding one plain paragraph is Markdown too, or it would copy as its words alone.
- * A copy that holds a typed block whole writes its blocks as they stand, whether or not they make
- * a document of their own, so a reading, which stands only in a decision or an ask, writes its
- * directive and its id too; any other copy whose blocks make no document, as part of a table's
- * rows does, is its words alone.
- */
 export function copiedText(
   slice: Slice,
   schema: Schema,

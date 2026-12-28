@@ -33,7 +33,7 @@ import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { pastedBlockIdKeeps } from "./editor/schema/block-ids-plugin";
 import { cellsWithoutCopiedMarks, withoutCopiedMarks } from "./record-mark-copies";
 import type { CellAlignment } from "./table-cell-alignment";
-import { arrivingIn } from "./transfers";
+import { arrivingIn, pasteEventOf, prefersPlainPaste } from "./transfers";
 
 function pasteTextNode(view: EditorView, node: ProseMirrorNode): boolean {
   const tr = view.state.tr;
@@ -366,10 +366,7 @@ function withHardBreaks(fragment: Fragment): Fragment {
 }
 
 function pasteCarrying(view: EditorView, type: "text/html" | "text/plain", data: string): boolean {
-  const page = view.dom.ownerDocument.defaultView ?? window;
-  const clipboardData = new page.DataTransfer();
-  clipboardData.setData(type, data);
-  const event = new page.ClipboardEvent("paste", { cancelable: true, clipboardData });
+  const event = pasteEventOf(view, [[type, data]]);
   view.dispatchEvent(event);
   return event.defaultPrevented;
 }
@@ -418,7 +415,13 @@ export const clipboardPastePlugin = $prose((ctx) => {
         const editable = view.props.editable?.(view.state);
         const { clipboardData } = event;
         if (!editable || !clipboardData) return false;
-        if (view.state.selection.$from.node().type.spec.code) return false;
+        if (view.state.selection.$from.node().type.spec.code) {
+          const node =
+            prefersPlainPaste(view) && preProcessedSlice
+              ? isTextOnlySlice(preProcessedSlice)
+              : false;
+          return node ? pasteTextNode(view, node) : false;
+        }
         const text = clipboardData.getData("text/plain");
         const vscodeData = clipboardData.getData("vscode-editor-data");
         if (vscodeData) {

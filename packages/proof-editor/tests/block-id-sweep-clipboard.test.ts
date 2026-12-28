@@ -250,6 +250,31 @@ describe("a paste that carries no clipboard data", () => {
       expect(markedText(view.state.doc, id)).toBe("Beta gamma.");
     });
   });
+
+  test("view.pasteHTML of a cut's HTML with a clipboard event holding it, during a drag, is the cut's move, which keeps the block's id and its comment", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      const beta = idOf(view.state.doc, "Beta gamma.");
+      const id = commentOnText(view, "Beta gamma.");
+      selectBlock(view, "Beta gamma.");
+      const { html, text } = cutSelection(view);
+      caretAtEndOf(view, "End.");
+      view.dragging = { slice: view.state.selection.content(), move: true };
+      try {
+        withPageEvents(() => {
+          const clipboardData = new window.DataTransfer();
+          clipboardData.setData("text/html", html);
+          clipboardData.setData("text/plain", text);
+          view.pasteHTML(html, new window.ClipboardEvent("paste", { clipboardData }));
+        });
+      } finally {
+        view.dragging = null;
+      }
+
+      expect(blocks(view.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
+      expect(idOf(view.state.doc, "Beta gamma.")).toBe(beta);
+      expect(markedText(view.state.doc, id)).toBe("Beta gamma.");
+    });
+  });
 });
 
 describe("a grid paste", () => {

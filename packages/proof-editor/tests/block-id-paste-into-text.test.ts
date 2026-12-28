@@ -90,9 +90,6 @@ describe("a copy pasted into a paragraph's text", () => {
     });
   });
 
-  // The server's refresh stores the id of the block that holds the comment's mark, and anchor_block
-  // is that block's path (api/anchors.go anchorBlock), so a mark left on the paragraph that keeps its
-  // id keeps the anchor.
   const marksIn = (doc: ProseMirrorNode, blockId: string, markId: string): string[][] => {
     const holders: string[][] = [];
     doc.descendants((node) => {

@@ -44,11 +44,13 @@ held for a key other than Insert) and whether a paste with no clipboard data is 
 text (Shift held, or the selection in code) are functions the view's own paste and capture call,
 exported as `__prefersPlainPaste` and `__capturesPasteAsText`; the paste itself, of a clipboard's
 text and HTML, is the view's own `doPaste`, which its paste handler and its capture run, exported
-as `__doPaste`; and whether a drop moves what it drags is the view's own `dragMoves`, which its
-dragstart and drop call, exported as `__dragMoves`. All four are declared in both declaration
+as `__doPaste`; whether a drop moves what it drags is the view's own `dragMoves`, which its
+dragstart and drop call, exported as `__dragMoves`; and the node a drag stored at its dragstart,
+which its drop deletes where the drag moves, is a field of the view's internal `Dragging` that the
+declared `dragging` leaves out, read by `__draggedNode`. All five are declared in both declaration
 files, so `packages/proof-editor/src/transfers.ts` and `packages/proof-editor/src/composition-paste.ts`
 read a paste or a drop as the view reads it, and paste a paste they put off as its event would
-have, without reaching into the view's private `input` field or copying its code.
+have, without reaching into the view's private `input` field or `Dragging` or copying its code.
 
 1.42.9 and later need prosemirror-model ^1.25.12, whose attribute check refuses Milkdown 7.22.1's
 image with no title, so the repository stays on 1.42.3 and takes these changes alone. On an upgrade
@@ -180,7 +182,7 @@ index 6ee53e1..17ee4f3 100644
        }
      }
    }, {
-@@ -5052,6 +5076,10 @@ function findDiff(a, b, pos, preferredPos, preferredSide) {
+@@ -5052,6 +5076,13 @@ function findDiff(a, b, pos, preferredPos, preferredSide) {
  }
  var __parseFromClipboard = parseFromClipboard;
  var __endComposition = endComposition;
@@ -188,10 +190,13 @@ index 6ee53e1..17ee4f3 100644
 +var __capturesPasteAsText = capturesPasteAsText;
 +var __doPaste = doPaste;
 +var __dragMoves = dragMoves;
++var __draggedNode = function __draggedNode(view) {
++  return view.dragging ? view.dragging.node : undefined;
++};
  var EditorView = function () {
    function EditorView(place, props) {
      var _this16 = this;
-@@ -5164,6 +5192,7 @@ var EditorView = function () {
+@@ -5164,6 +5195,7 @@ var EditorView = function () {
        if (updateSel) {
          this.domObserver.stop();
          var forceSelUpdate = updateDoc && (ie || chrome) && !this.composing && !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
@@ -199,7 +204,7 @@ index 6ee53e1..17ee4f3 100644
          if (updateDoc) {
            var chromeKludge = chrome ? this.trackWrites = this.domSelectionRange().focusNode : null;
            if (this.composing) this.input.compositionNode = findCompositionNode(this);
-@@ -5175,7 +5204,9 @@ var EditorView = function () {
+@@ -5175,7 +5207,9 @@ var EditorView = function () {
            if (chromeKludge && (!this.trackWrites || !this.dom.contains(this.trackWrites))) forceSelUpdate = true;
          }
          var mouseDown = this.input.mouseDown;
@@ -210,13 +215,14 @@ index 6ee53e1..17ee4f3 100644
            selectionToDOM(this, forceSelUpdate);
          } else {
            syncNodeSelection(this, state.selection);
-@@ -5481,5 +5512,9 @@ function checkStateComponent(plugin) {
+@@ -5481,5 +5515,10 @@ function checkStateComponent(plugin) {
  exports.Decoration = Decoration;
  exports.DecorationSet = DecorationSet;
  exports.EditorView = EditorView;
 +exports.__capturesPasteAsText = __capturesPasteAsText;
 +exports.__doPaste = __doPaste;
 +exports.__dragMoves = __dragMoves;
++exports.__draggedNode = __draggedNode;
  exports.__endComposition = __endComposition;
  exports.__parseFromClipboard = __parseFromClipboard;
 +exports.__prefersPlainPaste = __prefersPlainPaste;
@@ -224,7 +230,13 @@ diff --git a/dist/index.d.cts b/dist/index.d.cts
 index 4fe007e..0e91939 100644
 --- a/dist/index.d.cts
 +++ b/dist/index.d.cts
-@@ -909,4 +909,32 @@ interface DirectEditorProps extends EditorProps {
+@@ -1,4 +1,4 @@
+-import { EditorState, Transaction, Selection, Plugin } from 'prosemirror-state';
++import { EditorState, Transaction, Selection, NodeSelection, Plugin } from 'prosemirror-state';
+ import { Mark, Node, Slice, ResolvedPos, DOMParser, DOMSerializer } from 'prosemirror-model';
+ import { Mapping } from 'prosemirror-transform';
+ 
+@@ -909,4 +909,40 @@ interface DirectEditorProps extends EditorProps {
      dispatchTransaction?: (tr: Transaction) => void;
  }
  
@@ -256,13 +268,27 @@ index 4fe007e..0e91939 100644
 +modifier is held (Alt on macOS and iOS, Ctrl elsewhere).
 +*/
 +declare function __dragMoves(view: EditorView, event: DragEvent): boolean;
++/**
++The node a drag begun in the view stored at its dragstart, selected
++as a node: a draggable node under the press, outside the selection,
++which the drop deletes where the drag moves, kept only while that
++node stands in the document. Undefined where the drag carries the
++selection.
++*/
++declare function __draggedNode(view: EditorView): NodeSelection | undefined;
 +
-+export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __doPaste, __dragMoves, __prefersPlainPaste };
++export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __doPaste, __dragMoves, __draggedNode, __prefersPlainPaste };
 diff --git a/dist/index.d.ts b/dist/index.d.ts
 index 4fe007e..0e91939 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
-@@ -909,4 +909,32 @@ interface DirectEditorProps extends EditorProps {
+@@ -1,4 +1,4 @@
+-import { EditorState, Transaction, Selection, Plugin } from 'prosemirror-state';
++import { EditorState, Transaction, Selection, NodeSelection, Plugin } from 'prosemirror-state';
+ import { Mark, Node, Slice, ResolvedPos, DOMParser, DOMSerializer } from 'prosemirror-model';
+ import { Mapping } from 'prosemirror-transform';
+ 
+@@ -909,4 +909,40 @@ interface DirectEditorProps extends EditorProps {
      dispatchTransaction?: (tr: Transaction) => void;
  }
  
@@ -294,8 +320,16 @@ index 4fe007e..0e91939 100644
 +modifier is held (Alt on macOS and iOS, Ctrl elsewhere).
 +*/
 +declare function __dragMoves(view: EditorView, event: DragEvent): boolean;
++/**
++The node a drag begun in the view stored at its dragstart, selected
++as a node: a draggable node under the press, outside the selection,
++which the drop deletes where the drag moves, kept only while that
++node stands in the document. Undefined where the drag carries the
++selection.
++*/
++declare function __draggedNode(view: EditorView): NodeSelection | undefined;
 +
-+export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __doPaste, __dragMoves, __prefersPlainPaste };
++export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __doPaste, __dragMoves, __draggedNode, __prefersPlainPaste };
 diff --git a/dist/index.js b/dist/index.js
 index 012237d..a250932 100644
 --- a/dist/index.js
@@ -440,7 +474,7 @@ index 012237d..a250932 100644
      }
      start() {
          if (this.observer) {
-@@ -5407,6 +5443,10 @@ const __parseFromClipboard = parseFromClipboard;
+@@ -5407,6 +5443,13 @@ const __parseFromClipboard = parseFromClipboard;
  @internal
  */
  const __endComposition = endComposition;
@@ -448,10 +482,13 @@ index 012237d..a250932 100644
 +const __capturesPasteAsText = capturesPasteAsText;
 +const __doPaste = doPaste;
 +const __dragMoves = dragMoves;
++function __draggedNode(view) {
++    return view.dragging ? view.dragging.node : undefined;
++}
  /**
  An editor view manages the DOM structure that represents an
  editable document. Its state and behavior are determined by its
-@@ -5578,6 +5618,9 @@ class EditorView {
+@@ -5578,6 +5621,9 @@ class EditorView {
              // #1011, #1013, #1035).
              let forceSelUpdate = updateDoc && (ie || chrome) && !this.composing &&
                  !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
@@ -461,7 +498,7 @@ index 012237d..a250932 100644
              if (updateDoc) {
                  // If the node that the selection points into is written to,
                  // Chrome sometimes starts misreporting the selection, so this
-@@ -5599,7 +5642,14 @@ class EditorView {
+@@ -5599,7 +5645,14 @@ class EditorView {
              // can cause a spurious DOM selection update, disrupting mouse
              // drag selection.
              let mouseDown = this.input.mouseDown;
@@ -477,9 +514,9 @@ index 012237d..a250932 100644
                  !(mouseDown && this.domObserver.currentSelection.eq(this.domSelectionRange()) &&
                      anchorInRightPlace(this) && mouseDown.delaySelUpdate())) {
                  selectionToDOM(this, forceSelUpdate);
-@@ -5984,4 +6034,4 @@ function checkStateComponent(plugin) {
+@@ -5984,4 +6037,4 @@ function checkStateComponent(plugin) {
          throw new RangeError("Plugins passed directly to the view must not have a state component");
  }
  
 -export { Decoration, DecorationSet, EditorView, __endComposition, __parseFromClipboard };
-+export { Decoration, DecorationSet, EditorView, __capturesPasteAsText, __doPaste, __dragMoves, __endComposition, __parseFromClipboard, __prefersPlainPaste };
++export { Decoration, DecorationSet, EditorView, __capturesPasteAsText, __doPaste, __dragMoves, __draggedNode, __endComposition, __parseFromClipboard, __prefersPlainPaste };

@@ -151,7 +151,6 @@ interface BlockIdCounts {
 }
 
 function adjustCount(counts: Map<string, number>, node: ProseMirrorNode, by: number): void {
-  if (!isIdentifiedBlock(node)) return;
   const id = blockIdOf(node);
   if (id === null) return;
   const next = (counts.get(id) ?? 0) + by;
@@ -175,10 +174,6 @@ function documentCounts(state: EditorState): ReadonlyMap<string, number> {
     : value.counts;
 }
 
-/** Asks, of each block id that a paste parsed from clipboard HTML carries, in document order,
- *  whether its block keeps it (`pastedIdKeeps`, ../../block-id-transfers.ts): for the slice
- *  prosemirror-view parses, and for a paste that parses the HTML itself, as the paste of copied
- *  table cells does (../../clipboard-paste.ts). */
 export function pastedBlockIdKeeps(view: EditorView): (id: string) => boolean {
   return pastedIdKeeps(view, () => documentCounts(view.state));
 }
@@ -243,7 +238,6 @@ function holderAfter(
     if (held === undefined) {
       const holders = new Map<string, number>();
       forEachInSpans(before, spans, visits, (node, pos) => {
-        if (!isIdentifiedBlock(node)) return;
         const blockId = blockIdOf(node);
         if (blockId !== null && !holders.has(blockId)) holders.set(blockId, pos);
       });
@@ -310,24 +304,6 @@ function restamped(
   return moved;
 }
 
-/**
- * The browser editor's block-id plugin, which keeps the rule for a duplicated id that
- * `BLOCK_ID_ATTR` states (./block-ids.ts) after each local transaction. It reads the
- * transaction's steps: of the blocks that hold one id, a block outside the spans the edit
- * changed keeps it, else the block that the old holder's position maps to (`holderAfter`), else
- * the first holder in document order, and every other holder gets a new id. An id that a block
- * the progressive build has not drawn yet holds is held outside the edit (../../undrawn-blocks.ts),
- * and a paste, a drop and a cut add their own rules (../../block-id-transfers.ts): the copy a cut
- * event writes to the clipboard carries only the ids of the blocks that cut deletes, and the
- * cut's record reads which of the blocks its clipboard carries may keep an id against the cut's
- * own transaction (`recordCut`), whatever ids that clipboard carries. Where a paste joins the
- * blocks around it, the block that keeps a joined block's id (`joinedIds`) keeps it over any
- * other holder the paste brings. A paste's ids go into the paste's own history event, so that its
- * undo and its redo give its blocks back the ids they had; every other id this plugin writes stays
- * out of the history. A remote (y-prosemirror) transaction is left alone, since the peer that
- * made its blocks stamped them, and so is a load of a whole document, which carries the ids it
- * was given.
- */
 export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
   let editorView: EditorView | null = null;
   const transfers = createBlockIdTransfers();
@@ -345,12 +321,7 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
         const spans = changedSpans(tr.before, tr.doc, [tr]);
         const transfer = transferOf(tr);
         if (transfer?.kind === "cut") {
-          recordCut(
-            tr,
-            transfer.cut,
-            (f) => forEachInSpans(tr.before, spans.before, visits, f),
-            (f) => forEachInSpans(tr.doc, spans.after, visits, f)
-          );
+          recordCut(tr, transfer.cut, (f) => forEachInSpans(tr.before, spans.before, visits, f));
         }
         if (value.spent) {
           const counts = countEveryBlock(tr.doc, visits);
@@ -397,7 +368,7 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
       let counts: ReadonlyMap<string, number> = after.counts;
       const joined =
         arrival?.kind === "paste"
-          ? transfers.joinedIds(tr.doc, transactions, oldState.selection, counts, arrival)
+          ? transfers.joinedIds(tr.doc, transactions, counts, arrival)
           : new Map<number, string | null>();
       counts = restamped(tr, counts, joined);
       const keptAt = new Map<string, number>();

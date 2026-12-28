@@ -338,13 +338,6 @@ function attributeText(
 
 let writingClipboard = false;
 
-/**
- * Runs `write`, a write of the editor's clipboard Markdown, in which a typed block that holds no
- * block id writes its directive with no id: during a cut event the copy keeps no id of a block
- * whose source the cut does not delete (`transformCopied`, ./block-id-transfers.ts), and a paste
- * of the text gives such a block a new id. Every other write of a typed block that holds no id
- * throws, since a stored document names each typed block by its id.
- */
 export function writingClipboardMarkdown<T>(write: () => T): T {
   const outer = writingClipboard;
   writingClipboard = true;

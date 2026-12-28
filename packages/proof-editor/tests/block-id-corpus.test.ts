@@ -1,20 +1,3 @@
-// The browser side of the shared block-id corpus: one duplicated-id rule in Go and in the browser
-// editor, read from the one case file both suites read
-// (packages/envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json, whose "about" says what
-// each field holds). Each case gives the document before a change, with each block's id, and the
-// id every block holds after it; each side makes that change with its own edits and reads the
-// same answer, and neither side reads the other's output. The Go side is
-// packages/envoy/internal/dispatch/docs/block_id_corpus_test.go.
-//
-// A browser form is data: its steps name blocks by the labels the case gives them, and this
-// runner drives them through real transactions in the harness the form names: an `EditorState`
-// carrying `createBlockIdsPlugin()`, as src/tests/block-ids.test.ts drives one, unless the form
-// names `editor-view` - an `EditorView` over the case's state in happy-dom, with the transfer
-// classifier beside the block-id plugin, since a paste reaches the plugin only through the
-// view's clipboard props and a cut only through the classifier's - or `marks-editor`, the real
-// editor (`withMarksEditor`), whose copy writes its plain text as Markdown and whose paste parses
-// it, and which runs prosemirror-history. The last row holds the runner to having run every
-// browser form of the corpus.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { splitBlock } from "@milkdown/kit/prose/commands";
@@ -42,26 +25,16 @@ import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
 import { type Clipboard, copySelection, pasteEvent, withHTMLElementGlobal } from "./paste";
 
-/** The case file both sides read. */
 const CORPUS_PATH = new URL(
   "../../envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json",
   import.meta.url
 );
 
-/** The transfer classifier the editor runs before the block-id plugin (src/transfers.ts), for the
- *  `editor-view` harness. It is imported where it loads, not statically: the Verification document
- *  runs this file unchanged against a base whose editor has no such module, and there the
- *  block-id plugin runs alone, as that editor runs it. */
 const createTransfersPlugin = await import("../src/transfers.js").then(
   (module) => module.createTransfersPlugin,
   () => undefined
 );
 
-/** The kinds of change the spec's Design names for the shared corpus, each of which at least one
- *  browser form stands for, as packages/envoy/internal/dispatch/docs/block_id_corpus_test.go
- *  holds the Go forms to: a corpus that lost a kind on one side would still pass every case it
- *  kept, so the inventory is asserted beside the cases. The one-side cases name kinds of their own
- *  (an upload, a settlement, a paste), which are no part of this list. */
 const KINDS: readonly string[] = [
   "copy-above",
   "copy-below",
@@ -84,8 +57,6 @@ const KINDS: readonly string[] = [
   "batch",
 ];
 
-/** A block of the document before the change: where it stands, what it holds, and the label the
- *  forms address it by, which is also its id unless it names one of its own. */
 interface CorpusLabel {
   attrs?: Record<string, unknown>;
   id?: string;
@@ -95,8 +66,6 @@ interface CorpusLabel {
   type: string;
 }
 
-/** A block of the document after the change: where it stands, what it holds, and the label whose
- *  id it keeps, or "new" for an id of its own. */
 interface CorpusWant {
   id: string;
   path: number[];
@@ -104,7 +73,6 @@ interface CorpusWant {
   type: string;
 }
 
-/** A node a step carries: a block it inserts, pastes or loads. */
 interface CorpusNode {
   attrs?: Record<string, unknown>;
   children?: CorpusNode[];
@@ -112,33 +80,23 @@ interface CorpusNode {
   type: string;
 }
 
-/** Where a step puts what it carries. */
 type CorpusWhere = { after: string } | { before: string } | { at: "end" | "start" };
 
 interface CorpusStep {
-  /** The text a `split-block` splits after. */
   after?: string;
-  /** The blocks the document holds right after this step. */
   after_step?: CorpusWant[];
-  /** A block named by its place, for one whose id the change minted. */
   at?: { path: number[] };
-  /** Where a `cut-text` or `copy-text` selection starts: a block's label and an offset into its
-   *  text. */
   from?: { block: string; offset: number };
-  /** Where a `cut-text` or `copy-text` selection ends. */
   to?: { block: string; offset: number };
   block?: string;
   blocks?: string[];
   keys?: string;
   node?: CorpusNode;
   nodes?: CorpusNode[];
-  /** The offset a `split-block` splits at. */
   offset?: number;
   one_transaction?: boolean;
   op: string;
-  /** What a paste is written over. */
   over?: { block?: string; path?: number[]; text?: string };
-  /** The text an `insert-text` writes over, at its place. */
   replaces?: string;
   text?: string;
   where?: CorpusWhere;
@@ -171,15 +129,12 @@ const corpus: Corpus = JSON.parse(readFileSync(CORPUS_PATH, "utf8"));
 
 const { schema } = await createHeadlessProof({ blockSchema: serverBlockSchema });
 
-/** The id each label stands for: the label itself, unless the case gives that block an id of its
- *  own, which is how a case about a repeat puts one id on two blocks. */
 function idsByLabel(oneCase: CorpusCase): Map<string, string> {
   const ids = new Map<string, string>();
   for (const block of oneCase.before.blocks) ids.set(block.label, block.id ?? block.label);
   return ids;
 }
 
-/** The node a case's `before` block stands for, with the blocks the case nests under it. */
 function nodeOfLabel(oneCase: CorpusCase, block: CorpusLabel): ProseMirrorNode {
   const children = oneCase.before.blocks.filter(
     (other) =>
@@ -196,8 +151,6 @@ function nodeOfLabel(oneCase: CorpusCase, block: CorpusLabel): ProseMirrorNode {
   return schema.nodes[block.type].create(attrs, block.text === "" ? null : schema.text(block.text));
 }
 
-/** The document before the change, built from the case's blocks so that each block's id is the
- *  label the forms address it by. */
 function documentOf(oneCase: CorpusCase): ProseMirrorNode {
   const top = oneCase.before.blocks.filter((block) => block.path.length === 1);
   return schema.nodes.doc.create(
@@ -206,7 +159,6 @@ function documentOf(oneCase: CorpusCase): ProseMirrorNode {
   );
 }
 
-/** The node a step carries. */
 function nodeOf(spec: CorpusNode): ProseMirrorNode {
   const attrs = spec.attrs ?? {};
   if (spec.children !== undefined) {
@@ -218,9 +170,6 @@ function nodeOf(spec: CorpusNode): ProseMirrorNode {
   );
 }
 
-/** One block of the document the runner read: where it stands, its type, the text a textblock
- *  holds with the whitespace at its ends trimmed, and its id. A block whose content is blocks
- *  holds no text of its own here, as the case file writes it. */
 interface FoundBlock {
   id: string | null;
   path: number[];
@@ -228,7 +177,6 @@ interface FoundBlock {
   type: string;
 }
 
-/** Every identified block of `doc`, in document order. */
 function everyBlock(doc: ProseMirrorNode): FoundBlock[] {
   const found: FoundBlock[] = [];
   const walk = (node: ProseMirrorNode, path: readonly number[]): void => {
@@ -248,13 +196,10 @@ function everyBlock(doc: ProseMirrorNode): FoundBlock[] {
   return found;
 }
 
-/** A block as a failure prints it: where it stands, what it is and what it holds. */
 function shapeOf(block: { path: readonly number[]; text: string; type: string }): string {
   return `${block.path.join(".")} ${block.type} ${JSON.stringify(block.text.trim())}`;
 }
 
-/** Where the block at `path` stands, and the node there. The document itself stands at no
- *  position and its content starts at 0, which is what the -1 below spells. */
 function blockAt(
   doc: ProseMirrorNode,
   path: readonly number[]
@@ -271,8 +216,6 @@ function blockAt(
   return { node, pos };
 }
 
-/** Where the block holding `id` stands, and the node there: its first holder in document order,
- *  which is the block a case addresses by that label. */
 function blockOfId(doc: ProseMirrorNode, id: string): { node: ProseMirrorNode; pos: number } {
   let found: { node: ProseMirrorNode; pos: number } | undefined;
   doc.descendants((node, pos) => {
@@ -284,7 +227,6 @@ function blockOfId(doc: ProseMirrorNode, id: string): { node: ProseMirrorNode; p
   return found;
 }
 
-/** Where a step's text stands inside the block holding `id`. */
 function rangeOfText(doc: ProseMirrorNode, id: string, text: string): { from: number; to: number } {
   const { node, pos } = blockOfId(doc, id);
   const offset = node.textContent.indexOf(text);
@@ -292,7 +234,6 @@ function rangeOfText(doc: ProseMirrorNode, id: string, text: string): { from: nu
   return { from: pos + 1 + offset, to: pos + 1 + offset + text.length };
 }
 
-/** Where a step puts what it carries, in `doc`. */
 function placeOf(doc: ProseMirrorNode, where: CorpusWhere, ids: Map<string, string>): number {
   const idOf = (label: string): string => {
     const id = ids.get(label);
@@ -307,14 +248,6 @@ function placeOf(doc: ProseMirrorNode, where: CorpusWhere, ids: Map<string, stri
   return where.at === "start" ? 0 : doc.content.size;
 }
 
-/**
- * Holds `doc` to the blocks `want` names: every one of them, in document order, with its path,
- * its type and its trimmed text, and with the id its case names - the id the named label held
- * before the change, or, for `new`, a non-empty id that is not in `named`, which holds each id a
- * label held and each id the form's steps carry (carriedIds). A block of the document
- * the list does not name fails here too, since the two lists are compared whole. After a change,
- * `distinct` also holds every id of the document to naming one block, which is the rule itself.
- */
 function readsAs(
   doc: ProseMirrorNode,
   want: readonly CorpusWant[],
@@ -345,8 +278,6 @@ function readsAs(
   });
 }
 
-/** Every id the nodes a form's steps insert, paste or load carry: a block that keeps one keeps an
- *  id the case wrote, as surely as a label's, so it is no `new` block. */
 function carriedIds(form: CorpusForm): Set<string> {
   const carried = new Set<string>();
   const read = (node: CorpusNode): void => {
@@ -361,14 +292,10 @@ function carriedIds(form: CorpusForm): Set<string> {
   return carried;
 }
 
-/** A case's `before` block read as its `after` list reads one: before the change each block holds
- *  the id of its own label. */
 function wantOfLabel(block: CorpusLabel): CorpusWant {
   return { id: block.label, path: block.path, text: block.text, type: block.type };
 }
 
-/** The editor a form runs in: its state, the way a transaction reaches it, and, in a harness with
- *  a view, the view and the keys the real editor reads. */
 interface FormEditor {
   readonly state: EditorState;
   apply(tr: Transaction): void;
@@ -376,11 +303,6 @@ interface FormEditor {
   press(keys: string): void;
 }
 
-/**
- * Runs `run` in the harness `form` names, over the case's document: the bare state of the
- * block-id plugin, an `EditorView` over it in happy-dom, or the real editor, into which the
- * case's document is loaded with `setDocumentJSON`, which keeps each block's id.
- */
 async function inTheHarness(
   oneCase: CorpusCase,
   form: CorpusForm,
@@ -449,10 +371,6 @@ async function inTheHarness(
   );
 }
 
-/** Where a paste of a step goes: over the block at its `over` path, selected whole, at its
- *  place - the start or the end of the named block's text, or after the document's last block,
- *  at the end of its text or at a gap after it where it holds no text of its own - or, where it
- *  names neither, at the selection the step before left. */
 function pasteSelection(
   doc: ProseMirrorNode,
   step: CorpusStep,
@@ -480,17 +398,6 @@ function pasteSelection(
   throw new Error(`a paste at ${JSON.stringify(where)}`);
 }
 
-/**
- * Runs one browser form over the case's document and holds what it made to the case's answer:
- * each step in a transaction of its own unless it names `one_transaction`, which joins it to the
- * step before, and every transaction applied through the harness, so the block-id plugin's
- * `appendTransaction` reads it as it reads a reader's own edit. A cut is the editor's own cut, as
- * prosemirror-view makes one: its blocks serialized for the clipboard through the view, then
- * deleted by a transaction with `uiEvent` `cut`; a copy of selected text is a reader's copy event
- * (`copySelection`); a paste of that clipboard is a reader's paste event (`pasteEvent`); and
- * another document's paste is the HTML a second view over that document serializes, pasted
- * through the view's own `pasteHTML`.
- */
 async function runTheForm(oneCase: CorpusCase, form: CorpusForm): Promise<void> {
   const ids = idsByLabel(oneCase);
   const named = new Set([...ids.values(), ...carriedIds(form)]);
@@ -516,13 +423,11 @@ async function runTheForm(oneCase: CorpusCase, form: CorpusForm): Promise<void> 
       editor.apply(open);
       open = null;
     };
-    /** The transaction this step writes into: the one still open where it joins the step before. */
     const writing = (step: CorpusStep): Transaction => {
       if (step.one_transaction !== true) close();
       if (open === null) open = editor.state.tr;
       return open;
     };
-    /** A step that is a whole edit of its own, which no step of the corpus joins to another. */
     const alone = (step: CorpusStep): EditorView | null => {
       if (step.one_transaction === true) {
         throw new Error(`the step ${step.op} cannot join the transaction before it`);
@@ -530,7 +435,6 @@ async function runTheForm(oneCase: CorpusCase, form: CorpusForm): Promise<void> 
       close();
       return editor.view;
     };
-    /** The view a step of the clipboard runs in, which the bare state has none of. */
     const viewFor = (step: CorpusStep): EditorView => {
       const view = alone(step);
       if (view === null) throw new Error(`the step ${step.op} needs a harness with a view`);
@@ -686,7 +590,6 @@ async function runTheForm(oneCase: CorpusCase, form: CorpusForm): Promise<void> 
               pasteSelection(view.state.doc, step, ids, view.state.selection)
             )
           );
-          // Milkdown's list schemas parse a pasted list through the global `HTMLElement`.
           withHTMLElementGlobal(() =>
             pasteEvent(view, step.op === "paste-cut" ? pasted : { text: pasted.text })
           );
@@ -747,8 +650,6 @@ async function runTheForm(oneCase: CorpusCase, form: CorpusForm): Promise<void> 
   });
 }
 
-/** Counts the ids one form's run mints, so a failure names the pass that minted one and no answer
- *  turns on a uuid. */
 function minting(): () => string {
   let minted = 0;
   return () => {
@@ -757,7 +658,6 @@ function minting(): () => string {
   };
 }
 
-/** A form by the name the accounting row below reads it under. */
 function nameOf(oneCase: CorpusCase, form: CorpusForm): string {
   return `${oneCase.name}/${form.name}`;
 }
@@ -769,8 +669,6 @@ const ran = new Set<string>();
 
 describe("each case of the shared block-id corpus keeps each id on the block it names", () => {
   test("the corpus holds a browser form of each kind of change the rule names", () => {
-    // Counted over the cases this side runs: a kind held by Go's forms alone would otherwise
-    // pass here with no browser form of it.
     const kinds = new Set(
       corpus.cases
         .filter((oneCase) => oneCase.browser.length > 0)
@@ -782,8 +680,6 @@ describe("each case of the shared block-id corpus keeps each id on the block it 
     ).toEqual([]);
     for (const oneCase of corpus.cases) {
       expect(oneCase.kinds, `the case ${oneCase.name} names no kind`).not.toEqual([]);
-      // A case with forms on one side alone is a case of that side alone and says so, since a
-      // case that lost a side's forms would otherwise pass as the other side's own.
       const side = oneCase.browser.length === 0 ? "go" : "browser";
       const bothSides = oneCase.browser.length > 0 && oneCase.go.length > 0;
       expect(oneCase.only, `the side the case ${oneCase.name} names`).toBe(

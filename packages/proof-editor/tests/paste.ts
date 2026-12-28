@@ -172,12 +172,6 @@ export function pointerBelow(view: EditorView, pos: number): { clientX: number; 
   return { clientX: pointers, clientY: below };
 }
 
-/**
- * Drags `view`'s selection and drops it where `landing` says, through the view's own drop
- * handling: `move` is whether the drag began without the copy modifier, as `view.dragging` keeps
- * it, and `moveAtDrop` whether the drop event came without it, which prosemirror-view reads again
- * at the drop. The drop event holds both platforms' copy modifiers or neither.
- */
 export function replayDrag(
   view: EditorView,
   move: boolean,

@@ -1,8 +1,3 @@
-// Where a comment's mark stands in the browser editor after its anchored paragraph is split,
-// joined or deleted: the mark stays on its own words, or no text holds it, and a later edit that
-// types the same words elsewhere brings it back nowhere; an undo of the delete puts it back on its
-// words, as an explicit restoration of the mark does. The server reads where the mark stands (its
-// anchor refresh), so these rows hold the browser's half of that read.
 import { describe, expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
@@ -20,7 +15,6 @@ function withEditor(run: (editor: MarksEditor) => void | Promise<void>) {
   return withMarksEditor(DOCUMENT, run);
 }
 
-/** Where the top-level block whose text is `text` starts. */
 function blockReading(doc: ProseMirrorNode, text: string): number {
   let found = -1;
   doc.forEach((block, pos) => {
@@ -30,7 +24,6 @@ function blockReading(doc: ProseMirrorNode, text: string): number {
   return found;
 }
 
-/** Where `QUOTE` starts in the anchored paragraph `Alpha beta gamma.`. */
 function quoteStart(doc: ProseMirrorNode): number {
   return blockReading(doc, "Alpha beta gamma.") + 1 + "Alpha ".length;
 }
@@ -40,7 +33,6 @@ function commentOnTheQuote(view: EditorView): string {
   return comment(view, QUOTE, BY, "", { from, to: from + QUOTE.length }).id as string;
 }
 
-/** The text of each top-level block that holds the mark `id`, with the marked words. */
 function blocksHolding(doc: ProseMirrorNode, id: string): [string, string][] {
   const found: [string, string][] = [];
   doc.forEach((block) => {
@@ -50,7 +42,6 @@ function blocksHolding(doc: ProseMirrorNode, id: string): [string, string][] {
   return found;
 }
 
-/** Deletes the anchored paragraph whole, as a reader selects it and presses Backspace. */
 function deleteTheAnchoredParagraph(view: EditorView, press: MarksEditor["press"]): void {
   const pos = blockReading(view.state.doc, "Alpha beta gamma.");
   view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos)));

@@ -1,8 +1,3 @@
-// The browser editor keeps a comment's, a suggestion's or an ask's mark on the text that held it:
-// where text arrives from the clipboard or a drop, the editor removes such a mark from the
-// arriving text while the mark's id still covers other text, and keeps it where the arriving text
-// is the mark's own text put back - a cut's paste, a drag that moves, a paste over the original,
-// an undo. One row per event, each in the real editor, reading where the mark stands.
 import { describe, expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
@@ -11,6 +6,12 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { comment, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
 import * as Y from "yjs";
 import { retypeMark } from "../src/record-mark-retype";
+import {
+  blockOf,
+  endTheComposition,
+  inputOf,
+  offerToTheDomHandlers,
+} from "./block-id-paste-fixture";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { markedText } from "./mark-text";
 import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
@@ -18,6 +19,7 @@ import {
   type Clipboard,
   cellHolding,
   cellPositions,
+  clipboardPasteEvent,
   cutSelection,
   drag,
   endOfText,
@@ -34,7 +36,6 @@ import {
 
 const BY = "alice";
 const DOCUMENT = "Alpha beta gamma.\n\nOther text.\n";
-/** `beta gamma` in `Alpha beta gamma.`: the paragraph opens at 0 and its text at 1. */
 const BETA_GAMMA = { from: 7, to: 17 };
 const TABLE = "| Left | Right words |\n| --- | --- |\n| a | b |\n";
 const ASK = "Intro\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n- After\n:::\n";
@@ -47,7 +48,6 @@ function withEditor(
   return withMarksEditor(markdown, run, blockSchema ? { blockSchema: serverBlockSchema } : {});
 }
 
-/** The runs of text `id`'s mark covers, each as its text, adjacent text nodes joined. */
 function spansOf(doc: ProseMirrorNode, id: string): string[] {
   const spans: { to: number; text: string }[] = [];
   doc.descendants((node, pos) => {
@@ -64,7 +64,6 @@ function spansOf(doc: ProseMirrorNode, id: string): string[] {
   return spans.map((span) => span.text);
 }
 
-/** The text `id`'s mark covers inside the top-level block whose text is `text`. */
 function markedIn(doc: ProseMirrorNode, text: string, id: string): string {
   let found = "";
   doc.forEach((block) => {
@@ -77,7 +76,6 @@ function select(view: EditorView, from: number, to: number): void {
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
 }
 
-/** Selects the text `text` inside the one text node that holds it. */
 function selectText(view: EditorView, text: string, within?: string): void {
   let found: number | undefined;
   view.state.doc.descendants((node, pos) => {
@@ -98,8 +96,6 @@ function selectBlockAt(view: EditorView, pos: number): void {
   view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos)));
 }
 
-/** Where a drop lands at the end of the top-level block whose text is `text`: the editor's drop
- *  indicator puts a drop at the block edge nearest the pointer (`replayDrag`). */
 function afterBlock(view: EditorView, text: string): { after: number } {
   let after = -1;
   view.state.doc.forEach((block, pos) => {
@@ -109,13 +105,11 @@ function afterBlock(view: EditorView, text: string): { after: number } {
   return { after };
 }
 
-/** A comment on `range` of the document, as the selection bar writes one. */
 function commentOn(view: EditorView, range: { from: number; to: number }): string {
   const quote = view.state.doc.textBetween(range.from, range.to);
   return comment(view, quote, BY, "", range).id as string;
 }
 
-/** A peer's update applied to the editor's `ydoc`. */
 function peerUpdate(ydoc: Y.Doc, change: (fragment: Y.XmlFragment) => void): void {
   const peer = new Y.Doc();
   Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
@@ -129,7 +123,6 @@ function childElement(parent: Y.XmlFragment | Y.XmlElement, index: number): Y.Xm
   return child;
 }
 
-/** Each kind of record mark a row reads, written over `range` as the selection bar writes it. */
 const KINDS = {
   comment: (view: EditorView, range: { from: number; to: number }) => commentOn(view, range),
   suggestion: (view: EditorView, range: { from: number; to: number }) => {
@@ -273,7 +266,6 @@ describe("a copy of marked words", () => {
         });
         const id = commentOn(view, { from: 1, to: 6 });
         select(view, 1, 6);
-        // The drop indicator puts the words at the edge after the ask, the pointer there too.
         replayDrag(view, false, () => ({ after: view.state.doc.child(0).nodeSize }));
 
         expect(view.state.doc.lastChild?.textContent).toBe("Intro");
@@ -473,6 +465,49 @@ describe("marked words put back", () => {
       typeText(view, "x");
       expect(spansOf(view.state.doc, id)).toEqual(["betxa gamma"]);
     });
+  });
+});
+
+describe("a Shift paste into commented code text", () => {
+  for (const proofMarks of [true, false]) {
+    test(`a Shift paste of a word into commented code text, ${proofMarks ? "with" : "without"} proof marks, carries no mark of the comment`, async () => {
+      await withMarksEditor(
+        "Words.\n\n```\nabc def\n```\n",
+        ({ view }) => {
+          const { pos } = blockOf(view.state.doc, "abc def");
+          const { id } = comment(view, "abc def", BY, "", { from: pos + 1, to: pos + 8 });
+          placeCaret(view, pos + 4);
+          inputOf(view).shiftKey = true;
+          inputOf(view).lastKeyCode = 86;
+          pasteEvent(view, { html: "<p>XYZ</p>", text: "XYZ" });
+
+          expect(blockOf(view.state.doc, "abcXYZ def").node.type.name).toBe("code_block");
+          expect(markedText(view.state.doc, id)).toBe("abc def");
+        },
+        { blockSchema: serverBlockSchema, proofMarks }
+      );
+    });
+  }
+
+  test("a Shift paste of a word into commented code text during a composition, Shift released before the composition ends, without proof marks, carries no mark of the comment", async () => {
+    await withMarksEditor(
+      "Words.\n\n```\nabc def\n```\n",
+      async ({ view }) => {
+        const { pos } = blockOf(view.state.doc, "abc def");
+        const { id } = comment(view, "abc def", BY, "", { from: pos + 1, to: pos + 8 });
+        placeCaret(view, pos + 4);
+        inputOf(view).shiftKey = true;
+        inputOf(view).lastKeyCode = 86;
+        inputOf(view).composing = true;
+        offerToTheDomHandlers(view, clipboardPasteEvent({ html: "<p>XYZ</p>", text: "XYZ" }));
+        inputOf(view).shiftKey = false;
+        await endTheComposition(view);
+
+        expect(blockOf(view.state.doc, "abcXYZ def").node.type.name).toBe("code_block");
+        expect(markedText(view.state.doc, id)).toBe("abc def");
+      },
+      { blockSchema: serverBlockSchema, proofMarks: false }
+    );
   });
 });
 

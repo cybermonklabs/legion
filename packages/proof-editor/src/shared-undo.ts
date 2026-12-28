@@ -27,6 +27,7 @@ import {
   type OutlineMove,
   type OutlineNode,
   outlineMoveKey,
+  stepAfterOutlineMove,
 } from "./outliner-structure";
 import { readThePage } from "./progressive-build";
 import { type UndoAction, undoKeyOf } from "./textarea-history";
@@ -61,10 +62,10 @@ function blockIdsFrom($pos: ResolvedPos, count: number): string[] {
   return blocks;
 }
 
-function inverseMove(doc: Node, move: OutlineMove): MoveBack {
+function placeBefore(doc: Node, move: OutlineMove): { count: number; place: MovePlace } {
   let $from = doc.resolve(move.from);
   let $to = doc.resolve(move.to);
-  const blocks = blockIdsFrom($from, $to.index() - $from.index());
+  const count = $to.index() - $from.index();
   let wrapper: Node | undefined;
   if (move.emptiedList) {
     wrapper = move.emptiedList.copy(Fragment.empty);
@@ -74,7 +75,7 @@ function inverseMove(doc: Node, move: OutlineMove): MoveBack {
     $to = doc.resolve(to);
   }
   return {
-    blocks,
+    count,
     place: {
       parent: $from.depth === 0 ? null : blockIdOf($from.parent),
       before: $from.nodeBefore ? blockIdOf($from.nodeBefore) : null,
@@ -120,7 +121,7 @@ function dispatchMove(
     probeFirst ??= part;
   }
   const moves = tr.getMeta(outlineMoveKey) as readonly OutlineMove[];
-  const inverse = moves.map((move) => inverseMove(tr.docs[move.step], move));
+  const before = moves.map((move) => placeBefore(tr.docs[move.step], move));
   const folds = captureFolds(view.state);
   closeSharedUndoStep(view);
   let first: Transaction | undefined;
@@ -133,8 +134,8 @@ function dispatchMove(
   const { doc } = view.state;
   return moves
     .map((move, index) => {
-      const at = doc.resolve(tr.mapping.slice(move.step + 2).map(move.at));
-      return { ...inverse[index], blocks: blockIdsFrom(at, inverse[index].blocks.length) };
+      const at = doc.resolve(tr.mapping.slice(stepAfterOutlineMove(move)).map(move.at));
+      return { blocks: blockIdsFrom(at, before[index].count), place: before[index].place };
     })
     .reverse();
 }

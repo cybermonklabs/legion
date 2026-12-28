@@ -7,6 +7,7 @@ import {
   TextSelection,
   type Transaction,
 } from "@milkdown/kit/prose/state";
+import { withoutStrayBlockIds } from "./block-id-transfers";
 import { maxBlockNesting } from "./block-nesting";
 
 export interface OutlineNode {
@@ -14,10 +15,6 @@ export interface OutlineNode {
   pos: number;
 }
 
-/** One `moveOutlineRange` of a transaction: it moves the blocks from `from` to `to` of the
- *  document before its step `step`, deletes them in that step and inserts them in the next, where
- *  they start at `at` of the document that step makes. `emptiedList` is the list the move removed
- *  for want of any item left in it. */
 export interface OutlineMove {
   from: number;
   to: number;
@@ -27,6 +24,10 @@ export interface OutlineMove {
 }
 
 export const outlineMoveKey = new PluginKey<readonly OutlineMove[]>("outline-move");
+
+export function stepAfterOutlineMove(move: OutlineMove): number {
+  return move.step + 2;
+}
 
 function isList(node: Node): boolean {
   return node.type.name === "bullet_list" || node.type.name === "ordered_list";
@@ -168,7 +169,7 @@ export function moveOutlineRange(
       return false;
     }
   }
-  const content = tr.doc.slice(from, to).content;
+  const content = withoutStrayBlockIds(tr.doc.slice(from, to).content);
   const wrapper = options?.wrapper;
   const inserted = wrapper ? Fragment.from(wrapper.copy(content)) : content;
   if (!$dest.parent.canReplace($dest.index(), $dest.index(), inserted)) return false;
