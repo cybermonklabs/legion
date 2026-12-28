@@ -3,6 +3,7 @@ import { createWriteStream, writeSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api-limits";
+import { type EndedChild, endedAs } from "@legion/test-fixtures/child-ending";
 import type { Ask, InboxRow } from "../web/src/api/types";
 import { groupKey, reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
 
@@ -32,7 +33,12 @@ export function announceWait(who: string, fact: string): () => void {
   };
 }
 
-interface Running {
+interface Group {
+  readonly child: { readonly pid?: number | undefined };
+  readonly exited: Promise<unknown>;
+}
+
+interface Running extends Group {
   readonly name: string;
   readonly child: ChildProcess;
   readonly exited: Promise<number | null>;
@@ -42,11 +48,12 @@ export interface PipedRunning extends Running {
   readonly child: ChildProcess & { readonly stdout: Readable; readonly stderr: Readable };
 }
 
-interface Tracked extends Running {
+interface Tracked extends Group {
+  readonly name: string;
   expectedStop: boolean;
 }
 
-function signalGroups(running: readonly Running[], signal: NodeJS.Signals): void {
+function signalGroups(running: readonly Group[], signal: NodeJS.Signals): void {
   for (const { child } of running) {
     if (child.pid === undefined) continue;
     try {
@@ -56,7 +63,7 @@ function signalGroups(running: readonly Running[], signal: NodeJS.Signals): void
 }
 
 async function stopGroups(
-  running: readonly Running[],
+  running: readonly Group[],
   forceAfterMs: number,
   signal: NodeJS.Signals = "SIGTERM"
 ): Promise<boolean> {
@@ -127,7 +134,7 @@ export class Supervisor {
       ended.resolve(code);
     });
     child.once("error", (error) => ended.reject(error));
-    const tracked: Tracked = { child, exited: ended.promise, expectedStop: false, name };
+    const tracked = { child, exited: ended.promise, expectedStop: false, name };
     ended.promise.then(
       (code) => {
         if (!tracked.expectedStop) {
@@ -153,12 +160,56 @@ export class Supervisor {
     cwd: string,
     env: NodeJS.ProcessEnv = process.env
   ): Promise<void> {
-    const step = this.#spawn(argv.join(" "), argv, cwd, env, "inherit");
-    step.expectedStop = true;
-    const code = await this.untilInterrupted(step.exited);
+    const name = argv.join(" ");
+    let ended: EndedChild;
+    if (typeof Bun === "undefined") {
+      const step = this.#spawn(name, argv, cwd, env, "inherit");
+      step.expectedStop = true;
+      const exitCode = await this.untilInterrupted(step.exited);
+      this.#forget(step);
+      ended = { exitCode, signalCode: step.child.signalCode };
+    } else {
+      const step = this.#spawnUnderBun(name, argv, cwd, env);
+      await this.untilInterrupted(step.exited);
+      this.#forget(step);
+      ended = step.child;
+    }
+    const ending = endedAs(ended);
+    if (ending === "0") return;
+    throw new Error(
+      ended.signalCode === null ? `${name} exited ${ending}` : `${name} was killed by ${ending}`
+    );
+  }
+
+  #spawnUnderBun(
+    name: string,
+    argv: readonly string[],
+    cwd: string,
+    env: Record<string, string | undefined>
+  ) {
+    if (this.#stopping.signal.aborted) throw new Interrupted(`${name}: the harness is stopping`);
+    const child = Bun.spawn([...argv], {
+      cwd,
+      detached: true,
+      env: { ...env },
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+    const key = groupKey(child.pid);
+    const tracked = {
+      child,
+      exited: child.exited.finally(() => stopReaping(key)),
+      expectedStop: true,
+      name,
+    };
+    this.#children.push(tracked);
+    const start = startTimeOf(child.pid);
+    if (start !== undefined) reapIfAbandoned(key, { group: child.pid, start });
+    return tracked;
+  }
+
+  #forget(step: Tracked): void {
     const index = this.#children.indexOf(step);
     if (index !== -1) this.#children.splice(index, 1);
-    if (code !== 0) throw new Error(`${step.name} exited ${code}`);
   }
 
   firstExit(): Promise<never> {
