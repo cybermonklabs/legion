@@ -687,6 +687,50 @@ test("a reason the tab has no words for shows as the reason's own code, with its
   ).toEqual([`the head of pull request 7 ${commit}`, "rate_limited"]);
 });
 
+test("a pull request, branch or commit GitHub does not have reads as words of its own, with its repository", async () => {
+  const reasons = [
+    "repository_unreadable",
+    "pull_request_or_branch_not_found",
+    "commit_not_found",
+  ] as const;
+  const { getIssueResults, view } = renderTab(
+    verification,
+    reasons.map((reason) =>
+      check(
+        `c-${reason}`,
+        [
+          result({
+            commit_stands: { answer: "unknown", reason, repo: "acme/tools" },
+            id: `result-${reason}`,
+          }),
+        ],
+        { compared_nothing: reason, compared_with: [], pass_stands: { answer: "unknown" } }
+      )
+    )
+  );
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  await screen.findByTestId("verification-checks");
+  const stands = screen
+    .getAllByTestId("verification-result-commit-stands")
+    .map((field) => field.textContent ?? "");
+  const nothing = screen
+    .getAllByTestId("verification-check-compared-with")
+    .map((row) => row.textContent ?? "");
+  expect(stands).toHaveLength(reasons.length);
+  expect(nothing).toHaveLength(reasons.length);
+  for (const [index, reason] of reasons.entries()) {
+    expect(stands[index]).toContain("acme/tools");
+    expect(stands[index]).not.toContain(reason);
+    expect(nothing[index]).not.toContain(reason);
+  }
+  expect(new Set(stands).size).toBe(reasons.length);
+  expect(new Set(nothing).size).toBe(reasons.length);
+});
+
 test("a result shows how it ran, what was seen, its counts, its role and its screenshots", async () => {
   const { getIssueResults, view } = renderTab(verification, [
     check("c1", [

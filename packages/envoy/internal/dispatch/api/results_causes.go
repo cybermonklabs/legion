@@ -65,7 +65,18 @@ func notKnownErr(reason string, err error) error {
 	return &factNotKnown{reason: reason, err: err}
 }
 
-var notKnownOrder = []string{model.ReasonReadFailed, model.ReasonRepositoryUnreadable, model.ReasonComparisonBudgetSpent, model.ReasonNotRecorded}
+var notKnownOrder = []string{model.ReasonReadFailed, model.ReasonRepositoryUnreadable, model.ReasonPullRequestOrBranchNotFound,
+	model.ReasonCommitNotFound, model.ReasonComparisonBudgetSpent, model.ReasonNotRecorded}
+
+// refusedReason is whether reason names a refusal GitHub gave a read: of the repository, or of a
+// pull request, branch or commit it does not have. Each reads as repository_unreadable always has.
+func refusedReason(reason string) bool {
+	switch reason {
+	case model.ReasonRepositoryUnreadable, model.ReasonPullRequestOrBranchNotFound, model.ReasonCommitNotFound:
+		return true
+	}
+	return false
+}
 
 func reasonOf(causes []readCause) string {
 	found := len(notKnownOrder)
@@ -116,10 +127,12 @@ func notRecordedCause(key causeKey, err error) *readCause {
 	return &readCause{key: key, err: notKnownErr(model.ReasonNotRecorded, err)}
 }
 
+// unreadCause is the cause of a fact a writer left unread. A refusal is named by what GitHub's
+// answer proves (delivery.EarlierRead.Refusal), which the fact's home stores beside it.
 func unreadCause(key causeKey, unread delivery.EarlierRead) *readCause {
 	if unread.Reason == delivery.ReadRefused {
 		refusal := fmt.Errorf("%w: %s", delivery.ErrFactRefused, unread.Cause)
-		return &readCause{key: key, err: notKnownErr(model.ReasonRepositoryUnreadable, earlierReadErr(refusal, unread))}
+		return &readCause{key: key, err: notKnownErr(unread.Refusal, earlierReadErr(refusal, unread))}
 	}
 	if unread.Reason == delivery.UnreadReadBound {
 		return &readCause{key: key, err: notKnownErr(model.ReasonNotRecorded, &delivery.EarlierReadError{Err: errReadBound, Read: unread})}

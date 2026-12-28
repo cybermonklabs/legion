@@ -46,10 +46,10 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 	if check.When == checkWhenAfterMerge || check.When == checkWhenDefaultBranch {
 		return newestResultStands(check, compared)
 	}
-	switch compared.reason {
-	case model.ReasonNoPullRequestOnBranches:
+	switch {
+	case compared.reason == model.ReasonNoPullRequestOnBranches:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: compared.reason}
-	case model.ReasonRepositoryUnreadable:
+	case refusedReason(compared.reason):
 		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown}
 	}
 	if named, ok := compared.namedCommit(); ok && check.When == docs.CheckWhenBeforeMerge {

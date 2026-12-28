@@ -11,12 +11,14 @@ import (
 // (By, ReadIDOf, "" where it carried none), when it was made (At), and why it failed (Cause, cut
 // to githubreads.CauseLimit bytes). A fact a writer could not answer also carries why (Reason):
 // UnreadReadFailed or ReadRefused, whose Cause is the GitHub error, or UnreadReadBound, which has
-// none. Reason is "" for every other read.
+// none. Reason is "" for every other read. A refusal also carries what GitHub's answer proves
+// (Refusal, refusalOf); Refusal is "" beside every other Reason.
 type EarlierRead struct {
-	By     string
-	At     time.Time
-	Cause  string
-	Reason UnreadReason
+	By      string
+	At      time.Time
+	Cause   string
+	Reason  UnreadReason
+	Refusal string
 }
 
 func (r EarlierRead) moment() *time.Time {

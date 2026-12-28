@@ -108,6 +108,8 @@ The three share one module, which pins their dependency versions, and one image;
   The legacy CI lane can still list check runs and a writable results read can request repair for missing suite facts in that mode.
   A GET queues no repairs for non-CI facts.
   When GitHub reads are configured, a fact no writer recorded answers `not_recorded`, and a writer's stored failure answers `read_failed`.
+  A fact GitHub refused a writer answers what the refusal proves: `repository_unreadable` (a 403 or no installation), `pull_request_or_branch_not_found`, or `commit_not_found` (a comparison's 404, which GitHub also answers for a commit not yet pushed).
+  A refusal of whether a branch holds a commit holds only at the tip it was compared at, and one of whether a commit holds a merge only until the repository's default branch moves; then the fact is read again.
   An open pull request head is ordered by when a writer last recorded it, not by the time of the GET.
 
 - The only GitHub read the results facts reader can start is a missing comparison between two fixed commits, not between a commit and a moving branch.

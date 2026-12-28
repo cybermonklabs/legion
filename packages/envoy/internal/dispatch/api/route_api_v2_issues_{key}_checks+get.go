@@ -36,6 +36,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"all unscoped required-head obligations. Ordinary checks derive no CI result. " +
 			"Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue " +
 			"resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), " +
+			"pull_request_or_branch_not_found (GitHub answered that a pull request or branch the answer rests on " +
+			"does not exist), commit_not_found (GitHub answered a comparison as naming a commit the repository " +
+			"does not have, as it also answers for a commit not yet pushed), " +
 			"read_failed (a read Dispatch makes did not answer), not_merged (an after_merge check whose issue " +
 			"Dispatch holds no attributed or linked merge into a default branch), not_recorded (a fact the answer " +
 			"rests on that no event, result write or history fill has stored), comparison_budget_spent (the " +
@@ -80,7 +83,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"repository in repo only where the result is of that repository and its discovery failed, " +
 			"and names none for the issue's own repository. " +
 			"Each result carries commit_stands " +
-			"(at_basis, other_commit, or unknown for repository_unreadable, read_failed, not_recorded or " +
+			"(at_basis, other_commit, or unknown for repository_unreadable, pull_request_or_branch_not_found, " +
+			"commit_not_found, read_failed, not_recorded or " +
 			"comparison_budget_spent). A result whose commit the record took to be of a linked " +
 			"repository is decided by that repository: a before_merge one by the pull request heads compared with, and " +
 			"an after_merge or default_branch one by that repository's default branch and required merge. " +
@@ -194,12 +198,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"across the App and every Dispatch process, token requests, pages and retries included; with the " +
 			"secrets broker's repository tokens in place of an App key, it counts one send for each grant request " +
 			"to the broker and none of the broker's own GitHub sends. A read the share refuses places the commit " +
-			"unknown for comparison_budget_spent and sends nothing; one GitHub answers 403 or 404 places it unknown " +
-			"for repository_unreadable; one GitHub answers 5xx, or past the read's GitHub deadline, places it " +
+			"unknown for comparison_budget_spent and sends nothing; one GitHub answers 403 places it unknown " +
+			"for repository_unreadable, and one it answers 404, or 422 for no commit found, for commit_not_found; " +
+			"one GitHub answers 5xx, or past the read's GitHub deadline, places it " +
 			"unknown for read_failed. Each other fact an answer rests on that the store lacks reads not_recorded, " +
 			"and so does a stored no that a branch does not carry a commit, compared at a tip the branch has left; " +
 			"a fact a writer stored unread reads read_failed, or not_recorded where the writer passed its bound of " +
-			"GitHub reads, and the request's cause line names the writer's read as earlier_log_id. A Dispatch with " +
+			"GitHub reads, and the request's cause line names the writer's read as earlier_log_id. A fact GitHub " +
+			"refused a writer reads for what the refusal proves (repository_unreadable for a 403 or a repository " +
+			"with no installation, pull_request_or_branch_not_found, or commit_not_found), and reads not_recorded " +
+			"again once the branch it was compared at, or for a merge-hold pair the repository's default branch, " +
+			"has moved. A Dispatch with " +
 			"no GitHub App answers each fact the store lacks as one the App cannot read. " +
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  s.listIssueChecksV2,

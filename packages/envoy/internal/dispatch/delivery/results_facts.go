@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -95,12 +96,15 @@ const (
 	ReadRefused UnreadReason = "read_refused"
 )
 
-func unreadOf(reason, by, failure *string, at *time.Time) EarlierRead {
+func unreadOf(reason, refusal, by, failure *string, at *time.Time) EarlierRead {
 	if reason == nil {
 		return EarlierRead{}
 	}
 	read := earlierReadOf(by, failure, at)
 	read.Reason = UnreadReason(*reason)
+	if read.Reason == ReadRefused {
+		read.Refusal = valueOf(refusal)
+	}
 	return read
 }
 
@@ -128,7 +132,7 @@ func StoredDefaultBranch(ctx context.Context, q store.Queryer, repo string) (Def
 	if err != nil {
 		return DefaultBranchFact{}, false, fmt.Errorf("read the stored default branch of %s: %w", repo, err)
 	}
-	return DefaultBranchFact{Branch: valueOf(branch), RefusedCause: valueOf(refused), Unread: unreadOf(reason, failedBy, failure, &observed)}, true, nil
+	return DefaultBranchFact{Branch: valueOf(branch), RefusedCause: valueOf(refused), Unread: unreadOf(reason, nil, failedBy, failure, &observed)}, true, nil
 }
 
 // RecordDefaultBranch stores branch as repo's default branch, observed at observedAt by source
@@ -231,19 +235,19 @@ func (f OnBranchFact) String() string {
 // stale answer), and is zero beside every other answer. repo is compared without case.
 func StoredOnBranch(ctx context.Context, q store.Queryer, repo, branch, sha string) (OnBranchFact, EarlierRead, error) {
 	var (
-		read                                        bool
-		onBranch, legacy                            *bool
-		comparedTip, tip, reason, failure, failedBy *string
-		readAt                                      *time.Time
+		read                                                 bool
+		onBranch, legacy                                     *bool
+		comparedTip, tip, reason, refusal, failure, failedBy *string
+		readAt                                               *time.Time
 	)
 	err := q.QueryRow(ctx, `
-		select r.repo is not null, r.on_branch, r.compared_tip, r.unread_reason, r.failure, r.failed_by, r.read_at,
+		select r.repo is not null, r.on_branch, r.compared_tip, r.unread_reason, r.refusal, r.failure, r.failed_by, r.read_at,
 			t.tip, c.on_branch
 		from (select lower($1) as repo, $2::text as branch, $3::text as sha) asked
 		left join branch_commit_reads r on r.repo = asked.repo and r.branch = asked.branch and r.sha = asked.sha
 		left join branch_tips t on t.repo = asked.repo and t.branch = asked.branch
 		left join branch_commits c on c.repo = asked.repo and c.branch = asked.branch and c.sha = asked.sha
-	`, repo, branch, sha).Scan(&read, &onBranch, &comparedTip, &reason, &failure, &failedBy, &readAt, &tip, &legacy)
+	`, repo, branch, sha).Scan(&read, &onBranch, &comparedTip, &reason, &refusal, &failure, &failedBy, &readAt, &tip, &legacy)
 	if err != nil {
 		return OnBranchNone, EarlierRead{}, fmt.Errorf("read whether %s of %s holds %s: %w", branch, repo, sha, err)
 	}
@@ -254,9 +258,9 @@ func StoredOnBranch(ctx context.Context, q store.Queryer, repo, branch, sha stri
 		return OnBranchNone, EarlierRead{}, nil
 	case onBranch == nil && reason != nil && *reason == string(ReadRefused) && (tip == nil || comparedTip == nil || *tip != *comparedTip):
 		// A refusal holds only at the tip it was compared at: a moved branch is read again.
-		return OnBranchStale, unreadOf(reason, failedBy, failure, readAt), nil
+		return OnBranchStale, unreadOf(reason, refusal, failedBy, failure, readAt), nil
 	case onBranch == nil:
-		return OnBranchUnread, unreadOf(reason, failedBy, failure, readAt), nil
+		return OnBranchUnread, unreadOf(reason, refusal, failedBy, failure, readAt), nil
 	case *onBranch:
 		return OnBranchYes, EarlierRead{}, nil
 	case tip != nil && comparedTip != nil && *tip == *comparedTip:
@@ -297,7 +301,7 @@ type CommitCoverage struct {
 // row of; a commit with none is absent from the map. repo is compared without case.
 func StoredCommitPullCoverage(ctx context.Context, q store.Queryer, repo string, shas []string) (map[string]CommitCoverage, error) {
 	rows, err := q.Query(ctx, `
-		select sha, read_at is not null, unread_reason, failure, failed_by, failed_at
+		select sha, read_at is not null, unread_reason, refusal, failure, failed_by, failed_at
 		from commit_pull_coverage where repo = lower($1) and sha = any($2)
 	`, repo, shas)
 	if err != nil {
@@ -307,15 +311,15 @@ func StoredCommitPullCoverage(ctx context.Context, q store.Queryer, repo string,
 	covered := make(map[string]CommitCoverage, len(shas))
 	for rows.Next() {
 		var (
-			sha                       string
-			read                      bool
-			reason, failure, failedBy *string
-			failedAt                  *time.Time
+			sha                                string
+			read                               bool
+			reason, refusal, failure, failedBy *string
+			failedAt                           *time.Time
 		)
-		if err := rows.Scan(&sha, &read, &reason, &failure, &failedBy, &failedAt); err != nil {
+		if err := rows.Scan(&sha, &read, &reason, &refusal, &failure, &failedBy, &failedAt); err != nil {
 			return nil, fmt.Errorf("read the stored pull request coverage of %s: %w", repo, err)
 		}
-		covered[sha] = CommitCoverage{Read: read, Unread: unreadOf(reason, failedBy, failure, failedAt)}
+		covered[sha] = CommitCoverage{Read: read, Unread: unreadOf(reason, refusal, failedBy, failure, failedAt)}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the stored pull request coverage of %s: %w", repo, err)
@@ -369,10 +373,12 @@ func StoreUnread(ctx context.Context, db refs.Execer, fact MissingFact, reason U
 	default:
 		return fmt.Errorf("store %s unread as %q with the cause %v: a failed read keeps its failure, and a fact past the bound none", fact, reason, cause)
 	}
-	return storeUnansweredFact(ctx, db, fact, reason, failedBy, failure)
+	return storeUnansweredFact(ctx, db, fact, reason, failedBy, failure, nil)
 }
 
-func storeUnansweredFact(ctx context.Context, db refs.Execer, fact MissingFact, reason UnreadReason, failedBy string, failure *string) error {
+// storeUnansweredFact stores fact unread, or refused where reason is ReadRefused, whose refusal
+// names what GitHub's answer proves (refusalOf); refusal is nil beside every other reason.
+func storeUnansweredFact(ctx context.Context, db refs.Execer, fact MissingFact, reason UnreadReason, failedBy string, failure, refusal *string) error {
 	var statement string
 	args := []any{fact.Repo}
 	switch fact.Kind {
@@ -386,44 +392,45 @@ func storeUnansweredFact(ctx context.Context, db refs.Execer, fact MissingFact, 
 		args = append(args, string(reason), failure, failedBy)
 	case FactCommitPulls:
 		statement = `
-			insert into commit_pull_coverage (repo, sha, unread_reason, failure, failed_by, failed_at)
-			values (lower($1), $2, $3, $4, nullif($5, ''), now())
+			insert into commit_pull_coverage (repo, sha, unread_reason, failure, failed_by, failed_at, refusal)
+			values (lower($1), $2, $3, $4, nullif($5, ''), now(), $6)
 			on conflict (repo, sha) do update set unread_reason = excluded.unread_reason, failure = excluded.failure,
-				failed_by = excluded.failed_by, failed_at = excluded.failed_at
+				failed_by = excluded.failed_by, failed_at = excluded.failed_at, refusal = excluded.refusal
 			where commit_pull_coverage.read_at is null
 				and (commit_pull_coverage.unread_reason <> 'read_refused' or excluded.unread_reason = 'read_refused')`
-		args = append(args, fact.Commit, string(reason), failure, failedBy)
+		args = append(args, fact.Commit, string(reason), failure, failedBy, refusal)
 	case FactOnBranch:
 		statement = `
-			insert into branch_commit_reads (repo, branch, sha, compared_tip, unread_reason, failure, failed_by, read_at)
+			insert into branch_commit_reads (repo, branch, sha, compared_tip, unread_reason, failure, failed_by, read_at, refusal)
 			values (lower($1), $2, $3,
 				coalesce(nullif($4, ''), (select tip from branch_tips where repo = lower($1) and branch = $2)),
-				$5, $6, nullif($7, ''), now())
+				$5, $6, nullif($7, ''), now(), $8)
 			on conflict (repo, branch, sha) do update set on_branch = null, compared_tip = excluded.compared_tip,
 				unread_reason = excluded.unread_reason, failure = excluded.failure, failed_by = excluded.failed_by,
-				read_at = excluded.read_at
+				read_at = excluded.read_at, refusal = excluded.refusal
 			where (branch_commit_reads.on_branch is null
 				or (not branch_commit_reads.on_branch and branch_commit_reads.compared_tip is distinct from excluded.compared_tip))
 				and (branch_commit_reads.unread_reason is distinct from 'read_refused' or excluded.unread_reason = 'read_refused'
 					or branch_commit_reads.compared_tip is distinct from excluded.compared_tip)`
-		args = append(args, fact.Branch, fact.Commit, fact.Tip, string(reason), failure, failedBy)
+		args = append(args, fact.Branch, fact.Commit, fact.Tip, string(reason), failure, failedBy, refusal)
 	case FactHolds:
 		statement = `
-			insert into commit_holds_unread (repo, commit_sha, merge_sha, unread_reason, failure, failed_by, failed_at)
-			select lower($1), $2, $3, $4, $5, $6, now()
+			insert into commit_holds_unread (repo, commit_sha, merge_sha, unread_reason, failure, failed_by, failed_at, refusal)
+			select lower($1), $2, $3, $4, $5, $6, now(), $7
 			where not exists (select from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3)
 			on conflict (repo, commit_sha, merge_sha) do update set unread_reason = excluded.unread_reason,
-				failure = excluded.failure, failed_by = excluded.failed_by, failed_at = excluded.failed_at
+				failure = excluded.failure, failed_by = excluded.failed_by, failed_at = excluded.failed_at,
+				refusal = excluded.refusal
 			where commit_holds_unread.unread_reason <> 'read_refused' or excluded.unread_reason = 'read_refused'`
-		args = append(args, fact.Commit, fact.Merge, string(reason), failure, failedBy)
+		args = append(args, fact.Commit, fact.Merge, string(reason), failure, failedBy, refusal)
 	case FactPullRequest:
 		statement = `
-			insert into pull_request_merge_unread (repo, number, unread_reason, failure, failed_by, failed_at)
-			values (lower($1), $2, $3, $4, $5, now())
+			insert into pull_request_merge_unread (repo, number, unread_reason, failure, failed_by, failed_at, refusal)
+			values (lower($1), $2, $3, $4, $5, now(), $6)
 			on conflict (repo, number) do update set unread_reason = excluded.unread_reason, failure = excluded.failure,
-				failed_by = excluded.failed_by, failed_at = excluded.failed_at
+				failed_by = excluded.failed_by, failed_at = excluded.failed_at, refusal = excluded.refusal
 			where pull_request_merge_unread.unread_reason <> 'read_refused' or excluded.unread_reason = 'read_refused'`
-		args = append(args, fact.Number, string(reason), failure, failedBy)
+		args = append(args, fact.Number, string(reason), failure, failedBy, refusal)
 	default:
 		return fmt.Errorf("store %s as %s: no home holds a fact of this kind", fact, reason)
 	}
@@ -579,8 +586,8 @@ func (r *FactReads) Resolve(ctx context.Context, fact MissingFact) error {
 		return fmt.Errorf("read %s: %w", fact, err)
 	}
 	if fact.Kind != FactDefaultBranch {
-		cause := cmp.Or(causeText(err), ErrFactRefused.Error())
-		if stored := storeUnansweredFact(ctx, r.Pool, fact, ReadRefused, ReadIDOf(ctx), &cause); stored != nil {
+		cause, refusal := cmp.Or(causeText(err), ErrFactRefused.Error()), refusalOf(err)
+		if stored := storeUnansweredFact(ctx, r.Pool, fact, ReadRefused, ReadIDOf(ctx), &cause, &refusal); stored != nil {
 			return errors.Join(fmt.Errorf("read %s: %w", fact, err), stored)
 		}
 	}
@@ -590,6 +597,21 @@ func (r *FactReads) Resolve(ctx context.Context, fact MissingFact) error {
 		}
 	}
 	return fmt.Errorf("%w: %s: %w", ErrFactRefused, fact, err)
+}
+
+// refusalOf is what GitHub's refusal err proves, as the reason the results read names it by: a
+// compare's 404 (pairFailure), which GitHub also answers for a commit a readable repository lacks,
+// is model.ReasonCommitNotFound; a pull request's 404 or a branch GitHub does not have is
+// model.ReasonPullRequestOrBranchNotFound; every other refusal (a 403, or no installation) is
+// model.ReasonRepositoryUnreadable.
+func refusalOf(err error) string {
+	switch {
+	case pairFailure(err):
+		return model.ReasonCommitNotFound
+	case errors.Is(err, ErrPullRequestNotFound), errors.Is(err, githubapp.ErrNoBranch):
+		return model.ReasonPullRequestOrBranchNotFound
+	}
+	return model.ReasonRepositoryUnreadable
 }
 
 func (r *FactReads) now() time.Time {

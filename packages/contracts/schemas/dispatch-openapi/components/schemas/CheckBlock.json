@@ -25,6 +25,8 @@
       "enum": [
         "no_pull_request_or_branch",
         "repository_unreadable",
+        "pull_request_or_branch_not_found",
+        "commit_not_found",
         "read_failed",
         "not_merged",
         "no_pull_request_on_branches",

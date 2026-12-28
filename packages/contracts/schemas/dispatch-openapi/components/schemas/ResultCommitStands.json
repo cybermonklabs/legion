@@ -14,6 +14,8 @@
     "reason": {
       "enum": [
         "repository_unreadable",
+        "pull_request_or_branch_not_found",
+        "commit_not_found",
         "read_failed",
         "not_recorded",
         "comparison_budget_spent"

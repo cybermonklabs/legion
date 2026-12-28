@@ -428,7 +428,7 @@ type issueChecksV2Query struct {
 
 type checkV2 struct {
 	displaymodel.CheckBlock
-	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_recorded,comparison_budget_spent"`
+	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,pull_request_or_branch_not_found,commit_not_found,read_failed,not_merged,no_pull_request_on_branches,not_recorded,comparison_budget_spent"`
 }
 
 type issueChecksV2 struct {

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Dispatch results contract adds `pull_request_or_branch_not_found` and `commit_not_found` to `compared_nothing` and `commit_stands.reason`.
+time: 2026-12-28T01:16:56Z
+custom:
+  Issue: INFRA-3663

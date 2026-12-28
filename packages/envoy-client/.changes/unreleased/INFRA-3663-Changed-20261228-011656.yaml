@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dispatch results` words the two new reasons Dispatch gives for a fact GitHub refused: `pull_request_or_branch_not_found` (GitHub has no pull request or branch the answer rests on) and `commit_not_found` (GitHub does not have a commit the answer compares, or it is not pushed yet). An older client shows each reason's code.
+time: 2026-12-28T01:16:56Z
+custom:
+    Issue: INFRA-3663

@@ -44,7 +44,7 @@ var _ = declareRoute(routeDecl{
 		"A before_merge check without branches compares only with the heads of pull requests on a branch that no check of the Verification document names, in any when, a branch counting as named only in the naming check's ci_repo repository where that check carries one; one that carries ci_repo uses that repository's heads alone. Where the issue has heads in its scope but none such, compared_nothing and pass_stands.reason are no_pull_request_on_branches. A check whose ci_repo is not a repository compares with nothing. This read answers a check that names no branch as it does any other. " +
 		"An after_merge check uses only merges that bring the issue's work to the repository's default branch. " +
 		"A default_branch check compares with the default branch alone. " +
-		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (the App cannot read the repository), read_failed, not_merged, not_recorded (a fact the answer rests on that no event, result write or history fill has stored) and comparison_budget_spent (below). " +
+		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (the App cannot read the repository), pull_request_or_branch_not_found and commit_not_found (GitHub refused a read, below), read_failed, not_merged, not_recorded (a fact the answer rests on that no event, result write or history fill has stored) and comparison_budget_spent (below). " +
 		"Each check carries pass_stands {answer, roles, no_role, reason, subjects}. The answer is yes, no or unknown. " +
 		"A pass stands when its result matches a basis, keeps the check's words, and has no retraction. " +
 		"The answer is unknown if Dispatch cannot read the repository and has no comparison basis. A check CI proves with no subjects answers unknown (read_failed) if its CI is unread. " +
@@ -66,7 +66,7 @@ var _ = declareRoute(routeDecl{
 		"A subject reads yes for a pass, no for fail or no_result, or unknown for pass_and_fail or read_failed. Its results are the IDs that decide that state. " +
 		"A pass stands only when one stands at every subject. roles lists the roles whose passes stand at each subject. no_role is true only if each subject has a standing pass from a session with no role. " +
 		"roles never includes an empty role. An answer is unknown for pass_and_fail where a subject reads unknown for pass_and_fail and no subject reads no. " +
-		"Each result's commit_stands is at_basis with the matched basis, other_commit, or unknown with a reason (repository_unreadable, read_failed, not_recorded or comparison_budget_spent). " +
+		"Each result's commit_stands is at_basis with the matched basis, other_commit, or unknown with a reason (repository_unreadable, pull_request_or_branch_not_found, commit_not_found, read_failed, not_recorded or comparison_budget_spent). " +
 		"For a branch basis, the branch must carry the commit. An at_basis decision names the linked repository on the basis if it matches there, whether that basis is a pull request head or a branch. " +
 		"An other_commit or unknown decision by a linked repository names that repository in commit_stands.repo. " +
 		"check_words_moved is false when the result's check_sha256 or check_version still matches the check's digest or version. " +
@@ -161,7 +161,14 @@ var _ = declareRoute(routeDecl{
 		"usable branch basis. With merged work but no stored default branch, Dispatch cannot select an " +
 		"after_merge basis: the check compares with nothing for not_recorded, for read_failed where a writer's " +
 		"read of the repository failed, and on a Dispatch with no GitHub App for repository_unreadable. " +
-		"not_merged means the issue's work has not merged into a default branch.\n\n" +
+		"not_merged means the issue's work has not merged into a default branch. pull_request_or_branch_not_found " +
+		"means GitHub answered a read that a pull request or branch the answer rests on does not exist, and " +
+		"commit_not_found that GitHub answered a comparison as naming a commit the repository does not have, " +
+		"which GitHub also answers for a commit not yet pushed. A writer stores GitHub's refusal of a fact " +
+		"with what it proves, and a read names it by that reason, or by repository_unreadable for a 403 or a " +
+		"repository with no installation. A refusal of whether a branch holds a commit holds only at the tip " +
+		"it was compared at, and one of whether a commit holds a merge only until the repository's default " +
+		"branch moves; then the fact is read again.\n\n" +
 		"read_failed means that Dispatch could not learn a fact an answer rests on: the read's comparison of " +
 		"two fixed commits failed (GitHub's 5xx, a rate limit, a failed token mint, an answer it could not " +
 		"decode, or the read's GitHub deadline, below), a writer's read of the fact failed and it stored the " +
@@ -256,8 +263,9 @@ var _ = declareRoute(routeDecl{
 		"hour across the App and every Dispatch process, token requests, pages and retries included. With the " +
 		"secrets broker's repository tokens in place of an App key, the share counts one send for each grant " +
 		"request to the broker and none of the broker's own GitHub sends. A read the share refuses places the " +
-		"commit unknown for comparison_budget_spent and sends nothing; one GitHub answers 403 or 404 places it " +
-		"unknown for repository_unreadable; one GitHub answers 5xx, or past the read's GitHub deadline, places " +
+		"commit unknown for comparison_budget_spent and sends nothing; one GitHub answers 403 places it " +
+		"unknown for repository_unreadable, and one it answers 404, or 422 for no commit found, for " +
+		"commit_not_found; one GitHub answers 5xx, or past the read's GitHub deadline, places " +
 		"it unknown for read_failed and stores nothing. The request's cause line, dispatch: a results read " +
 		"could not learn a fact its answer rests on, joined to the request by log_id, names each fact an " +
 		"answer could not learn: a writer's read stored unread as earlier_log_id, with its failure, or the " +

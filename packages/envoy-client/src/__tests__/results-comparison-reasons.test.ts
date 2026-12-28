@@ -47,7 +47,14 @@ const check: CheckBlock = {
   results: [],
 };
 
-function render(reason: "not_recorded" | "comparison_budget_spent"): string {
+function render(
+  reason:
+    | "not_recorded"
+    | "comparison_budget_spent"
+    | "repository_unreadable"
+    | "pull_request_or_branch_not_found"
+    | "commit_not_found"
+): string {
   const wire: IssueCheckResults = {
     issue: "DSP-1",
     verification_artifact_id: "verification",
@@ -82,4 +89,17 @@ test("a spent share of comparisons reads as the reason nothing is compared", () 
   expect(text).toContain(
     "Where that commit stands is not known: Dispatch's hourly share of GitHub comparisons is spent."
   );
+});
+
+test("a pull request, branch or commit GitHub does not have reads as words of its own", () => {
+  const unreadable = render("repository_unreadable");
+  const texts = (["pull_request_or_branch_not_found", "commit_not_found"] as const).map((reason) => {
+    const text = render(reason);
+    expect(text).toContain("Compared with nothing: ");
+    expect(text).toContain("Where that commit stands is not known: ");
+    expect(text).not.toContain(reason);
+    expect(text).not.toEqual(unreadable);
+    return text;
+  });
+  expect(texts[0]).not.toEqual(texts[1]);
 });

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch stores GitHub's refusal of a results fact with what the refusal proves, and the results GETs name it: `repository_unreadable` only for a 403 or a repository with no App installation, the new `pull_request_or_branch_not_found` for a pull request or branch GitHub does not have, and the new `commit_not_found` for a comparison GitHub answers 404, as it also does for a commit not yet pushed. A stored refusal is not read again while its answer cannot change: a refusal of whether a branch holds a commit is read again once the branch moves, and one of whether a commit holds a merge once the repository's default branch moves. The Verification tab of the Dispatch web app words both new reasons.
+time: 2026-12-28T01:16:56Z
+custom:
+    Issue: INFRA-3663

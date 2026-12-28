@@ -323,8 +323,8 @@ func TestAnUnreadStoreAtANewTipReplacesAnOnBranchRefusalAtTheOldTip(t *testing.T
 	if err := reconcile.reconcileResultsReads(WithReadID(ctx, "repair-9")); err != nil {
 		t.Fatalf("repair pass at the first tip: %v", err)
 	}
-	if read := requireOnBranch(t, ctx, pool, repo, "main", commit, OnBranchUnread); read.Reason != ReadRefused {
-		t.Fatalf("stored answer at the first tip = %+v, want a refusal", read)
+	if read := requireOnBranch(t, ctx, pool, repo, "main", commit, OnBranchUnread); read.Reason != ReadRefused || read.Refusal != "commit_not_found" {
+		t.Fatalf("stored answer at the first tip = %+v, want a refusal for commit_not_found", read)
 	}
 	mustRecordTip(t, ctx, pool, repo, "main", tip2, time.Now().Add(time.Minute))
 	atTip2 := MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit, Tip: tip2}

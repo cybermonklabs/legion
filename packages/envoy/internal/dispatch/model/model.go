@@ -1582,21 +1582,26 @@ const (
 	BasisLearnedUpdatedAt = "updated_at"
 )
 
-// ReasonNoPullRequestOrBranch, ReasonRepositoryUnreadable, ReasonReadFailed, ReasonNotMerged,
-// ReasonNotRecorded and ReasonComparisonBudgetSpent are why a check names nothing to compare its
-// results with (displaymodel.CheckBlock.ComparedNothing), and ReasonRepositoryUnreadable,
-// ReasonReadFailed, ReasonNotRecorded and ReasonComparisonBudgetSpent why a result's commit cannot
-// be placed (ResultCommitStands.Reason). They are kept apart because each is a different thing for
-// a reader to do: there is no pull request and no branch to compare with, the App cannot read the
-// repository, a read Dispatch makes did not answer, no merge of the issue's work into a
-// repository's default branch is known, no event, result write or history fill has stored a fact
-// the answer rests on, or the results read's one GitHub read, of a missing comparison of two
-// fixed commits, was refused because Dispatch's hourly share of those reads is spent.
+// ReasonNoPullRequestOrBranch, ReasonRepositoryUnreadable, ReasonPullRequestOrBranchNotFound,
+// ReasonCommitNotFound, ReasonReadFailed, ReasonNotMerged, ReasonNotRecorded and
+// ReasonComparisonBudgetSpent are why a check names nothing to compare its results with
+// (displaymodel.CheckBlock.ComparedNothing), and all but ReasonNoPullRequestOrBranch and
+// ReasonNotMerged why a result's commit cannot be placed (ResultCommitStands.Reason). They are kept
+// apart because each is a different thing for a reader to do: there is no pull request and no
+// branch to compare with, the App cannot read the repository, GitHub answered that a pull request
+// or branch the answer rests on does not exist, GitHub answered a comparison as naming a commit
+// the repository does not have (GitHub gives that 404 for a commit not yet pushed too), a read
+// Dispatch makes did not answer, no merge of the issue's work into a repository's default branch
+// is known, no event, result write or history fill has stored a fact the answer rests on, or the
+// results read's one GitHub read, of a missing comparison of two fixed commits, was refused
+// because Dispatch's hourly share of those reads is spent.
 const (
-	ReasonNoPullRequestOrBranch = "no_pull_request_or_branch"
-	ReasonRepositoryUnreadable  = "repository_unreadable"
-	ReasonReadFailed            = "read_failed"
-	ReasonNotMerged             = "not_merged"
+	ReasonNoPullRequestOrBranch       = "no_pull_request_or_branch"
+	ReasonRepositoryUnreadable        = "repository_unreadable"
+	ReasonPullRequestOrBranchNotFound = "pull_request_or_branch_not_found"
+	ReasonCommitNotFound              = "commit_not_found"
+	ReasonReadFailed                  = "read_failed"
+	ReasonNotMerged                   = "not_merged"
 	// ReasonNoPullRequestOnBranches means no open or merged pull request is on a branch the check applies to.
 	ReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
 	ReasonNotRecorded             = "not_recorded"
@@ -1719,7 +1724,8 @@ const (
 
 // ResultCommitStands is where one result's commit stands against what its check compared with:
 // CommitAtBasis with the basis it matched, CommitOtherCommit, or CommitUnknown with the reason
-// (ReasonRepositoryUnreadable, ReasonReadFailed, ReasonNotRecorded, ReasonComparisonBudgetSpent).
+// (ReasonRepositoryUnreadable, ReasonPullRequestOrBranchNotFound, ReasonCommitNotFound,
+// ReasonReadFailed, ReasonNotRecorded, ReasonComparisonBudgetSpent).
 // It says nothing about the check's words,
 // which displaymodel.CheckResult.CheckWordsMoved answers on its own. Repo is the `owner/repo` of the linked
 // repository an other_commit or unknown answer is about: the one the result's commit is taken to
@@ -1731,7 +1737,7 @@ const (
 type ResultCommitStands struct {
 	Answer string      `json:"answer" enum:"at_basis,other_commit,unknown"`
 	Basis  *CheckBasis `json:"basis,omitempty"`
-	Reason string      `json:"reason,omitempty" enum:"repository_unreadable,read_failed,not_recorded,comparison_budget_spent"`
+	Reason string      `json:"reason,omitempty" enum:"repository_unreadable,pull_request_or_branch_not_found,commit_not_found,read_failed,not_recorded,comparison_budget_spent"`
 	Repo   string      `json:"repo,omitempty"`
 }
 
