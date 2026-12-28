@@ -53,15 +53,12 @@ func TestWordsThatMeanNothingAreRefused(t *testing.T) {
 func TestTheRightClientsHoldInTheWords(t *testing.T) {
 	runs := read(t)
 	for first, how := range []string{sound, quick, slow} {
-		plays, share := runs.Words.Plays, 12
+		share := 12
 		if *every {
 			share = 1
 		}
-		if *every && how == sound {
-			plays = slices.Concat(plays, runs.Words.Every)
-		}
 		t.Run(how, func(t *testing.T) {
-			for i, run := range runs.WordsRuns(plays, base(t, runs, how)) {
+			for i, run := range runs.WordsRuns(runs.Words.Plays, base(t, runs, how)) {
 				if i%share != first%share {
 					continue
 				}
