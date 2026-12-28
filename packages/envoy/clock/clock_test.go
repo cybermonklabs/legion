@@ -22,7 +22,7 @@ func TestWithShownDeadlineShowsADeadlineWhereTheContextReportsNone(t *testing.T)
 	shown, release := clock.WithShownDeadline(hidden)
 	defer release()
 	if _, has := shown.Deadline(); !has {
-		t.Fatal("a context that reports no deadline was shown none; want one shown")
+		t.Fatal("a context that reports no deadline was shown none, want one shown")
 	}
 	if err := shown.Err(); err != nil {
 		t.Fatalf("the shown context ended before the fake reached its deadline: %v", err)
