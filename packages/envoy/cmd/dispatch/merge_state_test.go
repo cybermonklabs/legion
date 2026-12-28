@@ -644,6 +644,121 @@ func TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal(t *testing.T) {
 	}
 }
 
+// TestMergeStateRefusalAfterALiveLookupFindsALaterSuspensionWithinFewRetries: a 403 whose lookup
+// finds the installation live starts the lookup's quiet window. When the installation is suspended,
+// or the repository removed from it, a moment later, the refusals inside the window look the
+// installation up again after a few retries, so the record waits for an installation event rather
+// than reading every 30 seconds for the rest of the window.
+func TestMergeStateRefusalAfterALiveLookupFindsALaterSuspensionWithinFewRetries(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		removed bool
+	}{
+		{"the installation suspended", false},
+		{"the repository removed, its query answered 404", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			var mu sync.Mutex
+			gone := false
+			queries := 0
+			suspendedAt := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+			base := githubtest.Server(t, githubtest.Spec{
+				Handle: func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					switch r.Method + " " + r.URL.Path {
+					case "GET /repos/acme/widgets/installation", "GET /app/installations/7":
+						if gone && row.removed && r.URL.Path == "/repos/acme/widgets/installation" {
+							w.WriteHeader(http.StatusNotFound)
+							fmt.Fprint(w, `{"message":"Not Found"}`)
+							return
+						}
+						suspension := ""
+						if gone && !row.removed {
+							suspension = fmt.Sprintf(`"suspended_at":%q,`, suspendedAt)
+						}
+						fmt.Fprintf(w, `{"id":7,"account":{"login":"acme"},%s"permissions":{"metadata":"read","pull_requests":"read"}}`, suspension)
+					case "POST /app/installations/7/access_tokens":
+						if gone && !row.removed {
+							w.WriteHeader(http.StatusForbidden)
+							fmt.Fprint(w, `{"message":"This installation has been suspended"}`)
+							return
+						}
+						w.WriteHeader(http.StatusCreated)
+						fmt.Fprintf(w, `{"token":"ghs_merge_state","expires_at":%q,"permissions":{"metadata":"read","pull_requests":"read"}}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+					case "POST /graphql":
+						queries++
+						if gone && row.removed {
+							w.WriteHeader(http.StatusNotFound)
+							fmt.Fprint(w, `{"message":"Not Found"}`)
+							return
+						}
+						w.WriteHeader(http.StatusForbidden)
+						fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+					default:
+						githubtest.Unexpected(t, w, r)
+					}
+				},
+			})
+			counted := func() int {
+				mu.Lock()
+				defer mu.Unlock()
+				return queries
+			}
+			_, pem := githubtest.Key(t)
+			client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-state", PEM: pem}, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
+			bucket := &mergeStateMemBucket{values: map[string]mergeStateMemValue{}}
+			now := time.Unix(100, 0)
+			clock := func() time.Time { return now }
+			quiet := slog.New(slog.DiscardHandler)
+			listener := &mergestate.Listener{Bucket: bucket, Subscribers: mergeStateOneSubscriber{p}, Publisher: mergeStateNoPublisher{}, Log: quiet, Now: clock}
+			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: newAppMergeStates(client), Log: quiet, Now: clock}
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+			reader.Pass(ctx)
+			if read := counted(); read != 1 {
+				t.Fatalf("UNKNOWN: the first pass sent %d queries, want 1 answered 403", read)
+			}
+			now = now.Add(mergestate.LadderWait)
+			mu.Lock()
+			gone = true
+			mu.Unlock()
+			before := counted()
+			const ladderSteps = 18 // nine minutes, inside the lookup's ten-minute quiet window
+			for range ladderSteps {
+				if err := listener.Scan(); err != nil {
+					t.Fatal(err)
+				}
+				reader.Pass(ctx)
+				now = now.Add(mergestate.LadderWait)
+			}
+			after := counted()
+			value, _, err := bucket.Get(mergestate.Key(p))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var record mergestate.Record
+			if err := json.Unmarshal(value, &record); err != nil {
+				t.Fatal(err)
+			}
+			// Four refusals on the ladder, then the fifth, whose lookup finds the installation gone.
+			const mostQueries = 5
+			if read := after - before; read > mostQueries || record.AwaitsEvent != mergestate.AwaitsInstallation {
+				t.Fatalf("after %s inside the quiet window the reader sent %d queries in %d ladder steps and left the record waiting for %q; want at most %d, then a wait for %q",
+					row.name, read, ladderSteps, record.AwaitsEvent, mostQueries, mergestate.AwaitsInstallation)
+			}
+		})
+	}
+}
+
 // TestMergeStateInstallationEventListsWithAFreshToken: a token minted before repositories were added
 // to an installation lists the installation's repositories without them. After an `added` event the
 // resolution lists them with a token minted afresh, once for the wake, and resolves the topic.
