@@ -31,6 +31,17 @@ func issueWorkDiskSidecar(pod *corev1.Pod, name string) bool {
 	})
 }
 
+func blockWorkInit(pod *corev1.Pod, name string) bool {
+	return (name == workDiskMounter || name == workDiskFill || name == workDiskSeed) && hasIssueBlockWork(&pod.Spec)
+}
+
+func rolesRan(pod *corev1.Pod) bool {
+	return slices.ContainsFunc(pod.Status.ContainerStatuses, func(status corev1.ContainerStatus) bool {
+		return status.Name == (issuePod{}).container() &&
+			(status.State.Running != nil || status.State.Terminated != nil || status.LastTerminationState.Terminated != nil)
+	})
+}
+
 func startingAgain(pod *corev1.Pod, status corev1.ContainerStatus) bool {
 	if pod.DeletionTimestamp != nil {
 		return false
@@ -48,6 +59,9 @@ func failedInit(pod *corev1.Pod) (string, *corev1.ContainerStateTerminated) {
 	}
 	for _, status := range pod.Status.InitContainerStatuses {
 		if (phaseOf(pod) == corev1.PodRunning || status.State.Running != nil) && issueWorkDiskSidecar(pod, status.Name) {
+			continue
+		}
+		if blockWorkInit(pod, status.Name) && rolesRan(pod) {
 			continue
 		}
 		if ended := initEnd(status); ended != nil && !startingAgain(pod, status) {
@@ -80,7 +94,7 @@ func provisioning(pod *corev1.Pod) bool {
 		return false
 	}
 	return slices.ContainsFunc(pod.Status.InitContainerStatuses, func(status corev1.ContainerStatus) bool {
-		if issueWorkDiskSidecar(pod, status.Name) {
+		if issueWorkDiskSidecar(pod, status.Name) || (status.Name == workDiskMounter && blockWorkInit(pod, status.Name)) {
 			return false
 		}
 		return status.State.Running != nil || (initEnd(status) != nil && startingAgain(pod, status))

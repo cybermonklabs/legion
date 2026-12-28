@@ -187,5 +187,4 @@ func (r *Runtime) withIssueBlockWork(l launch, cfg *BlockWork, spec *corev1.PodS
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}
 	spec.InitContainers = slices.Concat([]corev1.Container{mounter, fill}, spec.InitContainers, []corev1.Container{seed})
-	*spec.TerminationGracePeriodSeconds += 30
 }

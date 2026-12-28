@@ -9,6 +9,9 @@ body: |-
   the worker image's launcher and seed tool paths. A selected pod now mounts its disk with a
   one-shot `workdisk-mount` init container and reports disk fill from a diskless `workdisk`
   sidecar, because a container that holds a block device cannot start a second time in a Kata
-  pod; a restart of that sidecar keeps the pod, and a failed mount replaces it.
+  pod; a restart of that sidecar keeps the pod, and a failed mount replaces the pod only while
+  its roles have never run. After a guest VM restart, a failed mount, fill sidecar or Lean seed
+  keeps the pod and its disk, and a hung mount ends at the start bound instead of extending
+  provisioning.
 custom:
   Issue: LINUX-2221

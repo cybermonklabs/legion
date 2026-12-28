@@ -70,11 +70,12 @@ func TestIssueBlockWorkRender(t *testing.T) {
 	}
 	fill := init[1]
 	if len(fill.VolumeDevices) != 0 || fill.Image != testWorkDiskImage || fill.RestartPolicy == nil || *fill.RestartPolicy != corev1.ContainerRestartPolicyAlways ||
-		fill.SecurityContext.Privileged != nil || fill.SecurityContext.AllowPrivilegeEscalation == nil || *fill.SecurityContext.AllowPrivilegeEscalation ||
+		!reflect.DeepEqual(fill.SecurityContext, restrictedContainer()) ||
 		!slices.Equal(fill.Command, []string{"/usr/local/bin/workdisk", "fill"}) ||
-		!slices.ContainsFunc(fill.VolumeMounts, func(m corev1.VolumeMount) bool {
-			return m.Name == "work-mount" && m.MountPath == "/work" && m.MountPropagation != nil && *m.MountPropagation == corev1.MountPropagationHostToContainer
-		}) {
+		!slices.ContainsFunc(fill.Env, func(e corev1.EnvVar) bool {
+			return e.Name == "WORKDISK_POD_UID" && e.ValueFrom != nil && e.ValueFrom.FieldRef != nil && e.ValueFrom.FieldRef.FieldPath == "metadata.uid"
+		}) ||
+		!reflect.DeepEqual(fill.VolumeMounts, []corev1.VolumeMount{{Name: "work-mount", MountPath: "/work", MountPropagation: new(corev1.MountPropagationHostToContainer)}}) {
 		t.Fatalf("unexpected workdisk fill sidecar: %#v", fill)
 	}
 	if len(init[3].VolumeDevices) != 0 || init[3].SecurityContext.Privileged != nil || init[3].Image != p.Spec.Containers[0].Image {
