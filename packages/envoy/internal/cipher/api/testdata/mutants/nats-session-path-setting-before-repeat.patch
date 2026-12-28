@@ -1,0 +1,14 @@
+# nats-session-path-setting-before-repeat: the operator's request from any path is refused by the setting before the store looks for the change that it repeats, so an operator without an answer never learns of it.
+# package: ./internal/cipher/api/
+# must fail: TestTheOperatorsRepeatAfterARestoreReachesTheStore
+--- a/packages/envoy/internal/cipher/api/handlers_session_path.go
++++ b/packages/envoy/internal/cipher/api/handlers_session_path.go
+@@ -290,7 +290,7 @@
+ 		return
+ 	}
+ 	// The move tool has made no change from any, so this refuses no repeat.
+-	if body.From == sessionpath.FromAny && !who.operator {
++	if body.From == sessionpath.FromAny && (!who.operator || paths.Rules.Offer != sessionpath.Restoring) {
+ 		code := sessionpath.RefusedNotOperator
+ 		if paths.Rules.Offer != sessionpath.Restoring {
+ 			code = sessionpath.RefusedInvalid

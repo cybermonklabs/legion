@@ -56,6 +56,9 @@ func bucketIsolationRows() []bucketIsolationRow {
 		{method: "DELETE", pattern: "/v1/nats-hold/records"},
 		{method: "PUT", pattern: "/v1/nats-hold/cutover", body: `{}`},
 		{method: "GET", pattern: "/v1/nats-hold/cutover"},
+		{method: "GET", pattern: "/v1/nats/sessions/{session}/path"},
+		{method: "PUT", pattern: "/v1/nats/sessions/{session}/path", body: `{}`},
+		{method: "GET", pattern: "/v1/nats/sessions"},
 		{method: "GET", pattern: "/approve/{record}", page: true},
 		{method: "POST", pattern: "/approve", page: true},
 		{method: "GET", pattern: "/signin/callback", page: true},
@@ -66,7 +69,7 @@ func bucketIsolationRows() []bucketIsolationRow {
 
 func (row bucketIsolationRow) call(t *testing.T, ts *testServer, client *http.Client, address string) answered {
 	t.Helper()
-	path := strings.NewReplacer("{record}", isolationRecord, "{id}", isolationID).Replace(row.pattern)
+	path := strings.NewReplacer("{record}", isolationRecord, "{id}", isolationID, "{session}", pathSession).Replace(row.pattern)
 	bearer := ts.uiToken
 	switch row.pattern {
 	case "/v1/grant-log":

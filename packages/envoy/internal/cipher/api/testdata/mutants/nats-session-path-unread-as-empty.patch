@@ -1,0 +1,15 @@
+# nats-session-path-unread-as-empty: a store that cannot be read answers an empty list of changed sessions.
+# package: ./internal/cipher/api/
+# must fail: TestAStoreThatCannotBeReadIsNeverAnAnswer/list
+--- a/packages/envoy/internal/cipher/api/handlers_session_path.go
++++ b/packages/envoy/internal/cipher/api/handlers_session_path.go
+@@ -385,8 +385,7 @@
+ 	}
+ 	page, next, err := s.deps.SessionPaths.Store.ChangedSince(r.Context(), since, after, changedSessionsPage)
+ 	if err != nil {
+-		refusePathUnread(w, "read the sessions whose path changed", err)
+-		return
++		logUnavailable("read the sessions whose path changed", err)
+ 	}
+ 	answer := changedSessions{Changes: []changedSession{}, Next: next}
+ 	for _, changed := range page {
