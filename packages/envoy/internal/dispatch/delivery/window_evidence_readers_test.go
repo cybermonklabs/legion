@@ -77,7 +77,8 @@ func TestWindowEvidenceScalarsKeepRawRowsDeniedAndTheirSnapshot(t *testing.T) {
 		set settlement = jsonb_set(settlement, '{evidence,generation}', '0'::jsonb)
 		where repo = 'acme/widgets' and number = 7`)
 	w.exec(`alter function public.dispatch_ci_head_generation(text, text, bigint) security invoker`)
-	w.requireDecision("removed generation boundary", true, false)
+	_, err = ReadWindow(w.readCtx, w.reader, "acme/widgets")
+	requireClosed(t, "a window without the generation boundary", err)
 	w.exec(`alter function public.dispatch_ci_head_generation(text, text, bigint) security definer`)
 	w.requireDecision("restored generation boundary", false, true)
 }
