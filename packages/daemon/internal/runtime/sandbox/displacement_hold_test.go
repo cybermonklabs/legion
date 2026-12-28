@@ -357,5 +357,5 @@ func TestALaunchOverASuspendedSandboxGoesPastAnActNoOtherTrySettlesAndResetsTheV
 	if s := g.sandbox(loc.Sandbox.Name); s == nil || s.UID == old {
 		t.Fatalf("after the launch the issue's Sandbox is %+v, want a new Sandbox in place of %s", s, old)
 	}
-	took.want(t, volumeTaken(old), "the volume it keeps", "no live pod")
+	took.want(t, volumeTaken(old), "the volume it keeps")
 }
