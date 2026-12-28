@@ -41,6 +41,7 @@ go_test(
         "person_error_test.go",
         "project_lock_test.go",
         "project_made_private_test.go",
+        "row_security_switch_test.go",
         "session_access_notify_test.go",
         "session_content_function_test.go",
         "session_projects_filled_test.go",
