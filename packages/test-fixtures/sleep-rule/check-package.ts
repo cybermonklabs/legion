@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { isAbsolute, join, posix, relative } from "node:path";
 import type TypeScript from "typescript";
 import {
@@ -94,33 +95,21 @@ function checkNoConfiguration(files: readonly string[]): void {
   }
 }
 
-function checkDiscovery(files: readonly string[]): void {
+function checkDiscovery(files: readonly string[], done: Run): void {
+  const lines = `${done.stdout}\n${done.stderr}`.split("\n");
+  const header = lines.findIndex((line) => line.trimEnd().endsWith("Files processed:"));
+  if (header < 0) {
+    throw new Unreadable(
+      `Biome's verbose run printed no "Files processed:" list (it exited ${done.exitCode}: ${said(done)}), so this check cannot tell which test files Biome reads`
+    );
+  }
   const processed = new Set<string>();
-  for (const batch of batches(files)) {
-    const done = run([
-      BIOME,
-      "lint",
-      `--config-path=${CONFIG}`,
-      "--verbose",
-      "--colors=off",
-      "--max-diagnostics=none",
-      "--only=suspicious/noDebugger",
-      ...batch,
-    ]);
-    const lines = `${done.stdout}\n${done.stderr}`.split("\n");
-    const header = lines.findIndex((line) => line.trimEnd().endsWith("Files processed:"));
-    if (header < 0) {
-      throw new Unreadable(
-        `Biome's verbose run printed no "Files processed:" list (it exited ${done.exitCode}), so this check cannot tell which test files Biome reads`
-      );
-    }
-    for (const line of lines.slice(header + 1)) {
-      const item = /^\s*- (.+)$/.exec(line);
-      if (item?.[1] !== undefined) {
-        processed.add(item[1].trimEnd());
-      } else if (line.trim() !== "" && !line.includes("The list is empty.")) {
-        break;
-      }
+  for (const line of lines.slice(header + 1)) {
+    const item = /^\s*- (.+)$/.exec(line);
+    if (item?.[1] !== undefined) {
+      processed.add(item[1].trimEnd());
+    } else if (line.trim() !== "" && !line.includes("The list is empty.")) {
+      break;
     }
   }
   for (const file of files) {
@@ -148,19 +137,19 @@ function diagnosticLine(diagnostic: Json): number {
   return typeof line === "number" ? line : 0;
 }
 
-function reportOf(done: Run, what: string): unknown[] {
-  if (done.exitCode !== 0 && done.stdout.trim() === "") {
-    throw new Unreadable(`${what} exited ${done.exitCode} and printed no report (${said(done)})`);
+function reportOf(done: Run, path: string, what: string): unknown[] {
+  if (!existsSync(path)) {
+    throw new Unreadable(`${what} exited ${done.exitCode} and wrote no report (${said(done)})`);
   }
   let report: unknown;
   try {
-    report = JSON.parse(done.stdout);
+    report = JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
-    throw new Unreadable(`${what} printed a report that is not JSON (${message(error)})`);
+    throw new Unreadable(`${what} wrote a report that is not JSON (${message(error)})`);
   }
   const diagnostics = isObject(report) ? report["diagnostics"] : undefined;
   if (!Array.isArray(diagnostics)) {
-    throw new Unreadable(`${what} printed a report with no diagnostics list`);
+    throw new Unreadable(`${what} wrote a report with no diagnostics list`);
   }
   return diagnostics;
 }
@@ -175,21 +164,28 @@ function lint(files: readonly string[]): Map<string, Sleep[]> {
     `check-biome-sleeps-canary-${randomUUID()}.test.ts`
   );
   const sleeps = new Map<string, Sleep[]>();
+  const reports = mkdtempSync(join(tmpdir(), "sleep-rule-"));
   writeFileSync(join(ROOT, canary), CANARY, { flag: "wx" });
   try {
-    for (const batch of batches(files)) {
+    for (const [index, batch] of batches(files).entries()) {
       const what = "Biome's run of the plugin";
+      const report = join(reports, `${index}.json`);
       const done = run([
         BIOME,
         "lint",
         `--config-path=${CONFIG}`,
-        "--reporter=json",
+        "--verbose",
+        "--colors=off",
         "--max-diagnostics=none",
+        "--reporter=default",
+        "--reporter=json",
+        `--reporter-file=${report}`,
         ...batch,
         canary,
       ]);
+      checkDiscovery(batch, done);
       let canaryReported = false;
-      for (const diagnostic of reportOf(done, what)) {
+      for (const diagnostic of reportOf(done, report, what)) {
         if (!isObject(diagnostic)) continue;
         const file = diagnosticFile(diagnostic);
         const text = typeof diagnostic["message"] === "string" ? diagnostic["message"] : "";
@@ -221,6 +217,7 @@ function lint(files: readonly string[]): Map<string, Sleep[]> {
     }
   } finally {
     rmSync(join(ROOT, canary), { force: true });
+    rmSync(reports, { force: true, recursive: true });
   }
   return sleeps;
 }
@@ -294,7 +291,6 @@ function main(ts: typeof TypeScript): number {
     }
   }
   checkNoConfiguration(files);
-  checkDiscovery(files);
   const sleeps = lint(files);
   let unlisted = 0;
   let listed = 0;
