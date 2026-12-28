@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -51,7 +52,9 @@ func candidateReadForTest(ctx context.Context, doer GoingDoer, name string, raw 
 	allowIssue := func(keys []string) (map[string]bool, error) {
 		return map[string]bool{"TEST-1": len(keys) == 1 && keys[0] == "TEST-1"}, nil
 	}
-	return (&server{}).goingReadCandidates(ctx, doer, name, raw, allowIssue)
+	return (&server{}).goingReadCandidates(ctx, doer, name, raw, allowIssue, func(string, []string) (bool, error) {
+		return false, errors.New("this fixture does not enumerate children")
+	})
 }
 
 func TestGoingCandidateReadsGrantNoWrite(t *testing.T) {

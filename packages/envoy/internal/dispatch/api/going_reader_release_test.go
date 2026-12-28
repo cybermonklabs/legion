@@ -144,10 +144,17 @@ func TestCommandOpeningAssertionExpires(t *testing.T) {
 
 type commandSnapshotClose struct {
 	watch, saw atomic.Bool
+	events     bool
 	withdraw   func()
 }
 
 func (p *commandSnapshotClose) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if p.events {
+		if strings.Contains(data.SQL, "select r.state, e.sequence, e.name, e.data") && p.watch.CompareAndSwap(true, false) {
+			return context.WithValue(ctx, p, true)
+		}
+		return ctx
+	}
 	if p.watch.Load() && (strings.Contains(data.SQL, "from going_run_sources") || strings.Contains(data.SQL, "select r.id::text from going_runs r where r.author_login")) {
 		p.saw.Store(true)
 	}
@@ -167,7 +174,7 @@ func TestCommandWithdrawalAtRelease(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{"history", "status", "events"} {
 		t.Run(route, func(t *testing.T) {
-			probe := &commandSnapshotClose{}
+			probe := &commandSnapshotClose{events: route == "events"}
 			w := newHeaderCommandWitnessWithOptions(t, testServerOptions{tracer: probe})
 			source := createTestIssue(t, w.bob, "CHART", "Revoke me")
 			id := startCommandBarRun(t, w.alice, "")
@@ -194,10 +201,10 @@ func TestCommandWithdrawalAtRelease(t *testing.T) {
 			probe.watch.Store(true)
 			got := get()
 			if !withdrew.Load() {
-				t.Fatal("source snapshot close was not observed")
+				t.Fatal("source withdrawal before release was not observed")
 			}
 			if strings.Contains(got.Body.String(), "stopped") || strings.Contains(got.Body.String(), id) || strings.Contains(got.Body.String(), "What changed?") {
-				t.Fatalf("withdrawal committed at snapshot close but response disclosed run: %d %s", got.Code, got.Body)
+				t.Fatalf("withdrawal before release still disclosed run: %d %s", got.Code, got.Body)
 			}
 			switch route {
 			case "history":

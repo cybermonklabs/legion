@@ -46,6 +46,7 @@ func (s *server) goingReadType(ctx context.Context, caller model.Actor, raw json
 		return agentwire.CallAnswer{}, GoingArgumentError{Action: "read_type", Reason: "name one type as a nonempty string"}
 	}
 	kind := args["type"]
+	ctx = withRequestViewer(s.requestContext(ctx), caller)
 
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {

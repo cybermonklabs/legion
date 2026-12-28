@@ -365,35 +365,28 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 		t.Fatalf("private blocker must still be linked: %t, %v", stillLinked, err)
 	}
 
-	var replay agentwire.PlanAnswer
-	saved := read()
-	if err := json.Unmarshal(saved.Body, &replay); err != nil || replay.Plan != 1 || len(replay.Rows) != 1 {
-		t.Fatalf("socket did not replay plan 1: %s, %v", saved.Body, err)
+	saved, err := client.Call(t.Context(), req)
+	requireAgentCode(t, err, agentwire.CodeCallRefused)
+	if len(saved.Body) != 0 {
+		t.Fatalf("the refused replay returned its prior observation: %s", saved.Body)
 	}
-	e4RequireBlockers(t, "replayed socket before", replay.Rows[0].Now, kept)
-	if strings.Contains(string(saved.Body), hidden) {
-		t.Errorf("socket replay disclosed the existing private blocker %s: %s", hidden, saved.Body)
-	}
+	workerTLSRequireRefusalEnd(t, db, client, &agentwire.ClaimedRun{
+		ID: req.Run, LeaseToken: req.LeaseToken,
+	}, agentwire.StateFailed, agentwire.CodeCallRefused)
 	e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
 	reopened := dispatchRequest(t, mux, http.MethodGet, commandBarRuns+"/"+id+"/plan", nil, "bob")
-	var savedPlan struct {
-		Plan int
-		Rows []struct{ Before, After json.RawMessage }
+	if reopened.Code != http.StatusNotFound || strings.Contains(reopened.Body.String(), hidden) {
+		t.Fatalf("opening the old plan after withdrawal returned %d %s", reopened.Code, reopened.Body)
 	}
-	if reopened.Code != http.StatusOK || json.Unmarshal(reopened.Body.Bytes(), &savedPlan) != nil || savedPlan.Plan != 1 || len(savedPlan.Rows) != 1 {
-		t.Fatalf("opening the saved plan after access changed: %d %s", reopened.Code, reopened.Body)
-	}
-	if strings.Contains(reopened.Body.String(), hidden) {
-		t.Errorf("opening the saved plan disclosed the private blocker %s: %s", hidden, reopened.Body)
-	}
-	e4RequireBlockers(t, "reopened before", savedPlan.Rows[0].Before, kept)
-	e4RequireBlockers(t, "reopened after", savedPlan.Rows[0].After, kept, added)
 
-	req.Step++
+	proposal := req.Proposal
+	id = e4StartRun(t, mux, db, "bob")
+	client, req = e4Lease(t, served, id)
+	req.Proposal = proposal
 	reply := read()
 	var plan agentwire.PlanAnswer
-	if err := json.Unmarshal(reply.Body, &plan); err != nil || plan.Plan != 2 || len(plan.Rows) != 1 {
-		t.Fatalf("socket did not return the new plan's row: %s, %v", reply.Body, err)
+	if err := json.Unmarshal(reply.Body, &plan); err != nil || plan.Plan != 1 || len(plan.Rows) != 1 {
+		t.Fatalf("fresh run did not return a visible plan: %s, %v", reply.Body, err)
 	}
 	if strings.Contains(string(reply.Body), hidden) {
 		t.Errorf("socket disclosed the existing private blocker %s: %s", hidden, reply.Body)
@@ -413,8 +406,8 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 			Plan int
 			Rows []struct{ Before, After json.RawMessage }
 		}
-		if err := json.Unmarshal(response.body, &view); err != nil || view.Plan != 2 || len(view.Rows) != 1 {
-			t.Errorf("%s must return one row of plan 2: %s, %v", response.surface, response.body, err)
+		if err := json.Unmarshal(response.body, &view); err != nil || view.Plan != 1 || len(view.Rows) != 1 {
+			t.Errorf("%s must return the fresh plan: %s, %v", response.surface, response.body, err)
 			continue
 		}
 		if strings.Contains(string(response.body), hidden) {
@@ -425,7 +418,7 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 	}
 	var before, after, arguments []byte
 	if err := db.Pool.QueryRow(t.Context(), `select shown->'before', shown->'after', change->'arguments'
-		from going_plan_rows where run_id=$1 and plan=2 and row=0`, id).Scan(&before, &after, &arguments); err != nil {
+		from going_plan_rows where run_id=$1 and plan=1 and row=0`, id).Scan(&before, &after, &arguments); err != nil {
 		t.Fatal(err)
 	}
 	e4RequireBlockers(t, "stored before", before, kept)

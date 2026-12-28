@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -43,10 +44,22 @@ func (s *server) goingCandidateRead(ctx context.Context, doer GoingDoer, caller 
 		}
 		return allowed, rows.Err()
 	}
-	return s.goingReadCandidates(ctx, doer, name, raw, visible)
+	complete := func(parent string, keys []string) (bool, error) {
+		ctx := withRequestViewer(s.requestContext(ctx), caller)
+		ctx = store.WithOwnerRules(ctx, "command split coverage", []store.OwnerRule{store.OwnerWalksIssueTree})
+		var same bool
+		err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+			return q.QueryRow(ctx, `
+				select array(select key from issues where parent_key = $1 order by key) =
+				       array(select key from unnest($2::text[]) as shown(key) order by key)
+			`, parent, keys).Scan(&same)
+		})
+		return same, err
+	}
+	return s.goingReadCandidates(ctx, doer, name, raw, visible, complete)
 }
 
-func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name string, raw json.RawMessage, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
+func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name string, raw json.RawMessage, visible func([]string) (map[string]bool, error), complete func(string, []string) (bool, error)) (agentwire.CallAnswer, error) {
 	tool, ok := goingtools.Lookup(name)
 	if !ok {
 		return agentwire.CallAnswer{}, GoingArgumentError{Action: name, Reason: "no candidate read of that name"}
@@ -177,7 +190,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 		// Read current visibility again after the facing route returns. Its
 		// issue detail read alone cannot attest the parent's project access.
 		if children {
-			return goingVisibleCandidateChildren(answer, issue, visible)
+			return goingVisibleCandidateChildren(answer, issue, visible, complete)
 		}
 		allowed, err := visible([]string{issue})
 		if err != nil {
@@ -261,7 +274,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 	return answer, err
 }
 
-func goingVisibleCandidateChildren(answer agentwire.CallAnswer, parent string, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
+func goingVisibleCandidateChildren(answer agentwire.CallAnswer, parent string, visible func([]string) (map[string]bool, error), complete func(string, []string) (bool, error)) (agentwire.CallAnswer, error) {
 	var detail map[string]json.RawMessage
 	if err := json.Unmarshal(answer.Body, &detail); err != nil {
 		return agentwire.CallAnswer{}, err
@@ -295,9 +308,12 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, parent string, v
 			kept = append(kept, child)
 		}
 	}
-	// The current issue detail enumerates all direct children before this
-	// projection. Any redaction makes the list unusable for a split.
-	answer.CompleteChildren = len(kept) == len(children)
+	if len(kept) == len(children) {
+		answer.CompleteChildren, err = complete(parent, keys[1:])
+		if err != nil {
+			return agentwire.CallAnswer{}, err
+		}
+	}
 	detail["children"], err = json.Marshal(kept)
 	if err != nil {
 		return agentwire.CallAnswer{}, err
