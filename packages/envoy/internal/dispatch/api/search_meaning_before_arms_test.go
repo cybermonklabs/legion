@@ -103,8 +103,8 @@ func (r beforeArmsRows) write(t *testing.T, database *store.Store) {
 	at := `$4::timestamptz + make_interval(mins => n % ` + strconv.Itoa(beforeArmsUnreached) + `)`
 	const word = `case when n % 10 = 0 then 'Meridian' else 'Harbour' end`
 	seedExec(t, database, r.project+"'s issues", `
-		insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
-		select $1 || '-' || n, $1, n, `+word+` || ' ledger ' || n, 'todo', `+author+`, lpad(n::text, 20, '0'), `+at+`, `+at+`
+		insert into issues (key, project_key, number, title, status, created_by, rank, last_seq, created_at, updated_at)
+		select $1 || '-' || n, $1, n, `+word+` || ' ledger ' || n, 'todo', `+author+`, lpad(n::text, 20, '0'), 1, `+at+`, `+at+`
 		  from generate_series($2::int, $3::int) n`, r.project, r.first, r.last, beforeArmsBase)
 	seedExec(t, database, r.project+"'s questions", `
 		insert into asks (issue_key, author, question, created_at)
@@ -162,6 +162,9 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 			})
 			setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert", "meaning_vectors_update")
 			seedExec(t, database, "each question answered", `update asks set kind = 'question', state = 'answered', answer = '{"text":"Settled."}'`)
+			seedExec(t, database, "each question's event", `
+				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+				select issue_key, 1, 'ask.opened', author, to_jsonb(asks), false, created_at from asks`)
 			seedExec(t, database, "a few comments", `insert into comments (issue_key, author, body)
 				select key, '{"kind":"user","id":"alice"}', 'Meridian remark on ' || key from issues where number <= 5`)
 			seedExec(t, database, "a few documents", `insert into artifacts (project_key, issue_key, slug, name, kind, created_by)
