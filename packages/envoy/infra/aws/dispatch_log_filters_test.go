@@ -82,7 +82,7 @@ func TestDispatchLogFiltersCountTheLinesDispatchWrites(t *testing.T) {
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 	ctx, release := poolguard.HoldsConnection(t.Context())
 	defer release()
-	_, err = new(store.Pool).Begin(ctx)
+	_, err = store.NewPool(nil).Begin(ctx)
 	require.ErrorIs(t, err, poolguard.ErrNestedAcquire)
 
 	const poolMessage = "dispatch: second pooled connection requested while one is held"

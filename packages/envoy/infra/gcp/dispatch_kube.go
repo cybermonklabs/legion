@@ -761,12 +761,11 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(s.issueCreateOutageProjects) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", strings.Join(s.issueCreateOutageProjects, " ")))
 	}
-	nativeRemovalStep := "off"
-	if s.nativeRemovalStep {
-		nativeRemovalStep = "on"
-	}
-	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"), valueEnv("DISPATCH_NATIVE_REMOVAL_STEP", nativeRemovalStep),
+	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
 		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
+	if s.ownReplyInbox {
+		appEnv = append(appEnv, valueEnv("ENVOY_MACHINE_ID", s.hostname))
+	}
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))
 	}
@@ -886,11 +885,11 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv, valueEnv("DISPATCH_PPROF_PORT", strconv.Itoa(s.pprofPort)))
 	}
 	eventStoreAt := len(appEnv)
-	withEventStore := func(base corev1.EnvVarArray, runsWorker bool) corev1.EnvVarArray {
+	withEventStore := func(base corev1.EnvVarArray, runsAPI, runsWorker bool) corev1.EnvVarArray {
 		if !s.eventStore {
 			return base
 		}
-		eventStoreEnv := dispatchEventStoreEnv(args.EventStore, dispatch, dispatchSecretName, runsWorker)
+		eventStoreEnv := dispatchEventStoreEnv(args.EventStore, dispatch, dispatchSecretName, runsAPI, runsWorker)
 		if len(eventStoreEnv) == 0 {
 			return base
 		}
@@ -921,11 +920,11 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	containers := make([]corev1.ContainerArgs, 0, max(1, len(ordered)))
 	if len(ordered) == 0 {
-		env := s.connectionBudgets[s.hostname].appendEnv(withEventStore(appEnv, true))
+		env := s.connectionBudgets[s.hostname].appendEnv(withEventStore(appEnv, true, true))
 		containers = append(containers, appContainer(s.appResources.appCPU, s.appResources.appMemory, env))
 	}
 	for _, entry := range ordered {
-		env := dispatchRoleEnv(withEventStore(appEnv, entry.runsWorker()), entry, s.connectionBudgets[entry.name])
+		env := dispatchRoleEnv(withEventStore(appEnv, entry.hasAPI(), entry.runsWorker()), entry, s.connectionBudgets[entry.name])
 		containers = append(containers, appContainer(entry.cpu, entry.memory, env))
 	}
 	appSecrets := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}

@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -53,7 +54,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -1428,8 +1428,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
-	deps.ProcessRoles = cmp.Or(deps.ProcessRoles, roles.All)
 	set := deps.ProcessRoles
+	if set == 0 {
+		set = roles.All
+	}
 	memory := memorybudget.Limit()
 	s := &server{
 		deps: deps, lifetime: lifetime, telemetry: deps.Telemetry,
@@ -2690,8 +2692,8 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 	}
 	origin := supplied.Origin
 	lined := *origin
-	lined.Host, lined.Machine, lined.Cwd = pmdoc.LineFeeds(origin.Host), pmdoc.LineFeeds(origin.Machine), pmdoc.LineFeeds(origin.Cwd)
-	lined.Tmux, lined.Pane, lined.SessionTitle = pmdoc.LineFeeds(origin.Tmux), pmdoc.LineFeeds(origin.Pane), pmdoc.LineFeeds(origin.SessionTitle)
+	lined.Host, lined.Machine, lined.Cwd = lineending.ToLF(origin.Host), lineending.ToLF(origin.Machine), lineending.ToLF(origin.Cwd)
+	lined.Tmux, lined.Pane, lined.SessionTitle = lineending.ToLF(origin.Tmux), lineending.ToLF(origin.Pane), lineending.ToLF(origin.SessionTitle)
 	if lined == *origin {
 		return supplied
 	}

@@ -61,7 +61,7 @@ A tab opened before the deploy needs a reload:
 
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
-The next start repairs them; with `DISPATCH_MIGRATE_STEP=on` that is the next `envoy-dispatch migrate` run and each new server whose roles include `worker` once it is ready ([The parent status repair](#parent-status-repair)).
+The next start repairs them, and with `DISPATCH_MIGRATE_STEP=on` so do the next `envoy-dispatch migrate` run and each new server whose roles include `worker` once it is ready ([The parent status repair](#parent-status-repair)).
 
 **The release that stores a message for a stopped session (INFRA-626) rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
 A switch is the live view's one-line `/model <value>` or `/effort <value>` message.
@@ -136,7 +136,8 @@ What the two processes share, and what each keeps to itself:
   A row that is gone is taken whatever the standby read, since only a release deletes one, and a holder whose start the next must read lapses rather than releases.
   The take-over runs whole under that durable's own Postgres consumer lease, which the reconciliation of the build before holds takes too, so no two processes change one durable at once.
   A durable bound by a build before holds, which binds by lookup and holds nothing, is left to that build until it lets go (`delivery/held_durable.go`, `heldDurable`).
-  Each take-over of the delivery intake's durable first marks the check states of every issue that holds an open pull request owed (`cievents.MarkOpenHeadsOwed`).
+  Each take-over of the delivery intake's durable then marks the check states of every issue that holds an open pull request owed (`cievents.MarkOpenHeadsOwed`), since the holder before may have acknowledged a settlement it did not mark.
+  The intake delivers meanwhile, so a marking that fails or waits holds up no event: it runs again until it commits, or the hold or the process ends and the next take-over marks.
   The settler re-reads each affected head from the listener's CI bucket in legacy serving and Dispatch's CI record in event serving.
 
 - A delivery a process left behind is sent by another.
@@ -148,7 +149,7 @@ What the two processes share, and what each keeps to itself:
   So while every Dispatch process's NATS client is disconnected, a message's create and a Retry answer `pending`, nothing is lost, and the intents are sent once a process reconnects and takes the hold, inside the relay's 24-hour bound (`model.IntentMaxRetryAge`).
   An attempt that a build from before the delivery intents left with no intent of its own is adopted by that relay's intent pass once its claim lapses, which writes the intent it owes under the attempt's claim and sends it with the attempt's own idempotency key (`adoptOldBuildAttempts`, `internal/dispatch/outbox`), not by the delivery sweep.
   The delivery sweep (`api/delivery_sweep.go`, `settleOwedDeliveries`), which the [delivery resume](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go) runs under its own lease, `delivery-resume`, once a minute across the processes whose roles include `worker` (`api.RunDeliveryResume`), sends no delivery attempt:
-  it settles `failed` the owed attempts whose mention is gone, leaves pending and logs those whose document is gone ([Keyed writes](/legion/dispatch/server/keyed-writes/)), and settles superseded the pending attempts that no sender holds and that a later attempt of their mention has already delivered the comment in the place of.
+  it settles `failed` the owed attempts whose mention is gone and those whose document is gone, and settles superseded the pending attempts that no sender holds and that a later attempt of their mention has already delivered the comment in the place of.
   An attempt it reads is one created between a claim lease and `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours) ago, past which a resend is no longer recognised as a repeat;
   an older one is left for a person's Retry.
   A Define's side question that a process left unsent, which has no attempt and no intent, is the one thing the sweep still sends: it is sent once under the definition's key within its 60-second wait.
@@ -186,6 +187,11 @@ What the two processes share, and what each keeps to itself:
   a listener that did not answer is stored too, so every process reads `unknown` and answers the agents list `503 ENVOY_UNAVAILABLE` for the next five seconds together (`api/issue_route_status.go`).
   A refresh of the answer between two page reads can still move issues across a page boundary, as any change does under offset paging.
 
+- The subscriber routes read the listener's filtered queries alone.
+  The `/api/v1` and `/api/v2` issue and document subscriber lists ask the listener `GET /v1/interests/?subject=` for each base subject of their owner, whose rows the listener narrows to the topics that deliver it, and `GET /v1/sessions?ids=` for the sessions those rows name, in groups of at most 200, never either whole list (`api/subscribers.go`).
+  A removal reads `GET /v1/interests/{session}?subject=` for each base subject.
+  An answer that names a session the read did not ask for, a listener's that ignores `ids=`, is refused with `503 ENVOY_UNAVAILABLE` and logged at Error (`envoy.Client.SessionsByID`).
+
 - GitHub's rate limits hold every process.
   GitHub budgets the App and each installation, not a process, and may ban an integration that keeps sending requests while limited.
   The REST transport records limits in `github_rate_limits` (migration `0160`) and checks the shared hold before it sends a request.
@@ -219,7 +225,7 @@ What the two processes share, and what each keeps to itself:
 
 - No leased background loop starts a pass beside another process's pass of the same loop, and the one overlap is a holder whose lease connection died: its pass can run on beside the new holder's, to its end or, in the three loops below, to its first write.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
-  A leased timer loop that runs its pass through `duty.Exclusive` (`internal/dispatch/duty/exclusive.go`) writes each pass to `duty_passes` (migration `0115`), so a process whose tick lands between another's passes still finds the period served and logs a skip.
+  The leased timer loops that the `store.LeasePoolSize` comment (`internal/dispatch/store/pool.go`) lists write each pass to `duty_passes` (migration `0115`), so a process whose tick lands between another's passes still finds the period served and logs a skip.
   A row per lease and period is what keeps two builds whose interval for one loop differs from each running on every tick after the other's pass: the processes at one period make one pass per period between them, whatever the processes at another period do.
 
 - A lease or a hold keeps one holder, and it does not stop the late write of a holder that lost it, such as a pass whose lease connection died while its GitHub read ran on.
@@ -248,7 +254,7 @@ What the two processes share, and what each keeps to itself:
   The walk of one process and the BM25 counts fill of another can run at the same time, and each takes the search items lock for one bounded batch.
 
 - Held duties use a renewable hold, not a lease for each pass or delivery.
-  Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lock, and the file text extractor's claim of its rows of `file_text` for a minute (`api.RunFileTextExtractor`, [Backfills](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files)).
+  Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lease (`duty.TryTransactionLease`), and the file text extractor's claim of its rows of `file_text` for a minute (`api.RunFileTextExtractor`, [Backfills](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files)).
   [Background loops](/legion/dispatch/server/background-loops/) locates the loop classes and their code owners.
   Every caller of the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) that the process's roles declare reserves a connection by name at boot, including callers that renew holds, and a process reserves no caller outside its roles.
   `store.LeaseCallers.Complete` refuses startup unless the reservations match the callers those roles declare.
@@ -263,7 +269,7 @@ What the two processes share, and what each keeps to itself:
   A step-on process listens before it opens the database: its readiness gate serves only `/livez`, `/readyz` and `/metrics` until the receipt is recorded and the registry of live servers admits the process, and it starts the events outbox and its background loops only once both hold, some (the boot repairs, the decisions step, the search index build, the meaning vector partitions and index build, the display tree fill, the event store's ClickHouse migrations and the `server.started` announcer below) only after the gate opens.
   A step-on process whose roles include `worker` runs the repair again once its readiness gate has opened, as a one-shot boot repair under the lease `parent-status-repair-once-ready` (`bootRepairJobs` in `cmd/dispatch/boot_repairs.go`).
   A restart of a step-on process without `worker`, such as an `api` pod, repairs nothing.
-  During a roll that adds a project, a process of the earlier list can still close a newly listed issue over an open one until it stops; the next migrate run or `worker` start repairs it.
+  During a roll that adds a project, a process of the earlier list can still close a newly listed issue over an open one until it stops; the next start or migrate run repairs it.
   With the step off, the optional profiler, the NATS stream presence loop and receipt-stream checkpoint work can already be running during repair.
   Dispatch reopens each closed issue in a listed project with an open descendant, regardless of that descendant's project.
   Each reopen and its comment commit together, and it also reopens any closed ancestor in a listed project.
@@ -402,11 +408,24 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
 
 - **Issue close and reopen.**
   Migration `20261101181500`'s trigger notifies `dispatch_issue_open_changed` when an issue's `closed_at` changes, whichever process or build wrote it.
-  Every process of this build then closes its rooms of the issue's documents, and their browsers reconnect read-only or read-write as the issue now allows.
+  Each process reads the issue's current state and closes a room only if that changes its recorded issue state or a connection was admitted under the other state.
+  Its browsers then reconnect read-only or read-write as the issue now allows.
+  A repeated wake leaves a room and its correctly admitted connections open, including a room a settlement loaded after the close with no browser.
+  The listener's reconnect applies the same rule to every loaded resident room and every room record held in the process, including sockets whose admission has not yet joined a loaded room.
+  Admission holds the room's record before reading the issue, and issue reads are ordered by when they started, so a delayed read cannot replace a newer one.
+  A socket registered before it joins is cancelled when its admission is revoked, even if the room's close fails.
+  A room with no record still closes on a wake.
+  A wake closes only the room that was loaded or loading when it began to apply the change, so a room that a browser loads later stays open.
+  If a settlement of the document is running, the wake lets it finish before it closes the room.
+  The close leaves the document's stored latest editor as it is: each stored edit named its own editor in its own transaction.
   A browser's append also reads the issue's state in its own transaction.
   The append is refused when its room took the edit more than 2 seconds (`closeMargin`) after the close committed.
   The issue-close test admits an edit that the room took before then, even when its append reaches the database after the close.
   Once stored, the document's next settlement saves it, whether or not the issue is closed.
+  An append the issue refuses closes the room instance that took it, even if the issue reopened before the close ran.
+  If that instance is already gone, the refusal changes nothing, and the issue's own wake ends the connections whose admission it revokes.
+  For a known room instance, it pins that document before recording the refusal and closes only that instance, so an idle unload cannot swap in a replacement room before the close.
+  Its earlier issue read cannot replace a newer read recorded by a waiting admission.
   A close through `PATCH` stamps `closed_at` again after it has written the blocks of the asks it withdraws, just before its events and its commit, so the 2 seconds count from about the commit.
   The issue-close test admits an edit typed while the close's transaction runs, however long the close takes to withdraw the issue's open asks.
   The `issue.closed` event takes `closed_at` from the row, so it carries the stored stamp, and so do the response and every later read.
@@ -428,6 +447,7 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
 
   A rebuild asks whether any member holds the room.
   It answers `409 DOCUMENT_LIVE` when this process holds one, or when a member that answered holds one.
+  While a rebuild runs, its process refuses to load the document's room, so a browser that joins then must try again and cannot load the history that the rebuild replaces.
 
 - **Reads.**
   A read compares the room with the stored head.
@@ -568,6 +588,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The release that reads a new value or token shape ships before the release that sends or mints it.
   A reader that meets a value it does not know answers without it where it can:
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
+  One query key is an exception: `reference` on `GET /api/v2/projects/{key}/artifacts`.
+  The `dispatch` command sends it before every process declares it (`listProjectDocuments`, `packages/envoy-client/src/dispatch-http.ts`).
+  An older process refuses the read with `400 QUERY_KEY_UNKNOWN` and names the key in the answer's `key`.
+  The command then reads `GET /api/v1/projects/{key}/artifacts?unlinked=true` instead, and matches the id, slug or file name itself.
+  Only its lookup of deleted documents adds `include_deleted=true`.
 
 - **History capability probes across builds.**
   Older processes reject query keys that their route does not declare with `400 QUERY_KEY_UNKNOWN` (`apicode.QueryKeyUnknown`, [API errors](/legion/dispatch/server/api-errors/)).
@@ -754,8 +779,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A loop interval may change: a periodic loop records its passes per lease and period (`duty_passes`, the row `<lease>/<period_ns>`;
   `duty/exclusive.go`), so two builds with different intervals for one loop each run it once per their own period, and two builds at one interval share it as one build does.
   The embedder is coordinated by the code:
-  one identity is active at a time (`embedder_active`, migration `20261101030538_embedder_active`), it stays active while a live process whose roles include `worker` carries it, and only the processes configured with it [embed, drop or reserve tokens](/legion/dispatch/server/search/), so two builds with different embedders do not drop each other's vectors.
-  In a release that changes the embedder while the roles run apart, the workers switch first, and an `api` process of the earlier build answers search by meaning by text only until it is replaced, so finish or undo such a release rather than leave it halfway.
+  one identity is active at a time (`embedder_active`, migration `20261101030538_embedder_active`), it stays active while a live process carries it, and only the processes configured with it [embed, drop or reserve tokens](/legion/dispatch/server/search/), so two builds with different embedders do not drop each other's vectors.
   So is the file store: while a live process has no bucket (`file_store` false or unset), an upload keeps its bytes in its row as well as in the bucket, and `backfill-files` refuses;
   [turning the store off](/legion/dispatch/server/moving-uploaded-files/) takes `backfill-files --restore` before the release that unsets it.
   Both decisions read only the live rows of `server_processes` (`internal/dispatch/processes`, `Live`).
@@ -826,7 +850,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The stack refuses that Job with `replaceUnderHold`, which would skip the rollout wait.
   The Job uses `pulumi.com/skipAwait=true`, so the apply does not wait for file processing to finish.
 
-The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild ./cmd/dispatch`, in CI `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`).
+The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild ./cmd/dispatch`, in Bazel `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`).
+That target is `medium`, and CI runs only `small` tests.
+In CI, two smaller checks run the previous release on this tree's schema.
+`//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts it there and calls its API.
+`//packages/dispatch:e2e_cross_build_previous` and its siblings migrate the database to that schema while the release serves the web app.
 See [Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) for commands to compare builds and collect restore evidence.
 `packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS whose notification stream the test provisions.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, and races a write of each build on one issue, the previous build's committing first.

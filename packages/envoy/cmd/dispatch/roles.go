@@ -76,7 +76,6 @@ const (
 	jobDeployFanOut
 	jobPushSender
 	jobDeliveryIntakes
-	jobCIRecordWatch
 	jobLegionIntake
 	jobSearchCoverageCounts
 	jobSearchUpkeep
@@ -126,7 +125,7 @@ var jobs = [...]struct {
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, embedqueue.LeaseCallers(), []string{embedqueue.HoldName}},
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
 	jobMeaningVectorIndexBuild:        {"meaning vector index build", workerRole, nil, nil},
-	jobSearchItemsWorker:              {"search items worker", workerRole, nil, nil},
+	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker"}},
 	jobFileTextExtractor:              {"file text extractor", workerRole, nil, nil},
 	jobSearchCounts:                   {"search counts", workerRole, []string{"search counts"}, []string{api.BM25CountsFillLease, api.SearchWordCountsFillLease}},
 	jobSearchIndexBuild:               {"search index build", workerRole, nil, nil},
@@ -159,7 +158,6 @@ var jobs = [...]struct {
 	jobDeployFanOut:                   {"deploy fan-out", workerRole, nil, nil},
 	jobPushSender:                     {"push sender", workerRole, push.LeaseCallers(), push.Duties()},
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
-	jobCIRecordWatch:                  {"CI record watch", workerRole, nil, []string{delivery.CIRecordWatchHoldName}},
 	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
 	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil, nil},
 	jobSearchUpkeep:                   {"search upkeep", workerRole, upkeep.LeaseCallers(), []string{upkeep.HoldName}},

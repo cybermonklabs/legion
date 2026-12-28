@@ -1029,6 +1029,7 @@ for a new test's.
 `GO_TEST_SKIP='^(TestA|TestB)$/^memory$'` makes both lines read `memory=0` and the run exit 1.
 `GO_TEST_TIMEOUT` replaces the 5-minute `-timeout` for a run of its own.
 The store-form test targets, `cipher_backend_count_test` and `api_backend_count_test`, run `backend-count-check.sh` as their `check` after their tests pass: it converts the target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and passes the stream to `backend-count.sh --report`.
+The check puts the pinned jq (`:pinned_jq`, a copy of `//bazel/tools:jq` in its data) first on `PATH`, so `backend-count.sh` runs that jq and not the runner's.
 Where `RUNNER_TEMP` is set, a standalone test run also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`, one file per run.
 Elsewhere it deletes the temporary report on exit; `--report` writes no events file.
 
@@ -1043,19 +1044,21 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 ```
 
 `--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
-`database-skips-check.sh` converts a Bazel test's own log with `//bazel/go:test2json` and checks the report in the sandbox.
-`required-cases-check.sh`, the check of the API's issue-list targets, first refuses a run whose case record does not hold each test that `-test.run` names exactly once, and no other, then runs `database-skips-check.sh`.
+`database-skips-check.sh` converts a Bazel test's own log with `//bazel/go:test2json` and checks the report in the sandbox, with the pinned jq (`:pinned_jq`, in the check's data) first on `PATH`, as `backend-count-check.sh` does.
+`required-cases-check.sh`, the check of the API's issue-list targets, puts the same pinned jq first on `PATH`, refuses a run whose case record does not hold each test that `-test.run` names exactly once, and no other, then runs `database-skips-check.sh`.
 To read a local run, write its report with `go test -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
-Such a run of the API package names its scale tests as skips unless `DISPATCH_ISSUE_LIST_SCALE_TESTS=1` is set.
+Such a run of the API package names its scale tests as skips unless `DISPATCH_ISSUE_LIST_SCALE_TESTS=1` is set, and the tests of `test_membership/on_request` (below) as skips unless their variables are set; give the same names to `-skip`, as `api_test` does, to leave them out.
 `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
 Any other shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error.
 An `EXPECTED_SKIPS` line of the package whose test the pattern leaves out is not held, and every other line of the package is, a line whose test the package no longer has among them, which reads UNKNOWN in the report whose pattern takes it.
 
 It prints `SKIP PACKAGE TEST` for each skip that `EXPECTED_SKIPS` does not name, then `database_skips=N`.
-The tests `EXPECTED_SKIPS` names skip by their own design in every CI run, which sets the database variables and none of what those tests need (a corpus, a seeded database, a built Lean model, the timing lane's `DISPATCH_BENCH_TIMING`), and are not counted.
+The tests `EXPECTED_SKIPS` names skip by their own design in each target that does not set what they need (a released client, a recorded staging drill, an earlier build, a running Envoy stack), and are not counted.
 Each of its lines is a JSON array of an import path, a test name and the reason the test skips, so a name is read exactly, whatever spaces and quotes it holds; a line of any other form is refused by name.
 The table is one single-quoted shell word, so a line writes an apostrophe `\u0027`.
 Where another target runs the test, the reason names that target by its label: `tools/inventory` takes the skip for no gap only where the target a line names ended the test in the same run.
+A test that skips in every CI run of a target can instead leave that target by name: `api_test` and `api_norace_test` leave out the tests of `internal/dispatch/api/test_membership/on_request` (the timing lane's `DISPATCH_BENCH_TIMING` rows, the `DISPATCH_APPEND_COST` measurement, the `DISPATCH_SEARCH_WORKERS_MEASURE` measurement, `TestSearchReadsOnCorpus` and the `DISPATCH_RECORD_GOLDENS` recorder), so no CI shard of them reports their skips.
+`go test -run` with a test's variable set still runs it as before. `api_on_request_test`, tagged `manual`, runs the group in Bazel with the variables passed through, under the small, short, 60 s budget; only the timing rows can pass there (`bazel test --test_env=DISPATCH_BENCH_TIMING=1 //packages/envoy/internal/dispatch/api:api_on_request_test`), since the append-cost measurement runs for many minutes, past the target's 60 s deadline, as it was past the 300 s of `api_norace_test`, so run it with `go test` and `DISPATCH_APPEND_COST=1`; the search workers' measurement loads the database for a minute, past the target's 60 s deadline and the 60 s default case cap it also had in `api_test`, so run it with `go test` and `DISPATCH_SEARCH_WORKERS_MEASURE=1`; the corpus comparison needs `scripts/search-reads-compare.sh` and a corpus copy; and the recorder records only in a checkout of its base commit.
 `api-no-database-skips.sh`, the `check` of the API's no-database target, `scripts/e2e/lib/daemon-go-job-envoy.py` and `tools/inventory/evidence.py` read the same table off this script's text.
 A report that is missing, empty or no test2json stream, one that holds no test of the package that passed or failed (its tests all skipped, or its `TestMain` returned before it ran them), and an `EXPECTED_SKIPS` line the report must hold and does not, print `database_skips=UNKNOWN`, name what could not be read, and exit 1.
 A failed test fails the count.
@@ -1170,7 +1173,7 @@ Harm of Envoy's code is declared in one place, `internal/lastseqfault/asks`, a p
 `lastseqfault_tests` (`lastseqfault.bzl`) makes their targets, `lastseqfault_<case>_<trial>_test` for `./internal/lastseqfault/` and `lastseqfault_listener_<case>_<trial>_test` for `./cmd/listener/`: each runs one trial of one case through `forced-order.sh -binaries -tests <case>/<trial>` on its package's test binary, which `hooked_test_binaries` (`hooked_binaries.bzl`) builds once with `-norace`, offline from `@go_module_proxy`, in an action Bazel caches.
 Each target is `small` and runs one trial on three hooked servers inside its declared test binary, on loopback ports. The runner passes Bazel's `TEST_TIMEOUT` to Go; `testwait` reserves a quarter of that time (15 s for a small target), up to 30 s, for cleanup and reporting.
 Under the every-copy fault the second writer's write gets `bus.RequestTimeout` plus 1 s (`everyCopyWriteWait`), and every other write 15 s (`writeWait`): `bus.writtenWithin` resends a write that draws no stream response until `RequestTimeout` after its first send, and a role claim's tries keep back up to 1 s for its cleanup read (`store.ClaimTriesDeadline`).
-Under Bazel, the servers store their files under `TEST_TMPDIR`. For the four role-claim trials selected by `Case.EveryCopyOnMemoryFilesystem`, a direct Linux run uses `/dev/shm` when `TEST_TMPDIR` is unset or empty. In both modes the harness makes every copy's block file unreadable and checks the declared harms after every copy recovers.
+The servers keep their files where every test cluster does ([a test NATS cluster keeps its stores in memory](../../../docs/testing/a-test-nats-cluster-keeps-its-stores-in-memory.md)). The harness makes every copy's block file unreadable there and checks the declared harms after every copy recovers.
 
 The campaign runs only on nats-server 2.15.4: the rig refuses any other server (`lastseqfault.go`'s `start`), and 2.10.29's hooks have no `lastseq.check` or `lastseq.read` point, so a trial's wait for the check could not run there.
 The fault itself is not 2.15.4's alone: 2.10.29's `LoadLastMsg` also answers a block it cannot load as "not found", which a check of expected sequence 0 takes as a match.
@@ -1202,6 +1205,9 @@ Every target runs race-test binaries built in a build action (`forced_order_bina
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. The three-replica shard for each collision order runs the fixed-name control. A separate `forced_order_intake_r3_treatment_*` target runs the fresh-name case for that order. The other topologies still run both cases in their existing shards.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
+Each Bazel test that runs `forced-order.sh -binaries` or `forced-order-run.sh` writes its own `test.xml` from those events (`go-test-report.sh`), a case for each test and subtest that ran.
+It leaves the report to Bazel, whose one case fails with the target, where the run failed and each Go test passed or was skipped.
+A run that passes and cannot write its report fails.
 Where `RUNNER_TEMP` is set, the script keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`; elsewhere it deletes
 the temporary events file on exit.
 
@@ -1315,8 +1321,9 @@ Each named test of a `proxy-*`, `policy-*` or `requests-*` mutant runs in a test
 own (`go test -c` once per package of the unpatched copy and once per run of a mutant, then the
 binary with `-test.run '^<Test>$'`), in each run it is held to, under a deadline of its own:
 `-test.timeout` from `AIRLOCK_MUTANT_RUN_TIMEOUT`, whole seconds or minutes above `30s` (`90s` by
-default; a wait of `internal/testwait` gives up 30 s before the deadline, so a row caught by a
-give-up fails 60 s into its run), with a kill a minute past it.
+default; a wait of `internal/testwait` gives up a quarter of that time before the deadline, at most
+30 s, so by default a row caught by a give-up fails 67.5 s into its run), with a kill a minute past
+it.
 For the proxy runs it sets `AIRLOCK_PROXY_TEST_PROTOCOL` to `http/1.1` or `h2`, which
 makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMain` runs both. One
 `go test` of all the named tests would not do: a row whose wait gives up in the HTTP/1.1 run spends
@@ -1505,6 +1512,10 @@ DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
   packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha>] <commit>
 DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
 DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
+  packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha>] \
+  --project <KEY> --context <kube-context> --daemon <namespace>/<deployment> <commit>
+DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
+DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
   packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>
 packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --listeners <commit>
 ```
@@ -1561,6 +1572,21 @@ answers `ahead` or `identical`, its line naming the rename; a pin built from any
 is refused by name and never compared. A revision label that is not a commit id, 7 to 40 lowercase
 hex digits, prints `UNKNOWN` and is never compared: GitHub's compare resolves any ref, so a label
 naming a branch (`main`) would compare as wherever that branch points now.
+
+With `--project <KEY>` it checks one project's daemon, both its pin and what runs.
+The pin's line says `<KEY> pins <revision>`.
+The gate then reads the Deployment that `--daemon` names in the cluster of `--context`, lists the pods its labels select, and judges the image digest that each pod reports for its container, never the image that the Deployment asks for.
+That line says `<KEY> (<namespace>/<deployment> in <kube-context>) runs <revision>`.
+
+| Verdict | When |
+| --- | --- |
+| `GATE OPEN`, exit 0 | The pin and every running pod carry `<commit>`. |
+| `GATE SHUT`, exit 1 | The pin or a running pod does not, so a new pin does not cover an old daemon. |
+| `UNKNOWN`, exit 3 | Nothing is shut, and something could not be read: the Deployment, its pods, or an image. A Deployment with no pod, a pod that is not ready, a pod with more than one container, a pod that reports no digest, an empty list of projects and a list without `<KEY>` are `UNKNOWN` too. |
+
+A missing or malformed `--daemon` or `--context` is a usage error, exit 2.
+The two are read only with `--project`.
+This mode also needs `kubectl` with `get` of that Deployment and `list` of the pods in its namespace.
 
 With `--listeners` it reads the listener pins the same way: envoy-cluster's `envoyImage`,
 dispatch's `listenerImage`, which that stack sets on its listener in place of `envoyImage`, the
@@ -2143,6 +2169,8 @@ checkouts' blocks for each statement and query, and exits 1 when this checkout r
 base for any of them or the two did not read the same queries. It prints numbers, query classes and
 salted query hashes only, never a query's words or an item's text. It is check `ce-placement-reads`
 of dispatch://INFRA-5540.
+`TestSearchReadsOnCorpus` stays selected in ordinary tests and reports its corpus-dependent skip when `DISPATCH_BENCH_DATABASE_URL` is unset.
+The exact package and test pair is classified in `database-skips.sh`; that skip is not an executed measurement or a passing comparison.
 
 ```bash
 DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-reads-compare.sh <base-checkout>
@@ -2297,7 +2325,7 @@ The install runs no lifecycle hook; the later commands generate and build their 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous" [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> [--web-only] --out <dir> [--receipt <file>]
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only | --gotags <tags>] --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh (--commit <sha|tag> | --previous-release) --resolve
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve-tag
@@ -2334,15 +2362,16 @@ first (`packages/dispatch/scripts/build-legacy-web-dist.sh`). A full build from 
 check, so the script refuses it as a usage error. `--archive <tar>` reads the commit's tree from
 that tar (`git archive`'s output) instead of a repository, for a build with no git at all:
 `--commit` then gives the sha `COMMIT` records, and the history checks are skipped as with `--repo`.
-The [Dispatch release repository](../../../bazel/dispatch_release_sources.bzl) makes the tar
+[`release-source.sh`](release-source.sh) makes the tar
 and checks the pin before installing dependencies: the pin must be a commit of main, and `FLOOR_COMMIT` of
 `dispatch-build-pins.txt`, the commit of `legion-envoy-v30.11.0`, must be its ancestor or the pin
 itself. `--node-modules <tar>`
 extracts that tar of the commit's install, every `node_modules` directory at its path from the root,
 into the archive in place of `bun install`, so the build reads no package registry
-(`node_modules.tar` from the same repository). `go build` takes `GOTOOLCHAIN` from the caller,
-`auto` where it sets none. `--repo`, `--archive`, `--node-modules` or `--web-only` with `--resolve` is
-a usage error.
+(`node_modules.tar` from the same script). `--gotags <tags>`, a comma-separated list, adds Go
+build tags to `testhooks`; it needs `--archive` and a full build. `go build` takes `GOTOOLCHAIN` from
+the caller, `auto` where it sets none. `--repo`, `--archive`, `--node-modules` or `--web-only` with
+`--resolve` is a usage error.
 
 The script's last lines on standard error, its receipt, say that `<dir>` holds the build.
 The first says that the script built the commit into `<dir>`, or that `<dir>` already held that build.
@@ -2405,13 +2434,25 @@ rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetche
 from.
 `dispatch-build-prepare.sh` and the `@dispatch_build_pins` repository read the same file.
 
-The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
-repository fetches one pinned commit, archives its tree, installs its locked Bun dependencies
-without lifecycle scripts, adds the cyclic bin links, and downloads the Go modules the commit
-pins. `dispatch_release_build` takes the two archives and the files in the Go proxy as declared
-inputs, then runs `build-dispatch-build.sh` with no registry or Git access. The action cache holds
-the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses the fetched
-files in another output base when the pin, floor, tools and fetch rule match. The release targets
+The Go two-build tests read their builds as Bazel outputs. On Linux,
+[`dispatch_release_archives.bzl`](../../../bazel/dispatch_release_archives.bzl) pins a published
+archive for each release: the commit's tree, its locked Bun dependencies and the Go modules it pins.
+`dispatch_release_fetch` downloads that archive in a build action and checks its SHA-256.
+`dispatch_release_build` unpacks it in its own work directory, then runs `build-dispatch-build.sh`
+with no registry or Git access. The action cache holds both results, so a runner that finds them
+there stores neither the archive nor the unpacked files.
+`cgo_gotags` of `dispatch_release_build` compiles the server with cgo and those Go build tags,
+through `bazel/tools/zig-cc.sh`; without it the server is compiled without cgo. The base release
+takes `pgquery_cgo`: its migration loader parses SQL with `go-pgquery`, which otherwise compiles the
+parser from WebAssembly at each start.
+For a commit with no published archive, `dispatch_release_source` runs `release-source.sh` in a build
+action of its own. The script fetches the commit, archives its tree, installs its locked Bun
+dependencies without lifecycle scripts, adds the cyclic bin links, and downloads its Go modules. It
+tries each download at most three times. A try ends after eight minutes, because a transfer can stand
+still without an error, and no try starts after 20 minutes. Each failed try names its step and seconds.
+Bun exits 0 when an optional package fails to download, so a try of the install also fails when an
+installed package lacks an optional one that `bun.lock` gives for the machine.
+The release targets
 include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
 `:dispatch_rollback_floor_release` and `:dispatch_base_release`.
@@ -2437,12 +2478,13 @@ runs on its own shard, and the remaining shards exclude those tests.
 In `//packages/envoy/cmd/dispatch`, `dispatch_twobuild_previous_test` pairs this tree with
 the pinned previous release and includes the protocol-0 refusal rows against the pinned
 first-rollout build and the step rows against the pinned rollback floor. It,
-`dispatch_twobuild_same_test` (this tree beside its own build) and `dispatch_basebuild_test`
+`dispatch_twobuild_same_test` (this tree beside its own build), `dispatch_previous_schema_test`
+(the pinned previous release alone on this tree's schema) and `dispatch_basebuild_test`
 (`TestNoReadReachesTheDecisionsDocument` beside the pinned base release, which `--base-build` links
 as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres server of their
 own, and are cacheable.
 On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in place of
-`PREVIOUS_RELEASE_COMMIT`. Bazel fetches that release in the repository phase, before the offline build.
+`PREVIOUS_RELEASE_COMMIT`. A build action fetches that release, before the offline build.
 
 ## capture-stored-formats.sh
 
@@ -3121,9 +3163,8 @@ measurement.
 ### The statement timings
 
 `internal/dispatch/benchtime` is the runner, and each package that owns statement texts carries
-its own `statement_timing_test.go`, all named `TestStatementTimings`: `internal/dispatch/api`,
-`internal/dispatch/refs`, `internal/dispatch/docs`, `internal/dispatch/sessionanswers` and
-`internal/dispatch/legion/metrics`, whose one run takes a database `main`'s seeder filled and migrates it itself (its doc comment says how).
+its own `statement_timing_test.go`, named `TestStatementTimings`: `internal/dispatch/refs` and
+`internal/dispatch/sessionanswers`.
 `Pair` takes a named pair of statement texts with their arguments, runs `EXPLAIN (ANALYZE, BUFFERS)` of each alternately on one connection, reports planning plus execution as the median of runs 2 to 12, prints both plans and fails when the after text's median is not below the before text's.
 `Report` is that same two-sided reading with no bound, for a statement whose gain is real but smaller than the run-to-run spread of the parts it shares a statement with: the gate then sits on the piece whose text differs, as a pair of its own.
 `PairBuffers` reads the shared buffers of each side's top plan node, under the plan made for its values and under the generic plan, prints each count with its plan, and fails when the after text does not read fewer under each plan.
@@ -3133,8 +3174,11 @@ A database seeded before the seed wrote deliveries holds no answers subjects, so
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> \
   go test -run TestStatementTimings -v -count=1 -timeout 90m \
-  ./internal/dispatch/api ./internal/dispatch/refs ./internal/dispatch/docs ./internal/dispatch/sessionanswers
+  ./internal/dispatch/refs ./internal/dispatch/sessionanswers
 ```
+
+`bazel run //packages/envoy/internal/dispatch/refs:refs_measurements` and `bazel run //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_measurements` run the same tests from Bazel, with `DISPATCH_BENCH_DATABASE_URL` from the shell; the refs binary also runs `TestExcerptStatementPlans`.
+Neither is a test target, so no test run selects them, and `refs_test` and `sessionanswers_test` leave these tests out with `-test.skip` (`go_test_by_hand`, `docs/testing/bazel-test-tools.md`).
 
 A statement whose gain needs a table a migration of this release adds has no such pair, because one schema cannot hold both sides of it.
 `Before` and `After` measure one side of such a statement alone, with its plan and no bound, each line naming the side it read: the after side on a database at this release's schema, the before side on one migrated from the release before it.
@@ -3213,6 +3257,7 @@ Each recount runs under a bound of 3 hours rather than its own, so it is timed t
 the refresh of the issues' state rows, then the issue's group, the window kinds' group and each not-indexed kind's.
 After the recount of each state it checks that the kept counts and `main`'s two statements answer the same rows in one snapshot, for the state's configured identity (the new one from `embedder` on).
 It drops the database before the next scale.
+`bazel run //packages/envoy/internal/dispatch/embedqueue:embedqueue_measurements` runs the same test from Bazel against the server `DISPATCH_COVERAGE_SCALE_URL` names in the shell; it is no test target, and `embedqueue_test` leaves the test out with `-test.skip` (`go_test_by_hand`, `docs/testing/bazel-test-tools.md`).
 
 It runs as a Job in the cluster's `builds` namespace, never in an issue pod.
 It starts a Postgres of its own on 127.0.0.1:5433 with `legion-testpg ensure`, where an issue pod's own test server already listens,

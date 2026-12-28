@@ -5,9 +5,7 @@ body: |-
   before while its own process answered the answers route slowly. The BM25 counts fill and the
   search word counts' walk are one job, `search counts`, on one lease caller, and each look of the
   walk reads whether the fill is open again, so a running process finishes a fill that another one
-  reopened and left. Only a process whose `DISPATCH_ROLES` include `worker` counts as a user of its
-  embedder, so workers with a new embedder start with it while earlier `api` processes run. Until
-  such an `api` process is replaced, its search by meaning answers by text only.
+  reopened and left. With `DISPATCH_ROLES` set, both fills run in the `worker` role alone.
 time: 2026-12-28T02:15:00Z
 custom:
   Issue: INFRA-7369

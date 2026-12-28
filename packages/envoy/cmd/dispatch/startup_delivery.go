@@ -75,10 +75,23 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		stopIntakes := func() {}
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
 		if runner.allows(jobDeliveryIntakes) {
-			stop, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, leases.deliveryIntakes, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
+			stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
+				Connect:      connectIntake,
+				Pool:         database.Pool,
+				Leases:       leases.deliveryIntakes,
+				GitHub:       appCtx.GitHub(),
+				Broker:       broker,
+				SettingsWake: settingsWake,
+				Pushes:       appCtx.Architecture(),
+				Attributor:   attributor,
+				WindowRepos:  boot.MergeWindowRepos,
+				WindowCI:     state.windowRecords,
+				Cancels:      boot.MergeGroupCancels,
+			},
 				takeDeadline,
 				delivery.WithShortTestHolds(boot.DeliveryShortHolds),
-				delivery.WithTestStandbyReports(boot.DeliveryStandbyReports))
+				delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
+			)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
 				cancel()
@@ -88,8 +101,6 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopIntakes = stop
 			if appCtx.GitHub() != nil {
 				runner.recordJob(jobDeliveryIntakes)
-			} else {
-				runner.recordJob(jobCIRecordWatch)
 			}
 		}
 		stopLegionIntake := func() {}

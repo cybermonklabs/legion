@@ -17,3 +17,14 @@
 create table public.server_process_search_upkeep (
   instance uuid primary key
 );
+
+-- A database can run 20261224052013, which grants the read role this column where the table stands,
+-- before this migration, so this one grants it too. Where the role does not exist yet,
+-- 20261224052013 makes it and grants it.
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (instance) on public.server_process_search_upkeep to dispatch_reader;
+  end if;
+end
+$$;

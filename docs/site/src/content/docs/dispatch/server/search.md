@@ -130,7 +130,7 @@ Keep a Dispatch server running while the queue worker rebuilds the rows.
 Run the following with `psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1`.
 The recipe disables this session's statement timeout so the whole-source insert is not cut short by the server role's 30-second default.
 It queues every current source item, including an item whose `search_items` row is missing, and every existing search row so the worker also removes rows whose source is gone.
-The worker reads current source rows when it drains each batch; do not truncate `search_items` or reset a retired fill marker.
+The worker reads current source rows when it drains each batch; do not truncate `search_items`.
 
 ```sql
 set statement_timeout = 0;
@@ -344,31 +344,27 @@ The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/
 
 Coverage reconciliation checks source rows, including writes made with triggers disabled or under `session_replication_role = replica`.
 After such writes, the report can count too many or too few items until the next recount ends.
-Once search upkeep is active, the report reads its counts, and each server whose roles include `worker` recounts them about once a day, the first time after a random part of a day, and logs `upkeep recounted`.
-Until then the report reads the older counts.
-While the older count triggers stand, each such server also recounts the older counts, as soon as it serves and then about every ten minutes, and logs `coverage counts recounted`.
-Later writes made with triggers disabled wait for the next recount of the counts that the report reads.
+Each server whose roles include `worker` starts a recount as soon as it serves and logs completion as `coverage counts recounted`; later writes made with triggers disabled wait for the periodic recount.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) documents the reconciliation schedule, bounds and diagnostics.
 
 The report's statement runs in a read-only transaction under a `statement_timeout` of 10 s:
 past it the statement does not finish, so its counts are unknown, not zero, and the route answers `503 SEARCH_COVERAGE_TIMEOUT` in words that say so, to be asked again later.
 The bound is the database's own so that it ends the statement while its caller still waits (the coverage probe gives up at 30 s), which then gets that answer rather than a cut connection and a `500`;
 and it holds where the caller's own cancel cannot arrive: pgx answers a caller's context that ends mid-statement by sending Postgres a CancelRequest, which needs a connection of its own, and a saturated server may refuse one.
-Embedding repair logs coverage when the report is available, counts that are not filled yet at INFO, and any other report failure at WARN.
+Embedding repair logs coverage when the report is available, and a report failure at WARN.
 A report failure alone does not repeat completed repair work.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines repair reporting.
 The `backfill-embeddings` subcommand, which did the pass's first job by hand, is gone, with its checkpoint table (0119).
 
 One embedder identity is active at a time, the one row of `embedder_active` (migration `20261101030538_embedder_active`, `internal/dispatch/embedqueue/active.go`).
-Each process that runs the embedding queue registers its embedder's identity in `server_processes` (`embedder_identity`), and the active identity stays active while any live process carries it, so a restart or a roll of the processes that carry it keeps it.
+Each process registers its embedder's identity in `server_processes` (`embedder_identity`), and the active identity stays active while any live process carries it, so a restart or a roll of the processes that carry it keeps it.
 When no live process carries it, the identity of the earliest-started live process that carries one becomes active (a compare-and-set, logged at INFO with both identities);
 with none, the identity of the process that looks, and with no row yet, the first process to look records its own.
 A process's embedding queue, and so its coverage pass, starts only once the process has registered, so two processes that start at once with different embedders agree on one identity.
-In a process that runs `worker`, when an embedder is configured, the boot goroutine logs `dispatch: starting embedding queue` immediately before launching the queue.
+When an embedder is configured, the boot goroutine logs `dispatch: starting embedding queue` immediately before launching the queue.
 Its order against `dispatch: registered this server process` is therefore observable even if the queue goroutine runs later.
 A process that looked before it registered would be in no live row, so two of them starting at once with different embedders, while no live process carried an identity, would each find its own active and drop the other's vectors.
 Background embedding and identity repair act only for the active embedder identity.
-A process that holds the embedding queue's hold looks at the active identity once a second and ends the hold once its own identity is no longer active, so a live process of the active identity takes the hold and embeds.
 A process with another identity defers that background work, but still embeds search queries with its own identity.
 It finds only vectors of that identity, so it can answer by keyword alone with no degradation for the identity mismatch; missing keyword indexes can still mark it `indexes_building` (`runSearch`).
 Its coverage report also uses its own identity.
@@ -376,10 +372,10 @@ The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/
 Two processes reserving with different token ceilings take no more than one process with the larger ceiling would.
 
 Moving a deployment to another place or Azure deployment is a release like any other.
-Only a process that runs the embedding queue names its identity in the registry, so an `api` process of its own holds back no change.
-While such a process of the old identity serves, that identity stays active and those processes embed, and the processes of the new one answer meaning search by text alone.
-An `api` process embeds a search query with its own embedder, except for a search with `keywords_only`, one of the past in comments or documents alone, and one that gets no slot for meaning search.
-Once the last such process of the old identity has left the registry, the new identity becomes active, and an `api` process that still has the old one answers meaning search by text alone:
+While both builds serve, the processes of the old identity keep it active, those of them whose roles include `worker` embed, and the processes of the new one answer meaning search by text alone.
+With the roles in processes of their own, no queued item is embedded from the stop of the last old `worker` process to that of the last old process: the work waits in the queue.
+An `api` process still embeds each search query with its own embedder, unless the search asks for `keywords_only`.
+Once the last process of the old identity has left the registry, the new identity becomes active:
 its pass drops every vector the old identity made, and search finds by meaning only what the new identity has embedded, and the coverage route counts the rest as lacking, until the pass and the queue have re-embedded it at the place's background pace;
 a new place that cannot embed leaves the old vectors in the database, unused by search, until it can.
 A model change on Azure takes a new deployment name, since the identity names the deployment, not the model behind it.

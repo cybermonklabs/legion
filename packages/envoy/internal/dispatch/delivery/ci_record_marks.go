@@ -25,9 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// CIRecordWatchHoldName is the hold of the process that watches the CI records where no process has a
-// GitHub App key. With a key, the holder of the delivery intake runs the watch.
-const CIRecordWatchHoldName = "dispatch-ci-record-watch"
+const ciRecordWatchHoldName = "dispatch-ci-record-watch"
 
 const recordWatchKeys = "*.*.*.*"
 
@@ -111,7 +109,7 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 	if hook := w.tuning.recordWatchAttached.Load(); hook != nil {
 		(*hook)()
 	}
-	if err := markOpenHeadsOwed(ctx, w.pool); err != nil {
+	if err := markOpenHeads(ctx, w.pool); err != nil {
 		return err
 	}
 	w.tuning.log.Info("dispatch delivery: the CI record watch attached and marked every issue with an open head", "mark_all", w.markAll)
@@ -303,16 +301,9 @@ func (h *heldRecordWatch) start(hold *duty.Hold) {
 		return
 	}
 	h.hold = hold
-	ctx, cancel := context.WithCancel(h.ctx)
+	ctx, cancel := untilLost(h.ctx, hold)
 	h.running.Go(func() {
 		defer cancel()
-		go func() {
-			select {
-			case <-hold.Lost():
-				cancel()
-			case <-ctx.Done():
-			}
-		}()
 		h.watch.run(ctx)
 	})
 }
@@ -343,20 +334,20 @@ func (o *watchOnlyRecords) takeHold(ctx context.Context) *duty.Hold {
 	log := o.watch.tuning.log
 	bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
 	defer cancel()
-	hold, err := duty.TryHold(bounded, o.leases, CIRecordWatchHoldName, o.holder, duty.HoldOptions{
+	hold, err := duty.TryHold(bounded, o.leases, ciRecordWatchHoldName, o.holder, duty.HoldOptions{
 		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Logger: log,
 	})
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {
-			log.Error("dispatch delivery: take the CI record watch's hold", "hold", CIRecordWatchHoldName, "error", err)
+			log.Error("dispatch delivery: take the CI record watch's hold", "hold", ciRecordWatchHoldName, "error", err)
 		}
 		return nil
 	case hold == nil:
-		o.throttle.reportStandby(log, CIRecordWatchHoldName, "dispatch delivery: the CI record watch's hold is held by another process; standing by")
+		o.throttle.reportStandby(log, ciRecordWatchHoldName, "dispatch delivery: the CI record watch's hold is held by another process; standing by")
 		return nil
 	}
-	log.Info("dispatch delivery: took the CI record watch's hold", "hold", CIRecordWatchHoldName)
+	log.Info("dispatch delivery: took the CI record watch's hold", "hold", ciRecordWatchHoldName)
 	return hold
 }
 
@@ -369,7 +360,7 @@ func (o *watchOnlyRecords) watchUnder(ctx context.Context, hold *duty.Hold) {
 	}()
 	select {
 	case <-hold.Lost():
-		o.watch.tuning.log.Warn("dispatch delivery: the CI record watch's hold is lost; the watch stops", "hold", CIRecordWatchHoldName)
+		o.watch.tuning.log.Warn("dispatch delivery: the CI record watch's hold is lost; the watch stops", "hold", ciRecordWatchHoldName)
 	case <-ctx.Done():
 	}
 	cancel()
@@ -382,6 +373,6 @@ func (o *watchOnlyRecords) watchUnder(ctx context.Context, hold *duty.Hold) {
 	releasing, done := context.WithTimeout(context.Background(), intakeHoldRenew)
 	defer done()
 	if err := hold.Release(releasing); err != nil {
-		o.watch.tuning.log.Error("dispatch delivery: release the CI record watch's hold", "hold", CIRecordWatchHoldName, "error", err)
+		o.watch.tuning.log.Error("dispatch delivery: release the CI record watch's hold", "hold", ciRecordWatchHoldName, "error", err)
 	}
 }

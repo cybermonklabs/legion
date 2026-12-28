@@ -2,7 +2,6 @@ package routes
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -459,10 +458,8 @@ func (r *router) now() time.Time {
 // cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
 // publishes before draining HTTP. SettleDeliveries is the pass the worker runs under its
 // delivery-resume lease (api.RunDeliveryResume). The caller's address is resolved outside
-// everything else (resolveClientAddress), so no check reads a request before it. An empty set is
-// every role, as api.Register reads one.
+// everything else (resolveClientAddress), so no check reads a request before it.
 func New(ctx *AppContext, set roles.Set) (http.Handler, api.Background) {
-	set = cmp.Or(set, roles.All)
 	mux := http.NewServeMux()
 	r, background := mount(ctx, mux, set)
 	var handler http.Handler = mux

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -104,21 +105,7 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 				counts[row.kind] = model.SearchCoverageCounts{Items: n}
 			}
 
-			callers, err := db.Pool.Leases()
-			seedRequire(t, err)
-			leases, err := callers.ForAll(upkeep.LeaseCallers()...)
-			seedRequire(t, err)
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				upkeep.Run(ctx, upkeep.Config{Leases: leases})
-			}()
-			t.Cleanup(func() { testwait.Receive(t, "seed activation worker to stop", done) })
-			testwait.Eventually(t, "the seeded database to activate", func() bool {
-				gate, err := upkeep.ReadGate(ctx, db.Pool)
-				seedRequire(t, err)
-				return gate.On
-			})
+			activateUpkeep(t, db, upkeepLeases(t, db))
 			if after := seededRows(t, db); !maps.Equal(got, after) {
 				t.Fatal("activation changed the seed's stored and waiting texts")
 			}
@@ -158,6 +145,49 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 			checkSeedMarks(t, db)
 		})
 	}
+}
+
+func TestTheUpkeepCountsTheSeedAfterAServerRanOnTheEmptyDatabase(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	leases := upkeepLeases(t, db)
+	stop := activateUpkeep(t, db, leases)
+	stop()
+	seedAtOnce(t, minScale, db)
+	activateUpkeep(t, db, leases)
+	if windows, deltas := upkeepDrift(t, db); len(windows) != 0 || len(deltas) != 0 {
+		t.Fatalf("after the seed the upkeep base stands apart from its source: windows %v, counts %v", windows, deltas)
+	}
+}
+
+func upkeepLeases(t *testing.T, db *store.Store) upkeep.Leases {
+	t.Helper()
+	callers, err := db.Pool.Leases()
+	seedRequire(t, err)
+	leases, err := callers.ForAll(upkeep.LeaseCallers()...)
+	seedRequire(t, err)
+	return leases
+}
+
+func activateUpkeep(t *testing.T, db *store.Store, leases upkeep.Leases) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		upkeep.Run(ctx, upkeep.Config{Leases: leases})
+	}()
+	stop := func() {
+		cancel()
+		testwait.Receive(t, "the search upkeep to stop", done)
+	}
+	t.Cleanup(stop)
+	testwait.Eventually(t, "the search upkeep to activate", func() bool {
+		gate, err := upkeep.ReadGate(t.Context(), db.Pool)
+		seedRequire(t, err)
+		return gate.On
+	})
+	return stop
 }
 
 func checkSeedMarks(t *testing.T, db *store.Store) {

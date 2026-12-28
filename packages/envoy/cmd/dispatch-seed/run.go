@@ -114,6 +114,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		name string
 		run  func(context.Context) error
 	}{
+		{"search upkeep state", r.resetUpkeepState},
 		{"projects", r.writeProjects},
 		{"meaning vector partitions", r.ensureMeaningVectorPartitions},
 		{"architecture", r.writeArchitecture},
@@ -144,6 +145,18 @@ func (r *seedRun) do(ctx context.Context) error {
 		fmt.Fprintf(r.out, "%s: done in %s\n", step.name, time.Since(started).Round(time.Millisecond))
 	}
 	return r.report(ctx)
+}
+
+func (r *seedRun) resetUpkeepState(ctx context.Context) error {
+	present, err := schemaCarriesTable(ctx, r.database, "search_upkeep_state")
+	if err != nil || !present {
+		return err
+	}
+	_, err = r.database.Pool.Exec(ctx, `
+		update search_upkeep_state
+		   set marking = true, holder = null, activated_at = null, ages_filled_at = null, ages_cursor = null
+		 where id`)
+	return err
 }
 
 func (r *seedRun) ensureMeaningVectorPartitions(ctx context.Context) error {

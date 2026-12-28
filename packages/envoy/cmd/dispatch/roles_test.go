@@ -26,14 +26,6 @@ func TestTheMergeBotRunsInTheRolesOfTheMergeWindow(t *testing.T) {
 	}
 }
 
-func TestTheCIRecordWatchRunsInTheRolesOfTheDeliveryIntakes(t *testing.T) {
-	t.Parallel()
-	intakes := jobs[jobDeliveryIntakes].roles
-	if watch := jobs[jobCIRecordWatch].roles; watch != intakes {
-		t.Fatalf("the CI record watch, which the delivery intakes start, runs in %s and the intakes in %s", watch, intakes)
-	}
-}
-
 func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	t.Parallel()
 	every := []string{
@@ -51,7 +43,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		"compaction sweep", "display tree fill", "HNSW freeze", "edit notices", "block index reconciliation", "decision step",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
 		"CI verify", "kept backlink counts", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
-		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "CI record watch", "Legion state intake", "search coverage counts",
+		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "Legion state intake", "search coverage counts",
 		"suggestion outcome sweep", "check states settler", "Legion facts", "maintenance sweep", "delivery resume",
 		"registry prune", "event store migrations", "deferred index migrations", "boot repairs", "CI intake", "private projects",
 		"search upkeep", "search upkeep recount",
