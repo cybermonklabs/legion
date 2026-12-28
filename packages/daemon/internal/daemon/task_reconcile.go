@@ -317,9 +317,11 @@ func (q *taskIssueQueue) applyStopReached(ctx context.Context, hint intake.Issue
 
 // applyStopNotice applies one issue.stopped notice, read back by its stored event id, as the regular
 // consumer applies a StopReached fact (its own sequence outdated by a later readmission,
-// settleStopReached), and reads again each other issue the stop marked. The stop leaves the work
-// that joined the tree after the notice's event (WithStopJoinedAfter), whether the notice was
-// delivered or found in the issue's log.
+// settleStopReached), and reads again each other issue the stop newly marked. A notice read again (a
+// replayed delivery, or a read of the issue's log after its cursor) changes nothing and wakes no
+// other issue: two issues the same stop holds would otherwise wake each other without end. The stop
+// leaves the work that joined the tree after the notice's event (WithStopJoinedAfter), whether the
+// notice was delivered or found in the issue's log.
 //
 // Only a recorded recipient that no stop holds has a walk beneath it (workflow stopReached), so only
 // there are the descendants' histories read. The recipient's own hold, receipt and release do not
@@ -346,20 +348,28 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		}
 		applyCtx = workflow.WithStopJoinedAfter(ctx, fact.Issue, joined)
 	}
-	if _, err := intake.ApplyFact(applyCtx, q.work.pool, "dispatch", intake.DispatchEventID(event), fact, q.lifecycleHandlers...); err != nil {
-		return err
+	marked := func() ([]string, error) {
+		return store.ReadOnly(ctx, q.work.pool, "read the issues a received stop marked", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+			rows, err := tx.Query(ctx, `select key from issues where project = $1 and stopped_by = $2 and key <> $3 order by key`,
+				q.work.dispatchProject, fact.By, fact.Issue)
+			if err != nil {
+				return nil, err
+			}
+			return pgx.CollectRows(rows, pgx.RowTo[string])
+		})
 	}
-	reached, err := store.ReadOnly(ctx, q.work.pool, "read the issues a received stop marked", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-		rows, err := tx.Query(ctx, `select key from issues where project = $1 and stopped_by = $2 and key <> $3 order by key`,
-			q.work.dispatchProject, fact.By, fact.Issue)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowTo[string])
-	})
+	before, err := marked()
 	if err != nil {
 		return err
 	}
+	if _, err := intake.ApplyFact(applyCtx, q.work.pool, "dispatch", intake.DispatchEventID(event), fact, q.lifecycleHandlers...); err != nil {
+		return err
+	}
+	after, err := marked()
+	if err != nil {
+		return err
+	}
+	reached := slices.DeleteFunc(after, func(key string) bool { return slices.Contains(before, key) })
 	for _, key := range reached {
 		q.wakeLifecycleIssue(ctx, key)
 	}
