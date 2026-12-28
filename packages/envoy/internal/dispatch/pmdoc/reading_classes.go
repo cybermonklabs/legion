@@ -162,34 +162,46 @@ func (s *readingSearch) readTwins() bool {
 		return true
 	}
 	live, free := s.r.live, s.part.live
-	if !s.charge(len(free)) {
+	walk, ok := s.chargeWalk(len(free))
+	if !ok {
 		return false
 	}
 	s.twin = slices.Grow(s.twin, len(free))[:len(free)]
+	copied, outside := 0, false
 	for at, i := range free {
-		s.twin[at] = at > 0 && free[at-1] == i-1 && live.end[i-1] == i && live.end[i] == i+1 && live.parent[i-1] == live.parent[i] &&
+		walk.visit()
+		if len(s.copyClass) > 0 && s.copyClass[at] >= 0 {
+			copied = max(copied, at+live.end[i]-i)
+		}
+		before := outside
+		outside = at >= copied
+		s.twin[at] = before && outside && free[at-1] == i-1 && live.end[i-1] == i && live.end[i] == i+1 && live.parent[i-1] == live.parent[i] &&
 			live.key[i-1] == live.key[i] && !live.claimed[i-1] && !live.claimed[i]
 	}
 	return true
 }
 
 func (s *readingSearch) foldTwins() {
-	if !s.shortens || !s.charge(len(s.twin)) {
+	if !s.shortens {
 		return
 	}
 	set, free := &s.set, s.part.live
+	walk, ok := s.chargeWalk(2, len(free))
+	if !ok {
+		return
+	}
 	for from := 0; from < len(free); {
-		to, matched := from+1, 0
-		for to < len(free) && s.twin[to] {
-			to++
-		}
-		for _, i := range free[from:to] {
-			if s.match[i] >= 0 {
+		to, matched := from, 0
+		for to == from || to < len(free) && s.twin[to] {
+			walk.visit()
+			if s.match[free[to]] >= 0 {
 				matched++
 			}
+			to++
 		}
 		if matched > 0 && matched < to-from {
 			for at := from; at < to; at++ {
+				walk.visit()
 				set.agreed[at] = readingDisagree
 				if !s.order.edits {
 					set.keptUnchanged[at] = true

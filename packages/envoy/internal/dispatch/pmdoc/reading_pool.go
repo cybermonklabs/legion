@@ -9,9 +9,13 @@ type readingPool struct {
 	seen               []int
 	stamp              int
 	classes            []readingPoolClass
-	classOf            map[[2]int]int
-	hosts              map[int]bool
+	classOf            map[readingPoolPlace]int
+	rowClass           []int
+	hosts              []int
+	hostSeen           map[int]bool
 }
+
+type readingPoolPlace struct{ host, run int }
 
 type readingPoolClass struct{ row, rows, columns, column int }
 
@@ -26,64 +30,85 @@ func (s *readingSearch) poolHost(i int) int {
 }
 
 func (s *readingSearch) poolClasses() (size int, ok, classed bool) {
-	if s.r.noShortcuts {
+	if !s.shortens {
 		return 0, false, false
 	}
 	r, p := s.r, &s.pool
 	live, next := r.live, r.next
-	if !s.chargeProduct(2, len(s.pooled)) {
+	rows, ok := s.chargeWalk(len(s.pooled))
+	if !ok {
 		return 0, false, true
 	}
 	if p.classOf == nil {
-		p.classOf, p.hosts = map[[2]int]int{}, map[int]bool{}
+		p.classOf, p.hostSeen = map[readingPoolPlace]int{}, map[int]bool{}
 	}
 	defer func() {
 		clear(p.classOf)
-		clear(p.hosts)
+		clear(p.hostSeen)
 	}()
-	p.classes = p.classes[:0]
-	for _, i := range s.pooled {
+	p.classes, p.hosts = p.classes[:0], p.hosts[:0]
+	p.rowClass = readingBuffer(p.rowClass, len(s.pooled))
+	siblings := 0
+	for row, i := range s.pooled {
+		rows.visit()
+		p.rowClass[row] = -1
 		host := s.poolHost(i)
 		if host < -1 {
 			continue
 		}
-		place := [2]int{host, s.order.liveRun[i]}
+		place := readingPoolPlace{host, s.order.liveRun[i]}
 		class, known := p.classOf[place]
 		switch {
 		case !known:
 			class = len(p.classes)
-			p.classOf[place], p.hosts[host] = class, true
+			p.classOf[place] = class
 			p.classes = append(p.classes, readingPoolClass{row: i})
+			if !p.hostSeen[host] {
+				p.hostSeen[host] = true
+				p.hosts = append(p.hosts, host)
+				siblings += len(next.siblingsOf(host))
+			}
 		case live.key[p.classes[class].row] != live.key[i] || live.claimed[p.classes[class].row] != live.claimed[i]:
 			return 0, false, false
 		}
+		p.rowClass[row] = class
 		p.classes[class].rows++
 	}
-	for host := range p.hosts {
-		siblings := next.siblingsOf(host)
-		if !s.charge(len(siblings)) {
-			return 0, false, true
-		}
-		for _, j := range siblings {
-			if s.inverse[j] >= 0 || len(next.children[j]) > 0 {
+	columns, ok := s.chargeWalk(siblings)
+	if !ok {
+		return 0, false, true
+	}
+	for _, host := range p.hosts {
+		for _, j := range next.siblingsOf(host) {
+			columns.visit()
+			if s.inverse[j] >= 0 {
 				continue
 			}
-			if class, known := p.classOf[[2]int{host, s.order.nextRun[j]}]; known && r.editable(p.classes[class].row, j) {
+			if class, known := p.classOf[readingPoolPlace{host, s.order.nextRun[j]}]; known && s.pools(p.classes[class].row, j) && r.editable(p.classes[class].row, j) {
 				p.classes[class].columns++
 				p.classes[class].column = j
 			}
 		}
 	}
+	sizes, ok := s.chargeWalk(len(p.classes))
+	if !ok {
+		return 0, false, true
+	}
 	for _, class := range p.classes {
+		sizes.visit()
 		size += min(class.rows, class.columns)
 	}
-	for _, i := range s.pooled {
+	agreements, ok := s.chargeWalk(len(s.pooled))
+	if !ok {
+		return 0, false, true
+	}
+	for row, i := range s.pooled {
+		agreements.visit()
 		s.pooledAs[i] = -1
-		host := s.poolHost(i)
-		if host < -1 {
+		if p.rowClass[row] < 0 {
 			continue
 		}
-		switch class := p.classes[p.classOf[[2]int{host, s.order.liveRun[i]}]]; {
+		switch class := p.classes[p.rowClass[row]]; {
 		case class.columns == 0:
 		case class.rows == 1 && class.columns == 1:
 			s.pooledAs[i] = class.column
@@ -123,7 +148,7 @@ func (s *readingSearch) poolEdits() (int, bool) {
 			return 0, false
 		}
 		for _, j := range siblings {
-			if s.inverse[j] >= 0 || len(next.children[j]) > 0 || s.order.nextRun[j] != s.order.liveRun[i] || !r.editable(i, j) {
+			if s.inverse[j] >= 0 || !s.pools(i, j) || !r.editable(i, j) {
 				continue
 			}
 			column, known := p.columnOf[j]

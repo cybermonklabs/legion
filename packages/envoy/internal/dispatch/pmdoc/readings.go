@@ -35,6 +35,7 @@ type readingEvent struct {
 	phase        readingPhase
 	part         *readingPart
 	strict       *readingSet
+	reading      *readingSet
 	complete     bool
 	degraded     bool
 	share, spent int
@@ -581,7 +582,7 @@ func (r *readings) decideFree(part *readingPart, strict *readingSet, left *int) 
 	if needEdited {
 		phaseShare := *left
 		edited, ok := r.searchWith(part, &readingFree{liveRun: liveRun, nextRun: nextRun, edits: true, prefer: strict.chosen}, nil, left)
-		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: readingPhaseEdited, complete: ok && edited.found, share: phaseShare, spent: phaseShare - *left})
+		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: readingPhaseEdited, complete: ok && edited.found, share: phaseShare, spent: phaseShare - *left, reading: edited})
 		if !ok || !edited.found {
 			r.withhold(part, strict)
 			return true
@@ -591,7 +592,7 @@ func (r *readings) decideFree(part *readingPart, strict *readingSet, left *int) 
 	if needLoose {
 		phaseShare := *left
 		loose, ok := r.searchWith(part, &readingFree{liveRun: liveRun, nextRun: nextRun, prefer: strict.chosen}, nil, left)
-		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: readingPhaseLoose, complete: ok && loose.found, share: phaseShare, spent: phaseShare - *left})
+		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: readingPhaseLoose, complete: ok && loose.found, share: phaseShare, spent: phaseShare - *left, reading: loose})
 		if !ok || !loose.found {
 			r.withhold(part, strict)
 			return true

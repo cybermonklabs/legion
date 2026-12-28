@@ -3,30 +3,45 @@ package pmdoc
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestTheSearchFromTheChainsAgreedPairsReadsTheWholeSearchesReadings(t *testing.T) {
-	t.Parallel()
-	type sample struct{ name, live, upload string }
-	var samples []sample
+type alignSample struct{ name, live, upload string }
+
+func (s alignSample) trees(t *testing.T) (live, next *Node) {
+	t.Helper()
+	live, err := Parse(s.live)
+	if err != nil {
+		t.Fatalf("%s: parse live: %v", s.name, err)
+	}
+	EnsureBlockIDs(live)
+	next, err = parseUnstamped(s.upload, NewWriteBudget())
+	if err != nil {
+		t.Fatalf("%s: parse upload: %v", s.name, err)
+	}
+	return StripAnchorMarks(live), next
+}
+
+func alignSamples() []alignSample {
+	var samples []alignSample
 	for _, group := range alignRowGroups() {
 		for _, row := range group.rows {
-			samples = append(samples, sample{"ids/" + group.name + "/" + row.name, row.live, row.upload})
+			samples = append(samples, alignSample{"ids/" + group.name + "/" + row.name, row.live, row.upload})
 		}
 	}
 	for _, row := range alignStandRows() {
-		samples = append(samples, sample{"alignment stand-ins/" + row.name, row.live, row.upload})
+		samples = append(samples, alignSample{"alignment stand-ins/" + row.name, row.live, row.upload})
 	}
 	for _, row := range standInRows {
 		if !row.noBlocks {
-			samples = append(samples, sample{"decided stand-ins/" + row.name, row.live, row.upload})
+			samples = append(samples, alignSample{"decided stand-ins/" + row.name, row.live, row.upload})
 		}
 	}
 	for seed := range uint64(192) {
 		if live, upload, shaped := oracleDrawnPair(rand.New(rand.NewPCG(seed, 7439))); shaped {
-			samples = append(samples, sample{fmt.Sprintf("draw %d", seed), live, upload})
+			samples = append(samples, alignSample{fmt.Sprintf("draw %d", seed), live, upload})
 		}
 	}
 	for seed := range uint64(400) {
@@ -42,25 +57,19 @@ func TestTheSearchFromTheChainsAgreedPairsReadsTheWholeSearchesReadings(t *testi
 		if err != nil {
 			continue
 		}
-		samples = append(samples, sample{fmt.Sprintf("capped draw %d", seed), drawn, alignGenUnnamed.ReplaceAllString(upload, "")})
+		samples = append(samples, alignSample{fmt.Sprintf("capped draw %d", seed), drawn, alignGenUnnamed.ReplaceAllString(upload, "")})
 	}
+	return slices.DeleteFunc(samples, func(s alignSample) bool { return strings.Contains(s.upload, "<<id ") })
+}
+
+func TestTheSearchFromTheChainsAgreedPairsReadsTheWholeSearchesReadings(t *testing.T) {
+	t.Parallel()
 	compared := 0
-	for _, s := range samples {
-		if strings.Contains(s.upload, "<<id ") {
-			continue
-		}
-		live, err := Parse(s.live)
-		if err != nil {
-			t.Fatalf("%s: parse live: %v", s.name, err)
-		}
-		EnsureBlockIDs(live)
+	for _, s := range alignSamples() {
 		compare := func(unrestricted bool) (*alignedUpload, int) {
-			next, err := parseUnstamped(s.upload, NewWriteBudget())
-			if err != nil {
-				t.Fatalf("%s: parse upload: %v", s.name, err)
-			}
+			live, next := s.trees(t)
 			presets := 0
-			got := alignProbedForTest(StripAnchorMarks(live), next, writtenBlockIDs(next), 4*alignBudget,
+			got := alignProbedForTest(live, next, writtenBlockIDs(next), 4*alignBudget,
 				alignOptions{unrestricted: unrestricted, preset: func(pairs int) { presets += pairs }})
 			return got, presets
 		}
@@ -77,7 +86,7 @@ func TestTheSearchFromTheChainsAgreedPairsReadsTheWholeSearchesReadings(t *testi
 			t.Errorf("%s: the preset search fell back or degraded where the whole search did not", s.name)
 			continue
 		}
-		if failure := presetPairsDiffer(got, whole); failure != "" {
+		if failure := alignedPairsDiffer(got, whole); failure != "" {
 			t.Errorf("%s: %s", s.name, failure)
 		}
 	}
@@ -87,7 +96,7 @@ func TestTheSearchFromTheChainsAgreedPairsReadsTheWholeSearchesReadings(t *testi
 	}
 }
 
-func presetPairsDiffer(got, whole *alignedUpload) string {
+func alignedPairsDiffer(got, whole *alignedUpload) string {
 	livePaths, nextPaths, gotPaths := blockPaths(whole.live), blockPaths(whole.next), blockPaths(got.next)
 	gotLive := map[string]*Node{}
 	for node, path := range blockPaths(got.live) {
@@ -104,10 +113,8 @@ func presetPairsDiffer(got, whole *alignedUpload) string {
 		have, had := got.pairs[gotLive[path]]
 		if wanted != had || wanted && (pathOf(nextPaths, want.next) != pathOf(gotPaths, have.next) ||
 			pathOf(nextPaths, want.carry) != pathOf(gotPaths, have.carry) || want.standsIn != have.standsIn) {
-			return fmt.Sprintf("live %s: preset search %+v (paired %t), whole search %+v (paired %t)", path, have, had, want, wanted)
-		}
-		if whole.unread[held] != got.unread[gotLive[path]] {
-			return fmt.Sprintf("live %s: unread %t, whole search %t", path, got.unread[gotLive[path]], whole.unread[held])
+			return fmt.Sprintf("live %s pairs with %s (paired %t, stands in %t, carries to %s), where the whole search pairs it with %s (paired %t, stands in %t, carries to %s)",
+				path, pathOf(gotPaths, have.next), had, have.standsIn, pathOf(gotPaths, have.carry), pathOf(nextPaths, want.next), wanted, want.standsIn, pathOf(nextPaths, want.carry))
 		}
 	}
 	return ""

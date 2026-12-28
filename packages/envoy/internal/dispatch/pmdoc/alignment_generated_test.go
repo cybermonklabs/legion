@@ -138,11 +138,13 @@ type alignedPhase struct {
 	name         readingPhase
 	complete     bool
 	share, spent int
+	reading      *readingSet
 }
 
 type alignedPart struct {
 	id, share, spent           int
 	strictComplete, degraded   bool
+	strict                     *readingSet
 	live, next                 []*Node
 	scopeLive, scopeNext       []*Node
 	residualLive, residualNext []*Node
@@ -150,9 +152,9 @@ type alignedPart struct {
 }
 
 type alignOptions struct {
-	unrestricted, reversed, owners bool
-	preset                         func(pairs int)
-	walks                          *readingWalks
+	unrestricted, reversed, owners, noShortcuts bool
+	preset                                      func(pairs int)
+	walks                                       *readingWalks
 }
 
 type alignedWrites struct {
@@ -212,7 +214,7 @@ func alignForTest(live, next *Node, written map[string]string, budget int) *alig
 func alignProbedForTest(live, next *Node, written map[string]string, budget int, options alignOptions) *alignedUpload {
 	a := newAligner(live, next, written, budget)
 	r := a.newReadings(live, next)
-	r.unrestricted, r.reverseParts, r.walks = options.unrestricted, options.reversed, options.walks
+	r.unrestricted, r.reverseParts, r.walks, r.noShortcuts = options.unrestricted, options.reversed, options.walks, options.noShortcuts
 	got := &alignedUpload{live: live, next: next, undecided: map[*Node]bool{}}
 	phases := map[int][]alignedPhase{}
 	original := map[int]*alignedPart{}
@@ -260,13 +262,13 @@ func alignProbedForTest(live, next *Node, written map[string]string, budget int,
 				before = alignedWritesOf(r, event.part)
 			}
 		case readingEventPhase:
-			phases[event.part.id] = append(phases[event.part.id], alignedPhase{name: event.phase, complete: event.complete, share: event.share, spent: event.spent})
+			phases[event.part.id] = append(phases[event.part.id], alignedPhase{name: event.phase, complete: event.complete, share: event.share, spent: event.spent, reading: event.reading})
 		case readingEventPart:
 			part := event.part
 			if options.owners {
 				got.owners = append(got.owners, before.outside(r, part.id)...)
 			}
-			captured := alignedPart{id: part.id, share: event.share, spent: event.spent, strictComplete: event.strict != nil, degraded: event.degraded,
+			captured := alignedPart{id: part.id, share: event.share, spent: event.spent, strictComplete: event.strict != nil, degraded: event.degraded, strict: event.strict,
 				residualLive: nodes(r.live, part.live), residualNext: nodes(r.next, part.next), phases: phases[part.id]}
 			if first := original[part.id]; first != nil {
 				captured.live, captured.next = first.live, first.next

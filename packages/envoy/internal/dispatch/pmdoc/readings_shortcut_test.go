@@ -9,72 +9,70 @@ import (
 	"testing"
 )
 
-func alignShortenedForTest(live, next *Node, written map[string]string, budget int, noShortcuts bool) (*alignedUpload, bool) {
-	a := newAligner(live, next, written, budget)
-	r := a.newReadings(live, next)
-	r.noShortcuts = noShortcuts
-	complete := true
-	r.trace = func(_ *readings, event readingEvent) {
-		switch event.kind {
-		case readingEventPreparation:
-			complete = complete && event.complete
-		case readingEventPart:
-			complete = complete && event.strict != nil && !event.degraded
-		}
-	}
-	r.force()
-	r.decide()
-	r.apply()
-	return &alignedUpload{live: live, next: next, pairs: a.pairs, unread: a.unread, charged: budget - a.left}, complete
+func alignedComplete(got *alignedUpload) bool {
+	return got.prepared && !got.fellBack && got.degraded == 0
 }
 
-func shortenedPairsDiffer(got, whole *alignedUpload) string {
-	nextPaths := blockPaths(whole.next)
-	name := func(node *Node) string {
-		if node == nil {
-			return "none"
-		}
-		return nextPaths[node]
+func readingSetsDiffer(got, want *readingSet) string {
+	switch {
+	case got == nil && want == nil:
+		return ""
+	case got == nil || want == nil:
+		return fmt.Sprintf("holds a reading %t, where the whole search holds one %t", got != nil, want != nil)
 	}
-	for held, path := range blockPaths(whole.live) {
-		want, wanted := whole.pairs[held]
-		have, had := got.pairs[held]
-		if wanted != had || want.next != have.next || want.carry != have.carry || want.standsIn != have.standsIn {
-			return fmt.Sprintf("live %s pairs with %s (paired %t, stands in %t, carries to %s), where the whole search pairs it with %s (paired %t, stands in %t, carries to %s)",
-				path, name(have.next), had, have.standsIn, name(have.carry), name(want.next), wanted, want.standsIn, name(want.carry))
+	if got.found != want.found || got.unchanged != want.unchanged || got.edits != want.edits || got.moves != want.moves ||
+		got.carried != want.carried || got.adjacent != want.adjacent || !slices.Equal(got.agreed, want.agreed) ||
+		!slices.Equal(got.keptUnchanged, want.keptUnchanged) || !slices.Equal(got.inEveryRun, want.inEveryRun) ||
+		!slices.Equal(got.chosen, want.chosen) || !slices.Equal(got.fixed, want.fixed) {
+		return fmt.Sprintf("reads %+v, where the whole search reads %+v", *got, *want)
+	}
+	return ""
+}
+
+func alignedReadingsDiffer(got, whole *alignedUpload) string {
+	for _, part := range whole.parts {
+		at := slices.IndexFunc(got.parts, func(other alignedPart) bool { return other.id == part.id })
+		if at < 0 {
+			return fmt.Sprintf("part %d of the whole search is missing", part.id)
 		}
-		if got.unread[held] != whole.unread[held] {
-			return fmt.Sprintf("live %s is unread %t, where the whole search leaves it unread %t", path, got.unread[held], whole.unread[held])
+		if failure := readingSetsDiffer(got.parts[at].strict, part.strict); failure != "" {
+			return fmt.Sprintf("part %d's strict search %s", part.id, failure)
+		}
+		for _, phase := range part.phases {
+			held := slices.IndexFunc(got.parts[at].phases, func(other alignedPhase) bool { return other.name == phase.name })
+			if held < 0 {
+				return fmt.Sprintf("part %d has no %s phase, where the whole search has one", part.id, phase.name)
+			}
+			if failure := readingSetsDiffer(got.parts[at].phases[held].reading, phase.reading); failure != "" {
+				return fmt.Sprintf("part %d's %s search %s", part.id, phase.name, failure)
+			}
 		}
 	}
 	return ""
 }
 
-func shortcutsDiffer(live, next *Node, budget int) (failure string, compared, shortened bool) {
-	written := writtenBlockIDs(next)
-	whole, complete := alignShortenedForTest(live, next, written, budget, true)
-	if !complete {
+func shortcutsDiffer(trees func() (live, next *Node), budget int) (failure string, compared, shortened bool) {
+	run := func(options alignOptions) *alignedUpload {
+		live, next := trees()
+		return alignProbedForTest(live, next, writtenBlockIDs(next), budget, options)
+	}
+	whole := run(alignOptions{noShortcuts: true})
+	if !alignedComplete(whole) {
 		return "", false, false
 	}
-	got, complete := alignShortenedForTest(live, next, written, budget, false)
-	if !complete {
-		return fmt.Sprintf("the search with its shortcuts did not complete within %d units, where the whole search completed in %d", budget, whole.charged), true, false
+	walks := &readingWalks{}
+	got := run(alignOptions{walks: walks})
+	switch {
+	case !alignedComplete(got):
+		return fmt.Sprintf("with headroom of %d units the shortened search did not complete, where the whole search completed in %d", budget, whole.charged), true, false
+	case walks.overdrawn > 0:
+		return fmt.Sprintf("the walks visited %d blocks past their charge, of %d visited for %d charged", walks.overdrawn, walks.visited, walks.charged), true, false
 	}
-	return shortenedPairsDiffer(got, whole), true, got.charged != whole.charged
-}
-
-func shortcutTrees(t *testing.T, liveText, uploadText string) (live, next *Node) {
-	t.Helper()
-	live, err := Parse(liveText)
-	if err != nil {
-		t.Fatalf("parse the live document: %v", err)
+	failure = alignedPairsDiffer(got, whole)
+	if failure == "" {
+		failure = alignedReadingsDiffer(got, whole)
 	}
-	EnsureBlockIDs(live)
-	next, err = parseUnstamped(uploadText, NewWriteBudget())
-	if err != nil {
-		t.Fatalf("parse the upload: %v", err)
-	}
-	return StripAnchorMarks(live), next
+	return failure, true, got.charged != whole.charged
 }
 
 func shortcutLines(count int, text func(int) string) string {
@@ -141,11 +139,11 @@ func shortcutRandomPair(seed uint64) (live, upload string) {
 	return strings.Join(blocks, "\n\n") + "\n", strings.Join(next, "\n\n") + "\n"
 }
 
-func TestTheShortenedSearchReadsTheWholeSearchesPairsOnTheDrawnDocuments(t *testing.T) {
+func TestWithHeadroomTheShortenedSearchCompletesAndReadsTheWholeSearchesReadingsOnTheDrawnDocuments(t *testing.T) {
 	t.Parallel()
 	compared, shortened := 0, 0
-	check := func(name string, live, next *Node) {
-		failure, done, shorter := shortcutsDiffer(live, next, 4*alignBudget)
+	check := func(name string, trees func() (live, next *Node)) {
+		failure, done, shorter := shortcutsDiffer(trees, 4*alignBudget)
 		if failure != "" {
 			t.Errorf("%s: %s", name, failure)
 		}
@@ -156,47 +154,25 @@ func TestTheShortenedSearchReadsTheWholeSearchesPairsOnTheDrawnDocuments(t *test
 			shortened++
 		}
 	}
-	type sample struct{ name, live, upload string }
-	var samples []sample
-	for _, group := range alignRowGroups() {
-		for _, row := range group.rows {
-			samples = append(samples, sample{"ids/" + group.name + "/" + row.name, row.live, row.upload})
-		}
-	}
-	for _, row := range alignStandRows() {
-		samples = append(samples, sample{"alignment stand-ins/" + row.name, row.live, row.upload})
-	}
-	for _, row := range standInRows {
-		if !row.noBlocks {
-			samples = append(samples, sample{"decided stand-ins/" + row.name, row.live, row.upload})
-		}
-	}
-	for seed := range uint64(192) {
-		if live, upload, shaped := oracleDrawnPair(rand.New(rand.NewPCG(seed, 7439))); shaped {
-			samples = append(samples, sample{fmt.Sprintf("oracle draw %d", seed), live, upload})
-		}
-	}
+	samples := alignSamples()
 	for seed := range uint64(20_000) {
 		live, upload := shortcutRandomPair(seed)
-		samples = append(samples, sample{fmt.Sprintf("random document %d", seed), live, upload})
+		samples = append(samples, alignSample{fmt.Sprintf("random document %d", seed), live, upload})
 	}
 	for _, s := range samples {
-		if strings.Contains(s.upload, "<<id ") {
-			continue
-		}
-		live, next := shortcutTrees(t, s.live, s.upload)
-		check(s.name, live, next)
+		check(s.name, func() (live, next *Node) { return s.trees(t) })
 	}
 	for seed := range uint64(alignGenSeeds) {
 		draw := alignGenDrawLive(t, seed, alignGenCaps)
-		live := StripAnchorMarks(draw.live)
 		_, _, _, upload := draw.edit(t)
 		for _, text := range []string{draw.markdown, upload} {
-			next, err := parseUnstamped(text, NewWriteBudget())
-			if err != nil {
-				t.Fatalf("seed %d: parse the upload: %v\n%s", seed, err, text)
-			}
-			check(fmt.Sprintf("seed %d", seed), live, next)
+			check(fmt.Sprintf("seed %d", seed), func() (live, next *Node) {
+				next, err := parseUnstamped(text, NewWriteBudget())
+				if err != nil {
+					t.Fatalf("seed %d: parse the upload: %v\n%s", seed, err, text)
+				}
+				return StripAnchorMarks(draw.live), next
+			})
 		}
 	}
 	t.Logf("compared %d uploads with the whole search; the shortcuts changed the work of %d", compared, shortened)
@@ -205,10 +181,9 @@ func TestTheShortenedSearchReadsTheWholeSearchesPairsOnTheDrawnDocuments(t *test
 	}
 }
 
-func TestTheShortenedSearchReadsTheWholeSearchesPairsOnTheReadingsSearchShapes(t *testing.T) {
+func TestWithHeadroomTheShortenedSearchCompletesAndReadsTheWholeSearchesReadingsOnTheReadingsSearchShapes(t *testing.T) {
 	t.Parallel()
-	type shape struct{ name, live, upload string }
-	shapes := []shape{
+	shapes := []alignSample{
 		{
 			"a unique line between two upload edits it could take",
 			"x1\n\nx2\n\nu1\n\nOld\n\nu2\n", "u1\n\nNew\n\nu2\n\nx1\n\nx2\n\nOther\n",
@@ -228,6 +203,10 @@ func TestTheShortenedSearchReadsTheWholeSearchesPairsOnTheReadingsSearchShapes(t
 		{
 			"a repeated line replaced beside copies of another",
 			"b\n\nU0\n\na\n\na\n\nb\n\nU1\n", "a\n\nU0\n\na\n\ny\n\nU1\n",
+		},
+		{
+			"two copied quotes of equal lines, one kept with a line replaced",
+			"> a\n>\n> a\n\n> a\n>\n> a\n\na\n", "> a\n>\n> b\n\nb\n",
 		},
 		{
 			"the kept line moved past half the lines replaced",
@@ -267,23 +246,22 @@ func TestTheShortenedSearchReadsTheWholeSearchesPairsOnTheReadingsSearchShapes(t
 		},
 	}
 	for _, count := range []int{2, 3, 8, 32} {
-		shapes = append(shapes, shape{fmt.Sprintf("%d equal lines, all replaced", count), shortcutLines(count, shortcutText("a")), shortcutLines(count, shortcutText("b"))})
+		shapes = append(shapes, alignSample{fmt.Sprintf("%d equal lines, all replaced", count), shortcutLines(count, shortcutText("a")), shortcutLines(count, shortcutText("b"))})
 	}
 	for _, count := range []int{2, 4, 6, 9, 12} {
 		shapes = append(shapes,
-			shape{fmt.Sprintf("%d equal lines, the first half replaced", count), shortcutLines(count, shortcutText("a")), shortcutLines(count, shortcutSplit(count/2, "b", "a"))},
-			shape{fmt.Sprintf("%d equal lines, the last half replaced", count), shortcutLines(count, shortcutText("a")), shortcutLines(count, shortcutSplit((count+1)/2, "a", "b"))},
-			shape{fmt.Sprintf("%d equal lines, all but one replaced", count), shortcutLines(count, shortcutText("a")), shortcutLines(count, shortcutSplit(count-1, "b", "a"))},
+			alignSample{fmt.Sprintf("%d equal lines, the first half replaced", count), shortcutLines(count, shortcutText("a")), shortcutLines(count, shortcutSplit(count/2, "b", "a"))},
+			alignSample{fmt.Sprintf("%d equal lines, the last half replaced", count), shortcutLines(count, shortcutText("a")), shortcutLines(count, shortcutSplit((count+1)/2, "a", "b"))},
+			alignSample{fmt.Sprintf("%d equal lines, all but one replaced", count), shortcutLines(count, shortcutText("a")), shortcutLines(count, shortcutSplit(count-1, "b", "a"))},
 		)
 	}
 	for _, count := range []int{2, 4, 8} {
-		shapes = append(shapes, shape{fmt.Sprintf("%d rows, each status changed", count), shortcutRows(count, shortcutText("Status: open")), shortcutRows(count, shortcutText("Status: done"))})
+		shapes = append(shapes, alignSample{fmt.Sprintf("%d rows, each status changed", count), shortcutRows(count, shortcutText("Status: open")), shortcutRows(count, shortcutText("Status: done"))})
 	}
 	for _, s := range shapes {
 		t.Run(s.name, func(t *testing.T) {
 			t.Parallel()
-			live, next := shortcutTrees(t, s.live, s.upload)
-			failure, compared, _ := shortcutsDiffer(live, next, 1<<40)
+			failure, compared, _ := shortcutsDiffer(func() (live, next *Node) { return s.trees(t) }, 1<<40)
 			if !compared {
 				t.Fatal("the whole search did not complete, so the row compares nothing")
 			}
@@ -291,6 +269,50 @@ func TestTheShortenedSearchReadsTheWholeSearchesPairsOnTheReadingsSearchShapes(t
 				t.Error(failure)
 			}
 		})
+	}
+}
+
+func TestEveryRunLeavesTheSameShareAndStandInsAfterAPartRunsOutAmongThePoolsHosts(t *testing.T) {
+	t.Parallel()
+	s := alignSample{
+		"a changed paragraph and quote, then a changed list",
+		"Kept1\n\nOld root\n\n> Old inner\n>\n> Same\n\nKept2\n\n- P1\n- P2\n- P3\n- P4\n\nKept3\n",
+		"Kept1\n\nNew root\n\n> New inner\n>\n> Same\n\nKept2\n\n- Q1\n- Q2\n- Q3\n- Q4\n\nKept3\n",
+	}
+	run := func(budget int) *alignedUpload {
+		live, next := s.trees(t)
+		return alignProbedForTest(live, next, writtenBlockIDs(next), budget, alignOptions{})
+	}
+	lifted := run(4 * alignBudget)
+	if !alignedComplete(lifted) || len(lifted.parts) != 2 {
+		t.Fatalf("the lifted alignment completed %t in %d parts, want it complete in two", alignedComplete(lifted), len(lifted.parts))
+	}
+	before, edited := 0, -1
+	for _, phase := range lifted.parts[0].phases {
+		if phase.name == readingPhaseEdited {
+			edited = phase.spent
+			break
+		}
+		before += phase.spent
+	}
+	if edited < 0 {
+		t.Fatal("the first part runs no edited search, so no pool's hosts are walked")
+	}
+	from, to := lifted.preparationSpent+2*before, lifted.preparationSpent+2*(before+edited)+2
+	for budget := from; budget <= to; budget++ {
+		var seen string
+		for range 16 {
+			got := run(budget)
+			shares := make([]int, len(got.parts))
+			for at, part := range got.parts {
+				shares[at] = part.share
+			}
+			reading := fmt.Sprintf("shares %v, stand-ins %v", shares, shortcutStands(got))
+			if seen != "" && reading != seen {
+				t.Fatalf("at a budget of %d units one run leaves %s and another %s", budget, seen, reading)
+			}
+			seen = reading
+		}
 	}
 }
 
@@ -308,36 +330,36 @@ func shortcutStands(got *alignedUpload) map[string]string {
 func TestTheReadingsSearchShapesStandInWhereEveryReadingAgrees(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, live, upload string
-		stands             map[string]string
+		alignSample
+		stands map[string]string
 	}{
 		{
-			name: "each changed status stands in for its replacement between its unique rows",
-			live: shortcutRows(3, shortcutText("Status: open")), upload: shortcutRows(3, shortcutText("Status: done")),
-			stands: map[string]string{"0": "0", "1": "1", "2": "2", "3": "3", "4": "4", "5": "5"},
+			alignSample{"each changed status stands in for its replacement between its unique rows",
+				shortcutRows(3, shortcutText("Status: open")), shortcutRows(3, shortcutText("Status: done"))},
+			map[string]string{"0": "0", "1": "1", "2": "2", "3": "3", "4": "4", "5": "5"},
 		},
 		{
-			name: "no replaced equal line stands in, since any of them reads as any replacement",
-			live: shortcutLines(4, shortcutText("a")), upload: shortcutLines(4, shortcutText("b")),
-			stands: map[string]string{"0": "0"},
+			alignSample{"no replaced equal line stands in, since any of them reads as any replacement",
+				shortcutLines(4, shortcutText("a")), shortcutLines(4, shortcutText("b"))},
+			map[string]string{"0": "0"},
 		},
 		{
-			name: "neither of two equal lines stands in when one is kept and one replaced, since either can be the kept one",
-			live: shortcutLines(2, shortcutText("a")), upload: "Kept.\n\na\n\nb\n",
-			stands: map[string]string{"0": "0"},
+			alignSample{"neither of two equal lines stands in when one is kept and one replaced, since either can be the kept one",
+				shortcutLines(2, shortcutText("a")), "Kept.\n\na\n\nb\n"},
+			map[string]string{"0": "0"},
 		},
 		{
-			name: "a unique line between unique neighbours does not stand in where an edit past a neighbour reads as well",
-			live: "x1\n\nx2\n\nu1\n\nOld\n\nu2\n", upload: "u1\n\nNew\n\nu2\n\nx1\n\nx2\n\nOther\n",
-			stands: map[string]string{"0": "3", "1": "4", "2": "0", "4": "2"},
+			alignSample{"a unique line between unique neighbours does not stand in where an edit past a neighbour reads as well",
+				"x1\n\nx2\n\nu1\n\nOld\n\nu2\n", "u1\n\nNew\n\nu2\n\nx1\n\nx2\n\nOther\n"},
+			map[string]string{"0": "3", "1": "4", "2": "0", "4": "2"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			live, next := shortcutTrees(t, row.live, row.upload)
-			got, complete := alignShortenedForTest(live, next, writtenBlockIDs(next), alignBudget, false)
-			if !complete || len(got.unread) > 0 {
-				t.Fatalf("the alignment completed %t and left %d blocks unread", complete, len(got.unread))
+			live, next := row.trees(t)
+			got := alignProbedForTest(live, next, writtenBlockIDs(next), alignBudget, alignOptions{})
+			if !alignedComplete(got) || len(got.unread) > 0 {
+				t.Fatalf("the alignment completed %t and left %d blocks unread", alignedComplete(got), len(got.unread))
 			}
 			if stands := shortcutStands(got); !maps.Equal(stands, row.stands) {
 				t.Errorf("the stand-ins are %v, want %v", stands, row.stands)
@@ -356,22 +378,26 @@ func TestEachReadingsSearchShapeIsReadWhollyWithinTheCodesBudget(t *testing.T) {
 		return stands
 	}
 	for _, row := range []struct {
-		name, live, upload string
-		stands             map[string]string
+		alignSample
+		stands map[string]string
 	}{
-		{"4,096 equal lines, all replaced", shortcutLines(4_096, shortcutText("a")), shortcutLines(4_096, shortcutText("b")), map[string]string{"0": "0"}},
-		{"4,096 equal lines, the first half replaced", shortcutLines(4_096, shortcutText("a")), shortcutLines(4_096, shortcutSplit(2_048, "b", "a")), map[string]string{"0": "0"}},
-		{"4,096 equal lines, the last half replaced", shortcutLines(4_096, shortcutText("a")), shortcutLines(4_096, shortcutSplit(2_048, "a", "b")), map[string]string{"0": "0"}},
-		{"32 rows, each status changed", shortcutRows(32, shortcutText("Status: open")), shortcutRows(32, shortcutText("Status: done")), same(64)},
-		{"256 rows, each status changed", shortcutRows(256, shortcutText("Status: open")), shortcutRows(256, shortcutText("Status: done")), same(512)},
-		{"2,048 rows, each status changed", shortcutRows(2_048, shortcutText("Status: open")), shortcutRows(2_048, shortcutText("Status: done")), same(4_096)},
+		{alignSample{"4,096 equal lines, all replaced", shortcutLines(4_096, shortcutText("a")), shortcutLines(4_096, shortcutText("b"))}, map[string]string{"0": "0"}},
+		{alignSample{"4,096 equal lines, the first half replaced", shortcutLines(4_096, shortcutText("a")), shortcutLines(4_096, shortcutSplit(2_048, "b", "a"))}, map[string]string{"0": "0"}},
+		{alignSample{"4,096 equal lines, the last half replaced", shortcutLines(4_096, shortcutText("a")), shortcutLines(4_096, shortcutSplit(2_048, "a", "b"))}, map[string]string{"0": "0"}},
+		{alignSample{"32 rows, each status changed", shortcutRows(32, shortcutText("Status: open")), shortcutRows(32, shortcutText("Status: done"))}, same(64)},
+		{alignSample{"256 rows, each status changed", shortcutRows(256, shortcutText("Status: open")), shortcutRows(256, shortcutText("Status: done"))}, same(512)},
+		{alignSample{"2,048 rows, each status changed", shortcutRows(2_048, shortcutText("Status: open")), shortcutRows(2_048, shortcutText("Status: done"))}, same(4_096)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			live, next := shortcutTrees(t, row.live, row.upload)
-			got, complete := alignShortenedForTest(live, next, writtenBlockIDs(next), alignBudget, false)
-			if !complete || len(got.unread) > 0 {
-				t.Fatalf("the alignment completed %t and left %d blocks unread, having charged %d", complete, len(got.unread), got.charged)
+			live, next := row.trees(t)
+			walks := &readingWalks{}
+			got := alignProbedForTest(live, next, writtenBlockIDs(next), alignBudget, alignOptions{walks: walks})
+			if !alignedComplete(got) || len(got.unread) > 0 {
+				t.Fatalf("the alignment completed %t and left %d blocks unread, having charged %d", alignedComplete(got), len(got.unread), got.charged)
+			}
+			if walks.visited == 0 || walks.overdrawn > 0 {
+				t.Errorf("the walks visited %d blocks past their charge, of %d visited for %d charged", walks.overdrawn, walks.visited, walks.charged)
 			}
 			if stands := shortcutStands(got); !maps.Equal(stands, row.stands) {
 				t.Errorf("%d blocks stand in, want %d", len(stands), len(row.stands))

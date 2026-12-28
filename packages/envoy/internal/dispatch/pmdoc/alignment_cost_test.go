@@ -153,13 +153,13 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 			alignment := alignProbedForTest(live, next, written, alignBudget, alignOptions{walks: visits})
 			took := time.Since(started)
 			blocks := len(blockPaths(live))
-			t.Logf("%d live blocks, %d paired: readings charged %d of %d, fell back %t, %v; the moves walks visited %d blocks for %d units charged to them",
+			t.Logf("%d live blocks, %d paired: readings charged %d of %d, fell back %t, %v; the walks visited %d blocks for %d units charged to them",
 				blocks, len(alignment.pairs), alignment.charged, alignBudget, alignment.fellBack, took, visits.visited, visits.charged)
 			if visits.overdrawn > 0 {
-				t.Errorf("the moves walks visited %d blocks past the units charged to their walk, of %d visited for %d charged", visits.overdrawn, visits.visited, visits.charged)
+				t.Errorf("the walks visited %d blocks past the units charged to their walk, of %d visited for %d charged", visits.overdrawn, visits.visited, visits.charged)
 			}
 			if shape.walks && visits.visited == 0 {
-				t.Errorf("the moves walks visited no block, so no visit was held to a charge")
+				t.Errorf("the walks visited no block, so no visit was held to a charge")
 			}
 			if !shape.someUnpaired && len(alignment.pairs) != blocks {
 				t.Errorf("the alignment pairs %d of the %d live blocks, want each", len(alignment.pairs), blocks)
@@ -210,18 +210,10 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 //
 //nolint:paralleltest // it holds a write parse's time to twice another parse's, which tests running beside it would stretch.
 func TestAWriteParseOfAReadingsSearchShapeTakesAtMostTwiceAnUnchangedReupload(t *testing.T) {
-	lines := func(text string) string { return "Kept.\n\n" + strings.Repeat(text+"\n\n", 4_096) }
-	rows := func(count int, status string) string {
-		var markdown strings.Builder
-		for row := range count {
-			fmt.Fprintf(&markdown, "Row %d\n\n%s\n\n", row, status)
-		}
-		return markdown.String()
-	}
 	for _, shape := range []struct{ name, live, upload string }{
-		{name: "4,096 equal lines, all replaced", live: lines("a"), upload: lines("b")},
-		{name: "32 rows, each with its status line changed", live: rows(32, "Status: open"), upload: rows(32, "Status: done")},
-		{name: "256 rows, each with its status line changed", live: rows(256, "Status: open"), upload: rows(256, "Status: done")},
+		{name: "4,096 equal lines, all replaced", live: shortcutLines(4_096, shortcutText("a")), upload: shortcutLines(4_096, shortcutText("b"))},
+		{name: "32 rows, each with its status line changed", live: shortcutRows(32, shortcutText("Status: open")), upload: shortcutRows(32, shortcutText("Status: done"))},
+		{name: "256 rows, each with its status line changed", live: shortcutRows(256, shortcutText("Status: open")), upload: shortcutRows(256, shortcutText("Status: done"))},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			parsed := func(markdown string) *Node {

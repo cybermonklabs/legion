@@ -38,8 +38,8 @@ type readingSearch struct {
 	want               []int
 	shortens           bool
 	twin               []bool
-	mostUnchanged      int
-	mostEdits          int
+	unchangedBound     int
+	editsBound         int
 	settled            bool
 }
 
@@ -53,7 +53,7 @@ func (r *readings) searchFrom(part *readingPart, order *readingFree, candidates,
 	scope := r.scopeFor(part)
 	s := r.searcher
 	s.r, s.part, s.order, s.candidates = r, part, order, candidates
-	s.readingMeter, s.pairable = readingMeter{left: *left}, 0
+	s.readingMeter, s.pairable = readingMeter{left: *left, walks: r.walks}, 0
 	defer func() { *left = s.left }()
 	s.set = readingSet{unchanged: -1, edits: -1}
 	s.groups, s.groupOf, s.nextOf = scope.groups, scope.groupOf, scope.nextOf
@@ -97,7 +97,7 @@ func (r *readings) searchFrom(part *readingPart, order *readingFree, candidates,
 		return nil, false
 	}
 	s.settled = false
-	s.mostUnchanged, s.mostEdits = unchanged+s.pairable, edits+min(s.liveCount, s.nextCount)-s.pairable
+	s.unchangedBound, s.editsBound = s.mostUnchanged(unchanged), s.mostEdits(edits)
 	s.visit(0, unchanged, edits, 0)
 	if s.spent {
 		return nil, false
@@ -242,7 +242,7 @@ func (s *readingSearch) drop(i, j int) {
 }
 
 func (s *readingSearch) visit(at, unchanged, edits, away int) {
-	if s.spent || s.settled {
+	if s.stopped() {
 		return
 	}
 	free := s.part.live
@@ -260,15 +260,15 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 	if !s.charge(1) {
 		return
 	}
-	if unchanged+s.pairable < s.set.unchanged || unchanged+s.pairable == s.set.unchanged && s.set.found && away > s.set.moves {
+	if most := s.mostUnchanged(unchanged); most < s.set.unchanged || most == s.set.unchanged && s.set.found && away > s.set.moves {
 		return
 	}
-	if unchanged+s.pairable == s.set.unchanged && s.set.found && !s.r.exhaustive {
+	if s.mostUnchanged(unchanged) == s.set.unchanged && s.set.found && !s.r.exhaustive {
 		moves, valid := s.moves(nil, true)
 		if !valid || moves+s.cross.total > s.set.moves {
 			return
 		}
-		if moves+s.cross.total == s.set.moves && s.ranksEdits() && edits+min(s.liveCount, s.nextCount)-s.pairable+len(s.pooled) < s.set.edits {
+		if moves+s.cross.total == s.set.moves && s.ranksEdits() && s.mostEdits(edits) < s.set.edits {
 			return
 		}
 	}
@@ -343,7 +343,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 				s.drop(i+offset, j+offset)
 			}
 			s.took = s.took[:mark]
-			if s.spent || s.settled {
+			if s.stopped() {
 				return
 			}
 		}
@@ -366,7 +366,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 	case want == -1:
 		leftOutFirst = true
 	case want >= 0 && !s.r.same(i, want):
-		leftOutFirst = pooling && s.shortens && len(next.children[want]) == 0 && s.order.liveRun[i] == s.order.nextRun[want]
+		leftOutFirst = pooling && s.shortens && s.pools(i, want)
 	}
 	for phase := range 2 {
 		if (phase == 0) != leftOutFirst {
@@ -385,7 +385,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 				if needed && j != need || s.inverse[j] >= 0 || !s.r.editable(i, j) || !s.ranksEdits() && len(live.children[i]) == 0 {
 					continue
 				}
-				if pooling && len(next.children[j]) == 0 && s.order.liveRun[i] == s.order.nextRun[j] {
+				if pooling && s.pools(i, j) {
 					continue
 				}
 				if fits, ok := s.pinFits(i, j); !ok {
@@ -404,7 +404,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 				s.take(i, j, true)
 				s.visit(at+1, unchanged, edits+1, away)
 				s.drop(i, j)
-				if s.spent || s.settled {
+				if s.stopped() {
 					return
 				}
 			}
@@ -429,7 +429,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 		s.count(live.key[i], 1, false)
 		s.invalidate(i)
 		s.settle(i, readingUndecided)
-		if s.spent || s.settled {
+		if s.stopped() {
 			return
 		}
 	}
@@ -512,7 +512,7 @@ func (s *readingSearch) pinFits(i, j int) (fits, ok bool) {
 
 func (s *readingSearch) gapOf(i, host, unchanged, count int) (lo, hi int) {
 	set, live, next := &s.set, s.r.live, s.r.next
-	if !s.shortens || !s.order.edits || live.text[i] < 0 || !set.found || set.moves > 0 || unchanged+s.pairable > set.unchanged {
+	if !s.shortens || !s.order.edits || live.text[i] < 0 || !set.found || set.moves > 0 || s.mostUnchanged(unchanged) > set.unchanged {
 		return 0, count
 	}
 	lo, hi = 0, count
@@ -535,6 +535,22 @@ func (s *readingSearch) gapOf(i, host, unchanged, count int) (lo, hi int) {
 
 func (s *readingSearch) ranksEdits() bool {
 	return s.order == nil || s.order.edits
+}
+
+func (s *readingSearch) pools(i, j int) bool {
+	return len(s.r.next.children[j]) == 0 && s.order.liveRun[i] == s.order.nextRun[j]
+}
+
+func (s *readingSearch) mostUnchanged(unchanged int) int {
+	return unchanged + s.pairable
+}
+
+func (s *readingSearch) mostEdits(edits int) int {
+	return edits + min(s.liveCount, s.nextCount) - s.pairable + len(s.pooled)
+}
+
+func (s *readingSearch) stopped() bool {
+	return s.spent || s.settled
 }
 
 func (s *readingSearch) keepsBelowEachEdit() bool {
@@ -699,10 +715,15 @@ func (s *readingSearch) fold() {
 
 func (s *readingSearch) cannotChange() bool {
 	set := &s.set
-	if !s.shortens || set.unchanged != s.mostUnchanged || set.moves > 0 || s.order.edits && set.edits != s.mostEdits || !s.charge(len(set.agreed)) {
+	if !s.shortens || set.unchanged != s.unchangedBound || set.moves > 0 || s.order.edits && set.edits != s.editsBound {
+		return false
+	}
+	walk, ok := s.chargeWalk(len(set.agreed))
+	if !ok {
 		return false
 	}
 	for at, j := range set.agreed {
+		walk.visit()
 		if j != readingDisagree || !s.order.edits && !set.keptUnchanged[at] {
 			return false
 		}
