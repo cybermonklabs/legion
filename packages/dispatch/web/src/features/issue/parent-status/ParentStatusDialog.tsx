@@ -1,14 +1,14 @@
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useId, useRef } from "react";
 
 import type { StatusChangeEntry } from "../../../api/types";
-import { heldPress } from "../../../components/held-press";
+import { armHeldClick } from "../../../components/held-press";
 import { textPrimaryOnSurface } from "../../../theme/classes";
 import {
   backdrop50,
   borderDefault,
   card,
   dangerText,
-  secondaryButton,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
@@ -47,27 +47,32 @@ function ChoiceRow({
   question: ParentStatusQuestion;
 }): ReactNode {
   const sentenceId = useId();
+  const checkingId = useId();
   const { check, option } = choice;
   const label = CHOICE_LABELS[option];
   const writing = question.writing === option;
+  const checking = check.state === "checking";
+  const refusal = check.state === "refused" ? check.message : question.refusal;
   return (
     <li className="space-y-1">
-      <button
-        aria-describedby={sentenceId}
-        className={secondaryButton}
-        disabled={check.state !== "ready"}
-        {...heldPress(question.writing !== undefined || question.refusal !== undefined, () =>
-          question.choose(option)
-        )}
-        type="button"
+      <Button
+        aria-describedby={checking ? `${sentenceId} ${checkingId}` : sentenceId}
+        onClick={(event) => {
+          armHeldClick(event);
+          question.choose(option);
+        }}
+        pending={checking || question.writing !== undefined}
+        refused={refusal}
       >
         {writing ? "Saving…" : label}
-      </button>
+      </Button>
       <p className={`text-sm ${textSecondaryOnSurface}`} id={sentenceId}>
         {choiceSentence(option, question.key, question.status)}
       </p>
-      {check.state === "checking" ? (
-        <p className={`text-xs ${textMutedOnSurface}`}>Checking what this changes…</p>
+      {checking ? (
+        <p className={`text-xs ${textMutedOnSurface}`} id={checkingId}>
+          Checking what this changes…
+        </p>
       ) : check.state === "refused" ? (
         <p className={`text-xs ${dangerText}`}>{check.message}</p>
       ) : (
@@ -144,23 +149,12 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
             </p>
           )}
           <div className="flex items-center justify-end gap-2">
-            <button
-              className={secondaryButton}
-              disabled={closing}
-              onClick={question.close}
-              ref={keepRef}
-              type="button"
-            >
+            <Button onClick={question.close} pending={closing} ref={keepRef}>
               Keep as it is
-            </button>
-            <button
-              className={secondaryButton}
-              disabled={closing}
-              onClick={question.close}
-              type="button"
-            >
+            </Button>
+            <Button onClick={question.close} pending={closing}>
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       </div>
