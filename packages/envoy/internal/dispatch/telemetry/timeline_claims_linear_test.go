@@ -13,33 +13,34 @@ import (
 const claimsLinearFormer = "20261224013000_issue_lives_starting_state.up.sql"
 
 var claimsLinearColumns = map[string]string{
-	"stage_visits": "* EXCEPT (age_minutes, working_minutes, idle_minutes, starting_minutes), " +
+	"stage_visits": "* EXCEPT (age_minutes, working_minutes, idle_minutes, starting_minutes, checks), " +
+		"arrayMap(c -> (c.at, c.id, c.stage, c.session, c.check_issue, c.check, c.commit, c.verdict, c.retracted), checks), " +
 		"if(open OR ended_at > now64(3, 'UTC'), NULL, working_minutes), if(open OR ended_at > now64(3, 'UTC'), NULL, idle_minutes), " +
 		"if(open OR ended_at > now64(3, 'UTC'), NULL, starting_minutes)",
 	"issue_intervals": "project, issue_key, issue_type, position, from_at, if(open, NULL, to_at), if(open, NULL, minutes), " +
 		"kind, segment, state, person, detail, ref, open",
 }
 
-type claimViewControl struct {
+type viewControl struct {
 	what         string
 	replacements []string
 }
 
 var (
-	stageVisitsWideControls = []claimViewControl{
+	stageVisitsWideControls = []viewControl{
 		{"counts a claim state's start as its end", []string{"multiIf(e.3 = 3, 1, e.3 = 0, -1, 0)", "multiIf(e.3 = 3, 1, 0)"}},
 	}
-	stageVisitsEdgeControls = []claimViewControl{
+	stageVisitsEdgeControls = []viewControl{
 		{"reads no claim state that ends before it starts", []string{
 			"arrayFilter((c, ok) -> NOT ok, claims, ordered_claims) AS disordered_claims", "arrayFilter((c, ok) -> 0, claims, ordered_claims) AS disordered_claims"}},
 		{"reads a visit that ends before it starts against no state but those", []string{
 			"assumeNotNull(y.started_at), claims),", "assumeNotNull(y.started_at), disordered_claims),"}},
 	}
-	issueIntervalsWideControls = []claimViewControl{
+	issueIntervalsWideControls = []viewControl{
 		{"labels a moment by a claim that starts after it", []string{"f <= b AND t > b", "t > b"}},
 		{"labels a moment by the bound after it", []string{"arrayFill(e -> e.2 = 0, by_time)", "arrayReverseFill(e -> e.2 = 0, by_time)"}},
 	}
-	issueIntervalsEdgeControls = []claimViewControl{
+	issueIntervalsEdgeControls = []viewControl{
 		{"starts its bounds at 1970", []string{"[cuts[1]]", "[toDateTime64(0, 3, 'UTC')]"}},
 	}
 )
@@ -57,7 +58,13 @@ func TestStageVisitsMatchTheFormerViewOnWIDE(t *testing.T) {
 }
 
 func TestStageVisitsMatchTheFormerViewOnEDGE(t *testing.T) {
-	claimViewMatchesFormer(t, "stage_visits", "EDGE", stageVisitsEdgeControls)
+	store := claimViewMatchesFormer(t, "stage_visits", "EDGE", stageVisitsEdgeControls)
+	const query = "SELECT stage, vid LIKE 'check/%', arrayMap(c -> (c.id, c.request_id, c.attempt_id, c.ran), checks) " +
+		"FROM events.stage_visits WHERE project = 'EDGE' AND notEmpty(checks) ORDER BY vid"
+	const want = "tester\t1\t[('r1','step/s3','step/s3/EDGE-1/c1/1',true)]"
+	if got := store.Query(t, telemetrytest.Admin, query); got != want {
+		t.Errorf("EDGE-1's checks with their request, attempt and ran:\n got %s\nwant %s", got, want)
+	}
 }
 
 func TestIssueIntervalsMatchTheFormerViewOnTL(t *testing.T) {
@@ -100,30 +107,29 @@ func claimViewStore(t *testing.T, project string) *telemetrytest.Store {
 	return store
 }
 
-func claimViewMatchesFormer(t *testing.T, view, project string, controls []claimViewControl) {
+func claimViewMatchesFormer(t *testing.T, view, project string, controls []viewControl) *telemetrytest.Store {
 	t.Helper()
 	store := claimViewStore(t, project)
-	differ := func(t *testing.T) (rows, missing, extra int) {
+	viewMatchesFormer(t, store, view, claimsLinearFormer, claimsLinearColumns[view], project, controls)
+	return store
+}
+
+func viewMatchesFormer(t *testing.T, store *telemetrytest.Store, view, former, columns, project string, controls []viewControl) {
+	t.Helper()
+	formerRows := viewRows(t, store, viewBeside(t, store, view, former, "_former"), columns, project)
+	differ := func() (total, missing, extra int) {
 		t.Helper()
-		read := func(name string) string {
-			return "SELECT " + claimsLinearColumns[view] + " FROM events." + name + " WHERE project = '" + project + "'"
+		rows := viewRows(t, store, "events."+view, columns, project)
+		for row, n := range rows {
+			total += n
+			extra += max(n-formerRows[row], 0)
 		}
-		answer := store.Query(t, telemetrytest.Admin, "SELECT sum(l), sumIf(f - l, f > l), sumIf(l - f, l > f) FROM ("+
-			"SELECT h, countIf(side = 1) AS l, countIf(side = 2) AS f FROM ("+
-			"SELECT sipHash128(toString(tuple(*))) AS h, 1 AS side FROM ("+read(view)+") UNION ALL "+
-			"SELECT sipHash128(toString(tuple(*))), 2 FROM ("+read(view+"_former")+")) GROUP BY h)")
-		var figures [3]int
-		for i, field := range strings.Split(answer, "\t") {
-			value, err := strconv.Atoi(field)
-			if err != nil || i >= len(figures) {
-				t.Fatalf("the comparison of events.%s of %s answered %q", view, project, answer)
-			}
-			figures[i] = value
+		for row, n := range formerRows {
+			missing += max(n-rows[row], 0)
 		}
-		return figures[0], figures[1], figures[2]
+		return total, missing, extra
 	}
-	viewBeside(t, store, view, claimsLinearFormer, "_former")
-	rows, missing, extra := differ(t)
+	rows, missing, extra := differ()
 	t.Logf("events.%s of %s: %d rows; %d of the former view's rows missing, %d rows it lacks", view, project, rows, missing, extra)
 	if rows == 0 {
 		t.Errorf("events.%s of %s gives no row to compare", view, project)
@@ -134,7 +140,7 @@ func claimViewMatchesFormer(t *testing.T, view, project string, controls []claim
 	var restore func()
 	for _, control := range controls {
 		restore = changedView(t, store, view, control.replacements...)
-		_, missing, extra := differ(t)
+		_, missing, extra := differ()
 		t.Logf("control: events.%s that %s: %d of the former view's rows missing, %d rows it lacks", view, control.what, missing, extra)
 		if missing == 0 && extra == 0 {
 			t.Errorf("control: events.%s that %s still gives the former view's rows of %s", view, control.what, project)
@@ -143,6 +149,21 @@ func claimViewMatchesFormer(t *testing.T, view, project string, controls []claim
 	if restore != nil {
 		restore()
 	}
+}
+
+func viewRows(t *testing.T, store *telemetrytest.Store, view, columns, project string) map[string]int {
+	t.Helper()
+	rows := map[string]int{}
+	for line := range strings.Lines(store.Query(t, telemetrytest.Admin, "SELECT hex(sipHash128(toString(tuple(*)))), count() FROM ("+
+		"SELECT "+columns+" FROM "+view+" WHERE project = '"+project+"') GROUP BY 1")) {
+		row, times, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		n, err := strconv.Atoi(times)
+		if err != nil {
+			t.Fatalf("the rows of %s of %s answered %q", view, project, line)
+		}
+		rows[row] = n
+	}
+	return rows
 }
 
 func TestTheRefreshStoresIssuesOfManyClaimStatesAndWaitsUnder256MiB(t *testing.T) {
@@ -247,7 +268,7 @@ SELECT 9300200 + n, e.2, 'EDGE', 'EDGE-1', '', e.3, e.4, toDateTime64(e.1, 3, 'U
 FROM (SELECT arrayJoin(arrayZip(range(1, length(events) + 1), events)) AS z, z.1 AS n, z.2 AS e FROM (SELECT [
     ('2026-12-01 06:00:00', 'comment.created', 'user', 'farm@example.com', '{"id":"c1","body":"Stage started: implementer edge-1-impl-1\\nSession: ses_e4\\nModel: m"}'),
     ('2026-12-01 07:00:00', 'comment.created', 'user', 'farm@example.com', '{"id":"c2","body":"Stage ended: edge-1-impl-1, exit 0"}'),
-    ('2026-12-01 08:00:00', 'result.recorded', 'session', 'ses_e9', '{"result_id":"r1","issue":"EDGE-1","check_block_id":"c1","check_version":1,"when":"before_merge","verdict":"pass","role":"tester","commit_sha":"abc"}')] AS events))`,
+    ('2026-12-01 08:00:00', 'result.recorded', 'session', 'ses_e9', '{"result_id":"r1","issue":"EDGE-1","check_block_id":"c1","check_version":1,"when":"before_merge","verdict":"pass","role":"tester","commit_sha":"abc","request_id":"step/s3","attempt_id":"step/s3/EDGE-1/c1/1","ran":true}')] AS events))`,
 	`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
 SELECT 9300300 + n, e.2, 'EDGE', 'EDGE-2', '', 'user', 'ann@example.com', toDateTime64(e.1, 3, 'UTC'),
     concat('{"key":"EDGE-2","status":"', e.3, '","labels":["type:proof"],"blocked_by":[],"assignee":"","title":"t","created_at":"1969-12-31T22:00:00Z"}'),

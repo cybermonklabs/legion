@@ -72,7 +72,7 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	}
 	counted, reads := ciRecordReadsCounted(ctx)
 	gate := newCIGate(repo, number)
-	body, _, err := g.s.readIssueChecks(counted, issueKey, head, gate, nil)
+	body, _, err := g.s.readIssueChecks(counted, issueKey, head, false, gate, nil)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
@@ -235,6 +235,7 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) {
 			continue
 		}
+		results.DependsOnCI = results.DependsOnCI || restsOnCI(check)
 		if !known {
 			results.Failing = append(results.Failing, check.BlockID)
 			continue
@@ -260,6 +261,12 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		}
 	}
 	return results, unread
+}
+
+func restsOnCI(check displaymodel.CheckBlock) bool {
+	return validCICheck(check, slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+		return !result.CIAbsent && !strings.HasPrefix(result.ID, ciResultIDPrefix)
+	}))
 }
 
 const gateReadAtHead = "at head"

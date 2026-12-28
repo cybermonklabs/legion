@@ -1,2 +1,0 @@
-WARNING: "nats stream restore" is deprecated and will be removed in a future release, use "nats backup restore stream" instead
-

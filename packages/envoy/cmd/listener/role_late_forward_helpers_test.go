@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -160,11 +161,11 @@ func heldLateForwardAnswer(t *testing.T, rig *crashRig, a, b, role, message stri
 func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
 	t.Helper()
 	return countStoredMatching(t, rig, bus.KeptRoleSubject(role), func(stored bus.StoredMessage) bool {
-		frame, err := readRoleFrame(stored.Data)
+		frame, err := roleframe.Read(stored.Data)
 		if err != nil {
 			return false
 		}
-		item := frame.envelope()
+		item := frame.Envelope()
 		return (eventID == "" || item.EventID == eventID) && isWithdrawnFrame(item.DedupeKey, stored.MsgID, role)
 	})
 }
@@ -219,12 +220,10 @@ func heardOnce(t *testing.T, standIn *sessionStandIn, who, message, eventID stri
 	return got[0]
 }
 
-func heardUnderItsEventID(t *testing.T, standIn *sessionStandIn, who, message string, first relayedFrame) {
+func heardNothingMore(t *testing.T, standIn *sessionStandIn, who, message string) {
 	t.Helper()
-	extra := framesOf(crashDrain(standIn, 2*time.Second), message)
-	if first.item.EventID == "" || len(extra) > 1 || (len(extra) == 1 && extra[0].item.EventID != first.item.EventID) {
-		t.Fatalf("%s was handed the message under %v after %s, want at most one frame more, under %s, which its host drops",
-			who, frameEvents(extra), first.item.EventID, first.item.EventID)
+	if extra := framesOf(crashDrain(standIn, 2*time.Second), message); len(extra) != 0 {
+		t.Fatalf("%s was handed the message again under %v, want no frame more", who, frameEvents(extra))
 	}
 }
 

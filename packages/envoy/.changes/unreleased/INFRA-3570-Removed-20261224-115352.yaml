@@ -1,7 +1,0 @@
-kind: Removed
-body: |-
-  Dispatch removes the unused `merge_bot_stagings.first_failure` column. The merge bot no longer
-  uses the stored timestamp to decide staging results.
-time: 2026-12-24T11:53:52Z
-custom:
-  Issue: INFRA-3570

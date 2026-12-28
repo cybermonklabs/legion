@@ -7,8 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-
-	"github.com/sjawhar/envoy/loadtest/envoyload"
 )
 
 const usage = `usage: loadgen <command> [flags]
@@ -19,6 +17,31 @@ commands:
   seed-refs        add production-shaped dispatch:// references to that seed: 1,000 cited documents
   seed-polls       add the polls run's fixtures to that seed (question blocks, copies, reply chains,
                    asks, messages, session answer windows) through Dispatch; writes polls-seed.json
+  seed-lists       the list seed of dispatch://INFRA-7293 (listseed.Seed: 22,890 roster sessions, people
+                   with 10,000 marks and threads, an issue and a document with 10,000 comments) by SQL,
+                   then one personal agent token for each of person-0 to person-6 through Dispatch;
+                   writes tokens.json (mode 600)
+  seed-issue-lists the issue list's corpus of dispatch://INFRA-7548 (issuelistseed.Seed, Production: 17,502
+                   issues in 25 projects, the largest of 7,558; -profile tenfold, ten times the data:
+                   163,710 issues, the largest project of 75,580) by SQL; writes issue-list-corpus.json
+                   and prints the counts it reads back
+  seed-tokens      one personal agent token for each of person-0 to person-6 through Dispatch, the
+                   token half of seed-lists; writes tokens.json (mode 600)
+  probe            one write of each kind of a step's write mix and one read with each identity, on
+                   the clone the step measures (run-step.sh --probe); exit 1 on a write or read that
+                   was not answered 2xx, or a marked write with no commit row
+  roster-front     the front of the stack's listener that pads GET /v1/sessions with synthetic
+                   sessions up to -pad and passes every other request through
+  accesslog        each route's offered and completed counts, p50, p95 and p99 of its lines' judged
+                   time (first_byte_ms where a line carries one, else elapsed_ms), the count of 1 s
+                   or more and the 5xx count (status 500 or more, or aborted=true) from Dispatch's
+                   access log, or under -issue-list or a mix of its forms the issue list's report;
+                   -judge holds each to the read limits and exits 1 on a route that fails
+  issue-list-forms each scheduled form with nested value paths over the issue-list corpus;
+                   -concrete-values lists each value path separately for counts and EXPLAIN
+  issue-list-totals
+                   c-v2-tenfold's totals after the window: each page's total beside its form's
+                   count by SQL, each form's verdict into -json and their table on stdout
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
@@ -91,38 +114,6 @@ commands:
                    write a replay seed's documents and comments with every uuid and timestamp masked
   replay-plan      print, without a stack, the actions and requests a replay run would send (run's
                    -replay-* flags and -rng-seed), as JSON counts
-  envoy-capture    scrub -in <raw dir> -out <new dir> -rules <file>: copy a spike Job's raw captures
-                   with each private host, bucket, domain and identity the rules file declares
-                   replaced by one placeholder everywhere and every credential removed; refuses,
-                   writing nothing, a file it cannot clean (envoyload/capture_scrub.go)
-  envoy-profiles   show -version <v> [-scale <1|10|fanout|topics>], or compare -version <v>
-                   -traffic <file> [-profiles <path>]: resolve or compare the versioned load profiles
-  envoy-job        render -run <run file> -results-folder <folder> -bucket <bucket> -label-domain <domain>
-                   -harness-commit <commit> -compute-class <class> -storage-class <class> ...
-                   -out <file>: fill the harness Job of a run file, refusing an unset private input;
-                   prints the run id (envoyload/job.go)
-  envoy-run        -run <run file> [-dry-run] [-observers <a,b>] ...: the driver of one attempt of a run
-                   in its Job: check the run file, write started.json, prepare the observers, fetch or
-                   build each program, run the executor and write the one end record; -dry-run prints
-                   the run as the driver applies it (envoyload/run.go)
-  envoy-node       -name <server> -config <nats.conf> -control-dir <dir>: run one NATS server of the
-                   harness Job's cluster and answer the driver's control requests (envoyload/node.go)
-  envoy-corpus     -out <dir> [-name <name>] [-github-dir <dir>] [-slack-dir <dir>]:
-                   build a byte-for-byte corpus from the committed GitHub and Slack fixtures; or
-                   reduce -in <generator corpus> -out <new dir> -max-body-bytes <n>: verify a corpus
-                   webhook-corpus wrote, then copy of each route, event and action its delivery with
-                   the smallest body of at most n bytes into a corpus of the same form; -out may hold
-                   one README.md, which stays; prints the new manifest.json's SHA-256 last
-                   (envoyload/corpus_generator.go)
-  envoy-stage      bundle -bucket <bucket> -results-folder <folder> -run <run id> -commit <commit>,
-                   or corpus -dir <dir> -bucket <bucket> -results-folder <folder> -name <name>:
-                   verify and stage a run input, written once; a corpus only where the repository
-                   commits it (envoyload/stage.go)
-  envoy-judge      -check <check id> (-record <results.json> | -bucket <bucket> -results-folder <folder>
-                   -run <run id> -job-record <job.json>) [-copy <kind>] [-merge-commit <commit>]
-                   [-copy-of <results.json>] [-json]: judge each clause of a check from a run's end
-                   record, read once the saved manager Job record shows the Job ended; h-v-production
-                   needs -merge-commit; exit 1 unless the check passed (envoyload/judge.go)
 
 Run "loadgen <command> -h" for a command's flags.
 `
@@ -142,6 +133,22 @@ func main() {
 		err = runSeedRefs(os.Args[2:])
 	case "seed-polls":
 		err = runSeedPolls(os.Args[2:])
+	case "seed-lists":
+		err = runSeedLists(os.Args[2:])
+	case "seed-issue-lists":
+		err = runSeedIssueLists(os.Args[2:])
+	case "seed-tokens":
+		err = runSeedTokens(os.Args[2:])
+	case "probe":
+		err = runProbe(os.Args[2:])
+	case "roster-front":
+		err = runRosterFront(os.Args[2:])
+	case "accesslog":
+		err = runAccessLog(os.Args[2:])
+	case "issue-list-forms":
+		err = runIssueListForms(os.Args[2:])
+	case "issue-list-totals":
+		err = runIssueListTotals(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":
@@ -218,22 +225,6 @@ func main() {
 		err = runReplayLogicalDump(os.Args[2:])
 	case "replay-plan":
 		err = runReplayPlan(os.Args[2:])
-	case "envoy-capture":
-		err = envoyload.Capture(os.Args[2:], os.Stdout)
-	case "envoy-profiles":
-		err = envoyload.RunProfilesCommand(os.Args[2:])
-	case "envoy-job":
-		err = envoyload.RunJobCommand(os.Args[2:])
-	case "envoy-run":
-		err = envoyload.RunCommand(os.Args[2:])
-	case "envoy-node":
-		err = envoyload.RunNodeCommand(os.Args[2:])
-	case "envoy-corpus":
-		err = envoyload.RunCorpusCommand(os.Args[2:])
-	case "envoy-stage":
-		err = envoyload.RunStageCommand(os.Args[2:])
-	case "envoy-judge":
-		err = envoyload.RunJudgeCommand(os.Args[2:])
 	case "trigger-sql":
 		fmt.Print(commitTriggerSQL)
 	case "box-busy":
