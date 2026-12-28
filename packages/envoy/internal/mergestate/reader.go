@@ -23,9 +23,10 @@ type RepositoryResolver func(context.Context, PullRequest) ([]PullRequest, error
 // while this process has not minted that installation's token since it first saw the event, since
 // each Dispatch process holds its own token. A topic is such an event the first time a process sees
 // it: its resolution decides that no installation holds the repository, and a repository added
-// before the subscription woke no record. The claims whose event a pass saw when it listed the
-// records share the first token a call of the pass minted for the installation; a claim whose event
-// came later mints its own.
+// before the subscription woke no record. A resolution is in turn an event of each pull request
+// record it writes, which the resolving process's listing token covers. The claims whose event a
+// pass saw when it listed the records share the first token a call of the pass minted for the
+// installation; a claim whose event came later mints its own.
 type Reader struct {
 	Bucket      func() (Bucket, error)
 	GitHub      GitHub
@@ -117,8 +118,19 @@ func ownerKey(owner string) string {
 	return strings.ToLower(contracts.SanitizeSubjectSegment(owner))
 }
 
+// needs reports whether claim c's call must read with a token this process minted after the event the
+// claim saw. The process covers the event only when it has known that very InstallSeq since a pass in
+// which or after which it minted: an InstallSeq it has not known may have come after every token it
+// holds.
 func (s *passScope) needs(c claimed, owner string) bool {
-	return c.need || (c.topic || c.claim.InstallSeq > 0) && s.tokens.minted[ownerKey(owner)] < s.tokens.seen[c.key].pass
+	if c.need {
+		return true
+	}
+	if !c.topic && c.claim.InstallSeq == 0 {
+		return false
+	}
+	first, ok := s.tokens.seen[c.key]
+	return !ok || first.seq != c.claim.InstallSeq || s.tokens.minted[ownerKey(owner)] < first.pass
 }
 
 func (s *passScope) call(ctx context.Context, owner string, claims ...claimed) (context.Context, func() bool) {
@@ -156,34 +168,32 @@ func (s *passScope) call(ctx context.Context, owner string, claims ...claimed) (
 	}
 }
 
-func (s *passScope) served(record, topic string, installSeq uint64) {
+// served records that this process's token covers the generation recordSeq that its resolution of a
+// topic at topicSeq wrote into a pull request's record: the process listed with a token minted since
+// it first saw the topic's event, so a read of that record needs no other.
+func (s *passScope) served(record, topic string, topicSeq, recordSeq uint64) {
 	t := s.tokens
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	first := t.seen[topic]
-	if first.seq != installSeq {
-		first = seenInstall{seq: installSeq, pass: s.pass}
+	pass := s.pass
+	if first := t.seen[topic]; first.seq == topicSeq {
+		pass = first.pass
 	}
-	t.seen[record] = first
+	t.seen[record] = seenInstall{seq: recordSeq, pass: pass}
 }
 
 func (s *passScope) freshFirst(recs []Record) []Record {
 	s.tokens.mu.Lock()
 	defer s.tokens.mu.Unlock()
-	var topics []Record
-	var needs []bool
-	for _, rec := range recs {
-		if rec.TopicOnly && validNumber(rec.Number) {
-			topics = append(topics, rec)
-			needs = append(needs, s.needs(claimed{key: Key(rec.PullRequest), claim: Claim{InstallSeq: rec.InstallSeq}, need: rec.needsFreshToken(), topic: true}, rec.Owner))
-		}
-	}
 	var first, rest []Record
-	for i, topic := range topics {
-		if needs[i] {
-			first = append(first, topic)
+	for _, rec := range recs {
+		if !rec.TopicOnly || !validNumber(rec.Number) {
+			continue
+		}
+		if s.needs(claimed{key: Key(rec.PullRequest), claim: Claim{InstallSeq: rec.InstallSeq}, need: rec.needsFreshToken(), topic: true}, rec.Owner) {
+			first = append(first, rec)
 		} else {
-			rest = append(rest, topic)
+			rest = append(rest, rec)
 		}
 	}
 	return append(first, rest...)
@@ -209,6 +219,7 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 		err = fmt.Errorf("%w: merge-state topic resolves to no canonical repositories", ErrNoInstalledRepository)
 	}
 	if err == nil {
+		credited := held || !need
 		for _, canonical := range canonicals {
 			canonical.TopicOnly = false
 			var written Record
@@ -219,9 +230,12 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 					}
 					current.InterestUntil = max(current.InterestUntil, rec.InterestUntil)
 					current.InstallationRetries = max(current.InstallationRetries, rec.InstallationRetries)
-					current.InstallSeq = max(current.InstallSeq, claim.InstallSeq)
-					if held || !need {
-						current.heldFreshToken(claim)
+					// The record counts its own installation events, so the topic's count says
+					// nothing about it. A token another process cached before the repository was
+					// added may not see it, so the resolution is a new event of the record's own.
+					current.InstallSeq = max(current.InstallSeq, current.TokenSeq) + 1
+					if credited {
+						current.TokenSeq = current.InstallSeq
 					}
 					for _, session := range rec.Observed {
 						if !slices.Contains(current.Observed, session) {
@@ -234,8 +248,8 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 			if err != nil {
 				break
 			}
-			if written.InstallSeq == claim.InstallSeq {
-				scope.served(Key(written.PullRequest), Key(rec.PullRequest), claim.InstallSeq)
+			if credited && !written.Merged {
+				scope.served(Key(written.PullRequest), Key(rec.PullRequest), claim.InstallSeq, written.InstallSeq)
 			}
 		}
 	}

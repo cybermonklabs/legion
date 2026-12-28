@@ -62,13 +62,13 @@ type Delivery struct {
 // Record is the merge-state record of a pull request, or of a subscription topic (TopicOnly). The
 // listener and every Dispatch process write it, each release with the fields it knows.
 //
-// InstallSeq counts the installation events that covered the record while its read was owed, or
-// that covered the topic whose resolution wrote it, and TokenSeq is the highest InstallSeq for
-// which a call for the record held a token minted after that event. A token minted before
-// repositories were added to an installation may not see them, so while TokenSeq < InstallSeq the
-// record's next call reads with a token minted after the event (FreshToken). Neither falls: the
-// listener sets InstallSeq one past both, and a reply raises TokenSeq only to the InstallSeq its
-// claim saw, so a reply never spends a newer event.
+// InstallSeq counts the installation events that covered the record while its read was owed, and
+// the resolutions of a topic that wrote the record, since a token minted before a repository was
+// added to an installation may not see it. TokenSeq is the highest InstallSeq for which a call for
+// the record held a token minted after that event: while TokenSeq < InstallSeq the record's next call
+// reads with a token minted after the event (FreshToken). Neither falls: an event sets InstallSeq one
+// past both, and a reply raises TokenSeq only to the InstallSeq its claim saw, so a reply never
+// spends a newer event.
 //
 // AwaitsEvent names the event a read waits for instead of the 30-second ladder:
 // AwaitsInstallation after ErrNoInstalledRepository, AwaitsPullRequest after ErrNoPullRequest.

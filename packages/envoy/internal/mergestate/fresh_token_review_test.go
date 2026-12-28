@@ -384,37 +384,130 @@ func TestReadAppliesAfterAnEarlierReleaseRewritesItsClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	var claimSeq any
-	acme.inside = func() {
-		value, revision, err := bucket.Get(Key(p))
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		var fields map[string]any
-		if err := json.Unmarshal(value, &fields); err != nil {
-			t.Error(err)
-			return
-		}
-		delete(fields, "install_seq")
-		delete(fields, "token_seq")
-		if claim, ok := fields["claim"].(map[string]any); ok {
-			claimSeq = claim["install_seq"]
-			delete(claim, "install_seq")
-		}
-		rewritten, err := json.Marshal(fields)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		if _, err := bucket.Update(Key(p), rewritten, revision); err != nil {
-			t.Error(err)
-		}
-	}
+	acme.inside = func() { claimSeq = rewriteAsEarlierRelease(t, bucket, p) }
 	reader.Pass(ctx)
 	if !acme.fired || claimSeq == nil {
 		t.Fatalf("UNKNOWN: the rewrite ran inside the read %t, and removed a claim install_seq of %v; want both", acme.fired, claimSeq)
 	}
 	if record, _ := readRecord(t, bucket, p); record.Owed || record.Claim != nil {
 		t.Fatalf("after a rewrite inside the read the record is owed %t with claim %+v; want the answer applied", record.Owed, record.Claim)
+	}
+}
+
+// rewriteAsEarlierRelease rewrites p's record as a writer of the release before the installation
+// sequences does: without install_seq, token_seq and the claim's install_seq. It returns the claim's
+// install_seq it removed, nil when the record held none.
+func rewriteAsEarlierRelease(t *testing.T, bucket *memBucket, p PullRequest) any {
+	t.Helper()
+	value, revision, err := bucket.Get(Key(p))
+	if err != nil {
+		t.Error(err)
+		return nil
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(value, &fields); err != nil {
+		t.Error(err)
+		return nil
+	}
+	delete(fields, "install_seq")
+	delete(fields, "token_seq")
+	var claimSeq any
+	if claim, ok := fields["claim"].(map[string]any); ok {
+		claimSeq = claim["install_seq"]
+		delete(claim, "install_seq")
+	}
+	rewritten, err := json.Marshal(fields)
+	if err != nil {
+		t.Error(err)
+		return nil
+	}
+	if _, err := bucket.Update(Key(p), rewritten, revision); err != nil {
+		t.Error(err)
+	}
+	return claimSeq
+}
+
+// TestInstallationEventAfterAnEarlierReleaseRewriteReadsWithANewToken: a listener of the release
+// before the installation sequences rewrites a record while its read after an unsuspend is in
+// flight, and the read's reply then counts that token for the event the rewrite dropped. The next
+// installation event still makes the record's next read mint, in a process that minted after the
+// earlier event and ran no pass while the record held the rewritten counts.
+func TestInstallationEventAfterAnEarlierReleaseRewriteReadsWithANewToken(t *testing.T) {
+	ctx := context.Background()
+	p := PullRequest{Owner: "acme", Repo: "site", Number: "1"}
+	listener, bucket, _ := newTestListener(staticSubscribers{p: {"s1"}})
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
+	acme := &acmeInstallation{}
+	reader := catalogReader(bucket, acme, listener.Now, acme)
+	passesFor(t, listener, reader, &now, time.Hour)
+	acme.add("site")
+	if err := listener.Observe(ctx, "installation", installationBody("unsuspend", "acme")); err != nil {
+		t.Fatal(err)
+	}
+	var claimSeq any
+	acme.inside = func() { claimSeq = rewriteAsEarlierRelease(t, bucket, p) }
+	reader.Pass(ctx)
+	install, token := tokenSequences(t, bucket, p)
+	if record, _ := readRecord(t, bucket, p); !acme.fired || !acme.firedFresh || claimSeq == nil || record.Owed || install != 0 || token == 0 {
+		t.Fatalf("UNKNOWN: the rewrite ran inside a fresh read %t %t, removed claim install_seq %v, then owed %t, install_seq %d, token_seq %d; want a rewrite inside the fresh read, the answer applied, install_seq 0 and token_seq above it",
+			acme.fired, acme.firedFresh, claimSeq, record.Owed, install, token)
+	}
+	if err := listener.Observe(ctx, "pull_request", synchronizeBody(p)); err != nil {
+		t.Fatal(err)
+	}
+	if err := listener.Observe(ctx, "installation", installationBody("unsuspend", "acme")); err != nil {
+		t.Fatal(err)
+	}
+	reads, fresh := acme.reads, acme.freshReads
+	now = now.Add(PassInterval)
+	reader.Pass(ctx)
+	if acme.reads-reads != 1 || acme.freshReads-fresh != 1 {
+		t.Fatalf("the pass after a push and an unsuspend that followed the rewrite read %d times, %d of them with a token minted for the read; want 1 and 1",
+			acme.reads-reads, acme.freshReads-fresh)
+	}
+}
+
+// TestReadInFlightLeavesTheTokenCountAResolutionWrote: a pull request's fresh read after an `added`
+// event is in flight when another process resolves a topic of the same pull request and writes its
+// record. The read's reply leaves the record's token_seq at the install_seq the resolution wrote, so
+// the resolving process reads the record next with the token it listed with.
+func TestReadInFlightLeavesTheTokenCountAResolutionWrote(t *testing.T) {
+	ctx := context.Background()
+	canonical := PullRequest{Owner: "acme", Repo: "newrepo", Number: "5"}
+	topic := PullRequest{Owner: "acme", Repo: "newrepo", Number: "5", TopicOnly: true}
+	listener, bucket, _ := newTestListener(staticSubscribers{canonical: {"s1"}})
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
+	acme := &acmeInstallation{}
+	reading := catalogReader(bucket, acme, listener.Now, acme)
+	resolving := catalogReader(bucket, acme, listener.Now, acme)
+	passesFor(t, listener, reading, &now, time.Hour)
+	acme.add("newrepo")
+	if err := listener.Observe(ctx, "installation_repositories", addedBody("acme", "newrepo")); err != nil {
+		t.Fatal(err)
+	}
+	acme.inside = func() {
+		listener.Subscribers = staticSubscribers{canonical: {"s1"}, topic: {"s2"}}
+		if err := listener.Scan(); err != nil {
+			t.Error(err)
+		}
+		resolving.Pass(ctx)
+	}
+	reading.Pass(ctx)
+	resolved, _ := readRecord(t, bucket, topic)
+	if !acme.fired || !acme.firedFresh || !resolved.Resolved {
+		t.Fatalf("UNKNOWN: the other process's pass ran inside a fresh read %t %t and resolved the topic %t; want it inside the fresh read after the event, and the topic resolved",
+			acme.fired, acme.firedFresh, resolved.Resolved)
+	}
+	if install, token := tokenSequences(t, bucket, canonical); token != install {
+		t.Fatalf("after the read's reply the pull request's record has install_seq %d and token_seq %d; want token_seq equal to install_seq", install, token)
+	}
+	reads, fresh := acme.reads, acme.freshReads+acme.freshListings
+	now = now.Add(PassInterval)
+	resolving.Pass(ctx)
+	if record, _ := readRecord(t, bucket, canonical); acme.reads-reads != 1 || acme.freshReads+acme.freshListings-fresh != 0 || record.Owed {
+		t.Fatalf("the resolving process's next pass read the pull request %d times, minted %d times, and left it owed %t; want 1 read with the token it listed with",
+			acme.reads-reads, acme.freshReads+acme.freshListings-fresh, record.Owed)
 	}
 }

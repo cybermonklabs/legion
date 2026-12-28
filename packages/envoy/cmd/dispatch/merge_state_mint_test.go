@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,6 +44,7 @@ type mergeStateApp struct {
 	failListings int
 	counts       map[string]int
 	inside       func()
+	insideQuery  func()
 }
 
 func newMergeStateApp(t *testing.T, installed ...string) (*mergeStateApp, string) {
@@ -180,7 +182,9 @@ func (a *mergeStateApp) answer(r *http.Request) (int, string, func()) {
 		if err != nil {
 			a.t.Error(err)
 		}
-		return http.StatusOK, string(answered), nil
+		inside := a.insideQuery
+		a.insideQuery = nil
+		return http.StatusOK, string(answered), inside
 	}
 	return 0, "", nil
 }
@@ -242,6 +246,20 @@ func (r *mergeStateRig) passes(d time.Duration) {
 	}
 }
 
+// passesOf runs reader's passes for d, with the listener's scans, as one Dispatch process of several
+// does while the others run none.
+func (r *mergeStateRig) passesOf(reader *mergestate.Reader, d time.Duration) {
+	r.t.Helper()
+	for end := r.now.Add(d); r.now.Before(end); r.now = r.now.Add(mergestate.PassInterval) {
+		if r.now.Sub(r.start)%mergestate.ScanInterval == 0 {
+			if err := r.listener.Scan(); err != nil {
+				r.t.Fatal(err)
+			}
+		}
+		reader.Pass(r.t.Context())
+	}
+}
+
 func (r *mergeStateRig) observe(event string, body map[string]any) {
 	r.t.Helper()
 	if err := r.listener.Observe(r.t.Context(), event, body); err != nil {
@@ -274,6 +292,12 @@ func repositoriesAdded(repos ...string) map[string]any {
 	}
 	body["repositories_added"] = added
 	return body
+}
+
+func pullRequestPushed(p mergestate.PullRequest) map[string]any {
+	number, _ := strconv.Atoi(p.Number)
+	return map[string]any{"action": "synchronize", "repository": map[string]any{"name": p.Repo, "owner": map[string]any{"login": p.Owner}},
+		"pull_request": map[string]any{"number": float64(number), "state": "open", "base": map[string]any{"ref": "main"}}}
 }
 
 // TestMergeStateWakeOfSixPullRequestsMintsOnce: six pull requests of one repository that wait for
@@ -537,5 +561,159 @@ func TestMergeStateCanonicalRecordAResolutionWritesIsReadWithATokenMintedAfterTh
 	if delta[appPreEventQueries] != 0 || rig.record(canonical).Owed {
 		t.Fatalf("within a minute the second process queried with a token minted before the event %d times, and the pull request is owed %t; want 0 and read",
 			delta[appPreEventQueries], rig.record(canonical).Owed)
+	}
+}
+
+func (r *mergeStateRig) stored(p mergestate.PullRequest) bool {
+	_, _, err := r.bucket.Get(mergestate.Key(p))
+	return err == nil
+}
+
+// TestMergeStateRecordAWokenTopicOwesAgainIsReadWithATokenMintedAfterTheEvent: a pull request that
+// one Dispatch process read after an unsuspend leaves the installation and comes back. The `added`
+// event wakes the pull request's topic, which waited, and not the pull request's settled record. The
+// other process resolves the topic with a token minted after the event and owes the record a read;
+// the process that read the record before, whose token predates the event, reads it again with a
+// token minted after the event.
+func TestMergeStateRecordAWokenTopicOwesAgainIsReadWithATokenMintedAfterTheEvent(t *testing.T) {
+	t.Parallel()
+	app, base := newMergeStateApp(t, "newrepo")
+	app.change(func(a *mergeStateApp) { a.suspended = true })
+	canonical := mergestate.PullRequest{Owner: "acme", Repo: "newrepo", Number: "5"}
+	topic := mergestate.PullRequest{Owner: "acme", Repo: "newrepo", Number: "5", TopicOnly: true}
+	sessions := mergeStateSessions{canonical: {"s1"}}
+	rig := newMergeStateRig(t, base, sessions)
+	resolving, reading := rig.reader, rig.newReader()
+	rig.passesOf(reading, time.Hour)
+	app.change(func(a *mergeStateApp) { a.suspended, a.preEvent = false, a.minted })
+	rig.observe("installation", installationEvent("unsuspend"))
+	unsuspended := app.snapshot()
+	rig.passesOf(reading, time.Minute)
+	if read := app.since(unsuspended); read[appMints] != 1 || read[appQueries] != 1 || rig.record(canonical).Owed {
+		t.Fatalf("UNKNOWN: within a minute of the unsuspend the reading process minted %d times, queried %d times, and left the pull request owed %t; want 1, 1 and read",
+			read[appMints], read[appQueries], rig.record(canonical).Owed)
+	}
+	app.change(func(a *mergeStateApp) { a.installed = nil })
+	sessions[topic] = []string{"s2"}
+	rig.passesOf(resolving, time.Minute)
+	if waiting := rig.record(topic); waiting.Resolved || waiting.AwaitsEvent != mergestate.AwaitsInstallation || rig.record(canonical).Owed {
+		t.Fatalf("UNKNOWN: a minute after the repository left the installation and a session subscribed to its topic, the topic is resolved %t and waits for %q, and the pull request is owed %t; want the topic waiting for an installation and the pull request settled",
+			waiting.Resolved, waiting.AwaitsEvent, rig.record(canonical).Owed)
+	}
+	before := app.snapshot()
+	app.event("newrepo")
+	rig.observe("installation_repositories", repositoriesAdded("newrepo"))
+	if rig.record(canonical).Owed || !rig.record(topic).Due(rig.now) {
+		t.Fatalf("UNKNOWN: the added event owed the settled pull request a read %t and made the topic due %t; want only the topic due",
+			rig.record(canonical).Owed, rig.record(topic).Due(rig.now))
+	}
+	rig.passesOf(resolving, mergestate.PassInterval)
+	if !rig.record(topic).Resolved || !rig.record(canonical).Owed {
+		t.Fatalf("UNKNOWN: the resolving process's pass after the event resolved the topic %t and owed the pull request a read %t; want both",
+			rig.record(topic).Resolved, rig.record(canonical).Owed)
+	}
+	rig.passesOf(reading, time.Minute)
+	delta := app.since(before)
+	if delta[appQueries] == 0 {
+		t.Fatal("UNKNOWN: the reading process never read the pull request after the event")
+	}
+	if delta[appPreEventQueries] != 0 || rig.record(canonical).Owed {
+		t.Fatalf("within a minute the reading process queried the pull request with a token minted before the added event %d times, and left it owed %t; want 0 and read",
+			delta[appPreEventQueries], rig.record(canonical).Owed)
+	}
+}
+
+// TestMergeStateRecordOfATopicSubscribedAfterItsRepositoryWasAddedIsReadWithATokenMintedAfterTheAddition:
+// a session subscribes to a topic after its repository was added to the installation, so the
+// `added` event woke no record. One Dispatch process resolves the topic with a token it minted
+// after the subscription and writes the pull request's record; the other process, whose token
+// predates the addition, reads that record with a token minted after the addition.
+func TestMergeStateRecordOfATopicSubscribedAfterItsRepositoryWasAddedIsReadWithATokenMintedAfterTheAddition(t *testing.T) {
+	t.Parallel()
+	app, base := newMergeStateApp(t, "site")
+	site := mergestate.PullRequest{Owner: "acme", Repo: "site", Number: "1"}
+	topic := mergestate.PullRequest{Owner: "acme", Repo: "newrepo", Number: "3", TopicOnly: true}
+	canonical := mergestate.PullRequest{Owner: "acme", Repo: "newrepo", Number: "3"}
+	sessions := mergeStateSessions{site: {"s1"}}
+	rig := newMergeStateRig(t, base, sessions)
+	resolving, reading := rig.reader, rig.newReader()
+	rig.passesOf(reading, time.Minute)
+	if counted := app.snapshot(); counted[appMints] != 1 || counted[appQueries] != 1 {
+		t.Fatalf("UNKNOWN: the reading process's first minute minted %d times and queried %d times, want 1 and 1 so it caches a token", counted[appMints], counted[appQueries])
+	}
+	before := app.snapshot()
+	app.event("newrepo")
+	rig.observe("installation_repositories", repositoriesAdded("newrepo"))
+	if rig.stored(topic) || rig.stored(canonical) {
+		t.Fatal("UNKNOWN: the added event wrote a record of newrepo before any session subscribed")
+	}
+	sessions[topic] = []string{"s2"}
+	rig.passesOf(resolving, mergestate.PassInterval)
+	if !rig.stored(topic) || !rig.stored(canonical) || !rig.record(topic).Resolved {
+		t.Fatal("UNKNOWN: the resolving process's pass after the subscription did not resolve the topic and write the pull request's record")
+	}
+	rig.passesOf(reading, time.Minute)
+	delta := app.since(before)
+	if delta[appQueries] == 0 {
+		t.Fatal("UNKNOWN: the reading process never read the pull request")
+	}
+	if delta[appPreEventQueries] != 0 || rig.record(canonical).Owed {
+		t.Fatalf("within a minute the reading process queried the pull request with a token minted before the added event %d times, and left it owed %t; want 0 and read",
+			delta[appPreEventQueries], rig.record(canonical).Owed)
+	}
+}
+
+// TestMergeStateClaimNewerThanItsPassReadsWithATokenMintedAfterItsEvent: a pass mints early, for a
+// topic's listing, and while that listing is in flight an `added` event owes a pull request of the
+// pass another read. Another Dispatch process reads the pull request with a token it mints after the
+// event, and a push owes the pull request a read again while that read is in flight. The first pass
+// then takes the pull request at the event its listing of the records never held, and reads it with
+// a token minted after the event, not with the token it minted for the topic.
+func TestMergeStateClaimNewerThanItsPassReadsWithATokenMintedAfterItsEvent(t *testing.T) {
+	t.Parallel()
+	app, base := newMergeStateApp(t, "site")
+	site := mergestate.PullRequest{Owner: "acme", Repo: "site", Number: "2"}
+	topic := mergestate.PullRequest{Owner: "acme", Repo: "newrepo", Number: "5", TopicOnly: true}
+	sessions := mergeStateSessions{site: {"s1"}}
+	rig := newMergeStateRig(t, base, sessions)
+	first, second := rig.reader, rig.newReader()
+	rig.passesOf(first, time.Minute)
+	if counted := app.snapshot(); counted[appMints] != 1 || counted[appQueries] != 1 {
+		t.Fatalf("UNKNOWN: the first process's first minute minted %d times and queried %d times, want 1 and 1 so it caches a token", counted[appMints], counted[appQueries])
+	}
+	rig.observe("pull_request", pullRequestPushed(site))
+	sessions[topic] = []string{"s2"}
+	if err := rig.listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	var ran, pushed atomic.Bool
+	app.change(func(a *mergeStateApp) {
+		a.inside = func() {
+			app.change(func(a *mergeStateApp) {
+				a.preEvent = a.minted
+				a.insideQuery = func() {
+					if err := rig.listener.Observe(context.Background(), "pull_request", pullRequestPushed(site)); err != nil {
+						t.Error(err)
+					}
+					pushed.Store(true)
+				}
+			})
+			if err := rig.listener.Observe(context.Background(), "installation_repositories", repositoriesAdded("site")); err != nil {
+				t.Error(err)
+			}
+			second.Pass(context.Background())
+			ran.Store(true)
+		}
+	})
+	before := app.snapshot()
+	first.Pass(t.Context())
+	delta := app.since(before)
+	if !ran.Load() || !pushed.Load() || delta[appQueries] != 2 {
+		t.Fatalf("UNKNOWN: the second process's pass ran inside the first's listing %t, a push landed inside its query %t, and the pull request was queried %d times; want both, and 2 queries",
+			ran.Load(), pushed.Load(), delta[appQueries])
+	}
+	if delta[appPreEventQueries] != 0 || rig.record(site).Owed {
+		t.Fatalf("the first process's pass queried the pull request with a token minted before the added event %d times, and left it owed %t; want 0 and read",
+			delta[appPreEventQueries], rig.record(site).Owed)
 	}
 }
