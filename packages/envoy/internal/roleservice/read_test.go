@@ -137,7 +137,7 @@ func TestWhoMayReadAPage(t *testing.T) {
 		{"the holder after a loss, and nobody can read the mark of a session that a key names", func(s *scene, _ *rolelease.Caller, _ *native.RoleCatchupRequest) {
 			s.world.Leases.Lose()
 			suspend(s.T, s.world, agent(sessionB), "reviewer", 1)
-			s.world.Mark(sessionB, rolelease.Mark{})
+			s.world.Mark(markOf(agent(sessionB)), rolelease.Mark{})
 		}, "unavailable"},
 		{"a holder that lost the role's project", func(s *scene, by *rolelease.Caller, _ *native.RoleCatchupRequest) {
 			by.Projects = nil

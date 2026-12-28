@@ -19,11 +19,11 @@ import (
 
 type loss struct {
 	*rig
-	running, stopped, other *agent
-	sender                  *caller
+	running, stopped, asleep, other *agent
+	sender                          *caller
 }
 
-func (r *rig) twoRoles() loss {
+func (r *rig) threeRoles() loss {
 	r.t.Helper()
 	l := loss{rig: r, sender: r.agent("ses_sender").by, other: r.agent("ses_other")}
 	hold := func(session, name string) *agent {
@@ -35,6 +35,13 @@ func (r *rig) twoRoles() loss {
 		return a
 	}
 	l.stopped = hold("ses_stopped", "stopped")
+	l.asleep = r.holder("ses_asleep", "asleep")
+	r.suspends(l.asleep)
+	r.pass()
+	l.asleep.ownerHears("before the loss", nothingWaits)
+	if got := r.send(l.sender, l.asleep.role, "waits for asleep", "waits for asleep"); got.Outcome != rolelease.SendStored {
+		r.t.Fatalf("the send to a suspended agent hears %+v", got)
+	}
 	r.clock.Pass(301 * time.Second)
 	l.running = hold("ses_running", "running")
 	r.pass()
@@ -54,9 +61,20 @@ func (l loss) holdsAgain(before uint64) {
 	}
 }
 
+func (l loss) keepsAsleep() {
+	l.t.Helper()
+	l.other.role = l.asleep.role
+	if got := l.other.claim(native.RoleClaimModeSoft); got.Reason != native.RoleClaimRefusalHeldByOther {
+		l.t.Errorf("a soft claim of the suspended agent's role hears %+v", got)
+	}
+}
+
 func (l loss) handlesAll(want bool) {
 	l.t.Helper()
-	for _, a := range []*agent{l.running, l.stopped} {
+	l.keepsAsleep()
+	l.asleep.beat()
+	l.resumes(l.asleep)
+	for _, a := range []*agent{l.running, l.stopped, l.asleep} {
 		a.beat()
 		if a.claim(native.RoleClaimModeSoft); a.epoch == 0 {
 			l.t.Errorf("%s does not hold its role", a.by.identity)
@@ -74,7 +92,7 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("the leases", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
+		l := newRig(t).threeRoles()
 		epoch := l.running.epoch
 		l.lose("KV_" + bus.RoleLeasesBucket)
 		lost := roles.Group{Side: service, LeasesLostAt: l.clock.Now().UTC().Truncate(time.Millisecond)}
@@ -84,11 +102,21 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		if got := len(l.stored(bus.LegionWakeTopic)); got == 0 {
 			t.Error("nobody wakes the stopped agent")
 		}
-		l.handlesAll(true)
+		if got := l.send(l.daemon, l.asleep.role, "after the loss", "after the loss"); got.Outcome != rolelease.SendStored {
+			t.Errorf("a daemon's send to the suspended agent hears %+v", got)
+		}
+		l.keepsAsleep()
+		epoch = l.asleep.epoch
+		if got := l.asleep.triesToRead(0); got.Result != native.RoleCatchupResultClaimAgain {
+			t.Errorf("the suspended agent starts, reads under its old epoch and hears %+v", got)
+		}
+		if l.handlesAll(true); l.asleep.epoch <= epoch {
+			t.Errorf("its new epoch is %d, want one above %d", l.asleep.epoch, epoch)
+		}
 	})
 	t.Run("the leases, and a message ends before anybody claims", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
+		l := newRig(t).threeRoles()
 		epoch := l.running.epoch
 		l.lose("KV_" + bus.RoleLeasesBucket)
 		l.clock.Pass(73 * time.Hour)
@@ -101,22 +129,31 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		if l.running.reads(); l.running.gapAt == 0 {
 			t.Error("the running agent does not hear of the gap")
 		}
+		l.keepsAsleep()
+		l.resumes(l.asleep)
+		l.clock.Pass(liveWindow - 20*time.Second)
+		l.pass()
+		l.keepsAsleep()
+		l.clock.Pass(21 * time.Second)
+		if got := l.other.claim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld {
+			t.Errorf("a soft claim one live window after the mark hears %+v, and its agent never came back", got)
+		}
 	})
 	t.Run("the outcomes", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
+		l := newRig(t).threeRoles()
 		l.lose("KV_" + bus.RoleOutcomesBucket)
 		if got := l.send(l.sender, l.running.role, "waits for running", "waits for running"); got.Outcome != rolelease.SendDelivered {
 			t.Errorf("the same send again hears %+v", got)
 		}
-		if n := l.inMailbox(); n != 2 {
-			t.Errorf("%d copies wait, want 2", n)
+		if n := l.inMailbox(); n != 3 {
+			t.Errorf("%d copies wait, want 3", n)
 		}
 		l.handlesAll(true)
 	})
 	t.Run("the mailboxes", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
+		l := newRig(t).threeRoles()
 		l.lose(native.RoleMailboxStream)
 		restored := roles.Group{Side: service, RestoredAt: l.clock.Now().UTC().Truncate(time.Millisecond)}
 		l.serve(restored, restored)
@@ -133,7 +170,7 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	})
 	t.Run("the mailboxes, set back to an hour ago", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
+		l := newRig(t).threeRoles()
 		old := l.copyOf(native.RoleMailboxStream)
 		l.clock.Pass(time.Hour)
 		l.running.beat()
@@ -154,14 +191,14 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	})
 	t.Run("the links and the keys of suspended roles", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
+		l := newRig(t).threeRoles()
 		l.lose("KV_" + bus.RoleSuccessionBucket)
 		l.pass()
 		l.handlesAll(true)
 	})
 	t.Run("the links and the keys of suspended roles, set back to an hour ago", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
+		l := newRig(t).threeRoles()
 		l.other.holds()
 		next := l.agent("ses_next")
 		next.beat()
@@ -180,7 +217,7 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	})
 	t.Run("the presences", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
+		l := newRig(t).threeRoles()
 		l.lose("KV_" + native.PresenceBucket)
 		l.other.beat()
 		l.other.role = l.running.role
@@ -191,6 +228,21 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		if got := l.other.triesToClaim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultRefused {
 			t.Errorf("after the agent's heartbeat it hears %+v", got)
 		}
+		l.handlesAll(true)
+	})
+	t.Run("the suspend marks", func(t *testing.T) {
+		t.Parallel()
+		l := newRig(t).threeRoles()
+		l.lose(marksStore)
+		l.running.beat()
+		for _, a := range []*agent{l.running, l.asleep} {
+			l.other.role = a.role
+			if got := l.other.triesToClaim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultUnavailable {
+				t.Errorf("a soft claim of %s hears %+v", a.role.Name, got)
+			}
+		}
+		l.suspends(l.asleep)
+		l.marks.Complete(owner)
 		l.handlesAll(true)
 	})
 }

@@ -127,6 +127,36 @@ func TestAMissedMessageComesBack(t *testing.T) {
 	if got := a.handles(); !slices.Equal(got, []string{"two"}) {
 		t.Errorf("then the holder handles %q", got)
 	}
+
+	var pushes atomic.Int64
+	pushes.Store(1)
+	lossy := r.replica(func(stores roleservice.Stores) roleservice.Stores {
+		stores.Notices = losesPushes{stores.Notices, &pushes}
+		return stores
+	})
+	r.sent(sender, "ends unread")
+	testwait.Receive(t, "the push of the last message", pushed)
+	pass := func(after time.Duration) {
+		t.Helper()
+		r.clock.Pass(after)
+		a.beat()
+		if err := lossy.engine.Pass(testwait.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass(72*time.Hour + time.Minute)
+	if n := pushes.Load(); n != 2 || r.inMailbox() != 0 {
+		t.Fatalf("the pass that ends the message makes %d pushes and leaves %d copies", n-1, r.inMailbox())
+	}
+	pass(time.Minute)
+	testwait.Receive(t, "the push of a gap with no mail behind it", pushed)
+	if got := a.reads(); len(got) != 0 || a.gapAt == 0 {
+		t.Errorf("then the holder reads %+v with a gap at %d", got, a.gapAt)
+	}
+	pass(5 * time.Minute)
+	if n := pushes.Load(); n != 3 {
+		t.Errorf("five minutes after the gap there are %d pushes more", n-3)
+	}
 }
 
 // A holder that never reads does not hold up another role.

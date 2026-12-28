@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // KeptValues is how many values of each key the leases, the links and the groups keep, so that a good one
@@ -92,8 +94,17 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 }
 
 func (b *Bucket) ours(key string, value []byte) bool {
-	if key == wakeKey && b.kv.Bucket() == bus.RoleSuccessionBucket {
-		return len(value) == wakeKeyBytes
+	if b.kv.Bucket() == bus.RoleSuccessionBucket {
+		switch {
+		case key == wakeKey:
+			return len(value) == wakeKeyBytes
+		case strings.HasPrefix(key, native.MarkKindRoles+"."):
+			var answer struct {
+				ID    *string `json:"id"`
+				State *string `json:"state"`
+			}
+			return json.Unmarshal(value, &answer) == nil && answer.ID != nil && answer.State != nil
+		}
 	}
 	var record struct {
 		V *int64 `json:"v"`

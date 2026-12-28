@@ -52,12 +52,16 @@ func lastGoodStandsAgain(t *testing.T, r *rig, client *nats.Conn) {
 		bucket, key string
 		values      [][]byte
 	}{
-		"a lease":                       {bus.RoleLeasesBucket, role, [][]byte{older, storetest.Record("lease")}},
-		"a lease of another release":    {bus.RoleLeasesBucket, role, [][]byte{older, foreign}},
-		"a link":                        {bus.RoleSuccessionBucket, rolelease.Link{Session: "ses_2", Replaced: "ses_1"}.Key(), [][]byte{older, storetest.Record("link")}},
-		"the key of a suspended role":   {bus.RoleSuccessionBucket, rolelease.SuspendedKey(rolelease.Role{Project: "ACME", Name: "reviewer"}), [][]byte{older, storetest.Record("key")}},
-		"the secret of the wakes":       {bus.RoleSuccessionBucket, "wake-key", [][]byte{bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)}},
-		"the record of a group":         {bus.RoleGroupsBucket, bus.RoleGroupSmall, [][]byte{older, storetest.Record("group")}},
+		"a lease":                     {bus.RoleLeasesBucket, role, [][]byte{older, storetest.Record("lease")}},
+		"a lease of another release":  {bus.RoleLeasesBucket, role, [][]byte{older, foreign}},
+		"a link":                      {bus.RoleSuccessionBucket, rolelease.Link{Session: "ses_2", Replaced: "ses_1"}.Key(), [][]byte{older, storetest.Record("link")}},
+		"the key of a suspended role": {bus.RoleSuccessionBucket, rolelease.SuspendedKey(rolelease.Role{Project: "ACME", Name: "reviewer"}), [][]byte{older, storetest.Record("key")}},
+		"the secret of the wakes":     {bus.RoleSuccessionBucket, "wake-key", [][]byte{bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)}},
+		"the record of a group":       {bus.RoleGroupsBucket, bus.RoleGroupSmall, [][]byte{older, storetest.Record("group")}},
+		"an answer to a suspend mark": {bus.RoleSuccessionBucket, native.MarkKindRoles + ".owner-1.ses_1", [][]byte{
+			[]byte(`{"id":"0123456789abcdef0123456789abcdef","state":"none"}`),
+			[]byte(`{"id":"0123456789abcdef0123456789abcdef","state":"waits","since":"2026-12-28T04:00:00Z"}`),
+		}},
 		"a role with the secret's name": {bus.RoleLeasesBucket, "wake-key", [][]byte{older, storetest.Record("lease")}},
 	} {
 		for answer := range answers {

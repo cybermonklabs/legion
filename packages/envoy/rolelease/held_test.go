@@ -41,6 +41,19 @@ func markEnded(age time.Duration) func(*rolelease.Facts) {
 	return func(f *rolelease.Facts) { f.Mark = rolelease.Mark{Stands: rolelease.No, EndedAt: ago(age)} }
 }
 
+func noted(age time.Duration) func(*rolelease.Facts) {
+	return func(f *rolelease.Facts) {
+		keyOfS1(f)
+		f.Key.EndedAt = ago(age)
+	}
+}
+
+func writerAway(f *rolelease.Facts) { f.Presence.WriterAway = true }
+
+func claimed(age time.Duration) func(*rolelease.Lease) {
+	return func(l *rolelease.Lease) { l.Holder.ClaimedAt = ago(age) }
+}
+
 func handedBack(age time.Duration) func(*rolelease.Lease) {
 	return func(l *rolelease.Lease) { l.Holder.HandedBackAt = ago(age) }
 }
@@ -56,36 +69,54 @@ func leaseless() rolelease.Lease { return rolelease.Lease{Role: architect} }
 func onlyGap() rolelease.Lease { return rolelease.Lease{Role: architect, GapAt: ago(minute)} }
 
 var states = map[string]rolelease.Facts{
-	"no lease":                            facts(leaseless()),
-	"a lease that only notes a gap":       facts(onlyGap()),
-	"released":                            facts(released(ago(minute), time.Time{})),
-	"live":                                facts(heldBy(), seen(0)),
-	"seen 300 s ago":                      facts(heldBy(), seen(live)),
-	"seen 301 s ago":                      facts(heldBy(), seen(301*time.Second)),
-	"seen 2 h ago":                        facts(heldBy(), seen(2*time.Hour)),
-	"no presence":                         facts(heldBy()),
-	"no presence, store 300 s old":        facts(heldBy(), storeAge(live)),
-	"no presence, store 301 s old":        facts(heldBy(), storeAge(301*time.Second)),
-	"presence unread":                     facts(heldBy(), noPresenceAnswer),
-	"handed back 299 s ago, live":         facts(heldBy(handedBack(299*time.Second)), seen(0)),
-	"handed back 300 s ago, live":         facts(heldBy(handedBack(live)), seen(0)),
-	"suspended":                           facts(heldBy(), suspended),
-	"suspended, seen now":                 facts(heldBy(), suspended, seen(0)),
-	"suspended, presence unread":          facts(heldBy(), suspended, noPresenceAnswer),
-	"suspended, handed back 1 h ago":      facts(heldBy(handedBack(time.Hour)), suspended),
-	"mark ended just now":                 facts(heldBy(), markEnded(time.Second)),
-	"mark unknown, live":                  facts(heldBy(), markUnknown, seen(0)),
-	"mark unknown, no presence":           facts(heldBy(), markUnknown),
-	"mark unknown, handed back 1 h, live": facts(heldBy(handedBack(time.Hour)), markUnknown, seen(0)),
-	"key, suspended":                      facts(leaseless(), keyOfS1, suspended),
-	"key over a gap, suspended":           facts(onlyGap(), keyOfS1, suspended),
-	"key, mark unknown":                   facts(leaseless(), keyOfS1, markUnknown),
-	"key, mark ended 299 s ago":           facts(leaseless(), keyOfS1, markEnded(299*time.Second)),
-	"key, mark ended 299 s ago, live":     facts(leaseless(), keyOfS1, markEnded(299*time.Second), seen(0)),
-	"key, mark ended 300 s ago":           facts(leaseless(), keyOfS1, markEnded(live)),
-	"key, no mark":                        facts(leaseless(), keyOfS1),
-	"key of a former holder, released":    facts(released(ago(minute), time.Time{}), keyOfS1),
-	"key and lease of one, suspended":     facts(heldBy(), keyOfS1, suspended),
+	"no lease":                                 facts(leaseless()),
+	"a lease that only notes a gap":            facts(onlyGap()),
+	"released":                                 facts(released(ago(minute), time.Time{})),
+	"live":                                     facts(heldBy(), seen(0)),
+	"seen 300 s ago":                           facts(heldBy(), seen(live)),
+	"seen 301 s ago":                           facts(heldBy(), seen(301*time.Second)),
+	"seen 2 h ago":                             facts(heldBy(), seen(2*time.Hour)),
+	"no presence":                              facts(heldBy()),
+	"no presence, store 300 s old":             facts(heldBy(), storeAge(live)),
+	"no presence, store 301 s old":             facts(heldBy(), storeAge(301*time.Second)),
+	"presence unread":                          facts(heldBy(), noPresenceAnswer),
+	"handed back 299 s ago, live":              facts(heldBy(handedBack(299*time.Second)), seen(0)),
+	"handed back 300 s ago, live":              facts(heldBy(handedBack(live)), seen(0)),
+	"suspended":                                facts(heldBy(), suspended),
+	"suspended, seen now":                      facts(heldBy(), suspended, seen(0)),
+	"suspended, presence unread":               facts(heldBy(), suspended, noPresenceAnswer),
+	"suspended, handed back 1 h ago":           facts(heldBy(handedBack(time.Hour)), suspended),
+	"mark ended just now":                      facts(heldBy(), markEnded(time.Second)),
+	"mark ended just now, live":                facts(heldBy(), markEnded(time.Second), seen(0)),
+	"mark ended just now, handed back 1 h ago": facts(heldBy(handedBack(time.Hour)), markEnded(time.Second)),
+	"mark ended 300 s ago":                     facts(heldBy(), markEnded(live)),
+	"mark unknown, live":                       facts(heldBy(), markUnknown, seen(0)),
+	"mark unknown, no presence":                facts(heldBy(), markUnknown),
+	"mark unknown, seen 301 s ago":             facts(heldBy(), markUnknown, seen(301*time.Second)),
+	"mark ended 100 s ago, seen 99 s ago":      facts(heldBy(), markEnded(100*time.Second), seen(99*time.Second)),
+	"mark ended 100 s ago, seen 101 s ago":     facts(heldBy(), markEnded(100*time.Second), seen(101*time.Second)),
+	"mark unknown, handed back 1 h, live":      facts(heldBy(handedBack(time.Hour)), markUnknown, seen(0)),
+	"key, suspended":                           facts(leaseless(), keyOfS1, suspended),
+	"key over a gap, suspended":                facts(onlyGap(), keyOfS1, suspended),
+	"key, mark unknown":                        facts(leaseless(), keyOfS1, markUnknown),
+	"key, mark ended 299 s ago":                facts(leaseless(), keyOfS1, markEnded(299*time.Second)),
+	"key, mark ended 299 s ago, live":          facts(leaseless(), keyOfS1, markEnded(299*time.Second), seen(0)),
+	"key, mark ended 300 s ago":                facts(leaseless(), keyOfS1, markEnded(live)),
+	"key, no mark":                             facts(leaseless(), keyOfS1),
+	"key, no mark, noted 299 s ago":            facts(leaseless(), noted(299*time.Second)),
+	"key, no mark, noted 300 s ago":            facts(leaseless(), noted(live)),
+	"key and lease of one, no mark":            facts(heldBy(), keyOfS1),
+	"key and lease of one, noted 300 s ago":    facts(heldBy(), noted(live)),
+	"writer away, seen 300 s ago":              facts(heldBy(), writerAway, seen(live)),
+	"writer away, seen 301 s ago":              facts(heldBy(), writerAway, seen(301*time.Second)),
+	"writer away, no presence":                 facts(heldBy(), writerAway),
+	"claimed 119 s ago, no presence":           facts(heldBy(claimed(119 * time.Second))),
+	"claimed 120 s ago, no presence":           facts(heldBy(claimed(120 * time.Second))),
+	"claimed 119 s ago, seen 10 min ago":       facts(heldBy(claimed(119*time.Second)), seen(10*minute)),
+	"claimed 120 s ago, seen 10 min ago":       facts(heldBy(claimed(120*time.Second)), seen(10*minute)),
+	"claimed 119 s ago, seen 300 s ago":        facts(heldBy(claimed(119*time.Second)), seen(live)),
+	"key of a former holder, released":         facts(released(ago(minute), time.Time{}), keyOfS1),
+	"key and lease of one, suspended":          facts(heldBy(), keyOfS1, suspended),
 }
 
 func table(t *testing.T, columns []string, lines map[string][]string, check func(t *testing.T, f rolelease.Facts, column, want string)) {

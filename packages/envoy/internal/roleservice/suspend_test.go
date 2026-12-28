@@ -3,8 +3,7 @@ package roleservice_test
 import (
 	"context"
 	"reflect"
-	"slices"
-	"sync"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,7 +66,7 @@ func TestAPassKeepsTheKeyOfASuspendedRoleInStep(t *testing.T) {
 				Rest: roleservice.Group{Side: roleservice.SideService}, InSmall: map[string]bool{"ACME.reviewer": true},
 			})
 		}, "", "", true},
-		{"the lease was lost, and the mark cannot be read", suspendedByKey, "Marks.Read", "ses_a", true},
+		{"the lease was lost, and the mark cannot be read", suspendedByKey, "Marks.Read", "ses_a", false},
 		{"the keys cannot be listed", func(s *passScene) { suspendedAgent(s) }, "Links.Keys " + rolelease.SuspendedKeys, "ses_a", false},
 		{"another lease cannot be decoded", func(s *passScene) {
 			suspendedAgent(s)
@@ -89,56 +88,28 @@ func TestAPassKeepsTheKeyOfASuspendedRoleInStep(t *testing.T) {
 	}
 }
 
-// An owner may freeze its agent once the service has answered the mark. This release answers none.
-func TestNoOwnerHearsOfASuspendedSession(t *testing.T) {
-	s := newPassScene(t)
-	s.claims("tester", "ses_a", native.RoleClaimModeSoft)
-	suspendedAgent(s)
-	var mu sync.Mutex
-	var written []string
-	engine := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
-		if call.Writes() {
-			mu.Lock()
-			defer mu.Unlock()
-			written = append(written, call.Name+" "+call.Key)
-		}
-		return do()
-	}))
-	for range 2 {
-		if err := engine.Pass(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		s.world.Pass(time.Minute)
-	}
-	slices.Sort(written)
-	if want := []string{"Links.Write suspended.ACME.reviewer", "Links.Write suspended.ACME.tester"}; !slices.Equal(written, want) {
-		t.Errorf("two passes write %q, want %q alone", written, want)
-	}
-}
-
 func TestAKeySaysWhoSuspendsTheSessionAndWhatItSees(t *testing.T) {
 	s := newPassScene(t)
 	want := rolelease.SuspendedRole{
 		Role: acme("reviewer"), Session: "ses_a", Process: "p", Principal: "person-1", Owner: "owner-1",
 		Sees: rolelease.Visibility{Known: true, Projects: []string{"ACME"}}, Epoch: suspendedAgent(s),
 	}
-	for _, want.Mark = range []string{"mark-1", "mark-2"} {
-		s.world.Mark("ses_a", rolelease.Mark{Stands: rolelease.Yes, ID: want.Mark})
+	for _, want.Mark = range []string{randomID("mark-1"), randomID("mark-2")} {
+		s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.Yes, ID: want.Mark, SetAt: s.world.Now()})
 		s.pass()
 		if key := keyOf(s); !reflect.DeepEqual(key, want) {
 			t.Errorf("the key is %+v, want %+v", key, want)
 		}
 	}
 	s.world.Leases.Lose()
-	s.world.Mark("ses_a", rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now()})
 	s.world.Private("OTHER", rolelease.No)
 	s.stores("reviewer", "m1", "OTHER")
 	s.pass()
-	hidden := s.stored(roleWake, "")
+	hidden := answerAt(t, s.world, answerOfA).State
 	s.stores("reviewer", "m2")
 	s.pass()
-	if seen := s.stored(roleWake, ""); hidden != 0 || seen != 1 {
-		t.Errorf("%d wakes for a message that the session may not see, and %d with one that it may; want 0 and 1", hidden, seen)
+	if seen := answerAt(t, s.world, answerOfA).State; hidden != native.AnswerStateNone || seen != native.AnswerStateWaits {
+		t.Errorf("the owner hears %q of a message that the session may not see, and %q with one that it may", hidden, seen)
 	}
 }
 
@@ -148,24 +119,49 @@ func TestALateDeleteLeavesTheKeyOfTheNextMark(t *testing.T) {
 	s := newPassScene(t)
 	suspendedAgent(s)
 	s.pass()
-	s.world.Mark("ses_a", rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now()})
+	s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now()})
 	s.world.Pass(300 * time.Second)
-	again := sync.OnceFunc(func() {
-		s.world.Mark("ses_a", rolelease.Mark{Stands: rolelease.Yes, ID: "mark-2"})
+	late := s.on(storetest.Around(s.world.Stores(), during("Marks.Read", func() {
+		s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.Yes, ID: randomID("mark-2"), SetAt: s.world.Now()})
 		s.pass()
-	})
-	late := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
-		err := do()
-		if call.Name == "Marks.Read" {
-			again()
-		}
-		return err
-	}))
+	})))
 	if err := late.Pass(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if key := keyOf(s); key.Mark != "mark-2" {
+	if key := keyOf(s); key.Mark != randomID("mark-2") {
 		t.Errorf("the key is %+v, want that of the second mark", key)
+	}
+}
+
+// The holder repeats its claim, and the pass looks at the role, both with the lease from before a suspended
+// session took it. The key that they find is newer than that lease.
+func TestAnActWithAnOlderLeaseLeavesTheKeyOfTheNextHolder(t *testing.T) {
+	for what, act := range map[string]func(s *passScene, e *roleservice.Engine) error{
+		"a pass": func(s *passScene, e *roleservice.Engine) error { return e.Pass(s.Context()) },
+		"a repeated claim": func(s *passScene, e *roleservice.Engine) error {
+			by := agent("ses_b")
+			by.Context = strings.Repeat("c", 64)
+			e.Claim(s.Context(), by, native.RoleClaimRequest{Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: native.RoleClaimModeSoft})
+			return nil
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s := newPassScene(t)
+			s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
+			s.claims("reviewer", "ses_b", native.RoleClaimModeHard)
+			s.marks("ses_a")
+			s.marks("ses_b")
+			s.pass()
+			late := s.on(storetest.Around(s.world.Stores(), during("Leases.Read ACME.reviewer", func() {
+				s.claims("reviewer", "ses_a", native.RoleClaimModeHard)
+			})))
+			if err := act(s, late); err != nil {
+				t.Fatal(err)
+			}
+			if key := keyOf(s).Session; key != "ses_a" {
+				t.Errorf("the key names %q, and ses_a holds the role", key)
+			}
+		})
 	}
 }
 

@@ -7,30 +7,37 @@ import (
 	"github.com/sjawhar/envoy/sessiontiming"
 )
 
-const goneAfter = time.Hour
+const (
+	goneAfter = time.Hour
+	firstBeat = 2 * time.Minute
+)
 
 // Presence is what the store of presences says about one process of a session. If Read is false, the store
 // gave no answer, and the other fields count for nothing. Seen is zero if there is no record. Since is when
 // the store was made: every session writes its record again within one live window after it, so until then a
-// missing record is unknown.
+// missing record is unknown. WriterAway says that the writer of the presences is away, or not back for one
+// live window: an old or missing record is unknown then, too.
 type Presence struct {
-	Read  bool
-	Seen  time.Time
-	Since time.Time
+	Read       bool
+	Seen       time.Time
+	Since      time.Time
+	WriterAway bool
 }
 
 // Mark is what the store of suspend marks says about one session. Stands is Unknown if the mark cannot be
-// read, and also if it can be missing because its store was lost. No two marks have the same ID.
+// read, and also if it can be missing because its store was lost. No two marks have the same ID. SetAt is for
+// a mark that stands. EndedAt is for one that ended, and zero if there is none.
 type Mark struct {
 	Stands  Answer
 	ID      string
+	SetAt   time.Time
 	EndedAt time.Time
 }
 
 // Facts is what the stores say about one role. A zero Mark and a zero Presence are unknown, and both are
 // those of the session and the process that Named names. Lease is Lease{Role: role} if the role has none. Key
-// is that of a suspended role and counts only without a lease, so it has to be read then, and always for a
-// claim, for a release and for TidyKey. LeasesLostAt is when the leases of the role's group were last lost.
+// is that of a suspended role. It has to be read if WantsKey says so, and always for a claim, for a release
+// and for TidyKey. LeasesLostAt is when the leases of the role's group were last lost.
 type Facts struct {
 	Lease        Lease
 	Key          *SuspendedRole
@@ -57,7 +64,7 @@ type Held struct {
 // State is how the process counts at this time, empty if nobody can say.
 func (p Presence) State(now time.Time) native.HolderState {
 	switch age := now.Sub(p.Seen); {
-	case !p.Read, p.Seen.IsZero() && now.Sub(p.Since) <= sessiontiming.LiveWindow:
+	case !p.Read, p.Seen.IsZero() && now.Sub(p.Since) <= sessiontiming.LiveWindow, p.WriterAway && age > sessiontiming.LiveWindow:
 		return ""
 	case p.Seen.IsZero(), age > goneAfter:
 		return native.HolderGone
@@ -67,11 +74,39 @@ func (p Presence) State(now time.Time) native.HolderState {
 	return native.HolderLive
 }
 
-func (m Mark) keepsKey(now time.Time) Answer {
-	if m.Stands == No && now.Sub(m.EndedAt) < sessiontiming.LiveWindow {
+// WantsKey says that the key of a suspended role decides who holds the role: there is no lease, or the mark is
+// gone without a word of its end while its agent is silent.
+func (f Facts) WantsKey() bool {
+	return f.Lease.None() || f.Mark.gone() && f.Presence.State(f.Now) != native.HolderLive
+}
+
+func (m Mark) gone() bool { return m.Stands == No && m.EndedAt.IsZero() }
+
+func (f Facts) returning() bool {
+	ended := f.Mark.EndedAt
+	if f.Mark.gone() && f.Key != nil && f.Named() != nil && f.Named().Session == f.Key.Session {
+		ended = f.Key.EndedAt
+		if ended.IsZero() {
+			return true
+		}
+	}
+	return f.Mark.Stands == No && f.Now.Sub(ended) < sessiontiming.LiveWindow
+}
+
+func (f Facts) keepsKey() Answer {
+	if f.returning() {
 		return Yes
 	}
-	return m.Stands
+	return f.Mark.Stands
+}
+
+func (f Facts) state() native.HolderState {
+	state, holder := f.Presence.State(f.Now), f.Named()
+	starts := holder != nil && f.Presence.Seen.Before(holder.ClaimedAt) && f.Now.Sub(holder.ClaimedAt) < firstBeat
+	if back := f.returning(); back && f.Presence.Seen.Before(f.Mark.EndedAt) || state != native.HolderLive && (starts || back) {
+		return ""
+	}
+	return state
 }
 
 // Named is the session whose mark and presence decide about the role: the holder of the lease, or
@@ -84,17 +119,18 @@ func (f Facts) Named() *Holder {
 }
 
 // Held weighs the lease, the key of a suspended role, the suspend mark and the presence. A standing
-// mark comes first: neither a hand-back nor a missing presence frees the role then.
+// mark comes first: neither a hand-back nor a missing presence frees the role then. For one live window after
+// it nobody knows the state of an agent that has not been seen again.
 func (f Facts) Held() Held {
-	h := Held{Holds: Yes, Holder: f.Named(), State: f.Presence.State(f.Now), Suspended: f.Mark.Stands}
+	h := Held{Holds: Yes, Holder: f.Named(), State: f.state(), Suspended: f.Mark.Stands, Kept: f.Mark.Stands}
 	switch {
 	case h.Holder == nil:
 		h.Holds = No
 	case f.Lease.None():
-		h.ByKey, h.Epoch, h.Kept = true, f.Key.Epoch, f.Mark.keepsKey(f.Now)
+		h.ByKey, h.Epoch, h.Kept = true, f.Key.Epoch, f.keepsKey()
 		h.Holds = h.Kept
 	default:
-		h.Epoch, h.Kept = f.Lease.Epoch, f.Mark.Stands
+		h.Epoch = f.Lease.Epoch
 		if back := h.Holder.HandedBackAt; !back.IsZero() && f.Now.Sub(back) >= sessiontiming.LiveWindow {
 			h.Holds = f.Mark.Stands
 		}
@@ -111,7 +147,7 @@ func (f Facts) justLost() bool {
 
 func (h Held) shown() native.HolderState {
 	switch {
-	case h.State != native.HolderGone || h.Suspended == No:
+	case h.State == "", h.State == native.HolderLive, h.Suspended == No:
 		return h.State
 	case h.Suspended == Yes:
 		return native.HolderUnresponsive

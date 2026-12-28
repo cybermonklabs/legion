@@ -26,7 +26,17 @@ module role_service_test {
     told.then(lose("leases")).then(softClaim("b")).then(nextOf("b")).expect(noSuspendedRoleLost)
 
   run passAfterALossTest =
-    told.then(lose("leases")).then(dropKey(false)).then(softClaim("b")).then(nextOf("b")).expect(noSuspendedRoleLost)
+    told.then(lose("leases")).then(dropKey).then(softClaim("b")).then(nextOf("b")).expect(noSuspendedRoleLost)
+
+  /// A message that the session was not told of ends after the loss, and its gap makes a new lease.
+  run gapAfterALossTest =
+    told.then(send(MAIL, false, false)).then(does(STORED)).then(lose("leases"))
+      .then(expire(MAIL)).then(does(ENDED)).then(does(GAP)).then(does(DELETE))
+      .then(softClaim("b")).then(nextOf("b")).expect(noSuspendedRoleLost)
+
+  /// The owner ends the mark, and the session has not shown its presence again.
+  run softClaimJustAfterTheMarkTest =
+    told.then(resume("a")).then(resume("a")).then(claim("b", false, true, false)).then(nextOf("b")).expect(noSuspendedRoleLost)
 
   /// The replica of a hard claim dies after its first write, and a soft claim follows.
   run crashOfAHardClaimTest =

@@ -12,24 +12,27 @@ import (
 	"github.com/sjawhar/envoy/internal/rolemailbox/jsstore"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/marks/markstore"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
 // Open opens every store of the role service over a connection, and starts to follow the leases until the
-// returned function is called. The connection must never connect again: a write under an old revision could
-// then land in a store that was made again.
+// returned function is called. The connection must never connect again, and must keep nothing for it
+// (nats.ReconnectBufSize(-1)): a write under an old revision could then land in a store that was made again.
+// owners are those that set suspend marks here.
 //
 // It makes no store. It is an error if one is missing, if one would drop a message or an outcome before
 // its time, or if one could not put back a value that was spoiled.
-func Open(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-	stores, end, err := open(ctx, conn, signals, logger)
+func Open(ctx context.Context, conn *nats.Conn, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+	stores, end, err := open(ctx, conn, owners, signals, logger)
 	if err != nil {
 		return roleservice.Stores{}, nil, fmt.Errorf("open the stores of the role service: %w", err)
 	}
 	return stores, end, nil
 }
 
-func open(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+func open(ctx context.Context, conn *nats.Conn, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return roleservice.Stores{}, nil, err
@@ -86,7 +89,13 @@ func open(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, lo
 	if err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	if _, err := streamInfo(ctx, conn, bus.Stream); err != nil {
+	for _, stream := range []string{bus.Stream, "KV_" + native.MarksBucket} {
+		if _, err := streamInfo(ctx, conn, stream); err != nil {
+			return roleservice.Stores{}, nil, err
+		}
+	}
+	marked, err := markstore.New(conn, unreadableWriter, nil)
+	if err != nil {
 		return roleservice.Stores{}, nil, err
 	}
 	held, err := follow(ctx, buckets[bus.RoleLeasesBucket], logger)
@@ -101,19 +110,9 @@ func open(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, lo
 		Mail:      jsstore.New(conn, native.RoleMailboxStream),
 		MaxAnswer: int(conn.MaxPayload()),
 		Groups:    groups{buckets[bus.RoleGroupsBucket]},
-		Presence:  presences{buckets[native.PresenceBucket], js},
-		Marks:     noMarks{},
+		Presence:  presences{buckets[native.PresenceBucket], js, logger},
+		Marks:     suspendMarks{marked, owners},
 		Projects:  &projects{list: buckets[bus.PrivateProjectsBucket], logger: logger, kept: map[string]judged{}},
 		Notices:   notices{js},
 	}, held.end, nil
-}
-
-type noMarks struct{}
-
-func (noMarks) Read(context.Context, string) (rolelease.Mark, error) {
-	return rolelease.Mark{Stands: rolelease.No}, nil
-}
-
-func (noMarks) Standing(context.Context) (map[string]rolelease.Mark, error) {
-	return map[string]rolelease.Mark{}, nil
 }

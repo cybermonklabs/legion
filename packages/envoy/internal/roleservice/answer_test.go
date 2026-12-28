@@ -1,0 +1,427 @@
+package roleservice_test
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/roleservice/storetest"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+var markOfA = markOf(agent("ses_a"))
+
+const answerOfA = "roles.owner-1.ses_a"
+
+func answerAt(t *testing.T, world *storetest.World, key string) native.Answer {
+	t.Helper()
+	got := record(t, &world.Links, key)
+	if !got.Found {
+		return native.Answer{}
+	}
+	answer, err := native.DecodeAnswer(got.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answer
+}
+
+func (s *passScene) hears(what, want string) {
+	s.Helper()
+	got := answerAt(s.T, s.world, answerOfA)
+	if got.State != want || want != "" && got.ID != standing.ID {
+		s.Errorf("%s: the owner reads %+v, want %q for %s", what, got, want, standing.ID)
+	}
+}
+
+func (s *passScene) quiet() {
+	s.Helper()
+	suspendedAgent(s)
+	s.pass()
+	s.hears("a session for which nothing waits", native.AnswerStateNone)
+}
+
+func (s *passScene) send(id string) {
+	s.Helper()
+	answer, err := s.engine.Send(s.Context(), sender, roleservice.SendRequest{
+		Role: "reviewer", Project: "ACME", ID: id, Origin: "envoy.roles.v1.send.session.ses_sender.x", Mode: rolelease.ModeOrdinary,
+		Envelope: envelopeOf(s.T, func(item *contracts.Envelope) { item.DedupeKey = id }),
+	})
+	if err != nil || answer.Result != rolelease.SendStored {
+		s.Fatalf("the send of %s = %+v (%v)", id, answer, err)
+	}
+}
+
+func TestWhatAPassTellsTheOwnerOfAMark(t *testing.T) {
+	serves := func(change func(g *roleservice.Groups)) func(s *passScene) {
+		return func(s *passScene) {
+			suspendedAgent(s)
+			groups := roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideService}}
+			change(&groups)
+			s.world.Serve(groups)
+			s.world.Pass(time.Minute)
+		}
+	}
+	reclaims := func(owner string) func(s *passScene) {
+		return func(s *passScene) {
+			suspendedAgent(s)
+			by := agent("ses_a")
+			by.Owner = owner
+			if got := s.engine.Claim(s.Context(), by, native.RoleClaimRequest{Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: native.RoleClaimModeSoft}); got.Result != native.RoleClaimResultHeld {
+				s.Fatalf("the claim under owner %q = %+v", owner, got)
+			}
+		}
+	}
+	for _, row := range []struct {
+		what    string
+		prepare func(s *passScene)
+		want    string
+		broken  bool
+	}{
+		{"nothing waits", func(s *passScene) { suspendedAgent(s) }, "none", false},
+		{"the session has no role", func(s *passScene) { s.marks("ses_a") }, "none", false},
+		{"mail waits", func(s *passScene) { suspendedAgent(s); s.stores("reviewer", "m1") }, "waits", false},
+		{"mail waits for the second role alone", func(s *passScene) {
+			s.claims("tester", "ses_a", native.RoleClaimModeSoft)
+			suspendedAgent(s)
+			s.stores("tester", "m1")
+		}, "waits", false},
+		{"mail waits, and only the key names the role", func(s *passScene) { suspendedByKey(s); s.stores("reviewer", "m1") }, "waits", false},
+		{"mail waits for a role that another session took", func(s *passScene) {
+			suspendedAgent(s)
+			s.claims("reviewer", "ses_b", native.RoleClaimModeHard)
+			s.stores("reviewer", "m1")
+		}, "none", false},
+		{"a message of a private project that the session does not see", func(s *passScene) {
+			suspendedAgent(s)
+			s.world.Private("OTHER", rolelease.No)
+			s.stores("reviewer", "m1", "OTHER")
+		}, "none", false},
+		{"a message of a project that nobody can judge", func(s *passScene) {
+			suspendedAgent(s)
+			s.world.Private("OTHER", rolelease.Unknown)
+			s.stores("reviewer", "m1", "OTHER")
+		}, "", false},
+		{"a copy that cannot be read", func(s *passScene) {
+			suspendedAgent(s)
+			s.storesAs(acme("reviewer").Mailbox()+"."+rolelease.CopyID(storedSender, "m1", acme("reviewer")), `{"v":2}`)
+		}, "", false},
+		{"a lease that names no owner", reclaims(""), "", false},
+		{"a lease that names another owner", reclaims("owner-2"), "", false},
+		{"a lease that cannot be decoded", func(s *passScene) { suspendedAgent(s); put(s.T, &s.world.Leases, "ACME.tester", "{}") }, "", true},
+		{"a key that cannot be decoded", func(s *passScene) { suspendedAgent(s); put(s.T, &s.world.Links, "suspended.ACME.tester", "{}") }, "", true},
+		{"the leases were lost 299 s ago", serves(func(g *roleservice.Groups) { g.Small.LeasesLostAt = start.Add(-2*time.Hour - 239*time.Second) }), "", false},
+		{"the leases were lost 300 s ago", serves(func(g *roleservice.Groups) { g.Small.LeasesLostAt = start.Add(-2*time.Hour - 240*time.Second) }), "none", false},
+		{"a listener serves a group", serves(func(g *roleservice.Groups) { g.Small.Side = roleservice.SideListener }), "waits", false},
+		{"nobody serves a group", serves(func(g *roleservice.Groups) { g.Rest.Side = roleservice.SideMoving }), "waits", false},
+		{"a group has no record", serves(func(g *roleservice.Groups) { g.Rest = roleservice.Group{} }), "waits", false},
+		{"a way back can have begun", serves(func(g *roleservice.Groups) { g.Rest.StartedAt = start }), "waits", false},
+		{"the mail was restored after the mark", serves(func(g *roleservice.Groups) { g.Small.RestoredAt = start.Add(time.Second) }), "waits", false},
+		{"nobody can read the mark", func(s *passScene) {
+			suspendedAgent(s)
+			s.world.Mark(markOfA, rolelease.Mark{})
+			s.stores("reviewer", "m1")
+		}, "", true},
+		{"nobody can read the mark after nothing waited", func(s *passScene) {
+			s.quiet()
+			s.world.Mark(markOfA, rolelease.Mark{})
+			s.stores("reviewer", "m1")
+		}, "waits", true},
+		{"a missing mark is unknown after nothing waited", func(s *passScene) {
+			s.quiet()
+			s.world.LoseMarks("owner-1")
+			s.stores("reviewer", "m1")
+		}, "waits", false},
+		{"the mark ended after nothing waited", func(s *passScene) {
+			s.quiet()
+			s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now()})
+		}, "", false},
+		{"the mark is gone after nothing waited", func(s *passScene) { s.quiet(); s.world.LoseMarks() }, "", false},
+		{"the message ended meanwhile", func(s *passScene) {
+			suspendedAgent(s)
+			s.stores("reviewer", "m1")
+			s.pass()
+			s.world.Pass(73 * time.Hour)
+			s.pass()
+			if left := s.waiting("reviewer"); left != 0 {
+				s.Fatalf("%d copies wait after 73 hours", left)
+			}
+		}, "waits", false},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s := newPassScene(t)
+			row.prepare(s)
+			if err := s.on(s.world.Stores()).Pass(t.Context()); (err != nil) != row.broken {
+				t.Errorf("Pass = %v", err)
+			}
+			s.hears(row.what, row.want)
+		})
+	}
+}
+
+// From "nothing waits" on, a loss of the leases must leave each role with its session.
+func TestNothingWaitsIsSaidOnlyOverTheKeysOfTheRoles(t *testing.T) {
+	s := newPassScene(t)
+	s.claims("tester", "ses_a", native.RoleClaimModeSoft)
+	suspendedAgent(s)
+	var mu sync.Mutex
+	var written []string
+	err := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Writes() {
+			mu.Lock()
+			defer mu.Unlock()
+			written = append(written, call.Name+" "+call.Key)
+		}
+		return do()
+	})).Pass(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(written); n != 3 || written[n-1] != "Links.Write "+answerOfA {
+		t.Errorf("a pass writes %q, want the two keys and then the answer", written)
+	}
+	s = newPassScene(t)
+	suspendedAgent(s)
+	if err := s.on(storetest.Around(s.world.Stores(), refuses("Links.Write suspended.ACME.reviewer"))).Pass(t.Context()); err == nil {
+		t.Error("a pass that writes no key is whole")
+	}
+	s.hears("a role without its key", "")
+}
+
+func TestAPassThatTellsNoOwnerIsNotWhole(t *testing.T) {
+	s := newPassScene(t)
+	suspendedAgent(s)
+	s.pass()
+	s.marks("ses_a")
+	s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.Yes, ID: randomID("mark-2"), SetAt: s.world.Now()})
+	unread := func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == "Marks.Read" {
+			return context.DeadlineExceeded
+		}
+		return do()
+	}
+	if err := s.on(storetest.Around(s.world.Stores(), unread)).Pass(t.Context()); err == nil {
+		t.Error("the pass counts as whole, and the owner of the second mark hears nothing")
+	}
+}
+
+func TestAMessageChangesTheAnswerWithNoPass(t *testing.T) {
+	s := newPassScene(t)
+	s.quiet()
+	s.world.Private("ACME", rolelease.No)
+	s.world.Pass(time.Minute)
+	s.send("m1")
+	s.hears("a message", native.AnswerStateWaits)
+	if got := answerAt(t, s.world, answerOfA); !got.Since.Equal(s.world.Now()) {
+		t.Errorf("mail waits since %v, want %v", got.Since, s.world.Now())
+	}
+	if names := string(record(t, &s.world.Links, answerOfA).Value); strings.Contains(names, "reviewer") || strings.Contains(names, "ACME") {
+		t.Errorf("the answer names a role or a project: %s", names)
+	}
+}
+
+func TestAClaimUnderAMarkKeepsWhatItsOwnerWasTold(t *testing.T) {
+	s := newPassScene(t)
+	s.quiet()
+	s.claims("tester", "ses_a", native.RoleClaimModeSoft)
+	s.hears("a second role without mail", native.AnswerStateNone)
+	if !record(t, &s.world.Links, "suspended.ACME.tester").Found {
+		t.Error("the second role has no key, and its owner was told that nothing waits")
+	}
+	s.stores("author", "m1")
+	s.claims("author", "ses_a", native.RoleClaimModeSoft)
+	s.hears("a third role with mail", native.AnswerStateWaits)
+}
+
+// The time of the claim is over at one of its reads of the mark after it has written the lease.
+func TestAClaimIsNotHeldWithoutTheKeyThatAMarkMayWant(t *testing.T) {
+	for _, last := range []int{1, 2} {
+		s := newPassScene(t)
+		s.quiet()
+		written, reads := false, 0
+		late := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+			if written && call.Name == "Marks.Read" {
+				reads++
+			}
+			if reads >= last {
+				return context.DeadlineExceeded
+			}
+			written = written || call.Name == "Leases.Write"
+			return do()
+		}))
+		ask := native.RoleClaimRequest{Role: "tester", Project: "ACME", ClientInstanceID: "p", Mode: native.RoleClaimModeSoft}
+		if got := late.Claim(t.Context(), agent("ses_a"), ask); got.Result != native.RoleClaimResultUnavailable {
+			t.Errorf("over at read %d: the claim without a key hears %+v", last, got)
+		}
+		s.claims("tester", "ses_a", native.RoleClaimModeSoft)
+		if !record(t, &s.world.Links, "suspended.ACME.tester").Found {
+			t.Errorf("over at read %d: the repeat is held, and the role has no key", last)
+		}
+	}
+}
+
+func during(name string, once func()) storetest.Hook {
+	once = sync.OnceFunc(once)
+	return func(_ context.Context, call storetest.Call, do func() error) error {
+		err := do()
+		if call.Name == name || call.Name+" "+call.Key == name {
+			once()
+		}
+		return err
+	}
+}
+
+func TestWhatComesWhileAPassAnswersIsNotCovered(t *testing.T) {
+	mailbox := acme("reviewer").Mailbox()
+	for what, row := range map[string]struct {
+		stops  string
+		meets  func(s *passScene)
+		id     string
+		answer string
+	}{
+		"a message that is stored after the pass looked for mail": {"Mail.Subjects " + mailbox, func(s *passScene) { s.send("m1") }, standing.ID, "waits"},
+		"a role with mail that is claimed after the pass read the marks": {"Marks.All", func(s *passScene) {
+			s.stores("tester", "m1")
+			s.claims("tester", "ses_a", native.RoleClaimModeSoft)
+		}, standing.ID, "waits"},
+		"a role with mail that is claimed after the pass read the leases": {"Held.All", func(s *passScene) {
+			s.stores("tester", "m1")
+			s.claims("tester", "ses_a", native.RoleClaimModeSoft)
+		}, standing.ID, "waits"},
+		"the answer to a later mark": {"Links.Keys " + rolelease.AnswerKeys, func(s *passScene) {
+			s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.Yes, ID: randomID("mark-2"), SetAt: s.world.Now()})
+			s.stores("reviewer", "m1")
+			s.pass()
+			if err := s.world.Mail.End(s.Context(), mailbox+"."+rolelease.CopyID(storedSender, "m1", acme("reviewer")), 1); err != nil {
+				s.Fatal(err)
+			}
+		}, randomID("mark-2"), "waits"},
+		"a role that is claimed before a later mark": {"Links.Keys " + rolelease.AnswerKeys, func(s *passScene) {
+			s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now()})
+			s.claims("tester", "ses_a", native.RoleClaimModeSoft)
+			s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.Yes, ID: randomID("mark-2"), SetAt: s.world.Now()})
+		}, "", ""},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s := newPassScene(t)
+			suspendedAgent(s)
+			stopped := s.on(storetest.Around(s.world.Stores(), during(row.stops, func() { row.meets(s) })))
+			if err := stopped.Pass(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := answerAt(t, s.world, answerOfA); got.ID != row.id || got.State != row.answer {
+				t.Errorf("the owner reads %+v, want %q for %s", got, row.answer, row.id)
+			}
+		})
+	}
+}
+
+// The owner suspends the session after the send has read who holds the role, and hears of the message all
+// the same.
+func TestASendJudgesTheMarkAfterItsStore(t *testing.T) {
+	s := newPassScene(t)
+	s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
+	s.engine = s.on(storetest.Around(s.world.Stores(), during("Presence.Read", func() {
+		s.marks("ses_a")
+		if err := s.on(s.world.Stores()).Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		s.hears("the mark before the message", native.AnswerStateNone)
+	})))
+	if answer, err := s.engine.Send(t.Context(), sender, roleservice.SendRequest{
+		Role: "reviewer", Project: "ACME", ID: "m1", Origin: "envoy.roles.v1.send.session.ses_sender.x", Mode: rolelease.ModeOrdinary,
+		Envelope: envelopeOf(t, func(item *contracts.Envelope) { item.DedupeKey = "m1" }),
+	}); err != nil || answer.EventID == "" {
+		t.Fatalf("Send = %+v (%v)", answer, err)
+	}
+	s.hears("the message after the mark", native.AnswerStateWaits)
+}
+
+func TestTheSignalOfTheRolesThatAreHeldBack(t *testing.T) {
+	s := newPassScene(t)
+	s.registry = metrics.New()
+	s.signals = roleservice.NewSignals(s.registry, "owner-1", "owner-2")
+	s.engine = s.on(s.world.Stores())
+	suspendedAgent(s)
+	s.claims("tester", "ses_b", native.RoleClaimModeSoft)
+	s.world.LoseMarks("owner-1")
+	s.pass()
+	s.wants(heldBackSeries+`{owner="owner-1"}`, 2)
+	s.wants(heldBackSeries+`{owner="owner-2"}`, 0)
+	s.world.Mark(markOfA, standing)
+	s.pass()
+	s.wants(heldBackSeries+`{owner="owner-1"}`, 1)
+	s.world.LoseMarks()
+	s.pass()
+	s.wants(heldBackSeries+`{owner="owner-1"}`, 0)
+}
+
+// The last message of a role ends while its holder runs, and the first push is lost.
+func TestAHolderIsToldOfAGapWithNoMailBehindIt(t *testing.T) {
+	s := newPassScene(t)
+	s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
+	s.stores("reviewer", "m1")
+	s.world.Pass(72 * time.Hour)
+	var pushes []int
+	for range 7 {
+		s.world.Seen("ses_a", "p")
+		before := len(s.world.Pushes())
+		s.pass()
+		pushes = append(pushes, len(s.world.Pushes())-before)
+		s.world.Pass(time.Minute)
+	}
+	if want := []int{1, 1, 1, 1, 1, 0, 0}; !slices.Equal(pushes, want) {
+		t.Errorf("the passes push %v times, want %v", pushes, want)
+	}
+}
+
+// The mark of an owner that is gone is lost with its store. An operator writes that the owner's marks are
+// complete, so nobody ends the mark.
+func TestARoleIsFreeOneLiveWindowAfterItsMarkIsGone(t *testing.T) {
+	for what, c := range map[string]struct {
+		prepare func(s *passScene)
+		inside  string
+	}{
+		"a role with a lease": {func(s *passScene) { suspendedAgent(s); s.pass() }, "unavailable"},
+		"a role with its key": {suspendedByKey, "refused"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s := newPassScene(t)
+			c.prepare(s)
+			claim := func() string {
+				s.world.Seen("ses_b", "p")
+				return s.engine.Claim(t.Context(), agent("ses_b"), native.RoleClaimRequest{Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: native.RoleClaimModeSoft}).Result
+			}
+			s.world.LoseMarks("owner-1")
+			s.world.Pass(time.Hour)
+			if got := claim(); got != "unavailable" {
+				t.Errorf("before the owner is complete, a soft claim = %s", got)
+			}
+			s.world.LoseMarks()
+			if got := claim(); got != c.inside {
+				t.Errorf("before a pass has seen it, a soft claim = %s", got)
+			}
+			s.pass()
+			s.world.Pass(299 * time.Second)
+			s.pass()
+			if got := claim(); got != c.inside {
+				t.Errorf("299 s after the pass, a soft claim = %s", got)
+			}
+			s.world.Pass(time.Second)
+			s.pass()
+			if keyStands(t, s.world) {
+				t.Error("the key stands one live window after the pass")
+			}
+			if got := claim(); got != "held" {
+				t.Errorf("300 s after the pass, a soft claim = %s", got)
+			}
+		})
+	}
+}

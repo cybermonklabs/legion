@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
@@ -363,6 +364,10 @@ func TestSettings(t *testing.T) {
 	values, err = ReadSettings(limited("ENVOY_SENDER_MESSAGES_PER_MINUTE=120", "ENVOY_SENDER_MESSAGE_BURST=7"))
 	require.NoError(t, err)
 	require.Equal(t, 7, values.Limit.Burst)
+	require.Empty(t, values.Owners)
+	values, err = ReadSettings(limited("ENVOY_MARK_OWNERS=theorem-session,daemon-1"))
+	require.NoError(t, err)
+	require.Equal(t, marks.Owners{"theorem-session": {}, "daemon-1": {}}, values.Owners)
 	row := func(kind, identity, scope string) string {
 		return `{"kind":"` + kind + `","identity":"` + identity + `","scope":` + scope + `}`
 	}
@@ -375,6 +380,7 @@ func TestSettings(t *testing.T) {
 		environ     []string
 	}{
 		{"no servers", "NATS_URLS", []string{token}},
+		{"no owner token", "ENVOY_MARK_OWNERS", limited("ENVOY_MARK_OWNERS=theorem-session,")},
 		{"blank servers", "NATS_URLS", []string{"NATS_URLS= , ", token}},
 		{"credential in a server", "NATS_URLS", []string{"NATS_URLS=nats://user:secret@a:4222", token}},
 		{"server on another machine", "entry 2 is on another machine, which wants ENVOY_ALLOW_REMOTE_NATS=1", []string{"NATS_URLS=nats://localhost:4222,nats://a:4222", token}},

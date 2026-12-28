@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -77,7 +77,7 @@
+@@ -78,7 +78,7 @@
    pure val SUSPEND_WRITES = [KEY, ANSWER]
    pure val SEND_WRITES = [COPY, STORED]
    pure val REFUSAL_WRITES = [NOTICE, ENDED, DELETE]

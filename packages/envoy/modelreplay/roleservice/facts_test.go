@@ -21,6 +21,7 @@ const (
 	writeKey    = "write the key"
 	recordEnded = "record the outcome ended"
 	noteGap     = "note the gap in the lease"
+	giveAnswer  = "look into the mailbox and answer the owner"
 
 	mailbox = "mailbox"
 )
@@ -56,8 +57,8 @@ type world struct {
 		Outcome string
 	}]
 	Suspended byName[struct {
-		Mark       uint64
-		Runs, Kept bool
+		Mark              uint64
+		Runs, Kept, Ended bool
 	}]
 	Epochs []int64
 }
@@ -141,13 +142,15 @@ func (w world) facts(silent, over bool) rolelease.Facts {
 	if n := len(w.Epochs); n > 0 {
 		now = at(w.Epochs[n-1] + 1)
 	}
-	ended := now.Add(-time.Second)
-	if over {
-		ended = now.Add(-sessiontiming.LiveWindow)
+	since := func(isOver bool) time.Time {
+		if isOver {
+			return now.Add(-sessiontiming.LiveWindow)
+		}
+		return now.Add(-time.Second)
 	}
 	f := rolelease.Facts{
 		Now: now, Lease: rolelease.Lease{Role: architect, Epoch: micros(w.Lease.Epoch)},
-		Mark:     rolelease.Mark{Stands: rolelease.No, EndedAt: ended},
+		Mark:     rolelease.Mark{Stands: rolelease.No},
 		Presence: rolelease.Presence{Read: true, Seen: now, Since: now.Add(-24 * time.Hour)},
 	}
 	if silent {
@@ -161,10 +164,10 @@ func (w world) facts(silent, over bool) rolelease.Facts {
 	case "held":
 		by := caller(w.Lease.Holder)
 		f.Lease.Holder = &rolelease.Holder{
-			Session: by.Session, Process: by.Session, Principal: by.Principal, Context: by.Context, Sees: sight, ClaimedAt: at(w.Lease.Epoch),
+			Session: by.Session, Process: by.Session, Principal: by.Principal, Context: by.Context, Sees: sight, ClaimedAt: now.Add(-time.Hour),
 		}
 		if w.Lease.HandedBack {
-			f.Lease.Holder.HandedBackAt = ended
+			f.Lease.Holder.HandedBackAt = since(over)
 		}
 	}
 	if s := w.Key.Session; s != nobody {
@@ -172,8 +175,11 @@ func (w world) facts(silent, over bool) rolelease.Facts {
 			Role: architect, Session: s, Process: s, Principal: caller(s).Principal, Epoch: micros(w.Key.Epoch), Sees: sight, Mark: markID(w.Key.Mark),
 		}
 	}
-	if named := f.Named(); named != nil && w.Suspended[named.Session].Mark != 0 {
-		f.Mark = standing(w.Suspended[named.Session].Mark)
+	if named := f.Named(); named != nil {
+		f.Mark.EndedAt = since(!w.Suspended[named.Session].Ended)
+		if mark := w.Suspended[named.Session].Mark; mark != 0 {
+			f.Mark = standing(mark)
+		}
 	}
 	return f
 }

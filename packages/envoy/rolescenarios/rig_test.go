@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -36,11 +37,14 @@ type rig struct {
 	clock            *movingClock
 	replicas         []*replica
 	daemon, dispatch *caller
+	listener         *caller
 	catchup          *nats.Conn
+	marks            rolestoretest.Marks
 }
 
 type replica struct {
 	r      *rig
+	series *metrics.Registry
 	engine *roleservice.Engine
 	calls  *nats.Conn
 	down   atomic.Bool
@@ -49,9 +53,12 @@ type replica struct {
 func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores) *rig {
 	t.Helper()
 	r := &rig{t: t, cluster: testnats.StartCluster(t, 3), clock: &movingClock{}}
-	r.admin = testnats.Connect(t, r.cluster.URL())
+	r.admin = testnats.Connect(t, r.cluster.Servers[0].URL(), nats.ReconnectBufSize(-1))
 	rolestoretest.Provision(t, r.cluster, r.admin)
 	rolestoretest.Private(t, r.admin)
+	rolestoretest.WriterBack(t, r.admin, time.Hour)
+	r.marks = rolestoretest.MarksOver(t, r.admin)
+	r.marks.Complete(owner)
 	r.serve(groupOf(service), groupOf(service))
 	for range 2 {
 		p := r.replica(change...)
@@ -66,6 +73,9 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 		t.Fatal(err)
 	}
 	r.dispatch = r.caller(native.RoleCallerDispatch, "dispatch-a", dispatch)
+	r.listener = r.caller(native.RoleCallerListener, "listener-a", native.CanonicalScope{
+		Scope: native.RoleScopeAll, Projects: []string{}, OnBehalfOf: native.RoleServiceOnBehalfOf(native.RoleCallerListener, "listener-a"),
+	})
 	replies, err := native.RoleChainReplyPrefix(native.RoleChainCallerCatchup, "catchup-a")
 	if err != nil {
 		t.Fatal(err)
@@ -76,9 +86,10 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 
 func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *replica {
 	r.t.Helper()
-	conn := testnats.Connect(r.t, r.cluster.URL())
-	signals := roleservice.NewSignals(metrics.New())
-	stores, end, err := rolestore.Open(testwait.Context(r.t), conn, signals, slog.New(slog.DiscardHandler))
+	conn := testnats.Connect(r.t, r.cluster.URL(), nats.ReconnectBufSize(-1))
+	series := metrics.New()
+	signals := roleservice.NewSignals(series, owner)
+	stores, end, err := rolestore.Open(testwait.Context(r.t), conn, marks.Owners{owner: {}}, signals, slog.New(slog.DiscardHandler))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -87,7 +98,7 @@ func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *re
 	for _, c := range change {
 		stores = c(stores)
 	}
-	return &replica{r: r, engine: roleservice.New(stores, roleservice.Options{Now: r.clock.Now, Logger: slog.New(slog.DiscardHandler), Signals: signals})}
+	return &replica{r: r, series: series, engine: roleservice.New(stores, roleservice.Options{Now: r.clock.Now, Logger: slog.New(slog.DiscardHandler), Signals: signals})}
 }
 
 func (p *replica) start() {
@@ -224,10 +235,14 @@ func (r *rig) caller(kind, identity string, scope native.CanonicalScope) *caller
 	r.t.Helper()
 	c := &caller{kind: kind, identity: identity, scope: scope}
 	var err error
-	if kind == native.RoleCallerSession {
-		if c.context, err = scope.ContextID(identity); err != nil {
-			r.t.Fatal(err)
-		}
+	switch kind {
+	case native.RoleCallerSession:
+		c.context, err = scope.ContextID(identity)
+	case native.RoleCallerListener:
+		c.context, err = native.ListenerContextID(identity, scope)
+	}
+	if err != nil {
+		r.t.Fatal(err)
 	}
 	replies, err := native.RoleServiceReplyPrefix(kind, identity, c.context)
 	if err != nil {
@@ -244,9 +259,13 @@ type agent struct {
 	role    rolelease.Role
 	epoch   uint64
 	gapAt   uint64
+	mark    string
 }
 
-const lovelace = "person:lovelace@example.com"
+const (
+	lovelace = "person:lovelace@example.com"
+	owner    = "owner-1"
+)
 
 func (r *rig) agent(session string, projects ...string) *agent {
 	r.t.Helper()
@@ -258,7 +277,7 @@ func (r *rig) agentOf(person, session string, projects ...string) *agent {
 	if projects == nil {
 		projects = []string{reviewer.Project}
 	}
-	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, Owner: "owner-1", OnBehalfOf: person}
+	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, Owner: owner, OnBehalfOf: person}
 	return &agent{r: r, process: "p1", role: reviewer, by: r.caller(native.RoleCallerSession, session, scope)}
 }
 

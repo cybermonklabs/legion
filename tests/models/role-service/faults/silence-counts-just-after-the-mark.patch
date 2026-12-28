@@ -1,0 +1,11 @@
+diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
+--- a/tests/models/role-service/role_service.qnt
++++ b/tests/models/role-service/role_service.qnt
+@@ -118,7 +118,6 @@
+   def stateOf(s: str, silent: bool): str =
+     if (isSuspended(s)) "suspended"
+     else if (not(silent)) "live"
+-    else if (isReturning(s)) "unknown"
+     else "silent"
+ 
+   /// Who holds the role, for everybody but the session of a key. silent says that the holder has shown

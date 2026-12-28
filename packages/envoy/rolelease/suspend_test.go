@@ -10,14 +10,17 @@ import (
 
 func TestKeysOfSuspendedRolesFollowTheLeases(t *testing.T) {
 	lines := map[string][]string{
-		"suspended":                        {"write"},
-		"suspended, seen now":              {"write"},
-		"suspended, presence unread":       {"write"},
-		"suspended, handed back 1 h ago":   {"write"},
-		"key, mark ended 300 s ago":        {"delete"},
-		"key, no mark":                     {"delete"},
-		"key of a former holder, released": {"delete"},
-		"key and lease of one, suspended":  {"write"},
+		"suspended":                             {"write"},
+		"suspended, seen now":                   {"write"},
+		"suspended, presence unread":            {"write"},
+		"suspended, handed back 1 h ago":        {"write"},
+		"key, mark ended 300 s ago":             {"delete"},
+		"key, no mark":                          {"note"},
+		"key, no mark, noted 300 s ago":         {"delete"},
+		"key and lease of one, no mark":         {"note"},
+		"key and lease of one, noted 300 s ago": {"delete"},
+		"key of a former holder, released":      {"delete"},
+		"key and lease of one, suspended":       {"write"},
 	}
 	for state := range states {
 		if _, ok := lines[state]; !ok {
@@ -28,6 +31,12 @@ func TestKeysOfSuspendedRolesFollowTheLeases(t *testing.T) {
 	want := rolelease.SuspendedRole{Role: architect, Session: "s1", Process: "p1", Principal: "ann", Owner: "watch-1", Sees: seeing("ACME"), Epoch: oldEpoch, Mark: "mark-5"}
 	table(t, []string{"key"}, lines, func(t *testing.T, f rolelease.Facts, _, word string) {
 		key, tidy := rolelease.TidyKey(f)
+		if word == "note" {
+			if noted := *f.Key; tidy != rolelease.Write || !key.EndedAt.Equal(now) || key.Epoch != noted.Epoch || key.Mark != noted.Mark {
+				t.Errorf("%v with %+v, want %+v with the time", tidy, key, noted)
+			}
+			return
+		}
 		if tidy != tidies[word] || tidy == rolelease.Write && !reflect.DeepEqual(key, want) {
 			t.Errorf("%v with %+v, want %s", tidy, key, word)
 		}
@@ -61,6 +70,16 @@ func TestKeysOfSuspendedRolesFollowTheLeases(t *testing.T) {
 	}
 }
 
+func TestAKeyWithoutALeaseFollowsTheNextMark(t *testing.T) {
+	f := facts(leaseless(), noted(minute), suspended)
+	f.Mark.ID = "mark-6"
+	want := *f.Key
+	want.Mark, want.EndedAt = "mark-6", time.Time{}
+	if key, tidy := rolelease.TidyKey(f); tidy != rolelease.Write || !reflect.DeepEqual(key, want) {
+		t.Errorf("%v with %+v, want %+v", tidy, key, want)
+	}
+}
+
 func TestSuspendedRolesAreReadWholeOrNotAtAll(t *testing.T) {
 	good := rolelease.SuspendedRole{Role: architect, Session: "s1", Process: "p1", Principal: "ann", Owner: "watch-1", Sees: seeing("ACME"), Epoch: oldEpoch, Mark: "mark-5"}
 	changed := func(change func(*rolelease.SuspendedRole)) rolelease.SuspendedRole {
@@ -71,7 +90,7 @@ func TestSuspendedRolesAreReadWholeOrNotAtAll(t *testing.T) {
 	codec(t, rolelease.EncodeSuspendedRole, func(raw []byte) (rolelease.SuspendedRole, error) {
 		return rolelease.DecodeSuspendedRole(architect, raw)
 	},
-		[]rolelease.SuspendedRole{good, changed(func(s *rolelease.SuspendedRole) { s.Process, s.Owner, s.Sees = "", "", rolelease.Visibility{} })},
+		[]rolelease.SuspendedRole{good, changed(func(s *rolelease.SuspendedRole) { s.EndedAt = now }), changed(func(s *rolelease.SuspendedRole) { s.Process, s.Owner, s.Sees = "", "", rolelease.Visibility{} })},
 		map[string]rolelease.SuspendedRole{
 			"nothing":               {},
 			"no session":            changed(func(s *rolelease.SuspendedRole) { s.Session = "" }),

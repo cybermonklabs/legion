@@ -1,12 +1,12 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -124,7 +124,7 @@
+@@ -133,7 +133,7 @@
    def claimAnswer(s: str, hard: bool, silent: bool, over: bool): str =
      val h = holding(silent, over)
      if (h.who == s and not(h.byKey) and not(now.lease.handedBack)) "held"
 -    else if (Set(s, NOBODY).contains(h.who) or hard or (h.how == "silent" and not(h.byKey))) "granted"
 +    else if (Set(s, NOBODY).contains(h.who) or hard or h.how == "silent" or h.byKey) "granted"
+     else if (h.how == "unknown" and not(h.byKey)) "unavailable"
      else "held_by_other"
  
-   /// Whether session s may read, confirm, refuse or release under an epoch.

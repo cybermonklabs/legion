@@ -7,6 +7,9 @@ _PARTS = {
     "rolestore_standstill_test": "TestAStreamThatStandsStill",
 }
 
+# keep
+MEASUREMENTS = ["TestMeasureThePass"]
+
 go_library(
     name = "rolestore",
     srcs = [
@@ -14,6 +17,7 @@ go_library(
         "groups.go",
         "held.go",
         "leader.go",
+        "marks.go",
         "notices.go",
         "open.go",
         "presence.go",
@@ -28,6 +32,8 @@ go_library(
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
+        "//packages/envoy/marks/markstore",
         "//packages/envoy/presence",
         "//packages/envoy/rolelease",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -39,22 +45,26 @@ go_test(
     name = "rolestore_test",
     size = "small",
     srcs = [
+        "bucket_test.go",
         "contract_test.go",
         "export_test.go",
         "faults_test.go",
+        "measure_test.go",
         "records_test.go",
         "rig_test.go",
         "spoiled_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(_PARTS.values()),
+        anchored(_PARTS.values() + MEASUREMENTS),
     ],  # keep
     deadline = 60,  # keep
     embed = [":rolestore"],
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/roles",
@@ -64,8 +74,11 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
+        "//packages/envoy/presence",
         "//packages/envoy/rolelease",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -84,3 +97,20 @@ go_test(
     )
     for name, test in _PARTS.items()
 ]
+
+# keep
+go_test_part(
+    name = "rolestore_measurements_test",
+    of = "rolestore_test",
+    args = [
+        "-measure",
+        "-test.v",
+        "-test.run",
+        anchored(MEASUREMENTS),
+    ],
+    tags = [
+        "ci-excluded",
+        "cpu:4",
+        "manual",
+    ],
+)

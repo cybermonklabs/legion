@@ -1,7 +1,6 @@
 package rolestore_test
 
 import (
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -19,10 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
-
-var moved = time.UnixMilli(1_798_387_200_000).UTC()
 
 // The stores hold what other programs write. These are the states in which no store of the service itself
 // would leave them.
@@ -204,7 +202,7 @@ func noticeWithoutItsStream(t *testing.T, r *rig, notices roleservice.Notices) {
 func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 	refused := func(t *testing.T, stream, why string) {
 		t.Helper()
-		_, _, err := rolestore.Open(testwait.Context(t), client, nil, slog.New(slog.DiscardHandler))
+		_, _, err := rolestore.Open(testwait.Context(t), client, nil, nil, slog.New(slog.DiscardHandler))
 		if err == nil || !strings.Contains(err.Error(), strings.TrimPrefix(stream, "KV_")) || !strings.Contains(err.Error(), why) {
 			t.Errorf("Open says %v, want an error that names %s and says %q", err, stream, why)
 		}

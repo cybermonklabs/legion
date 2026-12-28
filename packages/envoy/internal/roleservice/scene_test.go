@@ -26,8 +26,12 @@ var (
 	sender   = agent("ses_sender")
 	dispatch = rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch-1", SeesAll: true}
 	daemon   = rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "acme", Projects: []string{"ACME"}}
-	standing = rolelease.Mark{Stands: rolelease.Yes, ID: "mark-1"}
+	standing = rolelease.Mark{Stands: rolelease.Yes, ID: randomID("mark-1"), SetAt: start}
 )
+
+func markOf(by rolelease.Caller) rolelease.MarkName {
+	return rolelease.MarkName{Owner: by.Owner, Session: by.Session}
+}
 
 func agent(session string) rolelease.Caller {
 	return rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-1", Session: session, Owner: "owner-1", Projects: []string{"ACME"}}
@@ -136,7 +140,7 @@ func (s *scene) suspend(by rolelease.Caller) {
 }
 
 func (s *scene) mark(by rolelease.Caller) {
-	s.world.Mark(by.Session, standing)
+	s.world.Mark(markOf(by), standing)
 	s.world.Gone(by.Session, "p")
 	s.marked = by.Session
 }
@@ -247,7 +251,7 @@ const suspendedKey = "suspended.ACME.reviewer"
 
 func suspend(t *testing.T, world *storetest.World, holder rolelease.Caller, role string, epoch uint64) {
 	t.Helper()
-	world.Mark(holder.Session, standing)
+	world.Mark(markOf(holder), standing)
 	key, err := rolelease.EncodeSuspendedRole(rolelease.SuspendedRole{
 		Role: acme(role), Session: holder.Session, Process: "p", Principal: holder.Principal,
 		Owner: holder.Owner, Sees: rolelease.Visibility{Known: true, Projects: holder.Projects}, Epoch: epoch, Mark: standing.ID,

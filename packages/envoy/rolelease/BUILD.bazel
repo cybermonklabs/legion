@@ -4,6 +4,7 @@ go_library(
     name = "rolelease",
     srcs = [
         "act.go",
+        "answer.go",
         "caller.go",
         "claim.go",
         "copy.go",
@@ -35,6 +36,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "act_test.go",
+        "answer_test.go",
         "claim_test.go",
         "copy_test.go",
         "held_test.go",

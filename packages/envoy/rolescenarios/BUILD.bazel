@@ -15,6 +15,11 @@ _PARTS = {
         "TestEverySendHasOneOutcome",
         "TestTheLargestMessageCanBeRead",
     ],
+    "rolescenarios_suspended_test": [
+        "TestASuspendedHolderIsWoken",
+        "TestASuspendedHolderKeepsItsRoles",
+    ],
+    "rolescenarios_wake_test": ["TestASuspendedHolderIsWokenWithinTwoSeconds"],
 }
 
 go_test(
@@ -30,6 +35,7 @@ go_test(
         "rig_test.go",
         "send_test.go",
         "stopped_test.go",
+        "suspended_test.go",
     ],
     args = [
         "-test.skip",
@@ -42,6 +48,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/roles",
@@ -52,8 +59,11 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
+        "//packages/envoy/marks/markstore",
         "//packages/envoy/presence",
         "//packages/envoy/rolelease",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

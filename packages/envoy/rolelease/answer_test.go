@@ -1,0 +1,122 @@
+package rolelease_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+const (
+	firstMark  = "11111111111111111111111111111111"
+	secondMark = "22222222222222222222222222222222"
+)
+
+func answer(id, state string, since time.Time) *native.Answer {
+	return &native.Answer{ID: id, State: state, Since: since}
+}
+
+// An answer in this table is "none", "waits since" a time, or the one that stands.
+func TestWhatTheOwnerOfAMarkHears(t *testing.T) {
+	none, waits := answer(firstMark, "none", time.Time{}), answer(firstMark, "waits", ago(80*time.Hour))
+	quiet := rolelease.AnswerInput{
+		Mark:  rolelease.Mark{Stands: rolelease.Yes, ID: firstMark, SetAt: ago(time.Hour)},
+		Waits: rolelease.No, Served: true, Kept: true, Now: now,
+	}
+	mail := func(in *rolelease.AnswerInput) { in.Waits, in.Since = rolelease.Yes, ago(minute) }
+	given := func(a *native.Answer) func(*rolelease.AnswerInput) {
+		return func(in *rolelease.AnswerInput) { in.Given = a }
+	}
+	ended := func(in *rolelease.AnswerInput) {
+		in.Mark = rolelease.Mark{Stands: rolelease.No, ID: firstMark, EndedAt: now}
+	}
+	unknown := func(in *rolelease.AnswerInput) { in.Mark = rolelease.Mark{} }
+	notServed := func(in *rolelease.AnswerInput) { in.Served = false }
+	restored := func(age time.Duration) func(*rolelease.AnswerInput) {
+		return func(in *rolelease.AnswerInput) { in.RestoredAt = ago(age) }
+	}
+	for _, row := range []struct {
+		what   string
+		change []func(*rolelease.AnswerInput)
+		tidy   rolelease.Tidy
+		id     string
+		since  time.Time
+	}{
+		{"nothing waits", nil, rolelease.Write, firstMark, time.Time{}},
+		{"mail waits", []func(*rolelease.AnswerInput){mail}, rolelease.Write, firstMark, ago(minute)},
+		{"nobody can say whether mail waits", []func(*rolelease.AnswerInput){func(in *rolelease.AnswerInput) { in.Waits = rolelease.Unknown }}, rolelease.Keep, "", time.Time{}},
+		{"a role has no key, or another owner", []func(*rolelease.AnswerInput){func(in *rolelease.AnswerInput) { in.Kept = false }}, rolelease.Keep, "", time.Time{}},
+		{"a role has no key, and mail waits", []func(*rolelease.AnswerInput){func(in *rolelease.AnswerInput) { in.Kept = false }, mail}, rolelease.Write, firstMark, ago(minute)},
+		{"the leases were lost 299 s ago", []func(*rolelease.AnswerInput){func(in *rolelease.AnswerInput) { in.LeasesLostAt = ago(299 * time.Second) }}, rolelease.Keep, "", time.Time{}},
+		{"the leases were lost 300 s ago", []func(*rolelease.AnswerInput){func(in *rolelease.AnswerInput) { in.LeasesLostAt = ago(live) }}, rolelease.Write, firstMark, time.Time{}},
+		{"nothing waits, as it was told", []func(*rolelease.AnswerInput){given(none)}, rolelease.Keep, "", time.Time{}},
+		{"mail waits after nothing did", []func(*rolelease.AnswerInput){given(none), mail}, rolelease.Write, firstMark, ago(minute)},
+		{"nothing waits any more", []func(*rolelease.AnswerInput){given(waits)}, rolelease.Keep, "", time.Time{}},
+		{"later mail waits", []func(*rolelease.AnswerInput){given(waits), mail}, rolelease.Keep, "", time.Time{}},
+		{"a new mark after one for which mail waited", []func(*rolelease.AnswerInput){given(waits), func(in *rolelease.AnswerInput) { in.Mark.ID = secondMark }}, rolelease.Write, secondMark, time.Time{}},
+		{"a group is not with the service", []func(*rolelease.AnswerInput){notServed}, rolelease.Write, firstMark, now},
+		{"a group left after nothing waited", []func(*rolelease.AnswerInput){given(none), notServed}, rolelease.Write, firstMark, now},
+		{"the mail was restored after the mark", []func(*rolelease.AnswerInput){given(none), restored(minute)}, rolelease.Write, firstMark, ago(minute)},
+		{"the mail was restored 9 s before the mark, by the owner's clock", []func(*rolelease.AnswerInput){restored(time.Hour + 9*time.Second)}, rolelease.Write, firstMark, ago(time.Hour + 9*time.Second)},
+		{"the mail was restored well before the mark", []func(*rolelease.AnswerInput){restored(time.Hour + 10*time.Second)}, rolelease.Write, firstMark, time.Time{}},
+		{"the mark ended", []func(*rolelease.AnswerInput){given(waits), ended}, rolelease.Delete, "", time.Time{}},
+		{"the mark ended without an answer, and mail waits", []func(*rolelease.AnswerInput){ended, mail}, rolelease.Keep, "", time.Time{}},
+		{"nobody can read the mark", []func(*rolelease.AnswerInput){unknown}, rolelease.Keep, "", time.Time{}},
+		{"nobody can read the mark, and mail waits", []func(*rolelease.AnswerInput){unknown, mail}, rolelease.Keep, "", time.Time{}},
+		{"nobody can read a mark for which nothing waited", []func(*rolelease.AnswerInput){given(none), unknown, restored(minute)}, rolelease.Keep, "", time.Time{}},
+		{"nobody can read a mark for which nothing waited, and mail comes", []func(*rolelease.AnswerInput){given(none), unknown, mail}, rolelease.Write, firstMark, ago(minute)},
+		{"nobody can read a mark for which nothing waited, and a group left", []func(*rolelease.AnswerInput){given(none), unknown, notServed}, rolelease.Write, firstMark, now},
+	} {
+		in := quiet
+		for _, change := range row.change {
+			change(&in)
+		}
+		got, tidy := rolelease.AnswerMark(in)
+		if tidy != row.tidy {
+			t.Errorf("%s: %v with %+v, want %v", row.what, tidy, got, row.tidy)
+		}
+		if tidy != rolelease.Write {
+			continue
+		}
+		state := native.AnswerStateNone
+		if !row.since.IsZero() {
+			state = native.AnswerStateWaits
+		}
+		if got.ID != row.id || got.State != state || !got.Since.Equal(row.since) {
+			t.Errorf("%s: %+v, want %s since %v for %s", row.what, got, state, row.since, row.id)
+		}
+		if _, err := native.EncodeAnswer(got); err != nil {
+			t.Errorf("%s: %v", row.what, err)
+		}
+	}
+}
+
+func TestWhichMailWaitsForASuspendedSession(t *testing.T) {
+	at := func(age time.Duration, u rolelease.Unread) rolelease.Unread {
+		u.First = ago(age)
+		return u
+	}
+	hidden, shown, later := at(3*minute, unread("hidden", "ACME", "CORE")), at(2*minute, unread("shown", "ACME")), at(minute, unread("later", "ACME"))
+	for _, row := range []struct {
+		what   string
+		sees   rolelease.Visibility
+		mail   []rolelease.Unread
+		public rolelease.Public
+		waits  rolelease.Answer
+		since  time.Time
+	}{
+		{"none", seeing("ACME"), nil, private, rolelease.No, time.Time{}},
+		{"the first that it may see", seeing("ACME"), []rolelease.Unread{later, hidden, shown}, private, rolelease.Yes, ago(2 * minute)},
+		{"one of a private project that it does not see", seeing("ACME"), []rolelease.Unread{hidden}, private, rolelease.No, time.Time{}},
+		{"one of a public project", seeing("ACME"), []rolelease.Unread{hidden}, everyoneSees, rolelease.Yes, ago(3 * minute)},
+		{"one of a project that nobody can judge", seeing("ACME"), []rolelease.Unread{hidden}, nobodyKnows, rolelease.Unknown, time.Time{}},
+		{"one that nobody can judge, and one that it sees", seeing("ACME"), []rolelease.Unread{hidden, shown}, nobodyKnows, rolelease.Yes, ago(2 * minute)},
+		{"one, and nobody knows what the session sees", rolelease.Visibility{}, []rolelease.Unread{hidden}, private, rolelease.Yes, ago(3 * minute)},
+		{"one that nobody can ever see", seeing("ACME"), []rolelease.Unread{unplaced(shown)}, private, rolelease.No, time.Time{}},
+	} {
+		if waits, since := rolelease.Waiting(rolelease.Holder{Session: "s1", Sees: row.sees}, row.mail, row.public); waits != row.waits || !since.Equal(row.since) {
+			t.Errorf("%s: %v since %v, want %v since %v", row.what, waits, since, row.waits, row.since)
+		}
+	}
+}

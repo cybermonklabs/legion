@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -238,7 +238,7 @@
+@@ -251,7 +251,7 @@
    /// repeats the release, and does not claim. A claim deletes a key only if it names another session.
    action claim(s: str, hard: bool, silent: bool, over: bool): bool =
      val says = claimAnswer(s, hard, silent, over)

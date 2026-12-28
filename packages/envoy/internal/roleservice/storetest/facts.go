@@ -2,7 +2,6 @@ package storetest
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -28,7 +27,8 @@ type World struct {
 	behind   time.Duration
 	presence map[roleservice.Process]time.Time
 	since    time.Time
-	marks    map[string]rolelease.Mark
+	away     bool
+	marks    roleservice.AllMarks
 	public   map[string]rolelease.Answer
 	notices  []Notice
 	pushes   []Notice
@@ -54,7 +54,7 @@ func NewWorld(now time.Time) *World { return NewWorldOn(func() time.Time { retur
 func NewWorldOn(clock func() time.Time) *World {
 	w := &World{
 		clock: clock, since: clock().Add(-time.Hour), presence: map[roleservice.Process]time.Time{},
-		marks: map[string]rolelease.Mark{}, public: map[string]rolelease.Answer{}, taken: map[string]int{},
+		marks: roleservice.AllMarks{Marks: map[rolelease.MarkName]rolelease.Mark{}}, public: map[string]rolelease.Answer{}, taken: map[string]int{},
 	}
 	w.groups.Small.Side, w.groups.Rest.Side = roleservice.SideService, roleservice.SideService
 	w.Mail = rolemailboxtest.NewStore(w.Now, mailRoom)
@@ -108,6 +108,13 @@ func (w *World) StoreBehind(d time.Duration) {
 	w.behind = d
 }
 
+// WriterAway says that the writer of the presences is away.
+func (w *World) WriterAway(away bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.away = away
+}
+
 // Seen writes the presence of a process now.
 func (w *World) Seen(session, process string) {
 	w.mu.Lock()
@@ -129,11 +136,32 @@ func (w *World) LosePresence() {
 	w.since, w.presence = w.time(), map[roleservice.Process]time.Time{}
 }
 
-// Mark sets the suspend mark of a session.
-func (w *World) Mark(session string, mark rolelease.Mark) {
+// Mark sets the suspend mark of a session under its owner. A zero mark is one that cannot be read.
+func (w *World) Mark(name rolelease.MarkName, mark rolelease.Mark) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.marks[session] = mark
+	w.marks.Marks[name] = mark
+}
+
+// LoseMarks makes the store of marks again, empty. These owners have not put their marks right in it.
+func (w *World) LoseMarks(owners ...string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.marks = roleservice.AllMarks{Marks: map[rolelease.MarkName]rolelease.Mark{}, Incomplete: owners}
+}
+
+// CompleteMarks says that an owner has put its marks right in the store.
+func (w *World) CompleteMarks(owner string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.marks.Incomplete = slices.DeleteFunc(slices.Clone(w.marks.Incomplete), func(other string) bool { return other == owner })
+}
+
+// DropMark takes a suspend mark away without a word of its end.
+func (w *World) DropMark(name rolelease.MarkName) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.marks.Marks, name)
 }
 
 // Private makes a project private, or one that nobody can judge now. Every other project is public.
@@ -186,7 +214,7 @@ type presences struct{ *World }
 func (w presences) Read(_ context.Context, session, process string) (rolelease.Presence, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return rolelease.Presence{Read: true, Seen: w.presence[roleservice.Process{Session: session, ID: process}], Since: w.since}, nil
+	return rolelease.Presence{Read: true, Seen: w.presence[roleservice.Process{Session: session, ID: process}], Since: w.since, WriterAway: w.away}, nil
 }
 
 func (w presences) Known(context.Context) (map[roleservice.Process]bool, error) {
@@ -201,26 +229,20 @@ func (w presences) Known(context.Context) (map[roleservice.Process]bool, error) 
 
 type marks struct{ *World }
 
-func (w marks) Read(_ context.Context, session string) (rolelease.Mark, error) {
+func (w marks) Read(_ context.Context, name rolelease.MarkName) (rolelease.Mark, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if mark, ok := w.marks[session]; ok {
-		return mark, nil
+	mark, ok := w.marks.Marks[name]
+	if !ok && !slices.Contains(w.marks.Incomplete, name.Owner) {
+		mark.Stands = rolelease.No
 	}
-	return rolelease.Mark{Stands: rolelease.No}, nil
+	return mark, nil
 }
 
-func (w marks) Standing(context.Context) (map[string]rolelease.Mark, error) {
+func (w marks) All(context.Context) (roleservice.AllMarks, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for session, mark := range w.marks {
-		if mark.Stands == rolelease.Unknown {
-			return nil, fmt.Errorf("the mark of %s can be missing", session)
-		}
-	}
-	standing := maps.Clone(w.marks)
-	maps.DeleteFunc(standing, func(_ string, mark rolelease.Mark) bool { return mark.Stands != rolelease.Yes })
-	return standing, nil
+	return roleservice.AllMarks{Marks: maps.Clone(w.marks.Marks), Incomplete: slices.Clone(w.marks.Incomplete)}, nil
 }
 
 type projects struct{ *World }

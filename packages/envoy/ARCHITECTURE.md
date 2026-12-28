@@ -349,6 +349,7 @@ The four share one module, which pins their dependency versions, and one image; 
   So the leases, the links and the groups keep three values of a key, and a read at the leader writes the last good one again before anybody judges by it; the mailboxes' stream refuses a second message on a subject.
   The list of held leases comes from a watch, which cannot tell a copied record from the record: it can miss such a role until an act or the holder's next `read` repairs its lease.
   A record counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
+  The answer to a suspend mark has no version, and counts by its `id` and its `state`.
 
 - The role service serves no role on a connection that the hub ends later than `natsgrant.MailLoginLife` or never.
   When a project turns private, an answer that was judged before can still wait in a replica that stands still, so everybody else waits until the last older login of each service that hands out mail has ended.
@@ -358,6 +359,22 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A pass lists the suspend marks before the leases, and an act writes in the order that its decision's fields have.
   The other way round, a role that a session claimed before its mark, or a holder whose leases are lost between two writes, would be missed.
+
+- The role service tells the owner of a suspend mark whether role mail waits, in the key `roles.<owner>.<session>` beside the keys of suspended roles.
+  The owner freezes the agent on `none` and starts it on `waits`, so a doubt gives neither, and `waits` stays as long as its mark.
+  `none` rests on four things: each role of the session has a key that would keep it after a loss of the leases, each names the owner of the mark, both groups are on the service's side and not about to leave it, and no leases were lost within one live window.
+
+- Whoever writes such an answer reads the old one first, then looks for mail, and writes over the revision that it read.
+  A send and a claim store their record first and judge the answer again after it.
+  So either the look finds the message, or its sender finds the answer; a refused write reads and judges again.
+
+- A claim under a mark that stands is `held` only once the role has its key.
+  The owner may have heard `none` for the session's other roles, and nobody would look at this one before the next pass.
+
+- For one live window after a suspend mark has ended, a presence from before that end says nothing: the agent did not run then.
+  The same holds for two minutes after a claim where the holder would look silent, since a session claims before its first heartbeat has landed.
+
+- An act that finds a suspended role's key with a higher epoch than the lease that it read reads the lease again: another session claimed in between, and its key may not be deleted.
 
 - An engine lives on one NATS connection that never connects again by itself, and so does every answer.
   A bucket that was deleted and made again starts its revisions anew, so a write decided on the old one could land in the new one; and an answer that was judged before a project turned private may not go out on a later connection.

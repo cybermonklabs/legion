@@ -6,6 +6,7 @@ go_library(
     name = "roleservice",
     srcs = [
         "act.go",
+        "answer.go",
         "claim.go",
         "end.go",
         "engine.go",
@@ -45,6 +46,7 @@ go_test(
     size = "small",
     srcs = [
         "act_test.go",
+        "answer_test.go",
         "claim_test.go",
         "end_test.go",
         "faults_test.go",

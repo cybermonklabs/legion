@@ -70,7 +70,7 @@ func startService(t *testing.T, trusted TrustedScopes, left func(context.Context
 		Trusted: trusted, Left: left,
 		Calls: func() (*nats.Conn, error) { return nats.Connect(s.url, nats.NoReconnect()) },
 		Stores: func() (*nats.Conn, error) {
-			conn, err := nats.Connect(cluster.URL(), nats.NoReconnect())
+			conn, err := nats.Connect(cluster.URL(), nats.NoReconnect(), nats.ReconnectBufSize(-1))
 			if err == nil {
 				s.dials <- conn
 			}
@@ -291,6 +291,26 @@ func TestTheProgramGoesOnWithNewStores(t *testing.T) {
 	first.Close()
 	testwait.Receive(t, "the next connection", s.dials)
 	require.Equal(t, epoch, s.holds(t, "ses_holder"), "the same session keeps its epoch")
+}
+
+func TestAStackWithoutTheStoreOfMarksKeepsItsListener(t *testing.T) {
+	t.Parallel()
+	s := startService(t, nil, leaves(time.Hour))
+	listener := newStandIn(t, s.url, accepted())
+	first := testwait.Receive(t, "the first connection", s.dials)
+	rolestoretest.Delete(t, s.admin, "KV_"+native.MarksBucket)
+	first.Close()
+	testwait.Until(t, "the error that names the bucket", func() (string, bool) {
+		logs := s.logs.String()
+		return logs, strings.Contains(logs, native.MarksBucket)
+	})
+	acme := named("ACME")
+	got := s.claim(t, "ses_other", acme, &acme)
+	require.Equal(t, native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: laterMs}, got)
+	send := sendOf(t, "publish.one", acme, map[string]any{"topic": "notifications.role.ACME.reviewer"})
+	send.Project, send.Projects = "ACME", []string{"ACME"}
+	require.Equal(t, "event-stored", newSession(t, s.url, sender, acme).send(t, send).EventID, s.logs.String())
+	require.EqualValues(t, 1, listener.count.Load())
 }
 
 // TestNoCallIsLostWhileOneShiftFollowsAnother sends claims without a pause through three changes of the shift.

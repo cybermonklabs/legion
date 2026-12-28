@@ -3,6 +3,7 @@
 package rolestoretest
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks/markstore"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const projectsStream = "KV_" + bus.PrivateProjectsBucket
@@ -26,7 +29,7 @@ const projectsStream = "KV_" + bus.PrivateProjectsBucket
 func Buckets() []string {
 	return []string{
 		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleOutcomesBucket, bus.RoleGroupsBucket,
-		native.PresenceBucket, bus.PrivateProjectsBucket,
+		native.PresenceBucket, native.MarksBucket, bus.PrivateProjectsBucket,
 	}
 }
 
@@ -53,6 +56,12 @@ func Configs() map[string]nats.StreamConfig {
 			config.MaxMsgsPerSubject, config.AllowMsgTTL = rolestore.KeptValues, true
 		case bus.RoleOutcomesBucket:
 			config.MaxAge, config.AllowMsgTTL = rolelease.CopyAge, true
+		case native.MarksBucket:
+			row, err := topology.SessionMarks("made anew by Make")
+			if err != nil {
+				panic(err)
+			}
+			config = *row.Stream
 		}
 		configs["KV_"+bucket] = config
 	}
@@ -74,7 +83,7 @@ func Make(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, config nats.
 }
 
 // Provision makes every store that rolestore.Open wants, and the stream of the notices. The groups have no
-// record and the private projects no list yet: Serve and Private write them.
+// record, the private projects no list and the presences no writer yet: Serve, Private and WriterBack write them.
 func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
 	t.Helper()
 	for _, config := range Configs() {
@@ -153,6 +162,66 @@ func Serve(t testing.TB, conn *nats.Conn, small, rest roles.Group) {
 			t.Fatal(err)
 		}
 		Put(t, conn, bus.RoleGroupsBucket, key, value)
+	}
+}
+
+// WriterBack writes that the read service has written the presences for this long without a break.
+func WriterBack(t testing.TB, conn *nats.Conn, ago time.Duration) {
+	t.Helper()
+	value, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: time.Now().Add(-ago), Previous: time.Now().Add(-time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	Put(t, conn, native.PresenceBucket, native.ReadServiceKey, value)
+}
+
+// Marks is the store of suspend marks as an owner writes it. conn keeps nothing for a new connection
+// (nats.ReconnectBufSize(-1)).
+type Marks struct {
+	t     testing.TB
+	store *markstore.Store
+}
+
+func MarksOver(t testing.TB, conn *nats.Conn) Marks {
+	t.Helper()
+	store, err := markstore.New(conn, "rolestoretest", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Marks{t, store}
+}
+
+// Suspend sets a mark that stands.
+func (m Marks) Suspend(name rolelease.MarkName, id string, at time.Time) {
+	m.t.Helper()
+	m.write(name, func(ctx context.Context, found markstore.Reading) (uint64, error) {
+		return m.store.Set(ctx, found, native.Mark{State: native.MarkStateStands, ID: id, At: at.UTC(), Host: "host", Title: "agent"})
+	})
+}
+
+// End ends the mark that stands.
+func (m Marks) End(name rolelease.MarkName, at time.Time) {
+	m.t.Helper()
+	m.write(name, func(ctx context.Context, found markstore.Reading) (uint64, error) {
+		return m.store.End(ctx, found, native.MarkEndResumed, at.UTC())
+	})
+}
+
+// Complete says that every mark of the owner is right in the present store.
+func (m Marks) Complete(owner string) {
+	m.t.Helper()
+	m.write(rolelease.MarkName{Owner: owner}, m.store.SetComplete)
+}
+
+func (m Marks) write(name rolelease.MarkName, write func(context.Context, markstore.Reading) (uint64, error)) {
+	m.t.Helper()
+	ctx := testwait.Context(m.t)
+	found, err := m.store.Read(ctx, name.Owner, name.Session)
+	if err == nil {
+		_, err = write(ctx, found)
+	}
+	if err != nil {
+		m.t.Fatal(err)
 	}
 }
 

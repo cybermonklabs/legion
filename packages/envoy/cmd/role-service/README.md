@@ -21,6 +21,7 @@ A bad value ends the start with exit code 2 and names the setting.
 | `ENVOY_SENDER_MESSAGES_PER_MINUTE` | `0` | How many messages one session may send in a minute to the roles that this service serves; `0` is no limit. |
 | `ENVOY_SENDER_MESSAGE_BURST` | The rate | How many of them it may send at once. Set it only beside a rate. |
 | `ENVOY_ROLE_TRUSTED_SCOPES` | `[]` | The scope of each daemon and operator that sends as itself, as a JSON array ("A service that sends as itself"). |
+| `ENVOY_MARK_OWNERS` | None | The owners that set suspend marks on this stack, comma-separated ("A suspended agent"). |
 
 ### A service that sends as itself
 
@@ -198,6 +199,42 @@ Each call states the caller's scope in the header `Envoy-Role-Authority`.
 | No connection to its stores, or 256 calls under way | `unavailable` with a wait of 5 seconds |
 | A role that a listener serves, or one that moves | `unavailable` with a wait of 5 seconds |
 
+## A suspended agent
+
+A runtime that suspends agents, an owner, sets a mark on the session of each one in the bucket `envoy_session_marks`.
+`ENVOY_MARK_OWNERS` names the owners of this stack.
+The owner of a session is the one that its token names, and a session without one has no mark.
+
+While its mark stands, an agent keeps its roles without a heartbeat, and only a hard claim takes one from it.
+This holds after a loss of the leases too, and for 5 minutes after the mark has ended, so that the agent has time to come back.
+A role that the agent has handed back is free again once the mark has ended.
+
+The service answers each mark that stands under `roles.<owner>.<session>` in the bucket `envoy_role_succession`:
+
+| Answer | When | What the owner does |
+| --- | --- | --- |
+| `none` | No message waits that the session may see, and no role of it can get lost while it sleeps | It freezes the agent, if fan-out answers `none` too |
+| `waits`, with a time | A message waits, a group of roles leaves this service's side, or the mail was restored after the mark was set | It starts the agent |
+| No answer to this mark | The service cannot tell: a store does not answer, the leases were lost less than 5 minutes ago, or a role of the session names another owner or none | It leaves the agent awake, and looks again |
+
+`waits` stays until the mark ends, also once the message has ended.
+The bucket keeps older values of a key: the newest one counts.
+
+Before the first owner sets a mark on a stack:
+
+1. Make the bucket `envoy_session_marks` with the settings of `topology.SessionMarks`, on every stack and before the release.
+   No command makes it: `envoy-infra topology apply` leaves it out, and `envoy-infra fanout marks` only writes into one that exists.
+   Without it the service serves no role, also where no owner is named: each call hears `unavailable`, each send goes to a listener, and an error in the log names the bucket.
+
+2. Bring every process of this service to a release that reads the marks.
+   One that does not gives the roles of a suspended agent away.
+
+3. Name the owner in `ENVOY_MARK_OWNERS` of each process.
+   From then on a session of this owner without a mark counts as possibly suspended until the owner, or an operator for it, has written that its marks are complete.
+   Until then no soft claim takes a role from it once it is silent.
+
+Go back to a release that does not read the marks only once no owner sets marks here, and 65 minutes after the last mark has ended: by then this service has deleted the last key of a suspended role.
+
 ## HTTP routes
 
 - `GET /healthz`: 200 while the process runs.
@@ -256,7 +293,9 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_pass_completed_timestamp_seconds` | When the last whole minute pass ended. It stands still while a pass fails, and the log says why. |
 | `envoy_role_service_oldest_unread_seconds` | The age of the oldest unread role message. |
 | `envoy_role_service_live_oldest_unread_seconds` | The age of the oldest one that a holder that runs may see. Above an hour, that agent's library is stuck, or the session does not know that it holds the role. |
-| `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one whose holder is suspended. |
+| `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one whose holder is suspended. Its owner reads `waits` and starts the agent, so above a few minutes, look at the owner. |
+| `envoy_role_service_marks_read` | 1 while the last pass could read every suspend mark, else 0. The log names each mark that cannot be read. |
+| `envoy_role_service_roles_held_back` | How many held roles no soft claim can take, since the marks of the holder's `owner` are not complete. Above 0 for 10 minutes: let that owner complete its marks, or do it for an owner that is gone (`envoy-infra fanout marks complete`). |
 | `envoy_role_service_unreadable_copies` | Role messages that cannot be read. Each keeps its place until an operator deletes it, and the log names its role. |
 | `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode. Every act on that role hears `unavailable` until an operator deletes the key, which the log names. |
 | `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record, or deleted from a mailbox. Look in NATS for the client that has answers of the server sent to these subjects. |

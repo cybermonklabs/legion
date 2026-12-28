@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 const (
@@ -25,6 +27,7 @@ const (
 	groupsStream   = "KV_" + bus.RoleGroupsBucket
 	presenceStream = "KV_" + native.PresenceBucket
 	projectsStream = "KV_" + bus.PrivateProjectsBucket
+	marksStream    = "KV_" + native.MarksBucket
 )
 
 func rights() []string {
@@ -68,7 +71,7 @@ authorization { users = [
 ] }
 no_auth_user: %q
 `, service, strings.Join(rights(), `", "`), reader, groupsStream, groupsStream, all, all))}
-	r.conn = testnats.Connect(t, r.cluster.Servers[0].URL())
+	r.conn = testnats.Connect(t, r.cluster.Servers[0].URL(), nats.ReconnectBufSize(-1))
 	t.Cleanup(r.conn.Close)
 	var err error
 	if r.js, err = r.conn.JetStream(testnats.MaxWait(t)); err != nil {
@@ -109,7 +112,7 @@ func (r *rig) client(t *testing.T, url string) *nats.Conn {
 
 func (r *rig) clientAs(t *testing.T, url, seed string) *nats.Conn {
 	t.Helper()
-	return testnats.Connect(t, url, testnats.SeedOption(t, seed))
+	return testnats.Connect(t, url, testnats.SeedOption(t, seed), nats.ReconnectBufSize(-1))
 }
 
 func (r *rig) open(t *testing.T, client *nats.Conn) roleservice.Stores {
@@ -119,7 +122,7 @@ func (r *rig) open(t *testing.T, client *nats.Conn) roleservice.Stores {
 
 func (r *rig) openWith(t *testing.T, client *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) roleservice.Stores {
 	t.Helper()
-	stores, end, err := rolestore.Open(testwait.Context(t), client, signals, logger)
+	stores, end, err := rolestore.Open(testwait.Context(t), client, marks.Owners{storetest.MarkOwner: {}}, signals, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +133,15 @@ func (r *rig) openWith(t *testing.T, client *nats.Conn, signals *roleservice.Sig
 func (r *rig) seen(t *testing.T, session, process string) {
 	t.Helper()
 	r.put(t, native.PresenceBucket, presenceKey(t, session, process), []byte("{}"))
+}
+
+func markKey(t *testing.T, name rolelease.MarkName) string {
+	t.Helper()
+	key, err := native.MarkKey(name.Owner, name.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
 }
 
 func presenceKey(t *testing.T, session, process string) string {

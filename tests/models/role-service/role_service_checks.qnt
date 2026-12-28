@@ -50,6 +50,7 @@ module role_service_replay {
     nondet keyed = Set(M::NOBODY, "a", "b").oneOf()
     nondet keyEpoch = Set(2, 3).oneOf()
     nondet marks = M::SESSIONS.setOfMaps(Set(0, 1, 2)).oneOf()
+    nondet returning = M::SESSIONS.setOfMaps(Set(false, true)).oneOf()
     nondet copies = M::MESSAGES.setOfMaps(Set(false, true)).oneOf()
     nondet outcomes = M::MESSAGES.setOfMaps(Set("none", "stored", "refused", "ended")).oneOf()
     val holder = if (kind == "held") by else M::NOBODY
@@ -62,7 +63,8 @@ module role_service_replay {
       key: if (keyed == M::NOBODY) M::NO_KEY else { session: keyed, epoch: keyEpoch, mark: 1, crossed: false },
       mail: M::MESSAGES.mapBy(m =>
         { copy: copies.get(m), stored: 1, outcome: outcomes.get(m), fate: if (copies.get(m)) "waits" else "received" }),
-      suspended: M::SESSIONS.mapBy(s => { mark: marks.get(s), runs: true, kept: false }),
+      suspended: M::SESSIONS.mapBy(s =>
+        { mark: marks.get(s), runs: true, kept: false, ended: marks.get(s) == 0 and returning.get(s) }),
       epochs: [1, 2, 3], owner: holder, harm: Set(),
       sends: 0, suspends: 2, losses: 0,
     })

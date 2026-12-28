@@ -45,21 +45,40 @@ func TestStoreContract(t *testing.T) {
 	})
 	t.Run("presence", func(t *testing.T) {
 		storetest.TestPresence(t, func(t *testing.T) storetest.PresenceRig {
+			stores := open(t, presenceStream)
+			back := func(ago time.Duration) { rolestoretest.WriterBack(t, r.conn, ago) }
+			back(time.Hour)
 			return storetest.PresenceRig{
-				Store: open(t, presenceStream).Presence,
-				Seen:  func(session, process string) { r.seen(t, session, process) },
-				Gone:  func(session, process string) { r.drop(t, native.PresenceBucket, presenceKey(t, session, process)) },
-				Lose:  func() { r.lose(t, presenceStream) },
+				Store: stores.Presence, Back: back,
+				Seen: func(session, process string) { r.seen(t, session, process) },
+				Gone: func(session, process string) { r.drop(t, native.PresenceBucket, presenceKey(t, session, process)) },
+				Lose: func() { r.lose(t, presenceStream); back(time.Hour) },
 			}
 		})
 	})
 	t.Run("marks", func(t *testing.T) {
-		marks := open(t).Marks
-		mark, readErr := marks.Read(t.Context(), "ses_1")
-		standing, listErr := marks.Standing(t.Context())
-		if readErr != nil || listErr != nil || mark != (rolelease.Mark{Stands: rolelease.No}) || len(standing) > 0 {
-			t.Errorf("the mark is read as %+v (%v), and %v stand (%v), want none", mark, readErr, standing, listErr)
-		}
+		storetest.TestMarks(t, func(t *testing.T) storetest.MarkRig {
+			r.lose(t, marksStream)
+			owner := rolestoretest.MarksOver(t, r.conn)
+			owner.Complete(storetest.MarkOwner)
+			return storetest.MarkRig{
+				Store:    r.open(t, client).Marks,
+				Drop:     func(name rolelease.MarkName) { r.drop(t, native.MarksBucket, markKey(t, name)) },
+				Lose:     func() { r.lose(t, marksStream) },
+				Complete: func() { owner.Complete(storetest.MarkOwner) },
+				Set: func(name rolelease.MarkName, mark rolelease.Mark) {
+					switch mark.Stands {
+					case rolelease.Yes:
+						owner.Suspend(name, mark.ID, mark.SetAt)
+					case rolelease.No:
+						owner.Suspend(name, mark.ID, mark.EndedAt)
+						owner.End(name, mark.EndedAt)
+					default:
+						r.put(t, native.MarksBucket, markKey(t, name), []byte("{}"))
+					}
+				},
+			}
+		})
 	})
 	t.Run("projects", func(t *testing.T) {
 		storetest.TestProjects(t, func(t *testing.T) (roleservice.Projects, func(string, rolelease.Answer)) {
@@ -123,14 +142,14 @@ func (r *rig) serve(t *testing.T, groups roleservice.Groups) {
 		return
 	}
 	record := func(group roleservice.Group) roles.Group {
-		said := roles.Group{LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt}
+		said := roles.Group{StartedAt: group.StartedAt, LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt}
 		switch group.Side {
 		case roleservice.SideListener:
 			said.Side = roles.GroupListener
 		case roleservice.SideService:
 			said.Side = roles.GroupService
 		default:
-			said.Side, said.From, said.StartedAt = roles.GroupMoving, roles.GroupListener, moved
+			said.Side, said.From = roles.GroupMoving, roles.GroupListener
 		}
 		return said
 	}

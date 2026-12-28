@@ -133,12 +133,12 @@ type aroundMarks struct {
 	hook Hook
 }
 
-func (m aroundMarks) Read(ctx context.Context, session string) (rolelease.Mark, error) {
-	return around(ctx, m.hook, Call{"Marks.Read", session}, func() (rolelease.Mark, error) { return m.Marks.Read(ctx, session) })
+func (m aroundMarks) Read(ctx context.Context, name rolelease.MarkName) (rolelease.Mark, error) {
+	return around(ctx, m.hook, Call{"Marks.Read", name.Owner + "." + name.Session}, func() (rolelease.Mark, error) { return m.Marks.Read(ctx, name) })
 }
 
-func (m aroundMarks) Standing(ctx context.Context) (map[string]rolelease.Mark, error) {
-	return around(ctx, m.hook, Call{Name: "Marks.Standing"}, func() (map[string]rolelease.Mark, error) { return m.Marks.Standing(ctx) })
+func (m aroundMarks) All(ctx context.Context) (roleservice.AllMarks, error) {
+	return around(ctx, m.hook, Call{Name: "Marks.All"}, func() (roleservice.AllMarks, error) { return m.Marks.All(ctx) })
 }
 
 type aroundProjects struct {

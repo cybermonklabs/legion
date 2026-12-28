@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
+--- a/tests/models/role-service/role_service.qnt
++++ b/tests/models/role-service/role_service.qnt
+@@ -103,7 +103,7 @@
+   def isReturning(s: str): bool = now.suspended.get(s).ended
+   /// A key stands for a lost lease while its mark stands, and for one live window after that.
+   def keyStands: bool = now.key != NO_KEY and (markStands(now) or isReturning(now.key.session))
+-  def keyHolds: bool = not(counts(now.lease)) and keyStands
++  def keyHolds: bool = now.lease.kind == "none" and keyStands
+ 
+   /// A choice about the time is free only where a decision reads it: a standing mark comes before both.
+   def silences: Set[bool] =

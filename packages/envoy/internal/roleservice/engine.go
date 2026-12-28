@@ -65,10 +65,15 @@ func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role, end
 			return facts{}, err
 		}
 	}
+	if !lease.None() && f.Key != nil && f.Key.Epoch > lease.Epoch {
+		if f.Lease, f.lease, err = e.lease(ctx, role); err != nil {
+			return facts{}, err
+		}
+	}
 	if holder := f.Named(); holder != nil {
-		if f.Mark, err = e.stores.Marks.Read(ctx, holder.Session); err != nil {
-			f.Mark = rolelease.Mark{}
-			e.logger.WarnContext(ctx, "a suspend mark cannot be read", "role", role.Key(), "session", holder.Session, "error", err)
+		f.Mark = rolelease.Mark{Stands: rolelease.No}
+		if holder.Owner != "" {
+			f.Mark = e.mark(ctx, markOf(*holder))
 		}
 		if f.Presence, err = e.stores.Presence.Read(ctx, holder.Session, holder.Process); err != nil {
 			f.Presence = rolelease.Presence{}
@@ -76,6 +81,11 @@ func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role, end
 		}
 	}
 	f.Now = e.now()
+	if !endsKey && !lease.None() && f.WantsKey() {
+		if f.Key, f.key, err = e.suspendedRole(ctx, role); err != nil {
+			return facts{}, err
+		}
+	}
 	return f, nil
 }
 

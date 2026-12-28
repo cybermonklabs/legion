@@ -1987,6 +1987,18 @@
           "tests": ["softClaimAfterALossTest"]
         },
         {
+          "name": "gap-hides-the-key",
+          "patch": "tests/models/role-service/faults/gap-hides-the-key.patch",
+          "violates": "noSuspendedRoleLost",
+          "tests": ["gapAfterALossTest"]
+        },
+        {
+          "name": "silence-counts-just-after-the-mark",
+          "patch": "tests/models/role-service/faults/silence-counts-just-after-the-mark.patch",
+          "violates": "noSuspendedRoleLost",
+          "tests": ["softClaimJustAfterTheMarkTest"]
+        },
+        {
           "name": "pass-takes-a-lost-lease-as-released",
           "patch": "tests/models/role-service/faults/pass-takes-a-lost-lease-as-released.patch",
           "violates": "noSuspendedRoleLost",

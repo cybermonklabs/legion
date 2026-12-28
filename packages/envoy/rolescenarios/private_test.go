@@ -142,6 +142,32 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	if len(wakes) != 1 || strings.Contains(string(wakes[0].Data), "secret") || strings.Contains(string(wakes[0].Data), "PRIV") {
 		t.Errorf("the project's own lane holds %d wakes, or one with too much in it", len(wakes))
 	}
+
+	before, after := r.agent("ses_late", "ACME"), r.agent("ses_late", "CORE")
+	for _, late := range []*agent{before, after, insider, outsider} {
+		late.role.Name = "planner"
+	}
+	before.holds()
+	if got := after.claim(native.RoleClaimModeSoft); got.Reason != native.RoleClaimRefusalNotAllowed || got.Holder != nil {
+		t.Errorf("a holder whose token lost the project claims again and hears %+v", got)
+	}
+	got := after.asks()
+	if got.Holder == nil || got.Holder.Session != "ses_late" || got.HolderEpoch != before.epoch {
+		t.Fatalf("it asks who holds the role and hears %+v with %+v", got, got.Holder)
+	}
+	after.epoch = got.HolderEpoch
+	if got := after.page(0); got.Result != native.RoleCatchupResultNotAllowed {
+		t.Errorf("it reads and hears %+v", got)
+	}
+	if got := outsider.asks(); got.Result != native.LeaseResultNotAllowed || got.Holder != nil {
+		t.Errorf("another session without the project asks and hears %+v", got)
+	}
+	if got := after.release(native.RoleReleaseModeRelease); got != native.RoleEndResultDone {
+		t.Errorf("it releases the role and hears %s", got)
+	}
+	if got := insider.claim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld {
+		t.Errorf("then a soft claim of another session hears %+v", got)
+	}
 }
 
 // While nobody can say whether a project is public, a message that needs the answer waits, and the later

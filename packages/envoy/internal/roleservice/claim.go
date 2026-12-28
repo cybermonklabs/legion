@@ -57,6 +57,11 @@ func (e *Engine) claim(ctx context.Context, by rolelease.Caller, ask native.Role
 				e.logger.WarnContext(ctx, "the key of a suspended role stays until the next pass", "role", role.Key(), "error", err)
 			}
 		}
+		if decision.Answer.Result == native.RoleClaimResultHeld {
+			if err := e.answerClaim(ctx, group, role, by); err != nil {
+				return native.RoleClaimAnswer{}, err
+			}
+		}
 		return decision.Answer, nil
 	}
 	return native.RoleClaimAnswer{}, errContended

@@ -12,56 +12,88 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-func (e *Engine) passSuspended(ctx context.Context, standing map[string]rolelease.Mark, held []rolelease.Lease) error {
-	keys, err := twice(func() ([]string, error) { return e.stores.Links.Keys(ctx, rolelease.SuspendedKeys) })
-	roles := map[rolelease.Role]bool{}
+func (e *Engine) passSuspended(ctx context.Context, marks map[rolelease.MarkName]rolelease.Mark, held []rolelease.Lease) (roles []markedRole, listErr, err error) {
+	marked := map[string]bool{}
+	for name, mark := range marks {
+		if mark.Stands != rolelease.No {
+			marked[name.Session] = true
+		}
+	}
+	keys, listErr := twice(func() ([]string, error) { return e.stores.Links.Keys(ctx, rolelease.SuspendedKeys) })
+	holders := map[rolelease.Role]rolelease.Holder{}
 	for _, key := range keys {
 		role, notRole := rolelease.ParseRole(strings.TrimPrefix(key, strings.TrimSuffix(rolelease.SuspendedKeys, ">")))
 		if notRole != nil {
-			err = errors.Join(err, notRole)
+			listErr = errors.Join(listErr, notRole)
 			continue
 		}
-		roles[role] = true
+		holders[role] = rolelease.Holder{}
 	}
 	for _, lease := range held {
-		if lease.Holder != nil && standing[lease.Holder.Session].Stands == rolelease.Yes {
-			roles[lease.Role] = true
+		if lease.Holder != nil && marked[lease.Holder.Session] {
+			holders[lease.Role] = *lease.Holder
 		}
 	}
-	all := slices.SortedFunc(maps.Keys(roles), byProject)
-	return errors.Join(err, e.each(ctx, len(all), func(i int) error {
-		return e.serve(ctx, all[i], func(ctx context.Context, group Group) error { return e.tidyKey(ctx, group, all[i]) })
-	}))
+	all := slices.SortedFunc(maps.Keys(holders), byProject)
+	roles = make([]markedRole, len(all))
+	return roles, listErr, e.each(ctx, len(all), func(i int) error {
+		roles[i] = markedRole{role: all[i], holder: holders[all[i]]}
+		return e.serve(ctx, all[i], func(ctx context.Context, group Group) error {
+			tidied, err := e.tidyKey(ctx, group, all[i])
+			if err == nil {
+				roles[i] = tidied
+			}
+			return err
+		})
+	})
 }
 
-func (e *Engine) standingMarks(ctx context.Context) (map[string]rolelease.Mark, error) {
-	standing, err := twice(func() (map[string]rolelease.Mark, error) { return e.stores.Marks.Standing(ctx) })
+func (e *Engine) allMarks(ctx context.Context) (AllMarks, error) {
+	all, err := twice(func() (AllMarks, error) { return e.stores.Marks.All(ctx) })
+	for name, mark := range all.Marks {
+		if mark.Stands == rolelease.Unknown {
+			err = errors.Join(err, fmt.Errorf("the mark of session %s under owner %s cannot be read", name.Session, name.Owner))
+		}
+	}
 	if err != nil {
 		e.signals.marksRead.Set(0)
-		return nil, fmt.Errorf("list the suspend marks: %w", err)
+		return all, fmt.Errorf("read the suspend marks: %w", err)
 	}
 	e.signals.marksRead.Set(1)
-	return standing, nil
+	return all, nil
 }
 
-func (e *Engine) tidyKey(ctx context.Context, group Group, role rolelease.Role) error {
-	f, err := e.read(ctx, group, role, true)
-	if err != nil {
-		return err
-	}
-	switch key, do := rolelease.TidyKey(f.Facts); do {
-	case rolelease.Write:
-		value, err := rolelease.EncodeSuspendedRole(key)
+func (e *Engine) tidyKey(ctx context.Context, group Group, role rolelease.Role) (markedRole, error) {
+	for range writeTries {
+		f, err := e.read(ctx, group, role, true)
 		if err != nil {
-			return err
+			return markedRole{}, err
 		}
-		_, err = e.stores.Links.Write(ctx, rolelease.SuspendedKey(role), value, f.key)
-		return err
-	case rolelease.Delete:
-		_, err := e.stores.Links.Delete(ctx, rolelease.SuspendedKey(role), f.key)
-		return err
+		landed := true
+		switch key, do := rolelease.TidyKey(f.Facts); do {
+		case rolelease.Write:
+			value, err := rolelease.EncodeSuspendedRole(key)
+			if err != nil {
+				return markedRole{}, err
+			}
+			if landed, err = e.stores.Links.Write(ctx, rolelease.SuspendedKey(role), value, f.key); err != nil {
+				return markedRole{}, err
+			}
+		case rolelease.Delete:
+			if landed, err = e.stores.Links.Delete(ctx, rolelease.SuspendedKey(role), f.key); err != nil {
+				return markedRole{}, err
+			}
+		}
+		if !landed {
+			continue
+		}
+		tidied := markedRole{role: role, read: true, kept: f.Mark.Stands == rolelease.Yes}
+		if holder := f.Named(); holder != nil {
+			tidied.holder = *holder
+		}
+		return tidied, nil
 	}
-	return nil
+	return markedRole{}, errContended
 }
 
 func byProject(a, b rolelease.Role) int {

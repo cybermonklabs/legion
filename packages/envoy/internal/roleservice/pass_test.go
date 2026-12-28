@@ -81,7 +81,7 @@ func (s *passScene) releases(role, session, mode string, epoch uint64) {
 
 func (s *passScene) marks(session string) {
 	s.world.Gone(session, "p")
-	s.world.Mark(session, standing)
+	s.world.Mark(markOf(agent(session)), standing)
 }
 
 func randomID(text string) string {

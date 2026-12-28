@@ -30,9 +30,11 @@ type ClaimDecision struct {
 
 // Claim decides one claim. To the session that a key of a suspended role names, the role has no lease:
 // its claim always wins, with an epoch above the key's. A hard claim rests on no presence and on no
-// mark. A soft one that rests on something unknown is unavailable. It wins against a live holder in one
-// case: a process began a new session, and names its last one, of the same principal, as the one that
-// it replaces. A process without an id counts as the same one there, as the listener counts it.
+// mark. A soft one that rests on something unknown is unavailable. A claim of the holder's own session
+// goes by its presence alone: the session knows by itself that it is back. A soft claim wins against a
+// live holder in one case: a process began a new session, and names its last one, of the same principal,
+// as the one that it replaces. A process without an id counts as the same one there, as the listener
+// counts it.
 func Claim(in ClaimInput) ClaimDecision {
 	switch in.By.Sees(in.Lease.Role.Project, in.Public) {
 	case No:
@@ -42,6 +44,9 @@ func Claim(in ClaimInput) ClaimDecision {
 	}
 	held := in.Held()
 	own := held.Holds != No && held.Holder.Session == in.By.Session
+	if own {
+		held.State = in.Presence.State(in.Now)
+	}
 	itself := own && held.Holder.Process == in.Ask.ClientInstanceID
 	switch {
 	case held.Holds == No, own && held.ByKey, itself && !held.Holder.HandedBackAt.IsZero():

@@ -140,10 +140,12 @@ func (in SendInput) await(held Held) SendAnswer {
 
 func (h Held) takes() Answer {
 	switch {
-	case h.Holds != Yes, h.ByKey, h.Suspended == Yes:
+	case h.Holds != Yes, h.Suspended == Yes:
 		return No
 	case h.State == "":
 		return Unknown
+	case h.ByKey:
+		return No
 	case h.State == native.HolderLive:
 		return Yes
 	}

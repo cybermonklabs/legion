@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/rolestore"
+	"github.com/sjawhar/envoy/marks"
 )
 
 const (
@@ -33,6 +34,7 @@ type Shifts struct {
 	Stores  func() (*nats.Conn, error)
 	Left    func(ctx context.Context, conn *nats.Conn) (time.Duration, error)
 	Trusted TrustedScopes
+	Owners  marks.Owners
 	Sends   *Sends
 	Options roleservice.Options
 
@@ -153,7 +155,7 @@ func (s *Shifts) storesOn(ctx context.Context, on *shift, conn *nats.Conn) (role
 	if err := s.follow(ctx, on, conn); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	return rolestore.Open(ctx, conn, s.Options.Signals, s.Options.Logger)
+	return rolestore.Open(ctx, conn, s.Owners, s.Options.Signals, s.Options.Logger)
 }
 
 func (s *Shifts) follow(ctx context.Context, on *shift, conn *nats.Conn) error {

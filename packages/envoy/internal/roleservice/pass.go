@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -37,16 +38,22 @@ func (e *Engine) Run(ctx context.Context) {
 
 // Pass does the work of one minute for the roles that this service serves. It ends the messages that
 // are 72 hours old, tells whoever can take the others, keeps the keys of suspended roles in step with
-// the leases, and cleans up once an hour. An error at one role stops nothing at another, and is returned
-// at the end: the pass was not whole then. An engine runs one pass at a time.
+// the leases, answers the suspend marks, and cleans up once an hour. The marks are read before the
+// leases: a claim that comes after that read finds the mark by itself. An error at one role stops nothing
+// at another, and is returned at the end: the pass was not whole then. An engine runs one pass at a time.
 func (e *Engine) Pass(ctx context.Context) error {
 	if err := e.passGroups(ctx); err != nil {
 		return err
 	}
 	mailErr := e.passMail(ctx)
-	standing, marksErr := e.standingMarks(ctx)
+	marks, marksErr := e.allMarks(ctx)
 	held, heldErr := e.heldLeases(ctx)
-	err := errors.Join(mailErr, marksErr, heldErr, e.passSuspended(ctx, standing, held))
+	roles, keysErr, rolesErr := e.passSuspended(ctx, marks.Marks, held)
+	err := errors.Join(mailErr, marksErr, heldErr, keysErr, rolesErr, e.passGaps(ctx, held))
+	if marks.Marks != nil {
+		e.signals.heldBack(marks, held)
+		err = errors.Join(err, e.passAnswers(ctx, marks.Marks, roles, heldErr == nil && keysErr == nil))
+	}
 	if now := e.now(); now.Sub(e.tidied) >= tidyEvery {
 		e.tidied = now
 		err = errors.Join(err, e.tidy(ctx, held))
@@ -171,6 +178,23 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	return sight, errors.Join(expired, e.nudge(ctx, f.Facts, mail))
 }
 
+func (e *Engine) passGaps(ctx context.Context, held []rolelease.Lease) error {
+	now := e.now()
+	held = slices.DeleteFunc(slices.Clone(held), func(l rolelease.Lease) bool {
+		return l.Holder == nil || !rolelease.Facts{Lease: l, Now: now}.HasNewGap()
+	})
+	return e.each(ctx, len(held), func(i int) error {
+		role := held[i].Role
+		return e.serve(ctx, role, func(ctx context.Context, group Group) error {
+			f, err := e.read(ctx, group, role, false)
+			if err != nil {
+				return err
+			}
+			return e.nudge(ctx, f.Facts, nil)
+		})
+	})
+}
+
 func (e *Engine) mailboxOf(ctx context.Context, role rolelease.Role) (rolemailbox.Mailbox, error) {
 	boxes, err := e.mail.Waiting(ctx, rolemailbox.Name(role.Mailbox()))
 	if err != nil || len(boxes) == 0 {
@@ -182,7 +206,7 @@ func (e *Engine) mailboxOf(ctx context.Context, role rolelease.Role) (rolemailbo
 func unread(box rolemailbox.Mailbox) ([]rolelease.Unread, error) {
 	mail := make([]rolelease.Unread, len(box.Copies))
 	for i, c := range box.Copies {
-		mail[i] = rolelease.Unread{ID: string(c.ID)}
+		mail[i] = rolelease.Unread{ID: string(c.ID), First: c.First}
 		if err := json.Unmarshal([]byte(c.Note), &mail[i].Mentions); err != nil {
 			return nil, fmt.Errorf("the note of copy %s: %w", c.ID, err)
 		}
