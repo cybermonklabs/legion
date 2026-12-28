@@ -109,3 +109,55 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_READ_USER": "legion_dispatch", "DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE": filepath.Join(t.TempDir(), "missing")}), "DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE")
 	},
 })
+
+func TestClickHouseSchemaLoginIsRequiredOnlyForWorker(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, roles string
+		required    bool
+	}{
+		{"api", "api", false},
+		{"rooms", "rooms", false},
+		{"worker", "worker", true},
+		{"api and rooms", "api,rooms", false},
+		{"api and worker", "api,worker", true},
+		{"rooms and worker", "rooms,worker", true},
+		{"all", "all", true},
+		{"unset", "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{
+				"DISPATCH_ROLES":          row.roles,
+				"DISPATCH_CLICKHOUSE_URL": "http://clickhouse.example:8123",
+			}
+			if row.required {
+				refusedWith(t, env, "DISPATCH_CLICKHOUSE_SCHEMA_USER is required")
+			} else {
+				boot := resolveWith(t, env)
+				if !boot.ClickHouse.Enabled() || boot.ClickHouse.Reads() || boot.ClickHouse.Schema != (telemetry.Login{}) {
+					t.Errorf("URL alone: ClickHouse = %+v, want enabled without either login", boot.ClickHouse)
+				}
+				env["DISPATCH_CLICKHOUSE_READ_USER"] = "legion_dispatch"
+				env["DISPATCH_CLICKHOUSE_READ_PASSWORD"] = "<example-read-password>"
+				boot = resolveWith(t, env)
+				if !boot.ClickHouse.Reads() || boot.ClickHouse.Read != (telemetry.Login{User: "legion_dispatch", Password: "<example-read-password>"}) {
+					t.Errorf("read login without schema login: ClickHouse = %+v", boot.ClickHouse)
+				}
+			}
+			env["DISPATCH_CLICKHOUSE_SCHEMA_USER"] = "legion_schema"
+			env["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"] = "<example-schema-password>"
+			boot := resolveWith(t, env)
+			if boot.ClickHouse.Schema != (telemetry.Login{User: "legion_schema", Password: "<example-schema-password>"}) {
+				t.Errorf("schema login: ClickHouse = %+v, want the supplied login for every role", boot.ClickHouse)
+			}
+			env["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE"] = filepath.Join(t.TempDir(), "missing")
+			refusedWith(t, env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE")
+			delete(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE")
+			delete(env, "DISPATCH_CLICKHOUSE_URL")
+			refusedWith(t, env, "DISPATCH_CLICKHOUSE_SCHEMA_USER is read only beside DISPATCH_CLICKHOUSE_URL")
+			delete(env, "DISPATCH_CLICKHOUSE_SCHEMA_USER")
+			env["DISPATCH_CLICKHOUSE_READ_USER"] = "legion_dispatch"
+			refusedWith(t, env, "DISPATCH_CLICKHOUSE_READ_USER is read only beside DISPATCH_CLICKHOUSE_URL")
+		})
+	}
+}

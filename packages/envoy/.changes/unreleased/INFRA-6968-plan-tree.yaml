@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Read an issue's Plan and the Plans of its descendants at `GET /api/v2/issues/{key}/tree?view=plan`. Tasks retain their owning issue and appear in dependency order across pages. The response marks cycles and includes issue start and done positions.
-time: 2026-12-24T18:38:43Z
-custom:
-    Issue: INFRA-6968

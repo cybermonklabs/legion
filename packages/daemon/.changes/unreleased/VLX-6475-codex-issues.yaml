@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  The Kubernetes daemon can use `codex_issues` to select native Codex for the built-in implementer on exact, newly admitted issues. It retains each selected issue's microVM volume from the first role launch. Other roles and issues keep their configured backends and volume settings.
+time: 2026-12-26T07:26:17Z
+custom:
+  Issue: VLX-6475
