@@ -9,21 +9,24 @@
 // the same build records the failure again without reading the notes. A failure that another
 // build, or a later write of the source's sync, recorded does not count.
 //
-// The importer reads a source when an event says it may have changed: a push of its branch
-// (Importer.Pushed), a save of it in Settings (Importer.Saved), a person's sync (the Refresh button
-// or `dispatch architecture-sync`), a grant of the App's access, which reads every source of its
-// installation or account (Importer.Granted), and an end of that access, which reads each source it
-// reaches so the source records GitHub's refusal (Importer.Revoked). A push, a grant or an end of
-// access the delivery intake hands to the importer marks each source it reaches in the database
-// before the intake acknowledges it, and the import that covers it clears the mark; a push's mark
-// is written with the claim of its delivery, so a delivery the intake receives again imports
-// nothing. A process makes a pass as it starts and one each hour (Run), and a pass reads each
-// source with a mark no import cleared (one never read, one saved again, one an event marked whose
-// import a stopped process never finished) and each source no read has reached for 24 hours; the
-// hourly pass asks GitHub nothing while every source was read within the day. A push import that
-// GitHub fails with a 5xx, a rate limit or a network error tries again 4 times, 30 seconds apart,
-// before it records the failure, and keeps the source marked while it waits. An event that never
-// reaches the importer, because GitHub's webhook delivery failed for longer than its redelivery
-// sweep keeps asking, the delivery durable lost it, or the intake gave up handing it over, and a
-// GitHub outage longer than an import's tries, leave a source stale for 25 hours at most.
+// A read of GitHub starts only from a read the source's row says is owed (read_owed_at). An event
+// that says the source may have changed marks it owed in the transaction that claims the event: a
+// push of its branch (Importer.Pushed), a grant of the App's access or an end of it
+// (Importer.MarkReached, in the delivery's or the authority's own transaction), a save of it in
+// Settings, and a person's sync (the Refresh button or `dispatch architecture-sync`), which also
+// claims the read and waits for it. Each process marks, as it starts and each hour, each source no
+// answer of GitHub reached for a day (Run). It asks GitHub nothing to do so.
+//
+// Each process claims owed sources, oldest mark first, with up to four reads at once: after a mark
+// it wrote commits, and each minute. A claim holds the source for 5 minutes in the database's time,
+// and its read ends 2 minutes after it starts. Every store of the read fences on the claim, so a
+// read whose claim another read took, after a stopped process, or that a save in Settings gave back,
+// stores nothing. A read GitHub answered (the notes stored, the notes refused for what they hold,
+// or the App's access refused) clears the owed read, unless an event marked the source again
+// during the read, and stamps answered_at. A read GitHub did not answer (a 5xx, a rate limit, a
+// network failure, the deadline) records the failure and keeps the source owed until read_retry_at,
+// 1 minute after the first such read, doubling to an hour. So one read of a source runs at a time; a
+// lost event leaves a source stale for 24 hours after its last answer, plus the hour to the next
+// mark, the minute to the next claim and the read's 2 minutes, once GitHub answers; and a quiet
+// source costs one read a day.
 package architecture

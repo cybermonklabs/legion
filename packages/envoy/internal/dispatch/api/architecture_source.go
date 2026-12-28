@@ -134,8 +134,8 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	}
 	defer tx.Rollback(r.Context())
 	source, err := architecture.ScanSource(tx.QueryRow(r.Context(), `
-		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-		values ($1, $2, $3, true, $4, $5)
+		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by, read_owed_at, read_marks)
+		values ($1, $2, $3, true, $4, $5, now(), 1)
 		on conflict (project_key, repo) do update set
 			branch = excluded.branch,
 			enabled = true,
@@ -149,7 +149,12 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 			failed_tree_sha = null,
 			failed_tree_kind = null,
 			failed_tree_build = null,
-			failed_tree_at = null
+			failed_tree_at = null,
+			read_owed_at = coalesce(architecture_sources.read_owed_at, now()),
+			read_marks = architecture_sources.read_marks + 1,
+			read_claim = null,
+			read_claim_until = null,
+			read_retry_at = null
 		returning `+architecture.SourceColumns,
 		key, owner+"/"+name, input.Branch, installationID, actorJSON))
 	if err != nil {
@@ -168,7 +173,7 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.publish(r.Context(), event)
-	s.deps.Architecture.Saved(source.Project, source.Repo, source.Branch)
+	s.deps.Architecture.Wake()
 	WriteJSON(w, http.StatusOK, source)
 }
 

@@ -48,15 +48,24 @@ const syncTimeout = 2 * time.Minute
 
 var errSourceMoved = errors.New("the architecture source changed during the sync; nothing was recorded")
 
-var errSuperseded = errors.New("another sync of the architecture source recorded first; nothing was recorded")
-
 type loadedSource struct {
 	model.ArchitectureSource
-	version          string
 	edgesWithoutKind bool
 	failedTree       *string
 	failedKind       string
 }
+
+// answerColumns ends a read GitHub answered: it gives back the claim, ends the backoff, stamps
+// answered_at, and clears the owed read unless an event marked the source again during the read.
+func answerColumns(claimedMarks string) string {
+	return `read_claim = null, read_claim_until = null, read_failures = 0, read_retry_at = null, answered_at = now(),
+		read_owed_at = case when read_marks = ` + claimedMarks + ` then null else read_owed_at end`
+}
+
+// unansweredColumns ends a read GitHub did not answer: it gives back the claim and keeps the source
+// owed, to be read again at read_retry_at.
+const unansweredColumns = `read_claim = null, read_claim_until = null, read_failures = read_failures + 1,
+	read_retry_at = ` + retryAfter
 
 type Importer struct {
 	store  *store.Store
@@ -74,34 +83,28 @@ type Importer struct {
 	defaultBranchesMu sync.Mutex
 	defaultBranches   map[string]*defaultBranchState
 
-	owner   context.Context
-	abandon context.CancelFunc
-	running duty.Work
-	syncs   singleflight.Group
-	pushMu  sync.Mutex
-	pushes  map[string]*pushedSource
-	ended   endedFlights
-
-	retryWait time.Duration
+	owner     context.Context
+	abandon   context.CancelFunc
+	running   duty.Work
+	syncs     singleflight.Group
+	ended     endedFlights
+	drainMu   sync.Mutex
+	draining  int
+	wakeAgain bool
 
 	build string
 
 	afterFlightTaken func()
 	afterSyncRefusal func()
 	afterCalledAt    func()
-
-	afterFailureSuperseded func()
-	afterPushSync          func()
+	afterRead        func(claim *readClaim, err error)
 
 	afterSourcesLocked func(tx pgx.Tx)
 }
 
 func NewImporter(database *store.Store, github *githubapp.Client, broker *events.Broker) *Importer {
 	owner, abandon := context.WithCancel(context.Background())
-	return &Importer{
-		store: database, github: github, events: broker, owner: owner, abandon: abandon,
-		pushes: map[string]*pushedSource{}, retryWait: pushRetryWait,
-	}
+	return &Importer{store: database, github: github, events: broker, owner: owner, abandon: abandon}
 }
 
 func (i *Importer) Close() {
@@ -112,9 +115,8 @@ func (i *Importer) Close() {
 	i.running.Close()
 }
 
-// Wait returns once no import runs: none an event started (a save, a push, a grant or an end of
-// access), its retries and their waits included, and no sync a caller waits on. Work that begins
-// while it waits is waited for too.
+// Wait returns once no read runs: none a wake started and no sync a caller waits on. Work that
+// begins while it waits is waited for too.
 func (i *Importer) Wait() {
 	if i == nil {
 		return
@@ -134,11 +136,6 @@ func (i *Importer) ServesBuild(commit string) *Importer {
 
 func (i *Importer) HasApp() bool {
 	return i != nil && i.github != nil
-}
-
-type EnabledSource struct {
-	Project string
-	Repo    string
 }
 
 const currentFailure = `failed_tree_at = last_sync_at`
@@ -199,7 +196,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
 				return ended, ended.err
 			}
-			flight, err := i.flight(ctx, project, repo)
+			flight, err := i.flight(ctx, project, repo, nil)
 			flight.err = err
 			i.ended.record(key, flight)
 			return flight, err
@@ -223,17 +220,17 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	}
 }
 
-func (i *Importer) touch(ctx context.Context, source loadedSource, commit string, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
+func (i *Importer) touch(ctx context.Context, source loadedSource, commit string, mapWrite *ciChecksMapWrite, claim *readClaim) (model.ArchitectureSource, error) {
 	var updated model.ArchitectureSource
 	var mapMoved, mapAdded bool
 	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
 		var err error
 		updated, err = ScanSource(tx.QueryRow(ctx, `
 			update architecture_sources
-			set last_sync_at = now(), last_commit = $5, succeeded_at = now()
+			set last_sync_at = now(), last_commit = $5, succeeded_at = now(), `+answerColumns("$7")+`
 			where project_key = $1 and id = $2 and repo = $3 and branch = $4 and last_error is null
-			  and xmin::text = $6
-			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, source.version))
+			  and read_claim = $6
+			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, claim.token, claim.marks))
 		if err != nil {
 			return err
 		}
@@ -241,6 +238,7 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 		return err
 	})
 	if err == nil {
+		claim.stored = true
 		logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 		return updated, nil
 	}
@@ -252,7 +250,7 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 		return model.ArchitectureSource{}, err
 	}
 	if updated.Repo == source.Repo && updated.Branch == source.Branch {
-		return updated, errSuperseded
+		return updated, errFenced
 	}
 	return updated, errSourceMoved
 }
@@ -261,7 +259,7 @@ func (i *Importer) loadSourceByRepo(ctx context.Context, project, repo string) (
 	var source loadedSource
 	var err error
 	source.ArchitectureSource, err = scanOneSource(i.store.Pool.QueryRow(ctx,
-		`select `+SourceColumns+`, architecture_sources.xmin::text, exists (
+		`select `+SourceColumns+`, exists (
 			select 1 from components c
 			join component_depends d on d.project_key = c.project_key and d.from_id = c.id
 			where c.project_key = architecture_sources.project_key and c.source_id = architecture_sources.id
@@ -271,7 +269,7 @@ func (i *Importer) loadSourceByRepo(ctx context.Context, project, repo string) (
 		left join lateral (select failed_tree_sha as tree, failed_tree_kind as kind
 			where `+currentFailure+` and failed_tree_build = $3) recorded on true
 		where project_key = $1 and repo = $2`, project, repo, i.build),
-		project+" from "+repo, &source.version, &source.edgesWithoutKind, &source.failedTree, &source.failedKind)
+		project+" from "+repo, &source.edgesWithoutKind, &source.failedTree, &source.failedKind)
 	return source, err
 }
 
@@ -292,7 +290,7 @@ func scanOneSource(row pgx.Row, name string, extra ...any) (model.ArchitectureSo
 	return source, nil
 }
 
-func (i *Importer) resolve(ctx context.Context, source *loadedSource) (owner, name, token string, err error) {
+func (i *Importer) resolve(ctx context.Context, source *loadedSource, claim *readClaim) (owner, name, token string, err error) {
 	owner, name, err = refs.SplitGitHubRepo(source.Repo)
 	if err != nil {
 		return "", "", "", err
@@ -302,19 +300,20 @@ func (i *Importer) resolve(ctx context.Context, source *loadedSource) (owner, na
 		return "", "", "", err
 	}
 	if installation.ID != source.InstallationID {
-		var version string
+		var recorded bool
 		err := i.inTransaction(ctx, func(tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `
+			tag, err := tx.Exec(ctx, `
 				update architecture_sources set installation_id = $3
-				where project_key = $1 and id = $2 and xmin::text = $4
-				returning xmin::text`,
-				source.Project, source.ID, installation.ID, source.version).Scan(&version)
+				where project_key = $1 and id = $2 and read_claim = $4`,
+				source.Project, source.ID, installation.ID, claim.token)
+			recorded = tag.RowsAffected() == 1
+			return err
 		})
 		switch {
-		case err == nil:
-			source.version = version
-		case !errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
 			return "", "", "", fmt.Errorf("record re-resolved installation: %w", err)
+		case !recorded:
+			return "", "", "", errFenced
 		}
 		source.InstallationID = installation.ID
 	}
@@ -337,12 +336,12 @@ func (i *Importer) inTransaction(ctx context.Context, write func(pgx.Tx) error) 
 	return tx.Commit(ctx)
 }
 
-func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource) (locked lockedSource, moved bool, err error) {
+func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource, claim *readClaim) (locked lockedSource, moved bool, err error) {
 	var repo, branch string
 	if err := tx.QueryRow(ctx, `
-		select repo, branch, last_commit, last_error, xmin::text <> $3
+		select repo, branch, last_commit, last_error, read_claim is distinct from $3
 		from architecture_sources where project_key = $1 and id = $2 for update`,
-		source.Project, source.ID, source.version).Scan(&repo, &branch, &locked.lastCommit, &locked.lastError, &locked.superseded); err != nil {
+		source.Project, source.ID, claim.token).Scan(&repo, &branch, &locked.lastCommit, &locked.lastError, &locked.fenced); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return lockedSource{}, true, nil
 		}
@@ -351,11 +350,11 @@ func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource) (locked 
 	return locked, repo != source.Repo || branch != source.Branch, nil
 }
 
-func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource) (locked lockedSource, repos map[int64]string, moved bool, err error) {
+func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, claim *readClaim) (locked lockedSource, repos map[int64]string, moved bool, err error) {
 	rows, err := tx.Query(ctx, `
-		select id, repo, branch, last_commit, last_error, xmin::text <> $2
+		select id, repo, branch, last_commit, last_error, read_claim is distinct from $2
 		from architecture_sources where project_key = $1 order by id for update`,
-		source.Project, source.version)
+		source.Project, claim.token)
 	if err != nil {
 		return lockedSource{}, nil, false, fmt.Errorf("lock architecture sources: %w", err)
 	}
@@ -366,7 +365,7 @@ func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource) (lo
 		var id int64
 		var repo, branch string
 		var state lockedSource
-		if err := rows.Scan(&id, &repo, &branch, &state.lastCommit, &state.lastError, &state.superseded); err != nil {
+		if err := rows.Scan(&id, &repo, &branch, &state.lastCommit, &state.lastError, &state.fenced); err != nil {
 			return lockedSource{}, nil, false, fmt.Errorf("lock architecture sources: %w", err)
 		}
 		repos[id] = repo
@@ -382,10 +381,13 @@ func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource) (lo
 	return locked, repos, moved || !found, nil
 }
 
+// lockedSource is a source's row as a store's transaction locked it. fenced says the read that
+// stores no longer holds the source: another read claimed it, or a save in Settings gave the claim
+// back, so the store writes nothing.
 type lockedSource struct {
 	lastCommit *string
 	lastError  *string
-	superseded bool
+	fenced     bool
 }
 
 func (i *Importer) abortMoved(ctx context.Context, tx pgx.Tx, source model.ArchitectureSource) (model.ArchitectureSource, error) {
@@ -423,7 +425,28 @@ func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSour
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the components of the project's other sources: %w", err)
 	}
-	return errors.Join(problems...)
+	if len(problems) == 0 {
+		return nil
+	}
+	return &heldElsewhereError{errors.Join(problems...)}
+}
+
+// heldElsewhereError refuses notes whose component ids another source of the project holds: GitHub
+// answered the read, and the notes refused it.
+type heldElsewhereError struct{ err error }
+
+func (e *heldElsewhereError) Error() string { return e.err.Error() }
+
+func (e *heldElsewhereError) Unwrap() error { return e.err }
+
+// answered says a recorded failure is GitHub's answer: the notes refused for what they hold, or the
+// App's access refused. A read that stores such a failure clears the owed read as a stored model
+// does; every other failure (a 5xx, a rate limit, a network failure, a deadline, a database error)
+// keeps the source owed until read_retry_at.
+func answered(failure error) bool {
+	var refused *contentFailure
+	var held *heldElsewhereError
+	return errors.As(failure, &refused) || errors.As(failure, &held) || isAuthorityFailure(failure) || IsAccessFailure(failure)
 }
 
 func (i *Importer) project(
@@ -435,6 +458,7 @@ func (i *Importer) project(
 	parsed notes.Model,
 	flight *syncFlight,
 	mapWrite *ciChecksMapWrite,
+	claim *readClaim,
 ) (model.ArchitectureSource, error) {
 	parsed.Components = proseLineFeeds(parsed.Components)
 	encoded, err := json.Marshal(snapshotFiles(files))
@@ -446,7 +470,7 @@ func (i *Importer) project(
 		return model.ArchitectureSource{}, fmt.Errorf("begin architecture import: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	locked, repos, moved, err := lockProjectSources(ctx, tx, source)
+	locked, repos, moved, err := lockProjectSources(ctx, tx, source, claim)
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
@@ -456,8 +480,8 @@ func (i *Importer) project(
 	if moved {
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
-	if locked.superseded {
-		return model.ArchitectureSource{}, errSuperseded
+	if locked.fenced {
+		return model.ArchitectureSource{}, errFenced
 	}
 	if err := heldElsewhere(ctx, tx, source.ArchitectureSource, repos, parsed); err != nil {
 		return model.ArchitectureSource{}, err
@@ -526,9 +550,10 @@ func (i *Importer) project(
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
 		set last_sync_at = now(), last_commit = $3, last_error = null, last_tree_sha = $4, succeeded_at = now(),
-		    failed_tree_sha = null, failed_tree_kind = null, failed_tree_build = null, failed_tree_at = null
+		    failed_tree_sha = null, failed_tree_kind = null, failed_tree_build = null, failed_tree_at = null,
+		    `+answerColumns("$5")+`
 		where project_key = $1 and id = $2
-		returning `+SourceColumns, source.Project, source.ID, commit, treeSHA))
+		returning `+SourceColumns, source.Project, source.ID, commit, treeSHA, claim.marks))
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync: %w", err)
 	}
@@ -555,6 +580,7 @@ func (i *Importer) project(
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture import: %w", err)
 	}
+	claim.stored = true
 	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
 		i.events.Publish(event)
@@ -662,25 +688,22 @@ func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(inde
 	return results.Close()
 }
 
-func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
+func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight, mapWrite *ciChecksMapWrite, claim *readClaim) (model.ArchitectureSource, error) {
 	message := capFailureMessage(failure)
 	tx, err := i.store.Pool.Begin(ctx)
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("begin architecture failure record: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	locked, moved, err := lockSourceRow(ctx, tx, source)
+	locked, moved, err := lockSourceRow(ctx, tx, source, claim)
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
 	if moved {
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
-	if locked.superseded {
-		if i.afterFailureSuperseded != nil {
-			i.afterFailureSuperseded()
-		}
-		return model.ArchitectureSource{}, errSuperseded
+	if locked.fenced {
+		return model.ArchitectureSource{}, errFenced
 	}
 
 	var failedTree, failedKind, failedBuild *string
@@ -691,14 +714,20 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	case isAuthorityFailure(failure):
 		failedKind, failedBuild = new(failedAuthority), &i.build
 	}
+	args := []any{source.Project, source.ID, message, failedTree, failedKind, failedBuild}
+	ended := unansweredColumns
+	if answered(failure) {
+		ended = answerColumns("$7")
+		args = append(args, claim.marks)
+	}
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
 		set last_sync_at = now(), last_error = $3,
 		    failed_tree_sha = $4, failed_tree_kind = $5, failed_tree_build = $6,
 		    failed_tree_at = case when $5::text is null then null else now() end,
-		    succeeded_at = coalesce(succeeded_at, '-infinity')
+		    succeeded_at = coalesce(succeeded_at, '-infinity'), `+ended+`
 		where project_key = $1 and id = $2
-		returning `+SourceColumns, source.Project, source.ID, message, failedTree, failedKind, failedBuild))
+		returning `+SourceColumns, args...))
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync failure: %w", err)
 	}
@@ -722,6 +751,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture failure record: %w", err)
 	}
+	claim.stored = true
 	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
 		i.events.Publish(event)

@@ -10,6 +10,7 @@ go_library(
         "doc.go",
         "flight.go",
         "importer.go",
+        "owed.go",
         "push.go",
         "start.go",
     ],
@@ -17,7 +18,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/cichecks",

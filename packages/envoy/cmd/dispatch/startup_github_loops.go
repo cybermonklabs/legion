@@ -199,7 +199,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	appCtx.Architecture().GitHubReads = recordGitHubRead
 	appCtx.Architecture().PassLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	runner.startJob(jobArchitectureImport, func() {
-		architecture.Run(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.LeaseInterval)
+		architecture.Run(ctx, appCtx.Architecture())
 	})
 
 	if runner.allows(jobGitHubRateReading) {

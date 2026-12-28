@@ -14,12 +14,13 @@
 // a merge or a settlement of a merged head whose CI runs the intake could not keep
 // (errMergedHeadCINotKept, ci_merged_heads.go), which nothing else keeps once the listener's record
 // expires. A failed GitHub authority transaction retries without a cap
-// (errGitHubAuthorityNotApplied). Intake.deliver explains why it keeps an in-flight slot and logs
-// at ERROR past the head-write cap. The intake also hands a push of a branch and a GitHub grant or
-// end of the App's access to the architecture importer (ArchitectureImports). Without such an
-// event only the importer's pass a day after a source's last read reads it, so a push hand-off that
-// fails is handed back as well, under the head write's bound (errPushNotHandedOver), and a grant
-// hand-off that fails retries as an authority event does.
+// (errGitHubAuthorityNotApplied); it writes the architecture importer's marks of the sources an end
+// of the App's access reaches, so they commit with it or not at all. Intake.deliver explains why it
+// keeps an in-flight slot and logs at ERROR past the head-write cap. The intake also marks, for the
+// architecture importer (ArchitectureImports), the sources a push of a branch or a GitHub grant
+// reaches. Without such a mark only the importer's mark a day after a source's last answer reads
+// it, so a push or grant whose mark failed is handed back as well, under the head write's bound
+// (errPushNotHandedOver, errGrantNotMarked).
 //
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
@@ -76,8 +77,8 @@ const IntakeCaller = "webhook_intake"
 // without changing last_event_at or writing issue.deployed. A failed hand-off
 // (errPushNotHandedOver) is handed back for redelivery, logged at WARN, until the deliveries
 // allowed are spent (headWriteMaxDeliveries); then it is logged at ERROR and acknowledged, and each
-// source of that push waits for its next push, save or person's sync, or for the importer's pass a
-// day after its last read.
+// source of that push waits for its next push, save or person's sync, or for the importer's mark a
+// day after its last answer.
 //
 // StartIntakes wires the consumer, GitHub App, database, event broker and optional importer.
 type Intake struct {
@@ -143,31 +144,30 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 	}()
 }
 
-// ArchitectureImports is what the intake hands a push of a branch and a grant or an end of the
-// App's access to: the architecture importer. The delivery package declares it rather than
-// importing the importer, so that it depends on no architecture package.
+// ArchitectureImports is what the intake marks the architecture sources an event reaches through:
+// the architecture importer. The delivery package declares it rather than importing the importer,
+// so that it depends on no architecture package. Each mark commits with the claim of its event's
+// delivery, so a delivery the intake receives again, after an acknowledgement NATS never got or on
+// another worker, marks nothing, and a mark that committed is read by some process's claim even if
+// this one stops.
 //
-// Pushed (architecture.Importer.Pushed) imports every enabled component source on repo at branch.
+// Pushed (architecture.Importer.Pushed) marks every enabled component source on repo at branch.
 // repo is the push's payload's, `owner/name` in GitHub's case, and branch is the ref without
-// `refs/heads/`. It runs on the push's key's goroutine (intakeKey) under the message's deadline,
-// and the message holds one of the intake's in-flight slots (intakeMaxAckPending) until it
-// returns, so it returns without waiting for the import it starts. It marks each source of the
-// push before it returns, so a push the intake acknowledges is imported by the next process's
-// start pass when this process stops before the import. It runs claim in the transaction that
-// writes the marks, and claim claims the push's delivery (effectArchitecturePush), so a delivery
-// the intake receives again, after an acknowledgement NATS never got or on another worker, marks
-// and imports nothing. ctx holds no connection of the pool (deliver), so Pushed may write through
-// the pool. A failure it answers is errPushNotHandedOver's, and deliver hands the message back for
-// redelivery, as it does one whose head row was not stored.
+// `refs/heads/`. It runs claim in the transaction that writes the marks, and claim claims the push's
+// delivery (effectArchitecturePush). ctx holds no connection of the pool (deliver), so Pushed may
+// write through the pool. A failure it answers is errPushNotHandedOver's, and deliver hands the
+// message back for redelivery, as it does one whose head row was not stored.
 //
-// Granted (architecture.Importer.Granted) imports each source on the installation or account a
-// grant event names, and Revoked (architecture.Importer.Revoked) each source an event that ends
-// the App's access reaches: the repository it names, or the installation or account. Each marks
-// the sources before it returns and returns without waiting for the imports.
+// MarkReached (architecture.Importer.MarkReached) marks, in tx, each source a grant or an end of
+// the App's access reaches: the repository it names, or the installation or account. A grant's tx
+// claims the delivery (markGrant); an end's is the authority's own (endGitHubAuthority).
+//
+// Wake (architecture.Importer.Wake) starts this process's reads of the owed sources once a mark
+// committed. It returns without waiting for them.
 type ArchitectureImports interface {
 	Pushed(ctx context.Context, repo, branch string, claim func(context.Context, pgx.Tx) (bool, error)) error
-	Granted(ctx context.Context, installationID int64, account string) error
-	Revoked(ctx context.Context, installationID int64, account, repo string) error
+	MarkReached(ctx context.Context, tx pgx.Tx, installationID int64, account, repo string) (int64, error)
+	Wake()
 }
 
 var errPushNotHandedOver = errors.New("the push of a branch was not handed to the architecture importer")
@@ -524,6 +524,12 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	case errors.Is(err, errGitHubAuthorityNotApplied):
 		notStored = true
 		in.logGitHubAuthorityHandBack(msg, err, envelope.SourceEventID)
+		return
+	case errors.Is(err, errGrantNotMarked):
+		notStored = in.notStoredHandBack(msg, err,
+			"dispatch delivery: a GitHub grant could not mark the architecture sources it reaches in the deliveries allowed; acknowledging the envelope: the importer reads them at their next push, save or person's sync, or a day after their last answer",
+			"dispatch delivery: a GitHub grant marked no architecture source; handing the envelope back",
+			"delivery_guid", envelope.SourceEventID)
 		return
 	case errors.Is(err, errCheckStatesNotMarked):
 		notStored = in.notStoredHandBack(msg, err,
