@@ -163,7 +163,9 @@ proxy, since a broker token's proof names the listener's own origin: `omp-client
 `{"op":"deliveries"}` with what the extension handed the host, and `claude-client.ts` takes
 `--env-file` (the variables a broker trade reads, added to the server's environment) and
 `--inbox` (it plays the Legion inbox the server writes each delivery to, which
-`{"op":"deliveries"}` then answers). Beside them it drives a third, `role-takeover/codex-client.ts`,
+`{"op":"deliveries"}` then answers, and writes each delivery it takes to the session's transcript
+as Claude Code does; with `--withhold-inbox-answers true` it takes a delivery but neither answers
+it nor writes it to the transcript). Beside them it drives a third, `role-takeover/codex-client.ts`,
 which the script compiles into a binary named `codex`: the `codex` process of one Codex CLI session,
 which starts the installed Codex plugin's MCP server with only its manifest's `env_vars` and the
 variables Codex hands every MCP server, runs the plugin's hooks (`{"op":"start"}` and
