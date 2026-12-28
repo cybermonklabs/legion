@@ -393,7 +393,7 @@ func (watch *tourWriteWatch) problems() []string {
 		if match := tourWrittenTable.FindStringSubmatch(statement); match != nil {
 			table = strings.ToLower(match[1])
 		}
-		if table == "dpop_proofs" || table == "session_owners" {
+		if table == "dpop_proofs" || table == "session_owners" || (table == "agent_tokens" && strings.Contains(statement, "set last_used_at = now()")) {
 			continue
 		}
 		problems = append(problems, fmt.Sprintf("committed a write to table %q, on the setup contract sends its own request on: %.200s",

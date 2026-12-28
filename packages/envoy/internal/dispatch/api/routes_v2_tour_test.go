@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -14,10 +15,12 @@ import (
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -44,6 +47,8 @@ type tourStep struct {
 	RefusesUndeclared bool
 	UndeclaredCode    apicode.Code
 }
+
+const routeTourChains = 3
 
 func (step tourStep) setup(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
 	t.Helper()
@@ -161,27 +166,33 @@ func tourSteps() []tourStep {
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
 //
-// contract, unauthenticated, missing-objects and conditional-reads walk one tour together
-// (tourGroupWalk): each step is set up once, in its contract subtest. Its unauthenticated and
-// missing-objects subtests send their requests on that setup before contract sends its own, and
-// its conditional-reads subtest reads it after. Those requests before contract are refused, so
-// none may commit a write but a DPoP proof or a session's tie (serveWatched). A read may write (a
-// search's record, a GitHub cache), so conditional-reads comes after contract, whose own request
-// of a GET step is the same read. A step set up on a tour of its own (SetupIsolated) is set up
-// again for each subtest, as is each step a filtered run leaves out of contract. The other
-// subtests run beside that walk, each on a tour of its own: unknown-keys fingerprints the whole
-// database around each write step, replays counts the whole event log, and undeclared-members
-// sends its writes, so a write made beside them on a shared tour would read as the step's own.
+// contract, unauthenticated, missing-objects, unknown-keys and conditional-reads walk the steps
+// together (tourGroupWalk), on routeTourChains tours, each tour a run of consecutive steps taken
+// one at a time. Each step is set up once, in its contract subtest. Its unauthenticated,
+// missing-objects and unknown-keys subtests send their requests on that setup before contract
+// sends its own, and its conditional-reads subtest reads it after. The requests before contract
+// are refused: unauthenticated's and missing-objects' may commit no write but a DPoP proof, a
+// session's tie or a token's last use (serveWatched), and unknown-keys fingerprints the whole
+// database of the step's tour around each write step. A read may write (a search's record, a
+// GitHub cache), so conditional-reads comes after contract, whose own request of a GET step is the
+// same read. A step set up on a tour of its own (SetupIsolated) is set up again for each subtest,
+// as is each step a filtered run leaves out of contract. The other subtests run beside those
+// walks, each on a tour of its own: replays counts the whole event log, and undeclared-members
+// sends its writes, so a write made beside them on a shared tour would read as the step's own. At
+// most -test.parallel of these walks run at once (tourWalkLimit).
 func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
-	walk := newTourGroupWalk("contract", "unauthenticated", "missing-objects", "conditional-reads")
+	walk := newTourGroupWalk("contract", "unauthenticated", "missing-objects", "unknown-keys", "conditional-reads")
 	var running sync.WaitGroup
 	defer running.Wait()
 	defer close(walk.done)
+	limit := make(chan struct{}, tourWalkLimit())
 	group := func(name string, body func(t *testing.T)) {
 		running.Add(1)
 		go func() {
 			defer running.Done()
+			limit <- struct{}{}
+			defer func() { <-limit }()
 			t.Run(name, body)
 		}()
 	}
@@ -201,47 +212,6 @@ func TestV2RouteTour(t *testing.T) {
 			}
 		}()
 	}
-
-	group("unknown-keys", func(t *testing.T) {
-		tour := newRouteTour(t)
-		steps := tourSteps()
-		for _, step := range steps {
-			t.Run(step.name(), func(t *testing.T) {
-				route := tour.stepRoute(t, step)
-				tour, request := step.setup(t, tour)
-				write := route.Method != http.MethodGet
-				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
-				sending := tour.request(t, route, request, "")
-				proof, carried := dpopProofOf(t, sending)
-				var before map[string]string
-				var proofsBefore map[dpopProof]bool
-				var ownersBefore map[string]bool
-				if write {
-					awaitBackgroundWrites(t, tour.served)
-					awaitRelayAndOutboxIdle(t, tour.database)
-					if _, err := tour.database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
-						t.Fatalf("stamp the personal tokens' last use: %v", err)
-					}
-					before, proofsBefore, ownersBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
-				}
-				response := tour.serve(sending)
-				refusal := decodeBody[queryKeyUnknownBody](t, response)
-				if want := declaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
-					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
-					t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
-				}
-				if write {
-					awaitBackgroundWrites(t, tour.served)
-					awaitRelayAndOutboxIdle(t, tour.database)
-					for _, problem := range refusedWriteProblems(before, databaseFingerprint(t, tour.database),
-						proofsBefore, dpopProofRows(t, tour.database), ownersBefore, sessionOwnerRows(t, tour.database), proof, carried,
-						tour.expectedTie(request.As.Token)) {
-						t.Errorf("%s with an undeclared key %s", step.name(), problem)
-					}
-				}
-			})
-		}
-	})
 
 	group("undeclared-members", func(t *testing.T) {
 		tour := newRouteTour(t)
@@ -360,7 +330,7 @@ func TestV2RouteTour(t *testing.T) {
 	group("command-sign-in-replays", func(t *testing.T) {
 		testCommandSignInReplays(t)
 	})
-	walk.walk(t)
+	walk.walk(t, limit)
 }
 
 type tourGroupWalk struct {
@@ -371,7 +341,7 @@ type tourGroupWalk struct {
 	left   int
 	ready  chan struct{}
 	done   chan struct{}
-	held   int
+	held   atomic.Int32
 }
 
 type tourCheck struct {
@@ -399,28 +369,58 @@ func (walk *tourGroupWalk) join(name string, t *testing.T) {
 }
 
 func (walk *tourGroupWalk) end(t *testing.T, name string) {
-	if name == "conditional-reads" && walk.held == 0 {
+	if name == "conditional-reads" && walk.held.Load() == 0 {
 		t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
 	}
 }
 
-func (walk *tourGroupWalk) walk(t *testing.T) {
+func (walk *tourGroupWalk) walk(t *testing.T, limit chan struct{}) {
 	<-walk.ready
 	if len(walk.groups) == 0 {
 		return
 	}
-	tour := newRouteTour(t)
 	var contract *tourContract
 	if walk.groups["contract"] != nil {
 		contract = newTourContract(t)
 	}
-	for _, step := range tourSteps() {
-		walk.step(tour, contract, step)
+	steps := walk.arrange(tourSteps())
+	tours := make([]*routeTour, routeTourChains)
+	for index := range tours {
+		tours[index] = newRouteTour(t)
 	}
-	awaitBackgroundWrites(t, tour.served)
-	for _, problem := range tour.commits.untold() {
-		t.Errorf("after the walk: %s", problem)
+	var chains sync.WaitGroup
+	for index, tour := range tours {
+		chain := steps[index*len(steps)/len(tours) : (index+1)*len(steps)/len(tours)]
+		chains.Add(1)
+		go func() {
+			defer chains.Done()
+			limit <- struct{}{}
+			defer func() { <-limit }()
+			for _, step := range chain {
+				walk.step(tour, contract, step)
+			}
+		}()
 	}
+	chains.Wait()
+	for _, tour := range tours {
+		awaitBackgroundWrites(t, tour.served)
+		for _, problem := range tour.commits.untold() {
+			t.Errorf("after the walk: %s", problem)
+		}
+	}
+}
+
+func (walk *tourGroupWalk) arrange(steps []tourStep) []tourStep {
+	return steps
+}
+
+func tourWalkLimit() int {
+	if parallel := flag.Lookup("test.parallel"); parallel != nil {
+		if limit, err := strconv.Atoi(parallel.Value.String()); err == nil && limit > 0 {
+			return limit
+		}
+	}
+	return runtime.GOMAXPROCS(0)
 }
 
 func (walk *tourGroupWalk) step(tour *routeTour, contract *tourContract, step tourStep) {
@@ -484,11 +484,15 @@ func (walk *tourGroupWalk) checks(step tourStep, route apiRoute, mounted bool) [
 					holdMissingObject(t, tour, route, request, missing)
 				}})
 			}
+		case "unknown-keys":
+			checks = append(checks, tourCheck{group, step.name(), false, func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) {
+				holdUnknownKeys(t, tour, step, route, request)
+			}})
 		case "conditional-reads":
 			if step.Method == http.MethodGet && step.Status == http.StatusOK {
 				checks = append(checks, tourCheck{group, step.name(), true, func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) {
 					if holdConditionalReads(t, tour, route, request) {
-						walk.held++
+						walk.held.Add(1)
 					}
 				}})
 			}
@@ -534,6 +538,40 @@ func holdMissingObject(t *testing.T, tour *routeTour, route apiRoute, request to
 	if code, _ := refusalOf(t, response); response.Code != wantStatus || code != missing.Code.Name() {
 		t.Fatalf("naming {%s} %q: answered %d %s, want %d %s", missing.Param, missing.Value,
 			response.Code, response.Body.String(), wantStatus, missing.Code.Name())
+	}
+}
+
+func holdUnknownKeys(t *testing.T, tour *routeTour, step tourStep, route apiRoute, request tourRequest) {
+	t.Helper()
+	write := route.Method != http.MethodGet
+	request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
+	sending := tour.request(t, route, request, "")
+	proof, carried := dpopProofOf(t, sending)
+	var before map[string]string
+	var proofsBefore map[dpopProof]bool
+	var ownersBefore map[string]bool
+	if write {
+		awaitBackgroundWrites(t, tour.served)
+		awaitRelayAndOutboxIdle(t, tour.database)
+		if _, err := tour.database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
+			t.Fatalf("stamp the personal tokens' last use: %v", err)
+		}
+		before, proofsBefore, ownersBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
+	}
+	response := tour.serve(sending)
+	refusal := decodeBody[queryKeyUnknownBody](t, response)
+	if want := declaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
+		refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
+		t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
+	}
+	if write {
+		awaitBackgroundWrites(t, tour.served)
+		awaitRelayAndOutboxIdle(t, tour.database)
+		for _, problem := range refusedWriteProblems(before, databaseFingerprint(t, tour.database),
+			proofsBefore, dpopProofRows(t, tour.database), ownersBefore, sessionOwnerRows(t, tour.database), proof, carried,
+			tour.expectedTie(request.As.Token)) {
+			t.Errorf("%s with an undeclared key %s", step.name(), problem)
+		}
 	}
 }
 
@@ -833,6 +871,7 @@ func declaredQueryKeys(query any) []string {
 }
 
 type tourContract struct {
+	mu       sync.Mutex
 	location string
 	document map[string]any
 	compiler *jsonschema.Compiler
@@ -912,6 +951,8 @@ func (contract *tourContract) schemaAt(t *testing.T, path ...string) *jsonschema
 		pointer.WriteString("/" + url.PathEscape(strings.NewReplacer("~", "~0", "/", "~1").Replace(token)))
 	}
 	location := contract.location + "#" + pointer.String()
+	contract.mu.Lock()
+	defer contract.mu.Unlock()
 	if schema, compiled := contract.compiled[location]; compiled {
 		return schema
 	}
