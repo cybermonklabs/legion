@@ -2996,10 +2996,12 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					live: live, arguments: arguments, settings: settings,
 					mainRead: len(oracle), bothRead: -1,
 				}
-				oracle = append(oracle, searchAtACutRead{mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings, true})
+				oracle = append(oracle, searchAtACutRead{statement: mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set),
+					arguments: arguments, settings: settings, prepared: true})
 				if statement.meaning && unfiltered {
 					c.bothRead = len(oracle)
-					oracle = append(oracle, searchAtACutRead{mainAt8853AsOfStatement(text, true, cut.Time(), set), arguments, settings, true})
+					oracle = append(oracle, searchAtACutRead{statement: mainAt8853AsOfStatement(text, true, cut.Time(), set),
+						arguments: arguments, settings: settings, prepared: true})
 				}
 				cases = append(cases, c)
 			}
@@ -3049,7 +3051,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	lives := make([]searchAtACutRead, len(cases))
 	for at, c := range cases {
-		lives[at] = searchAtACutRead{c.live, c.arguments, c.settings}
+		lives[at] = searchAtACutRead{statement: c.live, arguments: c.arguments, settings: c.settings}
 	}
 	gotten := readAtACut(ctx, w.database, lives)
 	for at, c := range cases {
