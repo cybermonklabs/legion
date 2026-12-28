@@ -622,20 +622,22 @@ func TestAPassOfANewerRunReplacesNothingWhereTheOlderRunLacksAnAttempt(t *testin
 			r.wantSettled(h, 1, tc.want, "after a rerun of the older run that nothing told of")
 		})
 	}
-	t.Run("a run posted into the older run is no sign of one", func(t *testing.T) {
-		t.Parallel()
-		r, h := newMissedRig(t), missedHead(4748)
-		r.attempt(h, older, 1, "2026-11-19T15:00:00Z")
-		r.record(concludedRun(h, "test", 101, older, "failure", "01:00", "03:00"), completedSuite(h, older, 1, first))
-		r.attemptEnds(h, older, 1, first)
-		r.record(postedReport(h, "report", 150, older, "success", "00:30"))
-		r.attempt(h, newer, 1, "2026-11-19T15:05:00Z")
-		r.record(concludedRun(h, "test", 201, newer, "success", "06:00", "08:00"), completedSuite(h, newer, 1, "2026-11-19T15:08:00Z"))
-		r.attemptEnds(h, newer, 1, "2026-11-19T15:08:00Z")
-		if sum := r.wantSettled(h, 1, RunCounts{Passed: 2}, "with nothing lost"); !slices.Equal(sum.SupersededRunIDs, []uint64{101}) {
-			t.Fatalf("runs %v are replaced, want the older failure alone", sum.SupersededRunIDs)
-		}
-	})
+	for i, posted := range []string{"00:30", "04:00"} {
+		t.Run("a run posted into the older run at "+posted+" is no sign of one", func(t *testing.T) {
+			t.Parallel()
+			r, h := newMissedRig(t), missedHead(4747+i)
+			r.attempt(h, older, 1, "2026-11-19T15:00:00Z")
+			r.record(concludedRun(h, "test", 101, older, "failure", "01:00", "03:00"), completedSuite(h, older, 1, first))
+			r.attemptEnds(h, older, 1, first)
+			r.record(postedReport(h, "report", 150, older, "success", posted))
+			r.attempt(h, newer, 1, "2026-11-19T15:05:00Z")
+			r.record(concludedRun(h, "test", 201, newer, "success", "06:00", "08:00"), completedSuite(h, newer, 1, "2026-11-19T15:08:00Z"))
+			r.attemptEnds(h, newer, 1, "2026-11-19T15:08:00Z")
+			if sum := r.wantSettled(h, 1, RunCounts{Passed: 2}, "with nothing lost"); !slices.Equal(sum.SupersededRunIDs, []uint64{101}) {
+				t.Fatalf("runs %v are replaced, want the older failure alone", sum.SupersededRunIDs)
+			}
+		})
+	}
 	t.Run("the newer run lacks one", func(t *testing.T) {
 		t.Parallel()
 		r, h := newMissedRig(t), missedHead(4749)

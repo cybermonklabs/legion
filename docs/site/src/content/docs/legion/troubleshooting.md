@@ -2972,10 +2972,10 @@ tells nothing: that completion decides the issue.
     `status=waiting conclusion=action_required` until the approved runs are read; the same suite
     listing its pull request, as a bot's review wait on a head in the pull request's own
     repository, holds nothing. `overflowed`, `no_run_id`, `legacy`
-    and `claimed` name the other holds. It is a warning when `running` is empty. The listener reads the record from the bucket's
-    stream leader for this line; when that read fails, the line is a warning with
-    `record_unread`, the read's error, and names the head and its holds without `running`,
-    `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
+    and `claimed` name the other holds. It is a warning when the record holds a check run and
+    `running` is empty. The listener reads the record from the bucket's stream leader for this
+    line; when that read fails, the line is a warning with `record_unread`, the read's error, and
+    names the head and its holds without `running`, `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
     from that record, and a later record that is still held gets its own line.
   - Such a head waits for a webhook of the run that holds it: the listener's record takes the
     run's end only from a webhook of that run, so the head stays held until GitHub delivers one,

@@ -740,8 +740,8 @@ func TestRunReportsReachAProjectReleasedWorkerAfterBoot(t *testing.T) {
 	for _, role := range issue.roles {
 		token := rig.roleToken(issue, role)
 		idleRigEventually(t, "the restarted "+string(role)+" holding its real Envoy role", func() bool {
-			holder, state, err := listener.RoleHolder(t.Context(), string(token))
-			return err == nil && holder != "" && holder == rig.api.claim(token).Session && state == notify.StateLive
+			holder, err := listener.RoleHolder(t.Context(), string(token))
+			return err == nil && holder.Session != "" && holder.Session == rig.api.claim(token).Session && holder.State == notify.StateLive
 		})
 	}
 	deliveryReady.Store(true)
@@ -873,10 +873,10 @@ func TestRunReportsReachContinuouslyWorkingRecipients(t *testing.T) {
 		idleRigEventually(t, "the registered "+string(role)+" and implementer in its original held turn", func() bool {
 			held := stored(role)
 			recipient := rig.agents.role(issue.key, string(role))
-			holder, state, err := listener.RoleHolder(t.Context(), string(rig.roleToken(issue, role)))
+			holder, err := listener.RoleHolder(t.Context(), string(rig.roleToken(issue, role)))
 			working := role != claim.RoleImplementer || held.State == supervise.StateWorking && !held.LastTurnStart.IsZero() && rig.agents.heldTurns(issue.key, string(role)) == 1
-			return working && err == nil && state == notify.StateLive && holder != "" &&
-				holder == held.Session && holder == recipient.Session && recipient.Registered > 0
+			return working && err == nil && holder.State == notify.StateLive && holder.Session != "" &&
+				holder.Session == held.Session && holder.Session == recipient.Session && recipient.Registered > 0
 		})
 		claims[role] = stored(role)
 		recipients[role] = rig.agents.role(issue.key, string(role))
