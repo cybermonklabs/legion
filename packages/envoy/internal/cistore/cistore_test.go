@@ -24,26 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var serverURLs sync.Map
-
-// serverURL returns the address of a NATS server that only t uses, the same at each call by t,
-// since a test that connects twice needs one server. testnats.URL gives an account on a server that
-// every test of the binary shares, with its storage limit and its list of connections.
-func serverURL(t testing.TB) string {
-	t.Helper()
-	name := t.Name()
-	if url, started := serverURLs.Load(name); started {
-		return url.(string)
-	}
-	_, url := testnats.Start(t)
-	serverURLs.Store(name, url)
-	t.Cleanup(func() { serverURLs.Delete(name) })
-	return url
-}
-
 func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	t.Helper()
-	conn := bustest.Connect(t, serverURL(t))
+	conn := bustest.Connect(t, testnats.URL(t))
 	return conn, conn.Close
 }
 
@@ -952,4 +935,4 @@ func TestMarkSettledCacheWriteDoesNotOverwriteNewerWatcherRevision(t *testing.T)
 	}
 }
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
