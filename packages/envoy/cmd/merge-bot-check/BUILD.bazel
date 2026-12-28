@@ -33,6 +33,9 @@ go_library(
         "read_objects.go",
         "record.go",
         "required_set.go",
+        "required_set_audit.go",
+        "required_set_evidence.go",
+        "required_set_workflow.go",
         "scratch_repository.go",
         "staging.go",
         "staging_window.go",
@@ -50,6 +53,7 @@ go_library(
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
+        "//packages/envoy/cmd/merge-bot-check/internal/evidence",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -59,7 +63,6 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/junit",
         "@com_github_google_uuid//:uuid",
-        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
@@ -121,6 +124,7 @@ go_test(
         "//packages/envoy/checknames",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/cmd/merge-bot-check/internal/evidence",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/runner",

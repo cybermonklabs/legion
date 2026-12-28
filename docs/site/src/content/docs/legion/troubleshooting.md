@@ -109,7 +109,7 @@ legion config check --config legion.yaml
 | `projects.<KEY>.experiments.<NAME> is on and names no on_variant: …` (or `projects.<KEY>.experiments.<NAME>.on_variant names "…", which is no variant of the experiment (…)`, or `projects.<KEY>.experiments.<NAME>.on_variant at line <n> names no variant of the experiment (…)`) | `mode: on` gives every new unit one arm, so name that arm in `on_variant`, and name one this experiment lists. An `on_variant` of no key's shape is named by its line alone. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.weight must be a whole number above zero (got <n>): …` (or, for a weight the message does not print, `projects.<KEY>.experiments.<NAME>.variants.<ARM>.weight must be a whole number above zero: …`) | A weight is the arm's share of a random draw against its siblings'. An arm of no weight is never drawn, so take it out of the list instead. The message omits `(got <n>)` if the formatted weight contains 8 or more decimal digits in a row. This suffices because decimal digits also count as hex digits in the token rule. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM> names config_files, and worker_backends.<role> is claude, which reads no PI_CONFIG_FILES: …` | An arm that names overlays hands them to every role its experiment reaches (`roles`, every issue role where it names none) of a unit drawn into it, whatever the mode is, and Claude Code reads no `PI_CONFIG_FILES`: put each role the experiment reaches on Oh My Pi, leave the role out of the experiment's `roles`, or take the overlays out of the arm. |
-| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …` (or `… is not among the items volume <name> projects …`) | As for a role's overlay: under Kubernetes an arm's overlay must be a file the operator's mounts carry, so mount the ConfigMap holding it, or add the item. It is refused at `mode: off` too, since a unit already drawn into the arm still names it. Mounting it replaces every live issue pod of the deployment, so add it when no role of an affected issue is mid-turn. |
+| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …` (or `… is not among the items volume <name> projects …`) | As for a role's overlay: under Kubernetes an arm's overlay must be a file the operator's mounts carry, so mount the ConfigMap holding it, or add the item. It is refused at `mode: off` too, since a unit already drawn into the arm still names it. Mounting it replaces no running issue pod: a role in a pod that lacks the file runs without it until the issue's next pod. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files …` or `projects.<KEY>.experiments.<NAME>.variants.<ARM>.instructions …` (another refusal) | The message names the entry: an empty list, a relative or unclean path, a path holding `:`, which separates the overlays `PI_CONFIG_FILES` names, a path named twice, or, under tmux, an overlay no role drawn into the arm could read. |
 | `instructions file <path> of experiment <experiment> variant <variant> could not be read: …` or `instructions file <path> of experiment <experiment> variant <variant> is empty` (or, for a path the message does not print, `instructions of experiment <experiment> variant <variant> names a file that could not be read: …` or `instructions of experiment <experiment> variant <variant> names a file that is empty`) | Boot reads every declared arm's `instructions` from the daemon's own disk and puts its text in the prompt of every role of a unit drawn into that arm, so give it a readable file with text in it, or take the key out, which appends nothing. Boot reads it whatever the experiment's mode is, since a unit already drawn into the arm is given it. The path is printed as a memory block's is, and an experiment's or an arm's name that holds a token's run as `[a name that holds a token's run]`. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner or default (got "…")` | An arm's `plan` says how the issues drawn into it are done, `owner` or `default`. An issue of `owner` takes the plan its owner gives with `register_plan`. An issue of `default` runs the project's `default_steps`. Legion takes from its owner only a version that changes nothing but the text of its running task `default`. Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its owner are answered `409 PLAN_NOT_TAKEN`. |
@@ -1141,9 +1141,9 @@ What brings a root's architect back depends on where its tree stands:
   On a root whose work merged, the pair starts one next change of it instead.
 
   ```sh
-  dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
+  dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' | jq .last_seq
   legion issue status <KEY> backlog --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
-  dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
+  dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' | jq .last_seq
   legion issue status <KEY> todo    --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
   ```
 
@@ -2867,7 +2867,8 @@ tells nothing: that completion decides the issue.
   `legion-go-<project>-dispatch-server`, and waits `bound` for each answer. When the
   `NATS refused the daemon a permission` line names the same `subject`, the daemon's NATS user
   lacks the grant for that delete, and the consumer stays on the stream; with no such line, NATS
-  was only slow, and may still delete it. The daemon starts either way. Give the user that delete
+  was only slow, and may still delete it. The daemon starts either way. Give the user that delete,
+  with the denies that a hub does not add to such a user
   ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)), and the next start
   deletes the consumer. A daemon that connects with a service token through the NATS auth service
   gets the auth service's daemon grant (`natsgrant.Daemon()`) whole, which holds no consumer
@@ -3228,14 +3229,15 @@ tells nothing: that completion decides the issue.
     a NATS connection of its own named `<logical>/<id>`, dialled with the daemon's own credential,
     and that connection was not admitted. The connection presents the daemon's own credential and
     takes the daemon's whole grant, as the daemon's own connection does, which reaches every
-    consumer of `ENVOY_NOTIFICATIONS`. Nothing was deleted, and the next boot settles the step it left.
+    consumer of `ENVOY_NOTIFICATIONS` except the protected consumers that a daemon does not own.
+    Nothing was deleted, and the next boot settles the step it left.
   - `recover` with `physical` the fixed name, `legion-go-<project>-<kind>`, and an error naming
     `no consumer delete`: the operator's `convert` replaced the fixed name, and its delete of the
     fixed name did not land, so the replace is still open and the stream still holds the fixed
     consumer. The daemon reads the fixed name on its own connection and closes the replace once the
-    stream no longer holds it, but its grant has no consumer delete. The operator deletes it with
-    the operator's credential (`nats consumer rm ENVOY_NOTIFICATIONS legion-go-<project>-<kind>`),
-    and the next boot closes the replace.
+    stream no longer holds it, but its grant has no consumer delete. The operator's credential is
+    denied the fixed name's delete too. No grant authorizes deleting a daemon's fixed name, so
+    fixed-name recovery cannot close this replace until an authorized recovery grant is available.
 
   A name the daemon retired after a create nobody answered stays on the server, since the daemon's
   grant has no consumer delete: `envoy-infra consumer-names status` lists it and `cleanup` deletes

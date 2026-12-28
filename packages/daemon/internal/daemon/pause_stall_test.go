@@ -76,6 +76,8 @@ func TestTheLastWordRefusesAReplacementWhenTheProjectPauses(t *testing.T) {
 		entered := false
 		rig.rt.HoldReplaceIssuePod(func() {
 			rig.rt.HoldReplaceIssuePod(nil)
+			rig.awaitPosted(claim.RoleImplementer)
+			rig.awaitPosted(claim.RoleTester)
 			entered = true
 			flag.id.Store(1)
 		})
