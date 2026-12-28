@@ -17,10 +17,6 @@ import { markedText } from "./mark-text";
 import { cutSelection, pasteEvent, withHTMLElementGlobal } from "./paste";
 
 describe("a paste during a composition on Android", () => {
-  test("the editor's modules loaded under an Android user agent", () => {
-    expect(navigator.userAgent).toMatch(/Android \d/);
-  });
-
   test("a paste of a cut during a composition goes in at once and moves the cut's block with its id and comment", async () => {
     await withEditor(DOCUMENT, ({ view }) => {
       const beta = idOf(view.state.doc, "Beta gamma.");

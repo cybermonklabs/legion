@@ -125,36 +125,30 @@ describe("a whole paragraph pasted into a cell's text", () => {
     ["cut", cutSelection],
   ] as const) {
     const source: [string, string][] = name === "copy" ? [["paragraph", "Other."]] : [];
-    test(`a ${name} of a whole paragraph pasted at the end of a cell's text stays in the cell, which keeps its ids`, async () => {
-      await withEditor(CELL_BESIDE, ({ view }) => {
-        const other = idOf(view.state.doc, "Other.");
-        const cell = cellIdsAt(view, 1, 0);
-        selectBlock(view, "Other.");
-        const clipboard = transfer(view);
-        expect(clipboard.html).toContain('data-pm-slice="0 0 []"');
-        caretAtEndOf(view, "Alpha");
-        paste(view, clipboard);
+    for (const [where, caretAt, table] of [
+      ["at the end", (view: EditorView) => caretAtEndOf(view, "Alpha"), "H1H2AlphaOther.B2"],
+      [
+        "in the middle",
+        (view: EditorView) => placeCaret(view, startOfWords(view.state.doc, "Alpha") + 2),
+        "H1H2AlOther.phaB2",
+      ],
+    ] as const) {
+      test(`a ${name} of a whole paragraph pasted ${where} of a cell's text stays in the cell, which keeps its ids`, async () => {
+        await withEditor(CELL_BESIDE, ({ view }) => {
+          const other = idOf(view.state.doc, "Other.");
+          const cell = cellIdsAt(view, 1, 0);
+          selectBlock(view, "Other.");
+          const clipboard = transfer(view);
+          expect(clipboard.html).toContain('data-pm-slice="0 0 []"');
+          caretAt(view);
+          paste(view, clipboard);
 
-        expect(blocks(view.state.doc)).toEqual([...source, ["table", "H1H2AlphaOther.B2"]]);
-        expect(cellIdsAt(view, 1, 0)).toEqual(cell);
-        expect(holdersOf(view.state.doc, other)).toEqual(name === "copy" ? ["Other."] : []);
+          expect(blocks(view.state.doc)).toEqual([...source, ["table", table]]);
+          expect(cellIdsAt(view, 1, 0)).toEqual(cell);
+          expect(holdersOf(view.state.doc, other)).toEqual(name === "copy" ? ["Other."] : []);
+        });
       });
-    });
-
-    test(`a ${name} of a whole paragraph pasted in the middle of a cell's text stays in the cell, which keeps its ids`, async () => {
-      await withEditor(CELL_BESIDE, ({ view }) => {
-        const other = idOf(view.state.doc, "Other.");
-        const cell = cellIdsAt(view, 1, 0);
-        selectBlock(view, "Other.");
-        const clipboard = transfer(view);
-        placeCaret(view, startOfWords(view.state.doc, "Alpha") + 2);
-        paste(view, clipboard);
-
-        expect(blocks(view.state.doc)).toEqual([...source, ["table", "H1H2AlOther.phaB2"]]);
-        expect(cellIdsAt(view, 1, 0)).toEqual(cell);
-        expect(holdersOf(view.state.doc, other)).toEqual(name === "copy" ? ["Other."] : []);
-      });
-    });
+    }
   }
 });
 
@@ -232,22 +226,23 @@ describe("a paste that carries no clipboard data", () => {
   });
 
   test("view.pasteHTML of a cut's HTML within 50 ms of a drag that dropped nothing is the cut's move, which keeps the block's id and its comment", async () => {
-    await withEditor(DOCUMENT, ({ view }) => {
-      const beta = idOf(view.state.doc, "Beta gamma.");
-      const id = commentOnText(view, "Beta gamma.");
-      selectBlock(view, "Beta gamma.");
+    await withEditor(GRID, ({ view }) => {
+      const moved = cellIdsAt(view, 1, 0).paragraph ?? "";
+      const id = commentOnText(view, "A1");
+      selectCellsOf(view, "A1", "A1");
       const { html } = cutSelection(view);
-      caretAtEndOf(view, "End.");
-      view.dragging = { slice: view.state.selection.content(), move: true };
+      selectCellsOf(view, "B1", "B1");
+      view.dragging = { slice: view.state.selection.content(), move: false };
       try {
         withPageEvents(() => view.pasteHTML(html));
       } finally {
         view.dragging = null;
       }
 
-      expect(blocks(view.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
-      expect(idOf(view.state.doc, "Beta gamma.")).toBe(beta);
-      expect(markedText(view.state.doc, id)).toBe("Beta gamma.");
+      expect(rowOf(view, 2).textContent).toBe("A1B2");
+      expect(cellIdsAt(view, 2, 0).paragraph).toBe(moved);
+      expect(holdersOf(view.state.doc, moved)).toEqual(["A1"]);
+      expect(markedText(rowOf(view, 2), id)).toBe("A1");
     });
   });
 

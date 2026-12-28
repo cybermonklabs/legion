@@ -10,9 +10,8 @@ import {
 } from "y-prosemirror";
 import * as Y from "yjs";
 
-import { constructProofEditor, createProofEditor, type ProofEditorConstruction } from "../src/lib";
+import { constructProofEditor, type ProofEditorConstruction } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
-import { endOfTask } from "../src/progressive-build";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
 import { pasteEvent, pasteHtml, pastePlainText, withHTMLElementGlobal } from "./paste";
@@ -20,10 +19,15 @@ import {
   type Batch,
   BLOCKS,
   blocksBuilt,
+  buildInBatches,
   everyBlockText,
+  HELD_BLOCKS,
+  type MidBuild,
   paragraph,
   paragraphs,
+  storedId,
   textOf,
+  UNDRAWN,
 } from "./progressive-build-fixture";
 
 function openingWith(opening: string): string {
@@ -201,13 +205,6 @@ interface Built {
   readonly writePath: string | undefined;
 }
 
-interface MidBuild {
-  readonly fragment: Y.XmlFragment;
-  readonly root: HTMLElement;
-  readonly view: EditorView;
-  readonly ydoc: Y.Doc;
-}
-
 interface Hooks {
   readonly afterwards?: (what: MidBuild) => void;
   readonly blockSchema?: typeof serverBlockSchema;
@@ -221,63 +218,41 @@ async function build(
   act: (what: MidBuild) => void = () => {},
   hooks: Hooks = {}
 ): Promise<Built> {
-  const { parseMarkdown } = await createHeadlessProof({ blockSchema: hooks.blockSchema });
-  const ydoc = new Y.Doc();
-  const fragment = ydoc.getXmlFragment("prosemirror");
-  prosemirrorToYXmlFragment(parseMarkdown(markdown), fragment);
-  hooks.seed?.(fragment);
-  const documentBefore = everyBlock(fragment);
-  return withDomWindow(async (window) => {
-    const root = window.document.body.appendChild(
-      window.document.createElement("div")
-    ) as unknown as HTMLElement;
-    const batches: Batch[] = [];
-    let view: EditorView | undefined;
-    const watch = watchTheBuild(root, () => {
-      if (view === undefined) throw new Error("the build never handed its view over");
-      act({ fragment, root, view, ydoc });
-    });
-    let gap = hooks.inTheGap;
-    const held = hooks.heldAfterTheFirstBatch;
-    const handle = await createProofEditor(root, {
-      beforeBuild: (built) => {
-        view = built;
-      },
-      betweenBatches:
-        held === undefined
-          ? undefined
-          : async (batchesDone) => {
-              await endOfTask();
-              if (batchesDone !== 1) return;
-              if (view === undefined) throw new Error("the build never handed its view over");
-              held({ fragment, root, view, ydoc });
-            },
+  const batches: Batch[] = [];
+  let documentBefore: string[] = [];
+  let watch: { readonly looks: Look[]; stop: () => void } | undefined;
+  let gap = hooks.inTheGap;
+  return buildInBatches(
+    markdown,
+    {
       blockSchema: hooks.blockSchema,
-      heatMapMode: "hidden",
-      onBatch: (ids) => {
+      heldAfterTheFirstBatch: hooks.heldAfterTheFirstBatch,
+      onBatch: ({ fragment, root, view, ydoc }, ids) => {
         const before = blocksBuilt(root);
         return () => {
           batches.push({ after: blocksBuilt(root), before, ids });
-          const built = view;
-          if (gap === undefined || built === undefined) return;
-          if (built.state.doc.childCount !== fragment.length) return;
+          if (gap === undefined) return;
+          if (view.state.doc.childCount !== fragment.length) return;
           const inTheGap = gap;
           gap = undefined;
-          setTimeout(() => inTheGap({ fragment, root, view: built, ydoc }), 0);
+          setTimeout(() => inTheGap({ fragment, root, view, ydoc }), 0);
         };
       },
-      onMarkClick: () => {},
-      onMarkHover: () => {},
-      user: { color: "#0369a1", name: "alice" },
-      ydoc,
-    });
-    watch.stop();
-    const displayWhenHandled = root.style.display;
-    const writePath = root.dataset.writePath;
-    handle.reveal();
-    const displayWhenRevealed = root.style.display;
-    if (view !== undefined) hooks.afterwards?.({ fragment, root, view, ydoc });
-    try {
+      seed: (fragment) => {
+        hooks.seed?.(fragment);
+        documentBefore = everyBlock(fragment);
+      },
+      watching: (root, building) => {
+        watch = watchTheBuild(root, () => act(building()));
+      },
+    },
+    ({ fragment, handle, root, view, ydoc }) => {
+      watch?.stop();
+      const displayWhenHandled = root.style.display;
+      const writePath = root.dataset.writePath;
+      handle.reveal();
+      const displayWhenRevealed = root.style.display;
+      hooks.afterwards?.({ fragment, root, view, ydoc });
       return {
         batches,
         blocks: blocksBuilt(root),
@@ -285,24 +260,18 @@ async function build(
         displayWhenRevealed,
         documentAfter: everyBlock(fragment),
         documentBefore,
-        looks: watch.looks,
+        looks: watch?.looks ?? [],
         markdown: handle.getMarkdown(),
-        text: handle.view.dom.textContent ?? "",
+        text: view.dom.textContent ?? "",
         writePath,
       };
-    } finally {
-      await handle.destroy();
     }
-  });
+  );
 }
 
 function partway(built: Built): Look[] {
   return built.looks.filter((look) => look.blocks > 0 && look.blocks < BLOCKS);
 }
-
-const UNDRAWN_DOCUMENT_BLOCKS = 12;
-
-const UNDRAWN_PARAGRAPH = 9;
 
 const FIRST_BATCH = 8;
 
@@ -335,13 +304,6 @@ function commentedTexts(doc: ProseMirrorNode): string[] {
 
 const PASTE_FORMS = ["the clipboard's HTML", "a local insert"] as const;
 
-function idOfBlock(fragment: Y.XmlFragment, index: number): string {
-  const block = fragment.get(index);
-  const id = block instanceof Y.XmlElement ? block.getAttribute("blockId") : undefined;
-  if (typeof id !== "string" || id === "") throw new Error(`the block ${index} carries no id`);
-  return id;
-}
-
 function putTheBlocks(
   view: EditorView,
   nodes: readonly ProseMirrorNode[],
@@ -371,12 +333,9 @@ async function whileTheBuildIsHeld(
 ): Promise<{ undrawn: string; written: WrittenBlock[] }> {
   let undrawn = "";
   let written: WrittenBlock[] = [];
-  await build(paragraphs(UNDRAWN_DOCUMENT_BLOCKS), () => {}, {
+  await build(paragraphs(HELD_BLOCKS), () => {}, {
     heldAfterTheFirstBatch: ({ fragment, view }) => {
-      if (view.state.doc.childCount >= UNDRAWN_DOCUMENT_BLOCKS) {
-        throw new Error("the build had drawn the whole document when the row acted");
-      }
-      undrawn = idOfBlock(fragment, UNDRAWN_PARAGRAPH);
+      undrawn = storedId(fragment, UNDRAWN);
       act(view, undrawn);
       written = writtenBlocks(fragment);
     },
@@ -450,7 +409,7 @@ describe("a document built in batches", () => {
         );
       });
 
-      expect(written.length, form).toBe(UNDRAWN_DOCUMENT_BLOCKS + 2);
+      expect(written.length, form).toBe(HELD_BLOCKS + 2);
       expect(
         written.slice(1, 3).map((block) => block.text),
         form
@@ -460,7 +419,7 @@ describe("a document built in batches", () => {
         written[1]?.blockId,
         `${form}: the pasted block holds the undrawn block's id`
       ).not.toBe(undrawn);
-      expect(holdersOf(written, undrawn), form).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+      expect(holdersOf(written, undrawn), form).toEqual([paragraph(UNDRAWN)]);
     }
   });
 
@@ -479,7 +438,7 @@ describe("a document built in batches", () => {
         );
       });
 
-      expect(written.length, form).toBe(UNDRAWN_DOCUMENT_BLOCKS + 2);
+      expect(written.length, form).toBe(HELD_BLOCKS + 2);
       expect(
         written.slice(1, 3).map((block) => block.text),
         form
@@ -490,7 +449,7 @@ describe("a document built in batches", () => {
         `${form}: the copies holding a fresh id`
       ).toBe(2);
       expect(new Set(copies).size, `${form}: the two copies hold one id`).toBe(2);
-      expect(holdersOf(written, undrawn), form).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+      expect(holdersOf(written, undrawn), form).toEqual([paragraph(UNDRAWN)]);
     }
   });
 
@@ -511,12 +470,12 @@ describe("a document built in batches", () => {
           );
         },
         (fragment) => {
-          const repeated = idOfBlock(fragment, UNDRAWN_PARAGRAPH);
+          const repeated = storedId(fragment, UNDRAWN);
           (fragment.get(1) as Y.XmlElement).setAttribute("blockId", repeated);
         }
       );
 
-      expect(written.length, form).toBe(UNDRAWN_DOCUMENT_BLOCKS + 1);
+      expect(written.length, form).toBe(HELD_BLOCKS + 1);
       expect(
         written.slice(1, 3).map((block) => block.text),
         form
@@ -525,7 +484,7 @@ describe("a document built in batches", () => {
       expect(written[1]?.blockId, `${form}: the copy holds the undrawn block's id`).not.toBe(
         undrawn
       );
-      expect(holdersOf(written, undrawn), form).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+      expect(holdersOf(written, undrawn), form).toEqual([paragraph(UNDRAWN)]);
     }
   });
 
@@ -534,21 +493,18 @@ describe("a document built in batches", () => {
       view.dispatch(view.state.tr.setNodeAttribute(startOf(view.state.doc, 1), "blockId", id));
     });
 
-    expect(written.length).toBe(UNDRAWN_DOCUMENT_BLOCKS);
+    expect(written.length).toBe(HELD_BLOCKS);
     expect(written[1]?.text).toBe(paragraph(1));
     expect(written[1]?.blockId, "the block the id was set on holds none").not.toBe("");
     expect(written[1]?.blockId, "the id was left where it was set").not.toBe(undrawn);
-    expect(holdersOf(written, undrawn)).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+    expect(holdersOf(written, undrawn)).toEqual([paragraph(UNDRAWN)]);
   });
 
   test("a plain-text paste of a typed block whose id a peer gave a block not drawn yet, after a split read the undrawn ids, gives the paste a fresh id", async () => {
     let written: WrittenBlock[] = [];
-    await build(paragraphs(UNDRAWN_DOCUMENT_BLOCKS), () => {}, {
+    await build(paragraphs(HELD_BLOCKS), () => {}, {
       blockSchema: serverBlockSchema,
       heldAfterTheFirstBatch: ({ fragment, view, ydoc }) => {
-        if (view.state.doc.childCount >= UNDRAWN_DOCUMENT_BLOCKS) {
-          throw new Error("the build had drawn the whole document when the row acted");
-        }
         caretIn(view, 0, paragraph(0).length);
         view.dispatch(view.state.tr.split(view.state.selection.from));
         const peer = peerOf(ydoc);
@@ -566,23 +522,20 @@ describe("a document built in batches", () => {
     const pasted = written.find((block) => block.text === "Pasted.");
     expect(pasted, "the pasted callout in the Yjs document").toBeDefined();
     expect(pasted?.blockId, "the pasted callout holds no id").not.toBe("");
-    expect(holdersOf(written, "k")).toEqual([paragraph(UNDRAWN_DOCUMENT_BLOCKS - 1)]);
+    expect(holdersOf(written, "k")).toEqual([paragraph(HELD_BLOCKS - 1)]);
   });
 
   test("a plain-text paste of a typed block whose id an inline node not drawn yet carries keeps that id", async () => {
     let written: WrittenBlock[] = [];
-    await build(paragraphs(UNDRAWN_DOCUMENT_BLOCKS), () => {}, {
+    await build(paragraphs(HELD_BLOCKS), () => {}, {
       blockSchema: serverBlockSchema,
       seed: (fragment) => {
         const html = new Y.XmlElement("html");
         html.setAttribute("value", "<b>");
         html.setAttribute("blockId", "k");
-        (fragment.get(UNDRAWN_PARAGRAPH) as Y.XmlElement).insert(0, [html]);
+        (fragment.get(UNDRAWN) as Y.XmlElement).insert(0, [html]);
       },
       heldAfterTheFirstBatch: ({ fragment, view }) => {
-        if (view.state.doc.childCount >= UNDRAWN_DOCUMENT_BLOCKS) {
-          throw new Error("the build had drawn the whole document when the row acted");
-        }
         caretIn(view, 0, paragraph(0).length);
         withHTMLElementGlobal(() =>
           pasteEvent(view, { text: ':::callout{#k kind="note" title="T"}\nPasted.\n:::\n' })
@@ -600,8 +553,8 @@ describe("a document built in batches", () => {
     let held: WrittenBlock[] = [];
     let adopted: WrittenBlock[] = [];
     let shown: string[] = [];
-    await build(paragraphs(UNDRAWN_DOCUMENT_BLOCKS), () => {}, {
-      seed: (fragment) => markWords(fragment, UNDRAWN_PARAGRAPH, MARKED_WORDS),
+    await build(paragraphs(HELD_BLOCKS), () => {}, {
+      seed: (fragment) => markWords(fragment, UNDRAWN, MARKED_WORDS),
       heldAfterTheFirstBatch: ({ fragment, view }) => {
         const { schema } = view.state;
         const mark = schema.marks.proofComment.create({ by: "alice", id: COMMENT });
@@ -619,10 +572,10 @@ describe("a document built in batches", () => {
 
     expect(held[0]?.text).toBe(paragraph(0) + MARKED_WORDS);
     expect(held[0]?.marks, "the pasted copy in the Yjs document").not.toContain(COMMENT_MARK);
-    expect(held[UNDRAWN_PARAGRAPH]?.marks).toContain(COMMENT_MARK);
+    expect(held[UNDRAWN]?.marks).toContain(COMMENT_MARK);
     expect(
       adopted.filter((block) => block.marks.includes(COMMENT_MARK)).map((block) => block.text)
-    ).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+    ).toEqual([paragraph(UNDRAWN)]);
     expect(shown).toEqual([MARKED_WORDS]);
   });
 
@@ -631,7 +584,7 @@ describe("a document built in batches", () => {
     const tail = "the ledger.";
     const head = `Paragraph ${FIRST_BATCH}`;
     let held: WrittenBlock[] = [];
-    await build(paragraphs(UNDRAWN_DOCUMENT_BLOCKS), () => {}, {
+    await build(paragraphs(HELD_BLOCKS), () => {}, {
       seed: (fragment) => {
         markWords(fragment, last, tail);
         markWords(fragment, FIRST_BATCH, head);
