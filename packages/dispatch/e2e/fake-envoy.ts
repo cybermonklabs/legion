@@ -15,6 +15,7 @@ import {
   roleHolderRefusal,
 } from "./fake-envoy-publish";
 import { harnessPorts } from "./harness-ports";
+import { subjectMatches } from "./subject-matches";
 
 interface FakeSession {
   readonly session_id: string;
@@ -195,16 +196,6 @@ function askedIds(url: URL): Set<string> | undefined {
       .map((id) => id.trim())
       .filter((id) => id !== "")
   );
-}
-
-function subjectMatches(pattern: string, subject: string): boolean {
-  const tokens = subject.split(".");
-  const parts = pattern.split(".");
-  for (const [index, part] of parts.entries()) {
-    if (part === ">") return tokens.length > index;
-    if (index >= tokens.length || (part !== "*" && part !== tokens[index])) return false;
-  }
-  return parts.length === tokens.length;
 }
 
 function matchingTopics(topics: readonly string[], subject: string): string[] {

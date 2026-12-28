@@ -66,9 +66,8 @@
 #
 # Inputs, each with its default:
 #   LEGION_TEST_PG_DSN                 required: a loopback PostgreSQL with pgvector and with
-#                                      pg_textsearch in shared_preload_libraries, as Dispatch's
-#                                      migrations need. The run creates a database of its own
-#                                      there and drops it on exit
+#                                      pg_textsearch in shared_preload_libraries. The run creates
+#                                      a database of its own there and drops it on exit
 #   DELIVERY_INTENTS_E2E_BASE_REPO     this checkout, the repository --build-from takes its
 #                                      worktree from
 #   DELIVERY_INTENTS_E2E_BINARIES      unset, which builds every program from this checkout: a
@@ -172,16 +171,6 @@ for name in "${inherited[@]}"; do
     DISPATCH_* | ENVOY_* | NATS_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
   esac
 done
-
-if [ -n "${TEST_SRCDIR:-}" ]; then
-  libpq_files=("${PGBIN:?the Bazel target declares the postgresql tool}"/../root/usr/lib/*/libpq.so.5)
-  [ "${#libpq_files[@]}" = 1 ] && [ -f "${libpq_files[0]}" ] ||
-    fail "the declared PostgreSQL client holds no single libpq.so.5"
-  libpq_dir=$(cd "${libpq_files[0]%/*}" && pwd -P) ||
-    fail "the declared PostgreSQL client library directory cannot be resolved"
-  export LOOPBACK_LIBPQ="$libpq_dir/libpq.so.5"
-  export LD_LIBRARY_PATH="$libpq_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-fi
 
 work=''
 database=''

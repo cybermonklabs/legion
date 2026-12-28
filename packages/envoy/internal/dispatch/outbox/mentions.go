@@ -139,10 +139,11 @@ type mentionDeliveries struct {
 	// lowest session, should its attempts name several), which a fallback copy keyed by that
 	// target carries (publishFallbackCopies).
 	targetFallbackKeys map[string]string
-	// held holds each destination of the comment a fallback row owns (comment_fallback_copies):
-	// the fallback pass publishes or settles it, and the event's own publish skips it
-	// (destinations.addDestination).
-	held recordedSubjects
+	// held holds each destination of the comment a fallback row owns (comment_fallback_copies). A
+	// row on the old form or on Dispatch's form of a session's copy, or a published one on any form,
+	// owns that session's copy (recordedSet): the fallback pass publishes or settles it, and the
+	// event's own publish skips it (destinations.addDestination).
+	held recordedSet
 	// unpinned is what the attempts of the comment that name no session yet and whose send is
 	// still coming decide (unpinnedRoleMentions): the roles they target and the state each of
 	// those attempts is in, read here, and the holders those roles resolve to, which the batch
@@ -160,7 +161,7 @@ func newMentionDeliveries() mentionDeliveries {
 		settledKeys:        map[string]string{},
 		deliveredMentions:  map[string]struct{}{},
 		targetFallbackKeys: map[string]string{},
-		held:               recordedSubjects{},
+		held:               recordedSet{},
 		unpinned:           newUnpinnedRoleMentions(),
 	}
 }
@@ -1156,13 +1157,13 @@ type fallbackCopy struct {
 }
 
 // ofASessionsOwnTopic reports whether the row's destination is the own topic of the session its
-// key names, which every copy the batch held back for a session is: its route's, its
-// claimant's, a thread author's, a follower's (destinations.leftTo, destinations.addSession).
-// A row keyed by a session whose destination is a role topic is not one of them - that is a
-// role route a mention of the session the route resolved to suppressed, or a forward held
-// past the bound it waited an unnamed mention out for, and what either waits for is asked of
-// the holder it reaches (suppressesCurrentRoute, holdsTheForwardAsARow,
-// roleCopyWaitsForAMention).
+// key names, recorded in any form of it (subjectnames.OldForm), which every copy the batch held
+// back for a session is: its route's, its claimant's, a thread author's, a follower's
+// (destinations.leftTo, destinations.addSession). A row keyed by a session whose destination is a
+// role topic is not one of them - that is a role route a mention of the session the route resolved
+// to suppressed, or a forward held past the bound it waited an unnamed mention out for, and what
+// either waits for is asked of the holder it reaches (suppressesCurrentRoute,
+// holdsTheForwardAsARow, roleCopyWaitsForAMention).
 func (c fallbackCopy) ofASessionsOwnTopic() bool {
 	return c.kind == sessionMentions && subjectnames.OldForm(c.destination) == contracts.LegacyAgentSubject(c.key)
 }
@@ -1539,7 +1540,7 @@ type fallbackSend struct {
 func (s fallbackSend) send(ctx context.Context, deps Deps, sender bus.Sender, handed *keptHandovers) <-chan error {
 	switch {
 	case s.forward == nil:
-		return publishCopy(sender, s.item)
+		return sender.PublishAsync(s.item)
 	case s.forward.err != nil:
 		return failedAnswer(s.forward.err)
 	}
@@ -1622,7 +1623,7 @@ func decideFallbackCopy(
 	if err != nil {
 		return 0, fallbackSend{}, err
 	}
-	item.Topic = held.destination
+	item.Topic = recordedKey(held.destination)
 	if key, ok := keys[held.key]; ok {
 		item.DedupeKey = key
 	}
@@ -1666,12 +1667,7 @@ func decideFallbackCopy(
 	// reaches the session before it. The row waits as one whose mention is still being sent does,
 	// and holds nothing of its own back: the owner's later events go on. The pass counts and
 	// reports what it waits on (heldCopies).
-	key := fallbackCopyKey(held.destination, forward)
-	session := key
-	if named, ok := subjectnames.AgentSession(key); ok {
-		session = named
-	}
-	if by, err := copyHolder(ctx, deps, held.eventID, key, session); err != nil {
+	if by, err := fallbackCopyHolder(ctx, deps, held, forward); err != nil {
 		return 0, fallbackSend{}, err
 	} else if by != nil {
 		return fallbackWaitsForAnEarlierEvent, fallbackSend{heldBy: by}, nil
@@ -1714,6 +1710,15 @@ func fallbackCopyWithdrawn(ctx context.Context, deps Deps, held fallbackCopy) (b
 
 func fallbackCopyKey(subject string, forward *roleForward) string {
 	return destination{subject: subject, forward: forward}.key()
+}
+
+func fallbackCopyHolder(ctx context.Context, deps Deps, held fallbackCopy, forward *roleForward) (*model.MentionCopyHolder, error) {
+	key := fallbackCopyKey(held.destination, forward)
+	session := key
+	if named, ok := subjectnames.AgentSession(key); ok {
+		session = named
+	}
+	return copyHolder(ctx, deps, held.eventID, key, session)
 }
 
 // copyHolder is the earlier event of its owner a copy of the comment whose comment.created event

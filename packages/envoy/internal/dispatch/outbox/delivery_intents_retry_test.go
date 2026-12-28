@@ -70,11 +70,7 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 		t.Fatalf("%s's subject holds %+v, want no copy of the later message %d while the mention ahead of it is retried", session, lane, later.ID)
 	}
 
-	if _, err := rig.database.Pool.Exec(ctx, `
-		update delivery_intents set created_at = created_at - interval '1 day' where id = $1
-	`, intent.ID); err != nil {
-		t.Fatalf("move the intent's creation a day back: %v", err)
-	}
+	ageIntent(t, rig.database, intent.ID)
 	dueIntent(t, rig.database, intent.ID)
 	awaitFiring(t, timers, "the mention's expiry pass", func() bool {
 		return intentByID(t, rig.database, intent.ID).State != model.IntentPending

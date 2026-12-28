@@ -4,8 +4,11 @@ import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
-import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
+import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
+import {
+  INBOUND_FIRST_OPEN_BOUND_MS,
+  type InboundUnavailable,
+} from "@legion/envoy-client/inbound-outage"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import {
   type DeliveryRequest,
@@ -15,12 +18,13 @@ import {
 } from "@legion/envoy-client/transport"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { startChannelSession } from "../src/envoy-channel-server"
+import { claudeTurnStopParts, startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import { createUserTurnRouter } from "../src/user-turn-router"
+import { createUserTurnRouter, takeWithdrawn } from "../src/user-turn-router"
+import { inboundUnavailableWithTopics } from "../src/withheld-topics-outage"
 import {
   FakeNats,
   FakeNotifier,
@@ -396,6 +400,7 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
           warn: () => undefined,
         }),
     }),
+    claudeTurnStopParts,
   )
   try {
     const { turnStop } = session
@@ -430,6 +435,239 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
   const saved = await readReplayState(replayStateFile(directory, SESSION))
   expect(saved.ledger).toEqual([])
   expect(saved.consumer?.resume).toEqual({ stream_id: STREAM, seq: 1 })
+})
+
+// If this test fails because it is brittle, delete it.
+test("a Send whose take Dispatch refuses because a Stop of this session withdrew it is answered done, neither a turn nor a card, and is not taken again", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const messageId = "44444444-4444-4444-8444-444444444444"
+  const actor = { id: "alice", kind: "user" }
+  const raw = JSON.stringify({
+    event_id: "evt-take-withdrawn",
+    source: "dispatch",
+    source_event_id: "source-take-withdrawn",
+    topic: DIRECT,
+    issued_at: 1_760_000_000_000,
+    payload_summary: "the untrusted envelope text",
+    payload: JSON.stringify({
+      event: {
+        actor,
+        issue_key: null,
+        type: "message.created",
+        payload: {
+          id: messageId,
+          author: actor,
+          body: "the untrusted envelope text",
+          created_at: "2026-09-30T00:00:00Z",
+          deliveries: [],
+          in_reply_to: null,
+          issue_key: null,
+          target: `session:${SESSION}`,
+        },
+      },
+      delivery: { attempt: 1, mode: "steer" },
+    }),
+  })
+  const takes: string[] = []
+  const modCalls: string[] = []
+  const warnings: string[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, process.cwd()), directory, {
+      connection: nats,
+      notifier,
+      client,
+      router: (state, reply, taken) =>
+        createUserTurnRouter({
+          state,
+          reply,
+          taken,
+          sessionId: () => SESSION,
+          dispatch: async () =>
+            ({
+              acceptMessageDelivery: async (id: string) => {
+                takes.push(id)
+                throw new DispatchServiceError(
+                  "ACCEPT_WITHDRAWN",
+                  409,
+                  "a Stop of this session withdrew attempt 1",
+                )
+              },
+            }) as unknown as DispatchClient,
+          session: modSession({
+            link: {
+              connected: () => true,
+              request: async (call) => {
+                modCalls.push(call)
+                throw new Error("nothing of a withdrawn post reaches Claude Code")
+              },
+            },
+            warn: () => undefined,
+          }),
+          refreshSettings: () => undefined,
+          effortPicked: () => undefined,
+          warn: (text) => warnings.push(text),
+        }),
+    }),
+  )
+  try {
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.take-withdrawn" })
+    expect(await nats.settled("_INBOX.take-withdrawn")).toBe("done")
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 1,
+      raw,
+      reply: "_INBOX.take-withdrawn-again",
+      delivered: 2,
+    })
+    expect(await nats.settled("_INBOX.take-withdrawn-again")).toBe("done")
+
+    expect(nats.repliesOn("_INBOX.take-withdrawn")).toEqual(["received", "done"])
+    expect(takes).toEqual([messageId])
+    expect(notifier.notifications).toEqual([])
+    expect(modCalls).toEqual([])
+    expect(warnings).toEqual([takeWithdrawn(messageId)])
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a Send that waits for the running turn holds back no later frame, is answered done once it entered, and enters again as the person's own where the session closed before", async () => {
+  const directory = scratchState()
+  const accepts: string[] = []
+  const messageId = "55555555-5555-4555-8555-555555555555"
+  const actor = { id: "alice", kind: "user" }
+  const send = (id: string) =>
+    JSON.stringify({
+      event_id: `evt-${id}`,
+      source: "dispatch",
+      source_event_id: `source-${id}`,
+      topic: DIRECT,
+      issued_at: 1_760_000_000_000,
+      payload_summary: "Not that file.",
+      payload: JSON.stringify({
+        event: {
+          actor,
+          issue_key: null,
+          type: "message.created",
+          payload: {
+            id,
+            author: actor,
+            body: "Not that file.",
+            created_at: "2026-09-30T00:00:00Z",
+            deliveries: [],
+            in_reply_to: null,
+            issue_key: null,
+            target: `session:${SESSION}`,
+          },
+        },
+        delivery: { attempt: 1, mode: "steer" },
+      }),
+    })
+  const open = async () => {
+    const nats = new FakeNats()
+    const notifier = new FakeNotifier()
+    const written: unknown[] = []
+    const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, process.cwd()), directory, {
+        connection: nats,
+        notifier,
+        client,
+        router: (state, reply, taken) =>
+          createUserTurnRouter({
+            state,
+            reply,
+            taken,
+            sessionId: () => SESSION,
+            dispatch: async () =>
+              ({
+                acceptMessageDelivery: async (id: string) => {
+                  accepts.push(id)
+                  return { message_id: id, body: "Not that file.", delivery: "steer" }
+                },
+              }) as unknown as DispatchClient,
+            session: modSession({
+              link: {
+                connected: () => true,
+                request: async (_, args) => {
+                  written.push(args)
+                  return { as: "prompt", waits: true } as never
+                },
+              },
+              warn: () => undefined,
+            }),
+            refreshSettings: () => undefined,
+            effortPicked: () => undefined,
+            warn: () => undefined,
+          }),
+      }),
+    )
+    const enter = (id: string) =>
+      session.observe({
+        kind: "append",
+        uuid: `row-of-${id}`,
+        door: "delivery",
+        origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+        message: {
+          type: "user",
+          role: "user",
+          content: [{ type: "text", text: "Not that file." }],
+        },
+        wrote: "message",
+        dispatchMessageId: id,
+      })
+    return { enter, nats, notifier, session, written }
+  }
+  const other = "66666666-6666-4666-8666-666666666666"
+
+  const first = await open()
+  try {
+    first.nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: send(other), reply: "_INBOX.a" })
+    first.nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 2,
+      raw: send(messageId),
+      reply: "_INBOX.b",
+    })
+    first.nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 3,
+      raw: peerMessage("later").raw,
+      reply: "_INBOX.c",
+    })
+    expect(await first.nats.settled("_INBOX.c")).toBe("done")
+    expect(first.nats.repliesOn("_INBOX.a")).toEqual(["received"])
+
+    first.enter(other)
+    expect(await first.nats.settled("_INBOX.a")).toBe("done")
+    expect(first.nats.repliesOn("_INBOX.b")).toEqual(["received"])
+  } finally {
+    await first.session.shutdown()
+  }
+  expect(first.nats.repliesOn("_INBOX.b").at(-1)).toBe("nak")
+
+  const again = { subject: DIRECT, seq: 2, raw: send(messageId), delivered: 2 }
+  const second = await open()
+  try {
+    second.nats.emitRelay(SESSION, { ...again, reply: "_INBOX.b2" })
+    await waitFor(async () => second.written.length === 1, "the second write of the Send")
+    expect(second.written).toMatchObject([
+      { message: { kind: "person", messageId, text: "Not that file." } },
+    ])
+    expect(second.nats.repliesOn("_INBOX.b2")).toEqual(["received"])
+    second.enter(messageId)
+    expect(await second.nats.settled("_INBOX.b2")).toBe("done")
+    second.nats.emitRelay(SESSION, { ...again, reply: "_INBOX.b3" })
+    expect(await second.nats.settled("_INBOX.b3")).toBe("done")
+    expect(second.written).toHaveLength(1)
+    expect(second.notifier.notifications).toEqual([])
+    expect(accepts).toEqual([other, messageId])
+  } finally {
+    await second.session.shutdown()
+  }
 })
 
 test("a frame written before a restart is answered done unshown after it, and the resume point is registered", async () => {
@@ -612,6 +850,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
     setSystemTime(new Date(Date.now() + INBOUND_FIRST_OPEN_BOUND_MS + 1_000))
     await waitFor(async () => notices().length === 1, "the notice")
     expect(notices()[0]?.content).toMatch(/not record/i)
+    expect(notices()[0]?.status).toBe(true)
     expect(written).toContain(
       `envoy-channel: this session's registration is not recorded for certain (${unrecorded}), and the session registers again at every heartbeat\n`,
     )
@@ -623,6 +862,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
     }, "the notice that the listener recorded a registration")
     expect(notices()[1]?.content).toContain("Envoy inbound restored")
     expect(notices()[1]?.content).toContain("The listener recorded a registration of this session")
+    expect(notices()[1]?.status).toBe(true)
     expect(notices()[1]?.content).not.toMatch(RECEIVED_NOTHING)
     expect(written).toContain(
       "envoy-channel: the listener recorded a registration of this session\n",
@@ -672,6 +912,7 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
     await waitFor(async () => notices().length === 1, "the notice")
     expect(notices()[0]?.content).toContain("Envoy GitHub topics withheld")
     expect(notices()[0]?.content).toContain(why)
+    expect(notices()[0]?.status).toBeUndefined()
     expect(notices()[0]?.content).toContain(
       "If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it",
     )
@@ -689,6 +930,7 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
       return notices().length === 2
     }, "the notice that the listener follows the GitHub topics again")
     expect(notices()[1]?.content).toContain("Envoy GitHub topics followed again")
+    expect(notices()[1]?.status).toBeUndefined()
     expect(notices()[1]?.content).not.toContain("Envoy inbound restored")
     expect(written).toContain(
       "envoy-channel: the listener follows this session's GitHub topics again: a registration was accepted\n",
@@ -1117,5 +1359,46 @@ test("a gap the registration reports is told once, through the notice path", asy
   } finally {
     for (const write of notifier.pending) write.resolve()
     await session.shutdown()
+  }
+})
+
+test("GitHub topics withheld before or after a deeper outage are told as followed again once beside its end, in each such outage, and an outage without them tells only its own end", () => {
+  const refusal = (reason: string) =>
+    new EnvoyApiError({
+      method: "POST",
+      url: "http://127.0.0.1:4000/v1/interests/subscribe",
+      status: 503,
+      responseBody: JSON.stringify({ error: "refused", reason }),
+    })
+  const withhold = (outage: InboundUnavailable) => outage.refused(refusal("repositories_unknown"))
+  const refuse = (outage: InboundUnavailable) => outage.refused(refusal("no_grant"))
+  for (const [failures, unavailable, restored] of [
+    [
+      [withhold, refuse],
+      ["github_withheld", "refused"],
+      ["refused", "github_withheld"],
+    ],
+    [[refuse, withhold], ["refused"], ["refused", "github_withheld"]],
+    [[withhold], ["github_withheld"], ["github_withheld"]],
+    [[refuse], ["refused"], ["refused"]],
+  ] as const) {
+    const told: string[] = []
+    const outage = inboundUnavailableWithTopics(({ kind }) => told.push(kind), {
+      restored: ({ kind }) => told.push(`${kind} ended`),
+    })
+    const whole = [...unavailable, ...restored.map((kind) => `${kind} ended`)]
+    for (const failure of failures) failure(outage)
+    outage.accepted()
+    expect(told.splice(0)).toEqual(whole)
+    outage.accepted()
+    expect(told.splice(0)).toEqual([])
+
+    for (const failure of failures) failure(outage)
+    outage.accepted()
+    expect(told.splice(0)).toEqual(whole)
+
+    refuse(outage)
+    outage.accepted()
+    expect(told.splice(0)).toEqual(["refused", "refused ended"])
   }
 })
