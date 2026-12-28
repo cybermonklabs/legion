@@ -448,9 +448,9 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 				StoredAfterLastSeen: met.NewCounter("stored", "test"),
 				clock:               fake,
 			}
-			stream := reaper.streamState(testwait.Context(t))
-			if stream == nil || stream.LastSeq != 2 {
-				t.Fatalf("stream state = %+v, want LastSeq 2", stream)
+			stream, err := reaper.streamState(testwait.Context(t))
+			if err != nil || stream.LastSeq != 2 {
+				t.Fatalf("stream state = %+v, %v, want LastSeq 2", stream, err)
 			}
 			deadline := start.Add(wantStoredReadBudget)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -544,8 +544,9 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 	}
 }
 
-// A pass that cannot read the stream's state knows nothing of the session's messages, so its log
-// line must not call the count of 0 a full one. Over a stream that holds no message it is.
+// A pass that cannot read the stream's state knows nothing of the session's messages, so it logs why
+// and its line on the session must not call the count of 0 a full one. Over a stream that holds no
+// message it is.
 func TestAReaperPassSaysWhetherItReadTheStream(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -583,6 +584,10 @@ func TestAReaperPassSaysWhetherItReadTheStream(t *testing.T) {
 			want := fmt.Sprintf("messages_stored_after_last_seen=0 messages_stored_after_last_seen_bounded=%t", tc.wantBounded)
 			if !strings.Contains(line, want) {
 				t.Fatalf("the pass logged %q, want %q", line, want)
+			}
+			why, wantWhy := logs.Lines(reaperStreamWarning), fmt.Sprintf("error=%q", natsgo.ErrConnectionClosed.Error())
+			if tc.unread && !strings.Contains(why, wantWhy) || !tc.unread && why != "" {
+				t.Fatalf("the pass logged %q of its read of the stream, want %q only when it could not read it", why, wantWhy)
 			}
 		})
 	}
