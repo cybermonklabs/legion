@@ -90,6 +90,11 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		defer fake.mu.Unlock()
 		return fake.coreReset
 	})
+	history := newWholeHistoryGitHub(func() int64 {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.coreReset
+	})
 	var answered, requests, checkRunListings, workflowReads atomic.Int64
 	var repair ciRepairCensus
 	var pathsMu sync.Mutex
@@ -100,7 +105,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		return paths[path]
 	}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if !ciResults.serve(w, r) {
+		if !ciResults.serve(w, r) && !history.serve(w, r) {
 			fake.serve(w, r)
 		}
 	}, Record: func(r *http.Request) {
@@ -454,6 +459,19 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				return ciResults.saw(callerFile) && events != nil && events.AckFloor.Consumer >= 2 && events.NumAckPending == 0
 			})
 		}},
+		{"github_intake_whole_history", "the GitHub intake's read of a merged pull request whose history is longer than GitHub's 250-commit list", "webhook_intake " + delivery.HistoryCaller, func(t *testing.T) {
+			publishGitHubEvent(t, eventPublisher, contracts.GithubResourceSubject("acme", "history", "pr", strconv.Itoa(historyNumber)), map[string]string{
+				"kind": "pr", "action": "closed", "merged": "true", "repo": historyRepo, "number": strconv.Itoa(historyNumber), "author": "octocat",
+				"head_repo": historyRepo, "head_ref": "a-branch", "head_sha": history.head, "base_ref": "main",
+			})
+			testwait.Eventually(t, "the GitHub intake to read the merged pull request's whole history and acknowledge it", func() bool {
+				events := consumer(bus.DispatchDeliveryDurable)
+				return history.compares.Load() == 2 && events != nil && events.AckFloor.Consumer >= 3 && events.NumAckPending == 0
+			})
+			if pulls, lists, compares := history.pulls.Load(), history.lists.Load(), history.compares.Load(); pulls != 1 || lists != 3 || compares != 2 {
+				t.Errorf("the intake read the pull request %d times, %d list pages and %d comparison pages; want 1, 3 and 2", pulls, lists, compares)
+			}
+		}},
 		{"job_intake", "the job intake's read of a tracked deploy run's jobs", "webhook_intake", func(t *testing.T) {
 			before := answered.Load()
 			publishGitHubEvent(t, eventPublisher, "notifications.github.acme.deploy.job.9001.completed", map[string]string{
@@ -637,7 +655,13 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if len(counted) == 0 {
 				t.Fatalf("%s made no call to GitHub the counter recorded", row.caller)
 			}
-			if _, own := counted[row.kind]; !own || len(counted) > 1 {
+			wanted := strings.Fields(row.kind)
+			for _, kind := range wanted {
+				if _, own := counted[kind]; !own {
+					t.Errorf("%s's calls to GitHub counted under %v, want calls under %s", row.caller, counted, kind)
+				}
+			}
+			if len(counted) > len(wanted) {
 				t.Errorf("%s's calls to GitHub counted under %v, want every one under %s", row.caller, counted, row.kind)
 			}
 		})
@@ -904,4 +928,76 @@ func (g *ciResultsGitHub) saw(path string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.asked[path]
+}
+
+const (
+	historyRepo   = "acme/history"
+	historyNumber = 300
+)
+
+type wholeHistoryGitHub struct {
+	reset                  func() int64
+	pulls, lists, compares atomic.Int32
+	head, base             string
+	commits                []any
+}
+
+func newWholeHistoryGitHub(reset func() int64) *wholeHistoryGitHub {
+	g := &wholeHistoryGitHub{reset: reset, base: strings.Repeat("b", 40)}
+	for i := range historyNumber {
+		g.head = fmt.Sprintf("%040x", 0x300000+i+1)
+		g.commits = append(g.commits, map[string]any{"sha": g.head, "commit": map[string]any{
+			"message": fmt.Sprintf("step %d", i+1), "author": map[string]any{"date": "2026-11-27T12:57:00Z"},
+		}})
+	}
+	return g
+}
+
+func (g *wholeHistoryGitHub) serve(w http.ResponseWriter, r *http.Request) bool {
+	pull := fmt.Sprintf("/repos/%s/pulls/%d", historyRepo, historyNumber)
+	compare := "/repos/" + historyRepo + "/compare/"
+	if !strings.HasPrefix(r.URL.Path, pull) && !strings.HasPrefix(r.URL.Path, compare) {
+		return false
+	}
+	header := w.Header()
+	header.Set("X-RateLimit-Resource", githubrate.Core)
+	header.Set("X-RateLimit-Limit", "5000")
+	header.Set("X-RateLimit-Used", "250")
+	header.Set("X-RateLimit-Remaining", "4750")
+	header.Set("X-RateLimit-Reset", strconv.FormatInt(g.reset(), 10))
+	page, err := strconv.Atoi(r.URL.Query().Get("page"))
+	if err != nil || page < 1 {
+		page = 1
+	}
+	encode := func(value any) { _ = json.NewEncoder(w).Encode(value) }
+	switch {
+	case r.URL.Path == pull:
+		g.pulls.Add(1)
+		encode(map[string]any{
+			"number": historyNumber, "title": "", "body": "", "html_url": "https://github.com/" + historyRepo + "/pull/300",
+			"user": map[string]any{"login": "octocat"}, "labels": []any{}, "state": "closed", "merged": true,
+			"created_at": "2026-11-27T12:57:00Z", "updated_at": "2026-11-28T12:57:00Z", "merged_at": "2026-11-28T12:57:00Z",
+			"merge_commit_sha": strings.Repeat("c", 40), "commits": historyNumber,
+			"head": map[string]any{"ref": "a-branch", "sha": g.head, "repo": map[string]any{"full_name": historyRepo}},
+			"base": map[string]any{"ref": "main", "sha": g.base, "repo": map[string]any{"full_name": historyRepo}},
+		})
+	case r.URL.Path == pull+"/commits":
+		g.lists.Add(1)
+		listed := g.commits[historyNumber-250:]
+		from := min((page-1)*100, len(listed))
+		to := min(from+100, len(listed))
+		if to < len(listed) {
+			githubtest.LinkNextPage(w, r, page+1)
+		}
+		encode(listed[from:to])
+	case r.URL.Path == compare+g.base+"..."+g.head:
+		g.compares.Add(1)
+		from := min((page-1)*250, len(g.commits))
+		to := min(from+250, len(g.commits))
+		encode(map[string]any{"status": "ahead", "total_commits": historyNumber, "commits": g.commits[from:to]})
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
+	}
+	return true
 }

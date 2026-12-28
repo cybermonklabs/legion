@@ -415,9 +415,11 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 
 const attributionBackfillCalls = 120
 
-const maxAttributionCalls = 1 + maxCommitPages
+const maxAttributionCalls = 1 + maxCommitPages + 1
 
 const attributionBackfillRows = attributionBackfillCalls / 2
+
+var errBackfillBudgetSpent = errors.New("the pass's call budget cannot cover the rest of the pull request's history")
 
 type callBudget struct {
 	mu       sync.Mutex
@@ -439,6 +441,17 @@ func (b *callBudget) reserve(n int) bool {
 	for b.left < n && b.reserved > 0 {
 		b.changed.Wait()
 	}
+	if b.left < n {
+		return false
+	}
+	b.left -= n
+	b.reserved += n
+	return true
+}
+
+func (b *callBudget) tryReserve(n int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.left < n {
 		return false
 	}
@@ -480,15 +493,34 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 		slog.Warn("dispatch delivery: read attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
 		return nil
 	}
-	if !budget.reserve(maxAttributionCalls) {
+	reserved := maxAttributionCalls
+	if !budget.reserve(reserved) {
 		return nil
 	}
-	facts, headRepo, calls, err := fetchAttributionFacts(ctx, r.clock, r.github, owner, repo, pr.Repo, pr.Number)
-	budget.settle(maxAttributionCalls, calls)
+	facts, headRepo, calls, keysOnly, err := fetchAttributionFacts(ctx, r.clock, r.logger(), r.github, r.pool, owner, repo, pr.Repo, pr.Number, pr.Attribution != nil,
+		func(pagesLeft int) error {
+			if !budget.tryReserve(pagesLeft) {
+				return errBackfillBudgetSpent
+			}
+			reserved += pagesLeft
+			return nil
+		})
+	budget.settle(reserved, calls)
 	if err != nil {
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			slog.Warn("dispatch delivery: stopped reading attribution inputs: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited
+		}
+		if errors.Is(err, errBackfillBudgetSpent) {
+			slog.Info("dispatch delivery: a pull request's history is left for a later pass", "repo", pr.Repo, "number", pr.Number, "error", err)
+			return nil
+		}
+		if historyRefusedForGood(err) {
+			slog.Info("dispatch delivery: a pull request's whole history is refused for good; its read backs off", "repo", pr.Repo, "number", pr.Number, "error", err)
+			if backErr := backOffAttributionRead(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt); backErr != nil {
+				slog.Warn("dispatch delivery: back off the attribution read of a pull request", "repo", pr.Repo, "number", pr.Number, "error", backErr)
+			}
+			return nil
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
 			if pr.Attribution != nil {
@@ -517,7 +549,11 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 	}
 	inputs := attributionInputsFrom(facts)
 	inputs.HeadRepo = &headRepo
-	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, sessionTrailers(facts.CommitMessages)); err != nil {
+	sessions := nonNil(sessionTrailers(facts.CommitMessages))
+	if keysOnly {
+		sessions = nil
+	}
+	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, sessions); err != nil {
 		slog.Warn("dispatch delivery: store attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
 	}
 	return nil
@@ -548,10 +584,17 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 	if fetched.MergedAt == nil {
 		return nil
 	}
-	if _, err := r.attributor.completePullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil, nil); err != nil {
+	if _, err := r.attributor.completePullRequest(ctx, r.clock, r.logger(), r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil, nil); err != nil {
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			slog.Warn("dispatch delivery: stopped completing partial pull requests: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited
+		}
+		if historyRefusedForGood(err) {
+			slog.Info("dispatch delivery: a partial pull request's whole history is refused for good; it is marked unfetchable", "repo", pr.Repo, "number", pr.Number, "error", err)
+			if markErr := MarkPullRequestUnfetchable(ctx, r.pool, pr.Repo, pr.Number, err.Error()); markErr != nil {
+				slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", pr.Repo, "number", pr.Number, "error", markErr)
+			}
+			return nil
 		}
 		slog.Warn("dispatch delivery: complete partial pull request; it stays partial for the next pass", "repo", pr.Repo, "number", pr.Number, "error", err)
 		githubreads.NoteFailuref(ctx, "complete partial pull request %s #%d: %w", pr.Repo, pr.Number, err)

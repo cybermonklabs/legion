@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch credits a merged pull request whose history is longer than GitHub's 250-commit list from its whole history. Intake, the attribution backfill and partial completion read GitHub's comparison of the base and the head once, file the commit keys at that head and base, and give both the head row and the delivery row the issue the whole history names; later events, reconcile passes and head writes keep it. A history that cannot be read whole credits nothing from the partial list. Results reads and the read-through of a recorded result ask GitHub nothing past the list: they take the stored keys where a whole read filed them, and otherwise credit from the list without storing its keys. The whole read's calls count under the caller kind `commit_history`.
+time: 2026-12-28T20:00:00Z
+custom:
+  Issue: INFRA-8661

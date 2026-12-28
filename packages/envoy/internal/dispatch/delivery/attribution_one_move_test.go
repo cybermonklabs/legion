@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync"
 	"testing"
@@ -598,7 +599,7 @@ func TestACompletionOfTextOlderThanTheHeadRowDoesNotMoveItBack(t *testing.T) {
 	pull.body, pull.updated = "Dispatch: "+m.issues.own, "2026-11-28T13:30:00Z"
 	m.refresh(number)
 	before := m.moves()
-	if _, err := NewAttributor().completePullRequest(m.ctx, clock.Real(), m.pool, client, "acme", "gadgets", "acme/gadgets", number,
+	if _, err := NewAttributor().completePullRequest(m.ctx, clock.Real(), slog.Default(), m.pool, client, "acme", "gadgets", "acme/gadgets", number,
 		fetched, pull.commits, nil); err != nil {
 		t.Fatalf("complete #%d with the text fetched before the edit: %v", number, err)
 	}

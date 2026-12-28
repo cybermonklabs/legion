@@ -1152,3 +1152,292 @@ func seedUnreadHead(t *testing.T, ctx context.Context, pool *store.Pool, number 
 		t.Fatalf("store the head of #%d: %v", number, err)
 	}
 }
+
+func storeListedDelivery(t *testing.T, r *wholeHistoryRig, issue *string) {
+	t.Helper()
+	listed := messagesOfCommits(r.h.listed())
+	facts := attributionFacts{Repo: r.h.repo, URL: r.h.url(), Title: r.h.title, HeadRef: "topic", CommitMessages: listed}
+	inputs := attributionInputsFrom(facts)
+	headRepo := r.h.repo
+	inputs.HeadRepo = &headRepo
+	merged := firstSourceMerged
+	if err := UpsertPullRequest(r.ctx, r.pool, DeliveryPullRequest{
+		Repo: r.h.repo, Number: r.h.number, Title: r.h.title, URL: r.h.url(), Author: "octocat",
+		CreatedAt: &merged, MergedAt: &merged, IssueKey: issue, Sessions: sessionTrailers(listed), Attribution: &inputs,
+	}); err != nil {
+		t.Fatalf("store #%d's delivery row from GitHub's 250-commit list: %v", r.h.number, err)
+	}
+}
+
+func creditHeadFromTheList(t *testing.T, r *wholeHistoryRig) {
+	t.Helper()
+	seedHistoryHead(t, r, false)
+	if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set issue_key = $3, attribution_source = 'commit_message' where repo = $1 and number = $2`,
+		r.h.repo, r.h.number, r.issues.bystander); err != nil {
+		t.Fatalf("credit #%d's head row to the list's issue: %v", r.h.number, err)
+	}
+}
+
+// TestTheBackfillCreditsBothRowsFromTheWholeHistory: #N's delivery row was stored from GitHub's
+// 250-commit list, credited to bystander, and its inputs were then forgotten; its head row is
+// complete, merged and credited to bystander too. The backfill reads the pull request, the list's
+// 3 pages and the comparison's 2, files the whole history's keys at the head and main and stores
+// its inputs, own's trailer first, with commit 20's session; the walk then moves both rows to own.
+func TestTheBackfillCreditsBothRowsFromTheWholeHistory(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 8620, true)
+	creditHeadFromTheList(t, r)
+	storeListedDelivery(t, r, &r.issues.bystander)
+	if err := ForgetAttributionInputs(r.ctx, r.pool, r.h.repo, r.h.number); err != nil {
+		t.Fatalf("forget #%d's inputs: %v", r.h.number, err)
+	}
+	reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
+	if err := reconcile.reconcileAttributionInputs(r.ctx); err != nil {
+		t.Fatalf("read the attribution inputs: %v", err)
+	}
+	if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+		t.Fatalf("attribute the stored rows: %v", err)
+	}
+	r.wantBothRows(t, "after the backfill and the walk", r.issues.own)
+	if keys := historyKeysOf(t, r.ctx, r.pool, r.h.repo, r.h.number); !keys.filedAt(r.h.headSHA(), r.wholeTrailers(true)) {
+		t.Errorf("#%d's stored commit keys are %v; want the whole history's at its head and main", r.h.number, keys)
+	}
+	if delivery := deliveryReadOf(t, r.ctx, r.pool, r.h.repo, r.h.number); !reflect.DeepEqual(delivery.trailers, r.wholeTrailers(true)) || !strings.Contains(strings.Join(delivery.sessions, " "), "ses-older-step") {
+		t.Errorf("#%d's delivery row holds the commit trailers %v and the sessions %v; want own's first and commit 20's session", r.h.number, delivery.trailers, delivery.sessions)
+	}
+	if got := r.calls.counts(); got != (historyCallCounts{pull: 1, list: 3, compare: 2}) || r.calls.total() > attributionBackfillCalls {
+		t.Errorf("the backfill made %s; want the pull request, the list's 3 pages and the comparison's 2", r.calls)
+	}
+	r.wantResultsAnswers(t, "after the backfill and the walk")
+}
+
+// TestPartialCompletionCreditsBothRowsFromTheWholeHistory: #N's delivery row is partial and its head
+// row is complete and credited to bystander. One reconcile pass completes the row from the whole
+// history, reading its comparison once, and the backfill in the same pass takes the keys that read
+// filed rather than walk the comparison again; the walk then moves both rows to own.
+func TestPartialCompletionCreditsBothRowsFromTheWholeHistory(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 8621, true)
+	creditHeadFromTheList(t, r)
+	merged := firstSourceMerged
+	if err := UpsertPullRequest(r.ctx, r.pool, DeliveryPullRequest{
+		Repo: r.h.repo, Number: r.h.number, Title: r.h.title, URL: r.h.url(), Author: "octocat",
+		CreatedAt: &merged, MergedAt: &merged, Partial: true,
+	}); err != nil {
+		t.Fatalf("store #%d as a partial row: %v", r.h.number, err)
+	}
+	NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor()).runOnce(r.ctx)
+	r.wantBothRows(t, "after one pass", r.issues.own)
+	if got := r.calls.compare.Load(); got != 2 {
+		t.Errorf("the pass read %d comparison pages, want 2: one walk, whose keys the backfill takes (%s)", got, r.calls)
+	}
+	r.wantResultsAnswers(t, "after one pass")
+}
+
+// TestADeliveryReadTakesAHistoryPageOver1MiB: #N's comparison page 1 is 1,347,317 bytes, past the
+// 1 MiB bound of a single read and within commitPageLimit. The intake's head write and the
+// backfill each read it and credit own.
+func TestADeliveryReadTakesAHistoryPageOver1MiB(t *testing.T) {
+	t.Parallel()
+	for _, reader := range []string{"intake", "backfill"} {
+		t.Run(reader, func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 8622, true)
+			r.h.pageBytes = []int{1_347_317}
+			switch reader {
+			case "intake":
+				r.closed(t, "merge")
+				r.wantBothRows(t, "after the merge", r.issues.own)
+			case "backfill":
+				creditHeadFromTheList(t, r)
+				storeListedDelivery(t, r, &r.issues.bystander)
+				if err := ForgetAttributionInputs(r.ctx, r.pool, r.h.repo, r.h.number); err != nil {
+					t.Fatalf("forget #%d's inputs: %v", r.h.number, err)
+				}
+				if err := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor()).reconcileAttributionInputs(r.ctx); err != nil {
+					t.Fatalf("read the attribution inputs: %v", err)
+				}
+				if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+					t.Fatalf("attribute the stored rows: %v", err)
+				}
+				r.wantBothRows(t, "after the backfill and the walk", r.issues.own)
+			}
+			if got := r.calls.compare.Load(); got != 2 {
+				t.Errorf("the %s read %d comparison pages, want 2", reader, got)
+			}
+		})
+	}
+}
+
+var sizedPageBytes = []int{1_347_317,
+	1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839, 1_267_823, 1_234_857, 1_195_343, 1_218_847, 1_271_283, 965_022, 732_960,
+	1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839, 1_267_823, 1_234_857, 1_195_343,
+	359_029}
+
+func sizedHistory(number, pageSize int) *servedHistory {
+	return &servedHistory{repo: "acme/widgets", number: number, merged: true, base: strings.Repeat("0", 40),
+		title: "feat: a long history", branch: "topic", pageSize: pageSize, pageBytes: sizedPageBytes,
+		history: historyOfLength(number, 6829, func(i int) string {
+			if i == 0 {
+				return "the first step\n\nOmp-Session: ses-oldest"
+			}
+			return fmt.Sprintf("step %d", i)
+		})}
+}
+
+// TestOneReconcilePassCompletesASizedHistory: one reconcile pass over the sized case
+// (sizedHistory: 6,829 commits, in the page sizes the comparison of #10241 measured), whose head
+// row no read has reached and whose delivery row's inputs no read has reached, refreshes the head
+// row complete in the head pass and completes the delivery row's inputs in the backfill within
+// attributionBackfillCalls. Both read the whole history, the delivery row since no read ever gave
+// it its sessions, so it stores the session only the oldest commit names, which GitHub's cut list
+// leaves out. The backfill's read costs 32 calls: the pull request, the list's 3 pages and the
+// comparison's 28.
+func TestOneReconcilePassCompletesASizedHistory(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	const number = 10241
+	fake := newFakeGitHub(t)
+	noRuns(t, fake)
+	var mu sync.Mutex
+	var served []string
+	h := sizedHistory(number, 0)
+	h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, _ int) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		served = append(served, what)
+		return false
+	}
+	serveHistory(t, fake, h)
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: "acme/widgets", Number: number, HeadSHA: h.headSHA(), HeadRef: "topic", BaseRef: "main", State: "open",
+	}); err != nil {
+		t.Fatalf("store the head of #%d: %v", number, err)
+	}
+	seedUnreadAttribution(t, ctx, pool, number)
+
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+
+	var complete bool
+	var checked *time.Time
+	if err := pool.QueryRow(ctx, `select attribution_complete, checked_at from pull_request_heads where repo = 'acme/widgets' and number = $1`,
+		number).Scan(&complete, &checked); err != nil {
+		t.Fatalf("read the head of #%d: %v", number, err)
+	}
+	if !complete || checked == nil {
+		t.Errorf("the head of #%d after the pass is complete = %t and read at %v; want complete and read", number, complete, checked)
+	}
+	if read := readStoredPullRequest(t, ctx, pool, number); read.Attribution == nil || read.Attribution.HeadRepo == nil || !reflect.DeepEqual(read.Sessions, []string{"ses-oldest"}) {
+		t.Errorf("#%d after the pass holds inputs %+v and sessions %v; want its inputs read and the session of its oldest commit", number, read.Attribution, read.Sessions)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	backfill := -1
+	for i, what := range served {
+		if what == "pull" && i > 0 {
+			backfill = i
+			break
+		}
+	}
+	if backfill < 0 {
+		t.Fatalf("the pass served %v; want a read of the pull request by the head pass and one by the backfill", served)
+	}
+	count := func(calls []string) map[string]int {
+		counted := map[string]int{}
+		for _, what := range calls {
+			counted[what]++
+		}
+		return counted
+	}
+	if got, want := count(served[:backfill]), (map[string]int{"pull": 1, "list": 3, "compare": 28}); !maps.Equal(got, want) {
+		t.Errorf("the head pass made %v calls of the history, want %v", got, want)
+	}
+	if got, want := count(served[backfill:]), (map[string]int{"pull": 1, "list": 3, "compare": 28}); !maps.Equal(got, want) || len(served[backfill:]) > attributionBackfillCalls {
+		t.Errorf("the backfill made %v calls of the history, want %v, within its %d", got, want, attributionBackfillCalls)
+	}
+}
+
+// TestABackfillRowTheBudgetCannotCoverStopsUnread: a delivery row whose history's comparison GitHub
+// serves 30 commits a page, 228 pages for 6,829 commits, needs more pages after page 1 than the
+// pass's budget has left past the first step of its reservation. The second step is refused at
+// once, so the read stops after page 1, the pull request and the list's 3 pages, and the row stays
+// unread and is not backed off: the next pass lists it again.
+func TestABackfillRowTheBudgetCannotCoverStopsUnread(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 4206
+	fake := newFakeGitHub(t)
+	calls := serveHistory(t, fake, sizedHistory(number, 30))
+	seedUnreadAttribution(t, ctx, pool, number)
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
+		t.Fatalf("read the unread attribution inputs: %v", err)
+	}
+	if got := calls.counts(); got != (historyCallCounts{pull: 1, list: 3, compare: 1}) {
+		t.Fatalf("the backfill made %s; want the pull request, the list's 3 pages and comparison page 1", calls)
+	}
+	if read := readStoredPullRequest(t, ctx, pool, number); read.Attribution != nil {
+		t.Fatalf("#%d holds inputs %+v after a read its budget stopped; want none", number, read.Attribution)
+	}
+	unread, err := ListUnreadAttributionPullRequests(ctx, pool, attributionBackfillRows)
+	if err != nil {
+		t.Fatalf("list the unread rows: %v", err)
+	}
+	listed := false
+	for _, pr := range unread {
+		listed = listed || pr.Number == number
+	}
+	if !listed {
+		t.Fatalf("the next pass lists %v; want #%d, which its budget stopped and no answer of GitHub backs off", unread, number)
+	}
+}
+
+// TestABackfillRowWhoseWholeHistoryIsRefusedForGoodBacksOff: a delivery row whose whole history
+// read GitHub refuses for good, a merged pull request whose comparison counts other than the pull
+// request or one past maxHistoryCommits, stores nothing, backs off as a gone row does
+// (attributionGoneBackOff), and is not listed at the next pass, which reads nothing of it.
+func TestABackfillRowWhoseWholeHistoryIsRefusedForGoodBacksOff(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		number int
+		total  int
+	}{
+		{name: "a comparison that counts otherwise", number: 4207, total: 6828},
+		{name: "a comparison past maxHistoryCommits", number: 4208, total: maxHistoryCommits + 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			fake := newFakeGitHub(t)
+			h := sizedHistory(row.number, 0)
+			h.total = &row.total
+			calls := serveHistory(t, fake, h)
+			seedUnreadAttribution(t, ctx, pool, row.number)
+			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+			if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
+				t.Fatalf("read the unread attribution inputs: %v", err)
+			}
+			if got := calls.compare.Load(); got != 1 {
+				t.Fatalf("the backfill read %d pages of the comparison, want 1: the read stops after page 1", got)
+			}
+			read := readStoredPullRequest(t, ctx, pool, row.number)
+			var retryAfter *time.Time
+			if err := pool.QueryRow(ctx, `select attribution_retry_after from delivery_pull_requests where repo = 'acme/widgets' and number = $1`,
+				row.number).Scan(&retryAfter); err != nil {
+				t.Fatalf("read #%d's back-off: %v", row.number, err)
+			}
+			if read.Attribution != nil || retryAfter == nil || !retryAfter.After(time.Now()) {
+				t.Fatalf("#%d after a read GitHub refuses for good holds inputs %+v and retries at %v; want none stored and a retry to come", row.number, read.Attribution, retryAfter)
+			}
+			before := calls.total()
+			if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
+				t.Fatalf("read the unread attribution inputs again: %v", err)
+			}
+			if after := calls.total(); after != before {
+				t.Fatalf("the next pass made %d more calls of #%d, want none: its read backs off", after-before, row.number)
+			}
+		})
+	}
+}

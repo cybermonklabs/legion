@@ -456,6 +456,11 @@ The three share one module, which pins their dependency versions, and one image;
   The public package defines its own input type and converts it by value at the parser boundary.
   The parser version binds a body's carried inputs to the rules that read them; a reader accepts no inputs from another version.
 
+- Dispatch credits a merged pull request from its whole history, on its head row and on its delivery row.
+  GitHub lists 250 of a pull request's commits at most, so a list that may be cut decides no stored commit keys and no kept read.
+  Delivery's steps and the head writes that hold no results read's memo read the comparison of the base and the head once, then take the commit keys stored at that head and base, under a version that no parser version equals.
+  A results read, and the read-through of a recorded result, asks GitHub nothing more than the list.
+
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
   It does not exempt other imports or members in the file.

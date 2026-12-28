@@ -311,17 +311,20 @@ func nonNil(list []string) []string {
 	return list
 }
 
+// StoreAttributionInputs stores one read's attribution inputs on the delivery row of repo and
+// number, where the row still stands as it was listed (updated_at = listed), and marks them read.
+// sessions replace the row's sessions; nil keeps them, for a read that took the commits' stored
+// keys and so read no message (readAttributionInputs).
 func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
 	return storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions, "")
 }
 
 func StoreGoneAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
-	if err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions,
+	if err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, nonNil(sessions),
 		" and not attribution_inputs_stale and attribution_title_only_keys is not null"); err != nil {
 		return err
 	}
-	_, err := pool.Exec(ctx, attributionGoneBackOff, repo, number, listed)
-	return err
+	return backOffAttributionRead(ctx, pool, repo, number, listed)
 }
 
 const attributionGoneBackOff = `
@@ -329,21 +332,25 @@ const attributionGoneBackOff = `
 	set attribution_gone_since = coalesce(attribution_gone_since, now()),
 		attribution_retry_after = now() + least(interval '1 day',
 			greatest(interval '15 minutes', now() - coalesce(attribution_gone_since, now())))
-	where repo = $1 and number = $2 and updated_at = $3
-		and (attribution_inputs_stale or attribution_title_only_keys is null)`
+	where repo = $1 and number = $2 and updated_at = $3 and ` + attributionInputsUnread
+
+func backOffAttributionRead(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time) error {
+	_, err := pool.Exec(ctx, attributionGoneBackOff, repo, number, listed)
+	return err
+}
 
 func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, also string) error {
 	_, err := pool.Exec(ctx, `
 		update delivery_pull_requests
 		set attribution_title_keys = $3, attribution_cited_issues = $4, attribution_branch_keys = $5,
-			attribution_commit_keys = $6, sessions = $7, attribution_checked_at = null,
+			attribution_commit_keys = $6, sessions = coalesce($7, sessions), attribution_checked_at = null,
 			attribution_body_trailer_keys = $8, attribution_commit_trailer_keys = $9,
 			attribution_head_repo = coalesce($11, attribution_head_repo),
 			attribution_title_only_keys = $12,
 			attribution_inputs_stale = false, attribution_gone_since = null, attribution_retry_after = null, updated_at = now()
 		where repo = $1 and number = $2 and updated_at = $10`+also,
 		repo, number, nonNil(inputs.TitleKeys), nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys),
-		nonNil(inputs.CommitKeys), nonNil(sessions), nonNil(inputs.BodyTrailerKeys), nonNil(inputs.CommitTrailerKeys), listed,
+		nonNil(inputs.CommitKeys), sessions, nonNil(inputs.BodyTrailerKeys), nonNil(inputs.CommitTrailerKeys), listed,
 		inputs.HeadRepo, nonNil(inputs.TitleOnlyKeys))
 	return err
 }

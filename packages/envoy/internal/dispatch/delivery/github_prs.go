@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ErrPullRequestNotFound is a 404 or 410 from GitHub fetching a specific pull request: the pull
@@ -37,6 +39,7 @@ type FetchedPullRequest struct {
 	HeadRef        string
 	HeadRepo       string
 	FirstCommitAt  *time.Time
+	history        pullHistory
 }
 
 type githubLabel struct {
@@ -64,6 +67,7 @@ type pullRequestPayload struct {
 	Deletions      int           `json:"deletions"`
 	ChangedFiles   int           `json:"changed_files"`
 	Locked         bool          `json:"locked"`
+	Commits        *int          `json:"commits"`
 	Head           struct {
 		Ref  string `json:"ref"`
 		SHA  string `json:"sha"`
@@ -73,6 +77,7 @@ type pullRequestPayload struct {
 	} `json:"head"`
 	Base struct {
 		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
 		Repo struct {
 			Archived bool   `json:"archived"`
 			FullName string `json:"full_name"`
@@ -146,6 +151,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		HeadRef:        payload.Head.Ref,
 		HeadRepo:       headRepositoryOf(payload, owner+"/"+repo),
 		FirstCommitAt:  &firstCommitAt,
+		history:        historyOf(payload),
 	}, nil
 }
 
@@ -225,23 +231,37 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 	return payloads, nil
 }
 
-func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int) (attributionFacts, string, int, error) {
+func fetchAttributionFacts(ctx context.Context, waits pageClock, logger *slog.Logger, client *githubapp.Client, pool *store.Pool, owner, repo, repoFull string, number int, readBefore bool, reserve func(pagesLeft int) error) (facts attributionFacts, headRepo string, calls int, keysOnly bool, err error) {
 	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
 	token, err := tokenSource()
 	if err != nil {
-		return attributionFacts{}, "", 0, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
+		return attributionFacts{}, "", 0, false, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
 	}
 	payload, err := fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
-		return attributionFacts{}, "", 1, err
+		return attributionFacts{}, "", 1, false, err
 	}
-	list, err := fetchCommitList(ctx, waits, client, tokenSource, owner, repo, number)
+	facts, headRepo = payloadFacts(repoFull, payload), headRepositoryOf(payload, repoFull)
+	if readBefore && (payload.Merged || payload.MergedAt != nil) {
+		keys, err := storedCommitKeys(ctx, pool, repoFull, number, payload.Head.SHA, payload.Base.Ref, true)
+		if err != nil {
+			return attributionFacts{}, "", 1, false, err
+		}
+		if keys != nil {
+			facts.commits = keys
+			return facts, headRepo, 1, true, nil
+		}
+	}
+	pull := historyOf(payload)
+	messages, read, err := readPullRequestHistory(ctx, waits, logger, client, tokenSource, owner, repo, number, pull, reserve)
 	if err != nil {
-		return attributionFacts{}, "", 1 + list.Pages, err
+		return attributionFacts{}, "", 1 + read, false, err
 	}
-	facts := payloadFacts(repoFull, payload)
-	facts.CommitMessages = list.Messages
-	return facts, headRepositoryOf(payload, repoFull), 1 + list.Pages, nil
+	if err := storeHistoryKeys(ctx, pool, repoFull, number, pull, messages); err != nil {
+		return attributionFacts{}, "", 1 + read, false, err
+	}
+	facts.CommitMessages = messages
+	return facts, headRepo, 1 + read, false, nil
 }
 
 func commitDate(c commitPayload) (time.Time, error) {
