@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -252,12 +253,14 @@ func limitMessageSize(t *testing.T, rig *relayRig, stream string, size int32) (r
 func TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess(t *testing.T) {
 	t.Parallel()
 	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
-	refusedElsewhere := func(t *testing.T, c *accessCase) (waiting []contracts.Envelope) {
+	refusedElsewhere := func(t *testing.T, c *accessCase, projects ...string) (waiting []contracts.Envelope) {
 		if _, narrowed, err := c.rig.deps.sessions.NarrowCredentialWithin(t.Context(), accessSession, own); err != nil || !narrowed {
 			t.Fatalf("the other replica's narrowing: %t, %v", narrowed, err)
 		}
-		waiting = []contracts.Envelope{c.record(t, "INFRA", true), c.record(t, "PRIV", true)}
-		c.awaitGivenBack(t, len(waiting))
+		for _, project := range projects {
+			waiting = append(waiting, c.record(t, project, true))
+		}
+		c.awaitGivenBack(t, min(len(waiting), relayEdgeInFlight))
 		return waiting
 	}
 	for _, row := range []struct {
@@ -277,23 +280,22 @@ func TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess(t *testing.T) {
 			c.register(t, http.StatusForbidden, c.token(own...), c.topics("INFRA", "PRIV")...)
 		}},
 		{name: "another replica's refusal is followed by a registration that lost it", start: both, action: frameDrop, change: func(t *testing.T, c *accessCase) {
-			waiting := refusedElsewhere(t, c)
+			waiting := refusedElsewhere(t, c, "INFRA", "PRIV")
 			c.register(t, http.StatusOK, c.token(own...), c.topics("INFRA")...)
 			requireFrames(t, c.standIn.receive(t, 1), waiting[0])
 		}},
 		{name: "another replica's refusal is followed by a registration that has it", start: both, action: framePass, change: func(t *testing.T, c *accessCase) {
-			waiting := refusedElsewhere(t, c)
+			waiting := refusedElsewhere(t, c, "INFRA", "PRIV")
 			c.register(t, http.StatusOK, c.token(both...), c.topics("INFRA", "PRIV")...)
-			requireFrames(t, c.standIn.receive(t, 2), waiting...)
+			frames := c.standIn.receive(t, len(waiting))
+			slices.SortFunc(frames, func(a, b relayedFrame) int { return cmp.Compare(a.seq, b.seq) })
+			requireFrames(t, frames, waiting...)
 		}},
 		{name: "another replica's refusal is followed by a registration that lost it and meets a repository outage", start: both, action: frameDrop, change: func(t *testing.T, c *accessCase) {
-			refused := refusedElsewhere(t, c)
-			for range relayEdgeInFlight {
-				c.record(t, "PRIV", true)
-			}
+			waiting := refusedElsewhere(t, c, append(slices.Repeat([]string{"PRIV"}, relayEdgeInFlight+1), "INFRA")...)
 			c.rig.repositories.failWith(http.StatusServiceUnavailable)
 			c.register(t, http.StatusServiceUnavailable, c.token(own...), append(c.topics("INFRA"), "notifications.github.acme.priv.>")...)
-			requireFrames(t, c.standIn.receive(t, 1), refused[0])
+			requireFrames(t, c.standIn.receive(t, 1), waiting[len(waiting)-1])
 		}},
 		{name: "the stored entry names the same projects in another order", start: both, action: framePass, change: func(t *testing.T, c *accessCase) {
 			entry, err := c.rig.deps.sessions.Get(accessSession)
@@ -315,6 +317,7 @@ func TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			c := &accessCase{rig: newEdgeRigServing(t, both, func(relays *sessionRelays) { relays.nakDelay = 20 * time.Millisecond })}
+			c.rig.deps.consumers.consumers.SetMaxAckPending(relayEdgeInFlight)
 			c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
 			c.register(t, http.StatusOK, c.token(row.start...), c.topics(row.start...)...)
 			c.requireNone(t)
@@ -381,7 +384,7 @@ func TestAnEdgeKeepsAGithubEventWhileTheSessionsAccessChanges(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			c := &accessCase{rig: newEdgeRigServing(t, []string{"INFRA", "PRIV"}, func(relays *sessionRelays) { relays.nakDelay = 20 * time.Millisecond })}
-			c.rig.repositories.serves = []string{"INFRA", "PRIV"}
+			c.rig.repositories.serve("INFRA", "PRIV")
 			c.rig.repositories.answer("INFRA", "acme/pub")
 			c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
 			c.register(t, http.StatusOK, c.token("INFRA"), append(c.topics("INFRA"), event)...)
@@ -444,6 +447,45 @@ func TestARefusedRegistrationLeavesANewerOnesAccess(t *testing.T) {
 	if entry := leaderEntry(t, private, accessSession); stored != 1 || entry.AdmissionToken != "newer" || !slices.Equal(entry.Projects, both) {
 		t.Fatalf("after %d newer registration and the refusal the entry names %v under admission %q, want %v under the newer one's", stored, entry.Projects, entry.AdmissionToken, both)
 	}
+}
+
+// TestAListenerWhoseCopyLacksTheSessionNarrowsItsAccess: a session's token names PRIV and its next
+// one does not. The registration with that one reaches a listener whose copy of the session registry
+// does not hold the session yet, and fails. PRIV's records reach the session no more. It fails where
+// that listener decides by its own copy alone.
+func TestAListenerWhoseCopyLacksTheSessionNarrowsItsAccess(t *testing.T) {
+	t.Parallel()
+	private := newPrivateRigWith(t, privateRigOptions{nakDelay: 20 * time.Millisecond})
+	private.makePrivate(t, "INFRA")
+	private.makePrivate(t, "PRIV")
+	c := &accessCase{rig: private.edgeRig, private: private}
+	lacking, err := session.OpenSessionRegistry(t.Context(), c.rig.harness.client.Conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the other listener's session registry: %v", err)
+	}
+	lacking.StopWatch()
+	c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+	c.register(t, http.StatusOK, c.token("INFRA", "PRIV"), c.topics("INFRA", "PRIV")...)
+	c.requireNone(t)
+	if _, err := lacking.Get(accessSession); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("the other listener's copy holds the session: %v", err)
+	}
+
+	relaying := c.rig.deps.sessions
+	c.rig.deps.sessions = lacking
+	restore := limitMessageSize(t, c.rig.relayRig, "KV_"+bus.InterestBucket, 1)
+	c.register(t, http.StatusRequestEntityTooLarge, c.token("INFRA"), append(c.topics("INFRA"), "notifications.dispatch.issue.OSS.>")...)
+	restore()
+	c.rig.deps.sessions = relaying
+
+	testwait.Until(t, "the relaying listener's copy to hold the narrowed access", func() ([]string, bool) {
+		entry, err := relaying.Get(accessSession)
+		return entry.Projects, err == nil && slices.Equal(entry.Projects, []string{"INFRA"})
+	})
+	own := c.record(t, "INFRA", true)
+	c.record(t, "PRIV", true)
+	requireFrames(t, c.standIn.receive(t, 1), own)
+	c.requireNone(t)
 }
 
 func (c *accessCase) claim(t *testing.T, token string) *httptest.ResponseRecorder {

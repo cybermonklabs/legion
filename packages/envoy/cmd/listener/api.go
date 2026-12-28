@@ -3172,7 +3172,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 			return kept, err == nil
 		}
-		if brokerToken && recordsBeyond(d, body.SessionID, projects) {
+		if brokerToken && recordsBeyond(ctx, d, body.SessionID, projects) {
 			err := judged()
 			if errors.Is(err, errRegistrationContinuity) {
 				refuseUnproven(err)

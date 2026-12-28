@@ -141,9 +141,13 @@ func narrowRecorded(ctx context.Context, d *listenerDeps, sessionID string, name
 	return kept, err
 }
 
-func recordsBeyond(d *listenerDeps, sessionID string, named []string) bool {
+func recordsBeyond(ctx context.Context, d *listenerDeps, sessionID string, named []string) bool {
 	leavesOut := func(recorded []string) bool { return len(session.KeptProjects(recorded, named)) < len(recorded) }
-	if entry, err := d.sessions.Get(sessionID); err == nil && leavesOut(entry.Projects) {
+	entry, err := d.sessions.Get(sessionID)
+	if err != nil {
+		entry, _, err = d.sessions.StoredByWriter(ctx, sessionID)
+	}
+	if err != nil || leavesOut(entry.Projects) {
 		return true
 	}
 	if d.consumers == nil {
