@@ -1,4 +1,4 @@
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
 import { readFailureCause } from "../../model/surface-steps";
 import { pullsDetailSchema, pullsListSchema } from "./contract";
@@ -553,16 +553,53 @@ describe("the surface step contract", () => {
     });
   });
 
-  test("the refresh after a failed one reads the newest receipts again only of the pull requests that changed", async () => {
+  test("a Pulls retry discovers repository names from deliveries since the last kept read", async () => {
     const reads: string[] = [];
+    const historical = repo.toUpperCase();
+    const latelyWritten = repo.replace(/^[a-z]/, (first) => first.toUpperCase());
+    const later = repo.replace(/\/[a-z]/, (prefix) => prefix.toUpperCase());
+    using lookup = new Database(":memory:");
+    lookup.exec(`
+      ATTACH DATABASE ':memory:' AS events;
+      CREATE TABLE events.github_deliveries_public (repository TEXT, received_at INTEGER, written_at INTEGER);
+      CREATE TABLE pulls (repo TEXT);
+    `);
+    lookup.run("INSERT INTO pulls VALUES (?)", [repo]);
+    const deliver = lookup.query("INSERT INTO events.github_deliveries_public VALUES (?, ?, ?)");
+    deliver.run(historical, at(30), at(31));
+    deliver.run(latelyWritten, at(30), at(123));
+    deliver.run(repo, at(124), at(125));
+    deliver.run(later, at(161), at(162));
     const logged: States = (state) => (sql, params) => {
       reads.push(`${state}: ${sql.match(/^\s*\/\* ([\w:-]+) \*\//)?.[1]}`);
+      if (state === "new receipt" && sql === queries.changed) {
+        const names = sql.match(
+          /github_pulls AS \([\s\S]*?repository IN \((SELECT DISTINCT repository[\s\S]*?)\)\s+AND kind/
+        )?.[1];
+        if (!names)
+          throw new Error("The changed-pulls read did not select GitHub repository names.");
+        const bound = new Map(params);
+        const selection = names.replace(
+          /fromUnixTimestamp64Milli\(\{(\w+):Int64\}, 'UTC'\)/g,
+          (_, name: string) => {
+            const value = bound.get(name);
+            if (value === undefined || !/^\d+$/.test(value))
+              throw new Error(`The changed-pulls read did not bind ${name} to a time.`);
+            return value;
+          }
+        );
+        expect(lookup.query(selection).values().flat().toSorted()).toEqual(
+          [latelyWritten, repo].toSorted()
+        );
+        reads.push("new receipt: selected GitHub repository names");
+      }
       return states(state)(sql, params);
     };
     await publishSteps(logged, storageSequences["a failed refresh"], () => undefined);
     // The first refresh has no kept map to start from; the failed one reads nothing.
     expect(reads).toContain("history: pulls:newest");
     const after = reads.filter((read) => read.startsWith("new receipt: "));
+    expect(after).toContain("new receipt: selected GitHub repository names");
     expect(after).toContain("new receipt: pulls:newest-listed");
     expect(after).not.toContain("new receipt: pulls:newest");
   });

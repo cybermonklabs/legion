@@ -61,7 +61,7 @@ const refreshAnswers = (heads: string[], targets: string[] = [], leaving = false
       received_ms: String(leaving ? params.recentFrom : params.to),
       windowed: 0,
     }));
-  return { heads: rows(heads), targets: rows(targets) };
+  return { heads: rows(heads), "run-heads": [], targets: rows(targets) };
 };
 
 async function productionRefresh(

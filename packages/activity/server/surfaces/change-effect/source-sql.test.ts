@@ -8,7 +8,7 @@ import {
 import type { Param, StoreReader } from "../../sources/store";
 import type { EffectInput } from "./contract";
 import { type EvidenceContext, readEvidence, readMerge } from "./source";
-import { readHeads, readTargets, type SliceRead } from "./storage";
+import { readHeads, readRunHeads, readTargets, type SliceRead } from "./storage";
 
 function literal(value: Param): string {
   if (typeof value === "number") return String(value);
@@ -83,6 +83,7 @@ function run(
     delivery?: string;
     pulls?: number[];
     created?: string;
+    action?: "requested" | "completed";
   } = {}
 ) {
   return `(${[
@@ -94,8 +95,8 @@ function run(
     id,
     args.attempt ?? 1,
     8,
-    "completed",
-    3,
+    args.action ?? "completed",
+    args.action === "requested" ? 1 : 3,
     "completed",
     args.conclusion ?? "success",
     start,
@@ -343,6 +344,21 @@ const nativeRows = [
       revision: head,
     })
   ),
+  run(903, "2026-01-03 00:00:00", "2026-01-05 10:01:00", "2026-01-05 11:00:00", {
+    repository: "example/slice",
+    revision: sliced(11),
+    action: "requested",
+  }),
+  run(903, "2026-01-03 00:00:00", "2026-01-05 12:12:00", "2026-01-05 12:13:00", {
+    repository: "example/slice",
+    revision: sliced(12),
+    action: "requested",
+  }),
+  run(900, "2026-01-05 12:12:00", "2026-01-05 12:13:00", "2026-01-05 12:14:00", {
+    repository: "example/slice",
+    revision: sliced(13),
+    attempt: 2,
+  }),
 ];
 
 const deliveryColumns =
@@ -849,24 +865,29 @@ const sliceRow = (revision: string, at: string, windowed = false) => ({
 });
 
 sqlTest(
-  "the refresh reads each head written within its read, with the head's latest receipt in the slice",
+  "the refresh reads one winning run receipt per touched attempt and groups push receipts by revision",
   async () => {
     const signal = new AbortController().signal;
-    // Runs at 10:00 and 11:00 and a push at 11:30 name sliced(1), a run in the case window names
-    // sliced(2), and a push names sliced(5). sliced(3) was received before the slice, sliced(4)
-    // and sliced(6) were written after the cutoff, and a deleted branch's push and a run name no
-    // head.
-    const heads = await readHeads(store, ["example/slice"], sliceRead, signal);
-    expect(heads.toSorted((a, b) => a.revision.localeCompare(b.revision))).toEqual([
+    const repositories = ["example/slice"];
+    const full = await readRunHeads(store, repositories, sliceRead, signal);
+    expect(full.toSorted((a, b) => a.run.localeCompare(b.run))).toEqual([
+      { ...sliceRow(sliced(1), "2026-01-05T10:00:00Z"), run: "900", attempt: 1 },
+      { ...sliceRow(sliced(1), "2026-01-05T11:00:00Z"), run: "901", attempt: 1 },
+      { ...sliceRow(sliced(2), "2026-01-04T08:00:00Z", true), run: "902", attempt: 1 },
+    ]);
+    const changed = await readRunHeads(store, repositories, laterRead, signal);
+    expect(changed.toSorted((a, b) => a.run.localeCompare(b.run))).toEqual([
+      { ...sliceRow(sliced(13), "2026-01-05T12:13:00Z"), run: "900", attempt: 2 },
+      { ...sliceRow(sliced(3), "2026-01-03T08:00:00Z"), run: "903", attempt: 1 },
+      { ...sliceRow(sliced(4), "2026-01-05T11:50:00Z"), run: "904", attempt: 1 },
+    ]);
+    const pushes = await readHeads(store, repositories, sliceRead, signal);
+    expect(pushes.toSorted((a, b) => a.revision.localeCompare(b.revision))).toEqual([
       sliceRow(sliced(1), "2026-01-05T11:30:00Z"),
-      sliceRow(sliced(2), "2026-01-04T08:00:00Z", true),
       sliceRow(sliced(5), "2026-01-05T10:30:00Z"),
     ]);
-    // The later read takes the run written at 12:20, and not the run written at its cutoff.
-    expect(await readHeads(store, ["example/slice"], laterRead, signal)).toEqual([
-      sliceRow(sliced(4), "2026-01-05T11:50:00Z"),
-    ]);
-    expect(await readHeads(store, ["example/project"], sliceRead, signal)).toEqual([]);
+    expect(await readHeads(store, repositories, laterRead, signal)).toEqual([]);
+    expect(await readRunHeads(store, ["example/project"], sliceRead, signal)).toEqual([]);
   }
 );
 

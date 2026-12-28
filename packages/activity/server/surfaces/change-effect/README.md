@@ -71,9 +71,13 @@ The first-parent commits a head contains always form a prefix of that history, s
 Each answer is stored with the commit at the end of the history it was found against; after a rewrite of the default branch that commit is no longer at that position, and the answer is not used until a refresh finds it again.
 A change off that history, such as a merge into a release branch, is checked directly: the refresh takes every merged pull request's revision in those days from the store, and each configured case's revision, and records for each one off the history which heads contain it.
 One walk of every reachable commit and of every head the mirror still holds, parents first (`git rev-list --all --stdin --topo-order --reverse --parents`), gives both answers for all heads at once.
-The refresh keeps these heads and revisions, each with its latest receipt in those days and whether a receipt is in a configured case's windows (`change_effect_received`, migration `change_effect.004`), and the cutoff of the store read that found them.
-Each later refresh reads only the rows the store wrote (`written_at`) since that cutoff, from `storeVisibilityMarginMs` (15 minutes) before it, so a row that reached the store's replica up to 15 minutes after its write is still read; a row that reaches the replica later than that is read only by a whole read, after a change of the repositories or of the cases' windows. A receipt can reach the store many minutes after its receipt time, so the receipt time does not say what is new.
-A head or revision leaves the set when its latest receipt is older than sixteen days and none is in a case's windows.
+The refresh keeps the latest receipt for each pushed revision and merged change, and whether any receipt falls in a case window.
+For workflow runs it keeps the head and receipt of each attempt's highest-ranked action.
+A head stays in the set while at least one of its run attempts or pushes has a receipt in the last sixteen days or a case window.
+The refresh records its store cutoff with these rows.
+Each later refresh reads store writes (`written_at`) from `storeVisibilityMarginMs` (15 minutes) before that cutoff and reads the history of each workflow attempt those writes touch.
+The overlap allows a receipt that reaches the replica after a read to be picked up on the next refresh.
+A write that becomes visible after it falls outside the overlap needs a whole read.
 A refresh whose store read or write failed keeps the earlier cutoff, so the next refresh reads from there; a change of the mirrored repositories or of the cases' windows reads the whole sixteen days and windows again.
 The page reads these tables in one SQLite transaction per request, so a refresh that publishes during a read cannot mix two histories; it never runs git.
 A head the mirror does not hold after the fetch is stored as unknown, but an answer found at an earlier refresh is kept: whether one commit contains another never changes.
