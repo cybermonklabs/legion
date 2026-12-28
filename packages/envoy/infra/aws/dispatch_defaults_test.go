@@ -304,8 +304,8 @@ func TestDispatchBootstrapNamesEachConnectRoleByItsIndex(t *testing.T) {
 	require.Contains(t, script, `--set=connect_role_0=dispatch_password`)
 	require.Contains(t, script, `--set=connect_role_1=reader`)
 	require.Contains(t, script, `:'connect_role_0', :'connect_role_1'`)
-	require.Equal(t, 1, strings.Count(script, "--set=dispatch_password="), "the login's password keeps its own variable")
-	require.NotContains(t, script, `--set=dispatch_password=dispatch_password`)
+	require.Equal(t, 1, strings.Count(script, "getenv dispatch_password DISPATCH_DB_PASSWORD"), "the login's password keeps its own variable")
+	require.NotContains(t, script, "--set=dispatch_password")
 }
 
 // If this test fails because it is brittle, delete it.

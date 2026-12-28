@@ -10,7 +10,7 @@ import {
   selectWords,
 } from "./ask-card";
 import { checkDefineEnds, DEFINE_ROW_TIMEOUT_MS, routedRequests } from "./define-faults";
-import { modelRequests, setModelRules } from "./fake-model-helpers";
+import { modelRequests, releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { type DispatchProcess, processPinCookie } from "./harness-processes";
 import {
   deregisterKilledProcess,
@@ -35,6 +35,8 @@ test("Define ends (g): another process returns the committed definition after SI
 // Allow the browser's 15 s quiet-stream watchdog and the first reconnect delay to elapse.
 const leaseStepMs = 17_000;
 
+const reconnectHoldMs = DEFINE_ROW_TIMEOUT_MS;
+
 for (const stops of [1, 3]) {
   // SLOW(>=2s): the case kills live processes and waits for the popover to recover.
   test(`Define ends after ${stops} model ${stops === 1 ? "process stops" : "processes stop"}`, async ({
@@ -47,7 +49,10 @@ for (const stops of [1, 3]) {
     const meaning = "The check that compares the ledger with its mirror.";
     const reply = defineRule(words, meaning, []);
     const held = { ...reply, reply: { ...reply.reply, held: true } };
-    const recovered = { ...reply, reply: { ...reply.reply, chunkMs: 350 } };
+    const recovered = {
+      ...reply,
+      reply: { ...reply.reply, pauseAfter: reply.reply.text?.indexOf(" with its mirror") },
+    };
     await setModelRules(stops === 1 ? [{ ...held, once: true }, recovered] : [held]);
     const alice = await asUser(browser, "alice");
     await alice.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
@@ -99,6 +104,21 @@ for (const stops of [1, 3]) {
         const forwardedBefore = stops === 3 ? (await proxiedStreams()).length : 0;
         await killProcess(owner);
         await deregisterKilledProcess(owner);
+        const moveAttempt = (set: string) =>
+          sql(`with moved as (
+              update definitions set ${set}
+              where id = ${sqlLiteral(id)} and attempts = ${attempt}
+                and finished_at is null and heartbeat_at >= started_at
+              returning id
+            ) select count(*) from moved`);
+        if (stops === 3) {
+          expect(
+            await moveAttempt(
+              `heartbeat_at = heartbeat_at + interval '${reconnectHoldMs} milliseconds'`
+            ),
+            "the dead process's attempt is still pending"
+          ).toBe("1");
+        }
         stopped = owner;
         owner = owner === "a" ? "b" : "a";
         if (stops === 3) await page.clock.runFor(leaseStepMs);
@@ -123,14 +143,10 @@ for (const stops of [1, 3]) {
           // so model calls 2 and 3 send an empty spec.md. The one-loss case checks recovery
           // with the original record on real time.
           expect(
-            await sql(`with aged as (
-              update definitions
-              set started_at = started_at - interval '${leaseStepMs} milliseconds',
-                  heartbeat_at = heartbeat_at - interval '${leaseStepMs} milliseconds'
-              where id = ${sqlLiteral(id)} and attempts = ${attempt}
-                and finished_at is null and heartbeat_at >= started_at
-              returning id
-            ) select count(*) from aged`),
+            await moveAttempt(
+              `started_at = started_at - interval '${leaseStepMs} milliseconds',
+                heartbeat_at = heartbeat_at - interval '${reconnectHoldMs + leaseStepMs} milliseconds'`
+            ),
             "only the still-pending attempt of the dead process is aged"
           ).toBe("1");
           advancedMs += leaseStepMs;
@@ -141,6 +157,7 @@ for (const stops of [1, 3]) {
         const draft = popover.getByRole("status").locator("[data-definition-meaning]");
         await expect(draft).toBeVisible({ timeout: 25_000 });
         expect(await draft.textContent()).not.toBe(meaning);
+        await releaseModelCalls();
       }
       await expect(popover).toContainText(stops === 1 ? meaning : "the definition did not finish", {
         timeout: 30_000,
