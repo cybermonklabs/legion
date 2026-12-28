@@ -1,0 +1,1706 @@
+diff --git a/packages/envoy/internal/dispatch/delivery/pull_request_heads.go b/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
+index 02a647a6bf7bea63d0511cbd00f061885032c23e..9a2cbc290b5e6fb88469794cfeaf65f7ecbb53a9 100644
+--- a/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
++++ b/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
+@@ -1907,9 +1907,9 @@ var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)
+ // could make each wait for the other. A process that stops between the commit and this write
+ // loses the mark, and the link then reaches the row at the pull request's next event, as the
+ // attribution inputs no write reaches do; the window's read, owed in the transaction, is not lost.
+-// The mark commits in a transaction of the shared pool of its own, which takes no commit step a
+-// keyed request's context carries (store.WithoutBeforeCommit): it is the reconcile's bookkeeping of
+-// a write that has committed and marked its request's Idempotency-Key, and no part of that write.
++// The mark commits in a transaction of the shared pool of its own: it is the reconcile's
++// bookkeeping of a write that has committed and marked its request's Idempotency-Key, and no part of
++// that write.
+ func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Pool, urls []string) error {
+ 	repos, numbers := linkedPulls(urls)
+ 	if len(repos) == 0 {
+diff --git a/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go b/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go
+index 6a44f9bc3692c0378c3dc415e2a82ddfb82c897b..ed6119f4458109efe3072fe76bbb4fb143f234c2 100644
+--- a/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go
++++ b/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go
+@@ -9,6 +9,7 @@ import (
+ 	"github.com/jackc/pgx/v5"
+ 
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
++	"github.com/sjawhar/envoy/poolguard"
+ )
+ 
+ const maxQueuedConditionalEdits = 32
+@@ -50,15 +51,19 @@ func (g *conditionalEditGate) full() bool {
+ 
+ func (s *Service) AcquireConditionalEdit(ctx context.Context, artifactID string) (func(), error) {
+ 	gate := s.joinConditionalGate(artifactID)
+-	if err := s.admitConditionalEdit(ctx, artifactID, gate); err != nil {
++	err := s.admitConditionalEdit(ctx, artifactID, gate)
++	if s.afterConditionalEditAdmission != nil {
++		s.afterConditionalEditAdmission(artifactID)
++	}
++	if err != nil {
+ 		s.leaveConditionalGate(artifactID, gate)
+ 		return nil, err
+ 	}
+ 	select {
+ 	case <-gate.turn:
+-		return func() { s.releaseConditionalEdit(ctx, artifactID, gate, true) }, nil
++		return func() { s.releaseConditionalEdit(artifactID, gate, true) }, nil
+ 	case <-ctx.Done():
+-		s.releaseConditionalEdit(ctx, artifactID, gate, false)
++		s.releaseConditionalEdit(artifactID, gate, false)
+ 		return nil, ctx.Err()
+ 	}
+ }
+@@ -148,7 +153,7 @@ func lockConditionalEditQueue(ctx context.Context, tx pgx.Tx, artifactID string)
+ 	return nil
+ }
+ 
+-func (s *Service) releaseConditionalEdit(ctx context.Context, artifactID string, gate *conditionalEditGate, heldTurn bool) {
++func (s *Service) releaseConditionalEdit(artifactID string, gate *conditionalEditGate, heldTurn bool) {
+ 	gate.mu.Lock()
+ 	gate.queued--
+ 	gate.mu.Unlock()
+@@ -156,7 +161,7 @@ func (s *Service) releaseConditionalEdit(ctx context.Context, artifactID string,
+ 		gate.turn <- struct{}{}
+ 	}
+ 	defer s.leaveConditionalGate(artifactID, gate)
+-	ctx, cancel := s.clock.WithTimeout(context.WithoutCancel(ctx), conditionalEditReleaseTimeout)
++	ctx, cancel := s.clock.WithTimeout(poolguard.WithTransactionTracking(context.Background()), conditionalEditReleaseTimeout)
+ 	defer cancel()
+ 	gate.write.Lock()
+ 	defer gate.write.Unlock()
+diff --git a/packages/envoy/internal/dispatch/docs/ledger.go b/packages/envoy/internal/dispatch/docs/ledger.go
+index cebbb6bbbeede9d419df4dcb8b95b8224ff5427b..df4b87b30fe1c913d78dc607096bc3c3ea9fd21e 100644
+--- a/packages/envoy/internal/dispatch/docs/ledger.go
++++ b/packages/envoy/internal/dispatch/docs/ledger.go
+@@ -740,6 +740,13 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
+ 	return ledger.tx, true
+ }
+ 
++// A step that the transaction takes just before its COMMIT (store.BeforeCommit, the Legion fence's
++// among them) can refuse the transaction. Then no COMMIT was sent, so the outcome is known: Commit
++// returns the *store.BeforeCommitError that holds the step's error, the live writes are
++// dropped, and nothing reaches a room but one whose load had already taken in the transaction's
++// versions, which is failed and reloads the durable document. When the commit itself returns any
++// other error its outcome is taken as unknown, so the rooms the transaction wrote are failed and
++// reload the durable document.
+ func (l *Ledger) Commit(ctx context.Context) error {
+ 	return l.CommitReading(ctx, nil)
+ }
+@@ -796,8 +803,8 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
+ 			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
+ 		}
+ 	}
+-	l.takeRoomCursors()
+-	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
++	marks := l.takeRoomCursors()
++	err = l.service.commitConsuming(marks.commitContext(ctx), l.tx, captures, func(error) {
+ 		l.endRebuilds()
+ 	})
+ 	if err == nil && l.service.afterLiveCommit != nil {
+@@ -807,6 +814,16 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
+ 	}
+ 	l.versions = nil
+ 	if err != nil {
++		if errors.As(err, new(*store.BeforeCommitError)) {
++			if l.service.afterRefusedCommit != nil {
++				for _, artifactID := range l.order {
++					l.service.afterRefusedCommit(artifactID)
++				}
++			}
++			marks.failStarted(l.service, err)
++			l.Discard()
++			return err
++		}
+ 		l.fail(err)
+ 		l.flushes = nil
+ 		return err
+@@ -846,25 +863,94 @@ func (l *Ledger) noteAppended() {
+ 	}
+ }
+ 
+-func (l *Ledger) takeRoomCursors() {
++func (l *Ledger) takeRoomCursors() roomCursorMarks {
++	var marks roomCursorMarks
+ 	taken := make(map[*RoomFlush]bool, len(l.flushes))
+ 	for _, artifactID := range l.order {
+ 		write := l.live[artifactID]
+ 		if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
+ 			taken[flush] = true
+-			advanceRoomCursorThrough(flush.cursor, flush.appended(write.versions))
++			marks.advance(flush.cursor, flush.appended(write.versions))
+ 		} else {
+-			advanceRoomCursorThrough(write.point.cursor, write.versions)
+-		}
+-		for _, version := range write.versions {
+-			l.service.tookResidentVersion(artifactID, version)
++			marks.advance(write.point.cursor, write.versions)
+ 		}
++		l.service.takeResidentVersions(&marks, artifactID, write.versions)
+ 	}
+ 	for _, flush := range l.flushes {
+ 		if !taken[flush] {
+-			advanceRoomCursorThrough(flush.cursor, flush.appended(nil))
++			marks.advance(flush.cursor, flush.appended(nil))
+ 		}
+ 	}
++	return marks
++}
++
++type roomCursorMarks struct {
++	cursors []roomCursorMark
++	loads   []roomLoadMark
++	started []string
++}
++
++type roomCursorMark struct {
++	cursor  *roomCursor
++	through int64
++	above   []int64
++}
++
++type roomLoadMark struct {
++	room     string
++	load     *roomLoad
++	appended int
++}
++
++func (marks *roomCursorMarks) advance(cursor *roomCursor, versions []persistence.Version) {
++	if len(versions) > 0 {
++		marks.mark(cursor)
++	}
++	advanceRoomCursorThrough(cursor, versions)
++}
++
++func (marks *roomCursorMarks) mark(cursor *roomCursor) {
++	if cursor == nil || slices.ContainsFunc(marks.cursors, func(marked roomCursorMark) bool { return marked.cursor == cursor }) {
++		return
++	}
++	through, above := cursor.held()
++	marks.cursors = append(marks.cursors, roomCursorMark{cursor: cursor, through: through, above: above})
++}
++
++func (marks *roomCursorMarks) moved() bool {
++	return len(marks.cursors) > 0 || len(marks.loads) > 0
++}
++
++func (marks *roomCursorMarks) commitContext(ctx context.Context) context.Context {
++	if !marks.moved() {
++		return ctx
++	}
++	return store.WithStepRefused(ctx, func(error) { marks.setBack() })
++}
++
++func (marks *roomCursorMarks) setBack() {
++	for _, marked := range marks.cursors {
++		marked.cursor.mu.Lock()
++		marked.cursor.through, marked.cursor.above = marked.through, marked.above
++		marked.cursor.mu.Unlock()
++	}
++	for _, marked := range marks.loads {
++		marked.load.mu.Lock()
++		started := marked.load.instance != nil
++		if !started {
++			marked.load.appended = marked.load.appended[:marked.appended]
++		}
++		marked.load.mu.Unlock()
++		if started {
++			marks.started = append(marks.started, marked.room)
++		}
++	}
++}
++
++func (marks *roomCursorMarks) failStarted(s *Service, cause error) {
++	for _, room := range marks.started {
++		s.failRoom(room, fmt.Errorf("a room started holding versions of a commit that rolled back: %w", cause))
++	}
+ }
+ 
+ type roomCapture struct {
+diff --git a/packages/envoy/internal/dispatch/docs/pending_authors_test.go b/packages/envoy/internal/dispatch/docs/pending_authors_test.go
+index d13cb7c8ecae21889948fa3d46b438cea4c0708f..352d41435430660c2dec10d7aa23c9a5ed39b393 100644
+--- a/packages/envoy/internal/dispatch/docs/pending_authors_test.go
++++ b/packages/envoy/internal/dispatch/docs/pending_authors_test.go
+@@ -685,6 +685,17 @@ func (tx refusedCommitTx) Commit(ctx context.Context) error {
+ 	return errors.New("injected commit refusal")
+ }
+ 
++func beginRefusedAtItsStep(t *testing.T, service *Service) pgx.Tx {
++	t.Helper()
++	refuse := func(context.Context, pgx.Tx) error { return errors.New("a step refused the transaction") }
++	tx, err := service.store.Pool.Begin(store.WithFenceStep(context.Background(), refuse))
++	if err != nil {
++		t.Fatalf("begin the write: %v", err)
++	}
++	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
++	return tx
++}
++
+ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
+ 	t.Parallel()
+ 	database := storetest.Open(t)
+@@ -757,6 +768,143 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
+ 	}
+ }
+ 
++// A commit that a step refused before its COMMIT (a *store.BeforeCommitError, as the Legion
++// fence's step refuses one) is known to have rolled back, which a commit that failed otherwise is
++// not: the room the write was made on, whose cursor the commit advanced through the write's version
++// before it committed (takeRoomCursors), stands where it stood and holds its text, that
++// room does not fail, and the write's slot is released. A commit that failed otherwise still fails
++// the room, which reloads the durable document (TestFailedLiveWritesReloadTheDurableDocument).
++func TestACommitRefusedBeforeItsCOMMITLeavesItsRoomAsItWas(t *testing.T) {
++	t.Parallel()
++	for _, row := range []struct {
++		name  string
++		fails bool
++	}{
++		{name: "refused before its COMMIT"},
++		{name: "failed at its COMMIT", fails: true},
++	} {
++		t.Run(row.name, func(t *testing.T) {
++			t.Parallel()
++			service, artifactID := newTestService(t)
++			service.hooks = newTestHooks()
++			seedServiceText(t, service, artifactID, "before")
++			ctx := context.Background()
++			if err := service.warmLiveDocument(ctx, artifactID); err != nil {
++				t.Fatalf("load the room: %v", err)
++			}
++			live := service.srv.GetDoc(artifactID)
++			cursor := service.cursorOf(live)
++			if cursor == nil {
++				t.Fatal("the room keeps no cursor")
++			}
++			through, above := cursor.held()
++			var tx pgx.Tx
++			if row.fails {
++				plain, err := service.store.Pool.Begin(ctx)
++				if err != nil {
++					t.Fatalf("begin the write: %v", err)
++				}
++				defer func() { _ = plain.Rollback(ctx) }()
++				tx = refusedCommitTx{Tx: plain}
++			} else {
++				tx = beginRefusedAtItsStep(t, service)
++			}
++			joined, ledger := service.Join(ctx, tx)
++			defer ledger.Discard()
++			if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
++				t.Fatalf("apply the write: %v", err)
++			}
++			write := ledger.live[artifactID]
++			if write == nil || write.point.cursor != cursor || len(write.versions) == 0 {
++				t.Fatal("the write appended no update on the room's own fork, so its commit advances no cursor of the room")
++			}
++			err := ledger.Commit(ctx)
++			counters, countErr := service.RoomCounters(artifactID)
++			if countErr != nil {
++				t.Fatalf("read the room's counters: %v", countErr)
++			}
++			if row.fails {
++				if err == nil || errors.As(err, new(*store.BeforeCommitError)) || counters.RoomFailures != 1 {
++					t.Fatalf("the commit answered %v and failed %d rooms, want its failure and the room failed", err, counters.RoomFailures)
++				}
++				return
++			}
++			if !errors.As(err, new(*store.BeforeCommitError)) {
++				t.Fatalf("the commit answered %v, want the step's refusal", err)
++			}
++			if counters.RoomFailures != 0 {
++				t.Fatalf("the refused commit failed %d rooms, want none", counters.RoomFailures)
++			}
++			if gotThrough, gotAbove := cursor.held(); gotThrough != through || !slices.Equal(gotAbove, above) {
++				t.Fatalf("the room's cursor holds every update through %d and %v after the refused commit, want %d and %v as before it",
++					gotThrough, gotAbove, through, above)
++			}
++			if !write.finished {
++				t.Fatal("the refused write still holds its room's slot")
++			}
++			if service.srv.GetDoc(artifactID) != live {
++				t.Fatal("the room was replaced after the refused commit")
++			}
++			if text, err := service.Text(ctx, artifactID); err != nil || text != "before\n" {
++				t.Fatalf("the live document reads %q (%v) after the refused commit, want %q as before it", text, err, "before\n")
++			}
++		})
++	}
++}
++
++// A browser's append waits on the document's advisory lock while a transaction of this process
++// writes the same document, and takes that lock the instant the transaction drops it. A step whose
++// statements all succeeded and that then refuses the transaction rolls it back, which drops the
++// lock with nothing written, and the cursor its commit advanced (takeRoomCursors) is set back before
++// that rollback (store.WithStepRefused), while the lock is still held. So a browser's append made in
++// the moment after the rollback (afterRefusedCommit), before the refused write has even released its
++// slot, finds its room's cursor at the head the rollback left, is stored, and fails no room. Set
++// back after the rollback instead, the append read a cursor past the head, was refused as a replaced
++// history and failed the room.
++func TestABrowserAppendRightAfterARefusedWriteIsStored(t *testing.T) {
++	t.Parallel()
++	service, artifactID := newTestService(t)
++	service.settle = time.Hour
++	service.hooks = newTestHooks()
++	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
++	ctx := context.Background()
++	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
++		t.Fatalf("load the room: %v", err)
++	}
++	appended := false
++	service.afterRefusedCommit = func(room string) {
++		if room != artifactID || appended {
++			return
++		}
++		appended = true
++		requireRoomStillWrites(t, service, artifactID, 1)
++	}
++	joined, ledger := service.Join(ctx, beginRefusedAtItsStep(t, service))
++	defer ledger.Discard()
++	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{
++		{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
++	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
++		t.Fatalf("an agent's edit into the resident room: %v", err)
++	}
++	if err := ledger.Commit(ctx); !errors.As(err, new(*store.BeforeCommitError)) {
++		t.Fatalf("the agent's commit answered %v, want the step's refusal", err)
++	}
++	if !appended {
++		t.Fatal("nothing appended between the refused write's rollback and the release of its slot, so nothing here is tested")
++	}
++	counters, err := service.RoomCounters(artifactID)
++	if err != nil {
++		t.Fatalf("read the room's counters: %v", err)
++	}
++	if counters.RoomFailures != 0 {
++		t.Fatalf("%d rooms failed around the refused write, want none", counters.RoomFailures)
++	}
++	stored := storedMarkdown(t, service.store, artifactID)
++	if !strings.Contains(stored, "Writing again as peer 1.") || strings.Contains(stored, "Agent's paragraph.") {
++		t.Fatalf("the stored document = %q, want the browser's paragraph and not the refused write's", stored)
++	}
++}
++
+ func uploadOn(t *testing.T, service *Service, artifactID, markdown string, uploader model.Actor) {
+ 	t.Helper()
+ 	ctx := context.Background()
+diff --git a/packages/envoy/internal/dispatch/docs/room_behind_head_test.go b/packages/envoy/internal/dispatch/docs/room_behind_head_test.go
+index aabc6271c06110318762a8f8a3d7202e2697bc47..fd42910fa8e4fca7091bd0e01865ad1b6e8760b2 100644
+--- a/packages/envoy/internal/dispatch/docs/room_behind_head_test.go
++++ b/packages/envoy/internal/dispatch/docs/room_behind_head_test.go
+@@ -1807,7 +1807,7 @@ func TestAMarginWriteFromAWarmForkKeepsTheRenderingOfTheRoomItWasForkedFrom(t *t
+ // A room that loads while this process's own write commits is not born behind the head. ygo
+ // publishes no document for a room that is still loading (Server.GetDoc), so the commit finds no
+ // cursor of that room to record its version on and the publish that would is behind the load: the
+-// version goes to the record the load leaves its instance (roomLoad, tookResidentVersion), and the
++// version goes to the record the load leaves its instance (roomLoad, takeResidentVersions), and the
+ // room the load starts stands at the head. Born one behind, that room's derived writes would be
+ // refused until a catch-up read back from the store an update the room was about to receive.
+ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T) {
+@@ -1883,12 +1883,79 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
+ 	}
+ }
+ 
++// A room whose load begins while a live write's commit records its versions on the room's
++// instances, and whose commit a step then refuses before its COMMIT, stands at the head the
++// rollback leaves. The commit looks the room's load and its resident document up once, and marks
++// and records its versions on what that lookup found (takeResidentVersions), so the refusal sets
++// back every record it moved, but on a load that starts between the record and the refusal, whose
++// room the refusal fails (Ledger.Commit). The load here begins between the lookup and the record
++// (afterResidentLookup): it takes none of the refused versions in, and the room it starts holds
++// only what the store holds. A record of the versions on that load, which no mark names, would
++// start the room one past the head: a version the store never held, which would let a derived
++// write through rendered from a document missing the update stored at that version.
++func TestARoomWhoseLoadBeginsAsARefusedCommitRecordsItsVersionsStandsAtTheHead(t *testing.T) {
++	t.Parallel()
++	service, artifactID := newTestService(t)
++	service.settle = time.Hour
++	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
++	closeDocumentRoom(t, service, artifactID)
++
++	loaded := make(chan error, 1)
++	var began atomic.Bool
++	service.afterResidentLookup = func(room string) {
++		if room != artifactID || !began.CompareAndSwap(false, true) {
++			return
++		}
++		before, _ := service.roomLoads.Load(room)
++		go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
++		waitFor(t, 0, "the room's load to begin between the commit's lookup and its record", func() bool {
++			now, ok := service.roomLoads.Load(room)
++			return ok && now != before
++		})
++	}
++
++	read := storedHead(t, service.store, artifactID)
++	ctx := context.Background()
++	tx := beginRefusedAtItsStep(t, service)
++	if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
++		t.Fatalf("lock document owner: %v", err)
++	}
++	joined, ledger := service.Join(ctx, tx)
++	defer ledger.Discard()
++	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{
++		{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
++	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
++		t.Fatalf("apply the write: %v", err)
++	}
++	if err := ledger.commit(ctx); !errors.As(err, new(*store.BeforeCommitError)) {
++		t.Fatalf("the write's commit answered %v, want a refusal before its COMMIT", err)
++	}
++	if !began.Load() {
++		t.Fatal("the commit never looked up the room's instances, so nothing here is tested")
++	}
++	if err := <-loaded; err != nil {
++		t.Fatalf("load the room that began loading during the refused commit: %v", err)
++	}
++	if head := storedHead(t, service.store, artifactID); head != read {
++		t.Fatalf("the document's head is %d after the refused write, want %d, where it stood", head, read)
++	}
++	if live := service.srv.GetDoc(artifactID); live == nil {
++		t.Fatal("the room that began loading during the refused commit is not resident")
++	} else if through := service.cursorOf(live).heldThrough(); through != read {
++		t.Fatalf("the room that began loading during the refused commit stands at version %d, want the head %d: it took in a version the rollback left unstored", through, read)
++	}
++	requireRoomStillWrites(t, service, artifactID, 1)
++	if stored := storedMarkdown(t, service.store, artifactID); strings.Contains(stored, "Agent's paragraph.") {
++		t.Fatalf("the stored document = %q, holding the refused write's paragraph", stored)
++	}
++}
++
+ // A room that fails under a repair of this process's is not evicted and reloaded while that
+ // repair commits. A repair - the block-id backfill's stamp here, settlement's on the same
+ // shape - is written into one room instance before it is appended (applySuppressed), and nothing
+ // replays it into a room that loaded since but that room's own catch-up: such a room would hold
+ // none of the repair, stand behind the head, and have to be refused its derived writes, since
+-// crediting it with the version (tookResidentVersion, which a live write's commit does call
++// crediting it with the version (takeResidentVersions, which a live write's commit does call
+ // because its publish then applies the update to the room it reaches) would let its catch-up skip
+ // the repair and this process version text it never saw.
+ //
+diff --git a/packages/envoy/internal/dispatch/docs/roomcursor.go b/packages/envoy/internal/dispatch/docs/roomcursor.go
+index eab41d7f43e9be4fde225e404962708a73472dee..06b9f1d3242f551398643fb03defa30ed882f9fe 100644
+--- a/packages/envoy/internal/dispatch/docs/roomcursor.go
++++ b/packages/envoy/internal/dispatch/docs/roomcursor.go
+@@ -93,14 +93,17 @@ func (s *Service) takeLoadedState(room string) []byte {
+ 	return nil
+ }
+ 
+-func (load *roomLoad) took(version persistence.Version) {
++func (load *roomLoad) takeMarked(marks *roomCursorMarks, room string, versions []persistence.Version) {
+ 	load.mu.Lock()
+ 	defer load.mu.Unlock()
+ 	if load.instance != nil {
+-		advanceRoomCursor(&load.instance.cursor, version)
++		marks.advance(&load.instance.cursor, versions)
+ 		return
+ 	}
+-	load.appended = append(load.appended, int64(version))
++	marks.loads = append(marks.loads, roomLoadMark{room: room, load: load, appended: len(load.appended)})
++	for _, version := range versions {
++		load.appended = append(load.appended, int64(version))
++	}
+ }
+ 
+ func (load *roomLoad) start(deletes int64) *roomInstance {
+@@ -114,13 +117,25 @@ func (load *roomLoad) start(deletes int64) *roomInstance {
+ 	return load.instance
+ }
+ 
+-func (s *Service) tookResidentVersion(room string, version persistence.Version) {
++func (s *Service) takeResidentVersions(marks *roomCursorMarks, room string, versions []persistence.Version) {
++	if len(versions) == 0 {
++		return
++	}
++	var load *roomLoad
+ 	if loading, ok := s.roomLoads.Load(room); ok {
+-		loading.(*roomLoad).took(version)
++		load = loading.(*roomLoad)
+ 	}
++	var cursor *roomCursor
+ 	if live := s.srv.GetDoc(room); live != nil {
+-		advanceRoomCursor(s.cursorOf(live), version)
++		cursor = s.cursorOf(live)
++	}
++	if s.afterResidentLookup != nil {
++		s.afterResidentLookup(room)
++	}
++	if load != nil {
++		load.takeMarked(marks, room, versions)
+ 	}
++	marks.advance(cursor, versions)
+ }
+ 
+ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, retired map[crdt.ClientID]struct{}, refused map[crdt.ClientID]uint64, deletes int64) *roomInstance {
+diff --git a/packages/envoy/internal/dispatch/docs/service.go b/packages/envoy/internal/dispatch/docs/service.go
+index d4c2d783d01554908f0f91100be81f580b740cf2..2c0d7ec1c9e43e6f6deb3ecd9c6387a4502828e0 100644
+--- a/packages/envoy/internal/dispatch/docs/service.go
++++ b/packages/envoy/internal/dispatch/docs/service.go
+@@ -191,6 +191,8 @@ type Service struct {
+ 	beforeObserveUpdate         func(room string)
+ 	afterCreditUpdate           func(room string)
+ 	afterLiveCommit             func(room string)
++	afterRefusedCommit          func(room string)
++	afterResidentLookup         func(room string)
+ 	beforeFlushMeasure          func(room string)
+ 	afterBackfillRead           func(room string)
+ 	afterPublishRefused         func(room string)
+@@ -275,6 +277,8 @@ type Service struct {
+ 	hostname                    string
+ 	logger                      *slog.Logger
+ 	beforePeerApply             func(room string)
++
++	afterConditionalEditAdmission func(artifactID string)
+ }
+ 
+ func (s *Service) log() *slog.Logger {
+@@ -1379,9 +1383,10 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
+ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledger, room string, committed authorCapture, ended func(error)) (advanced bool, err error) {
+ 	captures := []roomCapture{{room: room, capture: committed}}
+ 	var appended []persistence.Version
++	var marks roomCursorMarks
+ 	if flush := ledger.flushFor(room); flush != nil {
+ 		appended = flush.appended(nil)
+-		advanceRoomCursorThrough(flush.cursor, appended)
++		marks.advance(flush.cursor, appended)
+ 		advanced = len(appended) > 0
+ 		captures = append(captures, flushCapture(flush))
+ 	}
+@@ -1390,7 +1395,10 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
+ 		s.beforeSettleCommit(room)
+ 	}
+ 	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
+-	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
++	if err := s.commitConsuming(marks.commitContext(ctx), tx, captures, ended); err != nil {
++		if errors.As(err, new(*store.BeforeCommitError)) {
++			return false, err
++		}
+ 		return advanced, err
+ 	}
+ 	if advanced {
+diff --git a/packages/envoy/internal/dispatch/docs/settlement.go b/packages/envoy/internal/dispatch/docs/settlement.go
+index 62abe31e40e3e1ba460f4e2f1d670b1fe1073e3c..928f434a83dcd31da2713fa740204161e3c5df93 100644
+--- a/packages/envoy/internal/dispatch/docs/settlement.go
++++ b/packages/envoy/internal/dispatch/docs/settlement.go
+@@ -131,34 +131,15 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
+ 	if step, outcome := settle.take(parent, mayLoad); step != settleOn {
+ 		return outcome
+ 	}
+-	ledger := &Ledger{service: s, ownTx: true}
+-	defer ledger.Discard()
+ 	settle.cursor = s.cursorOf(settle.doc)
+-	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor))
+-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
+-	if err != nil {
+-		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
+-	}
+-	defer tx.Rollback(ctx)
+-	if s.hooks != nil {
+-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName); err != nil {
+-			return settle.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
+-		}
+-	}
+-	ledger.writer = tx
+-	settle.ledger, settle.tx = ledger, tx
+-	owner, open, err := lockArtifactOwner(ctx, tx, room)
++	ctx, end, err := settle.begin(parent)
++	defer end()
+ 	if err != nil {
+ 		return settle.stoppedShort(err)
+ 	}
+-	settle.owner, settle.issueClosed = owner, !open
+-	if owner.Removed {
++	if settle.owner.Removed {
+ 		return settleOutcome{}
+ 	}
+-	if err := lockSettlementFence(ctx, tx, room); err != nil {
+-		return settle.stoppedShort(err)
+-	}
+-	ctx = withOwnerVerified(ctx)
+ 	if step, outcome := settle.readLocked(ctx, parent); step != settleOn {
+ 		return outcome
+ 	}
+@@ -179,6 +160,39 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
+ 	return outcome
+ }
+ 
++func (st *settlement) begin(parent context.Context) (context.Context, func(), error) {
++	s, room := st.service, st.room
++	ledger := &Ledger{service: s, ownTx: true}
++	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), st.cursor))
++	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
++	if err != nil {
++		return nil, ledger.Discard, fmt.Errorf("begin document transaction: %w", err)
++	}
++	end := func() {
++		_ = tx.Rollback(ctx)
++		ledger.Discard()
++	}
++	if s.hooks != nil {
++		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName); err != nil {
++			return nil, end, fmt.Errorf("name the settlement transaction: %w", err)
++		}
++	}
++	ledger.writer = tx
++	st.ledger, st.tx = ledger, tx
++	owner, open, err := lockArtifactOwner(ctx, tx, room)
++	if err != nil {
++		return nil, end, err
++	}
++	st.owner, st.issueClosed = owner, !open
++	if owner.Removed {
++		return nil, end, nil
++	}
++	if err := lockSettlementFence(ctx, tx, room); err != nil {
++		return nil, end, err
++	}
++	return withOwnerVerified(ctx), end, nil
++}
++
+ func lockSettlementFence(ctx context.Context, tx pgx.Tx, artifactID string) error {
+ 	return write(ctx, tx, func(b *store.WriteBatch) error {
+ 		b.QueueLockWait(fmt.Sprintf("take the revision fence of document %s", artifactID), `
+@@ -273,6 +287,9 @@ func (st *settlement) roomRefusedUpdate() bool {
+ }
+ 
+ func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
++	if st.stamp != nil && len(st.slots) == 1 && errors.As(err, new(*store.BeforeCommitError)) {
++		return st.storeStampAlone(err)
++	}
+ 	if advanced && len(st.slots) == 0 {
+ 		st.service.failRoom(st.room, err)
+ 		return settleOutcome{next: settleRoomFailed, err: err}
+@@ -280,6 +297,27 @@ func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
+ 	return st.abandon(err)
+ }
+ 
++func (st *settlement) storeStampAlone(refusal error) settleOutcome {
++	ctx, end, err := st.begin(context.Background())
++	defer end()
++	switch {
++	case err != nil:
++		return st.abandon(err)
++	case st.owner.Removed:
++		return st.abandon(refusal)
++	}
++	if err := st.service.lockSettlementCursor(ctx, st.tx, st.room); err != nil {
++		return st.abandon(err)
++	}
++	if step, outcome := st.catchUpToHead(ctx, ctx); step != settleOn {
++		return outcome
++	}
++	if stored, outcome := st.commitStamp(ctx); !stored {
++		return outcome
++	}
++	return st.stoppedShort(refusal)
++}
++
+ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome) {
+ 	s, room, state := st.service, st.room, st.state
+ 	st.reconciled, st.reconciledAt = st.read, settlementRead{point: st.first.point, through: st.first.through}
+@@ -358,32 +396,32 @@ func (st *settlement) stampRead(ctx context.Context, read settlementRead, render
+ 	return nil
+ }
+ 
+-func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcome) {
++func (st *settlement) commitStamp(ctx context.Context) (stored bool, outcome settleOutcome) {
+ 	s, room, tx := st.service, st.room, st.tx
+ 	if err := st.ledger.storeRepair(ctx, tx, room, st.cursor, st.stamp); err != nil {
+-		return settleDone, st.abandon(fmt.Errorf("store superseded document identity update: %w", err))
++		return false, st.abandon(fmt.Errorf("store superseded document identity update: %w", err))
+ 	}
+ 	if st.roomRefusedUpdate() {
+-		return settleDone, st.endOnRefusedUpdate()
++		return false, st.endOnRefusedUpdate()
+ 	}
+ 	identityUpdate, err := mergeUpdates(st.updates)
+ 	if err != nil {
+-		return settleDone, st.abandon(err)
++		return false, st.abandon(err)
+ 	}
+ 	if err := s.srv.BroadcastUpdate(ctx, room, identityUpdate); err != nil {
+-		return settleDone, st.abandon(fmt.Errorf("broadcast superseded document identity update: %w", err))
++		return false, st.abandon(fmt.Errorf("broadcast superseded document identity update: %w", err))
+ 	}
+ 	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.carried); err != nil {
+-		return settleDone, st.abandon(err)
++		return false, st.abandon(err)
+ 	}
+ 	if err := st.ledger.runQueue(ctx, nil); err != nil {
+-		return settleDone, st.abandon(err)
++		return false, st.abandon(err)
+ 	}
+ 	if advanced, err := s.commitSettlement(ctx, tx, st.ledger, room, authorCapture{}, nil); err != nil {
+-		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit superseded document identity update: %w", err))
++		return false, st.commitFailed(advanced, fmt.Errorf("commit superseded document identity update: %w", err))
+ 	}
+ 	st.finishSlots()
+-	return settleDone, settleOutcome{}
++	return true, settleOutcome{}
+ }
+ 
+ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcome) {
+diff --git a/packages/envoy/internal/dispatch/docs/settlement_read.go b/packages/envoy/internal/dispatch/docs/settlement_read.go
+index 701894aa556611f0ef76235527fdfc3baf41da60..63867dd6a7c21415b53f8d6bac96d069adc85e8e 100644
+--- a/packages/envoy/internal/dispatch/docs/settlement_read.go
++++ b/packages/envoy/internal/dispatch/docs/settlement_read.go
+@@ -39,38 +39,8 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
+ 	if s.afterSettleLock != nil {
+ 		s.afterSettleLock(room)
+ 	}
+-	if st.roomRefusedUpdate() {
+-		return settleDone, st.endOnRefusedUpdate()
+-	}
+-	head, deletes, err := currentHeadAndDeletes(ctx, tx, room)
+-	if err != nil {
+-		return settleDone, st.stoppedShort(err)
+-	}
+-	if s.closeStaleRoom(room, s.instanceOf(st.doc), deletes) {
+-		return settleDone, st.endOnRefusedUpdate()
+-	}
+-	st.readHead = head
+-	if st.cursor != nil && st.cursor.heldThrough() != head {
+-		outcome, err := s.catchUpRoom(ctx, tx, room, st.doc)
+-		switch {
+-		case err != nil:
+-			return settleDone, st.stoppedShort(err)
+-		case outcome == catchUpGone:
+-			return settleDone, st.stoppedShort(fmt.Errorf("catch the room up to the durable head: %w", errRoomReplaced))
+-		case outcome == catchUpReplaced:
+-			_ = tx.Rollback(ctx)
+-			refusal := fmt.Errorf("%w: room %s holds the document through update %d, and the stored history was replaced under it (head %d)",
+-				ErrRoomBehindHead, room, st.cursor.heldThrough(), head)
+-			if parent.Err() != nil {
+-				return settleDone, st.stoppedShort(refusal)
+-			}
+-			s.reloadReplacedRoom(parent, room, state, st.generation, st.doc, refusal)
+-			return settleDone, settleOutcome{next: settleReloaded}
+-		}
+-		if through := st.cursor.heldThrough(); through != head {
+-			return settleDone, st.stoppedShort(fmt.Errorf("%w: room %s holds the document through update %d after its catch-up, the stored document stands at %d",
+-				ErrRoomBehindHead, room, through, head))
+-		}
++	if step, outcome := st.catchUpToHead(ctx, parent); step != settleOn {
++		return settleDone, outcome
+ 	}
+ 	first, err := s.readSettlementTree(state, st.doc, room, s.afterSettleAuthorsTake, false)
+ 	if err != nil {
+@@ -95,3 +65,42 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
+ 	}
+ 	return settleOn, settleOutcome{}
+ }
++
++func (st *settlement) catchUpToHead(ctx context.Context, parent context.Context) (settleStep, settleOutcome) {
++	s, room, tx := st.service, st.room, st.tx
++	if st.roomRefusedUpdate() {
++		return settleDone, st.endOnRefusedUpdate()
++	}
++	head, deletes, err := currentHeadAndDeletes(ctx, tx, room)
++	if err != nil {
++		return settleDone, st.abandon(err)
++	}
++	if s.closeStaleRoom(room, s.instanceOf(st.doc), deletes) {
++		return settleDone, st.endOnRefusedUpdate()
++	}
++	st.readHead = head
++	if st.cursor == nil || st.cursor.heldThrough() == head {
++		return settleOn, settleOutcome{}
++	}
++	outcome, err := s.catchUpRoom(ctx, tx, room, st.doc)
++	switch {
++	case err != nil:
++		return settleDone, st.abandon(err)
++	case outcome == catchUpGone:
++		return settleDone, st.abandon(fmt.Errorf("catch the room up to the durable head: %w", errRoomReplaced))
++	case outcome == catchUpReplaced:
++		_ = tx.Rollback(ctx)
++		refusal := fmt.Errorf("%w: room %s holds the document through update %d, and the stored history was replaced under it (head %d)",
++			ErrRoomBehindHead, room, st.cursor.heldThrough(), head)
++		if parent.Err() != nil || len(st.slots) > 0 {
++			return settleDone, st.abandon(refusal)
++		}
++		s.reloadReplacedRoom(parent, room, st.state, st.generation, st.doc, refusal)
++		return settleDone, settleOutcome{next: settleReloaded}
++	}
++	if through := st.cursor.heldThrough(); through != head {
++		return settleDone, st.abandon(fmt.Errorf("%w: room %s holds the document through update %d after its catch-up, the stored document stands at %d",
++			ErrRoomBehindHead, room, through, head))
++	}
++	return settleOn, settleOutcome{}
++}
+diff --git a/packages/envoy/internal/dispatch/docs/testhooks.go b/packages/envoy/internal/dispatch/docs/testhooks.go
+index a9fc94939977bfa6280f613d0f24617856417a7b..02d3f4203263a5689bff1310255b6f1cc7f71b55 100644
+--- a/packages/envoy/internal/dispatch/docs/testhooks.go
++++ b/packages/envoy/internal/dispatch/docs/testhooks.go
+@@ -321,9 +321,9 @@ const SettlementApplicationName = "dispatch-settlement"
+ // AfterSettleVersionWriteForTest sets the hook a settlement that writes a version runs once it has
+ // queued that version, past its last check of the room's generation and before its write phase
+ // (afterSettleVersionWrite): a settlement armed while it waits there runs once it has committed.
+-// A test holds a settlement there to arm the resumption's behind it (package api's, once the api
+-// piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement reads it unlocked; an error it returns
+-// abandons the settlement.
++// Tests in package api hold a close's settlement there while they raise the Legion fence, so the
++// fence refuses the settlement at its step. It is set before the service settles anything, since
++// a settlement reads it unlocked; an error it returns abandons the settlement.
+ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
+ 	s.afterSettleVersionWrite = hook
+ }
+@@ -337,6 +337,31 @@ func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
+ 	s.beforeSettleStart = hook
+ }
+ 
++// AfterConditionalEditAdmissionForTest sets the hook a conditional edit runs once its admission
++// has ended, stored or refused, and before AcquireConditionalEdit returns to the
++// request, whose own transaction begins after (afterConditionalEditAdmission). Tests in package api
++// read the document's queue rows there, to see whether an admission a raise of the Legion fence
++// refused stored anything, which the request's later release would hide. It is set before the
++// service admits any edit, since an admission reads it unlocked.
++func (s *Service) AfterConditionalEditAdmissionForTest(hook func(artifactID string)) {
++	s.afterConditionalEditAdmission = hook
++}
++
++// QueuedConditionalEditsForTest is this process's own count of the document's queued conditional
++// edits, which its doc_conditional_edit_queue row records (conditionalEditGate.queued), or 0 where
++// no edit holds the document's gate. Tests in package api read it beside that row, to see that a
++// refused edit's release sets both back.
++func (s *Service) QueuedConditionalEditsForTest(artifactID string) int {
++	value, held := s.conditionalGates.Load(artifactID)
++	if !held {
++		return 0
++	}
++	gate := value.(*conditionalEditGate)
++	gate.mu.Lock()
++	defer gate.mu.Unlock()
++	return gate.queued
++}
++
+ // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
+ // (resumeOwedSettlements): it arms the settlement of at most settlementResumeBatch documents whose
+ // pending-settlement row is at least age old, those no pass has tried first, as
+diff --git a/packages/envoy/internal/dispatch/store/dispatch_reader_test.go b/packages/envoy/internal/dispatch/store/dispatch_reader_test.go
+index 193f2b85cada13f4ae09d5ca5b3a4b4ac40973f5..f57e2318d327130274fa3bc99854faec340b0346 100644
+--- a/packages/envoy/internal/dispatch/store/dispatch_reader_test.go
++++ b/packages/envoy/internal/dispatch/store/dispatch_reader_test.go
+@@ -39,6 +39,18 @@ var withheldAfterTheCutover = []string{"passkey_links.token_sha256", "workflow_r
+ 
+ const readerColumnBeforeTheCutover = "pull_request_heads.ci_read_whole_sha"
+ 
++var readerLegionFenceColumns = []string{
++	"issue_role_holder_revisions.issue_key",
++	"issue_role_holder_revisions.revision",
++	"issue_role_holder_revisions.xid",
++	"legion_fences.epoch",
++	"legion_fences.project_key",
++	"legion_fences.raised_at",
++	"legion_fences.raised_by",
++	"server_process_fence_protocols.fence_protocol",
++	"server_process_fence_protocols.instance",
++}
++
+ var readerRunReportColumns = []string{
+ 	"duty_lease_generations.generation",
+ 	"duty_lease_generations.name",
+@@ -187,8 +199,10 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
+ 	}
+ 	tx := readerTx(t, st)
+ 	columns := readColumnCensus(t, tx)
+-	if unread := unreadColumns(columns); !slices.Equal(unread, []string{readerColumnBeforeTheCutover}) {
+-		t.Errorf("reader cannot read %v at the cutover, want %s alone; name non-secret columns in the grant migration", unread, readerColumnBeforeTheCutover)
++	wantUnread := append(slices.Clone(readerLegionFenceColumns), readerColumnBeforeTheCutover)
++	slices.Sort(wantUnread)
++	if unread := unreadColumns(columns); !slices.Equal(unread, wantUnread) {
++		t.Errorf("reader cannot read %v at the cutover, want %v alone; name non-secret columns in the grant migration", unread, wantUnread)
+ 	}
+ 	if !columns["schema_migrations.version"] {
+ 		t.Error("reader cannot read schema_migrations.version after the runner's migrate")
+@@ -230,7 +244,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
+ 				t.Fatal(err)
+ 			}
+ 			tx := readerTx(t, st)
+-			wantUnread := append(slices.Clone(readerRunReportColumns),
++			wantUnread := append(slices.Concat(readerRunReportColumns, readerLegionFenceColumns),
+ 				"artifact_version_forms.task_run_starts",
+ 				"issue_folds.key",
+ 				"issue_folds.key_folded",
+diff --git a/packages/envoy/internal/dispatch/store/integration/check_constraints_test.go b/packages/envoy/internal/dispatch/store/integration/check_constraints_test.go
+index 24462a9cb47885a3ce56d20ffa83e51c72d3b224..8ba3fdcca1297e409837fc3ba78c1baf4c1cd953 100644
+--- a/packages/envoy/internal/dispatch/store/integration/check_constraints_test.go
++++ b/packages/envoy/internal/dispatch/store/integration/check_constraints_test.go
+@@ -323,6 +323,7 @@ var checkKinds = map[string]checkClass{
+ 	"issue_components.issue_components_mode_check":                                    onlySQL("the component write paths use SQL mode literals rather than a Go enum"),
+ 	"issue_links.issue_links_check":                                                   rowInvariant,
+ 	"issue_links.issue_links_kind_check":                                              onlySQL("replaceBlockers writes the SQL literal blocked_by, not a Go enum"),
++	"issue_role_holder_revisions.issue_role_holder_revisions_revision_check":          numericInvariant,
+ 	"issue_role_holders.issue_role_holders_session_check":                             canonicalText,
+ 	"issue_role_session_holders.issue_role_session_holders_session_check":             canonicalText,
+ 	"issue_resolved_fill.issue_resolved_fill_singleton_check":                         singleton,
+@@ -331,6 +332,8 @@ var checkKinds = map[string]checkClass{
+ 	"issues.issues_task_progress_complete":                                            rowInvariant,
+ 	"item_person_mentions.item_person_mentions_check":                                 rowInvariant,
+ 	"legion_event_cursors.legion_event_cursors_check":                                 rowInvariant,
++	"legion_fences.legion_fences_epoch_check":                                         onlySQL("refuseFenceInput refuses an epoch below 1 with 400 FENCE_INPUT before RaiseFence writes it; the check holds the stored epoch to the same bound, and no Go predicate reads the stored row"),
++	"legion_fences.legion_fences_raised_by_check":                                     canonicalText,
+ 	"legion_reads.legion_reads_bytes_check":                                           numericInvariant,
+ 	"legion_reads.legion_reads_check":                                                 rowInvariant,
+ 	"machine_login_revocations.machine_login_revocations_email_check":                 canonicalText,
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..a30b985a88b95deb6391fde79c6255d994f4c488
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql
+@@ -0,0 +1,142 @@
++-- 20261202165325_legion_fences.up.sql — the Legion fence: the record of each daemon project's fence,
++-- what each server process registers of it, and the function of the trigger that keeps a build that
++-- does not check it from starting once a fence stands.
++--
++-- A write of a Legion daemon names its epoch (Legion-Epoch), and Dispatch refuses an epoch below
++-- the fence of the daemon's project with 409 STALE_EPOCH, before the write has any effect and again
++-- before each transaction opened on its context that wrote commits
++-- (internal/dispatch/legion/fence.go, TransactionStep). A new daemon leader raises the fence to its
++-- epoch (legion.RaiseFence).
++--
++-- legion_fences is one row for each project whose fence a raise set, and legion.RaiseFence is its
++-- only writer: the epoch the fence stands at (from 1), when the raise that set it wrote it (holding
++-- the gate, just before its commit), and the session that raised it. No row is a fence of 0. A row
++-- goes with nothing: a project keeps its fence as long as it exists.
++--
++-- server_process_fence_protocols holds one row per server process of a build that registers
++-- whether it checks the fence, keyed by its instance (server_processes.instance): fence_protocol, 1
++-- for a process whose build checks the fence (processes.FenceProtocol). processes.admit takes the
++-- process's own server_processes row for update, where there is one, and then writes this row, in
++-- the same transaction as the server_processes row and before it, in a statement of its own, so
++-- the trigger of migration 20261208055908 is sure to read it (a sibling CTE of the same statement
++-- gives a BEFORE INSERT trigger no guaranteed order or visibility of the row it inserts, and a
++-- prior statement does);
++-- deregistration and prune delete both in one statement, the server_processes row first, so the
++-- row lock keeps admission and prune in one lock order.
++-- A server_processes row with no row here at 1 is a process of a build that does not check the
++-- fence: a build before this one writes no row here. A raise to a higher epoch answers 503
++-- FENCE_NOT_CHECKED while any such server_processes row stands, live or not yet pruned
++-- (processes.EarlierFenceBuilds).
++--
++-- The table has no foreign key to server_processes: adding one takes SHARE ROW EXCLUSIVE on
++-- server_processes, which waits on the heartbeats. Where an earlier build deletes a
++-- server_processes row (its prune), that process's row here stays, and
++-- processes.EarlierFenceBuilds ignores it, since it reads from server_processes rows.
++--
++-- legion_fence_activation is the function of the trigger server_processes_legion_fence_activation,
++-- which migration 20261208055908_server_processes_legion_fence_trigger creates on server_processes,
++-- BEFORE INSERT, for each row an insert makes. Postgres fires a BEFORE INSERT trigger for
++-- `insert ... on conflict ... do update` too, whether or not the row exists, so it runs for an
++-- earlier build's registration (its admit) and for each return of its lapsed or pruned row (its
++-- heartbeat's admit) alike, and this relies on that. A row whose instance has a row in
++-- server_process_fence_protocols at 1, which this build's admit wrote before the insert, it
++-- returns at once, taking no lock. Any other row, a process that registered no fence protocol, it
++-- refuses in two cases, each with an errcode of its own in the class LF, which no SQLSTATE of
++-- PostgreSQL's takes, and lets in otherwise:
++--
++--   - LF001, a transaction at an isolation level other than read committed, whatever the fences
++--     are: at repeatable read or serializable its read of legion_fences below would read the
++--     transaction's snapshot, which can be older than a raise that committed while it waited for the
++--     activation lock.
++--   - LF002, a row while legion_fences holds any fence, named in the message: a process of a build
++--     that does not check the fence would commit a deposed daemon's writes. A build registers its
++--     process before it serves (cmd/dispatch's joinRegistry), so such a build cannot start once a
++--     fence stands, and the trigger is the database's, so it binds the earlier build too.
++--
++-- Before that read it takes the fence's activation lock exclusively: a transaction advisory lock of
++-- its own (two keys, 0x46454E41 "FENA" and 0, legion.FenceActivationNamespace and
++-- legion.FenceActivationKey), which every raise to a higher epoch takes shared before it reads
++-- server_processes. So a
++-- registration of an earlier build and a raise cannot both pass on what the other has not
++-- committed: the registration waits for each raise that holds the lock and then reads the fence it
++-- committed, a raise waits for a registration that holds it and then reads its row, and raises of
++-- two projects take it together, waiting on each other for it only where such a registration waits
++-- for it between them: PostgreSQL queues a later raise's shared request behind that registration's
++-- exclusive one. The read is a statement after the lock, which at read committed reads what
++-- committed during the wait. Only raises hold the lock shared, each until its transaction ends. A
++-- raise's lock_timeout of 5 seconds bounds each of its own lock waits, not how long it holds this
++-- lock, so the registration's wait has no bound here.
++--
++-- Every table in the function is written with its schema, and every function it calls with
++-- pg_catalog: it runs under the caller's search_path, and a login that can create objects in schema
++-- public must not be able to put a table or function of its own ahead of these. Its type names
++-- (text, bigint) and its operators are not qualified.
++--
++-- The release before this one never reads legion_fences or server_process_fence_protocols, and
++-- while no fence stands, which is until this build raises one, the trigger refuses none of its rows
++-- at read committed, the level a registration runs at in every deployment (another level is LF001):
++-- so the two run against this schema at once (docs/site/src/content/docs/dispatch/server/
++-- processes.md, "Two builds at once"). Rolled back to that release with a fence standing, its boot is refused at its
++-- registration, which is the point; delete every row of legion_fences first to roll back.
++--
++-- Locks: the foreign key of legion_fences takes projects SHARE ROW EXCLUSIVE until the commit, and
++-- neither server_process_fence_protocols, which has no foreign key, nor the function locks an
++-- existing table. So the migration takes no lock on server_processes, which Dispatch reads on every
++-- page; the trigger's own migration takes it SHARE ROW EXCLUSIVE under a 500 ms lock_timeout.
++-- This migration runs under the same bound: while its lock request waits for a writer already in
++-- flight, every later writer of projects queues behind it, a new issue among them, which takes its
++-- number there. The bound keeps that queue to half a second; then the runner rolls the attempt back
++-- and applies the migration again.
++set local lock_timeout = '500ms';
++
++create table public.legion_fences (
++  project_key text primary key references public.projects(key),
++  epoch bigint not null check (epoch >= 1),
++  raised_at timestamptz not null default now(),
++  raised_by text not null check (btrim(raised_by) <> '')
++);
++
++create table public.server_process_fence_protocols (
++  instance uuid primary key,
++  -- A protocol number, which counts the protocols one at a time and never nears int's range.
++  -- squawk-ignore prefer-bigint-over-int
++  fence_protocol integer not null
++);
++
++create function public.legion_fence_activation() returns trigger language plpgsql as $$
++declare
++  isolation_level text := pg_catalog.current_setting('transaction_isolation');
++  first_project text;
++  first_epoch bigint;
++  fences bigint;
++begin
++  if exists (
++    select from public.server_process_fence_protocols p
++    where p.instance = new.instance and p.fence_protocol = 1
++  ) then
++    return new;
++  end if;
++  if isolation_level <> 'read committed' then
++    raise exception using
++      errcode = 'LF001',
++      message = pg_catalog.format(
++        'server_processes: a process of a build that does not check the Legion fence (it registered no fence protocol) '
++        'registers only at read committed, and this transaction runs at %s', isolation_level);
++  end if;
++  perform pg_catalog.pg_advisory_xact_lock(1178947137, 0);
++  select f.project_key, f.epoch, pg_catalog.count(*) over ()
++  into first_project, first_epoch, fences
++  from public.legion_fences f
++  order by f.project_key
++  limit 1;
++  if found then
++    raise exception using
++      errcode = 'LF002',
++      message = pg_catalog.format(
++        'server_processes: a process of a build that does not check the Legion fence (it registered no fence protocol) '
++        'cannot register while a fence stands: %s project(s) hold one, the first the fence of %s at epoch %s; '
++        'stop that build, and start one that checks the fence',
++        fences, first_project, first_epoch);
++  end if;
++  return new;
++end $$;
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261202231036_issue_role_holder_revisions.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261202231036_issue_role_holder_revisions.up.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..31b307b3be0c1c8db53aa9b9c76a2c675d720e5a
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20261202231036_issue_role_holder_revisions.up.sql
+@@ -0,0 +1,96 @@
++-- 20261202231036_issue_role_holder_revisions.up.sql — the revision of each issue's role-holder
++-- set, and the triggers on issue_role_holders that keep it.
++--
++-- The read and the PUT of an issue's role-holder set answer the set's revision, and a PUT may name
++-- expected_revision, the revision of the set it replaces: a stored set at another revision answers
++-- 409 ROLE_HOLDERS_CHANGED and changes nothing (api/issue_role_holders.go). The revision is 0 for a
++-- set that no write changed. It rises by one with each role-holder write of this build that changes
++-- a pair of the per-role fold of the set, and with each other transaction that inserts, deletes or
++-- changes a pair of issue_role_holders, from any build: a write that deletes and inserts every pair
++-- of the set it publishes, as the release before this one's /api/v1 route does, raises it also
++-- where the pairs end as they were.
++--
++-- issue_role_holder_revisions is one row for each issue whose set a transaction changed since this
++-- migration: the revision, and xid, the transaction that last raised it. No row is revision 0, so
++-- there is no backfill: a set stored before the migration reads 0 until a write changes it. A
++-- cleared set keeps its row, and the row goes with its issue (on delete cascade).
++--
++-- The triggers keep the table for every write of issue_role_holders but this build's role-holder
++-- write, so a write of a build before this one, which knows no revision, raises it while both
++-- builds serve. This build's write sets legion.role_holder_revision for its transaction (set
++-- local), which no earlier build sets: issue_role_holders_revise reads it first and then raises
++-- nothing, and the write raises the revision itself, once, where the per-role fold changes a pair
++-- (api/issue_role_holders.go). So its repair of a copy in issue_role_holders that a roll left
++-- behind the by-session set (migration 20261203183106_issue_role_holders_by_session) leaves the
++-- revision. The setting is not legion.role_holders_by_session, which the builds since that
++-- migration set too. Migration 20261222211500_issue_role_session_holder_revisions runs the same
++-- function from the same triggers on issue_role_session_holders, the table the routes fold the set
++-- from. issue_role_holders_revise runs after each row that a statement inserts or
++-- deletes, and after each update whose old and new pair differ in role or session: Postgres fires
++-- an `update of role, session` trigger for `set session = session` too, so the when clause is what
++-- keeps an update that leaves each pair as it was from raising it. An update of daemon_proven
++-- alone names neither column and fires nothing. A row-level trigger fires for each row a
++-- statement changed and for no row an `insert ... on conflict do nothing` skipped.
++--
++-- One transaction raises the revision once, however many rows and statements it changes: the
++-- function writes revision + 1 only where the row's xid is not the current transaction's
++-- (pg_current_xact_id(), the top-level transaction's id with its epoch, which never wraps), and
++-- the first change of an issue with no row inserts revision 1. So one publication's delete and
++-- insert are one step. The function reads the issue's row of issues before it writes, and writes
++-- nothing for an issue whose row is gone: a cascade from an issue's delete neither fails on the
++-- foreign key nor makes the row again, and the table's own cascade takes the row.
++--
++-- Every table in the function is written with its schema, and every function it calls with
++-- pg_catalog: it runs under the caller's search_path, and a login that can create objects in schema
++-- public must not be able to put a table or function of its own ahead of these. Its one type name
++-- (text) and its operators are not qualified.
++--
++-- The release before this one never reads the table and writes issue_role_holders as before, so
++-- the two run against this schema at once (docs/site/src/content/docs/dispatch/server/processes.md,
++-- "Two builds at once").
++--
++-- Locks: the migration takes issue_role_holders SHARE ROW EXCLUSIVE first, then the new table's
++-- foreign key takes issues SHARE ROW EXCLUSIVE, and each CREATE TRIGGER keeps issue_role_holders,
++-- until the commit, so a write of either waits for the migration's short transaction while a read
++-- does not. That is the order a role-holder write of a serving build takes them (its delete and
++-- insert, then its event's update of issues), so the two cannot deadlock. Nothing existing is read
++-- or rewritten. Each wait runs under a 500 ms lock_timeout: while a lock request waits for a writer
++-- already in flight, every later writer of its table queues behind it, and each event of an issue
++-- writes the issue's row of issues. The bound keeps that queue to half a second; then the runner
++-- rolls the attempt back, which gives up issue_role_holders too, and applies the migration again.
++set local lock_timeout = '500ms';
++
++lock table public.issue_role_holders in share row exclusive mode;
++
++create table public.issue_role_holder_revisions (
++  issue_key text primary key references public.issues(key) on delete cascade,
++  revision bigint not null check (revision >= 1),
++  xid xid8 not null
++);
++
++create function public.issue_role_holders_revise() returns trigger language plpgsql as $$
++declare
++  changed_issue text;
++begin
++  if pg_catalog.current_setting('legion.role_holder_revision', true) = 'on' then
++    return null;
++  end if;
++  if tg_op = 'DELETE' then
++    changed_issue := old.issue_key;
++  else
++    changed_issue := new.issue_key;
++  end if;
++  insert into public.issue_role_holder_revisions as r (issue_key, revision, xid)
++  select i.key, 1, pg_catalog.pg_current_xact_id() from public.issues i where i.key = changed_issue
++  on conflict (issue_key) do update set revision = r.revision + 1, xid = excluded.xid
++  where r.xid <> excluded.xid;
++  return null;
++end $$;
++
++create trigger issue_role_holders_revise_insert after insert on public.issue_role_holders
++  for each row execute function public.issue_role_holders_revise();
++create trigger issue_role_holders_revise_delete after delete on public.issue_role_holders
++  for each row execute function public.issue_role_holders_revise();
++create trigger issue_role_holders_revise_update after update of role, session on public.issue_role_holders
++  for each row when (old.role is distinct from new.role or old.session is distinct from new.session)
++  execute function public.issue_role_holders_revise();
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261208055908_server_processes_legion_fence_trigger.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261208055908_server_processes_legion_fence_trigger.up.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..f310296af041819e5c9d50f7436469720eca9ed6
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20261208055908_server_processes_legion_fence_trigger.up.sql
+@@ -0,0 +1,25 @@
++-- 20261208055908_server_processes_legion_fence_trigger.up.sql — the Legion fence's trigger on
++-- `server_processes`, server_processes_legion_fence_activation, which runs
++-- public.legion_fence_activation() (20261202165325) before each row an insert makes, also an
++-- `insert ... on conflict ... do update` whose row exists. The function lets through at once a row
++-- whose process registered fence protocol 1 in server_process_fence_protocols, and refuses any
++-- other at an isolation level other than read committed (LF001), and, once it has taken the
++-- fence's activation lock exclusively, while a fence stands (LF002); 20261202165325's header gives
++-- the whole reason.
++--
++-- The trigger is a migration of its own, after 20261202165325, so the statement that locks
++-- server_processes, which Dispatch reads on every page and every process writes on its heartbeat,
++-- is the one statement of the migration's own that takes a lock, and runs under a bound of its own:
++-- 20261202165325 creates the tables and the function, which lock no existing table but projects.
++--
++-- Locks: every statement here is a `set` or a `create or replace trigger`, so no row of any
++-- existing table is read or rewritten. `create or replace trigger`
++-- takes SHARE ROW EXCLUSIVE on `server_processes` alone (waits for writers, vacuums and
++-- index builds, never for readers), under a 500ms `lock_timeout`. While its lock request waits for
++-- a writer already in flight, a heartbeat or a registration, every later writer of
++-- `server_processes` queues behind it. The bound keeps that queue to half a second; then the runner
++-- rolls the attempt back and applies the migration again.
++set local lock_timeout = '500ms';
++
++create or replace trigger server_processes_legion_fence_activation before insert on public.server_processes
++  for each row execute function public.legion_fence_activation();
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261222211500_issue_role_session_holder_revisions.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261222211500_issue_role_session_holder_revisions.up.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..66e57f1b28165eaad290362ce5c6d6c42395334f
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20261222211500_issue_role_session_holder_revisions.up.sql
+@@ -0,0 +1,35 @@
++-- 20261222211500_issue_role_session_holder_revisions.up.sql — the revision triggers on
++-- issue_role_session_holders, beside the ones on issue_role_holders (migration
++-- 20261202231036_issue_role_holder_revisions).
++--
++-- The role-holder set's revision follows the pairs of its per-role fold, whichever build writes
++-- them. The routes answer the set folded from issue_role_session_holders (migration
++-- 20261203183106_issue_role_holders_by_session), so a write that changes its pairs and moves no row
++-- of issue_role_holders raised nothing: a publication of the release before this one that names
++-- no holder, over an issue whose copy in issue_role_holders a roll left empty, clears the answered
++-- set and deletes no row there. These triggers run issue_role_holders_revise, the function of
++-- migration 20261202231036_issue_role_holder_revisions, after each row a statement inserts into or
++-- deletes from issue_role_session_holders, and after each update whose old and new pair differ in role or session, so a change of a claim,
++-- of works_step, of daemon_proven or of recorded_at alone raises nothing. The function raises the
++-- revision once per transaction, whichever table's rows it changes, and nothing for a
++-- transaction that set legion.role_holder_revision: a role-holder write of this build, which
++-- raises it itself where the per-role fold changes a pair (api/issue_role_holders.go). A write
++-- of another build that adds or removes a session the fold leaves out raises it too.
++--
++-- Locks: the migration takes issue_role_session_holders SHARE ROW EXCLUSIVE, the lock each CREATE
++-- TRIGGER takes, before the first one, and no other table. It takes one lock, so no order of a
++-- serving role-holder write's locks can deadlock with it: the write waits for the migration's
++-- short transaction, or the migration for the write's. A read does not wait. The migration waits
++-- under a 500 ms lock_timeout, so the writes that queue behind its request wait half a second at
++-- most; then the runner rolls the attempt back and applies the migration again.
++set local lock_timeout = '500ms';
++
++lock table public.issue_role_session_holders in share row exclusive mode;
++
++create trigger issue_role_session_holders_revise_insert after insert on public.issue_role_session_holders
++  for each row execute function public.issue_role_holders_revise();
++create trigger issue_role_session_holders_revise_delete after delete on public.issue_role_session_holders
++  for each row execute function public.issue_role_holders_revise();
++create trigger issue_role_session_holders_revise_update after update of role, session on public.issue_role_session_holders
++  for each row when (old.role is distinct from new.role or old.session is distinct from new.session)
++  execute function public.issue_role_holders_revise();
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261228145000_dispatch_reader_legion_fence_columns.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261228145000_dispatch_reader_legion_fence_columns.up.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..df6fbbe962d818586deb7f46afc88df96d7fb885
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20261228145000_dispatch_reader_legion_fence_columns.up.sql
+@@ -0,0 +1,21 @@
++-- The migrations that make these tables sort before 20261224052013, which makes the role
++-- dispatch_reader and revokes what it held, so they cannot grant it their columns themselves.
++do $$
++begin
++  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
++    return;
++  end if;
++  if to_regclass('public.issue_role_holder_revisions') is not null then
++    grant select (issue_key, revision, xid)
++      on public.issue_role_holder_revisions to dispatch_reader;
++  end if;
++  if to_regclass('public.legion_fences') is not null then
++    grant select (epoch, project_key, raised_at, raised_by)
++      on public.legion_fences to dispatch_reader;
++  end if;
++  if to_regclass('public.server_process_fence_protocols') is not null then
++    grant select (fence_protocol, instance)
++      on public.server_process_fence_protocols to dispatch_reader;
++  end if;
++end
++$$;
+diff --git a/packages/envoy/internal/dispatch/store/ownerlock.go b/packages/envoy/internal/dispatch/store/ownerlock.go
+index 9b1bbd4391d2b4eaf07022edb2e8e994cd618bb1..593f72e60017cb9ca2f2d37ff4f32047782dd852 100644
+--- a/packages/envoy/internal/dispatch/store/ownerlock.go
++++ b/packages/envoy/internal/dispatch/store/ownerlock.go
+@@ -8,6 +8,9 @@ import (
+ 	"github.com/jackc/pgx/v5"
+ )
+ 
++// OwnerLockNamespace is apart from the Legion fence's gate (legion.FenceGateNamespace, "FENC")
++// and its activation lock (legion.FenceActivationNamespace, "FENA"), so an owner lock never waits
++// on either.
+ const OwnerLockNamespace int32 = 0x4F574E52
+ 
+ const OwnerLockProtocol = 1
+diff --git a/packages/envoy/internal/dispatch/store/pool.go b/packages/envoy/internal/dispatch/store/pool.go
+index d6fcaf02a4f64f7a80b17dda6c55884c9c3ac2a6..6b9ed3983dd9ad045ec536177ccf92695757d473 100644
+--- a/packages/envoy/internal/dispatch/store/pool.go
++++ b/packages/envoy/internal/dispatch/store/pool.go
+@@ -170,11 +170,12 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	beforeCommit := beforeCommitOf(ctx)
+-	if !poolguard.Tracked(ctx) && beforeCommit == nil {
++	fence, _ := ctx.Value(fenceStepKey{}).(BeforeCommit)
++	steps := beforeCommitOf(ctx)
++	if !poolguard.Tracked(ctx) && fence == nil && steps == nil {
+ 		return tx, nil
+ 	}
+-	return &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}, nil
++	return &trackedTx{Tx: tx, release: poolguard.Hold(ctx), fence: fence, steps: steps}, nil
+ }
+ 
+ func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
+@@ -2023,8 +2024,14 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
+ 	return p.conn.BeginTx(ctx, options)
+ }
+ 
+-// BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
+-// An error rolls the transaction back, and Commit returns that error.
++// BeforeCommit is a step a transaction takes just before its COMMIT, inside that transaction, so
++// what it writes commits with the transaction's own writes or not at all. A request's context
++// holds them in three slots, which the transaction takes in this order: the Legion fence's
++// (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit), and the ordinary steps
++// (WithBeforeCommit), the keyed layer's commit mark among them. An error from any step rolls the
++// transaction back before any COMMIT is sent, no step after it runs, and Commit returns it
++// wrapped in a *BeforeCommitError; a caller that set a call with WithStepRefused is handed
++// the error first, before the rollback.
+ type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
+ 
+ // BeforeCommitError is the failure of a transaction's BeforeCommit step: the transaction rolled
+@@ -2067,26 +2074,28 @@ func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
+ }
+ 
+ // WithBeforeRequestWriteCommit adds a step on every transaction a store.Pool opens under ctx or a
+-// context derived from it, before ordinary steps. Steps in this slot run in installation order. An
+-// independent side effect must use WithoutRequestWriteCommit to omit them without removing
+-// ordinary steps.
++// context derived from it, after the fence's step (WithFenceStep) and before ordinary steps. Steps
++// in this slot run in installation order. An independent side effect must use
++// WithoutRequestWriteCommit to omit them without removing ordinary steps.
+ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
+ 	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
+ 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
+ }
+ 
+-// WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
++// WithoutRequestWriteCommit leaves ordinary before-commit steps, and the fence's step, on a side
++// effect's context.
+ func WithoutRequestWriteCommit(ctx context.Context) context.Context {
+ 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+ }
+ 
+-// WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
+-// or a context derived from it, takes before it commits (BeforeCommit). A keyed write marks its
++// WithBeforeCommit returns ctx carrying step in the ordinary steps' slot, which every transaction
++// this pool opens under ctx, or a context derived from it, takes before it commits (BeforeCommit),
++// after the fence's step (WithFenceStep) and the request-write steps. A keyed write marks its
+ // Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go).
+-// A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
+-// a layer that installs its step inside another's keeps both. A transaction already failed when
+-// its caller commits it skips the steps: pgx answers that commit with its own rollback error, as
+-// it would without one.
++// A step already in the slot stays: it runs first, then step, and the first error ends the commit,
++// so a layer that installs its step inside another's keeps both; the fence's slot stays as it is.
++// A transaction already failed when its caller commits it skips the steps: pgx answers that
++// commit with its own rollback error, as it would without one.
+ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
+ 	earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+ 	step = chainBeforeCommit(earlier, step)
+@@ -2094,33 +2103,44 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
+ }
+ 
+ // WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, for a
+-// transaction that writes none of the request's own work: the document rooms' conditional-edit queue takes its
+-// bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
+-// the request's write and a crash between the two must leave the key for the repeat to run rather
+-// than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
+-// transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
+-// of the request's write and no part of that write, so its transaction must not take the step
+-// that marks the request's key committed.
++// transaction of a request's that writes none of the request's own work: the document rooms'
++// conditional-edit queue takes its bookkeeping transaction this way
++// (docs.Service.admitConditionalEdit), since it commits before the request's write and a crash
++// between the two must leave the key for the repeat to run rather than answer it KEY_COMMITTED for
++// a write nobody made, and so do the records of a write's related checks and suggestions (api's
++// insertRelatedChecks and persistSuggestions) and of a going run's posts and of each search
++// (api's execRecord). The writing check's events log opens the transaction of each row with it
++// (Store.InsertWritingCheckEvent): the row is the check's record of the request's write and no
++// part of that write, so its transaction must not take the step that marks the request's key
++// committed. It leaves the fence's step (WithFenceStep): the conditional-edit queue's and the
++// records' transactions still commit for the request, so a daemon write's transaction of each kind
++// checks the Legion fence before it commits. The writing-check log uses a detached context without
++// the request's fence.
+ func WithoutBeforeCommit(ctx context.Context) context.Context {
+ 	return context.WithValue(WithoutRequestWriteCommit(ctx), beforeCommitKey{}, BeforeCommit(nil))
+ }
+ 
+-// trackedTx clears the caller's mark however the transaction ends, and takes the caller's
+-// BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
+-// release absorbs that second call. Either part may be absent: a context the pool does not track
+-// has no mark, and one with no step commits as it is.
+ type trackedTx struct {
+ 	pgx.Tx
+-	release      func()
+-	beforeCommit BeforeCommit
++	release func()
++	fence   BeforeCommit
++	steps   BeforeCommit
+ }
+ 
+ func (t *trackedTx) Commit(ctx context.Context) error {
+ 	defer t.end()
+-	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
+-		if err := t.beforeCommit(ctx, t.Tx); err != nil {
+-			_ = t.Tx.Rollback(ctx)
+-			return &BeforeCommitError{Err: err}
++	if (t.fence != nil || t.steps != nil) && t.Tx.Conn().PgConn().TxStatus() == 'T' {
++		for _, step := range [...]BeforeCommit{t.fence, t.steps} {
++			if step == nil {
++				continue
++			}
++			if err := step(ctx, t.Tx); err != nil {
++				if refused, _ := ctx.Value(stepRefusedKey{}).(func(error)); refused != nil {
++					refused(err)
++				}
++				_ = t.Tx.Rollback(ctx)
++				return &BeforeCommitError{Err: err}
++			}
+ 		}
+ 	}
+ 	return t.Tx.Commit(ctx)
+diff --git a/packages/envoy/internal/dispatch/store/pool_fence.go b/packages/envoy/internal/dispatch/store/pool_fence.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..53a1184873770790f2fea0a0d1dc855ebf01a528
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/pool_fence.go
+@@ -0,0 +1,43 @@
++package store
++
++import "context"
++
++type (
++	fenceStepKey   struct{}
++	stepRefusedKey struct{}
++)
++
++// WithFenceStep returns ctx carrying step in the Legion fence's slot, which every transaction this
++// pool opens under ctx, or a context derived from it, takes before it commits (BeforeCommit), ahead
++// of the request-write steps and the commit mark (WithBeforeRequestWriteCommit, WithBeforeCommit), so
++// a transaction the fence refuses marks no key committed. The API puts the step of a Legion daemon's
++// write here (legion.TransactionStep); WithBeforeRequestWriteCommit, WithoutRequestWriteCommit,
++// WithBeforeCommit and WithoutBeforeCommit leave it as it is. A second call replaces the step of the
++// first.
++func WithFenceStep(ctx context.Context, step BeforeCommit) context.Context {
++	return context.WithValue(ctx, fenceStepKey{}, step)
++}
++
++// FenceStepOf is the Legion fence's step ctx carries (WithFenceStep), nil where it carries none: a
++// write of a request's that runs later on a context of its own (api's retryRecord) takes the step
++// over with it, so it checks the fence before it commits as the request's own transactions do.
++func FenceStepOf(ctx context.Context) BeforeCommit {
++	step, _ := ctx.Value(fenceStepKey{}).(BeforeCommit)
++	return step
++}
++
++// WithStepRefused returns ctx carrying refused, which Commit called with ctx, or a context derived
++// from it, calls with a BeforeCommit step's error once that step has refused the transaction and
++// before it rolls the transaction back. A caller that moved state of its own in memory on the
++// commit's behalf before calling Commit sets it back there: the document ledger sets back the room
++// cursors it advanced for the commit (docs' roomCursorMarks). The locks that end with the
++// transaction are still held only where every statement of the step succeeded. PostgreSQL releases
++// them as soon as a statement fails, before the rollback, so a writer that waits on one of them can
++// go on before refused runs, and a caller whose state that writer reads keeps it from the writer
++// with a lock of its own, as docs' commitConsuming holds the state of each room it captured until
++// Commit returns. Commit then rolls back and returns the refusal as a *BeforeCommitError, as it does
++// without refused. It is read from Commit's own context, not from the one the transaction was opened
++// with.
++func WithStepRefused(ctx context.Context, refused func(error)) context.Context {
++	return context.WithValue(ctx, stepRefusedKey{}, refused)
++}
+diff --git a/packages/envoy/internal/dispatch/store/pool_test.go b/packages/envoy/internal/dispatch/store/pool_test.go
+index a6d1eb94833cb3beb4edd4fdc2058903bfd9fbd0..149528fee28e5f0708046720083699aacfbe4ca1 100644
+--- a/packages/envoy/internal/dispatch/store/pool_test.go
++++ b/packages/envoy/internal/dispatch/store/pool_test.go
+@@ -678,6 +678,148 @@ func beginFromAnotherSite(ctx context.Context, pool *Pool) (pgx.Tx, error) {
+ 	return pool.Begin(ctx)
+ }
+ 
++type stepRefusal struct{ step string }
++
++func (r *stepRefusal) Error() string { return r.step + " refused the commit" }
++
++// A transaction a request opens takes its steps before its COMMIT (BeforeCommit): the Legion
++// fence's (WithFenceStep), then a request-write step (WithBeforeRequestWriteCommit), then the keyed
++// layer's commit mark (WithBeforeCommit), in that order whichever was set first.
++// WithoutBeforeCommit takes the request-write step and the mark off and leaves the fence's step, so
++// a request's bookkeeping transaction (docs.Service.admitConditionalEdit, api's
++// insertRelatedChecks) is still fenced, and the fence's step alone has the transaction wrapped. A
++// refusal of a step whose statements all succeeded is handed to the call Commit's context carries
++// (WithStepRefused) while the transaction still holds its locks, and then rolls the transaction back
++// before any COMMIT is sent:
++// nothing it wrote is stored, no step after it runs, the caller's hold mark is cleared, and Commit
++// answers a *BeforeCommitError through which errors.Is and errors.As find the step's own
++// error. A transaction that commits, or has already failed, hands nothing to that call; one that
++// has already failed takes neither step, and Commit answers pgx's rollback.
++func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
++	t.Parallel()
++	database := openEmptyTestStore(t)
++	if _, err := database.Pool.Exec(context.Background(), `create table seam_writes (n integer primary key)`); err != nil {
++		t.Fatalf("create the table the transactions write: %v", err)
++	}
++	var ran []string
++	step := func(name string, refusal error) BeforeCommit {
++		return func(_ context.Context, tx pgx.Tx) error {
++			if status := tx.Conn().PgConn().TxStatus(); status != 'T' {
++				t.Errorf("the %s step ran in a transaction whose status is %q, want T", name, status)
++			}
++			ran = append(ran, name)
++			return refusal
++		}
++	}
++	fenceRefusal, markRefusal := &stepRefusal{step: "the fence"}, &stepRefusal{step: "the mark"}
++	requestRefusal := &stepRefusal{step: "the request write"}
++	both := func(ctx context.Context, fence, mark error) context.Context {
++		return WithBeforeCommit(WithFenceStep(ctx, step("fence", fence)), step("mark", mark))
++	}
++	three := func(ctx context.Context, request error) context.Context {
++		return WithBeforeRequestWriteCommit(both(ctx, nil, nil), step("request write", request))
++	}
++	tracked := poolguard.WithTransactionTracking(context.Background())
++	for n, row := range []struct {
++		name    string
++		ctx     context.Context
++		failed  bool
++		ran     []string
++		refusal error
++	}{
++		{name: "both steps", ctx: both(context.Background(), nil, nil), ran: []string{"fence", "mark"}},
++		{name: "both steps on a tracked request", ctx: both(tracked, nil, nil), ran: []string{"fence", "mark"}},
++		{
++			name: "the mark set before the fence's step",
++			ctx:  WithFenceStep(WithBeforeCommit(context.Background(), step("mark", nil)), step("fence", nil)),
++			ran:  []string{"fence", "mark"},
++		},
++		{name: "the mark taken off", ctx: WithoutBeforeCommit(both(context.Background(), nil, nil)), ran: []string{"fence"}},
++		{name: "the fence's step refuses", ctx: both(tracked, fenceRefusal, nil), ran: []string{"fence"}, refusal: fenceRefusal},
++		{
++			name: "the fence's step refuses with the mark taken off",
++			ctx:  WithoutBeforeCommit(both(context.Background(), fenceRefusal, nil)), ran: []string{"fence"}, refusal: fenceRefusal,
++		},
++		{name: "the mark refuses", ctx: both(tracked, nil, markRefusal), ran: []string{"fence", "mark"}, refusal: markRefusal},
++		{name: "a request-write step", ctx: three(tracked, nil), ran: []string{"fence", "request write", "mark"}},
++		{
++			name: "the request-write step refuses", ctx: three(tracked, requestRefusal),
++			ran: []string{"fence", "request write"}, refusal: requestRefusal,
++		},
++		{name: "the request-write step and the mark taken off", ctx: WithoutBeforeCommit(three(tracked, nil)), ran: []string{"fence"}},
++		{name: "a transaction already failed", ctx: both(tracked, nil, nil), failed: true},
++	} {
++		t.Run(row.name, func(t *testing.T) {
++			ran = nil
++			tx, err := database.Pool.Begin(row.ctx)
++			if err != nil {
++				t.Fatalf("begin: %v", err)
++			}
++			defer func() { _ = tx.Rollback(context.Background()) }()
++			lock := int64(0x5345414d0000 + n)
++			if _, err := tx.Exec(row.ctx, `select pg_advisory_xact_lock($1)`, lock); err != nil {
++				t.Fatalf("take the transaction's lock: %v", err)
++			}
++			if _, err := tx.Exec(row.ctx, `insert into seam_writes (n) values ($1)`, n); err != nil {
++				t.Fatalf("write row %d: %v", n, err)
++			}
++			if row.failed {
++				if _, err := tx.Exec(row.ctx, `insert into seam_writes (n) values ($1)`, n); err == nil {
++					t.Fatalf("write row %d twice: no error, want the primary key's", n)
++				}
++			}
++			var handed []error
++			var lockFree bool
++			err = tx.Commit(WithStepRefused(row.ctx, func(refusal error) {
++				handed = append(handed, refusal)
++				if err := database.Pool.QueryRow(context.Background(), `select pg_try_advisory_xact_lock($1)`, lock).Scan(&lockFree); err != nil {
++					t.Errorf("read the transaction's lock from another session: %v", err)
++				}
++			}))
++			if !slices.Equal(ran, row.ran) {
++				t.Errorf("the steps run before the commit: %q, want %q", ran, row.ran)
++			}
++			switch {
++			case row.refusal == nil && len(handed) != 0:
++				t.Errorf("the commit handed %v to the refusal's call, want nothing", handed)
++			case row.refusal != nil && (len(handed) != 1 || handed[0] != row.refusal):
++				t.Errorf("the commit handed %v to the refusal's call, want the step's own %v once", handed, row.refusal)
++			case row.refusal != nil && lockFree:
++				t.Errorf("the refusal's call ran once the transaction had let go of its lock, want it before the rollback")
++			}
++			var rolledBack *BeforeCommitError
++			switch {
++			case row.failed:
++				if !errors.Is(err, pgx.ErrTxCommitRollback) || errors.As(err, &rolledBack) {
++					t.Errorf("the commit of a failed transaction answered %v, want pgx's rollback and no step's", err)
++				}
++			case row.refusal == nil:
++				if err != nil {
++					t.Errorf("the commit answered %v, want nil", err)
++				}
++			default:
++				var refused *stepRefusal
++				if !errors.As(err, &rolledBack) || rolledBack.Err != row.refusal {
++					t.Errorf("the commit answered %#v, want a *BeforeCommitError holding %v", err, row.refusal)
++				}
++				if !errors.Is(err, row.refusal) || !errors.As(err, &refused) || refused != row.refusal {
++					t.Errorf("the commit answered %v, through which errors.Is and errors.As do not find %v", err, row.refusal)
++				}
++				if err != nil && !strings.Contains(err.Error(), row.refusal.Error()) {
++					t.Errorf("the commit's error reads %q, which does not name the step's %q", err, row.refusal)
++				}
++			}
++			var stored bool
++			if err := database.Pool.QueryRow(row.ctx, `select exists (select from seam_writes where n = $1)`, n).Scan(&stored); err != nil {
++				t.Fatalf("read whether row %d is stored, after the transaction ended on the same context: %v", n, err)
++			}
++			if want := row.refusal == nil && !row.failed; stored != want {
++				t.Errorf("row %d stored %v, want %v", n, stored, want)
++			}
++		})
++	}
++}
++
+ // A transaction's BeforeCommit step that fails rolls the transaction back before its COMMIT is
+ // sent, and Commit answers the step's failure as *BeforeCommitError, with the step's own error
+ // reachable and its message kept, so a caller tells it from a COMMIT that ran. That holds for a
+@@ -768,7 +910,7 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
+ 
+ // A layer that installs its commit step inside another's keeps both: the step already on the
+ // context runs first, an error from it ends the commit before the later step, and
+-// WithoutBeforeCommit takes every step off.
++// WithoutBeforeCommit takes every step of the slot off.
+ func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
+ 	t.Parallel()
+ 	var ran []string
+diff --git a/packages/envoy/internal/dispatch/store/priority_members_migrations_test.go b/packages/envoy/internal/dispatch/store/priority_members_migrations_test.go
+index 40703351ebd580cbbab1e114b5871cee2f7e156d..0df15cf13fbdd921cb17879d88f1e1ac6168b536 100644
+--- a/packages/envoy/internal/dispatch/store/priority_members_migrations_test.go
++++ b/packages/envoy/internal/dispatch/store/priority_members_migrations_test.go
+@@ -44,6 +44,34 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
+ 	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersRecomputeVersion, priorityMembersRecomputeMigrationFiles, nil)
+ }
+ 
++const (
++	legionFencesVersion       = 20261202165325
++	legionFenceTriggerVersion = 20261208055908
++)
++
++// TestTheLegionFenceMigrationsTakeNoAccessExclusiveLockOnServerProcesses proves that applying the
++// Legion fence's two migrations waits for no reader of server_processes, which Dispatch reads on
++// every page, and takes no ACCESS EXCLUSIVE lock on it or on any other existing table
++// (requireMigrationsTakeNoAccessExclusiveLock says how), a reader holding ACCESS SHARE on
++// server_processes and projects beside each: 20261202165325 takes SHARE ROW EXCLUSIVE on projects
++// alone, for the foreign key of legion_fences, and 20261208055908 SHARE ROW EXCLUSIVE on
++// server_processes alone, for its trigger. Other migrations sort between the two, so each is held
++// as a set of its own, on the store the migration before it left.
++//
++// Negative control: an `alter table public.server_processes add column zz int;` added to
++// 20261202165325 asks ACCESS EXCLUSIVE on server_processes, which the reader holds, and the test
++// fails naming server_processes and AccessExclusiveLock as soon as that request waits.
++func TestTheLegionFenceMigrationsTakeNoAccessExclusiveLockOnServerProcesses(t *testing.T) {
++	t.Parallel()
++	readerHolds := []string{"server_processes", "projects"}
++	requireMigrationsTakeNoAccessExclusiveLock(t, legionFencesVersion, []migrationLockSpec{
++		{"20261202165325_legion_fences.up.sql", map[string][]string{"projects": {"ShareRowExclusiveLock"}}, []string{"projects"}},
++	}, readerHolds)
++	requireMigrationsTakeNoAccessExclusiveLock(t, legionFenceTriggerVersion, []migrationLockSpec{
++		{"20261208055908_server_processes_legion_fence_trigger.up.sql", map[string][]string{"server_processes": {"ShareRowExclusiveLock"}}, []string{"server_processes"}},
++	}, readerHolds)
++}
++
+ func requireMigrationsTakeNoAccessExclusiveLock(t *testing.T, first int, specs []migrationLockSpec, readerHolds []string) {
+ 	t.Helper()
+ 	ctx := context.Background()
+diff --git a/packages/envoy/internal/dispatch/store/store_test.go b/packages/envoy/internal/dispatch/store/store_test.go
+index bec1bbcf67e15cb60b5ecf19ee0a4edb4bc031e2..8e616501cc049af38edd5faeaf3dc9c0a0dd9f6d 100644
+--- a/packages/envoy/internal/dispatch/store/store_test.go
++++ b/packages/envoy/internal/dispatch/store/store_test.go
+@@ -356,6 +356,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
+ 		"server_process_version_forms",
+ 		"server_process_excerpts_owed_by_document",
+ 		"server_process_keyword_spec_vectors",
++		"server_process_fence_protocols",
+ 		"server_process_rank_lock_order",
+ 		"events",
+ 		"event_horizon",
