@@ -421,7 +421,8 @@ Sign in, then open **Settings**:
   a repository.
 - **Architecture sources**: add each repository branch holding part of a project's architecture
   model. A project can have several, one per repository, and its model is all of their components
-  together. Saving checks that the GitHub App can read the repository.
+  together. Saving checks that the GitHub App can read the repository and starts the source's
+  import; after that, a push of the branch imports it again.
 - **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check
   workflows, the job whose success is a production deploy, and whose merged pull requests count.
   Three job names are optional: the deploy workflow's staging end-to-end job and staging deploy job
