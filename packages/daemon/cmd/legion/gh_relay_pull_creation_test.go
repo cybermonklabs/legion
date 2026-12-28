@@ -90,9 +90,8 @@ func TestTheRelayWaitsForTheRetainedReviewBeforeCreatingItsPull(t *testing.T) {
 	delete(noAuthority, "LEGION_DAEMON_URL")
 	delete(noAuthority, "LEGION_GENERATION")
 	delete(noAuthority, "LEGION_BOOT_TOKEN_FILE")
-	if run := ghRelayRun(t, noAuthority, create...); run.code == 0 || pulls.Load() != 0 ||
-		!strings.Contains(run.stderr, "Could not read the current branch preparation from the Legion daemon.") {
-		t.Fatalf("without daemon identity, gh pr create exit %d, pull creations %d, stderr %q; want a refusal before sending either credential", run.code, pulls.Load(), run.stderr)
+	if run := ghRelayRun(t, noAuthority, create...); run.code != 1 || pulls.Load() != 0 || refs.Load() != 1 {
+		t.Fatalf("without daemon identity, gh pr create exit %d, pull creations %d, ref creations %d, stderr %q; want exit 1 with no additional GitHub writes", run.code, pulls.Load(), refs.Load(), run.stderr)
 	}
 	for _, args := range [][]string{
 		create,

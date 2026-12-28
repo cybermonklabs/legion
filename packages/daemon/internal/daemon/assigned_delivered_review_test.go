@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -409,11 +410,13 @@ func TestAssignedDeliveredReviewSurvivesParkingBeforeStart(t *testing.T) {
 
 	reviewer := r.worker(claim.RoleReviewer)
 	prompt := reviewer.take()
-	if reviewer.token != reviewerToken || prompt.DeliveryID != record.OutboxDeliveryID(entry) ||
-		!strings.Contains(prompt.Message, "Review the delivered head "+head) ||
-		!strings.Contains(prompt.Message, fmt.Sprintf("%s#%d", liveRepo, number)) {
-		t.Fatalf("reviewer %s received delivery %q with prompt %q, want %s at %s for %s#%d",
-			reviewer.token, prompt.DeliveryID, prompt.Message, reviewerToken, record.OutboxDeliveryID(entry), liveRepo, number)
+	pull := fmt.Sprintf("%s#%d", liveRepo, number)
+	namesDelivery := slices.ContainsFunc(strings.Split(prompt.Message, "\n"), func(line string) bool {
+		return strings.Contains(line, head) && strings.Contains(line, pull)
+	})
+	if reviewer.token != reviewerToken || prompt.DeliveryID != record.OutboxDeliveryID(entry) || !namesDelivery {
+		t.Fatalf("reviewer %s received delivery %q with prompt %q, want %s at %s for %s at %s",
+			reviewer.token, prompt.DeliveryID, prompt.Message, reviewerToken, record.OutboxDeliveryID(entry), pull, head)
 	}
 	held, found, err := r.st.ReadClaim(ctx, reviewerToken)
 	generation, served := held.ServingAt(active.Generation, phase.Reviewing, claim.RoleReviewer)

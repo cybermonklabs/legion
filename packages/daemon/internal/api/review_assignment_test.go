@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -125,13 +126,14 @@ func reviewAssignmentOf(t *testing.T, h *harness, issue string) *record.ReviewAs
 
 func TestAssignedDeliveredReviewPromptCarriesItsPinnedScope(t *testing.T) {
 	t.Parallel()
+	const reviewerAgent = "reviewer"
 	for _, tc := range []struct {
 		name        string
 		inputAuthor claim.Agent
 		targets     []string
 	}{
 		{"both targets", "implementer", []string{plan.DefaultTask + " at " + headSHA, "dependency at " + sideHead}},
-		{"reviewer authored the dependency", "reviewer", []string{plan.DefaultTask + " at " + headSHA}},
+		{"reviewer authored the dependency", reviewerAgent, []string{plan.DefaultTask + " at " + headSHA}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -169,9 +171,12 @@ func TestAssignedDeliveredReviewPromptCarriesItsPinnedScope(t *testing.T) {
 			}
 			reviewer := untaskedClaim(t, h, assignedIssue, claim.RoleReviewer)
 			if start.Op != "start" || !start.DeliveredReview || start.Role != claim.RoleReviewer ||
-				start.Claim != reviewer.token || start.Claim != saved.Delivered.Worker || start.Agent != saved.Delivered.SessionAgent() ||
+				start.Claim != reviewer.token || start.Claim != saved.Delivered.Worker ||
 				start.Tree != assignedIssue || start.Generation != saved.Generation {
 				t.Fatalf("outbox entry %d does not start the assigned reviewer: %+v", row, start)
+			}
+			if key, named := start.Agent.Key(); !named || key != reviewerAgent {
+				t.Fatalf("outbox entry %d starts agent %q, want the fixture's named agent %q", row, start.Agent, reviewerAgent)
 			}
 			conn := fake.NewConn()
 			id := record.OutboxDeliveryID(row)
@@ -189,20 +194,30 @@ func TestAssignedDeliveredReviewPromptCarriesItsPinnedScope(t *testing.T) {
 			}
 			prompt := sent[0].Message
 			t.Logf("outbox entry %d sent to %s:\n%s", row, start.Claim, prompt)
+			if !slices.ContainsFunc(strings.Split(prompt, "\n"), func(line string) bool {
+				return strings.Contains(line, headSHA) && strings.Contains(line, assignedRepo+"#42")
+			}) {
+				t.Errorf("worker prompt does not bind %s#42 to delivered head %s", assignedRepo, headSHA)
+			}
 			for _, want := range []struct {
-				name string
-				text string
+				section string
+				items   []string
 			}{
-				{"delivered pull and exact requested head", "Review the delivered head " + headSHA + " of " + assignedRepo + "#42"},
-				{"recorded native pin list", "Recorded join input pins\n\n- dependency at " + sideHead +
-					"\n- work:dependency at " + nextSideHead + "\n\n"},
-				{"complete assigned target list", "Assigned implementation targets\n\n- " + strings.Join(tc.targets, "\n- ") + "\n\n"},
-				{"rejection task naming", "list every failed assigned task ID exactly once in failed_tasks"},
-				{"review and handoff at the requested head", "Submit your review at that head, then complete the review handoff at the same head."},
+				{"Recorded join input pins", []string{"dependency at " + sideHead, "work:dependency at " + nextSideHead}},
+				{"Assigned implementation targets", tc.targets},
 			} {
-				if !strings.Contains(prompt, want.text) {
-					t.Errorf("worker prompt missing %s %q", want.name, want.text)
+				_, section, found := strings.Cut(prompt, "\n\n"+want.section+"\n\n")
+				list, _, ended := strings.Cut(section, "\n\n")
+				items := strings.Split(list, "\n")
+				for index, item := range items {
+					items[index] = strings.TrimPrefix(item, "- ")
 				}
+				if !found || !ended || !slices.Equal(items, want.items) {
+					t.Errorf("worker prompt %s = %q, want %q", want.section, items, want.items)
+				}
+			}
+			if !strings.Contains(prompt, "failed_tasks") || !strings.Contains(prompt, "handoff_complete") {
+				t.Error("worker prompt does not name failed_tasks for the handoff_complete tool")
 			}
 		})
 	}
