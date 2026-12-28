@@ -59,9 +59,7 @@ func declarations(t *testing.T, path string, rename *strings.Replacer, exact boo
 	f, err := parser.ParseFile(fset, path, src, mode)
 	must(t, err)
 	out := map[string]string{}
-	if exact {
-		out["file header"] = string(src[:fset.Position(f.Package).Offset])
-	}
+	out["file header"] = string(src[:fset.Position(f.Package).Offset])
 	add := func(name string, node ast.Node, doc, comment *ast.CommentGroup) {
 		var text string
 		if exact {
