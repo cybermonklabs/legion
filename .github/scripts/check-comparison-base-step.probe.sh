@@ -58,8 +58,9 @@ inject() { # $1 case name, $2 sed program over that case's ci.yaml
 }
 
 # Every injected case adds lines after the step's `set -euo pipefail`, which both copies hold.
+IN_STEP='/^      - name: Find the comparison base$/,/^          set -euo pipefail$/s/^          set -euo pipefail$/&\n'
 add() { # $1 case name, $2 lines to add
-  inject "$1" "0,/^          set -euo pipefail\$/s//          set -euo pipefail\\n$2/"
+  inject "$1" "$IN_STEP$2/"
 }
 
 # The two ends.
@@ -113,7 +114,7 @@ fi
 # check that stopped reading main-cache.yaml would have kept all of them green.
 rm -rf -- "${WORK:?}/maincache"
 copy "$WORK/maincache" "$ROOT/.github/workflows"
-sed -i '0,/^          set -euo pipefail$/s//          set -euo pipefail\n          : "$PR_REVIEW_MISSING"/' \
+sed -i "$IN_STEP"'          : "$PR_REVIEW_MISSING"/' \
   "$WORK/maincache/.github/workflows/main-cache.yaml"
 if cmp -s "$WORK/maincache/.github/workflows/main-cache.yaml" "$ROOT/.github/workflows/main-cache.yaml"; then
   printf 'BROKEN %-51s its sed program changed nothing, so it tested nothing\n' maincache

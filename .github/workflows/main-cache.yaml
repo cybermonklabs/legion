@@ -47,11 +47,25 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Lend the first checkout's files to the second
+        if: github.event_name == 'pull_request'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          # GitHub sends only what the merge commit adds to a commit that a ref of the new checkout names.
+          git init --quiet source
+          git -C source remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          printf '%s\n' "$GITHUB_WORKSPACE/.git/objects" > source/.git/objects/info/alternates
+          cp .git/shallow source/.git/shallow
+          git -C source update-ref "refs/remotes/origin/$GITHUB_BASE_REF" "$(git rev-parse HEAD)"
+
       - name: Check out the pull request merge commit
         if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: source
+          # The default, true, deletes a checkout that has no commit yet.
+          clean: false
           # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
           persist-credentials: false
