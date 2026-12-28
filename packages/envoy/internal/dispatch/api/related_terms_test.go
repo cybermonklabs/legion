@@ -538,17 +538,17 @@ func TestRelatedTermsAreTheKeptCountsLessTheCheckedIssuesRows(t *testing.T) {
 		if _, err := pgx.ForEachRow(rows, []any{&word, &count}, func() error { kept[word] = count; return nil }); err != nil {
 			t.Fatalf("read KEPT's kept word counts: %v", err)
 		}
-		gotItems, got, err := readRelatedTermCounts(ctx, database.Pool, "KEPT", lexemes, relatedExclusion{issueKey: issueKey}, model.Actor{}, everyProjectViewer)
+		got, err := readRelatedTermCounts(ctx, database.Pool, "KEPT", lexemes, relatedExclusion{issueKey: issueKey}, model.Actor{}, everyProjectViewer)
 		if err != nil {
 			t.Fatalf("%s, count the words without %q: %v", when, issueKey, err)
 		}
 		for _, lexeme := range lexemes {
-			if got[lexeme] != want[lexeme] || kept[lexeme] != want[lexeme] {
-				t.Errorf("%s, without %q %q counts %d and the kept counts less its rows are %d, want %d", when, issueKey, lexeme, got[lexeme], kept[lexeme], want[lexeme])
+			if got.df[lexeme] != want[lexeme] || kept[lexeme] != want[lexeme] {
+				t.Errorf("%s, without %q %q counts %d and the kept counts less its rows are %d, want %d", when, issueKey, lexeme, got.df[lexeme], kept[lexeme], want[lexeme])
 			}
 		}
-		if gotItems != items {
-			t.Errorf("%s, without %q the project counts %d items, want the kept %d", when, issueKey, gotItems, items)
+		if got.items != items || !got.kept {
+			t.Errorf("%s, without %q the project counts %d items, kept %t, want the kept %d", when, issueKey, got.items, got.kept, items)
 		}
 	}
 	every, others := map[string]int{"gizmo": 1, "quixot": 4, "rollout": 1}, map[string]int{"gizmo": 1, "quixot": 1}
@@ -670,4 +670,33 @@ func searchWordsListed(t *testing.T, database *store.Store, project string) bool
 		t.Fatalf("read whether %s is on the word counts' list: %v", project, err)
 	}
 	return listed
+}
+
+// TestTheChecksWordsAreTheGatesOnlyWhereTheTextsWordsAre: a create's related-item check takes the
+// words that its near-copy gate read only for a text of the same title and the same words, in the
+// same order, whatever ASCII space stands between them.
+func TestTheChecksWordsAreTheGatesOnlyWhereTheTextsWordsAre(t *testing.T) {
+	t.Parallel()
+	read := &relatedLexemes{title: "Zymurgy drift", text: "Zymurgy drift\n\nThe batch  ledger\ttotals drift."}
+	for _, row := range []struct {
+		title, text string
+		same        bool
+	}{
+		{"Zymurgy drift", "Zymurgy drift\n\nThe batch  ledger\ttotals drift.", true},
+		{"Zymurgy drift", "Zymurgy drift The batch ledger totals drift.\n", true},
+		{"Zymurgy drift", " \r\nZymurgy\fdrift\vThe batch ledger totals drift.", true},
+		{"Zymurgy", "Zymurgy drift The batch ledger totals drift.", false},
+		{"Zymurgy drift", "Zymurgy drift The batchledger totals drift.", false},
+		{"Zymurgy drift", "Zymurgy drift The batch ledger totals drift. More", false},
+		{"Zymurgy drift", "Zymurgy drift The batch ledger totals", false},
+		{"Zymurgy drift", "Zymurgy drift The batch\u00a0ledger totals drift.", false},
+		{"Zymurgy drift", "", false},
+	} {
+		if same := read.of(row.text, row.title); same != row.same {
+			t.Errorf("the words of %q read for %q under %q: %t, want %t", read.text, row.text, row.title, same, row.same)
+		}
+	}
+	if (*relatedLexemes)(nil).of("a", "a") {
+		t.Error("a create whose gate read no text gives the check its words")
+	}
 }
