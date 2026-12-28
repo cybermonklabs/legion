@@ -191,6 +191,9 @@ export async function focusThePage(page: Page): Promise<void> {
     const left = document.activeElement;
     if (left instanceof HTMLElement || left instanceof SVGElement) left.blur();
     await twoFrames();
+    for (let pair = 0; pair < 240 && document.activeElement === document.body; pair += 1) {
+      await twoFrames();
+    }
     const active = document.activeElement;
     if (active === null || active === document.body) return null;
     const role = active.getAttribute("role");
