@@ -488,31 +488,28 @@ func (written *writtenAskV2) writeUnchanged(w http.ResponseWriter, r *http.Reque
 }
 
 const askHeldV2Query = `select exists (select 1 from asks where id = $1)`
-const issueHeldV2Query = `select exists (select 1 from issues where key = $1)`
 
 func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	return s.requireHeldV2(w, r, id, "ask", askHeldV2Query, askNotFoundV2(id))
 }
 
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
-	var held bool
+	err := pgx.ErrNoRows
 	if !hidesIssue(r.Context(), key) {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), issueHeldV2Query, key).Scan(&held); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
-			return false
-		}
+		err = s.refuseMissingIssueOnPool(r.Context(), key)
 	}
-	if !held {
-		s.writeHandlerError(w, r, issueNotFoundV2(key))
+	if err != nil {
+		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
+		return false
 	}
-	return held
+	return true
 }
 
 func queueIssueHeldV2(ctx context.Context, b *pgx.Batch, key string) error {
 	if hidesIssue(ctx, key) {
 		return issueNotFoundV2(key)
 	}
-	b.Queue(issueHeldV2Query, key).QueryRow(func(row pgx.Row) error {
+	b.Queue(issueHeldQuery, key).QueryRow(func(row pgx.Row) error {
 		var held bool
 		if err := row.Scan(&held); err != nil {
 			return fmt.Errorf("read whether the issue exists: %w", err)

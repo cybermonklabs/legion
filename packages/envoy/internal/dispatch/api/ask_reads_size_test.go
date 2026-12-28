@@ -183,7 +183,7 @@ func (b *readSize) issueAskLists(call askSizeCall) {
 	}
 
 	call.route = v2IssueAsksRoute
-	b.stage(call, "issueHeldV2Query", issueHeldV2Query, key)
+	b.stage(call, "issueHeldQuery", issueHeldQuery, key)
 	read := askV2Read{order: "a.created_at, a.id", scopeFor: &call.who}
 	read.where("a.issue_key = " + read.argument(key))
 	b.stage(call, "askV2Read.ownerCountQuery(issue)", read.ownerCountQuery(), read.arguments...)

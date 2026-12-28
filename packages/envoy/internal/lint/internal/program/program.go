@@ -91,7 +91,6 @@ type Package struct {
 	Types      []Type
 	Interfaces []Interface
 	Stores     []Store
-	Rewriter   bool
 }
 
 type Pos struct {
@@ -207,20 +206,17 @@ type Statement struct {
 }
 
 type Pool struct {
-	At         Pos
-	Receiver   string
-	Method     string
-	ReadOnly   bool
-	SQL        *SQL
-	Batch      []SQL
-	BatchKnown bool
+	At       Pos
+	Receiver string
+	Method   string
+	ReadOnly bool
+	SQL      *SQL
 }
 
 type SQL struct {
-	Param      int
-	Text       string
-	Known      bool
-	Rewritable bool
+	Param int
+	Text  string
+	Known bool
 }
 
 type Selector struct {

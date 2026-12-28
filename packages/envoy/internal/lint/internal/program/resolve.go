@@ -22,7 +22,6 @@ type Program struct {
 	stored          map[string][]*Func
 	types           []*concrete
 	implementations map[string][]*Func
-	rewriter        bool
 }
 
 type Func struct {
@@ -119,7 +118,6 @@ func newProgram(packages []*Package) *Program {
 		nodes:           map[*Package][]*Func{},
 		stored:          map[string][]*Func{},
 		implementations: map[string][]*Func{},
-		rewriter:        slices.ContainsFunc(packages, func(pkg *Package) bool { return pkg.Rewriter }),
 	}
 	for _, pkg := range packages {
 		nodes := make([]*Func, len(pkg.Functions))
@@ -228,13 +226,6 @@ func PackageOf(file string) string {
 		return report.ModulePath + "/" + dir
 	}
 	return report.ModulePath
-}
-
-// Reads reports whether statement's text is the SQL the server runs. A statement whose arguments
-// may hold a pgx.QueryRewriter is read as its text only where no package of the program declares a
-// rewriter of its own.
-func (p *Program) Reads(statement SQL) bool {
-	return statement.Known && (!statement.Rewritable || !p.rewriter)
 }
 
 func Stale(fn *Func, pkg *Package) report.Site {
@@ -432,7 +423,7 @@ func (p *Program) render(fn *Func) string {
 		switch {
 		case statement.Param >= 0:
 			return fmt.Sprintf(" param %d", statement.Param)
-		case p.Reads(statement):
+		case statement.Known:
 			return " " + strconv.Quote(statement.Text)
 		}
 		return " unread"
@@ -444,14 +435,6 @@ func (p *Program) render(fn *Func) string {
 		}
 		if pool.SQL != nil {
 			item += sql(*pool.SQL)
-		}
-		switch {
-		case pool.BatchKnown:
-			for _, statement := range pool.Batch {
-				item += sql(statement)
-			}
-		case pool.Method == "SendBatchInOneTrip":
-			item += " unread"
 		}
 		items = append(items, item)
 	}
