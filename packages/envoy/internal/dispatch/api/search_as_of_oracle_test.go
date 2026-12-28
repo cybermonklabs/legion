@@ -208,7 +208,12 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	}
 	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args}
 	raw := cutWalkRawCounts(t, database, cut, live)
-	open := func(t *testing.T) *store.Store { return newCutReadsCorpus(t, cutReadsCounts, false).database }
+	open := func(t *testing.T, few bool) *store.Store {
+		if few {
+			return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsFewFilled(t))).database
+		}
+		return newCutReadsCorpus(t, cutReadsCounts, false).database
+	}
 	cutReadsEachCase(t, database, open, func(t *testing.T, database *store.Store, c cutReadsCase) {
 		label := c.label()
 		kinds := searchKindsAsked(searchMeaningUnindexedKinds)
@@ -842,24 +847,25 @@ func (c cutReadsCase) label() string {
 const cutReadsCasesAtOnce = 4
 
 // cutReadsEachCase runs run for each case of cutReadsSchedule, in its order, as a parallel subtest
-// named by the case, at most cutReadsCasesAtOnce at once. Each case runs on a database of its own,
-// the first on database and each other on a new copy from open, to which cutReadsCaseOwnChanges
-// writes what the schedule has written when it reaches that case, so no case reads after or waits
-// for another's writes.
-func cutReadsEachCase(t *testing.T, database *store.Store, open func(t *testing.T) *store.Store, run func(t *testing.T, database *store.Store, c cutReadsCase)) {
+// named by the case, at most cutReadsCasesAtOnce at once. Each case runs on a database of its own:
+// the first, of every reader, on database, and each other on a new copy from open, of the corpus
+// or, for a reader of few, of the corpus with that reader's nodes, to which
+// cutReadsCaseOwnChanges writes the changes the schedule has written when it reaches that case.
+// So no case reads after or waits for another's writes.
+func cutReadsEachCase(t *testing.T, database *store.Store, open func(t *testing.T, few bool) *store.Store, run func(t *testing.T, database *store.Store, c cutReadsCase)) {
 	t.Helper()
 	slots := make(chan struct{}, cutReadsCasesAtOnce)
 	first := true
 	for _, every := range cutReadsChangeEveries {
 		for _, c := range cutReadsCasesOf(every) {
-			own, copied := database, !first
+			own, copied := database, !first || c.few
 			first = false
 			t.Run(c.name(), func(t *testing.T) {
 				t.Parallel()
 				slots <- struct{}{}
 				defer func() { <-slots }()
 				if copied {
-					own = open(t)
+					own = open(t, c.few)
 				}
 				cutReadsCaseOwnChanges(t, own, c)
 				run(t, own, c)
@@ -868,10 +874,11 @@ func cutReadsEachCase(t *testing.T, database *store.Store, open func(t *testing.
 	}
 }
 
-// cutReadsCaseOwnChanges writes on database, a copy of the corpus, what cutReadsSchedule has
-// written when it reaches c: each change of cutReadsChangeEveries up to c's, in order, then the
-// nodes of c's reader of few. It writes none of the nodes the schedule writes for an earlier
-// case's reader of few and takes out again before c.
+// cutReadsCaseOwnChanges writes on database each change of cutReadsChangeEveries that
+// cutReadsSchedule has written when it reaches c, in order. The changes rewrite only
+// search_text_versions, which neither the nodes of a reader of few nor their triggers read or
+// write, so a copy that holds those nodes before the changes holds what the schedule's database
+// holds after them.
 func cutReadsCaseOwnChanges(t *testing.T, database *store.Store, c cutReadsCase) {
 	t.Helper()
 	for _, every := range cutReadsChangeEveries {
@@ -879,13 +886,22 @@ func cutReadsCaseOwnChanges(t *testing.T, database *store.Store, c cutReadsCase)
 			cutReadsChangeEvery(t, database, every, "")
 		}
 		if every == c.every {
-			if c.few {
-				cutReadsFewItems(t, database, true)
-			}
 			return
 		}
 	}
 	t.Fatalf("cutReadsChangeEveries holds no %d, the change of case %s", c.every, c.name())
+}
+
+// cutReadsFewFilled is the template of newCutReadsCorpus's corpus of cutReadsCounts without its tie
+// group, with the nodes of a reader who may see few (cutReadsFewItems): each case of that reader
+// copies it, so the nodes and their deferred triggers are written once.
+func cutReadsFewFilled(t *testing.T) storetest.Filled {
+	corpus := cutReadsCorpusFilled(t, cutReadsCounts, cutReadsCorpusOptions{})
+	return storetest.Filled{Key: corpus.Key + ", with the nodes of a reader who may see few (cutReadsFewFilled)", From: &corpus,
+		Fill: func(_ context.Context, database *store.Store) error {
+			cutReadsFewItems(t, database, true)
+			return nil
+		}}
 }
 
 func cutReadsSchedule(t *testing.T, database *store.Store, keepMessage string, visit func(c cutReadsCase) bool) {
