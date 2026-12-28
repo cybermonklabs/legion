@@ -343,12 +343,110 @@ func TestACoveredRangeAtTheAgeAlarmsGuessedSequenceLeavesItsLaneGap(t *testing.T
 	}
 }
 
+// The age alarm of #13897 knew that the copy at the durable's first unacknowledged sequence waited
+// past MaxAge, not how far the loss reached, so its row is unmeasured and records that sequence as
+// its anchor (unapplied_from). The copy lane writes no age alarm, but a database that ran #13897 can
+// hold such a row. A proof that holds the anchor proves the loss the alarm saw, and the alarm's row
+// resolves into it at the anchor, also where an operator's row already names and counted the
+// proof's copies: once a covered loss range holds the proof, the lane gap clears. A proof that does
+// not hold the anchor, as after a copy handed back below the delivered one, leaves the alarm's row
+// as it was.
+// Mutants: the alarm's row left unmeasured under a proof that holds its anchor (the lane gap keeps
+// the alarm's end; fails); an alarm row resolved by any proof of its stream (the row anchored before
+// the proof 8..8 clears too; fails).
+func TestAMeasuredPrefixHoldingTheAgeAlarmsAnchorResolvesItsRow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// delivered is the copy the proof follows: the next delivery, copy 9, proves
+		// delivered+1..8 lost. purged writes an operator's row of that range before the proof.
+		delivered        uint64
+		purged, resolves bool
+	}{
+		{"a proof from the anchor", 5, false, true},
+		{"a proof from the anchor whose copies an operator's row counted", 5, true, true},
+		{"a proof past the anchor", 7, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := storetest.Open(t).Pool
+			ctx := t.Context()
+			cieventstest.ActivateLongAgo(t, pool)
+			base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			alarmEnd := base.Add(time.Hour)
+			if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, counted_at, unmeasured, unapplied_from)
+				values (1, 6, 6, $1, $2, $2, true, 6)`, base, alarmEnd); err != nil {
+				t.Fatal(err)
+			}
+			reading := ciStreamReading{epoch: 1, consumerCreated: 7, metadataOnly: true, proveLoss: true, filterCovers: true,
+				quiet: true, firstSeq: 1, lastSeq: tc.delivered, ackFloor: tc.delivered}
+			frontier := ciDeliveryFrontier{}
+			watch := func(at time.Time) {
+				t.Helper()
+				reading.now = at
+				finding, _, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+					return reading, nil
+				}, frontier, uuid.Nil, nil, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				frontier = finding.frontier
+			}
+			laneGapTo := func() *time.Time {
+				t.Helper()
+				var end *time.Time
+				if err := pool.QueryRow(ctx, `select ci_lane_gap_to()`).Scan(&end); err != nil {
+					t.Fatal(err)
+				}
+				return end
+			}
+			watch(alarmEnd.Add(time.Minute))
+			if end := laneGapTo(); end == nil || !end.Equal(alarmEnd) {
+				t.Fatalf("control: with the age alarm's row anchored at 6 the lane gap ends at %v, want the alarm's end %s", end, alarmEnd)
+			}
+			if tc.purged {
+				if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge, unmeasured)
+					values (1, $1, 8, $2, $3, $3, true, false)`, int64(tc.delivered)+1, base, alarmEnd.Add(2*time.Minute)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reading.quiet = false
+			delivered := alarmEnd.Add(3 * time.Minute)
+			reading.deliveries = []ciDelivery{{seq: tc.delivered, consumerSeq: 1, published: delivered}}
+			watch(delivered)
+			proof := alarmEnd.Add(4 * time.Minute)
+			reading.lastSeq, reading.deliveries = 9, []ciDelivery{{seq: 9, consumerSeq: 2, published: proof}}
+			watch(proof)
+			tag, err := pool.Exec(ctx, `update ci_loss_recovery set phase = 'ready', receipt_covered_at = $2, receipt_covered_epoch = 2
+				where stream_epoch = 1 and first_seq = $1 and last_seq = 8 and durable_proved`, int64(tc.delivered)+1, proof.Add(time.Minute))
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("control: cover the proved loss range %d..8: %d rows, %v; want the proof's one range", tc.delivered+1, tag.RowsAffected(), err)
+			}
+			var first, last int64
+			var unmeasured bool
+			if err := pool.QueryRow(ctx, `select first_seq, last_seq, unmeasured from ci_event_gaps where unapplied_from = 6`).Scan(&first, &last, &unmeasured); err != nil {
+				t.Fatal(err)
+			}
+			end := laneGapTo()
+			switch {
+			case tc.resolves && (end != nil || unmeasured || first != 6 || last != 6):
+				t.Errorf("under a covered range holding the proof %d..8, which holds the age alarm's anchor 6, the alarm's row is %d..%d, unmeasured %t, and the lane gap ends at %v; want the row measured at 6..6 and no lane gap",
+					tc.delivered+1, first, last, unmeasured, end)
+			case !tc.resolves && (end == nil || !end.Equal(alarmEnd) || !unmeasured):
+				t.Errorf("under a covered range holding the proof %d..8, which does not hold the age alarm's anchor 6, the alarm's row is unmeasured %t and the lane gap ends at %v; want the row unmeasured and the alarm's end %s",
+					tc.delivered+1, unmeasured, end, alarmEnd)
+			}
+		})
+	}
+}
+
 // A loss range the durable proved is a gap row of its own extent, never merged with another, so
-// the loss range that covers it holds it whole (ci_lane_gap_to): a loss beside an open row, inside
-// it, or past the 32-bit sequence boundary is a row of its own, and the same range proved again adds
-// none.
-// Mutants: proved losses merged when adjacent (one row 107..112; fails); the row lookup's sequence
-// arithmetic typed as integer (a loss ending at 2147483647 overflows; fails).
+// the loss range that covers it holds it whole (ci_lane_gap_to): a loss beside an open row or past
+// the 32-bit sequence boundary is a row of its own, and a range proved again, or inside a row that
+// names its copies, adds none, since the rows of an epoch never name a copy twice.
+// Mutants: proved losses merged when adjacent (one row 107..112; fails); a proved range inside a
+// row written whole (a row 108..109; fails); the row lookup's sequence arithmetic typed as integer
+// (a loss ending at 2147483647 overflows; fails).
 func TestProvedLossesStayRowsOfTheirOwnExtent(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -383,8 +481,8 @@ func TestProvedLossesStayRowsOfTheirOwnExtent(t *testing.T) {
 	store(7, 111, 112)
 	store(7, 108, 109)
 	store(7, 107, 110)
-	if got := rows(7); got != "101..105 107..110 108..109 111..112" {
-		t.Errorf("proved losses 101..105, 107..110, 111..112, 108..109 and 107..110 again are stored as %q, want one row of each range", got)
+	if got := rows(7); got != "101..105 107..110 111..112" {
+		t.Errorf("proved losses 101..105, 107..110, 111..112, 108..109 and 107..110 again are stored as %q, want one row of each range but 108..109, which 107..110 holds", got)
 	}
 	store(8, 2147483640, 2147483647)
 	store(8, 2147483648, 3000000000)

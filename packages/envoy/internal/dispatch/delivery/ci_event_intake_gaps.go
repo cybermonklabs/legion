@@ -40,6 +40,14 @@ const (
 	ciGapRetentionTail = "retention_tail_unproved"
 )
 
+// ciGapProvedReasons are the reasons of a range the durable's deliveries proved lost: it names its
+// copies exactly, and its loss range and gap rows are the durable's proof.
+var ciGapProvedReasons = map[string]bool{ciGapRetentionPrefix: true}
+
+// ciGapUnprovedReasons are the reasons of a span that names its copies exactly but that no delivery
+// proved lost. A gap of a reason in neither set is of unknown extent.
+var ciGapUnprovedReasons = map[string]bool{ciGapRetentionTail: true, ciGapUnattributedJump: true, ciGapFilterNarrowed: true}
+
 type ciStreamReading struct {
 	firstSeq, lastSeq   uint64
 	firstTime, lastTime time.Time
@@ -448,11 +456,11 @@ func watchCIPositionHolding(ctx context.Context, pool *store.Pool, positionKey s
 		}
 		for _, gap := range finding.gaps {
 			capture, last := cievents.CaptureCILossRange, gap.lastSeq
-			switch gap.reason {
-			case ciGapRetentionPrefix:
-			case ciGapConsumerRecreated:
+			switch {
+			case ciGapProvedReasons[gap.reason]:
+			case gap.reason == ciGapConsumerRecreated:
 				capture, last = cievents.CaptureCIUnprovedRange, reading.lastSeq
-			case ciGapRetentionTail, ciGapUnattributedJump, ciGapFilterNarrowed:
+			case ciGapUnprovedReasons[gap.reason]:
 				capture = cievents.CaptureCIUnprovedRange
 			default:
 				continue
@@ -641,62 +649,31 @@ func ciDeliveredAt(frontier ciDeliveryFrontier) *time.Time {
 
 const ciGapRecordedOutside = "recorded_outside_the_intake"
 
-// storeCIGaps writes each finding's gap. A range the durable proved, an unproved tail and an
-// unattributable jump name their copies exactly, so each is a row of its own, which a covered loss
-// range of that extent lifts from the lane gap: merged into another row, a range would name copies
-// the durable delivered, or reach past the loss range that covers it. Observing such a range again
-// changes no row, so it neither moves the row's time nor counts again, except that the durable's
-// proof of a span recorded unproved makes that row its proof. A gap of unknown extent (the age
-// alarm's and a replacement's fetched_seq+1 is a guess) extends the epoch's latest open row of
-// unknown extent.
+// storeCIGaps writes each finding's gap. A range the durable proved, an unproved tail, an
+// unattributable jump and a narrowed filter's span name their copies exactly, as an operator's
+// purge row does, and the rows of a stream epoch that name their copies are disjoint: such a gap
+// first takes away the copies a row of its epoch already names, and writes the pieces left, each a
+// row of its own, which a covered loss range of that extent lifts from the lane gap. Merged into
+// another row, a range would name copies the durable delivered, or reach past the loss range that
+// covers it. So no copy is counted twice, and observing a range again changes no row: it neither
+// moves a row's time nor counts again. A range the durable proved makes the part of each unproved
+// row it holds that row's proof: a row the intake wrote is cut at the proof's ends, and an
+// operator's row, which keeps the range the purge wrote, is marked where the proof holds it whole.
+// It also measures, at its anchor, each row an age alarm of #13897 left whose anchor it holds, even
+// where another row names that copy. A gap of unknown extent (the age alarm's and a replacement's
+// fetched_seq+1 is a guess) takes nothing away and extends the epoch's latest open row of unknown
+// extent. The watch writes under its position row's lock, which ci-purge takes before it writes,
+// so no other writer adds a row of the epoch while the watch reads them.
 func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int64]string, []ciGap, bool, error) {
 	inserted := map[int64]string{}
 	var counted []ciGap
 	changed := false
 	for _, gap := range finding.gaps {
-		if gap.reason == ciGapRetentionPrefix || gap.reason == ciGapRetentionTail {
-			// ci-purge records its loss as a closed operator row before it deletes the copies, so
-			// a prefix or an unproved tail that row covers is that recorded loss: it writes no row
-			// and extends none.
-			var covered bool
-			if err := tx.QueryRow(ctx, `select exists (select 1 from ci_event_gaps
-				where stream_epoch = $1 and operator_purge and first_seq <= $2 and last_seq >= $3)`,
-				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq)).Scan(&covered); err != nil {
-				return nil, nil, false, err
-			}
-			if covered {
-				continue
-			}
-		}
-		var id int64
-		var updated bool
-		proved := gap.reason == ciGapRetentionPrefix
-		measured := proved || gap.reason == ciGapRetentionTail || gap.reason == ciGapUnattributedJump || gap.reason == ciGapFilterNarrowed
-		insert := func() error {
-			err := tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, durable_proved, unmeasured)
-				values ($1, $2, $3, $4, $5, $6, $7) returning id`,
-				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, proved, !measured).Scan(&id)
-			if err == nil {
-				inserted[id] = gap.reason
-				updated = true
-			}
-			return err
-		}
-		var err error
-		if measured {
-			var priorProved bool
-			err = tx.QueryRow(ctx, `select id, durable_proved from ci_event_gaps
-				where stream_epoch = $1 and first_seq = $2 and last_seq = $3 and not unmeasured and (closed_at is null or not durable_proved)
-				order by durable_proved desc, id desc limit 1 for update`,
-				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq)).Scan(&id, &priorProved)
-			switch {
-			case errors.Is(err, pgx.ErrNoRows):
-				err = insert()
-			case err == nil && proved && !priorProved:
-				_, err = tx.Exec(ctx, `update ci_event_gaps set durable_proved = true where id = $1`, id)
-			}
-		} else {
-			err = tx.QueryRow(ctx, `with prior as materialized (
+		proved := ciGapProvedReasons[gap.reason]
+		if !proved && !ciGapUnprovedReasons[gap.reason] {
+			var id int64
+			var updated bool
+			err := tx.QueryRow(ctx, `with prior as materialized (
 				select id from ci_event_gaps where stream_epoch = $1 and closed_at is null and not durable_proved and unmeasured
 				order by id desc limit 1 for update
 			), extended as (
@@ -710,23 +687,89 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to).Scan(&id, &updated)
 			switch {
 			case errors.Is(err, pgx.ErrNoRows):
-				err = insert()
+				err = tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
+					values ($1, $2, $3, $4, $5) returning id`,
+					gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to).Scan(&id)
+				if err == nil {
+					inserted[id] = gap.reason
+					updated = true
+				}
 			case err == nil && gap.reason != ciGapOldestUncommitted:
 				counted = append(counted, gap)
 			}
+			if err != nil {
+				return nil, nil, false, err
+			}
+			changed = changed || updated
+			continue
 		}
+		if proved {
+			anchored, err := proveCIGapRows(ctx, tx, gap)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			changed = changed || anchored
+		}
+		rows, err := tx.Query(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, durable_proved, unmeasured)
+			select $1, lower(piece), upper(piece) - 1, $4, $5, $6, false
+			from unnest(int8multirange(int8range($2, $3, '[]')) - (
+				select coalesce(range_agg(int8range(first_seq, last_seq, '[]')), '{}') from ci_event_gaps
+				where stream_epoch = $1 and not unmeasured and first_seq <= last_seq)) as piece
+			returning id`,
+			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, proved)
 		if err != nil {
 			return nil, nil, false, err
 		}
-		changed = changed || updated
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return nil, nil, false, err
+		}
+		for _, id := range ids {
+			inserted[id] = gap.reason
+		}
+		changed = changed || len(ids) > 0
 	}
 	return inserted, counted, changed, nil
 }
 
+// proveCIGapRows makes gap, a range the durable proved, the proof of the rows of its epoch that
+// name its copies unproved, and measures at its anchor each age alarm's row whose anchor it holds.
+// A row the intake wrote that reaches past the proof keeps its parts outside it as rows of their
+// own, with its times and its count, so the epoch's rows stay disjoint and nothing counts again.
+// It reports whether an age alarm's row changed, which changes the lane gap.
+func proveCIGapRows(ctx context.Context, tx pgx.Tx, gap ciGap) (bool, error) {
+	// The age alarm knew that the copy at its anchor waited past the age limit, so a proof that
+	// holds that copy measures the alarm's row at it, whatever row names the proof's copies.
+	tag, err := tx.Exec(ctx, `update ci_event_gaps set unmeasured = false, durable_proved = true, first_seq = unapplied_from, last_seq = unapplied_from
+		where stream_epoch = $1 and unmeasured and unapplied_from between $2 and $3`,
+		gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq))
+	if err != nil {
+		return false, err
+	}
+	_, err = tx.Exec(ctx, `with cut as materialized (
+		select id from ci_event_gaps
+		where stream_epoch = $1 and not unmeasured and not durable_proved and first_seq <= $3 and last_seq >= $2
+			and (not operator_purge or first_seq >= $2 and last_seq <= $3)
+	), outside as (
+		insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, detected_at, closed_at, counted_at, unmeasured)
+		select g.stream_epoch, p.first_seq, p.last_seq, g.gap_from, g.gap_to, g.detected_at, g.closed_at, g.counted_at, false
+		from cut c join ci_event_gaps g on g.id = c.id
+		cross join lateral (values (g.first_seq, $2::bigint - 1), ($3::bigint + 1, g.last_seq)) as p (first_seq, last_seq)
+		where p.first_seq <= p.last_seq
+	)
+	update ci_event_gaps g set durable_proved = true, first_seq = greatest(g.first_seq, $2), last_seq = least(g.last_seq, $3)
+	from cut c where g.id = c.id`,
+		gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq))
+	return tag.RowsAffected() > 0, err
+}
+
+// countCIGaps counts each row of the epochs that no check counted yet, whoever wrote it: a row that
+// names its copies counts each of them, and a row of unknown extent counts 1. The rows of an epoch
+// that name their copies are disjoint, so each copy counts once.
 func countCIGaps(ctx context.Context, tx pgx.Tx, now time.Time, inserted map[int64]string, epochs []int64) ([]ciGap, error) {
 	rows, err := tx.Query(ctx, `update ci_event_gaps set counted_at = $1 where counted_at is null
 		and ($2::bigint[] is null or stream_epoch = any($2))
-		returning id, stream_epoch, first_seq, last_seq, gap_from, gap_to`, now, epochs)
+		returning id, stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured`, now, epochs)
 	if err != nil {
 		return nil, err
 	}
@@ -739,10 +782,14 @@ func countCIGaps(ctx context.Context, tx pgx.Tx, now time.Time, inserted map[int
 	for rows.Next() {
 		var row counted
 		var first, last int64
-		if err := rows.Scan(&row.id, &row.gap.epoch, &first, &last, &row.gap.from, &row.gap.to); err != nil {
+		var unmeasured bool
+		if err := rows.Scan(&row.id, &row.gap.epoch, &first, &last, &row.gap.from, &row.gap.to, &unmeasured); err != nil {
 			return nil, err
 		}
 		row.gap.firstSeq, row.gap.lastSeq, row.gap.count = uint64(first), uint64(last), 1
+		if !unmeasured && last >= first {
+			row.gap.count = uint64(last-first) + 1
+		}
 		row.gap.reason = ciGapRecordedOutside
 		if reason, ok := inserted[row.id]; ok {
 			row.gap.reason = reason

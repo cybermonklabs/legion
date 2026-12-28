@@ -906,7 +906,7 @@ func (c *CIIntake) watch(ctx context.Context, from ciConsumerRead, messages ...b
 		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "stream_epoch", gap.epoch, "reason", gap.reason,
 			"first_seq", gap.firstSeq, "last_seq", gap.lastSeq, "messages", gap.count,
 			"gap_from", gap.from, "gap_to", gap.to)
-		if gap.reason != ciGapRetentionPrefix && gap.epoch == checked.epoch && gap.lastSeq >= checked.firstSeq {
+		if !ciGapProvedReasons[gap.reason] && gap.epoch == checked.epoch && gap.lastSeq >= checked.firstSeq {
 			c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", "interior_gap_unproved",
 				"stream_epoch", checked.epoch, "first_seq", gap.firstSeq, "last_seq", gap.lastSeq)
 		}
@@ -1024,7 +1024,7 @@ func ciConsumerCoversStream(consumer nats.ConsumerConfig, subjects []string) boo
 func ciProvedGaps(gaps []ciGap) []ciGap {
 	var proved []ciGap
 	for _, gap := range gaps {
-		if gap.reason == ciGapRetentionPrefix {
+		if ciGapProvedReasons[gap.reason] {
 			proved = append(proved, gap)
 		}
 	}

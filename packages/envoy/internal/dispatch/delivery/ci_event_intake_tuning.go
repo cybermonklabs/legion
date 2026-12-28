@@ -137,7 +137,7 @@ func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attemp
 		bound: registry.NewGauge("envoy_dispatch_ci_intake_bound",
 			"1 while this process holds the CI intake's hold and is bound to its durable dispatch-ci, else 0"),
 		gapMessages: registry.NewCounter("envoy_dispatch_ci_intake_gap_messages_total",
-			"CI gaps, 1 for each ci_event_gaps row whoever wrote it, counted once, and 1 for each changed durable or re-created stream that extends an open row"),
+			"CI copies the ci_event_gaps rows name, each counted once whoever wrote its row: a row that names its copies adds their number, a row of unknown extent adds 1, and a changed durable or re-created stream that extends an open row adds 1"),
 		gapUnproved: registry.NewCounter("envoy_dispatch_ci_intake_gap_unproved_total",
 			"Jumps in the copy durable's stream sequences this process could not attribute, because the deliveries before them went to another holder; each may hide lost copies the lane did not record"),
 		unprovedOpen: newCIUnprovedOpen(registry),
