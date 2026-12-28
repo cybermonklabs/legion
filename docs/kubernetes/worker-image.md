@@ -277,7 +277,7 @@ It carries:
   the Go toolchain at `go.work`'s version — `go` and `gofmt`, the tree at `/opt/go` (its `GOROOT`, which `go` finds by resolving the `/usr/local/bin/go` symlink;
   the image sets no `GOROOT`), with the warm module cache of the daemon, Envoy and tools modules `go.work` binds, which the second paragraph after this list places;
   the AWS CLI v2's `aws`;
-  the Google Cloud SDK 594.0.0's `gcloud` and `bq` and its `gke-gcloud-auth-plugin`, the SDK at `/opt/google-cloud-sdk` with `gsutil` left inside it and off `PATH`;
+  the Google Cloud SDK 594.0.0's `gcloud` and `bq` and its `gke-gcloud-auth-plugin`, the SDK at `/opt/google-cloud-sdk` with `gsutil` left inside it and off `PATH` (the name and SHA-256 of the plugin's archive are those of the SDK release's manifest, `https://dl.google.com/dl/cloudsdk/channels/rapid/components-v594.0.0.json`);
   azure-cli 2.93.0's `az`, a virtual environment at `/opt/azure-cli` on a CPython 3.13 that uv installs beside it, so the tree runs in any image that copies it whole;
   mikefarah's `yq` 4, the YAML processor, fetched rather than installed from apt because Debian's `yq` is a different program (kislyuk's Python wrapper over `jq`, 3.4.3 in trixie);
   and `kubectl` 1.35, the minor version of the API server of the production cluster the workers run on, which Kubernetes' version skew policy requires within one minor of kubectl (a deployment whose cluster runs another minor layers its own `kubectl` on the image:
