@@ -535,6 +535,9 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	database, err := store.Open(context.Background(), url)
 	timing.end = time.Now()
 	timing.open = timing.end.Sub(opening)
+	t.Logf("mp_phase kind=clone case=%q database=%s template=%s start_ns=%d end_ns=%d wait_ns=%d create_ns=%d open_ns=%d",
+		t.Name(), name, template, began.UnixNano(), timing.end.UnixNano(),
+		timing.wait.Nanoseconds(), timing.create.Nanoseconds(), timing.open.Nanoseconds())
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}

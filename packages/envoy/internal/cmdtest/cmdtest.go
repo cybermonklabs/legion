@@ -316,6 +316,7 @@ func Start(t testing.TB, name string, cmd *exec.Cmd) *Process {
 
 func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Process {
 	t.Helper()
+	phaseStart := time.Now()
 	exited := make(chan struct{})
 	process := &Process{Cmd: cmd, Output: &LockedBuffer{}, Exited: exited, name: name}
 	cmd.Stdout, cmd.Stderr = process.Output, process.Output
@@ -347,6 +348,20 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 			mu.Unlock()
 		}
 		_ = cmd.Wait()
+		if name == "Dispatch" && cmd.ProcessState != nil {
+			ended := time.Now()
+			t.Logf("mp_phase kind=exit case=%q pid=%d start_ns=%d end_ns=%d user_ms=%d sys_ms=%d",
+				t.Name(), cmd.Process.Pid, phaseStart.UnixNano(), ended.UnixNano(),
+				cmd.ProcessState.UserTime().Milliseconds(), cmd.ProcessState.SystemTime().Milliseconds())
+			for _, line := range strings.Split(process.Output.String(), "\n") {
+				if strings.Contains(line, "mp_phase_child") || strings.Contains(line, "since_start_ms") ||
+					strings.Contains(line, "OpenAPI document") || strings.Contains(line, "register this server process") ||
+					strings.Contains(line, "dispatch: shutting down") || strings.Contains(line, "dispatch: deregistered") ||
+					strings.Contains(line, "refuses this one's signing keys") {
+					t.Logf("mp_phase kind=child_log case=%q pid=%d %s", t.Name(), cmd.Process.Pid, line)
+				}
+			}
+		}
 		if afterExit != nil {
 			afterExit()
 		}
@@ -364,7 +379,10 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 				group = true
 			}
 			mu.Unlock()
-			_ = cmd.Process.Kill()
+			at := time.Now()
+			if err := cmd.Process.Kill(); err == nil && name == "Dispatch" {
+				t.Logf("mp_phase kind=signal case=%q pid=%d signal=cleanup-kill at_ns=%d", t.Name(), cmd.Process.Pid, at.UnixNano())
+			}
 			return group
 		}
 		kill()
@@ -410,6 +428,9 @@ func (p *Process) Terminate(t testing.TB) time.Time {
 	signalled := time.Now()
 	if err := p.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("SIGTERM %s: %v", p.name, err)
+	}
+	if p.name == "Dispatch" {
+		t.Logf("mp_phase kind=signal case=%q pid=%d signal=term at_ns=%d", t.Name(), p.Cmd.Process.Pid, signalled.UnixNano())
 	}
 	return signalled
 }

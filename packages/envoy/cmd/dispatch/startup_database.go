@@ -46,6 +46,7 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 }
 
 func (startup *startupState) openDatabase() {
+	phase := mpChildPhases()
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
 	webDistDir, err := defaultWebDistDir(boot.WebDist)
 	if err != nil {
@@ -76,10 +77,12 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: open database", "error", err)
 			os.Exit(1)
 		}
+		phase("open-server-store")
 		if err := database.MigrateForServing(ctx); err != nil {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			os.Exit(1)
 		}
+		phase("migrate-for-serving")
 	}
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
@@ -100,6 +103,7 @@ func (startup *startupState) openDatabase() {
 	if !boot.MigrateStep {
 		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
 	}
+	phase("text-tree-and-search-indexes")
 
 	if boot.CreateStaged {
 		pmdoc.CreateStagedForTest()
@@ -109,6 +113,7 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		startup.exitBoot()
 	}
+	phase("install-block-schema")
 
 	if moved, err := delivery.DrainPending(ctx, database.Pool); err != nil {
 		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's drains move them", "error", err)
@@ -145,10 +150,12 @@ func (startup *startupState) openDatabase() {
 			{issueSessionsReleasePass, "dispatch: fill issue_sessions for the events stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
+			began := time.Now()
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
 				slog.Error(pass.failure, "error", err)
 				os.Exit(1)
 			}
+			mpChildPhase(fmt.Sprintf("release-%d", pass.index), began)
 		}
 
 		if outside, err := database.AsksOutsideAnchorArtifactIndex(ctx); err != nil {
@@ -161,6 +168,7 @@ func (startup *startupState) openDatabase() {
 			os.Exit(1)
 		}
 	}
+	phase("release-prerequisites")
 
 	fileStore, err := openFileStore(ctx, boot)
 	if err != nil {

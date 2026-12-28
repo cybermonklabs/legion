@@ -1499,6 +1499,7 @@ type dispatchProcess struct {
 	database    string
 	databaseURL string
 	budget      int
+	phaseSpawn  time.Time
 }
 
 type outputs []labelledProcess
@@ -1553,7 +1554,9 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
+	began := time.Now()
 	releaseSlot := dispatchSlots.take(t)
+	tookSlot := time.Now()
 	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, options.Binary)
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
@@ -1624,6 +1627,14 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	for _, name := range options.Without {
 		delete(environment, name)
 	}
+	if arm := os.Getenv("MP_BENCH_ARM"); arm != "" && mpBenchCase(t.Name()) {
+		environment["MP_BENCH_CHILD"] = arm
+		if arm == "2" {
+			if _, exists := environment["GOMAXPROCS"]; !exists {
+				environment["GOMAXPROCS"] = "2"
+			}
+		}
+	}
 	cmd.Env = make([]string, 0, len(environment)+1)
 	for name, value := range environment {
 		cmd.Env = append(cmd.Env, name+"="+value)
@@ -1635,10 +1646,109 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
+	spawn := time.Now()
+	p := &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
-	}), port: port, database: config.Database, databaseURL: databaseURL, budget: budget}
+	}), port: port, database: config.Database, databaseURL: databaseURL, budget: budget, phaseSpawn: spawn}
+	t.Logf("mp_phase kind=spawn case=%q pid=%d database=%s start_ns=%d end_ns=%d slot_wait_ns=%d setup_ns=%d",
+		t.Name(), cmd.Process.Pid, config.Database, spawn.UnixNano(), time.Now().UnixNano(),
+		tookSlot.Sub(began).Nanoseconds(), spawn.Sub(tookSlot).Nanoseconds())
+	return p
+}
+
+func mpBenchCase(name string) bool {
+	root, _, _ := strings.Cut(name, "/")
+	switch root {
+	case "TestAProcessThatResumesBesideAPeerWhoseKeySetItDoesNotShareDoesNotServeBesideIt",
+		"TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWithin10Seconds",
+		"TestAReaderSurvivesAnAwarenessFlood",
+		"TestASecondReleaseReadsTheProjectWholeAndRecordsItsOwnCommit",
+		"TestAWebhookRedeliveryWhoseProcessDiedAfterItsClaimIsRequestedAgain",
+		"TestTwoConcurrentRowDeletionsApplyAsAtMain",
+		"TestTwoProcessesNeverAdmitAStaleSchemaWrite":
+		return true
+	}
+	return false
+}
+
+func mpWatchStaleDatabase(t *testing.T) {
+	t.Helper()
+	if os.Getenv("MP_BENCH_ARM") == "" {
+		return
+	}
+	dsn := os.Getenv(os.Getenv(storetest.DatabaseURLFromEnv))
+	if dsn == "" {
+		dsn = os.Getenv(storetest.DatabaseURLEnv)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	complete := make(chan struct{})
+	t.Cleanup(func() {
+		stop()
+		<-complete
+	})
+	go func() {
+		defer close(complete)
+		logCPU := func(phase string) {
+			raw, err := os.ReadFile("/sys/fs/cgroup/cpu.stat")
+			if err != nil {
+				t.Logf("mp_phase kind=cpu-error phase=%s", phase)
+				return
+			}
+			t.Logf("mp_phase kind=cpu phase=%s at_ns=%d %s", phase, time.Now().UnixNano(), strings.Join(strings.Fields(string(raw)), ","))
+		}
+		logCPU("begin")
+		defer logCPU("end")
+		dialCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		conn, err := pgx.Connect(dialCtx, dsn)
+		cancel()
+		if err != nil {
+			t.Log("mp_phase kind=pg-error phase=connect")
+			return
+		}
+		defer func() {
+			closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Second)
+			defer closeCancel()
+			_ = conn.Close(closeCtx)
+		}()
+		tick := time.NewTicker(200 * time.Millisecond)
+		defer tick.Stop()
+		var samples, errors int
+		defer func() { t.Logf("mp_phase kind=pg-summary samples=%d errors=%d", samples, errors) }()
+		for ctx.Err() == nil {
+			queryCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			var result string
+			err := conn.QueryRow(queryCtx, `
+				select coalesce(jsonb_agg(to_jsonb(observation)), '[]'::jsonb)::text from (
+					select coalesce(datname, '') as db, backend_type as backend, coalesce(state, '') as state,
+						coalesce(wait_event_type, '') as wait_type, coalesce(wait_event, '') as event, count(*) as n
+					from pg_stat_activity
+					where pid <> pg_backend_pid() and (state is distinct from 'idle' or backend_type = 'checkpointer')
+					group by 1, 2, 3, 4, 5
+				) observation`).Scan(&result)
+			cancel()
+			if err == nil {
+				samples++
+				t.Logf("mp_phase kind=pg-sample at_ns=%d rows=%s", time.Now().UnixNano(), result)
+			} else if ctx.Err() == nil {
+				errors++
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+}
+
+func mpTestPhase(t testing.TB, phase string) func() {
+	t.Helper()
+	began := time.Now()
+	return func() {
+		t.Helper()
+		t.Logf("mp_phase kind=body case=%q phase=%q start_ns=%d end_ns=%d", t.Name(), phase, began.UnixNano(), time.Now().UnixNano())
+	}
 }
 
 func (p *dispatchProcess) url(path string) string {
@@ -1732,6 +1842,7 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 		output, changed := p.Output.Snapshot()
 		return p.Output, exited() || strings.Contains(output, listening), changed
 	})
+	sawListening := time.Now()
 	testwait.Until(t, "Dispatch to serve on its own port", func() (withOutput[string], bool) {
 		if exited() {
 			failed = fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(), dispatchOutputHeading, p.Output.String())
@@ -1750,6 +1861,10 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 		_ = response.Body.Close()
 		return readWith("/healthz answered "+response.Status, p.Output), response.StatusCode == http.StatusOK && !exited()
 	})
+	if failed == nil && !p.phaseSpawn.IsZero() {
+		t.Logf("mp_phase kind=ready case=%q pid=%d database=%s start_ns=%d listening_seen_ns=%d end_ns=%d",
+			t.Name(), p.Cmd.Process.Pid, p.database, p.phaseSpawn.UnixNano(), sawListening.UnixNano(), time.Now().UnixNano())
+	}
 	return failed
 }
 

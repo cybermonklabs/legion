@@ -462,9 +462,13 @@ func awaitSchemaFleet(t *testing.T, database *store.Store, version, creatable in
 
 func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	t.Parallel()
+	defer mpTestPhase(t, "stale-schema-case")()
+	mpWatchStaleDatabase(t)
 	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
+	finishFixture := mpTestPhase(t, "stale-schema-fixture")
 	pair := newRollingPair(t, stampedDispatchFixture(t))
+	finishFixture()
 	file := readBlockSchemaFile(t)
 	if !t.Run("the three tree-owned versions agree in the file and store", func(t *testing.T) {
 		held, err := schemanodes.Read(ctx, pair.database.Pool)
@@ -558,6 +562,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	storedState := crdt.EncodeStateAsUpdateV1(want, nil)
 	stages := 0
 	refused := func(t *testing.T, stage string, uninstalled bool) {
+		defer mpTestPhase(t, stage)()
 		t.Helper()
 		stages++
 		if uninstalled {
@@ -602,22 +607,28 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	t.Run("notify held", func(t *testing.T) {
 		refused(t, "notify held", true)
 	})
+	finishReconnect := mpTestPhase(t, "notify-listener-recovery")
 	after := hold.cut()
 	hold.awaitListen(t, after)
+	finishReconnect()
 	t.Run("listener reconnect", func(t *testing.T) {
 		refused(t, "listener reconnect", true)
 	})
+	finishInstall := mpTestPhase(t, "schema-installation-recovery")
 	hold.release()
 	pair.b.waitForServedSchema(t, "schema with task metadata after releasing notify", func(schema pmdoc.BlockSchema) bool { return schema.Version == current.version })
 	awaitSchemaFleet(t, pair.database, current.version, current.creatable)
+	finishInstall()
 	pair.b.Terminate(t)
 	pair.b.WaitExit(t, "SIGTERM")
+	finishRestart := mpTestPhase(t, "replacement-and-fleet-recovery")
 	pair.b = pair.startHeldSchemaProcess(t, hold)
 	pair.b.waitHealthy(t)
 	if schema := pair.b.servedSchema(t); schema.Version != current.version {
 		t.Fatalf("restarted process serves schema %d, want %d", schema.Version, current.version)
 	}
 	awaitSchemaFleet(t, pair.database, current.version, current.creatable)
+	finishRestart()
 	t.Run("process restart", func(t *testing.T) {
 		refused(t, "process restart", false)
 	})
