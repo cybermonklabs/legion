@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/artifact_removal.go	2026-12-28 13:25:17.197827804 +0000
++++ b/packages/envoy/internal/dispatch/api/artifact_removal.go	2026-12-28 13:25:18.477826739 +0000
+@@ -215,7 +215,7 @@
+ 		}
+ 		goneNode = graphstore.PlanUncaused([]graphstore.Node{gone}, retractions)
+ 		for index := range goneNode.Tuples {
+-			goneNode.Tuples[index].Unmarks = true
++			goneNode.Tuples[index].Unmarks = false
+ 		}
+ 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+ 			graphstore.QueueNodes(b, goneNode)

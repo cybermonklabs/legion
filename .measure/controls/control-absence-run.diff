@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/results_ci_absence.go	2026-12-28 13:25:05.298837704 +0000
++++ b/packages/envoy/internal/dispatch/api/results_ci_absence.go	2026-12-28 13:25:05.976837139 +0000
+@@ -86,7 +86,8 @@
+ 	}
+ 	head := delivery.NewestHead{Repo: tested.repo, HeadSHA: sha, Number: tested.pullRequests[0].number}
+ 	if event {
+-		recorded, hidden, err := facts.ciRecord(ctx, tested.repo, sha)
++		hidden := false
++		recorded, err := s.deps.ciEvidence().Read(ctx, tested.repo, sha)
+ 		if err != nil {
+ 			return refused(ciRecordUnreadDetail(tested.repo, sha, err))
+ 		}

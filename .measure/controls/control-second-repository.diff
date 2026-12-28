@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/results_standing_facts.go	2026-12-28 13:25:08.299835207 +0000
++++ b/packages/envoy/internal/dispatch/api/results_standing_facts.go	2026-12-28 13:25:08.984834637 +0000
+@@ -351,7 +351,7 @@
+ 		return checkStateSubjects(ctx, q, heads)
+ 	})
+ 	return slices.ContainsFunc(subjects, func(subject checkStateSubject) bool {
+-		return subject.head == tested.head && subject.repo != tested.repo
++		return false
+ 	}), err
+ }
+ 
