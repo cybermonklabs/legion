@@ -8,7 +8,8 @@ body: |-
   Slack login keeps its one refresh chain. A person's login can be renamed for every caller without
   moving its stored secret. Setting the flag ends the alias's grants once, as any edit of a
   profile's entry does. The profiles file refuses `replacesSource` on a profile that is no login
-  alias.
+  alias. `profiles check` reports each profile's `loginAlias` (`no`, `yes`, or `yes, in place of
+  its source's name`), so `--against` shows a change of either flag.
 time: 2026-12-27T18:11:14Z
 custom:
   Issue: INFRA-9191
