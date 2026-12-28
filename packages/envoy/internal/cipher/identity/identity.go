@@ -112,6 +112,7 @@ type Subject struct {
 
 type Subjects interface {
 	ReadSubject(subject string) Subject
+	CloudProject(subject, host string) string
 	PodPrincipal(account string) string
 }
 

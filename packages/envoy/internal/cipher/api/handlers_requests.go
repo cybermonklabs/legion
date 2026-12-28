@@ -282,6 +282,12 @@ type createRequestResponse struct {
 // createRequest requests secrets for the proof-verified caller, never for an enrollment named in
 // the body: a session may only ever request secrets for itself. The request object itself (not
 // this handler) names the secrets, the reason, and — implicitly, via the policy — the approver.
+//
+// A google-session secret is checked before any row is written. One this deployment cannot sign for
+// is 502 MINT_FAILED, as at a release: its one line is requests.MintFailedMessage, which the check
+// wrote, and the answer names the secret and never its stored value or a key version. A request
+// whose caller went away first (context.Canceled) is 503 REQUEST_ENDED, writes no line and is
+// counted cancelled, as a release is.
 func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
 	var body createRequestBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
@@ -367,6 +373,15 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", "enrollment is not live")
 		return
 	case writeMemberKindUncheckable(w, "the secret request", err):
+		return
+	// The next two take only what would otherwise be the broker's own failure below, so every
+	// refusal above keeps its answer.
+	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
+		answer.FromWriter(w).NoteCallerEnded()
+		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before it was decided; send it again")
+		return
+	case errors.Is(err, requests.ErrMintFailed):
+		writeError(w, http.StatusBadGateway, "MINT_FAILED", err.Error())
 		return
 	case err != nil:
 		writeInternal(w, "create request", err)
