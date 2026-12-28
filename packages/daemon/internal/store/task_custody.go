@@ -278,9 +278,33 @@ func (s *Store) reserveTaskTake(ctx context.Context, teamIssue, teamRun, issue, 
 	return saved, err
 }
 
-// TaskTakeStartRow answers the outbox sequence value the take of the attempt drew when the daemon
-// reserved it (supervise.Machine.TaskStartHandedOver), 0 for an attempt no take of this daemon
-// asked for, or one reserved before the upgrade repair.
+// RecordHeldTaskRetake records the team's explicit re-take of the outside attempt it holds, which
+// Dispatch granted: a settled take row of that attempt under the request ID the re-take sent, with
+// a start row drawn now, so a worker a stop marks runs the re-taken task once (TaskTakeStartRow).
+func (s *Store) RecordHeldTaskRetake(ctx context.Context, teamIssue, teamRun, issue, task string, revision int64, requestID, attempt string) error {
+	if teamIssue == issue || teamRun == "" || requestID == "" || attempt == "" {
+		return ErrTaskCustodyChanged
+	}
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var run string
+		err := tx.QueryRow(ctx, `select team_run::text from task_issue_custody where issue = $1 for update`, teamIssue).Scan(&run)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && run != teamRun {
+			return ErrTaskCustodyChanged
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `insert into task_take_requests (issue, task_key, team_run, readiness_revision, request_id, attempt, start_row)
+			values ($1, $2, $3::uuid, $4, $5::uuid, $6::uuid, nextval(pg_get_serial_sequence('outbox', 'id')::regclass))
+			on conflict (request_id) do nothing`, issue, task, teamRun, revision, requestID, attempt)
+		return err
+	})
+}
+
+// TaskTakeStartRow answers the outbox sequence value the newest take of the attempt drew when the
+// daemon reserved it, or the newest re-take of it drew when the daemon recorded it
+// (supervise.Machine.TaskStartHandedOver); 0 for an attempt no take of this daemon asked for, or
+// one reserved before the upgrade repair.
 func (s *Store) TaskTakeStartRow(ctx context.Context, issue, attempt string) (int64, error) {
 	return ReadOnly(ctx, s.pool, "read the start row of a task take", func(ctx context.Context, tx pgx.Tx) (int64, error) {
 		var row int64

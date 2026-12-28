@@ -73,11 +73,17 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 			if err := authorize(); err != nil {
 				return dispatch.TaskGrant{}, err
 			}
+			requestID := uuid.NewString()
 			grant, err := q.client.TakeTask(ctx, source.Issue, key, dispatch.TaskTake{
 				TeamIssue: teamIssue, TeamRun: teamRun, ArchitectSession: architectSession, HeldAttempt: attempt.ID,
-				RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision,
+				RequestID: requestID, ReadinessRevision: slot.ReadinessRevision,
 			})
 			if err != nil {
+				return dispatch.TaskGrant{}, err
+			}
+			if err := q.work.bootStore.RecordHeldTaskRetake(ctx, teamIssue, teamRun, source.Issue, key, slot.ReadinessRevision,
+				requestID, grant.Attempt); err != nil {
+				q.requestRoster()
 				return dispatch.TaskGrant{}, err
 			}
 			q.trackOutsideIssue(source.Issue, teamIssue)
