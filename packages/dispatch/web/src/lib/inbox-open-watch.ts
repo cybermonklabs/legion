@@ -332,6 +332,7 @@ function completeContent(
     if (isOwn(open.prefix, identifier)) witnesses.push(element);
     if (inboxOpenDemanded(element)) inView.push(element);
   }
+  inView.splice(1);
   for (const pending of root.querySelectorAll("[data-markdown-pending]")) {
     if (pending.closest(selector) !== null && inboxOpenInView(pending, "placed")) {
       return stopAt(open, INBOX_OPEN_INCOMPLETE.pendingMarkdown, inView);
