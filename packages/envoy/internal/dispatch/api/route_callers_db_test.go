@@ -80,10 +80,8 @@ var callerRowSecurityChanges = []struct {
 	answered        []callerOutcome
 	answers         callerOutcome
 }{
-	{decision: decisionHiddenIssue, callers: callersOutsideTheProject, mounts: []string{"GET /api/v1/issues/resolve"},
-		answered: []callerOutcome{{status: http.StatusOK}}, answers: callerOutcome{status: http.StatusNotFound, code: apicode.NotFound}},
 	{decision: decisionHiddenIssue, callers: callersOutsideTheProject,
-		mounts:   []string{"PUT /api/v1/me/issues/{key}/state"},
+		mounts:   []string{"GET /api/v1/issues/resolve", "PUT /api/v1/me/issues/{key}/state"},
 		answered: []callerOutcome{{status: http.StatusOK}}, answers: callerOutcome{status: http.StatusNotFound, code: apicode.NotFound}},
 	{decision: decisionHiddenIssue, callers: callersOutsideTheProject,
 		mounts:   []string{"PATCH /api/v2/me/marks/{kind}/{id}"},
@@ -263,8 +261,6 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 	}
 	return "", callerReply{}, false
 }
-
-const backlinksPattern = "/api/v1/issues/{key}/references"
 
 var readsOfANamedNode = []string{"GET /api/v1/references", "GET /api/v2/references", "GET /api/v1/lenses", "GET /api/v2/lenses"}
 

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -461,8 +463,8 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	if _, err := rig.hub.server.requestViewer(reading); err != nil {
 		t.Fatalf("read the board's reader: %v", err)
 	}
-	if _, err := rig.hub.server.readLegionBoard(reading, "INFRA", []string{"INFRA"}, now); err == nil || !strings.Contains(err.Error(), "handoffs") {
-		t.Fatalf("the board's read with no handoffs table answered %v, want that table's failure, or nothing here fails a Legion read", err)
+	if _, err := rig.hub.server.readLegionBoard(reading, "INFRA", []string{"INFRA"}, now); !store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
+		t.Fatalf("the board's read with no handoffs table: %v, want the missing table, or nothing here fails a Legion read", err)
 	}
 
 	board, timeline := newFakeLiveConn(), newFakeLiveConn()

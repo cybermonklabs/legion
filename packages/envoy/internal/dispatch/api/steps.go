@@ -13,10 +13,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -152,7 +152,7 @@ func (s *server) putIssueStepRatingFrom(w http.ResponseWriter, r *http.Request, 
 	write := input.write()
 	write.Rating = &workflowstore.StepRating{Rating: *input.Rating}
 	if input.RatingReason != nil {
-		write.Rating.Reason = pmdoc.LineFeeds(*input.RatingReason)
+		write.Rating.Reason = lineending.ToLF(*input.RatingReason)
 	}
 	s.writeIssueStep(w, r, write, actor, key, false, unmade, unchanged)
 }
@@ -382,34 +382,55 @@ func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pg
 
 func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
+	var held bool
+	if err := s.deps.Store.Pool.QueryRow(r.Context(),
+		`select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !held {
+		s.writeHandlerError(w, r, pgx.ErrNoRows)
+		return
+	}
+	read, err := s.issuesStepTasks(r.Context(), []string{key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if len(steps) == 0 {
-		var held bool
-		if err := s.deps.Store.Pool.QueryRow(r.Context(),
-			`select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if !held {
-			s.writeHandlerError(w, r, pgx.ErrNoRows)
-			return
-		}
-	}
-	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
+	WriteJSON(w, http.StatusOK, read[key])
+}
+
+func (s *server) issuesStepTasks(ctx context.Context, keys []string) (map[string]model.IssueSteps, error) {
+	steps, err := workflowstore.IssuesStepReads(ctx, s.deps.Store.Pool, keys)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	read := issueStepTasks(key, plans[key].Versions, steps)
-	if err := s.hideStepSessions(r.Context(), read.Tasks); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	plans, err := workflowstore.IssuesPlans(ctx, s.deps.Store.Pool, keys)
+	if err != nil {
+		return nil, err
 	}
-	WriteJSON(w, http.StatusOK, read)
+	read := make(map[string]model.IssueSteps, len(keys))
+	var tasks []model.StepTask
+	for _, key := range keys {
+		read[key] = issueStepTasks(key, plans[key].Versions, steps[key])
+		tasks = append(tasks, read[key].Tasks...)
+	}
+	if err := s.hideStepSessions(ctx, tasks); err != nil {
+		return nil, err
+	}
+	return read, nil
+}
+
+func stepRecordsOf(tasks []model.StepTask) []model.StepRecord {
+	runs := 0
+	for _, task := range tasks {
+		runs += len(task.Steps)
+	}
+	records := make([]model.StepRecord, 0, runs)
+	for _, task := range tasks {
+		records = append(records, task.Steps...)
+	}
+	return records
 }
 
 func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead) model.IssueSteps {
