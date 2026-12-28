@@ -1456,7 +1456,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 
 func (c *Client) rememberTokenLocked(token string, installationID int64, expires time.Time) {
 	if c.rate != nil {
-		c.rate.RegisterInstallation(token, strconv.FormatInt(installationID, 10), c.rateApp)
+		c.rate.RegisterInstallation(token, strconv.FormatInt(installationID, 10), "")
 	}
 	now := c.now()
 	for remembered, minted := range c.installationOf {
