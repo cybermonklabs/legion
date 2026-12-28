@@ -11,10 +11,13 @@ body: |-
   decode is set aside with an ERROR line. A stored answer older than 71 hours, or stored by a pass
   of an earlier notification stream incarnation, is deleted, not published, and its claim gets back
   a lease from when it was stored; one of another copy stream incarnation is deleted and its claim
-  released. The row of a published answer stays while its claim does, and a pass releases a claim
-  whose answer is lost: one with no row whose answer the notification stream does not hold, at the
-  first pass that finds it, and one whose published answer the CI intake has not taken and the
-  stream no longer holds, at the first look after the loss, every 30 minutes. The repair pass, which
+  released. An answer GitHub gave with a server error is stored and published, but its claim keeps
+  its lease, so the object is read again once the lease lapses. The row of a published answer stays
+  while its claim does, and a pass releases a claim whose answer is lost: one with no row whose
+  answer the notification stream does not hold, at the first pass that finds it, and one whose
+  published answer the CI intake has not taken and the stream no longer holds, at the first look
+  after the loss, every 30 minutes. Each look reads at most 1,000 messages for 10 seconds a pass,
+  and the looks start only in the first quarter of a pass. The repair pass, which
   runs under the delivery-reconcile lease, no longer waits for a NATS connection that is down: its
   NATS calls fail at once, its reads end at the first that lost the connection, and the pass fails
   with that error, so the rest of the reconcile goes on; a later pass publishes the answers it

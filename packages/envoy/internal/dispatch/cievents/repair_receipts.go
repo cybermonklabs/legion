@@ -239,7 +239,10 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	inputs, err := s.Publisher.Prepare(answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
 	var ids []string
 	if err == nil {
-		ids, err = s.storeAnswers(ctx, d, claimedTo, subject, inputs)
+		// An answer GitHub gave with a server error settles nothing and says nothing of the object, so its
+		// claim keeps its lease: the claim lapses and the object is read again. Any other stored answer
+		// ends the lease, so an object GitHub answers with 404 is not read again.
+		ids, err = s.storeAnswers(ctx, d, claimedTo, subject, inputs, a.Status < http.StatusInternalServerError)
 	}
 	if err == nil && s.stopBeforePublish != nil && s.stopBeforePublish() {
 		return true, nil
@@ -372,7 +375,7 @@ func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
 			bound = earliest(bound, until)
 		}
 		search, cancel := context.WithDeadline(ctx, bound)
-		stored, over, err := s.searchStoredAnswer(search, o, c.epoch, c.through, c.at)
+		stored, over, err := s.searchStoredAnswer(search, &s.searches, o, c.epoch, c.through, c.at)
 		bounded := search.Err() != nil
 		cancel()
 		switch {
@@ -432,14 +435,15 @@ func earliest(a, b time.Time) time.Time {
 // after its claim, and ends at the last message the subject held when it started. It reads at most
 // receiptAnswerSearchReads messages a call: found tells whether it found the answer, over whether
 // the search is over, by finding it or by reaching the end. A search not over, an error's included,
-// goes on from where it stopped at the next call for the same claim.
-func (s *RepairStep) searchStoredAnswer(ctx context.Context, o lanerepair.Object, epoch, boundary int64,
-	claimedAt time.Time) (found, over bool, err error) {
+// goes on from where it stopped at the next call for the same claim with the same searches, which
+// s.mu guards.
+func (s *RepairStep) searchStoredAnswer(ctx context.Context, searches *map[answerSearchKey]answerSearch, o lanerepair.Object,
+	epoch, boundary int64, claimedAt time.Time) (found, over bool, err error) {
 	owner, repo, _ := strings.Cut(o.Repo, "/")
 	subject := contracts.GithubCIRepairSubject(owner, repo)
 	key := answerSearchKey{o, epoch, boundary}
 	s.mu.Lock()
-	search, started := s.searches[key]
+	search, started := (*searches)[key]
 	s.mu.Unlock()
 	if !started {
 		end, err := s.Publisher.Bus.LastStoredSequence(ctx, subject)
@@ -452,13 +456,13 @@ func (s *RepairStep) searchStoredAnswer(ctx context.Context, o lanerepair.Object
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if over {
-			delete(s.searches, key)
+			delete(*searches, key)
 			return
 		}
-		if s.searches == nil {
-			s.searches = map[answerSearchKey]answerSearch{}
+		if *searches == nil {
+			*searches = map[answerSearchKey]answerSearch{}
 		}
-		s.searches[key] = search
+		(*searches)[key] = search
 	}()
 	for reads := 0; search.next <= search.end; reads++ {
 		if reads == receiptAnswerSearchReads {
