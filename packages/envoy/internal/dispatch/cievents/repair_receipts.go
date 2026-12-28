@@ -176,6 +176,9 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		return fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
 	}
 	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
+	if err == nil && s.stopAfterStore != nil && s.stopAfterStore() {
+		return nil
+	}
 	if a.Status != http.StatusOK || a.TooLarge {
 		return errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
 	}
@@ -238,4 +241,25 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 
 func lockReceiptObject(ctx context.Context, tx pgx.Tx, key string) error {
 	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, key)
+}
+
+// The claim lease is not built in this commit: these declarations let its tests compile against
+// main's repair, so each failing test names the behaviour it tests.
+type answerSearch struct {
+	next, end uint64
+	start     time.Time
+}
+
+type answerSearchKey struct {
+	object  lanerepair.Object
+	epoch   int64
+	through int64
+}
+
+func (s *RepairStep) releaseLapsedClaims(context.Context) error { return nil }
+
+const receiptReleaseTimeout = 10 * time.Second
+
+func receiptLockKey(stream string, epoch int64, o lanerepair.Object) string {
+	return fmt.Sprintf("ci-loss:%s:%d:%v", stream, epoch, receiptObjectKey(o))
 }
