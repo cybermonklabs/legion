@@ -59,6 +59,9 @@ func (s *Postgres) ReleaseAdmissionReservation(ctx context.Context, tx pgx.Tx, r
 }
 
 func (s *Postgres) ReleaseStaleAdmissionReservations(ctx context.Context, tx pgx.Tx, project string) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `delete from admission_slot_reservations r using issues i
 		where r.issue = i.key and i.project = $1 and (
 			r.tree <> i.tree or r.generation <> i.generation or (not r.move_to_active and i.last_dispatch_seq > r.dispatch_revision) or

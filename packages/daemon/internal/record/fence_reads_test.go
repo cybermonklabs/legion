@@ -181,6 +181,13 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := st.ReserveOutsideTaskTake(ctx, "A-1", rowID, "B-1", taskID, 1, "test approval")
 			return err
 		},
+		"store Store.SettleEffect": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.SettleEffect(ctx, store.EffectSettlement{ID: 1, Outcome: "absent", ReleaseObligation: 1})
+			return err
+		},
+		"store Store.KeepEffectPending": func(ctx context.Context, _ pgx.Tx) error {
+			return st.KeepEffectPending(ctx, 1, "", "the read fence's test")
+		},
 		"record Postgres.RetractCheckResultDefect": func(ctx context.Context, tx pgx.Tx) error {
 			return records.RetractCheckResultDefect(ctx, tx, "A-1", "test-check", rowID, "test-head", time.Now())
 		},
