@@ -30,6 +30,8 @@
 -- reads none of them, which is what a rolling update requires of a migration
 -- (`internal/dispatch/store/README.md`, "Rolling releases"). The fence starts closed, so no build
 -- of this release sends a repair request until an operator opens it after the roll.
+-- dispatch_reader reads every column of the three tables, since none holds a credential: the
+-- census of the meter's counts is read as that role.
 create table ci_repair_calls (
     installation_id bigint not null,
     minute timestamptz not null,
@@ -52,3 +54,13 @@ create table ci_repair_open (
 );
 
 insert into ci_repair_open (id) values (true);
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (installation_id, minute, calls) on public.ci_repair_calls to dispatch_reader;
+    grant select (installation_id, calls, set_at, reason) on public.ci_repair_allowances to dispatch_reader;
+    grant select (id, opened_at, opened_by, builds) on public.ci_repair_open to dispatch_reader;
+  end if;
+end
+$$;
