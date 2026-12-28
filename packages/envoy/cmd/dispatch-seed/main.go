@@ -55,7 +55,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/url"
 	"os"
 	"os/signal"
@@ -217,22 +216,24 @@ func Seed(ctx context.Context, options Options) error {
 // own file and drops it after fill, whatever fill answers: the migration would refuse a database
 // that holds it already.
 func withBlockHistory(ctx context.Context, database *store.Store, fill func() error) (err error) {
-	var held bool
-	if err := database.Pool.QueryRow(ctx, `select to_regclass('public.document_block_history') is not null`).Scan(&held); err != nil {
-		return fmt.Errorf("look for the view document_block_history: %w", err)
+	held, err := schemaCarriesTable(ctx, database, "public.document_block_history")
+	if err != nil {
+		return err
 	}
 	if held {
 		return fill()
 	}
-	view, err := fs.ReadFile(store.Migrations(), "migrations/20261228084004_document_block_history.up.sql")
+	view, err := store.MigrationText(20261228084004)
 	if err != nil {
-		return fmt.Errorf("read the migration of document_block_history: %w", err)
+		return err
 	}
-	if _, err := database.Pool.Exec(ctx, string(view)); err != nil {
+	if _, err := database.Pool.Exec(ctx, view); err != nil {
 		return fmt.Errorf("make the view document_block_history for the seed: %w", err)
 	}
 	defer func() {
-		if _, dropErr := database.Pool.Exec(context.WithoutCancel(ctx), `drop view public.document_block_history`); dropErr != nil {
+		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if _, dropErr := database.Pool.Exec(dropping, `drop view public.document_block_history`); dropErr != nil {
 			err = errors.Join(err, fmt.Errorf("drop the seed's view document_block_history: %w", dropErr))
 		}
 	}()

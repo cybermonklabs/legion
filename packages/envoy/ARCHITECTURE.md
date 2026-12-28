@@ -499,7 +499,7 @@ The three share one module, which pins their dependency versions, and one image;
   That release computes `text` from the version, so a read takes it only for a row it gives, ranks or compares: `present` says whether the block stood, `text_sha256` compares two texts, and `opening` is a text's first 300 characters.
   The view has `security_invoker`, so its caller needs the right to the table, and a row policy there judges the caller.
   `TestABlocksTextIsReadThroughItsView` in `internal/textcheck` refuses any other statement that names the table, in the server, the web app and the scripts, and lists each exception with its reason, such as the test hook and the corpus load, which write the table too.
-  It reads no Go test and no migration.
+  It reads no migration and no test file (`_test.go`, `.test.ts` and `.test.tsx`).
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"regexp"
 	"slices"
@@ -1356,11 +1355,11 @@ var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_doc
 func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	ctx := context.Background()
 	before, head := storetest.OpenBeforeVersionForm(t), storetest.Open(t)
-	view, err := fs.ReadFile(store.Migrations(), "migrations/20261228084004_document_block_history.up.sql")
+	view, err := store.MigrationText(20261228084004)
 	if err != nil {
-		t.Fatalf("read the migration of document_block_history: %v", err)
+		t.Fatal(err)
 	}
-	if _, err := before.Pool.Exec(ctx, string(view)); err != nil {
+	if _, err := before.Pool.Exec(ctx, view); err != nil {
 		t.Fatalf("make document_block_history in the database before the version form: %v", err)
 	}
 	for _, c := range []struct {
