@@ -77,7 +77,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			handler(w, r)
 			return
 		}
-		actor, human, ok := s.admittedCaller(w, r)
+		actor, _, ok := s.admittedCaller(w, r)
 		if !ok {
 			return
 		}
@@ -87,7 +87,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			return
 		}
 		who := actor.Recorded()
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen, Documents: true}
+		viewer := refs.Viewer{Conversations: refs.ConversationsOf(r.Context()), Origins: s.deps.Origins, Projects: seen, Documents: true}
 		if !resolved || access.SeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}

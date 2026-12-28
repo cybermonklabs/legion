@@ -872,23 +872,46 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 
 func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string, actor model.Actor) (string, error) {
 	route := messageTarget(read.Message.Target)
+	replaced, err := s.replacedRecipient(r.Context(), r, actor, session, route)
+	if err != nil || !replaced {
+		return "", err
+	}
+	target, _ := model.ParseRoute(route)
+	return target.ID, nil
+}
+
+func (s *server) replacedRecipient(ctx context.Context, r *http.Request, actor model.Actor, session, route string) (bool, error) {
 	target, err := model.ParseRoute(route)
 	if err != nil || target.Kind != "session" {
-		return "", nil
+		return false, nil
 	}
 	if actor.Proven && (actor.Kind != "session" || actor.ID != session) {
-		return "", nil
+		return false, nil
 	}
 	actor.Kind, actor.ID = "session", session
 	principal, err := s.callerPrincipal(r)
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, &target.ID, actor, principal)
-	if err != nil || !resolution.allows(route) {
-		return "", err
+	resolution, err := s.lookUpRoleHolderReply(ctx, route, &target.ID, actor, principal)
+	if err != nil {
+		return false, err
 	}
-	return target.ID, nil
+	return resolution.allows(route), nil
+}
+
+func (s *server) withConversations(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, _, _ := admittedCallerOf(r)
+		session := requestSession(r)
+		next(w, r.WithContext(refs.WithConversations(r.Context(), refs.Conversations{
+			Every:   s.callerHoldsScope(r, model.ScopePerson),
+			Session: session,
+			Replaced: func(ctx context.Context, route string) (bool, error) {
+				return s.replacedRecipient(ctx, r, caller, session, route)
+			},
+		})))
+	}
 }
 
 func (read messageRead) hasSession(session string) bool {

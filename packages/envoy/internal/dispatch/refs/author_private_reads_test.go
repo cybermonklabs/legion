@@ -234,7 +234,7 @@ func TestResolvePrefixAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testi
 	reserveForAuthor(t, tx, "block", documentKey+"#"+privateBlock)
 
 	resolve := func(who model.Actor, kind string, scope Scope, prefix string) (Candidate, error) {
-		return ResolvePrefix(ctx, tx, who, kind, scope, prefix, Viewer{Human: true, Projects: everyProject})
+		return ResolvePrefix(ctx, tx, who, kind, scope, prefix, Viewer{Conversations: everyConversation, Projects: everyProject})
 	}
 	if got, err := resolve(privateReader, "comment", Scope{}, shared); err != nil || got.ID != publicID {
 		t.Errorf("another person's comment prefix %q = %#v, %v; want the public comment alone", shared, got, err)
@@ -307,7 +307,7 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 			if want := slices.Contains(read.ambiguous, index); ambiguous[id] != want {
 				t.Errorf("ResolvePrefixes as %s marks the %s prefix %q in %+v ambiguous %t; want %t", who.ID, id.Kind, id.Prefix, id.Scope, ambiguous[id], want)
 			}
-			single, err := ResolvePrefix(ctx, tx, who, id.Kind, id.Scope, id.Prefix, Viewer{Human: true, Projects: everyProject})
+			single, err := ResolvePrefix(ctx, tx, who, id.Kind, id.Scope, id.Prefix, Viewer{Conversations: everyConversation, Projects: everyProject})
 			var many *ErrPrefixAmbiguous
 			switch {
 			case err == nil:

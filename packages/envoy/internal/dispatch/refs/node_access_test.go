@@ -232,7 +232,7 @@ func (c nodeAccessCase) check(t *testing.T, ctx context.Context, q store.Queryer
 
 func TestEveryResolvedKindHoldsItsNodeToTheReadersAccess(t *testing.T) {
 	t.Parallel()
-	ctx := WithResultNodes(context.Background())
+	ctx := WithConversations(WithResultNodes(context.Background()), Conversations{Every: true})
 	database := storetest.Open(t)
 	seedNodeAccess(t, ctx, database.Pool)
 	cases := nodeAccessCases()

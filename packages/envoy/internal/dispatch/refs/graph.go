@@ -1816,10 +1816,21 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(ctx, `
+	conversations, guarded := conversationsReadBy(ctx, who)
+	threads, conversation := "", `null::text, false`
+	switch {
+	case guarded && conversations.Session == "":
+		readable += ` and m.issue_key is not null`
+	case guarded:
+		args = append(args, conversations.Session)
+		threads = `with recursive ` + conversationThreads(`select id, target, in_reply_to from messages where id::text = any($1) and issue_key is null`)
+		conversation = conversationColumns("m.id", "$"+strconv.Itoa(len(args)))
+	}
+	rows, err := q.Query(ctx, threads+`
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
 		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block,
-		       `+scopes.column(messageNodeScope)+`, `+scopes.column(messageParentScope)+`, `+storedColumns+`
+		       `+scopes.column(messageNodeScope)+`, `+scopes.column(messageParentScope)+`, `+storedColumns+`,
+		       `+conversation+`
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		`+storedJoin+`
@@ -1828,6 +1839,7 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		return fmt.Errorf("load message nodes: %w", err)
 	}
 	defer rows.Close()
+	held := map[string][]resolvedNode{}
 	for rows.Next() {
 		var id, project, body string
 		var issueKey, inReplyTo, replyBlock, scope, parentScope *string
@@ -1835,8 +1847,10 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		var createdAt time.Time
 		var editedAt, deletedAt *time.Time
 		var stored StoredNode
+		var rootTarget *string
+		var replied bool
 		if err := rows.Scan(&id, &issueKey, &project, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &inReplyTo, &replyBlock,
-			&scope, &parentScope, &stored.State, &stored.Visibility); err != nil {
+			&scope, &parentScope, &stored.State, &stored.Visibility, &rootTarget, &replied); err != nil {
 			return fmt.Errorf("scan message node: %w", err)
 		}
 		node := model.GraphNode{Kind: "message", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("message", issueKey, project, "", id), EditedAt: editedAt}
@@ -1857,9 +1871,36 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		default:
 			node.Parent = issueParent(issueKey)
 		}
-		nodes[[2]string{"message", id}] = resolvedNode{GraphNode: node, text: body}
+		resolved := resolvedNode{GraphNode: node, text: body}
+		if issueKey == nil && guarded {
+			reads, ask := conversations.admits(rootTarget, replied)
+			if ask {
+				held[*rootTarget] = append(held[*rootTarget], resolved)
+			}
+			if !reads {
+				continue
+			}
+		}
+		nodes[[2]string{"message", id}] = resolved
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	replaced := make(map[string]bool, len(held))
+	for target := range held {
+		replaced[target] = false
+	}
+	conversations.replacedEach(ctx, replaced)
+	for target, waiting := range held {
+		if !replaced[target] {
+			continue
+		}
+		for _, resolved := range waiting {
+			nodes[[2]string{"message", resolved.ID}] = resolved
+		}
+	}
+	return nil
 }
 
 var _ = declareNodeKind("component", resolvedKind(loadComponentNodes).withAccess(componentSourceReadable))

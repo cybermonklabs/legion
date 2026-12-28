@@ -411,7 +411,7 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}
@@ -427,7 +427,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	edgeQuery.Since, edgeQuery.DependencyKind = positions.after, query.DependencyKind
-	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human, false)
+	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, false)
 	if !ok {
 		return
 	}

@@ -1763,6 +1763,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// (withinSeenTarget).
 	handler = s.withinSeenTarget(route, handler)
 	handler = s.resolveIDPrefixes(route, handler)
+	handler = s.withConversations(handler)
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {
 		handler = s.readV2Query(decoder, handler)

@@ -50,7 +50,7 @@ func (s *server) queueAskParts(
 const referencesSinceWait = time.Second
 
 func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}
@@ -74,7 +74,7 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 	if nodeOnly {
 		noteReadShape(r.Context(), readShape{members: []readShapeMember{{"view", "node"}}})
 	}
-	answer, ok := s.readReferences(w, r, actor, query, ref, unknownKinds, human, nodeOnly)
+	answer, ok := s.readReferences(w, r, actor, query, ref, unknownKinds, nodeOnly)
 	if !ok {
 		return
 	}
@@ -82,7 +82,7 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readReferences(
-	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human, nodeOnly bool,
+	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, nodeOnly bool,
 ) (graphReferencesRead, bool) {
 	r = requestWithViewer(r, caller)
 	who, err := s.graphReader(r.Context(), caller)
@@ -91,16 +91,13 @@ func (s *server) readReferences(
 		return graphReferencesRead{}, false
 	}
 	if query.Direction == "in" {
-		resolved, ok := s.wholeReference(w, r, ref, who, human)
+		resolved, ok := s.wholeReference(w, r, ref, who)
 		if !ok {
 			return graphReferencesRead{}, false
 		}
 		ref = resolved
 		target, _ := refs.TargetOf(ref)
 		query.Kind, query.ID = target.Kind, target.ID
-	}
-	if !s.directMessageReadable(w, r, ref) {
-		return graphReferencesRead{}, false
 	}
 	var node model.GraphNode
 	if ref.Kind == "block" && query.Kind != graphstore.KindLensBlock {
@@ -110,7 +107,7 @@ func (s *server) readReferences(
 			node, err = s.blockReferenceNode(r.Context(), who, query, ref)
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.writeMissingReference(w, r, ref, err)
 			return graphReferencesRead{}, false
 		}
 		if node.Pin != nil && node.Pin.State == "removed" {
@@ -153,7 +150,7 @@ func (s *server) readReferences(
 				return graphReferencesRead{}, false
 			}
 			if !found {
-				s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
+				s.writeMissingReference(w, r, ref, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
 				return graphReferencesRead{}, false
 			}
 			if query.Direction == "in" && ref.Kind == "artifact" {
@@ -356,7 +353,7 @@ func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBloc
 	return refs.DocumentBlock{}, false
 }
 
-func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor, human bool) (text.Ref, bool) {
+func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor) (text.Ref, bool) {
 	block := ref.Kind == "block" && ref.Item == ""
 	kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
 	if !ok || !mentions.IsIDPrefix(written) {
@@ -367,7 +364,7 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 		s.writeHandlerError(w, r, err)
 		return ref, false
 	}
-	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects, Documents: true}
+	viewer := refs.Viewer{Conversations: refs.ConversationsOf(r.Context()), Origins: s.deps.Origins, Projects: projects, Documents: true}
 	whole, err := s.wholeID(r.Context(), kind, scope, written, who, viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
@@ -402,7 +399,7 @@ const sourceQuestionsCacheControl = "private, max-age=60"
 const sourceQuestionsVary = "Cookie"
 
 func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}
@@ -444,7 +441,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer, tagState, ok := s.readQuestionMapWithTag(w, r, actor, kind, id, human)
+	answer, tagState, ok := s.readQuestionMapWithTag(w, r, actor, kind, id)
 	if !ok {
 		return
 	}
@@ -461,10 +458,10 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readQuestionMapWithTag(
-	w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool,
+	w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string,
 ) (referenceQuestions, *questionMapTagState, bool) {
 	isPrefix := mentions.IsIDPrefix(id)
-	id, ok := s.questionSourceID(w, r, caller, kind, id, human)
+	id, ok := s.questionSourceID(w, r, caller, kind, id)
 	if !ok {
 		return referenceQuestions{}, nil, false
 	}
@@ -484,7 +481,7 @@ func (s *server) readQuestionMapWithTag(
 	return answer, questionMapTag(kind, scope, mapMeta), true
 }
 
-func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (string, bool) {
+func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string) (string, bool) {
 	if !mentions.IsIDPrefix(id) {
 		return id, true
 	}
@@ -494,7 +491,7 @@ func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller
 		s.writeHandlerError(w, r, err)
 		return "", false
 	}
-	whole, err := s.wholeID(r.Context(), kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects, Documents: true})
+	whole, err := s.wholeID(r.Context(), kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Conversations: refs.ConversationsOf(r.Context()), Origins: s.deps.Origins, Projects: projects, Documents: true})
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return "", false
@@ -945,6 +942,13 @@ func parseRequestRef(raw string, origins text.Origins) (text.Ref, error) {
 	return ref, nil
 }
 
+func (s *server) writeMissingReference(w http.ResponseWriter, r *http.Request, ref text.Ref, missing error) {
+	if refused, ok := errors.AsType[*apiError](missing); ok && refused.code == apicode.NotFound && !s.directMessageReadable(w, r, ref) {
+		return
+	}
+	s.writeHandlerError(w, r, missing)
+}
+
 func (s *server) directMessageReadable(w http.ResponseWriter, r *http.Request, ref text.Ref) bool {
 	if ref.Kind != "message" && ref.Item != "message" {
 		return true
@@ -962,7 +966,7 @@ func (s *server) directMessageReadable(w http.ResponseWriter, r *http.Request, r
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	_, ok := s.readableThreadAs(w, r, id.String(), strings.TrimSpace(requestSessionSent(r)))
+	_, ok := s.readableThreadAs(w, r, id.String(), requestSession(r))
 	return ok
 }
 

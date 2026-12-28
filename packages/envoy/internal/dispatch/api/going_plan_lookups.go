@@ -504,7 +504,7 @@ type goingPlanAsk struct {
 func (b *planBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error) {
 	id, whole := postgresUUID(ref)
 	if !whole {
-		viewer := refs.Viewer{Human: true, Session: b.lookups.SessionID, Origins: b.server.deps.Origins, Projects: b.viewer}
+		viewer := refs.Viewer{Origins: b.server.deps.Origins, Projects: b.viewer}
 		candidate, err := refs.ResolvePrefix(ctx, b.q, b.writer.actor.Recorded(), "ask", refs.Scope{}, ref, viewer)
 		var ambiguous *refs.ErrPrefixAmbiguous
 		if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &ambiguous) {

@@ -47,12 +47,15 @@ func (e *ErrPrefixAmbiguous) Error() string {
 	return fmt.Sprintf("the id prefix %q names %d items; write more of the id", e.Prefix, len(e.Candidates))
 }
 
+// Viewer is who a short id is resolved for: the projects it reads (Projects), the direct
+// conversations it reads (Conversations, whose zero value reads none, so a short id never names a
+// message on no issue for it), the server's origins its excerpts are cut around (Origins), and
+// whether a candidate names the document that owns it (Documents).
 type Viewer struct {
-	Human     bool
-	Session   string
-	Origins   text.Origins
-	Projects  model.Viewer
-	Documents bool
+	Conversations Conversations
+	Origins       text.Origins
+	Projects      model.Viewer
+	Documents     bool
 }
 
 type Scope struct {
@@ -197,31 +200,13 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	candidates += args.andVisible(who, "message", `m.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
 		return access.MessageClause("m", bound)
 	}) + ` order by m.id limit ` + prefixLimit
-	threads, inConversation := "", "false"
-	if !viewer.Human && viewer.Session != "" {
-		threads = `,
-		up as (
-			select c.id as candidate, m.id as node, m.target, m.in_reply_to
-			from candidates c join messages m on m.id = c.id
-			where c.issue_key is null
-			union all
-			select u.candidate, m.id, m.target, m.in_reply_to
-			from up u join messages m on m.id = u.in_reply_to
-		),
-		root as (select candidate, node, target from up where in_reply_to is null),
-		thread as (
-			select candidate, node from root
-			union all
-			select t.candidate, m.id from thread t join messages m on m.in_reply_to = t.node
-		)`
-		inConversation = `coalesce((select r.target from root r where r.candidate = c.id) = ` + args.param("session:"+viewer.Session) + `, false)
-		       or exists (
-		         select 1 from thread t join messages m on m.id = t.node
-		         where t.candidate = c.id and m.author->>'kind' = 'session' and m.author->>'id' = ` + args.param(viewer.Session) + `
-		       )`
+	threads, conversation := "", `null::text, false`
+	if !viewer.Conversations.Every && viewer.Conversations.Session != "" {
+		threads = `, ` + conversationThreads(`select c.id, m.target, m.in_reply_to from candidates c join messages m on m.id = c.id where c.issue_key is null`)
+		conversation = conversationColumns("c.id", args.param(viewer.Conversations.Session))
 	}
 	rows, err := q.Query(ctx, `with recursive candidates as (`+candidates+`)`+threads+`
-		select c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by, `+inConversation+documents+`
+		select c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by, `+conversation+documents+`
 		from candidates c
 		left join issues i on i.key = c.issue_key
 		order by c.id`, args.values...)
@@ -230,31 +215,57 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	}
 	defer rows.Close()
 	var found []Candidate
+	var asks []string
 	for rows.Next() {
 		var id, project, body string
-		var issueKey, named *string
+		var issueKey, named, rootTarget *string
 		var marks postMarks
-		var inThread bool
-		targets := append(append([]any{&id, &issueKey, &project, &body}, marks.targets()...), &inThread)
+		var replied bool
+		targets := append(append([]any{&id, &issueKey, &project, &body}, marks.targets()...), &rootTarget, &replied)
 		if viewer.Documents {
 			targets = append(targets, &named)
 		}
 		if err := rows.Scan(targets...); err != nil {
 			return nil, fmt.Errorf("scan the messages an id prefix names: %w", err)
 		}
+		ask := ""
+		if issueKey == nil {
+			reads, asked := viewer.Conversations.admits(rootTarget, replied)
+			switch {
+			case asked:
+				ask = *rootTarget
+			case !reads:
+				continue
+			}
+		}
 		candidate, err := itemCandidate("message", id, issueKey, project, "", body, viewer.Origins, marks)
 		if err != nil {
 			return nil, err
-		}
-		if issueKey == nil && !viewer.Human && !inThread {
-			candidate.FirstLine, candidate.FirstLineTree = "", nil
 		}
 		if viewer.Documents {
 			candidate.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(named))
 		}
 		found = append(found, candidate)
+		asks = append(asks, ask)
 	}
-	return found, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	replaced := map[string]bool{}
+	for _, target := range asks {
+		if target != "" {
+			replaced[target] = false
+		}
+	}
+	viewer.Conversations.replacedEach(ctx, replaced)
+	read := found[:0]
+	for index, candidate := range found {
+		if asks[index] == "" || replaced[asks[index]] {
+			read = append(read, candidate)
+		}
+	}
+	return read, nil
 }
 
 var candidateScopeColumns = sync.OnceValue(func() map[string]string {

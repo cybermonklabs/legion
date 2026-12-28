@@ -473,7 +473,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 			{"block", Scope{Document: "CORE-1/spec"}}, {"block", Scope{Document: "CORE-1/spec", Version: 1}},
 		} {
 			record("ResolvePrefix", fmt.Sprintf("ResolvePrefix of kind %s in %+v", asked.kind, asked.scope), func() error {
-				_, err := ResolvePrefix(ctx, recorder, who, asked.kind, asked.scope, "00000000", Viewer{Human: true, Projects: everyProject})
+				_, err := ResolvePrefix(ctx, recorder, who, asked.kind, asked.scope, "00000000", Viewer{Conversations: everyConversation, Projects: everyProject})
 				if errors.Is(err, pgx.ErrNoRows) {
 					return nil
 				}
