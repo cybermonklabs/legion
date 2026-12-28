@@ -11,9 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -782,6 +785,39 @@ func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 		}
 	}
 	t.Fatalf("the follow answered %+v, and a fresh read of the followers holds no such follower", answered)
+}
+
+func TestAFollowApprovedInAPlanIsRefusedOnceTheFollowingMoved(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Planned follow", "A spec")
+	for _, row := range []struct {
+		name, method, session string
+		shown                 bool
+	}{
+		{"the session to add follows by now", http.MethodPut, "s1", false},
+		{"the session to remove has left", http.MethodDelete, "s2", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			askID := openAskAs(t, handler, issue.Key, "s1", "Ship it?")
+			var kept bool
+			approved := &goingRouteMutation{item: askID, session: row.session, following: &row.shown,
+				keep: func(context.Context, pgx.Tx, *goingplan.Effect, int) error {
+					kept = true
+					return nil
+				}}
+			request := newDispatchRequest(t, row.method, "/api/v2/asks/"+askID+"/followers/"+row.session, nil, "alice")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), goingMutationKey{}, approved)))
+			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ISSUE_CHANGED"`) || kept {
+				t.Errorf("the approved row answered %d %s and was recorded as applied: %t, want 409 ISSUE_CHANGED and no record", response.Code, response.Body.String(), kept)
+			}
+			if got := readAskFollowers(t, handler, askID); !slices.Equal(got, []string{"s1"}) {
+				t.Errorf("the refused row left the followers %q, want s1 alone", got)
+			}
+		})
+	}
 }
 
 func TestApprovalAskFollowsItsRequestingSession(t *testing.T) {

@@ -111,8 +111,8 @@ var goneNodeUnderIssueQuery = `
 
 func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, storedEnd, error) {
 	node, end, err := findEndUnderIssue(ctx, q, who, key, id)
-	var refusal *apiError
-	if err == nil || !errors.As(err, &refusal) || refusal.code.V1Status() != http.StatusNotFound {
+	var refusal *apicode.Refused
+	if err == nil || !errors.As(err, &refusal) || refusal.Code.V1Status() != http.StatusNotFound {
 		return node, end, err
 	}
 	kind, address, ok := decodeNodeAddress(id)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -165,8 +166,8 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		`+refs.IssuePriorityJoin+snoozeJoin+`
 		where `+listed+`
 		  and ($2 = ''
-		       or ($2 = 'unassigned' and `+inboxsql.AskedOfPersonExpression+` is null)
-		       or ($2 = 'login' and `+inboxsql.AskedOfPersonExpression+` = $3))
+		       or ($2 = 'unassigned' and `+askrows.AskedOfPersonExpression+` is null)
+		       or ($2 = 'login' and `+askrows.AskedOfPersonExpression+` = $3))
 		order by `+refs.IssuePriorityResolved+` asc nulls last, waiting_on desc,
 		         coalesce(lr.created_at, a.created_at) desc, a.id desc
 	`, args...)

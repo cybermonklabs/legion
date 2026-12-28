@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,7 +31,7 @@ func (s *server) leaveOutPastWaitingOn(ctx context.Context, asks []model.Ask, at
 	pool := s.deps.Store.Pool
 	rows, err := pool.Query(current, `
 		select a.id::text, coalesce(`+inboxsql.AskOwnerProject+`, '')
-		from asks a`+inboxsql.AskedOfPersonJoins+`
+		from asks a`+askrows.AskedOfPersonJoins+`
 		where a.id = any($1::uuid[])
 	`, ids)
 	if err != nil {

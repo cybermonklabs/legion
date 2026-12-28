@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -323,7 +324,7 @@ func (s *server) claimCommentDeliveryAttempt(
 		return claimedCommentDelivery{}, err
 	}
 	defer tx.Rollback(ctx)
-	stored, err := s.lockedCommentAllowingClosed(ctx, tx, comment.ID)
+	stored, _, err := s.lockedCommentAllowingClosed(ctx, tx, comment.ID)
 	if err != nil {
 		return claimedCommentDelivery{}, err
 	}
@@ -867,7 +868,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
-	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
+	comment, lock, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, r, apicode.CommentNotFound, "comment not found")
@@ -1051,14 +1052,6 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, plan.refusal)
 		return
 	}
-	var follow asks.PlannedFollow
-	if plan.thread.AskID != nil {
-		var err error
-		if follow, err = asks.PlanFollowAuthor(r.Context(), tx, *plan.thread.AskID, actor, plan.createdAt); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	if err := plan.parentIndex.Write(r.Context(), tx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1128,25 +1121,36 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	if attempt.SessionID != nil {
 		answered.session = *attempt.SessionID
 	}
-	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+	writes := writequeue.New(tx, writequeue.Hooks{})
+	defer writes.Discard()
+	if err := writes.Queue(func(b *store.WriteBatch) error {
 		refs.QueueStamp(b, graphstore.KindComment, reply.ID)
-		if !plan.stored.unprojected {
-			graphstore.QueueCaused(b, plan.stored.written, event.ID)
-			if err := graphstore.QueueAuthored(b, graphstore.KindComment, reply.ID, actor, reply.CreatedAt, event.ID); err != nil {
-				return err
-			}
+		if plan.stored.unprojected {
+			return nil
 		}
-		if plan.thread.AskID != nil {
-			if _, err := follow.Queue(b, event.ID); err != nil {
-				return err
-			}
+		graphstore.QueueCaused(b, plan.stored.written, event.ID)
+		return graphstore.QueueAuthored(b, graphstore.KindComment, reply.ID, actor, reply.CreatedAt, event.ID)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var following asks.Following
+	if plan.thread.AskID != nil {
+		if following, err = asks.FollowAuthor(
+			r.Context(), asks.NewUnsent(writes, s.deps.Origins), lock, *plan.thread.AskID, actor, plan.createdAt,
+		); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
+	}
+	if err := writes.Queue(func(b *store.WriteBatch) error {
+		following.QueueCaused(b, event.ID)
 		return queueAnsweredDelivery(b, answered, actor, event.CreatedAt, event.ID)
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
+	if err := writes.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

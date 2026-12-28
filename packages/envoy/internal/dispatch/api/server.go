@@ -1349,10 +1349,10 @@ func (s meaningSlots) waitInteractive(ctx context.Context, wait time.Duration) e
 // long the server wants it to wait, and no reader takes the empty keyword page for "nothing
 // matches". The message says what happened and what the answer means, and asks for no retry: a
 // refusal that tells every caller to try again multiplies the load that caused it.
-func searchBusyError() *apiError {
+func searchBusyError() *apicode.Refused {
 	refusal := errorf(apicode.SearchBusy,
 		"every meaning-search slot was held, so the meaning half of this search never ran, and a search by keywords alone found nothing: its result is unknown, and this is not an empty result")
-	refusal.retryAfter = searchBusyRetryAfterSeconds
+	refusal.RetryAfter = searchBusyRetryAfterSeconds
 	return refusal
 }
 
@@ -2281,35 +2281,13 @@ func (s *server) signInLogin(r *http.Request) (string, error) {
 // checks, which judge the credential every CredentialCheck from memory.
 const roomReadInterval = 15 * time.Second
 
-// apiError is a refusal a handler returns rather than writes: its code, which carries the name
-// and the status each version answers it with, and its message. writeHandlerError writes it for
-// the version of the request it answers.
-type apiError struct {
-	code           apicode.Code
-	message        string
-	statusOverride int // ANSWER_NOT_KEPT uses the original answer's status.
-	// retryAfter is the Retry-After the answer carries, in whole seconds, and 0 for an answer
-	// that carries none. Only a refusal that knows when the caller may come back sets it, as
-	// brokerTokenActor's 503 PROOF_STORE_UNAVAILABLE does with 1. writeHandlerError writes the
-	// header.
-	retryAfter int
-	// scope is the OAuth scope a missing-scope refusal names, and is empty for every other
-	// refusal. Only missingScopeError sets it; writeHandlerError writes the challenge header
-	// from it, so a refusal a handler returns as an error is the same answer refuseMissingScope
-	// writes directly.
-	scope string
-}
-
-func (e *apiError) Error() string { return e.message }
-
-// statusFor is the status e answers r with, in the version r's route serves.
-func (e *apiError) statusFor(r *http.Request) int {
-	_, status, _ := codePair(requestAPIVersion(r), e.code)
+func refusedStatus(refused *apicode.Refused, r *http.Request) int {
+	_, status, _ := codePair(requestAPIVersion(r), refused.Code)
 	return status
 }
 
-func errorf(code apicode.Code, format string, args ...any) *apiError {
-	return &apiError{code: code, message: fmt.Sprintf(format, args...)}
+func errorf(code apicode.Code, format string, args ...any) *apicode.Refused {
+	return apicode.Refuse(code, format, args...)
 }
 
 // parseQueryInt reads one query parameter as an integer within [min, max]. present is false
@@ -2784,8 +2762,8 @@ func refuseMissingScope(w http.ResponseWriter, r *http.Request, scope, message s
 // because what it reads is known only once a row is loaded (recordAnswer's approval asks).
 // writeHandlerError writes the challenge header from the error's scope, so such a refusal is the
 // gate's own answer in every part a caller can see.
-func missingScopeError(scope, message string) *apiError {
-	return &apiError{code: apicode.OAuthScopeRequired, message: message, scope: scope}
+func missingScopeError(scope, message string) *apicode.Refused {
+	return &apicode.Refused{Code: apicode.OAuthScopeRequired, Message: message, Scope: scope}
 }
 
 func (s *server) refuseLimitedToken(name string, route apiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -2821,7 +2799,7 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 		}
 		if delegatedRequest(r) && !delegationAdmitted {
 			refusal := delegationRefusal("this route is not a session read or a permitted text answer operation")
-			return refusal.code, refusal.message, true
+			return refusal.Code, refusal.Message, true
 		}
 		if createsCredential && signInApproveRequest(r) {
 			return apicode.BrowserSignInRequired, credentialNeedsBrowserRefusal, true
@@ -3252,14 +3230,14 @@ func (s *server) requireCallerScope(w http.ResponseWriter, r *http.Request, scop
 // capExceededError names how far a text field is over its cap so one trim lands:
 // "<field> is N characters over the M-character limit (L/M)". Lengths are UTF-16 units
 // (text.Units16).
-func capExceededError(field string, length, limit int) *apiError {
+func capExceededError(field string, length, limit int) *apicode.Refused {
 	return errorf(apicode.CapExceeded,
 		"%s is %d characters over the %d-character limit (%d/%d)", field, length-limit, limit, length, limit)
 }
 
 // countExceededError is capExceededError for item counts (options, labels), under the code of the
 // field it counts.
-func countExceededError(code apicode.Code, field string, count, limit int) *apiError {
+func countExceededError(code apicode.Code, field string, count, limit int) *apicode.Refused {
 	return errorf(code,
 		"%s is %d over the %d-item limit (%d/%d)", field, count-limit, limit, count, limit)
 }
@@ -3271,7 +3249,7 @@ func countExceededError(code apicode.Code, field string, count, limit int) *apiE
 // (itemblocks.DecisionBlock) carries DECISION_BLOCK_IN_BODY, since what it is refused for is
 // what it holds rather than how long it is. Every route that checks a body calls this one
 // helper, so a route added later cannot word the same refusal differently.
-func blockBoundError(err error) *apiError {
+func blockBoundError(err error) *apicode.Refused {
 	if err == nil {
 		return nil
 	}
@@ -3284,7 +3262,7 @@ func blockBoundError(err error) *apiError {
 
 func capExceeded(w http.ResponseWriter, r *http.Request, field string, length, limit int) {
 	err := capExceededError(field, length, limit)
-	writeError(w, r, err.code, err.message)
+	writeError(w, r, err.Code, err.Message)
 }
 
 // requireUUIDPath rejects a `{id}` path value that is no id with 400 code, the kind's
@@ -3357,7 +3335,7 @@ func decodeJSON(r *http.Request, value any) error {
 
 // decodeJSONWithin is decodeJSON for a route whose body has a limit of its own (routeBody): a body
 // past limit bytes is tooLarge, the 413 that route answers one with.
-func decodeJSONWithin(r *http.Request, value any, limit int64, tooLarge *apiError) error {
+func decodeJSONWithin(r *http.Request, value any, limit int64, tooLarge *apicode.Refused) error {
 	body, err := readJSONBody(r, value, limit, tooLarge)
 	if err != nil {
 		return err
@@ -3405,7 +3383,7 @@ func refuseUndeclaredMembers(value any, body []byte) error {
 // tooLarge, the 413 the route answers one with. Once readJSONBodyAllowingNUL has decoded and
 // checked the body, an issue write's dependency list included, unstorableJSON refuses a U+0000
 // in any string.
-func readJSONBody(r *http.Request, value any, limit int64, tooLarge *apiError) ([]byte, error) {
+func readJSONBody(r *http.Request, value any, limit int64, tooLarge *apicode.Refused) ([]byte, error) {
 	body, err := readJSONBodyAllowingNUL(r, value, limit, tooLarge)
 	if err != nil {
 		return nil, err
@@ -3425,7 +3403,7 @@ func readJSONBody(r *http.Request, value any, limit int64, tooLarge *apiError) (
 // body does not declare. A body that checks its own members (validateJSONBody: an issue write's
 // dependency list) checks them once its first JSON value decodes and before bytes after that value
 // are refused, as the decode's own type faults are.
-func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *apiError) ([]byte, error) {
+func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *apicode.Refused) ([]byte, error) {
 	if refusal := jsonContentTypeRefusal(r); refusal != nil {
 		return nil, refusal
 	}

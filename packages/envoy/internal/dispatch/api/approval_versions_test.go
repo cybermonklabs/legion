@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -114,6 +113,10 @@ func TestApprovalRequestFollowsDocumentVersions(t *testing.T) {
 	}
 	if counts := askEventCounts(t, handler, issue.Key, askID); counts["ask.opened"] != 1 || counts["ask.edited"] != 2 || counts["ask.handed_back"] != 1 || counts["ask.resolved"] != 0 {
 		t.Fatalf("ask events after hand-back = %#v, want one open, two rewordings, one hand-back, and no resolution", counts)
+	}
+	stated := requestedVersions(t, handler, issue.Key, askID)
+	if want := []string{"ask.opened 1 [1]", "ask.edited 1 [1]", "ask.edited 2 [2]", "ask.handed_back 2 [2]"}; !slices.Equal(stated, want) {
+		t.Fatalf("the request's events ask about %q, want %q", stated, want)
 	}
 
 	repeat := request(returnedSummary)
@@ -837,7 +840,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		joined, ledger := doc.documentService.Join(ctx, tx)
 		defer ledger.Discard()
 		edits := askEventCount(t, doc.database, doc.askID, "ask.edited")
-		if err := docs.MoveApprovalAsk(joined, tx, events.NewBroker(), doc.artifactID, model.Version{Number: 2}, "A spec, as a settlement wrote it.\n", docs.SettlementActor, true, text.Origins{}); err != nil {
+		if err := docs.MoveApprovalAsk(joined, tx, events.NewBroker(), doc.artifactID, model.Version{Number: 2}, "A spec, as a settlement wrote it.\n", docs.SettlementActor, true); err != nil {
 			t.Fatalf("move with no known writer: %v", err)
 		}
 		if err := ledger.Commit(ctx); err != nil {

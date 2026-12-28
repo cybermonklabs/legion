@@ -24,7 +24,7 @@ import (
 )
 
 func (s *server) lockedComment(ctx context.Context, tx pgx.Tx, id string) (model.Comment, error) {
-	open, err := s.lockOwnerOfComment(ctx, tx, id)
+	_, open, err := s.lockOwnerOfComment(ctx, tx, id)
 	if err != nil {
 		return model.Comment{}, err
 	}
@@ -34,11 +34,13 @@ func (s *server) lockedComment(ctx context.Context, tx pgx.Tx, id string) (model
 	return s.loadComment(ctx, tx, id)
 }
 
-func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id string) (model.Comment, error) {
-	if _, err := s.lockOwnerOfComment(ctx, tx, id); err != nil {
-		return model.Comment{}, err
+func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id string) (model.Comment, store.OwnerLock, error) {
+	lock, _, err := s.lockOwnerOfComment(ctx, tx, id)
+	if err != nil {
+		return model.Comment{}, store.OwnerLock{}, err
 	}
-	return s.loadComment(ctx, tx, id)
+	comment, err := s.loadComment(ctx, tx, id)
+	return comment, lock, err
 }
 
 func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
@@ -55,7 +57,7 @@ func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplie
 func (s *server) lockedCommentForCorrection(
 	w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, verb string,
 ) (model.Comment, bool) {
-	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
+	comment, _, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Comment{}, false
@@ -88,13 +90,13 @@ func writerNamed(actor model.Actor) string {
 	return actor.Kind + " " + actor.ID
 }
 
-func (s *server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
+func (s *server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (store.OwnerLock, bool, error) {
 	unlockedComment, err := s.loadComment(ctx, tx, id)
 	if err != nil {
-		return false, err
+		return store.OwnerLock{}, false, err
 	}
-	_, open, err := ownerStatus(ctx, ownerOf(unlockedComment.IssueKey, unlockedComment.ArtifactID), lockedOwnerRead(tx), readsDeleted)
-	return open, err
+	lock, _, open, err := holdOwner(ctx, tx, ownerOf(unlockedComment.IssueKey, unlockedComment.ArtifactID), readsDeleted)
+	return lock, open, err
 }
 
 func (s *server) resolveComment(w http.ResponseWriter, r *http.Request) {

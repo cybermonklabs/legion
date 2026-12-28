@@ -128,7 +128,7 @@ type requestBody struct {
 
 type routeBodyLimit struct {
 	Bytes    int64
-	TooLarge *apiError
+	TooLarge *apicode.Refused
 }
 
 var (
