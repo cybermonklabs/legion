@@ -263,6 +263,7 @@ BASH
       'select json_build_object('*) echo '{}' ;;
       'select to_regclass'*) echo f ;;
       'drop database '* | 'create database '* | 'alter database '* | 'vacuum analyze'*) : ;;
+      "insert into people (email) values ('person-seed')"* | 'do $$ begin'*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
   }
@@ -421,6 +422,7 @@ case_replay_reuse() (
         cp -- "$dbs/${2##* }" "$dbs/${name%% *}"
         ;;
       'vacuum analyze') : ;;
+      "insert into people (email) values ('person-seed')"* | 'do $$ begin'*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
   }

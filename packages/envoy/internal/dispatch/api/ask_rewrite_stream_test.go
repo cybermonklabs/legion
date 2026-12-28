@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -36,6 +37,25 @@ func (rig *rewriteRig) pressStopped(id string) string {
 	return rig.runRow(id).run
 }
 
+type draftWatcher struct {
+	*httptest.ResponseRecorder
+	drafted func()
+}
+
+func (w draftWatcher) Write(p []byte) (int, error) {
+	if bytes.HasPrefix(p, []byte("event: draft\n")) {
+		w.drafted()
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func streamUntilDrafted(t *testing.T, handler http.Handler, target, login string, drafted func()) *httptest.ResponseRecorder {
+	t.Helper()
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(draftWatcher{response, drafted}, newDispatchRequest(t, http.MethodGet, target, nil, login))
+	return response
+}
+
 func streamFrames(text string) []string {
 	var frames []string
 	for _, block := range strings.Split(strings.TrimSpace(text), "\n\n") {
@@ -58,12 +78,13 @@ func streamFrames(text string) []string {
 // of the rewrite before the whole, and one end frame once the run applied it.
 func TestARewriteStreamSendsTheDraftThenEnds(t *testing.T) {
 	t.Parallel()
+	rest, release := heldReply(t)
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
-		Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), ChunkDelay: 250 * time.Millisecond},
+		Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), ChunkDelay: 250 * time.Millisecond, Rest: rest},
 	})
 	id := rig.ask(rewriteQuestion)
 	rig.rewrite(id)
-	response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/asks/"+id+"/rewrites/stream", nil, "alice")
+	response := streamUntilDrafted(t, rig.handler, "/api/v1/asks/"+id+"/rewrites/stream", "alice", release)
 	if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/event-stream") {
 		t.Fatalf("the stream answered %d %q %s", response.Code, response.Header().Get("Content-Type"), response.Body.String())
 	}
@@ -96,8 +117,9 @@ func TestARewriteStreamSendsTheDraftThenEnds(t *testing.T) {
 // rewrite.
 func TestARewriteStreamServesTheDraftToThePresserAlone(t *testing.T) {
 	t.Parallel()
+	rest, release := heldReply(t)
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
-		Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), ChunkDelay: 250 * time.Millisecond},
+		Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), ChunkDelay: 250 * time.Millisecond, Rest: rest},
 	})
 	id := rig.ask(rewriteQuestion)
 	rig.rewrite(id)
@@ -117,7 +139,7 @@ func TestARewriteStreamServesTheDraftToThePresserAlone(t *testing.T) {
 		"bob":              serve(newDispatchRequest(t, http.MethodGet, target, nil, "bob")),
 		"the shared token": serve(token),
 	}
-	presser := dispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice")
+	presser := streamUntilDrafted(t, rig.handler, target, "alice", release)
 	if frames := streamFrames(presser.Body.String()); len(frames) < 2 || !strings.HasPrefix(frames[0], "draft ") ||
 		frames[len(frames)-1] != "end {}" {
 		t.Fatalf("alice's stream of her own run sent %q, want her drafts then the end frame", frames)
