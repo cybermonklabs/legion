@@ -328,13 +328,24 @@ func TestGitHubHandler(t *testing.T) {
 			wantPublished: 1,
 		},
 		{
-			name:         "a check the CI store refuses as too large returns 422",
+			name:         "a check the CI store refuses as too large is answered 200, as no redelivery can fit",
 			method:       "POST",
 			body:         checkRun,
 			delivery:     "d-ci-too-large",
 			event:        "check_run",
 			secret:       "s",
 			recordErr:    fmt.Errorf("record: %w", bus.ErrTooLarge),
+			wantStatus:   200,
+			wantRecorded: 1,
+		},
+		{
+			name:         "a check the CI store refuses for another reason returns 422",
+			method:       "POST",
+			body:         checkRun,
+			delivery:     "d-ci-bad-subject",
+			event:        "check_run",
+			secret:       "s",
+			recordErr:    fmt.Errorf("record: %w", bus.ErrInvalidSubject),
 			wantStatus:   422,
 			wantRecorded: 1,
 		},
@@ -462,8 +473,8 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 	}{
 		{"a refused publish", "push", push, &mockPublisher{err: tooLarge}, &mockRecorder{}, "github publish refused", tooLarge, "notifications.github.sjawhar.legion.push.branch.main", http.StatusUnprocessableEntity},
 		{"a failed publish", "push", push, &mockPublisher{err: unavailable}, &mockRecorder{}, "github publish failed", unavailable, "notifications.github.sjawhar.legion.push.branch.main", http.StatusServiceUnavailable},
-		{"a refused CI record", "check_run", checkRun, &mockPublisher{}, &mockRecorder{err: tooLarge}, "github ci record refused", tooLarge, "", http.StatusUnprocessableEntity},
-		{"a refused CI suite record", "check_suite", checkSuite, &mockPublisher{}, &mockRecorder{suiteErr: tooLarge}, "github ci suite record refused", tooLarge, "", http.StatusUnprocessableEntity},
+		{"a refused CI record", "check_run", checkRun, &mockPublisher{}, &mockRecorder{err: tooLarge}, "github ci record refused", tooLarge, "", http.StatusOK},
+		{"a refused CI suite record", "check_suite", checkSuite, &mockPublisher{}, &mockRecorder{suiteErr: tooLarge}, "github ci suite record refused", tooLarge, "", http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logged.Reset()
@@ -479,7 +490,7 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 					t.Fatalf("delivery %s answered %d, want %d; body = %s", delivery, rr.Code, tc.status, rr.Body.String())
 				}
 			}
-			var counted, repeated []string
+			var counted, repeated, outcomes []string
 			identities := map[string]int{}
 			for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 				words := strings.SplitN(line, " ", 3)
@@ -495,6 +506,8 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 					identities["d-again"]++
 				case strings.HasPrefix(rest, `github delivery identity delivery="d-other" `):
 					identities["d-other"]++
+				case strings.HasPrefix(rest, "github delivery outcome "):
+					outcomes = append(outcomes, rest)
 				default:
 					t.Fatalf("unexpected log line %q", line)
 				}
@@ -512,6 +525,15 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 			}
 			if identities["d-again"] != 2 || identities["d-other"] != 1 {
 				t.Fatalf("identity lines = %v, want one per delivery", identities)
+			}
+			var answered []string
+			if tc.status == http.StatusOK {
+				for _, delivery := range []string{"d-again", "d-again", "d-other"} {
+					answered = append(answered, fmt.Sprintf(`github delivery outcome delivery=%q target_id="" effect="ignored" records=0`, delivery))
+				}
+			}
+			if !slices.Equal(outcomes, answered) {
+				t.Fatalf("outcome lines = %q, want %q: a CI record refused for its size answers its delivery, and any other failure answers none", outcomes, answered)
 			}
 		})
 	}

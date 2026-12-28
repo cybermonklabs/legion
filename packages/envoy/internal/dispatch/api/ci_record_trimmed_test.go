@@ -1,0 +1,263 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+const (
+	ciTrimOwner    = "example-org"
+	ciTrimRepo     = "example-repo"
+	ciTrimNumber   = 223
+	ciTrimSHA      = "5e1d4c3b2a1908f7e6d5c4b3a2918f7e6d5c4b3a"
+	ciTrimPlatform = ".github/workflows/platform-checks.yml"
+	ciTrimCI       = ".github/workflows/ci.yml"
+)
+
+var ciTrimJobs = []string{"plan", "build", "test", "lint", "package", "report"}
+
+// ciTrimRun is one check run as the listener's record spells it in JSON.
+type ciTrimRun struct {
+	Name        string `json:"name"`
+	CheckRunID  uint64 `json:"check_run_id"`
+	URL         string `json:"url"`
+	Status      string `json:"status"`
+	Conclusion  string `json:"conclusion"`
+	ObservedAt  string `json:"observed_at"`
+	AppID       string `json:"app_id"`
+	SuiteID     string `json:"suite_id"`
+	StartedAt   string `json:"started_at"`
+	CompletedAt string `json:"completed_at"`
+	RunAttempt  int    `json:"run_attempt,omitempty"`
+}
+
+// ciTrimHead writes one head's CI deliveries through the listener's store and keeps, beside it,
+// the record of the same deliveries that no bound ever cut.
+type ciTrimHead struct {
+	t      *testing.T
+	rig    *listenerCIRig
+	runs   []ciTrimRun
+	facts  map[string]cistore.SuiteFacts
+	nextID uint64
+}
+
+func (h *ciTrimHead) workflowRun(suite uint64, path, event string, attempt int, started time.Time) {
+	h.t.Helper()
+	h.rig.workflowRun(ciTrimOwner, ciTrimRepo, ciTrimNumber, ciTrimSHA, suite, path, event, 9000+suite, attempt, started.Format(time.RFC3339))
+	id := strconv.FormatUint(suite, 10)
+	facts := h.facts[id]
+	facts.Path, facts.Event, facts.RunID = path, event, strconv.FormatUint(9000+suite, 10)
+	facts.Attempts = append(facts.Attempts, cistore.Attempt{Number: attempt, StartedAt: started.Format(time.RFC3339)})
+	h.facts[id] = facts
+}
+
+// run delivers one completed check run of suite. A run of a later attempt with its original's
+// start, end and conclusion is GitHub's copy of a job the attempt did not run again.
+func (h *ciTrimHead) run(suite uint64, name, conclusion string, attempt int, started, completed time.Time) {
+	h.t.Helper()
+	h.nextID++
+	run := ciTrimRun{
+		Name: name, CheckRunID: h.nextID,
+		URL:    fmt.Sprintf("https://github.com/%s/%s/actions/runs/%d/job/%d?%s", ciTrimOwner, ciTrimRepo, 9000+suite, h.nextID, strings.Repeat("x", 1900)),
+		Status: "completed", Conclusion: conclusion, ObservedAt: completed.Format(time.RFC3339),
+		AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(suite, 10),
+		StartedAt: started.Format(time.RFC3339), CompletedAt: completed.Format(time.RFC3339), RunAttempt: attempt,
+	}
+	h.rig.recordRun(contracts.CIObservation{Owner: ciTrimOwner, Repo: ciTrimRepo, Number: strconv.Itoa(ciTrimNumber), SHA: ciTrimSHA,
+		CheckName: name, CheckRunID: run.CheckRunID, URL: run.URL, Status: run.Status, Conclusion: run.Conclusion,
+		ObservedAt: run.ObservedAt, StartedAt: run.StartedAt, CompletedAt: run.CompletedAt,
+		AppID: run.AppID, SuiteID: run.SuiteID, RunAttempt: attempt})
+	h.runs = append(h.runs, run)
+}
+
+func (h *ciTrimHead) suiteCompleted(suite uint64, conclusion string, at time.Time, latest int) {
+	h.t.Helper()
+	observation := ciSuiteCompleted(ciTrimOwner, ciTrimRepo, ciTrimNumber, ciTrimSHA, suite, conclusion, at.Format(time.RFC3339))
+	observation.SuiteLatestRuns = latest
+	if err := h.rig.store.RecordSuite(testnats.Context(h.t), observation); err != nil {
+		h.t.Fatalf("fold check suite %d: %v", suite, err)
+	}
+}
+
+// dispatched is one workflow_dispatch run of the platform workflow, its i-th. Its test job fails
+// in each seventh run, from the fourth, and its report job is skipped in each fifth and in the last.
+func (h *ciTrimHead) dispatched(i, last int, start time.Time) {
+	h.t.Helper()
+	suite := uint64(1000 + i)
+	h.workflowRun(suite, ciTrimPlatform, "workflow_dispatch", 1, start)
+	for j, job := range ciTrimJobs {
+		h.run(suite, job, ciTrimConclusion(i, last, job), 1, start.Add(time.Duration(j+1)*time.Minute), start.Add(time.Duration(j+2)*time.Minute))
+	}
+	conclusion := "success"
+	if i%7 == 3 {
+		conclusion = "failure"
+	}
+	h.suiteCompleted(suite, conclusion, start.Add(8*time.Minute), len(ciTrimJobs))
+}
+
+func ciTrimConclusion(i, last int, job string) string {
+	switch {
+	case job == "test" && i%7 == 3:
+		return "failure"
+	case job == "report" && (i%5 == 4 || i == last):
+		return "skipped"
+	}
+	return "success"
+}
+
+// rerunFailed re-runs the failed test job of the i-th of the last+1 dispatched runs, which started
+// at start, as its second attempt from at: GitHub copies each other job into the attempt.
+func (h *ciTrimHead) rerunFailed(i, last int, start, at time.Time) {
+	h.t.Helper()
+	suite := uint64(1000 + i)
+	h.workflowRun(suite, ciTrimPlatform, "workflow_dispatch", 2, at)
+	for j, job := range ciTrimJobs {
+		if job == "test" {
+			h.run(suite, job, "success", 2, at.Add(time.Minute), at.Add(2*time.Minute))
+			continue
+		}
+		h.run(suite, job, ciTrimConclusion(i, last, job), 2, start.Add(time.Duration(j+1)*time.Minute), start.Add(time.Duration(j+2)*time.Minute))
+	}
+	h.suiteCompleted(suite, "success", at.Add(3*time.Minute), len(ciTrimJobs))
+}
+
+// truth is the record of every delivery so far that no bound cut: each run in Runs, which the
+// readers read as they read Checks, and the facts of each suite.
+func (h *ciTrimHead) truth() cistore.State {
+	h.t.Helper()
+	byName := map[string][]ciTrimRun{}
+	for _, run := range h.runs {
+		key := contracts.CheckNameKey(run.Name)
+		byName[key] = append(byName[key], run)
+	}
+	buf, err := json.Marshal(map[string]any{
+		"owner": ciTrimOwner, "repo": ciTrimRepo, "number": strconv.Itoa(ciTrimNumber), "sha": ciTrimSHA,
+		"checks": map[string]any{}, "runs": byName, "suite_facts": h.facts, "runs_whole": true,
+	})
+	if err != nil {
+		h.t.Fatalf("encode the uncut record: %v", err)
+	}
+	var st cistore.State
+	if err := json.Unmarshal(buf, &st); err != nil {
+		h.t.Fatalf("decode the uncut record: %v", err)
+	}
+	return st
+}
+
+func (h *ciTrimHead) recorded() (cistore.State, ciRecordedHead) {
+	h.t.Helper()
+	state, held, err := h.rig.reader.Head(testnats.Context(h.t), ciTrimOwner, ciTrimRepo, strconv.Itoa(ciTrimNumber), ciTrimSHA)
+	if err != nil || !held {
+		h.t.Fatalf("read the listener's record: held %t, %v", held, err)
+	}
+	return state, ciRecordedHeadOf([]ciRecordRead{{number: ciTrimNumber, state: state, held: true}})
+}
+
+// ciTrimAnswer is what a reader takes from an answer, its detail aside. A run it names is the job
+// result it names: GitHub's copy of a job in a later attempt names the same result as the
+// original, and the record cites the copy where it dropped the original with its attempt.
+func ciTrimAnswer(answer cichecks.Answer) string {
+	runs := make([]string, len(answer.Runs))
+	for index, run := range answer.Runs {
+		runs[index] = fmt.Sprintf("%s in suite %d: %s %s, %s to %s", run.Name, run.SuiteID, run.Status, run.Conclusion,
+			run.StartedAt.UTC().Format(time.RFC3339), run.CompletedAt.UTC().Format(time.RFC3339))
+	}
+	return fmt.Sprintf("case %q, conclusion %q, runs %q, mapped %t, attempts unrecorded %t, missing %v, ci-ok proves nothing %t, absence eligible %t",
+		answer.Case, answer.Conclusion, runs, answer.Mapped, answer.AttemptsUnrecorded, answer.Missing, answer.CIOKProvesNothing, answer.AbsenceEligible)
+}
+
+// compare asserts that every reader of the listener's record reads from it what it reads from the
+// uncut record, and answers how many runs each holds.
+func (h *ciTrimHead) compare(step string) (held, all int) {
+	h.t.Helper()
+	state, recorded := h.recorded()
+	truth := ciRecordedHeadOf([]ciRecordRead{{number: ciTrimNumber, state: h.truth(), held: true}})
+	if state.Overflowed || !recorded.RunsWhole || !state.HoldsEverySuite() {
+		h.t.Fatalf("%s: the record is overflowed %t, holds every run %t and the facts of every suite %t, want none overflowed and both",
+			step, state.Overflowed, recorded.RunsWhole, state.HoldsEverySuite())
+	}
+	if !reflect.DeepEqual(recorded.Suites, truth.Suites) {
+		h.t.Fatalf("%s: the record gives the suites %+v, want %+v", step, recorded.Suites, truth.Suites)
+	}
+	if ciListsUnheldSuite(truth.Runs, recorded.HeldSuites) {
+		h.t.Fatalf("%s: the record holds the suites %v, short of a suite of GitHub's runs %+v, so each results read asks a whole read", step, recorded.HeldSuites, truth.HeldSuites)
+	}
+	platform := map[string]string{}
+	for _, job := range ciTrimJobs {
+		platform[job] = ciTrimPlatform
+	}
+	names := append([]string{contracts.CIOKJob, "verify", "deploy"}, ciTrimJobs...)
+	head := delivery.NewestHead{Repo: ciTrimOwner + "/" + ciTrimRepo, Number: ciTrimNumber, HeadSHA: ciTrimSHA}
+	for index, ciMap := range []cichecks.Map{
+		{},
+		{Workflows: platform},
+		{Workflows: map[string]string{"lint": ciTrimCI, contracts.CIOKJob: ciTrimCI}, Checks: map[string][]string{"verify": {"build", "test", "report"}}},
+	} {
+		for _, current := range []bool{true, false} {
+			got, _ := ciRecordedSelectionInput(recorded, ciMap, names, current, head)
+			want, _ := ciRecordedSelectionInput(truth, ciMap, names, current, head)
+			gotAnswers, wantAnswers := cichecks.Select(got, names), cichecks.Select(want, names)
+			for _, name := range names {
+				if g, w := ciTrimAnswer(gotAnswers[name]), ciTrimAnswer(wantAnswers[name]); g != w {
+					h.t.Fatalf("%s, map %d, open %t: the record answers %s with %s, want %s", step, index, current, name, g, w)
+				}
+			}
+			if g, w := cichecks.SelectFailures(got, names), cichecks.SelectFailures(want, names); !reflect.DeepEqual(g, w) {
+				h.t.Fatalf("%s, map %d, open %t: the record reports the failures %+v, want %+v", step, index, current, g, w)
+			}
+		}
+	}
+	return len(recorded.Runs), len(truth.Runs)
+}
+
+// A head whose workflow is dispatched again and again outgrows the listener's record bound. Each
+// delivery is still stored, and every reader of the record, the results read, its check states and
+// the settler, reads from it what it would read from a record that kept every run.
+func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
+	t.Parallel()
+	h := &ciTrimHead{t: t, rig: newListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+
+	proving := contracts.CIOKEvidenceEnd.Add(-24 * time.Hour)
+	h.workflowRun(500, ciTrimCI, "push", 1, proving)
+	h.run(500, contracts.CIOKJob, "success", 1, proving.Add(time.Minute), proving.Add(5*time.Minute))
+	h.run(500, "lint", "success", 1, proving.Add(time.Minute), proving.Add(3*time.Minute))
+	h.suiteCompleted(500, "success", proving.Add(6*time.Minute), 2)
+	base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
+	h.workflowRun(501, ciTrimCI, "push", 1, base)
+	h.run(501, contracts.CIOKJob, "failure", 1, base.Add(time.Minute), base.Add(5*time.Minute))
+	h.run(501, "lint", "failure", 1, base.Add(time.Minute), base.Add(3*time.Minute))
+	h.suiteCompleted(501, "failure", base.Add(6*time.Minute), 2)
+	h.compare("after the push runs")
+
+	const dispatches, lateRerun, rerunLate = 32, 10, 29
+	starts := map[int]time.Time{}
+	var held, all int
+	for i := range dispatches {
+		starts[i] = base.Add(time.Duration(10+i*10) * time.Minute)
+		h.dispatched(i, dispatches-1, starts[i])
+		if i%7 == 3 && i != lateRerun {
+			h.rerunFailed(i, dispatches-1, starts[i], starts[i].Add(9*time.Minute))
+		}
+		if i == rerunLate {
+			h.rerunFailed(lateRerun, dispatches-1, starts[lateRerun], starts[i].Add(9*time.Minute))
+		}
+		held, all = h.compare(fmt.Sprintf("after workflow run %d", i))
+	}
+	if held >= all {
+		t.Fatalf("the record holds %d of %d runs, want fewer: it stayed within its bound without dropping a run, so this test reads no cut record", held, all)
+	}
+	if state, _ := h.recorded(); !cistore.SettlementReady(state) {
+		t.Fatal("the record of the head, every suite completed, is not ready to settle")
+	}
+}
