@@ -49,8 +49,6 @@ func operatorEnvironment(env func(string) (string, bool)) func(string) (string, 
 		switch name {
 		case bus.AllowRemoteEnvVar:
 			return "1", true
-		case bus.StreamsOperatorMadeEnvVar:
-			return "", false
 		}
 		return env(name)
 	}
